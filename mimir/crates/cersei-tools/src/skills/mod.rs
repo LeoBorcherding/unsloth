@@ -1,9 +1,9 @@
 //! Skills system: discover, load, and execute skill prompt templates.
 //!
-//! Compatible with:
-//! - **external client**: `.other/commands/*.md` with `$ARGUMENTS` expansion
-//! - **SkillDirectory**: `.other/skills/**/SKILL.md` with YAML frontmatter
-//! - **Custom directories**: any path passed to the scanner
+//! Supported formats:
+//! - `.other/commands/*.md` with `$ARGUMENTS` expansion
+//! - `.other/skills/**/SKILL.md` with YAML frontmatter
+//! - Custom directories: any path passed to the scanner
 
 pub mod bundled;
 pub mod discovery;
@@ -34,10 +34,10 @@ pub struct SkillMeta {
 /// Which format the skill file uses.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum SkillFormat {
-    /// external client format: .other/commands/<name>.md
-    CommandFile,
-    /// SkillDirectory format: .other/skills/<name>/SKILL.md with required frontmatter
-    SkillDirectory,
+    /// Commands format: .other/commands/<name>.md
+    Commands,
+    /// Skills format: .other/skills/<name>/SKILL.md with required frontmatter
+    Skills,
     /// Bundled (compiled into binary)
     Bundled,
 }
@@ -68,7 +68,7 @@ impl LoadedSkill {
     }
 }
 
-/// Strip YAML frontmatter from content (external client compatible).
+/// Strip YAML frontmatter from content.
 /// Handles `---\n...\n---\n` format.
 pub fn strip_frontmatter(content: &str) -> String {
     if content.starts_with("---") {
