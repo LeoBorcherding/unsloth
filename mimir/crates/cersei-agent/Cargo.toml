@@ -44,6 +44,7 @@ optional = true
 
 [dev-dependencies]
 cersei-embeddings = { workspace = true }
+tracing-subscriber = { workspace = true }
 
 [[example]]
 name = "general_agent_bench"

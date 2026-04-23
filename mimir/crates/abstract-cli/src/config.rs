@@ -42,7 +42,9 @@ pub struct AppConfig {
     pub output_format: String,
 }
 
-fn default_output_format() -> String { "text".into() }
+fn default_output_format() -> String {
+    "text".into()
+}
 
 impl Default for AppConfig {
     fn default() -> Self {
@@ -93,8 +95,12 @@ impl Default for ProxyConfig {
     }
 }
 
-fn default_true() -> bool { true }
-fn default_proxy_url() -> String { "http://localhost:8317/v1".into() }
+fn default_true() -> bool {
+    true
+}
+fn default_proxy_url() -> String {
+    "http://localhost:8317/v1".into()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct McpServerEntry {
@@ -232,7 +238,11 @@ fn apply_env(config: &mut AppConfig) {
         config.theme = v;
     }
     if let Ok(v) = std::env::var("ABSTRACT_FALLBACK_MODELS") {
-        config.fallback_models = v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+        config.fallback_models = v
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
     }
     if let Ok(v) = std::env::var("ABSTRACT_MAX_TURNS") {
         if let Ok(n) = v.parse() {

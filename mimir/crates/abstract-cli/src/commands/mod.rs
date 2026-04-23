@@ -13,6 +13,8 @@ mod resume;
 mod review;
 
 use crate::config::AppConfig;
+use cersei::Agent;
+use std::sync::Arc;
 
 pub struct CommandRegistry;
 
@@ -21,7 +23,14 @@ impl CommandRegistry {
         Self
     }
 
-    pub async fn execute(&mut self, cmd: &str, args: &str, config: &AppConfig, session_id: &str) {
+    pub async fn execute(
+        &mut self,
+        cmd: &str,
+        args: &str,
+        config: &AppConfig,
+        session_id: &str,
+        _agent: Option<&Arc<Agent>>,
+    ) {
         let result = match cmd {
             "help" | "h" | "?" => help::run(),
             "sessions" | "ls" => crate::sessions::list(config),
