@@ -87,6 +87,10 @@ pub struct Agent {
     auto_compact: bool,
     compact_threshold: f64,
     tool_result_budget: usize,
+    /// Cadence (in turns) at which `HookEvent::TurnsElapsed` fires. Default
+    /// 10. Setting to 0 disables the event entirely. Used by the
+    /// `SkillNudgeHook` for agent-curated skill review.
+    pub(crate) turns_elapsed_cadence: u32,
     pub benchmark_mode: bool,
     messages: Arc<parking_lot::Mutex<Vec<Message>>>,
     cumulative_usage: Arc<parking_lot::Mutex<Usage>>,
@@ -209,6 +213,7 @@ pub struct AgentBuilder {
     auto_compact: bool,
     compact_threshold: f64,
     tool_result_budget: usize,
+    turns_elapsed_cadence: u32,
     initial_messages: Option<Vec<Message>>,
     benchmark_mode: bool,
 }
@@ -239,6 +244,7 @@ impl Default for AgentBuilder {
             auto_compact: true,
             compact_threshold: 0.9,
             tool_result_budget: 50_000,
+            turns_elapsed_cadence: 10,
             initial_messages: None,
             benchmark_mode: false,
         }
@@ -248,6 +254,14 @@ impl Default for AgentBuilder {
 impl AgentBuilder {
     pub fn provider(mut self, p: impl Provider + 'static) -> Self {
         self.provider = Some(Box::new(p));
+        self
+    }
+
+    /// Accept a pre-boxed provider. Useful when the caller already has a
+    /// `Box<dyn Provider>` (e.g., the delegation primitive, which builds
+    /// child providers via a factory closure).
+    pub fn provider_boxed(mut self, p: Box<dyn Provider>) -> Self {
+        self.provider = Some(p);
         self
     }
 
@@ -366,6 +380,16 @@ impl AgentBuilder {
         self
     }
 
+    /// Set the tool-output compression level (default `Off`). Compression is
+    /// applied to each tool result before the per-result cap and the overall
+    /// tool-result budget run.
+    /// How often `HookEvent::TurnsElapsed` fires (default 10). Set to 0 to
+    /// disable. Used by skill-nudge hooks for agent-curated skill review.
+    pub fn turns_elapsed_cadence(mut self, n: u32) -> Self {
+        self.turns_elapsed_cadence = n;
+        self
+    }
+
     /// Pre-populate conversation history (for provider switching mid-session).
     pub fn with_messages(mut self, msgs: Vec<Message>) -> Self {
         self.initial_messages = Some(msgs);
@@ -416,6 +440,11 @@ impl AgentBuilder {
             auto_compact: self.auto_compact,
             compact_threshold: self.compact_threshold,
             tool_result_budget: self.tool_result_budget,
+            turns_elapsed_cadence: if self.turns_elapsed_cadence == 0 {
+                u32::MAX
+            } else {
+                self.turns_elapsed_cadence
+            },
             benchmark_mode: self.benchmark_mode,
             messages: Arc::new(parking_lot::Mutex::new(
                 self.initial_messages.unwrap_or_default(),

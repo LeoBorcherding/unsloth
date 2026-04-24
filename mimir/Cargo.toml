@@ -13,11 +13,12 @@ members = [
     "crates/cersei-mcp",
     "crates/cersei-lsp",
     "crates/cersei-embeddings",
+    "crates/cersei-skills",
     "crates/abstract-cli",
 ]
 
 [workspace.package]
-version = "0.1.7"
+version = "0.1.8"
 edition = "2021"
 authors = ["Adib Mohsin"]
 license = "MIT"
