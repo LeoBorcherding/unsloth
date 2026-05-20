@@ -14,11 +14,12 @@ members = [
     "crates/cersei-lsp",
     "crates/cersei-embeddings",
     "crates/cersei-skills",
+    "crates/cersei-vms",
     "crates/abstract-cli",
 ]
 
 [workspace.package]
-version = "0.1.8"
+version = "0.1.9"
 edition = "2021"
 authors = ["Adib Mohsin"]
 license = "MIT"
@@ -96,6 +97,7 @@ cersei-memory = { path = "crates/cersei-memory" }
 cersei-hooks = { path = "crates/cersei-hooks" }
 cersei-mcp = { path = "crates/cersei-mcp" }
 cersei-embeddings = { path = "crates/cersei-embeddings" }
+cersei-vms = { path = "crates/cersei-vms" }
 
 [profile.release]
 strip = true

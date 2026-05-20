@@ -42,8 +42,10 @@ portable-pty = { version = "0.8", optional = true }
 base64 = "0.22"
 tantivy = "0.22"
 cersei-embeddings = { workspace = true }
+cersei-vms = { workspace = true, optional = true }
 
 [features]
 default = ["file-watch"]
 pty = ["dep:portable-pty"]
 file-watch = ["dep:notify"]
+vms = ["dep:cersei-vms"]
