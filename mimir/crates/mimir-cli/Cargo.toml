@@ -1,0 +1,20 @@
+[package]
+name = "mimir-cli"
+version = "0.1.0"
+description = "coding agent"
+authors = ["wasim"]
+license = "MIT"
+edition = "2024"
+
+[[bin]]
+name = "mimir"
+path = "src/main.rs"
+
+[dependencies]
+crossterm = { version = "0.28.1", features = ["event-stream"] }
+futures = "0.3.31"
+ratatui = "0.30.0"
+tokio = { version = "1.40.0", features = ["full"] }
+color-eyre = "0.6.3"
+
+# Release profile settings are inherited from the workspace root.

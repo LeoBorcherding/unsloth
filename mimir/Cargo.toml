@@ -16,6 +16,7 @@ members = [
     "crates/cersei-skills",
     "crates/cersei-vms",
     "crates/abstract-cli",
+    "crates/mimir-cli",
 ]
 
 [workspace.package]
