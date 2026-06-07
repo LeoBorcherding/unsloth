@@ -87,8 +87,9 @@ impl Tool for BashTool {
         // Transparent sandbox routing: if a Sandbox handle is in the tool
         // context extensions, run the command inside it instead of on the host.
         #[cfg(feature = "vms")]
-        if let Some(sandbox) =
-            ctx.extensions.get::<std::sync::Arc<dyn cersei_vms::Sandbox>>()
+        if let Some(sandbox) = ctx
+            .extensions
+            .get::<std::sync::Arc<dyn cersei_vms::Sandbox>>()
         {
             let req = cersei_vms::RunRequest::new(input.command.clone())
                 .timeout(std::time::Duration::from_millis(timeout_ms));

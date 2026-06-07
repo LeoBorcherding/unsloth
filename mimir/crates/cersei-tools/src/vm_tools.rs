@@ -17,9 +17,7 @@ use tokio::sync::Mutex as AsyncMutex;
 fn require_sandbox_id(ctx: &ToolContext) -> std::result::Result<SandboxId, ToolResult> {
     match ctx.extensions.get::<Arc<dyn cersei_vms::Sandbox>>() {
         Some(sb) => Ok(sb.id().clone()),
-        None => Err(ToolResult::error(
-            "no active sandbox in this tool context",
-        )),
+        None => Err(ToolResult::error("no active sandbox in this tool context")),
     }
 }
 

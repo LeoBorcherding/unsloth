@@ -174,7 +174,11 @@ fn validate(fm: &SkillFrontmatter) -> Result<(), SkillParseError> {
             "name exceeds {MAX_NAME_LEN} chars"
         )));
     }
-    if !fm.name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+    if !fm
+        .name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
         return Err(SkillParseError::Invalid(
             "name must be ASCII alphanumerics / `-` / `_` only".into(),
         ));
@@ -275,7 +279,8 @@ Steps:
 
     #[test]
     fn rejects_non_kebab_name() {
-        let bad = "---\nname: 'has spaces'\ndescription: d\nversion: 1.0.0\nlicense: MIT\n---\nbody";
+        let bad =
+            "---\nname: 'has spaces'\ndescription: d\nversion: 1.0.0\nlicense: MIT\n---\nbody";
         let err = parse_skill(bad, &PathBuf::from("x.md")).unwrap_err();
         assert!(matches!(err, SkillParseError::Invalid(_)));
     }

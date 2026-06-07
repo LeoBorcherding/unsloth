@@ -171,16 +171,14 @@ impl EmbeddingProvider for GeminiEmbeddings {
                                             );
                                         }
                                         Err(e) => {
-                                            last_err = Some(EmbeddingError::Parse(
-                                                redact_errors(&e),
-                                            ));
+                                            last_err =
+                                                Some(EmbeddingError::Parse(redact_errors(&e)));
                                             continue;
                                         }
                                     }
                                 }
                                 let body_text = resp.text().await.unwrap_or_default();
-                                let retryable =
-                                    status.as_u16() == 429 || status.is_server_error();
+                                let retryable = status.as_u16() == 429 || status.is_server_error();
                                 last_err = Some(EmbeddingError::Api(format!(
                                     "Gemini embedding failed ({status}, {safe_url}): {}",
                                     redact_url_key(&body_text)

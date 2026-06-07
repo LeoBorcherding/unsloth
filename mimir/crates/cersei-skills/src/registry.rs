@@ -55,9 +55,7 @@ impl SkillRegistry {
                 reg.load_dir(&global_dir, RegistrySource::Global);
             }
         }
-        let project_dir = std::env::current_dir()?
-            .join(".cersei")
-            .join("skills");
+        let project_dir = std::env::current_dir()?.join(".cersei").join("skills");
         if project_dir.exists() {
             reg.load_dir(&project_dir, RegistrySource::Project);
         }
@@ -74,10 +72,7 @@ impl SkillRegistry {
             .filter_map(Result::ok)
         {
             if entry.file_type().is_file()
-                && entry
-                    .path()
-                    .file_name()
-                    .is_some_and(|n| n == "SKILL.md")
+                && entry.path().file_name().is_some_and(|n| n == "SKILL.md")
             {
                 self.load_one(entry.path(), source);
             }
