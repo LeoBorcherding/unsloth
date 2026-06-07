@@ -6,7 +6,7 @@ use crossterm::event::KeyEvent;
 pub mod overlay;
 pub mod prompt;
 
-pub use overlay::{LoginField, LoginOverlay, LoginStage, Overlay};
+pub use overlay::{LoginField, LoginOverlay, LoginStage, Overlay, SessionsOverlay};
 pub use prompt::PromptEditor;
 
 const TOOL_OUTPUT_PREVIEW_CHARS: usize = 200;

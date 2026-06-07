@@ -1,0 +1,222 @@
+use ratatui::{
+    buffer::Buffer,
+    layout::Rect,
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, BorderType, Borders, Paragraph, Widget},
+};
+use unicode_width::UnicodeWidthStr;
+
+use crate::state::PromptEditor;
+
+use super::super::{
+    layout::centered_rect,
+    theme::{ACCENT, FIELD_BG, MODAL_BG, MUTED_TEXT, SECONDARY, SUBTLE_TEXT, TEXT, cursor_style},
+};
+
+pub(super) const HEADER_ORNAMENT: char = '╱';
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct DialogLayout {
+    pub modal: Rect,
+    pub header: Rect,
+    pub input: Rect,
+    pub list: Rect,
+    pub footer: Rect,
+}
+
+pub(super) fn dialog_layout(
+    area: Rect,
+    width: u16,
+    height: u16,
+    visible_rows: u16,
+) -> DialogLayout {
+    let modal = centered_rect(area, width, height);
+    let inner = modal_block().inner(modal);
+    let content_x = inner.x.saturating_add(1);
+    let content_width = inner.width.saturating_sub(2);
+
+    DialogLayout {
+        modal,
+        header: Rect::new(content_x, inner.y, content_width, 1),
+        input: Rect::new(content_x, inner.y.saturating_add(2), content_width, 1),
+        list: Rect::new(
+            content_x,
+            inner.y.saturating_add(4),
+            content_width,
+            visible_rows,
+        ),
+        footer: Rect::new(
+            content_x,
+            inner.bottom().saturating_sub(1),
+            content_width,
+            1,
+        ),
+    }
+}
+
+pub(super) fn render_dialog_header(label: &'static str, area: Rect, buf: &mut Buffer) {
+    let mut spans = vec![Span::styled(
+        label,
+        Style::default()
+            .fg(ACCENT)
+            .bg(MODAL_BG)
+            .add_modifier(Modifier::BOLD),
+    )];
+
+    let label_width = UnicodeWidthStr::width(label);
+    let remaining_width = usize::from(area.width).saturating_sub(label_width);
+    if remaining_width > 1 {
+        spans.push(Span::styled(" ", Style::default().bg(MODAL_BG)));
+        spans.extend(header_ornament_spans(remaining_width.saturating_sub(1)));
+    }
+
+    Paragraph::new(Line::from(spans))
+        .style(Style::default().bg(MODAL_BG))
+        .render(area, buf);
+}
+
+pub(super) fn render_field_label(label: &'static str, active: bool, area: Rect, buf: &mut Buffer) {
+    let style = if active {
+        Style::default()
+            .fg(ACCENT)
+            .bg(MODAL_BG)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(MUTED_TEXT).bg(MODAL_BG)
+    };
+    Paragraph::new(Span::styled(label, style)).render(area, buf);
+}
+
+pub(super) fn render_inline_editor(
+    editor: &PromptEditor,
+    area: Rect,
+    cursor_visible: bool,
+    buf: &mut Buffer,
+) {
+    let mut spans = vec![
+        Span::styled("> ", Style::default().fg(ACCENT).bg(MODAL_BG)),
+        Span::styled(editor.text(), Style::default().fg(TEXT).bg(MODAL_BG)),
+    ];
+    if cursor_visible {
+        spans.push(Span::styled(" ", cursor_style()));
+    }
+
+    Paragraph::new(Line::from(spans))
+        .style(Style::default().bg(MODAL_BG))
+        .render(area, buf);
+}
+
+pub(super) fn render_editor(
+    editor: &PromptEditor,
+    area: Rect,
+    active: bool,
+    cursor_visible: bool,
+    placeholder: Option<&str>,
+    buf: &mut Buffer,
+) {
+    buf.set_style(area, Style::default().fg(TEXT).bg(FIELD_BG));
+    Paragraph::new(Span::styled(">", Style::default().fg(ACCENT).bg(FIELD_BG)))
+        .render(Rect::new(area.x.saturating_add(1), area.y, 2, 1), buf);
+    let input_area = Rect::new(
+        area.x.saturating_add(3),
+        area.y,
+        area.width.saturating_sub(4),
+        1,
+    );
+    if editor.is_empty() {
+        render_empty_editor(input_area, active && cursor_visible, placeholder, buf);
+        return;
+    }
+
+    let mut textarea = editor.textarea().clone();
+    textarea.set_style(Style::default().fg(TEXT).bg(FIELD_BG));
+    if !active || !cursor_visible {
+        textarea.set_cursor_style(Style::default().fg(TEXT).bg(FIELD_BG));
+    }
+    (&textarea).render(input_area, buf);
+}
+
+pub(super) fn titled_modal_block(title: &'static str) -> Block<'static> {
+    modal_block().title(title).title_style(
+        Style::default()
+            .fg(SECONDARY)
+            .bg(MODAL_BG)
+            .add_modifier(Modifier::BOLD),
+    )
+}
+
+pub(super) fn modal_block() -> Block<'static> {
+    Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(ACCENT).bg(MODAL_BG))
+        .style(Style::default().fg(TEXT).bg(MODAL_BG))
+}
+
+fn header_ornament_spans(width: usize) -> Vec<Span<'static>> {
+    const GOLD_STOPS: [Color; 4] = [
+        SECONDARY,
+        Color::Rgb(160, 122, 45),
+        Color::Rgb(186, 143, 56),
+        ACCENT,
+    ];
+
+    (0..width)
+        .map(|index| {
+            let color = GOLD_STOPS[index * GOLD_STOPS.len() / width.max(1)];
+            Span::styled(
+                HEADER_ORNAMENT.to_string(),
+                Style::default().fg(color).bg(MODAL_BG),
+            )
+        })
+        .collect()
+}
+
+fn render_empty_editor(
+    area: Rect,
+    cursor_visible: bool,
+    placeholder: Option<&str>,
+    buf: &mut Buffer,
+) {
+    if cursor_visible {
+        Paragraph::new(Span::styled(" ", cursor_style()))
+            .render(Rect::new(area.x, area.y, 1, 1), buf);
+    }
+    if let Some(placeholder) = placeholder {
+        Paragraph::new(Span::styled(
+            placeholder.to_string(),
+            Style::default().fg(SUBTLE_TEXT).bg(FIELD_BG),
+        ))
+        .render(
+            Rect::new(
+                area.x.saturating_add(1),
+                area.y,
+                area.width.saturating_sub(1),
+                1,
+            ),
+            buf,
+        );
+    }
+}
+
+#[cfg(test)]
+pub(in crate::ui::overlays) mod test_support {
+    use ratatui::{buffer::Buffer, layout::Rect};
+
+    pub(in crate::ui::overlays) fn buffer_text(buffer: &Buffer) -> String {
+        buffer
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>()
+    }
+
+    pub(in crate::ui::overlays) fn buffer_row(buffer: &Buffer, area: Rect, y: u16) -> String {
+        let row_start = usize::from(y.saturating_sub(area.y)) * usize::from(area.width);
+        buffer.content[row_start..row_start + usize::from(area.width)]
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>()
+    }
+}

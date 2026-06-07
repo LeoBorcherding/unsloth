@@ -3,6 +3,7 @@ use crate::state::PromptEditor;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandId {
     Login,
+    Sessions,
     Help,
 }
 
@@ -18,6 +19,11 @@ const COMMANDS: &[CommandItem] = &[
         id: CommandId::Login,
         name: "/login",
         description: "connect model provider",
+    },
+    CommandItem {
+        id: CommandId::Sessions,
+        name: "/sessions",
+        description: "browse saved sessions",
     },
     CommandItem {
         id: CommandId::Help,
@@ -122,5 +128,13 @@ mod tests {
 
         assert_eq!(commands.len(), 1);
         assert_eq!(commands[0].id, CommandId::Help);
+    }
+
+    #[test]
+    fn includes_sessions_command() {
+        let commands = filtered_commands("sess");
+
+        assert_eq!(commands.len(), 1);
+        assert_eq!(commands[0].id, CommandId::Sessions);
     }
 }

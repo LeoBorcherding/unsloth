@@ -5,8 +5,8 @@ mod input;
 
 use crate::app::events::{AppEvent, Event, EventHandler};
 use crate::llm::openai_compatible;
-use crate::session::{CerseiSession, SessionConfig, agent};
-use crate::state::{AppState, LoginOverlay, Overlay};
+use crate::session::{CerseiSession, SessionConfig, agent, load_sessions};
+use crate::state::{AppState, LoginOverlay, Overlay, SessionsOverlay};
 use ratatui::DefaultTerminal;
 
 // Mouse wheels tend to emit many events; three rows keeps scrolling responsive without jumping.
@@ -154,6 +154,16 @@ impl App {
         let request_id = self.allocate_login_request_id();
         self.state.overlay = Overlay::Login(Box::new(LoginOverlay::new(request_id)));
         self.state.set_status("Login");
+    }
+
+    fn open_sessions(&mut self) {
+        self.state.overlay = match load_sessions(&self.session_config.dir) {
+            Ok(sessions) => Overlay::Sessions(Box::new(SessionsOverlay::new(sessions))),
+            Err(error) => {
+                Overlay::Sessions(Box::new(SessionsOverlay::with_error(error.to_string())))
+            }
+        };
+        self.state.set_status("Sessions");
     }
 
     fn close_overlay(&mut self) {

@@ -1,5 +1,6 @@
 use crate::commands::CommandPalette;
 use crate::llm::openai_compatible;
+use crate::session::SessionListItem;
 use crate::state::PromptEditor;
 
 #[derive(Debug, Clone, Default)]
@@ -8,11 +9,75 @@ pub enum Overlay {
     None,
     Commands(Box<CommandPalette>),
     Login(Box<LoginOverlay>),
+    Sessions(Box<SessionsOverlay>),
 }
 
 impl Overlay {
     pub const fn is_open(&self) -> bool {
         !matches!(self, Self::None)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SessionsOverlay {
+    pub filter: PromptEditor,
+    pub sessions: Vec<SessionListItem>,
+    pub selected: usize,
+    pub error: Option<String>,
+}
+
+impl SessionsOverlay {
+    pub fn new(sessions: Vec<SessionListItem>) -> Self {
+        Self {
+            filter: PromptEditor::new(),
+            sessions,
+            selected: 0,
+            error: None,
+        }
+    }
+
+    pub fn with_error(error: impl Into<String>) -> Self {
+        Self {
+            error: Some(error.into()),
+            ..Self::new(Vec::new())
+        }
+    }
+
+    pub fn filtered_sessions(&self) -> Vec<&SessionListItem> {
+        let filter = self.filter.text().to_lowercase();
+        self.sessions
+            .iter()
+            .filter(|session| {
+                filter.trim().is_empty()
+                    || session.title.to_lowercase().contains(&filter)
+                    || session.id.to_lowercase().contains(&filter)
+            })
+            .collect()
+    }
+
+    pub fn select_previous(&mut self) {
+        let len = self.filtered_sessions().len();
+        if len == 0 {
+            self.selected = 0;
+        } else if self.selected == 0 {
+            self.selected = len - 1;
+        } else {
+            self.selected -= 1;
+        }
+    }
+
+    pub fn select_next(&mut self) {
+        let len = self.filtered_sessions().len();
+        if len == 0 {
+            self.selected = 0;
+        } else {
+            self.selected = (self.selected + 1) % len;
+        }
+    }
+
+    pub fn clamp_selection(&mut self) {
+        let len = self.filtered_sessions().len();
+        self.selected = self.selected.min(len.saturating_sub(1));
     }
 }
 

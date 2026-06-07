@@ -1,5 +1,5 @@
 use crate::commands::{CommandId, CommandPalette};
-use crate::state::{LoginOverlay, LoginStage, Overlay};
+use crate::state::{LoginOverlay, LoginStage, Overlay, SessionsOverlay};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
 
 use super::events::AppEvent;
@@ -100,6 +100,10 @@ impl App {
                 }
                 LoginStage::Validating => {}
             },
+            Overlay::Sessions(sessions) => {
+                sessions.filter.insert_str(text);
+                sessions.clamp_selection();
+            }
             Overlay::None => self.state.insert_str(text),
         }
         self.state.dirty = true;
@@ -110,6 +114,7 @@ impl App {
             Overlay::None => OverlayAction::None,
             Overlay::Commands(commands) => handle_command_key(commands, key_event),
             Overlay::Login(login) => handle_login_key(login, key_event),
+            Overlay::Sessions(sessions) => handle_sessions_key(sessions, key_event),
         };
 
         match action {
@@ -117,6 +122,7 @@ impl App {
             OverlayAction::Close => self.close_overlay(),
             OverlayAction::OpenCommands => self.open_commands(),
             OverlayAction::OpenLogin => self.open_login(),
+            OverlayAction::OpenSessions => self.open_sessions(),
             OverlayAction::ShowHelp => self.show_help(),
             OverlayAction::SubmitLogin => self.submit_login(),
             OverlayAction::ConnectModel(model) => self.connect_model(model)?,
@@ -131,6 +137,7 @@ enum OverlayAction {
     Close,
     OpenCommands,
     OpenLogin,
+    OpenSessions,
     ShowHelp,
     SubmitLogin,
     ConnectModel(String),
@@ -149,12 +156,33 @@ fn handle_command_key(commands: &mut CommandPalette, key_event: KeyEvent) -> Ove
         }
         KeyCode::Enter => match commands.selected_command().map(|command| command.id) {
             Some(CommandId::Login) => OverlayAction::OpenLogin,
+            Some(CommandId::Sessions) => OverlayAction::OpenSessions,
             Some(CommandId::Help) => OverlayAction::ShowHelp,
             None => OverlayAction::None,
         },
         _ => {
             commands.filter.handle_key(key_event);
             commands.clamp_selection();
+            OverlayAction::None
+        }
+    }
+}
+
+fn handle_sessions_key(sessions: &mut SessionsOverlay, key_event: KeyEvent) -> OverlayAction {
+    match key_event.code {
+        KeyCode::Esc => OverlayAction::OpenCommands,
+        KeyCode::Up => {
+            sessions.select_previous();
+            OverlayAction::None
+        }
+        KeyCode::Down | KeyCode::Tab => {
+            sessions.select_next();
+            OverlayAction::None
+        }
+        KeyCode::Enter => OverlayAction::None,
+        _ => {
+            sessions.filter.handle_key(key_event);
+            sessions.clamp_selection();
             OverlayAction::None
         }
     }

@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 cersei = { workspace = true }
+chrono = { workspace = true }
 crossterm = { version = "0.28.1", features = ["event-stream"] }
 futures = { workspace = true }
 pulldown-cmark = "0.12"
@@ -25,5 +26,8 @@ ratatui-textarea = { version = "0.9.1", default-features = false }
 two-face = { version = "0.5", default-features = false, features = ["syntect-default-onig"] }
 unicode-width = { workspace = true }
 color-eyre = "0.6.3"
+
+[dev-dependencies]
+tempfile = { workspace = true }
 
 # Release profile settings are inherited from the workspace root.

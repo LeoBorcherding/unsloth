@@ -30,14 +30,15 @@ pub(super) fn render_prompt_area(app: &App, area: Rect, buf: &mut Buffer) {
         return;
     }
 
+    let cursor_visible = app.state.cursor_visible && !app.state.overlay.is_open();
     if app.state.prompt.is_empty() {
-        render_empty_prompt(editor_area, app.state.cursor_visible, buf);
+        render_empty_prompt(editor_area, cursor_visible, buf);
         return;
     }
 
     let mut prompt = app.state.prompt.textarea().clone();
     prompt.set_style(prompt_style.fg(TEXT));
-    if !app.state.cursor_visible {
+    if !cursor_visible {
         prompt.set_cursor_style(Style::default().fg(PROMPT_BG).bg(PROMPT_BG));
     }
     (&prompt).render(editor_area, buf);
