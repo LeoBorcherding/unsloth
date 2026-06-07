@@ -1,7 +1,11 @@
 use crate::app::App;
 
 pub mod app;
+pub mod cersei_session;
 pub mod event;
+pub mod highlight;
+pub mod markdown;
+pub mod state;
 pub mod ui;
 
 #[tokio::main]

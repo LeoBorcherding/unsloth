@@ -1,0 +1,142 @@
+use std::fmt;
+use std::sync::Arc;
+
+use cersei::events::AgentEvent;
+use cersei::{Agent, AgentStream};
+use color_eyre::eyre::{Result, eyre};
+
+#[derive(Default)]
+pub struct CerseiSession {
+    agent: Option<Arc<Agent>>,
+    stream: Option<AgentStream>,
+    last_prompt: Option<String>,
+    cancel_requested: bool,
+}
+
+impl CerseiSession {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn attach_agent(&mut self, agent: Arc<Agent>) {
+        self.cancel();
+        self.agent = Some(agent);
+        self.cancel_requested = false;
+    }
+
+    pub fn detach_agent(&mut self) {
+        self.cancel();
+        self.stream = None;
+        self.agent = None;
+        self.last_prompt = None;
+    }
+
+    pub fn has_agent(&self) -> bool {
+        self.agent.is_some()
+    }
+
+    pub fn is_streaming(&self) -> bool {
+        self.stream.is_some()
+    }
+
+    pub fn last_prompt(&self) -> Option<&str> {
+        self.last_prompt.as_deref()
+    }
+
+    pub fn cancel_requested(&self) -> bool {
+        self.cancel_requested
+    }
+
+    pub fn start(&mut self, prompt: &str) -> Result<()> {
+        if self.stream.is_some() {
+            return Err(eyre!("an agent stream is already active"));
+        }
+
+        let agent = self
+            .agent
+            .as_ref()
+            .ok_or_else(|| eyre!("no Cersei agent is attached"))?;
+
+        self.stream = Some(agent.run_stream(prompt));
+        self.last_prompt = Some(prompt.to_string());
+        self.cancel_requested = false;
+        Ok(())
+    }
+
+    pub async fn next_event(&mut self) -> Option<AgentEvent> {
+        let event = match self.stream.as_mut() {
+            Some(stream) => stream.next().await,
+            None => return None,
+        };
+
+        if matches!(
+            event,
+            None | Some(AgentEvent::Complete(_) | AgentEvent::Error(_))
+        ) {
+            self.stream = None;
+        }
+
+        event
+    }
+
+    pub fn cancel(&mut self) {
+        let had_stream = self.stream.is_some();
+        if let Some(agent) = &self.agent {
+            agent.cancel();
+        }
+        if let Some(stream) = &self.stream {
+            stream.cancel();
+        }
+        self.stream = None;
+        self.agent = None;
+        self.cancel_requested = had_stream;
+    }
+}
+
+impl fmt::Debug for CerseiSession {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("CerseiSession")
+            .field("has_agent", &self.has_agent())
+            .field("is_streaming", &self.is_streaming())
+            .field("last_prompt", &self.last_prompt)
+            .field("cancel_requested", &self.cancel_requested)
+            .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_session_has_no_agent_or_stream() {
+        let session = CerseiSession::new();
+
+        assert!(!session.has_agent());
+        assert!(!session.is_streaming());
+        assert_eq!(session.last_prompt(), None);
+    }
+
+    #[test]
+    fn start_without_agent_returns_error() {
+        let mut session = CerseiSession::new();
+
+        let error = session
+            .start("hello")
+            .expect_err("missing agent should error");
+
+        assert!(error.to_string().contains("no Cersei agent is attached"));
+        assert!(!session.is_streaming());
+    }
+
+    #[test]
+    fn cancel_without_stream_is_safe() {
+        let mut session = CerseiSession::new();
+
+        session.cancel();
+
+        assert!(!session.cancel_requested());
+        assert!(!session.is_streaming());
+    }
+}
