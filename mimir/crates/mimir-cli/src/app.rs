@@ -62,6 +62,9 @@ impl App {
                 {
                     self.handle_key_events(key_event)?;
                 }
+                crossterm::event::Event::Paste(text) if !self.state.is_streaming => {
+                    self.state.insert_str(&text);
+                }
                 _ => {}
             },
             Event::App(app_event) => self.handle_app_event(app_event)?,
@@ -111,38 +114,55 @@ impl App {
             (KeyModifiers::CONTROL, KeyCode::Char('c')) if self.state.is_streaming => {
                 self.events.send(AppEvent::Cancel);
             }
-            (KeyModifiers::CONTROL, KeyCode::Char('c')) if self.state.input.is_empty() => {
+            (KeyModifiers::CONTROL, KeyCode::Char('c')) if self.state.input_is_empty() => {
                 self.events.send(AppEvent::Quit);
             }
             (KeyModifiers::CONTROL, KeyCode::Char('c')) => self.state.clear_input(),
             (_, KeyCode::Esc) => self.events.send(AppEvent::Quit),
-            (_, KeyCode::Char('q')) if self.state.input.is_empty() && !self.state.is_streaming => {
+            (_, KeyCode::Char('q')) if self.state.input_is_empty() && !self.state.is_streaming => {
                 self.events.send(AppEvent::Quit);
+            }
+            (modifiers, KeyCode::Enter)
+                if !self.state.is_streaming
+                    && (modifiers.contains(KeyModifiers::ALT)
+                        || modifiers.contains(KeyModifiers::SHIFT)) =>
+            {
+                self.state.insert_prompt_newline();
             }
             (_, KeyCode::Enter) if !self.state.is_streaming => {
                 if let Some(prompt) = self.state.submit_input() {
                     self.events.send(AppEvent::SubmitInput(prompt));
                 }
             }
-            (_, KeyCode::Backspace) if !self.state.is_streaming => self.state.backspace(),
-            (_, KeyCode::Delete) if !self.state.is_streaming => self.state.delete(),
-            (_, KeyCode::Left) if !self.state.is_streaming => self.state.move_left(),
-            (_, KeyCode::Right) if !self.state.is_streaming => self.state.move_right(),
             (_, KeyCode::Up)
-                if !self.state.is_streaming && !self.state.input_history.is_empty() =>
+                if !self.state.is_streaming && self.state.can_browse_input_history() =>
             {
                 self.state.history_previous();
             }
-            (_, KeyCode::Down) if !self.state.is_streaming => self.state.history_next(),
-            (_, KeyCode::Up) => self.state.scroll_up(1),
-            (_, KeyCode::Down) => self.state.scroll_down(1),
-            (_, KeyCode::PageUp) => self.state.scroll_up(10),
-            (_, KeyCode::PageDown) => self.state.scroll_down(10),
-            (_, KeyCode::Home) => self.state.scroll_to_top(),
-            (_, KeyCode::End) => self.state.scroll_to_bottom(),
-            (_, KeyCode::Char(character)) if !self.state.is_streaming => {
-                self.state.insert_char(character);
+            (_, KeyCode::Down)
+                if !self.state.is_streaming && self.state.is_browsing_input_history() =>
+            {
+                self.state.history_next();
             }
+            (_, KeyCode::Up) if self.state.is_streaming || self.state.input_is_empty() => {
+                self.state.scroll_up(1);
+            }
+            (_, KeyCode::Down) if self.state.is_streaming || self.state.input_is_empty() => {
+                self.state.scroll_down(1);
+            }
+            (_, KeyCode::PageUp) if self.state.is_streaming || self.state.input_is_empty() => {
+                self.state.scroll_up(10);
+            }
+            (_, KeyCode::PageDown) if self.state.is_streaming || self.state.input_is_empty() => {
+                self.state.scroll_down(10);
+            }
+            (_, KeyCode::Home) if self.state.is_streaming || self.state.input_is_empty() => {
+                self.state.scroll_to_top();
+            }
+            (_, KeyCode::End) if self.state.is_streaming || self.state.input_is_empty() => {
+                self.state.scroll_to_bottom();
+            }
+            _ if !self.state.is_streaming => self.state.handle_prompt_key(key_event),
             _ => {}
         }
         Ok(())
@@ -194,5 +214,42 @@ mod tests {
             Event::App(AppEvent::SubmitInput(prompt)) => assert_eq!(prompt, "hello agent"),
             event => panic!("expected submit app event, got {event:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn modified_enter_inserts_prompt_newline() {
+        let mut app = App::new_with_events(EventHandler::new_for_test());
+        app.state.insert_str("first");
+
+        app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT))
+            .unwrap();
+        app.state.insert_str("second");
+
+        assert_eq!(app.state.prompt.text(), "first\nsecond");
+    }
+
+    #[tokio::test]
+    async fn up_keeps_non_empty_multiline_prompt_in_editor() {
+        let mut app = App::new_with_events(EventHandler::new_for_test());
+        app.state.insert_str("history");
+        app.state.submit_input();
+        app.state.insert_str("draft");
+
+        app.handle_key_events(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE))
+            .unwrap();
+
+        assert_eq!(app.state.prompt.text(), "draft");
+    }
+
+    #[tokio::test]
+    async fn paste_inserts_multiline_prompt_text() {
+        let mut app = App::new_with_events(EventHandler::new_for_test());
+
+        app.handle_event(Event::Crossterm(crossterm::event::Event::Paste(
+            "first\nsecond".to_string(),
+        )))
+        .unwrap();
+
+        assert_eq!(app.state.prompt.text(), "first\nsecond");
     }
 }

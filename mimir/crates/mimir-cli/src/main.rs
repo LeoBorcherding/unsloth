@@ -5,6 +5,7 @@ pub mod cersei_session;
 pub mod event;
 pub mod highlight;
 pub mod markdown;
+pub mod prompt;
 pub mod state;
 pub mod ui;
 

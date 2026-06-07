@@ -1,6 +1,9 @@
 use std::time::Duration;
 
 use cersei::events::AgentEvent;
+use crossterm::event::KeyEvent;
+
+use crate::prompt::PromptEditor;
 
 const TOOL_OUTPUT_PREVIEW_CHARS: usize = 200;
 const TOOL_INPUT_PREVIEW_CHARS: usize = 80;
@@ -43,10 +46,7 @@ pub struct AppState {
     pub streaming_text: String,
     pub streaming_thinking: String,
     pub active_tools: Vec<ToolCall>,
-    pub input: String,
-    pub cursor_pos: usize,
-    pub input_history: Vec<String>,
-    pub history_index: Option<usize>,
+    pub prompt: PromptEditor,
     pub is_streaming: bool,
     pub status: String,
     pub input_tokens: u64,
@@ -69,10 +69,7 @@ impl AppState {
             streaming_text: String::new(),
             streaming_thinking: String::new(),
             active_tools: Vec::new(),
-            input: String::new(),
-            cursor_pos: 0,
-            input_history: Vec::new(),
-            history_index: None,
+            prompt: PromptEditor::new(),
             is_streaming: false,
             status: "Ready".to_string(),
             input_tokens: 0,
@@ -293,92 +290,51 @@ impl AppState {
         self.dirty = true;
     }
 
-    pub fn insert_char(&mut self, ch: char) {
-        self.input.insert(self.cursor_pos, ch);
-        self.cursor_pos += ch.len_utf8();
+    pub fn input_is_empty(&self) -> bool {
+        self.prompt.is_empty()
+    }
+
+    pub fn is_browsing_input_history(&self) -> bool {
+        self.prompt.is_browsing_history()
+    }
+
+    pub fn can_browse_input_history(&self) -> bool {
+        self.prompt.can_browse_history()
+    }
+
+    pub fn handle_prompt_key(&mut self, key_event: KeyEvent) {
+        self.prompt.handle_key(key_event);
+        self.dirty = true;
+    }
+
+    pub fn insert_prompt_newline(&mut self) {
+        self.prompt.insert_newline();
         self.dirty = true;
     }
 
     pub fn insert_str(&mut self, text: &str) {
-        self.input.insert_str(self.cursor_pos, text);
-        self.cursor_pos += text.len();
-        self.dirty = true;
-    }
-
-    pub fn backspace(&mut self) {
-        if self.cursor_pos == 0 {
-            return;
-        }
-        let previous = previous_boundary(&self.input, self.cursor_pos);
-        self.input.drain(previous..self.cursor_pos);
-        self.cursor_pos = previous;
-        self.dirty = true;
-    }
-
-    pub fn delete(&mut self) {
-        if self.cursor_pos >= self.input.len() {
-            return;
-        }
-        let next = next_boundary(&self.input, self.cursor_pos);
-        self.input.drain(self.cursor_pos..next);
-        self.dirty = true;
-    }
-
-    pub fn move_left(&mut self) {
-        self.cursor_pos = previous_boundary(&self.input, self.cursor_pos);
-        self.dirty = true;
-    }
-
-    pub fn move_right(&mut self) {
-        self.cursor_pos = next_boundary(&self.input, self.cursor_pos);
+        self.prompt.insert_str(text);
         self.dirty = true;
     }
 
     pub fn clear_input(&mut self) {
-        self.input.clear();
-        self.cursor_pos = 0;
-        self.history_index = None;
+        self.prompt.clear();
         self.dirty = true;
     }
 
     pub fn submit_input(&mut self) -> Option<String> {
-        let submitted = self.input.trim().to_string();
-        self.clear_input();
-        if submitted.is_empty() {
-            return None;
-        }
-        self.input_history.push(submitted.clone());
-        Some(submitted)
+        let submitted = self.prompt.submit();
+        self.dirty = true;
+        submitted
     }
 
     pub fn history_previous(&mut self) {
-        if self.input_history.is_empty() {
-            return;
-        }
-        let index = self
-            .history_index
-            .map(|index| index.saturating_sub(1))
-            .unwrap_or(self.input_history.len() - 1);
-        self.history_index = Some(index);
-        self.input = self.input_history[index].clone();
-        self.cursor_pos = self.input.len();
+        self.prompt.history_previous();
         self.dirty = true;
     }
 
     pub fn history_next(&mut self) {
-        let Some(index) = self.history_index else {
-            return;
-        };
-        if index + 1 < self.input_history.len() {
-            let next = index + 1;
-            self.history_index = Some(next);
-            self.input = self.input_history[next].clone();
-            self.cursor_pos = self.input.len();
-        } else {
-            self.history_index = None;
-            self.input.clear();
-            self.cursor_pos = 0;
-        }
+        self.prompt.history_next();
         self.dirty = true;
     }
 
@@ -453,28 +409,6 @@ fn truncate_chars(value: &str, max_chars: usize) -> String {
     value.chars().take(max_chars).collect()
 }
 
-fn previous_boundary(value: &str, cursor: usize) -> usize {
-    if cursor == 0 {
-        return 0;
-    }
-    value[..cursor]
-        .char_indices()
-        .last()
-        .map(|(index, _)| index)
-        .unwrap_or(0)
-}
-
-fn next_boundary(value: &str, cursor: usize) -> usize {
-    if cursor >= value.len() {
-        return value.len();
-    }
-    value[cursor..]
-        .char_indices()
-        .nth(1)
-        .map(|(offset, _)| cursor + offset)
-        .unwrap_or(value.len())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -543,16 +477,12 @@ mod tests {
     }
 
     #[test]
-    fn input_editing_respects_utf8_boundaries() {
+    fn prompt_input_accepts_utf8_text() {
         let mut state = AppState::new();
 
-        state.insert_char('a');
-        state.insert_char('é');
-        state.move_left();
-        state.backspace();
+        state.insert_str("aé");
 
-        assert_eq!(state.input, "é");
-        assert_eq!(state.cursor_pos, 0);
+        assert_eq!(state.prompt.text(), "aé");
     }
 
     #[test]
@@ -563,8 +493,8 @@ mod tests {
         let submitted = state.submit_input();
 
         assert_eq!(submitted.as_deref(), Some("hello agent"));
-        assert!(state.input.is_empty());
-        assert_eq!(state.input_history, vec!["hello agent"]);
+        assert!(state.input_is_empty());
+        assert_eq!(state.prompt.history(), ["hello agent"]);
     }
 
     #[test]

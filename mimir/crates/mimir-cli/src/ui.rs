@@ -10,12 +10,29 @@ use crate::app::App;
 use crate::markdown;
 use crate::state::{ToolCall, ToolStatus, TurnRole};
 
+const PROMPT_GUTTER_WIDTH: u16 = 2;
+const PROMPT_HEIGHT: u16 = 3;
+
+const APP_BG: Color = Color::Rgb(46, 52, 64);
+const SURFACE_BG: Color = Color::Rgb(46, 52, 64);
+const PROMPT_BG: Color = Color::Rgb(59, 66, 82);
+const TEXT: Color = Color::Rgb(236, 239, 244);
+const MUTED_TEXT: Color = Color::Rgb(216, 222, 233);
+const SUBTLE_TEXT: Color = Color::Rgb(76, 86, 106);
+const ACCENT: Color = Color::Rgb(136, 192, 208);
+const SECONDARY: Color = Color::Rgb(129, 161, 193);
+const ERROR: Color = Color::Rgb(191, 97, 106);
+const WARNING: Color = Color::Rgb(235, 203, 139);
+const SUCCESS: Color = Color::Rgb(163, 190, 140);
+
 impl Widget for &App {
     fn render(self, area: Rect, buf: &mut Buffer) {
+        buf.set_style(area, Style::default().fg(TEXT).bg(APP_BG));
+
         let chunks = Layout::vertical([
             Constraint::Min(1),
             Constraint::Length(1),
-            Constraint::Length(3),
+            Constraint::Length(PROMPT_HEIGHT),
         ])
         .split(area);
         let messages_area = chunks[0];
@@ -36,8 +53,11 @@ impl Widget for &App {
                     .title("mimir")
                     .title_alignment(ratatui::layout::Alignment::Center)
                     .borders(Borders::ALL)
-                    .border_type(BorderType::Rounded),
+                    .border_type(BorderType::Rounded)
+                    .border_style(Style::default().fg(SUBTLE_TEXT))
+                    .title_style(Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
             )
+            .style(Style::default().fg(TEXT).bg(SURFACE_BG))
             .wrap(Wrap { trim: false })
             .scroll((scroll_offset, 0))
             .render(messages_area, buf);
@@ -52,19 +72,53 @@ impl Widget for &App {
             self.state.cost_usd,
         );
         Paragraph::new(status)
-            .style(Style::default().fg(Color::DarkGray))
+            .style(Style::default().fg(MUTED_TEXT).bg(APP_BG))
             .render(status_area, buf);
 
-        let input = if self.state.is_streaming {
-            "Ctrl-C to cancel".to_string()
-        } else {
-            format!("> {}", self.state.input)
-        };
-        Paragraph::new(input)
-            .block(Block::default().borders(Borders::ALL).title("input"))
-            .wrap(Wrap { trim: false })
-            .render(input_area, buf);
+        render_prompt_area(self, input_area, buf);
     }
+}
+
+fn render_prompt_area(app: &App, area: Rect, buf: &mut Buffer) {
+    let prompt_style = prompt_style();
+    buf.set_style(area, prompt_style);
+
+    let (marker_y, editor_area) = prompt_layout(area, app.state.prompt.line_count());
+    Paragraph::new(Span::styled(">", prompt_marker_style()))
+        .render(Rect::new(area.x, marker_y, PROMPT_GUTTER_WIDTH, 1), buf);
+
+    if app.state.is_streaming {
+        Paragraph::new(Span::styled("Ctrl-C to cancel", prompt_style)).render(editor_area, buf);
+        return;
+    }
+
+    let mut prompt = app.state.prompt.textarea().clone();
+    prompt.set_style(prompt_style);
+    (&prompt).render(editor_area, buf);
+}
+
+fn prompt_layout(area: Rect, line_count: usize) -> (u16, Rect) {
+    let visible_height = line_count.max(1).min(usize::from(area.height)) as u16;
+    let y = area.y + area.height.saturating_sub(visible_height) / 2;
+    let marker_y = area.y + area.height.saturating_sub(1) / 2;
+    let editor_area = Rect::new(
+        area.x.saturating_add(PROMPT_GUTTER_WIDTH),
+        y,
+        area.width.saturating_sub(PROMPT_GUTTER_WIDTH),
+        visible_height,
+    );
+    (marker_y, editor_area)
+}
+
+fn prompt_style() -> Style {
+    Style::default().fg(TEXT).bg(PROMPT_BG)
+}
+
+fn prompt_marker_style() -> Style {
+    Style::default()
+        .fg(ACCENT)
+        .bg(PROMPT_BG)
+        .add_modifier(Modifier::BOLD)
 }
 
 fn effective_scroll_offset(
@@ -92,22 +146,16 @@ fn conversation_lines(app: &App, width: u16) -> Vec<Line<'static>> {
     if app.state.turns.is_empty() && !app.state.is_streaming {
         lines.push(Line::from(Span::styled(
             "No conversation yet. Type a prompt and press Enter.",
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(MUTED_TEXT),
         )));
         return lines;
     }
 
     for turn in &app.state.turns {
         let style = match turn.role {
-            TurnRole::User => Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-            TurnRole::Assistant => Style::default()
-                .fg(Color::Green)
-                .add_modifier(Modifier::BOLD),
-            TurnRole::System => Style::default()
-                .fg(Color::Yellow)
-                .add_modifier(Modifier::BOLD),
+            TurnRole::User => Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+            TurnRole::Assistant => Style::default().fg(TEXT).add_modifier(Modifier::BOLD),
+            TurnRole::System => Style::default().fg(WARNING).add_modifier(Modifier::BOLD),
         };
         lines.push(Line::from(Span::styled(role_label(turn.role), style)));
         push_markdown(&mut lines, &turn.content, width);
@@ -124,7 +172,7 @@ fn conversation_lines(app: &App, width: u16) -> Vec<Line<'static>> {
         if !app.state.streaming_thinking.is_empty() {
             lines.push(Line::from(Span::styled(
                 "  thinking...",
-                Style::default().fg(Color::Magenta),
+                Style::default().fg(SECONDARY),
             )));
         }
         push_markdown(&mut lines, &app.state.streaming_text, width);
@@ -159,9 +207,9 @@ fn tool_line(tool: &ToolCall) -> Line<'static> {
         ToolStatus::Error => "✗",
     };
     let style = match tool.status {
-        ToolStatus::Running => Style::default().fg(Color::Blue),
-        ToolStatus::Done => Style::default().fg(Color::Green),
-        ToolStatus::Error => Style::default().fg(Color::Red),
+        ToolStatus::Running => Style::default().fg(SECONDARY),
+        ToolStatus::Done => Style::default().fg(SUCCESS),
+        ToolStatus::Error => Style::default().fg(ERROR),
     };
     let suffix = tool
         .output_preview
@@ -192,5 +240,35 @@ mod tests {
     #[test]
     fn top_offset_scroll_clamps_to_bottom_offset() {
         assert_eq!(effective_scroll_offset(20, 5, false, None, u16::MAX), 15);
+    }
+
+    #[test]
+    fn prompt_layout_centers_single_line() {
+        let area = Rect::new(0, 10, 80, 3);
+
+        let (marker_y, editor_area) = prompt_layout(area, 1);
+
+        assert_eq!(marker_y, 11);
+        assert_eq!(editor_area, Rect::new(2, 11, 78, 1));
+    }
+
+    #[test]
+    fn prompt_layout_expands_multiline_within_bounds() {
+        let area = Rect::new(4, 10, 80, 3);
+
+        let (marker_y, editor_area) = prompt_layout(area, 3);
+
+        assert_eq!(marker_y, 11);
+        assert_eq!(editor_area, Rect::new(6, 10, 78, 3));
+    }
+
+    #[test]
+    fn prompt_layout_reserves_left_gutter() {
+        let area = Rect::new(7, 0, 20, 3);
+
+        let (_, editor_area) = prompt_layout(area, 1);
+
+        assert_eq!(editor_area.x, 9);
+        assert_eq!(editor_area.width, 18);
     }
 }
