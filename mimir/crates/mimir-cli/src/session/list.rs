@@ -1,6 +1,8 @@
 use std::cmp::Reverse;
-use std::fs;
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use cersei::prelude::{Message, Role};
 use chrono::{DateTime, Utc};
@@ -75,30 +77,30 @@ fn load_session(path: &Path) -> color_eyre::Result<Option<SessionListItem>> {
         return Ok(None);
     };
 
-    let content = fs::read_to_string(path)?;
     let mut title = None;
     let mut updated_at = None;
 
-    for line in content.lines().filter(|line| !line.trim().is_empty()) {
-        let Ok(entry) = serde_json::from_str::<MessageLine>(line) else {
+    let file = File::open(path)?;
+    for line in BufReader::new(file)
+        .lines()
+        .map_while(Result::ok)
+        .filter(|line| !line.trim().is_empty())
+    {
+        let Ok(entry) = serde_json::from_str::<MessageLine>(&line) else {
             continue;
         };
-        if entry.entry_type != "message" {
-            continue;
-        }
-
-        if let Some(timestamp) = entry
-            .timestamp
-            .and_then(|timestamp| parse_timestamp(&timestamp))
-        {
+        if let Some(timestamp) = entry.timestamp.as_deref().and_then(parse_timestamp) {
             updated_at = Some(timestamp);
         }
-        if title.is_none() {
+
+        if entry.entry_type == "message" && title.is_none() {
             title = entry.message.and_then(first_user_text);
         }
     }
 
-    let updated_at = updated_at.unwrap_or_else(Utc::now);
+    let updated_at = updated_at
+        .or_else(|| modified_at(path))
+        .unwrap_or_else(epoch);
     Ok(Some(SessionListItem {
         id,
         path: path.to_path_buf(),
@@ -120,6 +122,17 @@ fn parse_timestamp(timestamp: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(timestamp)
         .ok()
         .map(|timestamp| timestamp.with_timezone(&Utc))
+}
+
+fn modified_at(path: &Path) -> Option<DateTime<Utc>> {
+    fs::metadata(path)
+        .ok()
+        .and_then(|metadata| metadata.modified().ok())
+        .map(DateTime::<Utc>::from)
+}
+
+fn epoch() -> DateTime<Utc> {
+    DateTime::<Utc>::from(SystemTime::UNIX_EPOCH)
 }
 
 fn collapse_whitespace(text: &str) -> String {
@@ -167,6 +180,29 @@ mod tests {
 
         assert_eq!(sessions[0].id, "newer");
         assert_eq!(sessions[1].id, "older");
+    }
+
+    #[test]
+    fn header_timestamp_is_used_without_messages() {
+        let tempdir = tempfile::tempdir().expect("tempdir should be created");
+        fs::write(
+            tempdir.path().join("header-only.jsonl"),
+            r#"{"type":"session","version":3,"id":"header-only","timestamp":"2026-06-08T10:00:00Z","cwd":"/tmp"}"#,
+        )
+        .expect("session file should be written");
+
+        let session = load_session(&tempdir.path().join("header-only.jsonl"))
+            .expect("session should load")
+            .expect("session should be present");
+
+        assert_eq!(session.id, "header-only");
+        assert_eq!(session.title, "Untitled session");
+        assert_eq!(
+            session.updated_at,
+            DateTime::parse_from_rfc3339("2026-06-08T10:00:00Z")
+                .expect("timestamp should parse")
+                .with_timezone(&Utc)
+        );
     }
 
     #[test]

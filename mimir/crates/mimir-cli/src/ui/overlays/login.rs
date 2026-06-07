@@ -1,7 +1,7 @@
 use ratatui::{
     buffer::Buffer,
     layout::{Alignment, Rect},
-    style::{Modifier, Style},
+    style::Style,
     text::{Line, Span},
     widgets::{Clear, Paragraph, Widget},
 };
@@ -13,9 +13,12 @@ use crate::{
 
 use super::super::{
     layout::{centered_rect, pad_to_width},
-    theme::{APP_BG, ERROR, HIGHLIGHT_BG, MODAL_BG, SUBTLE_TEXT, TEXT},
+    theme::{ERROR, MODAL_BG, SUBTLE_TEXT, TEXT},
 };
-use super::shell::{render_editor, render_field_label, render_inline_editor, titled_modal_block};
+use super::shell::{
+    empty_list_line, render_editor, render_field_label, render_inline_editor, selectable_row_style,
+    titled_modal_block, visible_list_start,
+};
 
 pub(super) fn render_login_overlay(
     login: &LoginOverlay,
@@ -155,31 +158,20 @@ fn render_model_picker(login: &LoginOverlay, area: Rect, cursor_visible: bool, b
 
 fn model_lines(models: &[&str], selected: usize, row_width: u16) -> Vec<Line<'static>> {
     if models.is_empty() {
-        return vec![Line::from(Span::styled(
-            pad_to_width("No models found".to_string(), row_width),
-            Style::default().fg(SUBTLE_TEXT).bg(MODAL_BG),
-        ))];
+        return vec![empty_list_line("No models found", row_width)];
     }
 
     let visible_rows = 7;
-    let start = selected.saturating_sub(visible_rows - 1);
+    let start = visible_list_start(selected, visible_rows);
     models
         .iter()
         .enumerate()
         .skip(start)
         .take(visible_rows)
         .map(|(index, model)| {
-            let style = if index == selected {
-                Style::default()
-                    .fg(APP_BG)
-                    .bg(HIGHLIGHT_BG)
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(TEXT).bg(MODAL_BG)
-            };
             Line::from(Span::styled(
                 pad_to_width((*model).to_string(), row_width),
-                style,
+                selectable_row_style(index == selected),
             ))
         })
         .collect()

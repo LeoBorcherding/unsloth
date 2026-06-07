@@ -10,8 +10,11 @@ use unicode_width::UnicodeWidthStr;
 use crate::state::PromptEditor;
 
 use super::super::{
-    layout::centered_rect,
-    theme::{ACCENT, FIELD_BG, MODAL_BG, MUTED_TEXT, SECONDARY, SUBTLE_TEXT, TEXT, cursor_style},
+    layout::{centered_rect, pad_to_width},
+    theme::{
+        ACCENT, APP_BG, FIELD_BG, HIGHLIGHT_BG, MODAL_BG, MUTED_TEXT, SECONDARY, SUBTLE_TEXT, TEXT,
+        cursor_style,
+    },
 };
 
 pub(super) const HEADER_ORNAMENT: char = '╱';
@@ -152,6 +155,41 @@ pub(super) fn modal_block() -> Block<'static> {
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(ACCENT).bg(MODAL_BG))
         .style(Style::default().fg(TEXT).bg(MODAL_BG))
+}
+
+pub(super) fn empty_list_line(message: &str, row_width: u16) -> Line<'static> {
+    Line::from(Span::styled(
+        pad_to_width(message.to_string(), row_width),
+        Style::default().fg(SUBTLE_TEXT).bg(MODAL_BG),
+    ))
+}
+
+pub(super) fn selectable_row_style(selected: bool) -> Style {
+    if selected {
+        Style::default()
+            .fg(APP_BG)
+            .bg(HIGHLIGHT_BG)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(TEXT).bg(MODAL_BG)
+    }
+}
+
+pub(super) const fn visible_list_start(selected: usize, visible_rows: usize) -> usize {
+    crate::state::selection::visible_start(selected, visible_rows)
+}
+
+pub(super) fn justify_between(left: &str, right: &str, row_width: u16) -> String {
+    let width = usize::from(row_width);
+    let left_width = UnicodeWidthStr::width(left);
+    let right_width = UnicodeWidthStr::width(right);
+
+    if left_width + right_width >= width {
+        return pad_to_width(format!("{left} {right}"), row_width);
+    }
+
+    let gap = width.saturating_sub(left_width + right_width);
+    format!("{left}{}{right}", " ".repeat(gap))
 }
 
 fn header_ornament_spans(width: usize) -> Vec<Span<'static>> {

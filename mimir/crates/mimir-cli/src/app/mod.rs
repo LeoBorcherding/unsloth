@@ -5,7 +5,9 @@ mod input;
 
 use crate::app::events::{AppEvent, Event, EventHandler};
 use crate::llm::openai_compatible;
-use crate::session::{CerseiSession, SessionConfig, agent, load_sessions};
+use crate::session::{
+    CerseiSession, SessionConfig, SessionListItem, agent, load_messages, load_sessions,
+};
 use crate::state::{AppState, LoginOverlay, Overlay, SessionsOverlay};
 use ratatui::DefaultTerminal;
 
@@ -19,9 +21,16 @@ pub struct App {
     pub state: AppState,
     pub session: CerseiSession,
     session_config: SessionConfig,
+    connected_provider: Option<ConnectedProvider>,
     pub events: EventHandler,
     next_login_request_id: u64,
     cursor_blink_ticks: u8,
+}
+
+#[derive(Debug, Clone)]
+struct ConnectedProvider {
+    credentials: openai_compatible::Credentials,
+    model: String,
 }
 
 impl App {
@@ -30,6 +39,7 @@ impl App {
             state: AppState::new(),
             session: CerseiSession::new(),
             session_config: SessionConfig::new(),
+            connected_provider: None,
             events: EventHandler::new(),
             next_login_request_id: 1,
             cursor_blink_ticks: 0,
@@ -42,6 +52,20 @@ impl App {
             state: AppState::new(),
             session: CerseiSession::new(),
             session_config: SessionConfig::new(),
+            connected_provider: None,
+            events,
+            next_login_request_id: 1,
+            cursor_blink_ticks: 0,
+        }
+    }
+
+    #[cfg(test)]
+    fn new_with_session_config(events: EventHandler, session_config: SessionConfig) -> Self {
+        Self {
+            state: AppState::new(),
+            session: CerseiSession::new(),
+            session_config,
+            connected_provider: None,
             events,
             next_login_request_id: 1,
             cursor_blink_ticks: 0,
@@ -58,14 +82,14 @@ impl App {
 
             if self.session.is_streaming() {
                 match self.next_streaming_action().await? {
-                    StreamingAction::Event(event) => self.handle_event(event)?,
+                    StreamingAction::Event(event) => self.handle_event(event).await?,
                     StreamingAction::Agent(event) => {
                         self.handle_agent_event(event.map(|event| *event));
                     }
                 }
             } else {
                 let event = self.events.next().await?;
-                self.handle_event(event)?;
+                self.handle_event(event).await?;
             }
         }
         Ok(())
@@ -84,14 +108,18 @@ impl App {
         }
     }
 
-    fn handle_event(&mut self, event: Event) -> color_eyre::Result<()> {
+    #[expect(
+        clippy::future_not_send,
+        reason = "the TUI event handler owns non-Send Ratatui state on the main task"
+    )]
+    async fn handle_event(&mut self, event: Event) -> color_eyre::Result<()> {
         match event {
             Event::Tick => self.tick(),
             Event::Crossterm(event) => match event {
                 crossterm::event::Event::Key(key_event)
                     if key_event.kind == crossterm::event::KeyEventKind::Press =>
                 {
-                    self.handle_key_events(key_event)?;
+                    self.handle_key_events(key_event).await?;
                 }
                 crossterm::event::Event::Paste(text) if !self.state.is_streaming => {
                     self.handle_paste(&text);
@@ -233,12 +261,40 @@ impl App {
             _ => return Ok(()),
         };
 
-        let agent = agent::build_agent(credentials, &model, &self.session_config)?;
+        let agent = agent::build_agent(&credentials, &model, &self.session_config)?;
 
         self.session.attach_agent(Arc::new(agent));
+        self.connected_provider = Some(ConnectedProvider {
+            credentials,
+            model: model.clone(),
+        });
         self.state.overlay = Overlay::None;
         self.state
             .set_status(format!("Connected · openai-compatible/{model}"));
+        Ok(())
+    }
+
+    #[expect(
+        clippy::future_not_send,
+        reason = "session resume mutates non-Send TUI state on the main task"
+    )]
+    async fn resume_session(&mut self, session: SessionListItem) -> color_eyre::Result<()> {
+        self.session.cancel();
+        self.session_config.id = session.id;
+        let messages = load_messages(&self.session_config).await?;
+        self.state.replace_history(messages);
+
+        let status = if let Some(provider) = &self.connected_provider {
+            let agent =
+                agent::build_agent(&provider.credentials, &provider.model, &self.session_config)?;
+            self.session.attach_agent(Arc::new(agent));
+            "Session resumed"
+        } else {
+            "Session selected · connect a model"
+        };
+
+        self.state.overlay = Overlay::None;
+        self.state.set_status(status);
         Ok(())
     }
 
@@ -271,7 +327,10 @@ enum StreamingAction {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cersei::prelude::Message;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEventKind};
+    use serde_json::json;
+    use std::path::PathBuf;
 
     #[tokio::test]
     async fn ctrl_c_while_streaming_queues_cancel() {
@@ -279,6 +338,7 @@ mod tests {
         app.state.begin_stream();
 
         app.handle_key_events(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL))
+            .await
             .unwrap();
 
         match app.events.next().await.unwrap() {
@@ -293,6 +353,7 @@ mod tests {
         app.state.insert_str("hello agent");
 
         app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .await
             .unwrap();
 
         match app.events.next().await.unwrap() {
@@ -306,6 +367,7 @@ mod tests {
         let mut app = App::new_with_events(EventHandler::new_for_test());
 
         app.handle_key_events(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE))
+            .await
             .unwrap();
 
         assert!(matches!(app.state.overlay, Overlay::Commands(_)));
@@ -318,6 +380,7 @@ mod tests {
         app.open_commands();
 
         app.handle_key_events(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+            .await
             .unwrap();
 
         assert!(matches!(app.state.overlay, Overlay::None));
@@ -329,6 +392,7 @@ mod tests {
         app.state.insert_str("first");
 
         app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT))
+            .await
             .unwrap();
         app.state.insert_str("second");
 
@@ -341,6 +405,7 @@ mod tests {
         app.state.insert_str("draft");
 
         app.handle_key_events(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL))
+            .await
             .unwrap();
 
         assert!(app.state.prompt.is_empty());
@@ -354,6 +419,7 @@ mod tests {
         app.state.insert_str("draft");
 
         app.handle_key_events(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE))
+            .await
             .unwrap();
 
         assert_eq!(app.state.prompt.text(), "draft");
@@ -365,6 +431,7 @@ mod tests {
         app.state.insert_str("draft");
 
         app.handle_key_events(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE))
+            .await
             .unwrap();
 
         assert_eq!(app.state.prompt.text(), "draft");
@@ -424,8 +491,76 @@ mod tests {
         app.handle_event(Event::Crossterm(crossterm::event::Event::Paste(
             "first\nsecond".to_string(),
         )))
+        .await
         .unwrap();
 
         assert_eq!(app.state.prompt.text(), "first\nsecond");
+    }
+
+    #[tokio::test]
+    async fn enter_on_session_resumes_active_parent_path() {
+        let tempdir = tempfile::tempdir().expect("tempdir should be created");
+        let session_config = SessionConfig {
+            id: "fresh-session".to_string(),
+            dir: tempdir.path().to_path_buf(),
+            cwd: PathBuf::from("/workspace/app"),
+        };
+        let content = [
+            json!({
+                "type": "session",
+                "version": 3,
+                "id": "session-a",
+                "timestamp": "2026-06-08T10:00:00Z",
+                "cwd": "/workspace/app"
+            }),
+            json!({
+                "type": "message",
+                "id": "root",
+                "parentId": null,
+                "timestamp": "2026-06-08T10:01:00Z",
+                "message": Message::user("root prompt")
+            }),
+            json!({
+                "type": "message",
+                "id": "old-leaf",
+                "parentId": "root",
+                "timestamp": "2026-06-08T10:02:00Z",
+                "message": Message::assistant("old answer")
+            }),
+            json!({
+                "type": "message",
+                "id": "new-leaf",
+                "parentId": "root",
+                "timestamp": "2026-06-08T10:03:00Z",
+                "message": Message::assistant("new answer")
+            }),
+        ]
+        .into_iter()
+        .map(|value| value.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+        std::fs::write(
+            tempdir.path().join("session-a.jsonl"),
+            format!("{content}\n"),
+        )
+        .expect("session file should be written");
+
+        let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+        app.open_sessions();
+
+        app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .await
+            .unwrap();
+
+        assert_eq!(app.session_config.id, "session-a");
+        assert!(matches!(app.state.overlay, Overlay::None));
+        let contents = app
+            .state
+            .turns
+            .iter()
+            .map(|turn| turn.content.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(contents, ["root prompt", "new answer"]);
+        assert_eq!(app.state.status, "Session selected · connect a model");
     }
 }

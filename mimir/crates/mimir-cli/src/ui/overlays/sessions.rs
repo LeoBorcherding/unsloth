@@ -1,7 +1,7 @@
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
-    style::{Modifier, Style},
+    style::Style,
     text::{Line, Span},
     widgets::{Clear, Paragraph, Widget},
 };
@@ -14,10 +14,11 @@ use crate::{
 
 use super::super::{
     layout::pad_to_width,
-    theme::{APP_BG, ERROR, HIGHLIGHT_BG, MODAL_BG, SUBTLE_TEXT, TEXT},
+    theme::{ERROR, MODAL_BG, SUBTLE_TEXT, TEXT},
 };
 use super::shell::{
-    DialogLayout, dialog_layout, modal_block, render_dialog_header, render_inline_editor,
+    DialogLayout, dialog_layout, empty_list_line, justify_between, modal_block,
+    render_dialog_header, render_inline_editor, selectable_row_style, visible_list_start,
 };
 
 const SESSIONS_DIALOG_WIDTH: u16 = 64;
@@ -51,7 +52,7 @@ pub(super) fn render_sessions_overlay(
         .render(layout.list, buf);
 
     Paragraph::new(Span::styled(
-        "↑/↓ choose · type filter · esc back",
+        "↑/↓ choose · enter resume · esc back",
         Style::default().fg(SUBTLE_TEXT).bg(MODAL_BG),
     ))
     .render(layout.footer, buf);
@@ -80,14 +81,11 @@ fn session_lines(
     }
 
     if sessions.is_empty() {
-        return vec![Line::from(Span::styled(
-            pad_to_width("No sessions found".to_string(), row_width),
-            Style::default().fg(SUBTLE_TEXT).bg(MODAL_BG),
-        ))];
+        return vec![empty_list_line("No sessions found", row_width)];
     }
 
     let visible_rows = usize::from(SESSIONS_VISIBLE_ROWS);
-    let start = selected.saturating_sub(visible_rows.saturating_sub(1));
+    let start = visible_list_start(selected, visible_rows);
     let now = chrono::Utc::now();
     sessions
         .iter()
@@ -95,17 +93,9 @@ fn session_lines(
         .skip(start)
         .take(visible_rows)
         .map(|(index, session)| {
-            let style = if index == selected {
-                Style::default()
-                    .fg(APP_BG)
-                    .bg(HIGHLIGHT_BG)
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(TEXT).bg(MODAL_BG)
-            };
             Line::from(Span::styled(
                 session_row_text(session, now, row_width),
-                style,
+                selectable_row_style(index == selected),
             ))
         })
         .collect()
@@ -125,9 +115,7 @@ fn session_row_text(
 
     let title_width = width.saturating_sub(time_width).saturating_sub(2);
     let title = truncate_to_width(&session.title, title_width);
-    let visible_title_width = UnicodeWidthStr::width(title.as_str());
-    let gap = width.saturating_sub(visible_title_width + time_width);
-    format!("{title}{}{time}", " ".repeat(gap))
+    justify_between(&title, &time, row_width)
 }
 
 fn truncate_to_width(text: &str, max_width: usize) -> String {
@@ -207,11 +195,12 @@ mod tests {
     }
 
     #[test]
-    fn sessions_dialog_is_narrower_than_before() {
+    fn sessions_dialog_keeps_search_and_footer_visible() {
         let area = Rect::new(0, 0, 90, 28);
         let layout = sessions_dialog_layout(area);
 
-        assert_eq!(layout.modal.width, SESSIONS_DIALOG_WIDTH);
-        assert_eq!(SESSIONS_DIALOG_WIDTH, 64);
+        assert!(layout.modal.width < area.width);
+        assert!(layout.input.y < layout.list.y);
+        assert!(layout.list.bottom() <= layout.footer.y);
     }
 }

@@ -1,20 +1,17 @@
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
-    style::{Modifier, Style},
+    style::Style,
     text::{Line, Span},
     widgets::{Clear, Paragraph, Widget},
 };
-use unicode_width::UnicodeWidthStr;
 
 use crate::commands::{CommandItem, CommandPalette};
 
-use super::super::{
-    layout::pad_to_width,
-    theme::{APP_BG, HIGHLIGHT_BG, MODAL_BG, SUBTLE_TEXT, TEXT},
-};
+use super::super::theme::{MODAL_BG, SUBTLE_TEXT, TEXT};
 use super::shell::{
-    DialogLayout, dialog_layout, modal_block, render_dialog_header, render_inline_editor,
+    DialogLayout, dialog_layout, empty_list_line, justify_between, modal_block,
+    render_dialog_header, render_inline_editor, selectable_row_style,
 };
 
 const COMMAND_DIALOG_WIDTH: u16 = 62;
@@ -63,43 +60,23 @@ fn command_dialog_layout(area: Rect) -> DialogLayout {
 
 fn command_lines(commands: &[CommandItem], selected: usize, row_width: u16) -> Vec<Line<'static>> {
     if commands.is_empty() {
-        return vec![Line::from(Span::styled(
-            pad_to_width("No commands found".to_string(), row_width),
-            Style::default().fg(SUBTLE_TEXT).bg(MODAL_BG),
-        ))];
+        return vec![empty_list_line("No commands found", row_width)];
     }
 
     commands
         .iter()
         .enumerate()
         .map(|(index, command)| {
-            let style = if index == selected {
-                Style::default()
-                    .fg(APP_BG)
-                    .bg(HIGHLIGHT_BG)
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(TEXT).bg(MODAL_BG)
-            };
             Line::from(Span::styled(
                 command_row_text(command.name, command.description, row_width),
-                style,
+                selectable_row_style(index == selected),
             ))
         })
         .collect()
 }
 
 fn command_row_text(name: &str, description: &str, row_width: u16) -> String {
-    let width = usize::from(row_width);
-    let name_width = UnicodeWidthStr::width(name);
-    let description_width = UnicodeWidthStr::width(description);
-
-    if name_width + description_width >= width {
-        return pad_to_width(format!("{name} {description}"), row_width);
-    }
-
-    let gap = width.saturating_sub(name_width + description_width);
-    format!("{name}{}{description}", " ".repeat(gap))
+    justify_between(name, description, row_width)
 }
 
 #[cfg(test)]

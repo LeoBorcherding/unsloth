@@ -1,4 +1,5 @@
 use crate::commands::{CommandId, CommandPalette};
+use crate::session::SessionListItem;
 use crate::state::{LoginOverlay, LoginStage, Overlay, SessionsOverlay};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
 
@@ -6,9 +7,13 @@ use super::events::AppEvent;
 use super::{App, MOUSE_SCROLL_ROWS};
 
 impl App {
-    pub fn handle_key_events(&mut self, key_event: KeyEvent) -> color_eyre::Result<()> {
+    #[expect(
+        clippy::future_not_send,
+        reason = "keyboard handling owns non-Send TUI state on the main task"
+    )]
+    pub async fn handle_key_events(&mut self, key_event: KeyEvent) -> color_eyre::Result<()> {
         if self.state.overlay.is_open() {
-            self.handle_overlay_key_events(key_event)?;
+            self.handle_overlay_key_events(key_event).await?;
             return Ok(());
         }
 
@@ -109,7 +114,11 @@ impl App {
         self.state.dirty = true;
     }
 
-    fn handle_overlay_key_events(&mut self, key_event: KeyEvent) -> color_eyre::Result<()> {
+    #[expect(
+        clippy::future_not_send,
+        reason = "overlay handling may await session loading while owning TUI state"
+    )]
+    async fn handle_overlay_key_events(&mut self, key_event: KeyEvent) -> color_eyre::Result<()> {
         let action = match &mut self.state.overlay {
             Overlay::None => OverlayAction::None,
             Overlay::Commands(commands) => handle_command_key(commands, key_event),
@@ -126,6 +135,7 @@ impl App {
             OverlayAction::ShowHelp => self.show_help(),
             OverlayAction::SubmitLogin => self.submit_login(),
             OverlayAction::ConnectModel(model) => self.connect_model(model)?,
+            OverlayAction::ResumeSession(session) => self.resume_session(session).await?,
         }
         self.state.dirty = true;
         Ok(())
@@ -141,6 +151,7 @@ enum OverlayAction {
     ShowHelp,
     SubmitLogin,
     ConnectModel(String),
+    ResumeSession(SessionListItem),
 }
 
 fn handle_command_key(commands: &mut CommandPalette, key_event: KeyEvent) -> OverlayAction {
@@ -179,7 +190,10 @@ fn handle_sessions_key(sessions: &mut SessionsOverlay, key_event: KeyEvent) -> O
             sessions.select_next();
             OverlayAction::None
         }
-        KeyCode::Enter => OverlayAction::None,
+        KeyCode::Enter => sessions
+            .selected_session()
+            .map(OverlayAction::ResumeSession)
+            .unwrap_or(OverlayAction::None),
         _ => {
             sessions.filter.handle_key(key_event);
             sessions.clamp_selection();

@@ -3,6 +3,8 @@ use crate::llm::openai_compatible;
 use crate::session::SessionListItem;
 use crate::state::PromptEditor;
 
+use super::selection;
+
 #[derive(Debug, Clone, Default)]
 pub enum Overlay {
     #[default]
@@ -55,29 +57,25 @@ impl SessionsOverlay {
             .collect()
     }
 
+    pub fn selected_session(&self) -> Option<SessionListItem> {
+        self.filtered_sessions()
+            .get(self.selected)
+            .map(|session| (*session).clone())
+    }
+
     pub fn select_previous(&mut self) {
         let len = self.filtered_sessions().len();
-        if len == 0 {
-            self.selected = 0;
-        } else if self.selected == 0 {
-            self.selected = len - 1;
-        } else {
-            self.selected -= 1;
-        }
+        self.selected = selection::previous_index(self.selected, len);
     }
 
     pub fn select_next(&mut self) {
         let len = self.filtered_sessions().len();
-        if len == 0 {
-            self.selected = 0;
-        } else {
-            self.selected = (self.selected + 1) % len;
-        }
+        self.selected = selection::next_index(self.selected, len);
     }
 
     pub fn clamp_selection(&mut self) {
         let len = self.filtered_sessions().len();
-        self.selected = self.selected.min(len.saturating_sub(1));
+        self.selected = selection::clamp_index(self.selected, len);
     }
 }
 
@@ -163,27 +161,17 @@ impl LoginOverlay {
 
     pub fn select_previous_model(&mut self) {
         let len = self.filtered_models().len();
-        if len == 0 {
-            self.selected_model = 0;
-        } else if self.selected_model == 0 {
-            self.selected_model = len - 1;
-        } else {
-            self.selected_model -= 1;
-        }
+        self.selected_model = selection::previous_index(self.selected_model, len);
     }
 
     pub fn select_next_model(&mut self) {
         let len = self.filtered_models().len();
-        if len == 0 {
-            self.selected_model = 0;
-        } else {
-            self.selected_model = (self.selected_model + 1) % len;
-        }
+        self.selected_model = selection::next_index(self.selected_model, len);
     }
 
     pub fn clamp_model_selection(&mut self) {
         let len = self.filtered_models().len();
-        self.selected_model = self.selected_model.min(len.saturating_sub(1));
+        self.selected_model = selection::clamp_index(self.selected_model, len);
     }
 }
 

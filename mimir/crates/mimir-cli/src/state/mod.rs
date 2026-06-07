@@ -1,10 +1,12 @@
 use std::time::Duration;
 
 use cersei::events::AgentEvent;
+use cersei::prelude::{Message, Role};
 use crossterm::event::KeyEvent;
 
 pub mod overlay;
 pub mod prompt;
+pub(crate) mod selection;
 
 pub use overlay::{LoginField, LoginOverlay, LoginStage, Overlay, SessionsOverlay};
 pub use prompt::PromptEditor;
@@ -303,6 +305,27 @@ impl AppState {
         self.dirty = true;
     }
 
+    pub fn replace_history(&mut self, messages: Vec<Message>) {
+        self.turns = messages
+            .into_iter()
+            .filter_map(Turn::from_message)
+            .collect();
+        self.streaming_text.clear();
+        self.streaming_thinking.clear();
+        self.active_tools.clear();
+        self.is_streaming = false;
+        self.turn_count = bounded_count(
+            self.turns
+                .iter()
+                .filter(|turn| turn.role == TurnRole::Assistant)
+                .count(),
+        );
+        self.tool_count = bounded_count(self.turns.iter().map(|turn| turn.tools.len()).sum());
+        self.status = "Ready".to_string();
+        self.scroll_to_bottom();
+        self.dirty = true;
+    }
+
     pub fn input_is_empty(&self) -> bool {
         self.prompt.is_empty()
     }
@@ -415,6 +438,27 @@ impl Default for AppState {
     }
 }
 
+impl Turn {
+    fn from_message(message: Message) -> Option<Self> {
+        let role = match message.role {
+            Role::User => TurnRole::User,
+            Role::Assistant => TurnRole::Assistant,
+            Role::System => TurnRole::System,
+        };
+        let content = message.get_all_text();
+        if content.is_empty() && !message.has_tool_use() {
+            return None;
+        }
+
+        Some(Self {
+            role,
+            content,
+            tools: Vec::new(),
+            thinking: None,
+        })
+    }
+}
+
 fn take_non_empty(value: &mut String) -> Option<String> {
     if value.is_empty() {
         None
@@ -425,6 +469,10 @@ fn take_non_empty(value: &mut String) -> Option<String> {
 
 fn truncate_chars(value: &str, max_chars: usize) -> String {
     value.chars().take(max_chars).collect()
+}
+
+fn bounded_count(count: usize) -> u32 {
+    u32::try_from(count).unwrap_or(u32::MAX)
 }
 
 #[cfg(test)]
@@ -572,5 +620,22 @@ mod tests {
 
         assert!(!state.cursor_visible);
         assert!(state.dirty);
+    }
+
+    #[test]
+    fn replace_history_maps_sdk_messages_to_turns() {
+        let mut state = AppState::new();
+
+        state.replace_history(vec![
+            Message::user("hello"),
+            Message::assistant("hi"),
+            Message::system("note"),
+        ]);
+
+        assert_eq!(state.turns.len(), 3);
+        assert_eq!(state.turns[0].role, TurnRole::User);
+        assert_eq!(state.turns[1].role, TurnRole::Assistant);
+        assert_eq!(state.turn_count, 1);
+        assert!(state.sticky_bottom);
     }
 }
