@@ -3,7 +3,11 @@ use std::time::Duration;
 use cersei::events::AgentEvent;
 use crossterm::event::KeyEvent;
 
-use crate::prompt::PromptEditor;
+pub mod overlay;
+pub mod prompt;
+
+pub use overlay::{LoginField, LoginOverlay, LoginStage, Overlay};
+pub use prompt::PromptEditor;
 
 const TOOL_OUTPUT_PREVIEW_CHARS: usize = 200;
 const TOOL_INPUT_PREVIEW_CHARS: usize = 80;
@@ -47,6 +51,7 @@ pub struct AppState {
     pub streaming_thinking: String,
     pub active_tools: Vec<ToolCall>,
     pub prompt: PromptEditor,
+    pub overlay: Overlay,
     pub is_streaming: bool,
     pub status: String,
     pub input_tokens: u64,
@@ -58,6 +63,7 @@ pub struct AppState {
     pub scroll_offset: u16,
     pub(crate) scroll_from_bottom: Option<u16>,
     pub sticky_bottom: bool,
+    pub cursor_visible: bool,
     pub should_quit: bool,
     pub dirty: bool,
 }
@@ -70,6 +76,7 @@ impl AppState {
             streaming_thinking: String::new(),
             active_tools: Vec::new(),
             prompt: PromptEditor::new(),
+            overlay: Overlay::None,
             is_streaming: false,
             status: "Ready".to_string(),
             input_tokens: 0,
@@ -81,6 +88,7 @@ impl AppState {
             scroll_offset: 0,
             scroll_from_bottom: None,
             sticky_bottom: true,
+            cursor_visible: true,
             should_quit: false,
             dirty: true,
         }
@@ -234,7 +242,12 @@ impl AppState {
         self.dirty = true;
     }
 
-    pub fn update_usage(&mut self, input_tokens: u64, output_tokens: u64, cost_usd: Option<f64>) {
+    pub const fn update_usage(
+        &mut self,
+        input_tokens: u64,
+        output_tokens: u64,
+        cost_usd: Option<f64>,
+    ) {
         self.input_tokens = input_tokens;
         self.output_tokens = output_tokens;
         if let Some(cost_usd) = cost_usd {
@@ -243,7 +256,7 @@ impl AppState {
         self.dirty = true;
     }
 
-    pub fn update_context(&mut self, context_pct: f64) {
+    pub const fn update_context(&mut self, context_pct: f64) {
         self.context_pct = context_pct.clamp(0.0, 1.0);
         self.dirty = true;
     }
@@ -294,7 +307,7 @@ impl AppState {
         self.prompt.is_empty()
     }
 
-    pub fn is_browsing_input_history(&self) -> bool {
+    pub const fn is_browsing_input_history(&self) -> bool {
         self.prompt.is_browsing_history()
     }
 
@@ -338,7 +351,7 @@ impl AppState {
         self.dirty = true;
     }
 
-    pub fn scroll_up(&mut self, rows: u16) {
+    pub const fn scroll_up(&mut self, rows: u16) {
         if self.sticky_bottom {
             self.sticky_bottom = false;
             self.scroll_from_bottom = Some(rows);
@@ -350,7 +363,7 @@ impl AppState {
         self.dirty = true;
     }
 
-    pub fn scroll_down(&mut self, rows: u16) {
+    pub const fn scroll_down(&mut self, rows: u16) {
         if self.sticky_bottom {
             self.dirty = true;
             return;
@@ -371,21 +384,26 @@ impl AppState {
         self.dirty = true;
     }
 
-    pub fn scroll_to_top(&mut self) {
+    pub const fn scroll_to_top(&mut self) {
         self.sticky_bottom = false;
         self.scroll_from_bottom = None;
         self.scroll_offset = 0;
         self.dirty = true;
     }
 
-    pub fn scroll_to_bottom(&mut self) {
+    pub const fn scroll_to_bottom(&mut self) {
         self.sticky_bottom = true;
         self.scroll_offset = 0;
         self.scroll_from_bottom = None;
         self.dirty = true;
     }
 
-    pub fn quit(&mut self) {
+    pub const fn toggle_cursor(&mut self) {
+        self.cursor_visible = !self.cursor_visible;
+        self.dirty = true;
+    }
+
+    pub const fn quit(&mut self) {
         self.should_quit = true;
         self.dirty = true;
     }
@@ -543,5 +561,16 @@ mod tests {
         assert!(!state.sticky_bottom);
         assert_eq!(state.scroll_offset, 0);
         assert_eq!(state.scroll_from_bottom, None);
+    }
+
+    #[test]
+    fn toggle_cursor_marks_state_dirty() {
+        let mut state = AppState::new();
+        state.dirty = false;
+
+        state.toggle_cursor();
+
+        assert!(!state.cursor_visible);
+        assert!(state.dirty);
     }
 }

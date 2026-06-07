@@ -2,6 +2,8 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui_textarea::{Input, Key, TextArea};
 
+const CURSOR_GOLD: Color = Color::Rgb(201, 162, 77);
+
 #[derive(Debug, Clone)]
 pub struct PromptEditor {
     textarea: TextArea<'static>,
@@ -12,16 +14,32 @@ pub struct PromptEditor {
 
 impl PromptEditor {
     pub fn new() -> Self {
+        Self::with_lines(vec![String::new()], None)
+    }
+
+    pub fn with_text(text: &str) -> Self {
+        Self::with_lines(lines_from_text(text), None)
+    }
+
+    pub fn masked(mask: char) -> Self {
+        Self::with_lines(vec![String::new()], Some(mask))
+    }
+
+    fn with_lines(lines: Vec<String>, mask: Option<char>) -> Self {
         Self {
-            textarea: configured_textarea(vec![String::new()]),
+            textarea: configured_textarea(lines, mask),
             history: Vec::new(),
             history_index: None,
             draft_before_history: None,
         }
     }
 
-    pub fn textarea(&self) -> &TextArea<'static> {
+    pub const fn textarea(&self) -> &TextArea<'static> {
         &self.textarea
+    }
+
+    pub fn mask_char(&self) -> Option<char> {
+        self.textarea.mask_char()
     }
 
     pub fn history(&self) -> &[String] {
@@ -32,7 +50,7 @@ impl PromptEditor {
         self.text().is_empty()
     }
 
-    pub fn is_browsing_history(&self) -> bool {
+    pub const fn is_browsing_history(&self) -> bool {
         self.history_index.is_some()
     }
 
@@ -49,7 +67,8 @@ impl PromptEditor {
     }
 
     pub fn clear(&mut self) {
-        self.textarea = configured_textarea(vec![String::new()]);
+        let mask = self.textarea.mask_char();
+        self.textarea = configured_textarea(vec![String::new()], mask);
         self.history_index = None;
         self.draft_before_history = None;
     }
@@ -114,7 +133,8 @@ impl PromptEditor {
     }
 
     fn set_text(&mut self, text: &str) {
-        self.textarea = configured_textarea(lines_from_text(text));
+        let mask = self.textarea.mask_char();
+        self.textarea = configured_textarea(lines_from_text(text), mask);
     }
 
     fn leave_history_browse(&mut self) {
@@ -129,13 +149,16 @@ impl Default for PromptEditor {
     }
 }
 
-fn configured_textarea(lines: Vec<String>) -> TextArea<'static> {
+fn configured_textarea(lines: Vec<String>, mask: Option<char>) -> TextArea<'static> {
     let mut textarea = TextArea::new(lines);
+    if let Some(mask) = mask {
+        textarea.set_mask_char(mask);
+    }
     textarea.set_cursor_line_style(Style::default());
     textarea.set_cursor_style(
         Style::default()
             .fg(Color::Black)
-            .bg(Color::Cyan)
+            .bg(CURSOR_GOLD)
             .add_modifier(Modifier::BOLD),
     );
     textarea
@@ -149,7 +172,7 @@ fn lines_from_text(text: &str) -> Vec<String> {
     }
 }
 
-fn input_from_key_event(key_event: KeyEvent) -> Input {
+const fn input_from_key_event(key_event: KeyEvent) -> Input {
     Input {
         key: key_from_code(key_event.code),
         ctrl: key_event.modifiers.contains(KeyModifiers::CONTROL),
@@ -158,7 +181,7 @@ fn input_from_key_event(key_event: KeyEvent) -> Input {
     }
 }
 
-fn key_from_code(code: KeyCode) -> Key {
+const fn key_from_code(code: KeyCode) -> Key {
     match code {
         KeyCode::Char(character) => Key::Char(character),
         KeyCode::Backspace => Key::Backspace,

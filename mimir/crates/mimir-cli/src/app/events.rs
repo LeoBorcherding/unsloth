@@ -16,6 +16,10 @@ pub enum Event {
 #[derive(Clone, Debug)]
 pub enum AppEvent {
     SubmitInput(String),
+    ModelsFetched {
+        request_id: u64,
+        result: Result<Vec<String>, String>,
+    },
     Cancel,
     Quit,
 }
@@ -47,6 +51,10 @@ impl EventHandler {
             .ok_or_eyre("Failed to receive event")
     }
 
+    pub fn sender(&self) -> mpsc::UnboundedSender<Event> {
+        self.sender.clone()
+    }
+
     pub fn send(&mut self, app_event: AppEvent) {
         let _ = self.sender.send(Event::App(app_event));
     }
@@ -63,7 +71,7 @@ struct EventTask {
 }
 
 impl EventTask {
-    fn new(sender: mpsc::UnboundedSender<Event>) -> Self {
+    const fn new(sender: mpsc::UnboundedSender<Event>) -> Self {
         Self { sender }
     }
 

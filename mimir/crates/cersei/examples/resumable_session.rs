@@ -1,7 +1,7 @@
 //! # Resumable Sessions
 //!
 //! Shows how to use the Memory trait to persist and resume conversations.
-//! The agent remembers the previous context when you reply.
+//! The agent remembers the latest session path when you reply.
 //!
 //! ```bash
 //! ANTHROPIC_API_KEY=sk-ant-... cargo run --example resumable_session

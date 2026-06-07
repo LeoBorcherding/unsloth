@@ -1,0 +1,205 @@
+use crate::commands::{CommandId, CommandPalette};
+use crate::state::{LoginOverlay, LoginStage, Overlay};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
+
+use super::events::AppEvent;
+use super::{App, MOUSE_SCROLL_ROWS};
+
+impl App {
+    pub fn handle_key_events(&mut self, key_event: KeyEvent) -> color_eyre::Result<()> {
+        if self.state.overlay.is_open() {
+            self.handle_overlay_key_events(key_event)?;
+            return Ok(());
+        }
+
+        match (key_event.modifiers, key_event.code) {
+            (_, KeyCode::Char('/')) if !self.state.is_streaming && self.state.input_is_empty() => {
+                self.open_commands();
+            }
+            (KeyModifiers::CONTROL, KeyCode::Char('c')) if self.state.is_streaming => {
+                self.events.send(AppEvent::Cancel);
+            }
+            (KeyModifiers::CONTROL, KeyCode::Char('c')) if self.state.input_is_empty() => {
+                self.events.send(AppEvent::Quit);
+            }
+            (KeyModifiers::CONTROL, KeyCode::Char('c'))
+            | (KeyModifiers::CONTROL, KeyCode::Char('u')) => self.state.clear_input(),
+            (_, KeyCode::Esc) => self.events.send(AppEvent::Quit),
+            (_, KeyCode::Char('q')) if self.state.input_is_empty() && !self.state.is_streaming => {
+                self.events.send(AppEvent::Quit);
+            }
+            (modifiers, KeyCode::Enter)
+                if !self.state.is_streaming
+                    && (modifiers.contains(KeyModifiers::ALT)
+                        || modifiers.contains(KeyModifiers::SHIFT)) =>
+            {
+                self.state.insert_prompt_newline();
+            }
+            (_, KeyCode::Enter) if !self.state.is_streaming => {
+                if let Some(prompt) = self.state.submit_input() {
+                    self.events.send(AppEvent::SubmitInput(prompt));
+                }
+            }
+            (_, KeyCode::Up)
+                if !self.state.is_streaming && self.state.can_browse_input_history() =>
+            {
+                self.state.history_previous();
+            }
+            (_, KeyCode::Down)
+                if !self.state.is_streaming && self.state.is_browsing_input_history() =>
+            {
+                self.state.history_next();
+            }
+            (_, KeyCode::Up) if self.state.is_streaming || self.state.input_is_empty() => {
+                self.state.scroll_up(1);
+            }
+            (_, KeyCode::Down) if self.state.is_streaming || self.state.input_is_empty() => {
+                self.state.scroll_down(1);
+            }
+            (_, KeyCode::PageUp) => {
+                self.state.scroll_up(10);
+            }
+            (_, KeyCode::PageDown) => {
+                self.state.scroll_down(10);
+            }
+            (_, KeyCode::Home) => {
+                self.state.scroll_to_top();
+            }
+            (_, KeyCode::End) => {
+                self.state.scroll_to_bottom();
+            }
+            _ if !self.state.is_streaming => self.state.handle_prompt_key(key_event),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    pub(super) const fn handle_mouse_event(&mut self, mouse_event: MouseEvent) {
+        if self.state.overlay.is_open() {
+            return;
+        }
+
+        match mouse_event.kind {
+            MouseEventKind::ScrollUp => self.state.scroll_up(MOUSE_SCROLL_ROWS),
+            MouseEventKind::ScrollDown => self.state.scroll_down(MOUSE_SCROLL_ROWS),
+            _ => {}
+        }
+    }
+
+    pub(super) fn handle_paste(&mut self, text: &str) {
+        match &mut self.state.overlay {
+            Overlay::Commands(commands) => {
+                commands.filter.insert_str(text);
+                commands.clamp_selection();
+            }
+            Overlay::Login(login) => match login.stage {
+                LoginStage::Credentials => login.active_editor_mut().insert_str(text),
+                LoginStage::ModelPicker => {
+                    login.model_filter.insert_str(text);
+                    login.clamp_model_selection();
+                }
+                LoginStage::Validating => {}
+            },
+            Overlay::None => self.state.insert_str(text),
+        }
+        self.state.dirty = true;
+    }
+
+    fn handle_overlay_key_events(&mut self, key_event: KeyEvent) -> color_eyre::Result<()> {
+        let action = match &mut self.state.overlay {
+            Overlay::None => OverlayAction::None,
+            Overlay::Commands(commands) => handle_command_key(commands, key_event),
+            Overlay::Login(login) => handle_login_key(login, key_event),
+        };
+
+        match action {
+            OverlayAction::None => {}
+            OverlayAction::Close => self.close_overlay(),
+            OverlayAction::OpenCommands => self.open_commands(),
+            OverlayAction::OpenLogin => self.open_login(),
+            OverlayAction::ShowHelp => self.show_help(),
+            OverlayAction::SubmitLogin => self.submit_login(),
+            OverlayAction::ConnectModel(model) => self.connect_model(model)?,
+        }
+        self.state.dirty = true;
+        Ok(())
+    }
+}
+
+enum OverlayAction {
+    None,
+    Close,
+    OpenCommands,
+    OpenLogin,
+    ShowHelp,
+    SubmitLogin,
+    ConnectModel(String),
+}
+
+fn handle_command_key(commands: &mut CommandPalette, key_event: KeyEvent) -> OverlayAction {
+    match key_event.code {
+        KeyCode::Esc => OverlayAction::Close,
+        KeyCode::Up => {
+            commands.select_previous();
+            OverlayAction::None
+        }
+        KeyCode::Down | KeyCode::Tab => {
+            commands.select_next();
+            OverlayAction::None
+        }
+        KeyCode::Enter => match commands.selected_command().map(|command| command.id) {
+            Some(CommandId::Login) => OverlayAction::OpenLogin,
+            Some(CommandId::Help) => OverlayAction::ShowHelp,
+            None => OverlayAction::None,
+        },
+        _ => {
+            commands.filter.handle_key(key_event);
+            commands.clamp_selection();
+            OverlayAction::None
+        }
+    }
+}
+
+fn handle_login_key(login: &mut LoginOverlay, key_event: KeyEvent) -> OverlayAction {
+    match login.stage {
+        LoginStage::Credentials => match key_event.code {
+            KeyCode::Esc => OverlayAction::OpenCommands,
+            KeyCode::Tab | KeyCode::BackTab => {
+                login.next_field();
+                OverlayAction::None
+            }
+            KeyCode::Enter => OverlayAction::SubmitLogin,
+            _ => {
+                login.active_editor_mut().handle_key(key_event);
+                OverlayAction::None
+            }
+        },
+        LoginStage::Validating => match key_event.code {
+            KeyCode::Esc => OverlayAction::Close,
+            _ => OverlayAction::None,
+        },
+        LoginStage::ModelPicker => match key_event.code {
+            KeyCode::Esc => {
+                login.stage = LoginStage::Credentials;
+                OverlayAction::None
+            }
+            KeyCode::Up => {
+                login.select_previous_model();
+                OverlayAction::None
+            }
+            KeyCode::Down | KeyCode::Tab => {
+                login.select_next_model();
+                OverlayAction::None
+            }
+            KeyCode::Enter => login
+                .selected_model()
+                .map(OverlayAction::ConnectModel)
+                .unwrap_or(OverlayAction::None),
+            _ => {
+                login.model_filter.handle_key(key_event);
+                login.clamp_model_selection();
+                OverlayAction::None
+            }
+        },
+    }
+}

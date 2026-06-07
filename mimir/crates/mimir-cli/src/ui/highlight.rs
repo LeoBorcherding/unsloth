@@ -57,11 +57,11 @@ pub fn highlight_code_to_styled_spans(code: &str, lang: &str) -> Option<Vec<Vec<
         .or_else(|| syntax_set().find_syntax_by_extension(lang))
         .unwrap_or_else(|| syntax_set().find_syntax_plain_text());
 
-    let theme_guard = match theme().read() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
+    let selected_theme = match theme().read() {
+        Ok(guard) => guard.clone(),
+        Err(poisoned) => poisoned.into_inner().clone(),
     };
-    let mut highlighter = HighlightLines::new(syntax, &theme_guard);
+    let mut highlighter = HighlightLines::new(syntax, &selected_theme);
     let mut highlighted = Vec::new();
 
     for line in code.lines() {

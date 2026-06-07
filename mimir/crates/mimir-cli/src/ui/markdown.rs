@@ -6,11 +6,12 @@
 //! foundation: headings, emphasis, lists, block quotes, inline code, fenced
 //! code highlighting, width-aware wrapping, and Ratatui `Line` output.
 
-use crate::highlight;
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
+
+use super::highlight;
 
 #[derive(Clone, Copy, Debug)]
 struct MarkdownStyles {

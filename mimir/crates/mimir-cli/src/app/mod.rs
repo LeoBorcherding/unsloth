@@ -1,0 +1,421 @@
+use std::sync::Arc;
+
+pub mod events;
+mod input;
+
+use crate::app::events::{AppEvent, Event, EventHandler};
+use crate::llm::openai_compatible;
+use crate::session::{CerseiSession, SessionConfig, agent};
+use crate::state::{AppState, LoginOverlay, Overlay};
+use ratatui::DefaultTerminal;
+
+// Mouse wheels tend to emit many events; three rows keeps scrolling responsive without jumping.
+const MOUSE_SCROLL_ROWS: u16 = 3;
+// The event loop ticks at 30 FPS, so 15 ticks gives a steady 500 ms cursor blink.
+const CURSOR_BLINK_TICKS: u8 = 15;
+
+#[derive(Debug)]
+pub struct App {
+    pub state: AppState,
+    pub session: CerseiSession,
+    session_config: SessionConfig,
+    pub events: EventHandler,
+    next_login_request_id: u64,
+    cursor_blink_ticks: u8,
+}
+
+impl App {
+    pub fn new() -> Self {
+        Self {
+            state: AppState::new(),
+            session: CerseiSession::new(),
+            session_config: SessionConfig::new(),
+            events: EventHandler::new(),
+            next_login_request_id: 1,
+            cursor_blink_ticks: 0,
+        }
+    }
+
+    #[cfg(test)]
+    fn new_with_events(events: EventHandler) -> Self {
+        Self {
+            state: AppState::new(),
+            session: CerseiSession::new(),
+            session_config: SessionConfig::new(),
+            events,
+            next_login_request_id: 1,
+            cursor_blink_ticks: 0,
+        }
+    }
+
+    #[expect(
+        clippy::future_not_send,
+        reason = "the TUI loop is awaited on the main task and owns non-Send Ratatui state"
+    )]
+    pub async fn run(mut self, mut terminal: DefaultTerminal) -> color_eyre::Result<()> {
+        while !self.state.should_quit {
+            terminal.draw(|frame| frame.render_widget(&self, frame.area()))?;
+
+            if self.session.is_streaming() {
+                match self.next_streaming_action().await? {
+                    StreamingAction::Event(event) => self.handle_event(event)?,
+                    StreamingAction::Agent(event) => {
+                        self.handle_agent_event(event.map(|event| *event));
+                    }
+                }
+            } else {
+                let event = self.events.next().await?;
+                self.handle_event(event)?;
+            }
+        }
+        Ok(())
+    }
+
+    #[expect(
+        clippy::future_not_send,
+        reason = "the TUI loop is awaited on the main task and owns non-Send Ratatui state"
+    )]
+    async fn next_streaming_action(&mut self) -> color_eyre::Result<StreamingAction> {
+        tokio::select! {
+            event = self.events.next() => Ok(StreamingAction::Event(event?)),
+            agent_event = self.session.next_event() => {
+                Ok(StreamingAction::Agent(agent_event.map(Box::new)))
+            },
+        }
+    }
+
+    fn handle_event(&mut self, event: Event) -> color_eyre::Result<()> {
+        match event {
+            Event::Tick => self.tick(),
+            Event::Crossterm(event) => match event {
+                crossterm::event::Event::Key(key_event)
+                    if key_event.kind == crossterm::event::KeyEventKind::Press =>
+                {
+                    self.handle_key_events(key_event)?;
+                }
+                crossterm::event::Event::Paste(text) if !self.state.is_streaming => {
+                    self.handle_paste(&text);
+                }
+                crossterm::event::Event::Mouse(mouse_event) => {
+                    self.handle_mouse_event(mouse_event);
+                }
+                _ => {}
+            },
+            Event::App(app_event) => self.handle_app_event(app_event)?,
+        }
+        Ok(())
+    }
+
+    fn handle_app_event(&mut self, app_event: AppEvent) -> color_eyre::Result<()> {
+        match app_event {
+            AppEvent::SubmitInput(prompt) => self.submit_prompt(prompt)?,
+            AppEvent::ModelsFetched { request_id, result } => {
+                self.handle_models_fetched(request_id, result);
+            }
+            AppEvent::Cancel => {
+                self.session.cancel();
+                self.state.cancel_stream();
+            }
+            AppEvent::Quit => self.state.quit(),
+        }
+        Ok(())
+    }
+
+    fn handle_agent_event(&mut self, event: Option<cersei::events::AgentEvent>) {
+        if let Some(event) = event {
+            self.state.apply_agent_event(event);
+        } else if self.state.is_streaming {
+            self.state.commit_assistant();
+        }
+    }
+
+    fn submit_prompt(&mut self, prompt: String) -> color_eyre::Result<()> {
+        self.state.push_user(prompt.clone());
+        if !self.session.has_agent() {
+            self.state
+                .push_system("No agent is connected yet. Type / and choose /login.");
+            self.state.set_status("No agent attached");
+            return Ok(());
+        }
+
+        self.state.begin_stream();
+        if let Err(error) = self.session.start(&prompt) {
+            self.state.fail_stream(error.to_string());
+        }
+        Ok(())
+    }
+
+    fn open_commands(&mut self) {
+        self.state.overlay = Overlay::Commands(Box::default());
+        self.state.set_status("Commands");
+    }
+
+    fn open_login(&mut self) {
+        let request_id = self.allocate_login_request_id();
+        self.state.overlay = Overlay::Login(Box::new(LoginOverlay::new(request_id)));
+        self.state.set_status("Login");
+    }
+
+    fn close_overlay(&mut self) {
+        self.state.overlay = Overlay::None;
+        self.state.set_status("Ready");
+    }
+
+    fn show_help(&mut self) {
+        self.state.overlay = Overlay::None;
+        self.state.push_system("Shortcuts: / commands · Enter submit · Alt/Shift+Enter newline · Ctrl-U clear prompt · PageUp/PageDown or mouse wheel scroll · Ctrl-C cancel/clear/quit.");
+        self.state.set_status("Help");
+    }
+
+    fn submit_login(&mut self) {
+        let credentials = match &self.state.overlay {
+            Overlay::Login(login) => match login.credentials() {
+                Ok(credentials) => credentials,
+                Err(error) => {
+                    if let Overlay::Login(login) = &mut self.state.overlay {
+                        login.show_error(error);
+                    }
+                    self.state.set_status("Login error");
+                    return;
+                }
+            },
+            _ => return,
+        };
+
+        let request_id = self.allocate_login_request_id();
+        if let Overlay::Login(login) = &mut self.state.overlay {
+            login.begin_validating(request_id);
+        }
+        self.state.set_status("Validating provider");
+
+        let sender = self.events.sender();
+        tokio::spawn(async move {
+            let result = openai_compatible::fetch_models(credentials).await;
+            let _ = sender.send(Event::App(AppEvent::ModelsFetched { request_id, result }));
+        });
+    }
+
+    fn handle_models_fetched(&mut self, request_id: u64, result: Result<Vec<String>, String>) {
+        let Overlay::Login(login) = &mut self.state.overlay else {
+            return;
+        };
+        if login.request_id != request_id {
+            return;
+        }
+
+        match result {
+            Ok(models) => {
+                login.show_models(models);
+                self.state.set_status("Select model");
+            }
+            Err(error) => {
+                login.show_error(error);
+                self.state.set_status("Login error");
+            }
+        }
+    }
+
+    fn connect_model(&mut self, model: String) -> color_eyre::Result<()> {
+        let credentials = match &self.state.overlay {
+            Overlay::Login(login) => login
+                .credentials()
+                .map_err(|error| color_eyre::eyre::eyre!(error))?,
+            _ => return Ok(()),
+        };
+
+        let agent = agent::build_agent(credentials, &model, &self.session_config)?;
+
+        self.session.attach_agent(Arc::new(agent));
+        self.state.overlay = Overlay::None;
+        self.state
+            .set_status(format!("Connected · openai-compatible/{model}"));
+        Ok(())
+    }
+
+    const fn allocate_login_request_id(&mut self) -> u64 {
+        let request_id = self.next_login_request_id;
+        self.next_login_request_id = self.next_login_request_id.saturating_add(1);
+        request_id
+    }
+
+    pub const fn tick(&mut self) {
+        self.cursor_blink_ticks = self.cursor_blink_ticks.saturating_add(1);
+        if self.cursor_blink_ticks >= CURSOR_BLINK_TICKS {
+            self.cursor_blink_ticks = 0;
+            self.state.toggle_cursor();
+        }
+    }
+}
+
+impl Default for App {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+enum StreamingAction {
+    Event(Event),
+    Agent(Option<Box<cersei::events::AgentEvent>>),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEventKind};
+
+    #[tokio::test]
+    async fn ctrl_c_while_streaming_queues_cancel() {
+        let mut app = App::new_with_events(EventHandler::new_for_test());
+        app.state.begin_stream();
+
+        app.handle_key_events(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL))
+            .unwrap();
+
+        match app.events.next().await.unwrap() {
+            Event::App(AppEvent::Cancel) => {}
+            event => panic!("expected cancel app event, got {event:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn enter_submits_buffered_input() {
+        let mut app = App::new_with_events(EventHandler::new_for_test());
+        app.state.insert_str("hello agent");
+
+        app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .unwrap();
+
+        match app.events.next().await.unwrap() {
+            Event::App(AppEvent::SubmitInput(prompt)) => assert_eq!(prompt, "hello agent"),
+            event => panic!("expected submit app event, got {event:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn slash_opens_command_palette() {
+        let mut app = App::new_with_events(EventHandler::new_for_test());
+
+        app.handle_key_events(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE))
+            .unwrap();
+
+        assert!(matches!(app.state.overlay, Overlay::Commands(_)));
+        assert!(app.state.prompt.is_empty());
+    }
+
+    #[tokio::test]
+    async fn escape_closes_open_overlay() {
+        let mut app = App::new_with_events(EventHandler::new_for_test());
+        app.open_commands();
+
+        app.handle_key_events(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+            .unwrap();
+
+        assert!(matches!(app.state.overlay, Overlay::None));
+    }
+
+    #[tokio::test]
+    async fn modified_enter_inserts_prompt_newline() {
+        let mut app = App::new_with_events(EventHandler::new_for_test());
+        app.state.insert_str("first");
+
+        app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT))
+            .unwrap();
+        app.state.insert_str("second");
+
+        assert_eq!(app.state.prompt.text(), "first\nsecond");
+    }
+
+    #[tokio::test]
+    async fn ctrl_u_clears_prompt() {
+        let mut app = App::new_with_events(EventHandler::new_for_test());
+        app.state.insert_str("draft");
+
+        app.handle_key_events(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL))
+            .unwrap();
+
+        assert!(app.state.prompt.is_empty());
+    }
+
+    #[tokio::test]
+    async fn up_keeps_non_empty_multiline_prompt_in_editor() {
+        let mut app = App::new_with_events(EventHandler::new_for_test());
+        app.state.insert_str("history");
+        app.state.submit_input();
+        app.state.insert_str("draft");
+
+        app.handle_key_events(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE))
+            .unwrap();
+
+        assert_eq!(app.state.prompt.text(), "draft");
+    }
+
+    #[tokio::test]
+    async fn page_up_scrolls_chat_with_non_empty_prompt() {
+        let mut app = App::new_with_events(EventHandler::new_for_test());
+        app.state.insert_str("draft");
+
+        app.handle_key_events(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE))
+            .unwrap();
+
+        assert_eq!(app.state.prompt.text(), "draft");
+        assert!(!app.state.sticky_bottom);
+        assert_eq!(app.state.scroll_from_bottom, Some(10));
+    }
+
+    #[test]
+    fn mouse_wheel_scrolls_chat() {
+        let mut app = App::new_with_events(EventHandler::new_for_test());
+
+        app.handle_mouse_event(crossterm::event::MouseEvent {
+            kind: MouseEventKind::ScrollUp,
+            column: 0,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        });
+
+        assert!(!app.state.sticky_bottom);
+        assert_eq!(app.state.scroll_from_bottom, Some(MOUSE_SCROLL_ROWS));
+    }
+
+    #[test]
+    fn mouse_wheel_does_not_scroll_behind_overlay() {
+        let mut app = App::new_with_events(EventHandler::new_for_test());
+        app.open_commands();
+
+        app.handle_mouse_event(crossterm::event::MouseEvent {
+            kind: MouseEventKind::ScrollUp,
+            column: 0,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        });
+
+        assert!(app.state.sticky_bottom);
+        assert_eq!(app.state.scroll_from_bottom, None);
+    }
+
+    #[test]
+    fn tick_toggles_cursor_after_blink_interval() {
+        let mut app = App::new_with_events(EventHandler::new_for_test());
+
+        for _ in 0..CURSOR_BLINK_TICKS.saturating_sub(1) {
+            app.tick();
+        }
+        assert!(app.state.cursor_visible);
+
+        app.tick();
+
+        assert!(!app.state.cursor_visible);
+    }
+
+    #[tokio::test]
+    async fn paste_inserts_multiline_prompt_text() {
+        let mut app = App::new_with_events(EventHandler::new_for_test());
+
+        app.handle_event(Event::Crossterm(crossterm::event::Event::Paste(
+            "first\nsecond".to_string(),
+        )))
+        .unwrap();
+
+        assert_eq!(app.state.prompt.text(), "first\nsecond");
+    }
+}

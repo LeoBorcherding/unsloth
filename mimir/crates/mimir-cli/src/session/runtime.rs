@@ -31,11 +31,11 @@ impl CerseiSession {
         self.last_prompt = None;
     }
 
-    pub fn has_agent(&self) -> bool {
+    pub const fn has_agent(&self) -> bool {
         self.agent.is_some()
     }
 
-    pub fn is_streaming(&self) -> bool {
+    pub const fn is_streaming(&self) -> bool {
         self.stream.is_some()
     }
 
@@ -43,7 +43,7 @@ impl CerseiSession {
         self.last_prompt.as_deref()
     }
 
-    pub fn cancel_requested(&self) -> bool {
+    pub const fn cancel_requested(&self) -> bool {
         self.cancel_requested
     }
 
@@ -88,7 +88,6 @@ impl CerseiSession {
             stream.cancel();
         }
         self.stream = None;
-        self.agent = None;
         self.cancel_requested = had_stream;
     }
 }
