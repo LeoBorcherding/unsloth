@@ -16,7 +16,8 @@ use super::super::{
     },
 };
 
-pub(super) const HEADER_ORNAMENT: char = '╱';
+pub(super) const HEADER_ORNAMENT: char = 'ᛝ';
+pub(super) const HEADER_RUNES: &[char] = &[HEADER_ORNAMENT, 'ᛟ', 'ᚱ', 'ᚾ'];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct DialogLayout {
@@ -151,7 +152,7 @@ pub(super) fn titled_modal_block(title: &'static str) -> Block<'static> {
 pub(super) fn modal_block() -> Block<'static> {
     Block::default()
         .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
+        .border_type(BorderType::Plain)
         .border_style(Style::default().fg(ACCENT).bg(MODAL_BG))
         .style(Style::default().fg(TEXT).bg(MODAL_BG))
 }
@@ -202,10 +203,8 @@ fn header_ornament_spans(width: usize) -> Vec<Span<'static>> {
     (0..width)
         .map(|index| {
             let color = GOLD_STOPS[index * GOLD_STOPS.len() / width.max(1)];
-            Span::styled(
-                HEADER_ORNAMENT.to_string(),
-                Style::default().fg(color).bg(MODAL_BG),
-            )
+            let rune = HEADER_RUNES[index % HEADER_RUNES.len()];
+            Span::styled(rune.to_string(), Style::default().fg(color).bg(MODAL_BG))
         })
         .collect()
 }
