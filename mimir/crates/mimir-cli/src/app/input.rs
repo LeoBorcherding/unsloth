@@ -22,19 +22,16 @@ impl App {
                 self.disarm_quit();
                 self.open_commands();
             }
-            (KeyModifiers::CONTROL, KeyCode::Char('c')) if self.state.is_streaming => {
-                self.disarm_quit();
-                self.events.send(AppEvent::Cancel);
-            }
-            (_, KeyCode::Esc) if self.state.is_streaming => {
+            (KeyModifiers::CONTROL, KeyCode::Char('c')) | (_, KeyCode::Esc)
+                if self.state.is_streaming =>
+            {
                 self.disarm_quit();
                 self.events.send(AppEvent::Cancel);
             }
             (KeyModifiers::CONTROL, KeyCode::Char('c')) if self.state.input_is_empty() => {
                 self.arm_quit();
             }
-            (KeyModifiers::CONTROL, KeyCode::Char('c'))
-            | (KeyModifiers::CONTROL, KeyCode::Char('u')) => {
+            (KeyModifiers::CONTROL, KeyCode::Char('c' | 'u')) => {
                 self.disarm_quit();
                 self.state.clear_input();
             }
@@ -156,7 +153,7 @@ impl App {
             }
             OverlayAction::ShowHelp => self.show_help(),
             OverlayAction::SubmitLogin => self.submit_login(),
-            OverlayAction::ConnectModel(model) => self.connect_model(model)?,
+            OverlayAction::ConnectModel(model) => self.connect_model(&model)?,
             OverlayAction::ResumeSession(session) => self.resume_session(session).await?,
         }
         self.state.dirty = true;
@@ -214,8 +211,7 @@ fn handle_sessions_key(sessions: &mut SessionsOverlay, key_event: KeyEvent) -> O
         }
         KeyCode::Enter => sessions
             .selected_session()
-            .map(OverlayAction::ResumeSession)
-            .unwrap_or(OverlayAction::None),
+            .map_or(OverlayAction::None, OverlayAction::ResumeSession),
         _ => {
             sessions.filter.handle_key(key_event);
             sessions.clamp_selection();
@@ -257,8 +253,7 @@ fn handle_login_key(login: &mut LoginOverlay, key_event: KeyEvent) -> OverlayAct
             }
             KeyCode::Enter => login
                 .selected_model()
-                .map(OverlayAction::ConnectModel)
-                .unwrap_or(OverlayAction::None),
+                .map_or(OverlayAction::None, OverlayAction::ConnectModel),
             _ => {
                 login.model_filter.handle_key(key_event);
                 login.clamp_model_selection();

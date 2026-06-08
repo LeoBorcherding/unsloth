@@ -41,7 +41,7 @@ fn user_message_lines(content: &str, width: u16) -> Vec<Line<'static>> {
     let Some(content_width) = usable_content_width(width, 2) else {
         return Vec::new();
     };
-    markdown::render_markdown(content, content_width as u16)
+    markdown::render_markdown(content, usize_to_u16_saturating(content_width))
         .into_iter()
         .enumerate()
         .map(|(index, line)| {
@@ -64,14 +64,15 @@ fn assistant_message_lines(content: &str, width: u16) -> Vec<Line<'static>> {
         return vec![Line::from(Span::styled("•", Style::default().fg(ACCENT)))];
     };
     let mut output = Vec::new();
-    for (source_index, line) in markdown::render_markdown(content, content_width as u16)
-        .into_iter()
-        .enumerate()
+    for (source_index, line) in
+        markdown::render_markdown(content, usize_to_u16_saturating(content_width))
+            .into_iter()
+            .enumerate()
     {
         let continuation_indent = wrap::leading_whitespace(&line);
         let wrapped = wrap::adaptive_wrap_line(
             &line,
-            WrapOptions::new(content_width).subsequent_indent(continuation_indent),
+            &WrapOptions::new(content_width).subsequent_indent(continuation_indent),
         );
         for (wrapped_index, wrapped_line) in wrapped.into_iter().enumerate() {
             let prefix = if source_index == 0 && wrapped_index == 0 {
@@ -89,7 +90,7 @@ fn system_message_lines(content: &str, width: u16) -> Vec<Line<'static>> {
     let Some(content_width) = usable_content_width(width, 2) else {
         return Vec::new();
     };
-    markdown::render_markdown(content, content_width as u16)
+    markdown::render_markdown(content, usize_to_u16_saturating(content_width))
         .into_iter()
         .map(|line| prefixed_line(Span::styled("• ", Style::default().fg(WARNING)), line))
         .collect()
@@ -99,6 +100,10 @@ fn prefixed_line(prefix: Span<'static>, mut line: Line<'static>) -> Line<'static
     let mut spans = vec![prefix];
     spans.append(&mut line.spans);
     Line::from(spans).style(Style::default().fg(TEXT))
+}
+
+fn usize_to_u16_saturating(value: usize) -> u16 {
+    u16::try_from(value).unwrap_or(u16::MAX)
 }
 
 fn tool_line(tool: &ToolCall) -> Line<'static> {

@@ -110,8 +110,7 @@ impl PromptEditor {
 
         let index = self
             .history_index
-            .map(|index| index.saturating_sub(1))
-            .unwrap_or(self.history.len() - 1);
+            .map_or(self.history.len() - 1, |index| index.saturating_sub(1));
         self.history_index = Some(index);
         self.set_text(&self.history[index].clone());
     }

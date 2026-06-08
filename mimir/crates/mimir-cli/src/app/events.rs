@@ -83,7 +83,7 @@ impl EventTask {
             let tick_delay = tick.tick();
             let crossterm_event = reader.next().fuse();
             tokio::select! {
-              _ = self.sender.closed() => { break; }
+              () = self.sender.closed() => { break; }
               _ = tick_delay => { self.send(Event::Tick); }
               Some(Ok(evt)) = crossterm_event => { self.send(Event::Crossterm(evt)); }
             };

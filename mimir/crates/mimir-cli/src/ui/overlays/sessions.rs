@@ -193,7 +193,7 @@ mod tests {
         let input_row = buffer_row(&buffer, area, layout.input.y);
         assert!(header_row.contains(SESSIONS_HEADER_LABEL));
         assert!(header_row.contains(HEADER_ORNAMENT));
-        assert!(input_row.contains(">"));
+        assert!(input_row.contains('>'));
     }
 
     #[test]

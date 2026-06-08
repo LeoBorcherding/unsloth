@@ -47,6 +47,10 @@ pub enum ToolStatus {
 }
 
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "TUI state keeps independent render, scroll, cursor, and lifecycle flags"
+)]
 pub struct AppState {
     pub turns: Vec<Turn>,
     pub streaming_text: String,
@@ -110,10 +114,10 @@ impl AppState {
                     .or_else(|| input.get("file_path"))
                     .or_else(|| input.get("pattern"))
                     .and_then(|value| value.as_str())
-                    .map(|value| truncate_chars(value, TOOL_INPUT_PREVIEW_CHARS))
-                    .unwrap_or_else(|| {
-                        truncate_chars(&input.to_string(), TOOL_INPUT_PREVIEW_CHARS)
-                    });
+                    .map_or_else(
+                        || truncate_chars(&input.to_string(), TOOL_INPUT_PREVIEW_CHARS),
+                        |value| truncate_chars(value, TOOL_INPUT_PREVIEW_CHARS),
+                    );
                 self.start_tool(id, name, input_summary);
             }
             AgentEvent::ToolEnd {
@@ -314,11 +318,8 @@ impl AppState {
         self.dirty = true;
     }
 
-    pub fn replace_history(&mut self, messages: Vec<Message>) {
-        self.turns = messages
-            .into_iter()
-            .filter_map(Turn::from_message)
-            .collect();
+    pub fn replace_history(&mut self, messages: &[Message]) {
+        self.turns = messages.iter().filter_map(Turn::from_message).collect();
         self.transcript_generation = self.transcript_generation.saturating_add(1);
         self.streaming_text.clear();
         self.streaming_thinking.clear();
@@ -476,7 +477,7 @@ impl Default for AppState {
 }
 
 impl Turn {
-    fn from_message(message: Message) -> Option<Self> {
+    fn from_message(message: &Message) -> Option<Self> {
         let role = match message.role {
             Role::User => TurnRole::User,
             Role::Assistant => TurnRole::Assistant,
@@ -674,7 +675,7 @@ mod tests {
         let mut state = AppState::new();
         let generation = state.transcript_generation();
 
-        state.replace_history(vec![
+        state.replace_history(&[
             Message::user("hello"),
             Message::assistant("hi"),
             Message::system("note"),

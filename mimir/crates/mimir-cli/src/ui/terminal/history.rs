@@ -10,11 +10,23 @@ use crate::{app::App, state::Turn, ui::transcript::turn_lines};
 // Keeps terminal history writes responsive without splitting normal-sized messages.
 const HISTORY_INSERT_CHUNK_ROWS: usize = 512;
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(super) struct TranscriptHistory {
     emitted_turns: usize,
     generation: u64,
     last_width: Option<u16>,
+    insert_supported: bool,
+}
+
+impl Default for TranscriptHistory {
+    fn default() -> Self {
+        Self {
+            emitted_turns: 0,
+            generation: 0,
+            last_width: None,
+            insert_supported: true,
+        }
+    }
 }
 
 impl TranscriptHistory {
@@ -34,11 +46,18 @@ impl TranscriptHistory {
             self.last_width = None;
         }
 
+        if !self.insert_supported {
+            return Ok(());
+        }
+
         let width = terminal.size()?.width;
         self.observe_width(width);
 
         for turn in &app.state.turns[self.emitted_turns..] {
-            insert_turn(terminal, turn, width)?;
+            if insert_turn(terminal, turn, width).is_err() {
+                self.record_insert_failure();
+                return Ok(());
+            }
             self.emitted_turns = self.emitted_turns.saturating_add(1);
         }
         Ok(())
@@ -49,6 +68,10 @@ impl TranscriptHistory {
         // affects future insertions and live viewport reflow without rewinding
         // already-emitted rows.
         self.last_width = Some(width);
+    }
+
+    const fn record_insert_failure(&mut self) {
+        self.insert_supported = false;
     }
 }
 
@@ -125,11 +148,27 @@ mod tests {
             emitted_turns: 2,
             generation: 0,
             last_width: Some(120),
+            insert_supported: true,
         };
 
         history.observe_width(80);
 
         assert_eq!(history.emitted_turns(), 2);
         assert_eq!(history.last_width, Some(80));
+    }
+
+    #[test]
+    fn insert_failure_keeps_successfully_emitted_turns() {
+        let mut history = TranscriptHistory {
+            emitted_turns: 2,
+            generation: 0,
+            last_width: Some(80),
+            insert_supported: true,
+        };
+
+        history.record_insert_failure();
+
+        assert_eq!(history.emitted_turns(), 2);
+        assert!(!history.insert_supported);
     }
 }

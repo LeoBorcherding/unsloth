@@ -19,21 +19,23 @@ use crate::{
 
 use self::history::TranscriptHistory;
 
-const INLINE_TRANSCRIPT_ROWS: u16 = 8;
+// Inline history commits completed turns into terminal scrollback, so the live
+// viewport only needs a small transcript area above the prompt.
+const INLINE_TRANSCRIPT_ROWS: u16 = 3;
 const STATUS_HEIGHT: u16 = 1;
 
 #[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
 pub enum TerminalMode {
-    #[default]
     Inline,
+    #[default]
     Fullscreen,
 }
 
 impl TerminalMode {
     pub fn from_env() -> Self {
         match std::env::var("MIMIR_TUI_MODE") {
-            Ok(value) if value.eq_ignore_ascii_case("fullscreen") => Self::Fullscreen,
-            _ => Self::Inline,
+            Ok(value) if value.eq_ignore_ascii_case("inline") => Self::Inline,
+            _ => Self::Fullscreen,
         }
     }
 
@@ -145,7 +147,7 @@ mod tests {
 
     #[test]
     fn inline_viewport_is_bounded_below_full_terminal_height() {
-        assert_eq!(inline_viewport_height_for_terminal_height(40), 14);
+        assert_eq!(inline_viewport_height_for_terminal_height(40), 9);
     }
 
     #[test]

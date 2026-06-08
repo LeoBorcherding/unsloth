@@ -1,6 +1,6 @@
 //! Width-aware Ratatui line wrapping.
 //!
-//! Adapted from OpenAI's TUI wrapping helpers, licensed Apache-2.0.
+//! Adapted from the OpenAI TUI wrapping helpers, licensed Apache-2.0.
 
 use std::{borrow::Cow, ops::Range};
 
@@ -38,7 +38,7 @@ impl WrapOptions {
     }
 }
 
-pub fn adaptive_wrap_line(line: &Line<'_>, options: WrapOptions) -> Vec<Line<'static>> {
+pub fn adaptive_wrap_line(line: &Line<'_>, options: &WrapOptions) -> Vec<Line<'static>> {
     let text = line_plain_text(line);
     if text.is_empty() {
         return vec![Line::default()];
@@ -183,18 +183,12 @@ fn map_owned_wrapped_line_to_range(
     }
 
     let mut end = start;
-    let mut chars = wrapped.chars().peekable();
-    while let Some(ch) = chars.next() {
+    for ch in wrapped.chars() {
         if end < text.len()
             && let Some(source) = text[end..].chars().next()
             && ch == source
         {
             end += source.len_utf8();
-            continue;
-        }
-
-        if ch == '-' && chars.peek().is_none() {
-            continue;
         }
     }
 
@@ -233,7 +227,7 @@ mod tests {
     #[test]
     fn wraps_styled_lines_without_losing_style() {
         let line = Line::from(vec!["hello world".red()]);
-        let wrapped = adaptive_wrap_line(&line, WrapOptions::new(7));
+        let wrapped = adaptive_wrap_line(&line, &WrapOptions::new(7));
 
         assert_eq!(wrapped.len(), 2);
         assert_eq!(wrapped[0].spans[0].style, line.spans[0].style);
@@ -244,7 +238,7 @@ mod tests {
         let line = Line::from("hello world");
         let wrapped = adaptive_wrap_line(
             &line,
-            WrapOptions::new(8)
+            &WrapOptions::new(8)
                 .initial_indent("- ")
                 .subsequent_indent("  "),
         );

@@ -1,6 +1,6 @@
 //! Markdown rendering for Mimir transcript cells.
 //!
-//! Adapted from OpenAI's TUI markdown renderer, licensed Apache-2.0.
+//! Adapted from the OpenAI TUI markdown renderer, licensed Apache-2.0.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, OnceLock};
@@ -98,6 +98,10 @@ struct MarkdownLine {
 }
 
 #[derive(Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "markdown parsing tracks independent inline states from pulldown-cmark events"
+)]
 struct RenderState {
     styles: MarkdownStyles,
     lines: Vec<MarkdownLine>,
@@ -287,7 +291,7 @@ fn render_markdown_uncached(text: &str, width: u16) -> Vec<Line<'static>> {
                     .spans
                     .push(Span::styled("• ", state.styles.list_marker));
             }
-            Event::End(TagEnd::Item) => state.flush_line(),
+            Event::End(TagEnd::Item) | Event::SoftBreak | Event::HardBreak => state.flush_line(),
             Event::Start(Tag::BlockQuote(_)) => {
                 state.flush_line();
                 state.quote_depth = state.quote_depth.saturating_add(1);
@@ -311,7 +315,6 @@ fn render_markdown_uncached(text: &str, width: u16) -> Vec<Line<'static>> {
             Event::Code(code) => state
                 .spans
                 .push(Span::styled(format!("`{code}`"), state.styles.code)),
-            Event::SoftBreak | Event::HardBreak => state.flush_line(),
             _ => {}
         }
     }
@@ -331,7 +334,7 @@ fn wrap_markdown_lines(lines: Vec<MarkdownLine>, width: u16) -> Vec<Line<'static
             let continuation_indent = wrap::leading_whitespace(&line.line);
             wrapped.extend(wrap::adaptive_wrap_line(
                 &line.line,
-                wrap::WrapOptions::new(width).subsequent_indent(continuation_indent),
+                &wrap::WrapOptions::new(width).subsequent_indent(continuation_indent),
             ));
         }
     }

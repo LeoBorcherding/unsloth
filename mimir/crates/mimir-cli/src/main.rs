@@ -1,3 +1,13 @@
+#![warn(clippy::pedantic)]
+#![expect(
+    clippy::missing_errors_doc,
+    reason = "Mimir is a binary crate with app-internal public module seams"
+)]
+#![expect(
+    clippy::must_use_candidate,
+    reason = "Mimir's app-internal constructors and accessors are not public API contracts"
+)]
+
 use crate::app::App;
 use crate::ui::terminal::{TerminalHost, TerminalMode};
 

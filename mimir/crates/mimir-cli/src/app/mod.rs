@@ -150,16 +150,16 @@ impl App {
                 }
                 _ => {}
             },
-            Event::App(app_event) => self.handle_app_event(app_event)?,
+            Event::App(app_event) => self.handle_app_event(app_event),
         }
         Ok(())
     }
 
-    fn handle_app_event(&mut self, app_event: AppEvent) -> color_eyre::Result<()> {
+    fn handle_app_event(&mut self, app_event: AppEvent) {
         match app_event {
             AppEvent::SubmitInput(prompt) => {
                 self.disarm_quit();
-                self.submit_prompt(prompt)?;
+                self.submit_prompt(&prompt);
             }
             AppEvent::ModelsFetched { request_id, result } => {
                 self.handle_models_fetched(request_id, result);
@@ -171,7 +171,6 @@ impl App {
             }
             AppEvent::Quit => self.state.quit(),
         }
-        Ok(())
     }
 
     fn handle_agent_event(&mut self, event: Option<cersei::events::AgentEvent>) {
@@ -182,20 +181,19 @@ impl App {
         }
     }
 
-    fn submit_prompt(&mut self, prompt: String) -> color_eyre::Result<()> {
-        self.state.push_user(prompt.clone());
+    fn submit_prompt(&mut self, prompt: &str) {
+        self.state.push_user(prompt);
         if !self.session.has_agent() {
             self.state
                 .push_system("No agent is connected yet. Type / and choose /login.");
             self.state.set_status("No agent attached");
-            return Ok(());
+            return;
         }
 
         self.state.begin_stream();
-        if let Err(error) = self.session.start(&prompt) {
+        if let Err(error) = self.session.start(prompt) {
             self.state.fail_stream(error.to_string());
         }
-        Ok(())
     }
 
     fn open_commands(&mut self) {
@@ -297,7 +295,7 @@ impl App {
         }
     }
 
-    fn connect_model(&mut self, model: String) -> color_eyre::Result<()> {
+    fn connect_model(&mut self, model: &str) -> color_eyre::Result<()> {
         let credentials = match &self.state.overlay {
             Overlay::Login(login) => login
                 .credentials()
@@ -305,12 +303,12 @@ impl App {
             _ => return Ok(()),
         };
 
-        let agent = agent::build_agent(&credentials, &model, &self.session_config)?;
+        let agent = agent::build_agent(&credentials, model, &self.session_config)?;
 
         self.session.attach_agent(Arc::new(agent));
         self.connected_provider = Some(ConnectedProvider {
             credentials,
-            model: model.clone(),
+            model: model.to_string(),
         });
         self.state.overlay = Overlay::None;
         self.state
@@ -326,7 +324,7 @@ impl App {
         self.session.cancel();
         self.session_config.id = session.id;
         let messages = load_messages(&self.session_config).await?;
-        self.state.replace_history(messages);
+        self.state.replace_history(&messages);
 
         let status = if let Some(provider) = &self.connected_provider {
             let agent =
@@ -483,7 +481,7 @@ mod tests {
         let mut app = App::new_with_events(EventHandler::new_for_test());
         app.state.begin_stream();
 
-        app.handle_app_event(AppEvent::Cancel).unwrap();
+        app.handle_app_event(AppEvent::Cancel);
 
         assert!(!app.state.is_streaming);
         assert_eq!(app.state.status, "Operation aborted");

@@ -11,7 +11,8 @@ pub fn effective_offset(
     scroll_from_bottom: Option<u16>,
     scroll_offset: u16,
 ) -> u16 {
-    let bottom_offset = content_height.saturating_sub(usize::from(viewport_height)) as u16;
+    let bottom_offset = u16::try_from(content_height.saturating_sub(usize::from(viewport_height)))
+        .unwrap_or(u16::MAX);
     if sticky_bottom {
         return bottom_offset;
     }

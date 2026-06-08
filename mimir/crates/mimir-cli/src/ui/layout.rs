@@ -17,7 +17,8 @@ pub(super) fn centered_rect(area: Rect, width: u16, height: u16) -> Rect {
 }
 
 pub(super) fn prompt_layout(area: Rect, line_count: usize) -> (u16, Rect) {
-    let visible_height = line_count.max(1).min(usize::from(area.height)) as u16;
+    let bounded_height = line_count.max(1).min(usize::from(area.height));
+    let visible_height = u16::try_from(bounded_height).unwrap_or(area.height);
     let y = area.y + area.height.saturating_sub(visible_height) / 2;
     let marker_y = area.y + area.height.saturating_sub(1) / 2;
     let editor_area = Rect::new(

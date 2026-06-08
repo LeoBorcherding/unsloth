@@ -95,8 +95,9 @@ pub fn highlight_code_to_lines(code: &str, lang: &str) -> Vec<Line<'static>> {
         return lines;
     }
 
-    let lines = highlight_code_to_styled_spans(code, lang)
-        .map(|lines| {
+    let lines = highlight_code_to_styled_spans(code, lang).map_or_else(
+        || plain_code_lines(code),
+        |lines| {
             lines
                 .into_iter()
                 .map(|spans| {
@@ -106,8 +107,8 @@ pub fn highlight_code_to_lines(code: &str, lang: &str) -> Vec<Line<'static>> {
                     Line::from(line_spans)
                 })
                 .collect()
-        })
-        .unwrap_or_else(|| plain_code_lines(code));
+        },
+    );
     if let Some(cache_key) = cache_key {
         cache_highlight(cache_key, &lines);
     }
@@ -130,7 +131,7 @@ pub fn highlight_code_to_styled_spans(code: &str, lang: &str) -> Option<Vec<Vec<
         Err(poisoned) => poisoned.into_inner().clone(),
     };
     let mut highlighter = HighlightLines::new(syntax, &selected_theme);
-    let mut highlighted = Vec::new();
+    let mut highlighted_lines = Vec::new();
 
     for line in LinesWithEndings::from(code) {
         let ranges = highlighter.highlight_line(line, syntax_set()).ok()?;
@@ -148,10 +149,10 @@ pub fn highlight_code_to_styled_spans(code: &str, lang: &str) -> Option<Vec<Vec<
         if spans.is_empty() {
             spans.push(Span::raw(String::new()));
         }
-        highlighted.push(spans);
+        highlighted_lines.push(spans);
     }
 
-    Some(highlighted)
+    Some(highlighted_lines)
 }
 
 fn find_syntax(lang: &str) -> Option<&'static SyntaxReference> {
@@ -161,10 +162,8 @@ fn find_syntax(lang: &str) -> Option<&'static SyntaxReference> {
     }
 
     let normalized = match lang {
-        "js" | "mjs" | "cjs" => "javascript",
-        "jsx" => "javascript",
-        "ts" | "mts" | "cts" => "typescript",
-        "tsx" => "typescript",
+        "js" | "mjs" | "cjs" | "jsx" => "javascript",
+        "ts" | "mts" | "cts" | "tsx" => "typescript",
         "rs" => "rust",
         "py" => "python",
         "sh" | "zsh" | "shell" => "bash",

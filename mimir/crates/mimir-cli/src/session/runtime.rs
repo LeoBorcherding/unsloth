@@ -92,6 +92,10 @@ impl CerseiSession {
     }
 }
 
+#[expect(
+    clippy::missing_fields_in_debug,
+    reason = "agent and stream internals are intentionally summarized for readable app debug output"
+)]
 impl fmt::Debug for CerseiSession {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter

@@ -245,7 +245,7 @@ pub(in crate::ui::overlays) mod test_support {
         buffer
             .content
             .iter()
-            .map(|cell| cell.symbol())
+            .map(ratatui::buffer::Cell::symbol)
             .collect::<String>()
     }
 
@@ -253,7 +253,7 @@ pub(in crate::ui::overlays) mod test_support {
         let row_start = usize::from(y.saturating_sub(area.y)) * usize::from(area.width);
         buffer.content[row_start..row_start + usize::from(area.width)]
             .iter()
-            .map(|cell| cell.symbol())
+            .map(ratatui::buffer::Cell::symbol)
             .collect::<String>()
     }
 }
