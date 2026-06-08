@@ -1,11 +1,10 @@
 use ratatui::{
-    buffer::Buffer,
+    buffer::{Buffer, CellWidth},
     layout::Rect,
     style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{Block, BorderType, Borders, Paragraph, Widget},
 };
-use unicode_width::UnicodeWidthStr;
 
 use crate::state::PromptEditor;
 
@@ -67,7 +66,7 @@ pub(super) fn render_dialog_header(label: &'static str, area: Rect, buf: &mut Bu
             .add_modifier(Modifier::BOLD),
     )];
 
-    let label_width = UnicodeWidthStr::width(label);
+    let label_width = usize::from(label.cell_width());
     let remaining_width = usize::from(area.width).saturating_sub(label_width);
     if remaining_width > 1 {
         spans.push(Span::styled(" ", Style::default().bg(MODAL_BG)));
@@ -181,8 +180,8 @@ pub(super) const fn visible_list_start(selected: usize, visible_rows: usize) -> 
 
 pub(super) fn justify_between(left: &str, right: &str, row_width: u16) -> String {
     let width = usize::from(row_width);
-    let left_width = UnicodeWidthStr::width(left);
-    let right_width = UnicodeWidthStr::width(right);
+    let left_width = usize::from(left.cell_width());
+    let right_width = usize::from(right.cell_width());
 
     if left_width + right_width >= width {
         return pad_to_width(format!("{left} {right}"), row_width);

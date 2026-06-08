@@ -1,11 +1,10 @@
 use ratatui::{
-    buffer::Buffer,
+    buffer::{Buffer, CellWidth},
     layout::Rect,
     style::Style,
     text::{Line, Span},
     widgets::{Clear, Paragraph, Widget},
 };
-use unicode_width::UnicodeWidthStr;
 
 use crate::{
     session::{SessionListItem, relative_time},
@@ -108,7 +107,7 @@ fn session_row_text(
 ) -> String {
     let width = usize::from(row_width);
     let time = relative_time(now, session.updated_at);
-    let time_width = UnicodeWidthStr::width(time.as_str());
+    let time_width = usize::from(time.as_str().cell_width());
     if time_width.saturating_add(2) >= width {
         return pad_to_width(time, row_width);
     }
@@ -120,7 +119,7 @@ fn session_row_text(
 
 fn truncate_to_width(text: &str, max_width: usize) -> String {
     const ELLIPSIS: &str = "...";
-    let text_width = UnicodeWidthStr::width(text);
+    let text_width = usize::from(text.cell_width());
     if text_width <= max_width {
         return text.to_string();
     }
@@ -132,7 +131,7 @@ fn truncate_to_width(text: &str, max_width: usize) -> String {
     let mut output = String::new();
     let mut width = 0;
     for character in text.chars() {
-        let character_width = UnicodeWidthStr::width(character.to_string().as_str());
+        let character_width = usize::from(character.to_string().cell_width());
         if width + character_width > content_width {
             break;
         }
@@ -145,8 +144,7 @@ fn truncate_to_width(text: &str, max_width: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use ratatui::{buffer::Buffer, layout::Rect};
-    use unicode_width::UnicodeWidthStr;
+    use ratatui::{buffer::Buffer, buffer::CellWidth, layout::Rect};
 
     use super::super::shell::{HEADER_ORNAMENT, test_support::buffer_row};
     use super::*;
@@ -171,7 +169,7 @@ mod tests {
 
         assert!(row.starts_with("Build the sessions list view"));
         assert!(row.ends_with("12 minutes ago"));
-        assert_eq!(UnicodeWidthStr::width(row.as_str()), 48);
+        assert_eq!(row.as_str().cell_width(), 48);
     }
 
     #[test]
@@ -179,7 +177,7 @@ mod tests {
         let title = truncate_to_width("make the session row title fit cleanly", 16);
 
         assert_eq!(title, "make the sess...");
-        assert_eq!(UnicodeWidthStr::width(title.as_str()), 16);
+        assert_eq!(title.as_str().cell_width(), 16);
     }
 
     #[test]

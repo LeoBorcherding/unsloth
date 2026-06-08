@@ -3,7 +3,7 @@
 //! End-to-end validation of the complete memory stack:
 //! 1. Memdir — scanning, frontmatter, staleness, MEMORY.md index
 //! 2. GUIDES.md — hierarchical loading, @include, scope ordering
-//! 3. Session storage — JSONL transcripts, tombstones, round-trip
+//! 3. Session storage — tree JSONL transcripts and round-trip loading
 //! 4. Session memory extraction — parsing, persistence
 //! 5. Auto-dream — gate checks, lock management, state persistence
 //! 6. Graph memory — availability check (feature-gated)
@@ -15,10 +15,13 @@
 //! ```
 
 use cersei::prelude::*;
-use std::path::Path;
 use std::time::Instant;
 
 fn main() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
     let mut passed = 0u32;
     let mut failed = 0u32;
 
@@ -244,36 +247,32 @@ fn main() {
     println!("  3. Session Storage (JSONL)");
     println!("  ─────────────────────────");
     {
-        use cersei_memory::session_storage::*;
+        use cersei_memory::{JsonlMemory, Memory};
 
         let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("session.jsonl");
+        let memory = JsonlMemory::with_cwd(tmp.path(), "/tmp");
 
-        // Write entries
-        let u1 = write_user_entry(&path, "s1", Message::user("Hello"), "/tmp").unwrap();
-        let a1 = write_assistant_entry(
-            &path,
-            "s1",
-            Message::assistant("Hi there!"),
-            "/tmp",
-            Some(&u1),
-        )
-        .unwrap();
-        let u2 = write_user_entry(&path, "s1", Message::user("Fix the bug"), "/tmp").unwrap();
-        let a2 = write_assistant_entry(&path, "s1", Message::assistant("Done!"), "/tmp", Some(&u2))
+        let u1 = runtime
+            .block_on(memory.append_message("s1", Message::user("Hello"), None))
             .unwrap();
-        let u3 = write_user_entry(&path, "s1", Message::user("Delete this"), "/tmp").unwrap();
+        let a1 = runtime
+            .block_on(memory.append_message("s1", Message::assistant("Hi there!"), Some(&u1)))
+            .unwrap();
+        let u2 = runtime
+            .block_on(memory.append_message("s1", Message::user("Fix the bug"), Some(&a1)))
+            .unwrap();
+        runtime
+            .block_on(memory.append_message("s1", Message::assistant("Done!"), Some(&u2)))
+            .unwrap();
 
-        let entries = load_transcript(&path).unwrap();
-        check!("5 entries written", entries.len() == 5);
+        let transcript = runtime.block_on(memory.load_transcript("s1")).unwrap();
+        check!("4 entries written", transcript.messages.len() == 4);
+        check!(
+            "Assistant linked to user parent",
+            transcript.messages[1].parent_id.as_deref() == Some(&u1)
+        );
 
-        // Tombstone
-        tombstone_entry(&path, &u3).unwrap();
-        let entries = load_transcript(&path).unwrap();
-        check!("Tombstone removes 1 entry", entries.len() == 4);
-
-        // Messages extraction
-        let messages = messages_from_transcript(&entries);
+        let messages = runtime.block_on(memory.load("s1")).unwrap();
         check!("4 messages extracted", messages.len() == 4);
         check!(
             "First message correct",
@@ -284,37 +283,15 @@ fn main() {
             messages[3].get_text().unwrap() == "Done!"
         );
         check!(
-            "Tombstoned message gone",
-            messages
-                .iter()
-                .all(|m| m.get_text().unwrap() != "Delete this")
+            "Session header has cwd",
+            transcript.header.as_ref().unwrap().cwd == "/tmp"
         );
-
-        // Multiple tombstones
-        tombstone_entry(&path, &a2).unwrap();
-        let entries = load_transcript(&path).unwrap();
-        check!("Multiple tombstones work", entries.len() == 3);
-
-        // Round-trip integrity
-        let messages = messages_from_transcript(&entries);
         for msg in &messages {
             check!(
                 &format!("Message has text: '{}'", msg.get_text().unwrap()),
                 msg.get_text().is_some()
             );
         }
-
-        // Summary entry
-        let summary = TranscriptEntry::Summary(SummaryEntry {
-            uuid: "sum-1".into(),
-            timestamp: chrono::Utc::now().to_rfc3339(),
-            session_id: "s1".into(),
-            summary: "User fixed a bug.".into(),
-            messages_compacted: 3,
-        });
-        write_transcript_entry(&path, &summary).unwrap();
-        let entries = load_transcript(&path).unwrap();
-        check!("Summary entry persists", entries.len() == 4); // 3 messages + 1 summary
         println!();
     }
 
@@ -549,27 +526,35 @@ MEMORY: bad format
         check!("Recall no match", results.is_empty());
 
         // Session write/load
-        manager
-            .write_user_message("test-sess", Message::user("Hello"))
+        let first_id = runtime
+            .block_on(manager.write_user_message("test-sess", Message::user("Hello")))
             .unwrap();
-        manager
-            .write_assistant_message("test-sess", Message::assistant("Hi"), None)
+        runtime
+            .block_on(manager.write_assistant_message(
+                "test-sess",
+                Message::assistant("Hi"),
+                Some(&first_id),
+            ))
             .unwrap();
-        manager
-            .write_user_message("test-sess", Message::user("Bye"))
+        runtime
+            .block_on(manager.write_user_message("test-sess", Message::user("Bye")))
             .unwrap();
 
-        let messages = manager.load_session_messages("test-sess").unwrap();
+        let messages = runtime
+            .block_on(manager.load_session_messages("test-sess"))
+            .unwrap();
         check!("Session has 3 messages", messages.len() == 3);
         check!("Session msg 1", messages[0].get_text().unwrap() == "Hello");
         check!("Session msg 3", messages[2].get_text().unwrap() == "Bye");
 
         // Empty session
-        let empty = manager.load_session_messages("nonexistent").unwrap();
+        let empty = runtime
+            .block_on(manager.load_session_messages("nonexistent"))
+            .unwrap();
         check!("Nonexistent session = empty", empty.is_empty());
 
         // List sessions
-        let sessions = manager.list_sessions();
+        let sessions = runtime.block_on(manager.list_sessions()).unwrap();
         check!("1 session listed", sessions.len() == 1);
         check!("Session ID correct", sessions[0].id == "test-sess");
 
@@ -579,7 +564,6 @@ MEMORY: bad format
         check!("Graph stats = 0", stats.memory_count == 0);
         println!();
     }
-
     // ── 8. Performance ───────────────────────────────────────────────────
     println!("  8. Performance Benchmarks");
     println!("  ─────────────────────────");
@@ -643,16 +627,17 @@ MEMORY: bad format
         );
 
         // Benchmark session write
-        let session_path = tmp.path().join("perf.jsonl");
+        let session_memory =
+            cersei_memory::JsonlMemory::with_cwd(tmp.path().join("sessions"), "/tmp");
         let start = Instant::now();
         for i in 0..100 {
-            cersei_memory::session_storage::write_user_entry(
-                &session_path,
-                "perf",
-                Message::user(format!("Message {}", i)),
-                "/tmp",
-            )
-            .unwrap();
+            runtime
+                .block_on(session_memory.append_message(
+                    "perf",
+                    Message::user(format!("Message {}", i)),
+                    None,
+                ))
+                .unwrap();
         }
         let write_us = start.elapsed().as_micros() / 100;
         check!(
@@ -663,7 +648,9 @@ MEMORY: bad format
         // Benchmark session load
         let start = Instant::now();
         for _ in 0..10 {
-            cersei_memory::session_storage::load_transcript(&session_path).unwrap();
+            runtime
+                .block_on(session_memory.load_transcript("perf"))
+                .unwrap();
         }
         let load_us = start.elapsed().as_micros() / 10;
         check!(

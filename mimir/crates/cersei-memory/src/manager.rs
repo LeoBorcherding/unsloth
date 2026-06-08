@@ -11,7 +11,7 @@
 use crate::legacy_instructions::{self};
 use crate::graph::{GraphMemory, GraphStats};
 use crate::memdir::{self, MemoryFile, MemoryFileMeta, MemoryType};
-use crate::session_storage;
+use crate::{sanitize_session_cwd, JsonlMemory, Memory};
 use cersei_types::*;
 use std::path::{Path, PathBuf};
 
@@ -31,9 +31,12 @@ impl MemoryManager {
     /// Create a new memory manager for a project.
     pub fn new(project_root: &Path) -> Self {
         let memory_dir = memdir::auto_memory_path(project_root);
-        let sanitized = memdir::sanitize_path_component(&project_root.display().to_string());
         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
-        let sessions_dir = home.join(".other").join("projects").join(&sanitized);
+        let sessions_dir = home
+            .join(".mimir")
+            .join("agent")
+            .join("sessions")
+            .join(sanitize_session_cwd(project_root));
 
         Self {
             project_root: project_root.to_path_buf(),
@@ -181,84 +184,42 @@ impl MemoryManager {
 
     // ─── Session operations ──────────────────────────────────────────────
 
+    fn jsonl_memory(&self) -> JsonlMemory {
+        JsonlMemory::with_cwd(self.sessions_dir.clone(), &self.project_root)
+    }
+
     /// Get the transcript path for a session.
     pub fn session_path(&self, session_id: &str) -> PathBuf {
-        self.sessions_dir.join(format!("{}.jsonl", session_id))
+        self.jsonl_memory().session_path(session_id)
     }
 
     /// Write a user message to the session transcript.
-    pub fn write_user_message(
-        &self,
-        session_id: &str,
-        message: Message,
-    ) -> std::io::Result<String> {
-        let path = self.session_path(session_id);
-        let cwd = self.project_root.display().to_string();
-        session_storage::write_user_entry(&path, session_id, message, &cwd)
+    pub async fn write_user_message(&self, session_id: &str, message: Message) -> Result<String> {
+        self.jsonl_memory()
+            .append_message(session_id, message, None)
+            .await
     }
 
     /// Write an assistant message to the session transcript.
-    pub fn write_assistant_message(
+    pub async fn write_assistant_message(
         &self,
         session_id: &str,
         message: Message,
         parent_uuid: Option<&str>,
-    ) -> std::io::Result<String> {
-        let path = self.session_path(session_id);
-        let cwd = self.project_root.display().to_string();
-        session_storage::write_assistant_entry(&path, session_id, message, &cwd, parent_uuid)
+    ) -> Result<String> {
+        self.jsonl_memory()
+            .append_message(session_id, message, parent_uuid)
+            .await
     }
 
     /// Load a session's messages.
-    pub fn load_session_messages(&self, session_id: &str) -> Result<Vec<Message>> {
-        let path = self.session_path(session_id);
-        if !path.exists() {
-            return Ok(Vec::new());
-        }
-        let entries = session_storage::load_transcript(&path)?;
-        Ok(session_storage::messages_from_transcript(&entries))
+    pub async fn load_session_messages(&self, session_id: &str) -> Result<Vec<Message>> {
+        self.jsonl_memory().load(session_id).await
     }
 
     /// List all session files.
-    pub fn list_sessions(&self) -> Vec<SessionInfo> {
-        let mut sessions = Vec::new();
-        let entries = match std::fs::read_dir(&self.sessions_dir) {
-            Ok(e) => e,
-            Err(_) => return sessions,
-        };
-
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
-                continue;
-            }
-            let id = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("")
-                .to_string();
-            let created_at = std::fs::metadata(&path)
-                .and_then(|m| m.created())
-                .ok()
-                .and_then(|t| {
-                    let d = t.duration_since(std::time::UNIX_EPOCH).ok()?;
-                    chrono::DateTime::from_timestamp(d.as_secs() as i64, 0)
-                })
-                .unwrap_or_else(chrono::Utc::now);
-
-            sessions.push(SessionInfo {
-                id,
-                path: Some(path),
-                cwd: Some(self.project_root.clone()),
-                created_at,
-                updated_at: created_at,
-                title: "Untitled session".to_string(),
-                message_count: 0, // would need to parse to count
-                model: None,
-            });
-        }
-
-        sessions
+    pub async fn list_sessions(&self) -> Result<Vec<SessionInfo>> {
+        self.jsonl_memory().sessions().await
     }
 
     // ─── Graph operations ────────────────────────────────────────────────
@@ -336,19 +297,21 @@ mod tests {
         assert!(context.contains("user prefs"));
     }
 
-    #[test]
-    fn test_manager_session_write_load() {
+    #[tokio::test]
+    async fn test_manager_session_write_load() {
         let tmp = tempfile::tempdir().unwrap();
         let manager = MemoryManager::new(tmp.path()).with_sessions_dir(tmp.path().join("sessions"));
 
         let uuid = manager
             .write_user_message("s1", Message::user("Hello"))
+            .await
             .unwrap();
         manager
             .write_assistant_message("s1", Message::assistant("Hi!"), Some(&uuid))
+            .await
             .unwrap();
 
-        let messages = manager.load_session_messages("s1").unwrap();
+        let messages = manager.load_session_messages("s1").await.unwrap();
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[0].get_text().unwrap(), "Hello");
         assert_eq!(messages[1].get_text().unwrap(), "Hi!");
@@ -395,8 +358,8 @@ mod tests {
         assert_eq!(metas.len(), 2); // excludes MEMORY.md
     }
 
-    #[test]
-    fn test_manager_list_sessions() {
+    #[tokio::test]
+    async fn test_manager_list_sessions() {
         let tmp = tempfile::tempdir().unwrap();
         let sessions_dir = tmp.path().join("sessions");
         std::fs::create_dir_all(&sessions_dir).unwrap();
@@ -406,7 +369,7 @@ mod tests {
 
         let manager = MemoryManager::new(tmp.path()).with_sessions_dir(sessions_dir);
 
-        let sessions = manager.list_sessions();
+        let sessions = manager.list_sessions().await.unwrap();
         assert_eq!(sessions.len(), 2);
     }
 }

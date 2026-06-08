@@ -4,9 +4,11 @@
 
 use std::{borrow::Cow, ops::Range};
 
-use ratatui::text::{Line, Span};
+use ratatui::{
+    buffer::CellWidth,
+    text::{Line, Span},
+};
 use textwrap::{Options, WordSeparator};
-use unicode_width::UnicodeWidthStr;
 
 #[derive(Debug, Clone)]
 pub struct WrapOptions {
@@ -42,8 +44,8 @@ pub fn adaptive_wrap_line(line: &Line<'_>, options: WrapOptions) -> Vec<Line<'st
         return vec![Line::default()];
     }
 
-    let total_width = UnicodeWidthStr::width(text.as_str())
-        + UnicodeWidthStr::width(options.initial_indent.as_str());
+    let total_width = usize::from(text.as_str().cell_width())
+        + usize::from(options.initial_indent.as_str().cell_width());
     if total_width <= options.width {
         return vec![prefix_line(line, &options.initial_indent)];
     }

@@ -1,5 +1,4 @@
-use ratatui::layout::Rect;
-use unicode_width::UnicodeWidthStr;
+use ratatui::{buffer::CellWidth, layout::Rect};
 
 pub(super) const PROMPT_GUTTER_WIDTH: u16 = 2;
 pub(super) const PROMPT_HEIGHT: u16 = 3;
@@ -32,7 +31,7 @@ pub(super) fn prompt_layout(area: Rect, line_count: usize) -> (u16, Rect) {
 
 pub(super) fn pad_to_width(mut value: String, width: u16) -> String {
     let width = usize::from(width);
-    let current_width = UnicodeWidthStr::width(value.as_str());
+    let current_width = usize::from(value.as_str().cell_width());
     if current_width < width {
         value.push_str(&" ".repeat(width - current_width));
     }

@@ -5,17 +5,11 @@ use std::path::PathBuf;
 
 /// Get the sessions directory for the current project.
 fn sessions_dir(config: &AppConfig) -> PathBuf {
-    let sanitized = sanitize_path(&config.working_dir.display().to_string());
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
-    home.join(".other").join("projects").join(sanitized)
-}
-
-fn sanitize_path(path: &str) -> String {
-    path.replace('/', "-")
-        .replace('\\', "-")
-        .replace(':', "-")
-        .trim_matches('-')
-        .to_string()
+    home.join(".mimir")
+        .join("agent")
+        .join("sessions")
+        .join(cersei_memory::sanitize_session_cwd(&config.working_dir))
 }
 
 /// List all sessions for the current project.
@@ -140,25 +134,18 @@ pub fn show(config: &AppConfig, id: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Delete a session and all its part files.
+/// Delete a session transcript.
 pub fn delete(config: &AppConfig, id: &str) -> anyhow::Result<()> {
     let dir = sessions_dir(config);
-    let base = dir.join(format!("{id}.jsonl"));
+    let path = dir.join(format!("{id}.jsonl"));
 
-    let parts = cersei_memory::session_storage::all_part_paths(&base);
-    if parts.is_empty() {
+    if !path.exists() {
         anyhow::bail!("Session '{}' not found", id);
     }
 
-    for part in &parts {
-        std::fs::remove_file(part)?;
-    }
+    std::fs::remove_file(path)?;
 
-    if parts.len() > 1 {
-        println!("Deleted session: {id} ({} parts)", parts.len());
-    } else {
-        println!("Deleted session: {id}");
-    }
+    println!("Deleted session: {id}");
     Ok(())
 }
 

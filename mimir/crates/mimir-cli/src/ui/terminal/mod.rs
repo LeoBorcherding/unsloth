@@ -9,9 +9,18 @@ use crossterm::{
 };
 use ratatui::{DefaultTerminal, TerminalOptions, Viewport};
 
-use crate::{app::App, ui::app_view};
+use crate::{
+    app::App,
+    ui::{
+        app_view,
+        layout::{PROMPT_BOTTOM_PADDING, PROMPT_HEIGHT, PROMPT_STATUS_GAP},
+    },
+};
 
 use self::history::TranscriptHistory;
+
+const INLINE_TRANSCRIPT_ROWS: u16 = 8;
+const STATUS_HEIGHT: u16 = 1;
 
 #[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
 pub enum TerminalMode {
@@ -112,5 +121,36 @@ impl Drop for TerminalHost {
 
 fn inline_viewport_height() -> io::Result<u16> {
     let (_, height) = crossterm::terminal::size()?;
-    Ok(height.max(1))
+    Ok(inline_viewport_height_for_terminal_height(height))
+}
+
+fn inline_viewport_height_for_terminal_height(terminal_height: u16) -> u16 {
+    let desired_height = INLINE_TRANSCRIPT_ROWS
+        .saturating_add(PROMPT_HEIGHT)
+        .saturating_add(PROMPT_STATUS_GAP)
+        .saturating_add(STATUS_HEIGHT)
+        .saturating_add(PROMPT_BOTTOM_PADDING);
+    if terminal_height == 0 {
+        1
+    } else if desired_height < terminal_height {
+        desired_height
+    } else {
+        terminal_height
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inline_viewport_is_bounded_below_full_terminal_height() {
+        assert_eq!(inline_viewport_height_for_terminal_height(40), 14);
+    }
+
+    #[test]
+    fn inline_viewport_clamps_to_small_terminal() {
+        assert_eq!(inline_viewport_height_for_terminal_height(6), 6);
+        assert_eq!(inline_viewport_height_for_terminal_height(0), 1);
+    }
 }

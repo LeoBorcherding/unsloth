@@ -6,7 +6,6 @@
 //! ## Modules
 //! - `memdir` — Flat file memory scanning
 //! - `legacy_instructions` — Hierarchical GUIDES.md loading
-//! - `session_storage` — JSONL transcript persistence
 
 pub mod legacy_instructions;
 #[cfg(feature = "embed")]
@@ -15,7 +14,6 @@ pub mod graph;
 pub mod graph_migrate;
 pub mod manager;
 pub mod memdir;
-pub mod session_storage;
 
 use async_trait::async_trait;
 use cersei_types::*;
@@ -24,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 /// Strip YAML frontmatter from content.
 pub fn strip_frontmatter(content: &str) -> String {
@@ -191,6 +189,43 @@ impl JsonlMemory {
         };
         self.append_entry(session_id, &header).await
     }
+
+    /// Append one message to a session transcript and return its entry id.
+    pub async fn append_message(
+        &self,
+        session_id: &str,
+        message: Message,
+        parent_id: Option<&str>,
+    ) -> Result<String> {
+        let loaded = self.load_tree(session_id).await?;
+        self.ensure_header(session_id, &loaded).await?;
+
+        let id = message_id(&message);
+        let parent_id = parent_id
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(ToString::to_string)
+            .or_else(|| entry_id(loaded.messages.last()));
+        let mut stored_message = message;
+        stored_message.id = Some(id.clone());
+        let entry = SessionMessageEntry {
+            entry_type: "message".to_string(),
+            id: id.clone(),
+            parent_id,
+            timestamp: timestamp(),
+            message: stored_message,
+        };
+        self.append_entry(session_id, &entry).await?;
+        self.persisted.lock().insert(
+            session_id.to_string(),
+            PersistedSession {
+                message_count: loaded.messages.len().saturating_add(1),
+                leaf_id: Some(id.clone()),
+            },
+        );
+
+        Ok(id)
+    }
 }
 
 #[async_trait]
@@ -298,16 +333,7 @@ impl Memory for JsonlMemory {
                 let metadata = tokio::fs::metadata(&path).await?;
                 let created_at = metadata.created().ok().and_then(system_time_to_utc);
                 let modified_at = metadata.modified().ok().and_then(system_time_to_utc);
-                let content = tokio::fs::read_to_string(&path).await.unwrap_or_default();
-                let mut transcript = parse_tree(&content).unwrap_or_default();
-                transcript.path = Some(path.clone());
-                sessions.push(session_info_from_transcript(
-                    id,
-                    &path,
-                    &transcript,
-                    created_at,
-                    modified_at,
-                ));
+                sessions.push(session_info_from_file(id, &path, created_at, modified_at).await?);
             }
         }
         sessions.sort_by_key(|session| std::cmp::Reverse(session.updated_at));
@@ -429,55 +455,84 @@ fn system_time_to_utc(time: std::time::SystemTime) -> Option<chrono::DateTime<ch
     chrono::DateTime::from_timestamp(duration.as_secs() as i64, 0)
 }
 
-fn session_info_from_transcript(
+async fn session_info_from_file(
     id: String,
     path: &Path,
-    transcript: &SessionTranscript,
     fallback_created_at: Option<chrono::DateTime<chrono::Utc>>,
     fallback_updated_at: Option<chrono::DateTime<chrono::Utc>>,
-) -> SessionInfo {
-    let header_created_at = transcript
-        .header
+) -> Result<SessionInfo> {
+    let file = tokio::fs::File::open(path).await?;
+    let mut lines = BufReader::new(file).lines();
+    let mut header: Option<SessionHeader> = None;
+    let mut title = None;
+    let mut latest_message_at: Option<chrono::DateTime<chrono::Utc>> = None;
+    let mut message_count = 0;
+    let mut model = None;
+
+    while let Some(line) = lines.next_line().await? {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
+            continue;
+        };
+        match value.get("type").and_then(serde_json::Value::as_str) {
+            Some("session") => {
+                if let Ok(parsed) = serde_json::from_value(value) {
+                    header = Some(parsed);
+                }
+            }
+            Some("message") => {
+                let Ok(entry) = serde_json::from_value::<SessionMessageEntry>(value) else {
+                    continue;
+                };
+                message_count += 1;
+                if title.is_none() {
+                    title = title_from_message(&entry.message);
+                }
+                if let Some(timestamp) = parse_timestamp(&entry.timestamp) {
+                    latest_message_at = Some(match latest_message_at {
+                        Some(latest) => latest.max(timestamp),
+                        None => timestamp,
+                    });
+                }
+                if let Some(metadata) = &entry.message.metadata {
+                    if let Some(message_model) = metadata.model.clone() {
+                        model = Some(message_model);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let header_created_at = header
         .as_ref()
         .and_then(|header| parse_timestamp(&header.timestamp));
     let created_at = header_created_at
         .or(fallback_created_at)
         .unwrap_or_else(chrono::Utc::now);
-    let updated_at = transcript
-        .messages
-        .iter()
-        .filter_map(|entry| parse_timestamp(&entry.timestamp))
-        .max()
+    let updated_at = latest_message_at
         .or(header_created_at)
         .or(fallback_updated_at)
         .unwrap_or(created_at);
-    let title = transcript
-        .messages
-        .iter()
-        .find_map(|entry| title_from_message(&entry.message))
-        .unwrap_or_else(|| "Untitled session".to_string());
-    let model = transcript
-        .messages
-        .iter()
-        .rev()
-        .find_map(|entry| entry.message.metadata.as_ref()?.model.clone());
-    let cwd = transcript
-        .header
+    let title = title.unwrap_or_else(|| "Untitled session".to_string());
+    let cwd = header
         .as_ref()
         .map(|header| header.cwd.trim())
         .filter(|cwd| !cwd.is_empty())
         .map(PathBuf::from);
 
-    SessionInfo {
+    Ok(SessionInfo {
         id,
         path: Some(path.to_path_buf()),
         cwd,
         created_at,
         updated_at,
         title,
-        message_count: transcript.messages.len(),
+        message_count,
         model,
-    }
+    })
 }
 
 fn title_from_message(message: &Message) -> Option<String> {

@@ -7,7 +7,7 @@ use cersei_agent::auto_dream::AutoDream;
 use cersei_agent::session_memory;
 use cersei_memory::manager::MemoryManager;
 use cersei_memory::memdir::{self, MemoryType};
-use cersei_memory::session_storage;
+use cersei_memory::{JsonlMemory, Memory};
 use cersei_types::*;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -111,46 +111,27 @@ fn create_instructions_file(root: &Path) {
     .unwrap();
 }
 
-fn create_session_entries(path: &Path, count: usize) {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).unwrap();
-    }
+fn create_session_entries(runtime: &tokio::runtime::Runtime, memory: &JsonlMemory, count: usize) {
     for i in 0..count {
         let msg = if i % 2 == 0 {
             Message::user(&format!("User message {i}"))
         } else {
             Message::assistant(&format!("Assistant response {i}"))
         };
-        let entry = if i % 2 == 0 {
-            session_storage::TranscriptEntry::User(session_storage::TranscriptMessage {
-                uuid: uuid::Uuid::new_v4().to_string(),
-                parent_uuid: None,
-                timestamp: chrono::Utc::now().to_rfc3339(),
-                session_id: "bench-session".to_string(),
-                cwd: "/tmp".to_string(),
-                message: msg,
-                is_sidechain: false,
-                extra: Default::default(),
-            })
-        } else {
-            session_storage::TranscriptEntry::Assistant(session_storage::TranscriptMessage {
-                uuid: uuid::Uuid::new_v4().to_string(),
-                parent_uuid: None,
-                timestamp: chrono::Utc::now().to_rfc3339(),
-                session_id: "bench-session".to_string(),
-                cwd: "/tmp".to_string(),
-                message: msg,
-                is_sidechain: false,
-                extra: Default::default(),
-            })
-        };
-        session_storage::write_transcript_entry(path, &entry).unwrap();
+        runtime
+            .block_on(memory.append_message("bench-session", msg, None))
+            .unwrap();
     }
 }
 
 // ─── Main ──────────────────────────────────────────────────────────────────
 
 fn main() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
     println!("\x1b[36;1m╔══════════════════════════════════════════════════════════════╗\x1b[0m");
     println!("\x1b[36;1m║  Abstract — Memory Architecture Benchmark                    ║\x1b[0m");
     println!("\x1b[36;1m╚══════════════════════════════════════════════════════════════╝\x1b[0m");
@@ -240,7 +221,8 @@ fn main() {
         let mm = MemoryManager::new(root).with_sessions_dir(session_dir.clone());
 
         let r = bench("Session write (single entry)", 200, || {
-            let _ = mm.write_user_message("bench-w", Message::user("test message"));
+            let _ =
+                runtime.block_on(mm.write_user_message("bench-w", Message::user("test message")));
         });
         print_result(&r);
 
@@ -248,7 +230,8 @@ fn main() {
         let r = bench("Session write (100 burst)", 10, || {
             let sid = format!("burst-{}", uuid::Uuid::new_v4());
             for j in 0..100 {
-                let _ = mm.write_user_message(&sid, Message::user(&format!("msg {j}")));
+                let _ = runtime
+                    .block_on(mm.write_user_message(&sid, Message::user(&format!("msg {j}"))));
             }
         });
         print_result(&r);
@@ -256,12 +239,12 @@ fn main() {
 
     // Load benchmarks
     for &count in &[10, 100, 500, 1000] {
-        let session_file = root.join(format!("session_load_{count}.jsonl"));
-        create_session_entries(&session_file, count);
+        let session_dir = root.join(format!("session_load_{count}"));
+        let memory = JsonlMemory::with_cwd(&session_dir, "/tmp");
+        create_session_entries(&runtime, &memory, count);
 
         let r = bench(&format!("Session load ({} entries)", count), 50, || {
-            let entries = session_storage::load_transcript(&session_file).unwrap();
-            let _ = session_storage::messages_from_transcript(&entries);
+            let _ = runtime.block_on(memory.load("bench-session")).unwrap();
         });
         print_result(&r);
     }
@@ -517,7 +500,7 @@ fn main() {
 
     #[cfg(feature = "graph")]
     {
-        use cersei_memory::graph::{effective_confidence, VersionCheck, CURRENT_SCHEMA_VERSION};
+        use cersei_memory::graph::{effective_confidence, CURRENT_SCHEMA_VERSION};
         use cersei_memory::graph_migrate;
 
         // Version check on already-migrated graph

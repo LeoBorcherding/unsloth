@@ -81,8 +81,7 @@ fn command_row_text(name: &str, description: &str, row_width: u16) -> String {
 
 #[cfg(test)]
 mod tests {
-    use ratatui::{buffer::Buffer, layout::Rect};
-    use unicode_width::UnicodeWidthStr;
+    use ratatui::{buffer::Buffer, buffer::CellWidth, layout::Rect};
 
     use super::super::shell::{HEADER_ORNAMENT, test_support::buffer_row};
     use super::*;
@@ -111,7 +110,7 @@ mod tests {
             .expect("description should be present");
 
         assert!(row.starts_with("/login"));
-        assert_eq!(UnicodeWidthStr::width(row.as_str()), 40);
+        assert_eq!(row.as_str().cell_width(), 40);
         assert_eq!(description_start, 40 - "connect model provider".len());
     }
 
