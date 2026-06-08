@@ -7,7 +7,7 @@
 use crate::ProviderCapabilities;
 
 /// API format used by a provider.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApiFormat {
     /// Anthropic's native API format (different SSE events, system prompt handling).
     Anthropic,
@@ -51,7 +51,7 @@ impl ProviderEntry {
     }
 
     /// Whether this provider requires an API key (Ollama does not).
-    pub fn requires_key(&self) -> bool {
+    pub const fn requires_key(&self) -> bool {
         !self.env_keys.is_empty()
     }
 

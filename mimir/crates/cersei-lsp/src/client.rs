@@ -41,6 +41,7 @@ pub type LspResult<T> = Result<T, LspError>;
 pub struct LspClient {
     config: LspServerConfig,
     writer: Arc<Mutex<Option<ChildStdin>>>,
+    write_lock: Mutex<()>,
     request_id: AtomicU64,
     pending: Arc<DashMap<u64, oneshot::Sender<Response>>>,
     diagnostics: Arc<DashMap<String, Vec<LspDiagnostic>>>,
@@ -55,6 +56,7 @@ impl LspClient {
         Self {
             config,
             writer: Arc::new(Mutex::new(None)),
+            write_lock: Mutex::new(()),
             request_id: AtomicU64::new(1),
             pending: Arc::new(DashMap::new()),
             diagnostics: Arc::new(DashMap::new()),
@@ -302,7 +304,8 @@ impl LspClient {
             let _ = self.send_notification("exit", None).await;
         }
 
-        if let Some(mut child) = self.process.lock().await.take() {
+        let child = self.process.lock().await.take();
+        if let Some(mut child) = child {
             let _ = tokio::time::timeout(std::time::Duration::from_secs(5), child.wait()).await;
             let _ = child.kill().await;
         }
@@ -323,12 +326,7 @@ impl LspClient {
         let (tx, rx) = oneshot::channel();
         self.pending.insert(id, tx);
 
-        // Send
-        {
-            let mut writer_guard = self.writer.lock().await;
-            let writer = writer_guard.as_mut().ok_or(LspError::NotStarted)?;
-            jsonrpc::send_message(writer, &body).await?;
-        }
+        self.write_message(&body).await?;
 
         // Wait for response with timeout
         let response = tokio::time::timeout(REQUEST_TIMEOUT, rx)
@@ -353,9 +351,22 @@ impl LspClient {
         let notif = Notification::new(method, params);
         let body = serde_json::to_vec(&notif)?;
 
-        let mut writer_guard = self.writer.lock().await;
-        let writer = writer_guard.as_mut().ok_or(LspError::NotStarted)?;
-        jsonrpc::send_message(writer, &body).await?;
+        self.write_message(&body).await?;
+        Ok(())
+    }
+
+    async fn write_message(&self, body: &[u8]) -> LspResult<()> {
+        let _write_guard = self.write_lock.lock().await;
+
+        let mut writer = {
+            let mut writer_guard = self.writer.lock().await;
+            writer_guard.take().ok_or(LspError::NotStarted)?
+        };
+
+        let result = jsonrpc::send_message(&mut writer, body).await;
+        *self.writer.lock().await = Some(writer);
+        result?;
+
         Ok(())
     }
 }

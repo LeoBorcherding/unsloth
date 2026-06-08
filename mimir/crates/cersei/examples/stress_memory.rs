@@ -693,14 +693,13 @@ MEMORY: bad format
                 // Memory dir
                 let projects_dir = other_dir.join("projects");
                 if projects_dir.exists() {
-                    let count = std::fs::read_dir(&projects_dir)
-                        .map(|e| e.count())
-                        .unwrap_or(0);
-                    println!(
-                        "    Found {} project directories in ~/.other/projects/",
-                        count
-                    );
-                    check!("Projects dir accessible", count > 0 || true); // don't fail if empty
+                    let projects_accessible = std::fs::read_dir(&projects_dir).map(|entries| {
+                        println!(
+                            "    Found {} project directories in ~/.other/projects/",
+                            entries.count()
+                        );
+                    });
+                    check!("Projects dir accessible", projects_accessible.is_ok());
                 }
 
                 // Sessions

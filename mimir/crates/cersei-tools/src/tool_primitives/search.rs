@@ -164,9 +164,13 @@ mod tests {
 
     #[tokio::test]
     async fn test_glob_basic() {
-        let results = glob("*.toml", Path::new(".")).await.unwrap();
-        // Should find at least Cargo.toml in the workspace
-        assert!(!results.is_empty() || true); // may not find from test cwd
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = dir.path().join("Cargo.toml");
+        std::fs::write(&manifest, "[package]\nname = \"fixture\"\n").unwrap();
+        std::fs::write(dir.path().join("README.md"), "# fixture\n").unwrap();
+
+        let results = glob("*.toml", dir.path()).await.unwrap();
+        assert_eq!(results, vec![manifest]);
     }
 
     #[tokio::test]

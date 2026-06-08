@@ -590,7 +590,7 @@ fn handle_slash_command(state: &mut AppState, input: &str, config: &AppConfig) {
             }
         }
         "graph" => {
-            use crate::tui::widgets::graph::{GraphOverlayState, MemoryGraphData, MemoryNode};
+            use crate::tui::widgets::graph::{GraphOverlayState, MemoryGraphData};
             // Build graph data from available info
             let mut data = MemoryGraphData::default();
             // Add LSP servers as nodes

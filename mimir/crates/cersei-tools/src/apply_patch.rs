@@ -135,9 +135,6 @@ fn apply_unified_patch(
                 }
                 hunks.push(Hunk {
                     old_start: hunk.0,
-                    old_count: hunk.1,
-                    new_start: hunk.2,
-                    new_count: hunk.3,
                     lines: hunk_lines,
                 });
                 continue;
@@ -158,9 +155,6 @@ fn apply_unified_patch(
 
 struct Hunk {
     old_start: usize,
-    old_count: usize,
-    new_start: usize,
-    new_count: usize,
     lines: Vec<String>,
 }
 

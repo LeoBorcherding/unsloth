@@ -161,8 +161,6 @@ fn build_git_snapshot(working_dir: &std::path::Path) -> Option<GitSnapshot> {
 /// Walk up from working_dir collecting instruction files (AGENTS.md, GUIDES.md, etc.).
 /// Returns files in outermost-first order (project root instructions come first).
 fn collect_instruction_files(working_dir: &std::path::Path) -> Vec<(String, String)> {
-    use std::path::Path;
-
     const INSTRUCTION_FILES: &[&str] = &[
         "AGENTS.md",
         "GUIDES.md",

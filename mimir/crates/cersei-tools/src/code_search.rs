@@ -488,7 +488,9 @@ impl Tool for CodeSearchTool {
                 Ok(r) => r,
                 Err(e) => return ToolResult::error(format!("BM25 error: {e}")),
             };
-            (bm25, cached.vector_index.is_some())
+            let has_vector = cached.vector_index.is_some();
+            drop(cache);
+            (bm25, has_vector)
         }; // lock released here
 
         // Vector search needs async embedding call, then re-acquires lock briefly
@@ -496,11 +498,17 @@ impl Tool for CodeSearchTool {
             if let Some(provider) = &self.embedding_provider {
                 match provider.embed(&input.query).await {
                     Ok(query_emb) => {
-                        let cache = INDEX_CACHE.lock().unwrap();
-                        let cached = cache.as_ref().unwrap();
-                        let vec_results = vector_search(cached, &query_emb, VECTOR_CANDIDATES)
-                            .unwrap_or_default();
-                        drop(cache);
+                        let vec_results = {
+                            let cache = INDEX_CACHE.lock().unwrap();
+                            let cached = match cache.as_ref() {
+                                Some(cached) => cached,
+                                None => return ToolResult::error("No index available"),
+                            };
+                            let vec_results = vector_search(cached, &query_emb, VECTOR_CANDIDATES)
+                                .unwrap_or_default();
+                            drop(cache);
+                            vec_results
+                        };
                         merge_results(bm25_results, vec_results, limit)
                     }
                     Err(e) => {

@@ -267,7 +267,6 @@ pub fn render(f: &mut Frame, state: &GraphOverlayState, theme: &Theme) {
 
         let fx = (from.x as i16 + state.pan_x + 7) as u16; // center of from node
         let fy = (from.y as i16 + state.pan_y + 2) as u16; // bottom of from node
-        let tx = (to.x as i16 + state.pan_x + 7) as u16;
         let _ty = (to.y as i16 + state.pan_y) as u16;
 
         // Draw a simple vertical connector dot if nodes are vertically aligned

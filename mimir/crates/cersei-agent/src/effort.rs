@@ -1,6 +1,8 @@
 //! Effort levels: control thinking budget and temperature.
 
 use serde::{Deserialize, Serialize};
+use std::convert::Infallible;
+use std::str::FromStr;
 
 /// Effort level controlling thinking depth and quality.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,21 +38,27 @@ impl EffortLevel {
             Self::Max => Some(1.0),
         }
     }
-
-    pub fn from_str(s: &str) -> Self {
-        match s.to_lowercase().as_str() {
-            "low" | "min" => Self::Low,
-            "medium" | "med" | "default" => Self::Medium,
-            "high" => Self::High,
-            "max" | "maximum" => Self::Max,
-            _ => Self::Medium,
-        }
-    }
 }
 
 impl Default for EffortLevel {
     fn default() -> Self {
         Self::Medium
+    }
+}
+
+impl FromStr for EffortLevel {
+    type Err = Infallible;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let level = match s.trim().to_lowercase().as_str() {
+            "low" | "min" => Self::Low,
+            "medium" | "med" | "default" => Self::Medium,
+            "high" => Self::High,
+            "max" | "maximum" => Self::Max,
+            _ => Self::Medium,
+        };
+
+        Ok(level)
     }
 }
 
@@ -70,10 +78,13 @@ mod tests {
 
     #[test]
     fn test_from_str() {
-        assert_eq!(EffortLevel::from_str("low"), EffortLevel::Low);
-        assert_eq!(EffortLevel::from_str("HIGH"), EffortLevel::High);
-        assert_eq!(EffortLevel::from_str("max"), EffortLevel::Max);
-        assert_eq!(EffortLevel::from_str("unknown"), EffortLevel::Medium);
+        assert_eq!("low".parse::<EffortLevel>().unwrap(), EffortLevel::Low);
+        assert_eq!("HIGH".parse::<EffortLevel>().unwrap(), EffortLevel::High);
+        assert_eq!("max".parse::<EffortLevel>().unwrap(), EffortLevel::Max);
+        assert_eq!(
+            "unknown".parse::<EffortLevel>().unwrap(),
+            EffortLevel::Medium
+        );
     }
 
     #[test]

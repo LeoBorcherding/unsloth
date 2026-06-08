@@ -66,9 +66,9 @@ fn main() {
 
         // Test all output styles
         for style in &["concise", "formal", "casual", "learning", "explanatory"] {
-            let s = OutputStyle::from_str(style);
+            let s = style.parse::<OutputStyle>().unwrap_or_default();
             check!(
-                &format!("OutputStyle::from_str({}) roundtrips", style),
+                &format!("OutputStyle parse ({}) roundtrips", style),
                 s.prompt_suffix().is_some()
             );
         }

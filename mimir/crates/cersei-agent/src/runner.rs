@@ -324,7 +324,7 @@ pub async fn run_agent_streaming(
                 Err(e) if e.is_retryable() && retry_count < MAX_RETRIES => {
                     retry_count += 1;
                     let delay_ms = (1000 * 2u64.pow(retry_count - 1)).min(30_000); // 1s, 2s, 4s, 8s, 16s
-                    let jitter = (delay_ms / 4) as u64;
+                    let jitter = delay_ms / 4;
                     let actual_delay = delay_ms + (rand_jitter() % jitter.max(1));
                     tracing::warn!(
                         "Provider error (retryable, attempt {}/{}): {}. Retrying in {}ms...",
@@ -445,7 +445,7 @@ pub async fn run_agent_streaming(
         // Fire TurnsElapsed every `turns_elapsed_cadence` turns (default 10).
         // Callers can register a SkillNudgeHook here for agent-curated skill
         // creation without blocking the agent loop.
-        if turn > 0 && turn % agent.turns_elapsed_cadence == 0 {
+        if turn > 0 && turn.is_multiple_of(agent.turns_elapsed_cadence) {
             let cadence_ctx = HookContext {
                 event: HookEvent::TurnsElapsed,
                 tool_name: None,
@@ -533,7 +533,7 @@ pub async fn run_agent_streaming(
                     if has_instruction_tests {
                         let verification = benchmark_check_tests(&tool_calls);
                         match verification {
-                            BenchmarkVerification::TestsNotRun => {
+                            BenchmarkVerification::NotRun => {
                                 if benchmark_retries == 0 {
                                     benchmark_retries += 1;
                                     agent.messages.lock().push(Message::user(
@@ -551,17 +551,15 @@ pub async fn run_agent_streaming(
                                 }
                                 break;
                             }
-                            BenchmarkVerification::TestsFailed(ref test_output) => {
+                            BenchmarkVerification::Failed(ref test_output) => {
                                 benchmark_retries += 1;
                                 let truncated: String = test_output.chars().take(3000).collect();
-                                agent.messages.lock().push(Message::user(
-                                    &format!(
+                                agent.messages.lock().push(Message::user(format!(
                                         "[system] Verification FAILED (attempt {}/{}).\n\n\
                                          Output:\n```\n{}\n```\n\n\
                                          Try a COMPLETELY DIFFERENT approach. Do NOT patch — rewrite.",
                                         benchmark_retries, BENCHMARK_MAX_RETRIES, truncated
-                                    )
-                                ));
+                                    )));
                                 let _ = event_tx
                                     .send(AgentEvent::Status(format!(
                                         "Benchmark: retry {}/{}",
@@ -570,7 +568,7 @@ pub async fn run_agent_streaming(
                                     .await;
                                 continue;
                             }
-                            BenchmarkVerification::TestsPassed => {
+                            BenchmarkVerification::Passed => {
                                 break;
                             }
                         }
@@ -893,30 +891,35 @@ pub async fn run_agent_streaming(
                 .await
                 {
                     Ok(result) if !result.summary.is_empty() => {
-                        let mut msgs = agent.messages.lock();
-                        let before = msgs.len();
-                        let split_idx = msgs.len().saturating_sub(compact::KEEP_RECENT_MESSAGES);
-                        let recent = msgs[split_idx..].to_vec();
-                        *msgs = vec![Message::user(&result.summary)];
-                        msgs.extend(recent);
+                        let (before, after) = {
+                            let mut msgs = agent.messages.lock();
+                            let before = msgs.len();
+                            let split_idx =
+                                msgs.len().saturating_sub(compact::KEEP_RECENT_MESSAGES);
+                            let recent = msgs[split_idx..].to_vec();
+                            *msgs = vec![Message::user(&result.summary)];
+                            msgs.extend(recent);
+                            (before, msgs.len())
+                        };
                         tracing::info!(
-                            "LLM compact: {before} → {} messages, freed ~{} tokens",
-                            msgs.len(),
+                            "LLM compact: {before} → {after} messages, freed ~{} tokens",
                             result.tokens_freed_estimate
                         );
                     }
                     _ => {
                         // Fallback: snip-compact (truncation)
-                        let mut msgs = agent.messages.lock();
-                        let before = msgs.len();
-                        let (compacted, freed) = compact::snip_compact(
-                            std::mem::take(&mut *msgs),
-                            compact::KEEP_RECENT_MESSAGES,
-                        );
-                        *msgs = compacted;
+                        let (before, after, freed) = {
+                            let mut msgs = agent.messages.lock();
+                            let before = msgs.len();
+                            let (compacted, freed) = compact::snip_compact(
+                                std::mem::take(&mut *msgs),
+                                compact::KEEP_RECENT_MESSAGES,
+                            );
+                            *msgs = compacted;
+                            (before, msgs.len(), freed)
+                        };
                         tracing::info!(
-                            "Snip compact (fallback): {before} → {} messages, freed ~{freed} tokens",
-                            msgs.len()
+                            "Snip compact (fallback): {before} → {after} messages, freed ~{freed} tokens"
                         );
                     }
                 }
@@ -968,9 +971,9 @@ pub async fn run_agent_streaming(
 
 #[derive(Debug)]
 enum BenchmarkVerification {
-    TestsNotRun,
-    TestsFailed(String), // carries the test output for retry feedback
-    TestsPassed,
+    NotRun,
+    Failed(String), // carries the test output for retry feedback
+    Passed,
 }
 
 /// Analyze tool call history to determine if tests were run and whether they passed.
@@ -1040,19 +1043,15 @@ fn benchmark_check_tests(tool_calls: &[ToolCallRecord]) -> BenchmarkVerification
                 && !result_lower.contains("error handling")
                 && !result_lower.contains("error_"));
 
-        if has_failure && !has_pass {
-            last_test_failed = true;
-        } else {
-            last_test_failed = false;
-        }
+        last_test_failed = has_failure && !has_pass;
         break; // Only care about the most recent test run
     }
 
     if !found_test_run {
-        BenchmarkVerification::TestsNotRun
+        BenchmarkVerification::NotRun
     } else if last_test_failed {
-        BenchmarkVerification::TestsFailed(last_test_output)
+        BenchmarkVerification::Failed(last_test_output)
     } else {
-        BenchmarkVerification::TestsPassed
+        BenchmarkVerification::Passed
     }
 }

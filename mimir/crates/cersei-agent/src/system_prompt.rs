@@ -6,6 +6,8 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::convert::Infallible;
+use std::str::FromStr;
 use std::sync::{Mutex, OnceLock};
 
 // ─── Dynamic boundary marker ────────────────────────────────────────────────
@@ -53,7 +55,7 @@ impl SystemPromptSection {
 
 // ─── Output style ───────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum OutputStyle {
     #[default]
@@ -76,16 +78,22 @@ impl OutputStyle {
             Self::Default => None,
         }
     }
+}
 
-    pub fn from_str(s: &str) -> Self {
-        match s.to_lowercase().as_str() {
+impl FromStr for OutputStyle {
+    type Err = Infallible;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let style = match s.trim().to_lowercase().as_str() {
             "explanatory" => Self::Explanatory,
             "learning" => Self::Learning,
             "concise" => Self::Concise,
             "formal" => Self::Formal,
             "casual" => Self::Casual,
             _ => Self::Default,
-        }
+        };
+
+        Ok(style)
     }
 }
 
@@ -527,9 +535,18 @@ mod tests {
 
     #[test]
     fn test_output_style_from_str() {
-        assert_eq!(OutputStyle::from_str("concise"), OutputStyle::Concise);
-        assert_eq!(OutputStyle::from_str("FORMAL"), OutputStyle::Formal);
-        assert_eq!(OutputStyle::from_str("unknown"), OutputStyle::Default);
+        assert_eq!(
+            "concise".parse::<OutputStyle>().unwrap(),
+            OutputStyle::Concise
+        );
+        assert_eq!(
+            "FORMAL".parse::<OutputStyle>().unwrap(),
+            OutputStyle::Formal
+        );
+        assert_eq!(
+            "unknown".parse::<OutputStyle>().unwrap(),
+            OutputStyle::Default
+        );
     }
 
     #[test]

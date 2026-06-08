@@ -4,7 +4,6 @@
 
 use ratatui::prelude::*;
 use ratatui::widgets::Paragraph;
-use std::collections::HashMap;
 
 /// A single pre-built line in the virtual list.
 #[derive(Clone)]

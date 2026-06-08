@@ -390,11 +390,11 @@ impl Provider for Gemini {
                                                                 let args = fc
                                                                     .get("args")
                                                                     .cloned()
-                                                                    .unwrap_or(
+                                                                    .unwrap_or_else(|| {
                                                                         serde_json::Value::Object(
                                                                             Default::default(),
-                                                                        ),
-                                                                    );
+                                                                        )
+                                                                    });
                                                                 // Capture thoughtSignature (sibling of functionCall at part level, Gemini 3.1+)
                                                                 let thought_sig = part
                                                                     .get("thoughtSignature")

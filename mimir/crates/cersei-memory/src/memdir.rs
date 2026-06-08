@@ -3,6 +3,7 @@
 //! Scans .md files with YAML frontmatter, sorts by recency, caps at 200 files.
 
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -19,14 +20,19 @@ pub enum MemoryType {
     Reference,
 }
 
-impl MemoryType {
-    pub fn from_str(s: &str) -> Option<Self> {
-        match s.to_lowercase().as_str() {
-            "user" => Some(Self::User),
-            "feedback" => Some(Self::Feedback),
-            "project" => Some(Self::Project),
-            "reference" => Some(Self::Reference),
-            _ => None,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParseMemoryTypeError;
+
+impl FromStr for MemoryType {
+    type Err = ParseMemoryTypeError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_lowercase().as_str() {
+            "user" => Ok(Self::User),
+            "feedback" => Ok(Self::Feedback),
+            "project" => Ok(Self::Project),
+            "reference" => Ok(Self::Reference),
+            _ => Err(ParseMemoryTypeError),
         }
     }
 }
@@ -136,7 +142,7 @@ fn parse_frontmatter_quick(content: &str) -> (Option<String>, Option<String>, Op
             match key.as_str() {
                 "name" => name = Some(value),
                 "description" => description = Some(value),
-                "type" => memory_type = MemoryType::from_str(&value),
+                "type" => memory_type = value.parse().ok(),
                 _ => {}
             }
         }

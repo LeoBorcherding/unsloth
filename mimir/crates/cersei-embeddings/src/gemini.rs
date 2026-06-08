@@ -10,13 +10,12 @@ use crate::{EmbeddingError, EmbeddingProvider};
 const DEFAULT_MODEL: &str = "gemini-embedding-001";
 const DEFAULT_DIMENSIONS: usize = 3072;
 const DEFAULT_TRUNCATE: usize = 2000;
-const BATCH_LIMIT: usize = 100;
 const API_BASE: &str = "https://generativelanguage.googleapis.com/v1beta";
 
 /// Google Gemini text embeddings.
 ///
-/// Defaults: model `text-embedding-004` (768 dimensions), per-text truncation
-/// at 2000 characters, 100-per-batch (the API limit).
+/// Defaults: model `gemini-embedding-001` (3072 dimensions) with per-text
+/// truncation at 2000 characters.
 pub struct GeminiEmbeddings {
     api_key: String,
     model: String,

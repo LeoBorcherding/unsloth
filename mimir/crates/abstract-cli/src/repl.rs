@@ -259,7 +259,7 @@ pub async fn run_single_shot(
     theme: &Theme,
     session_id: &str,
     config: &AppConfig,
-    memory_manager: &MemoryManager,
+    _memory_manager: &MemoryManager,
     json_mode: bool,
     running: Arc<AtomicBool>,
     _cancel_token: CancellationToken,

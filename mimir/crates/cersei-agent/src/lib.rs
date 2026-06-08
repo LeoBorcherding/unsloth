@@ -60,6 +60,9 @@ pub struct ToolCallRecord {
     pub duration: Duration,
 }
 
+pub type AgentEventHandler = Box<dyn Fn(&AgentEvent) + Send + Sync>;
+pub type AgentEventFilter = Box<dyn Fn(&AgentEvent) -> bool + Send + Sync>;
+
 // ─── Agent ───────────────────────────────────────────────────────────────────
 
 #[allow(dead_code)]
@@ -79,10 +82,10 @@ pub struct Agent {
     session_id: Option<String>,
     hooks: Vec<Arc<dyn Hook>>,
     mcp_manager: Option<Arc<cersei_mcp::McpManager>>,
-    event_handler: Option<Box<dyn Fn(&AgentEvent) + Send + Sync>>,
+    event_handler: Option<AgentEventHandler>,
     broadcast_tx: Option<broadcast::Sender<AgentEvent>>,
     reporters: Vec<Arc<dyn Reporter>>,
-    event_filter: Option<Box<dyn Fn(&AgentEvent) -> bool + Send + Sync>>,
+    event_filter: Option<AgentEventFilter>,
     cost_tracker: Arc<CostTracker>,
     auto_compact: bool,
     compact_threshold: f64,
@@ -205,10 +208,10 @@ pub struct AgentBuilder {
     session_id: Option<String>,
     hooks: Vec<Arc<dyn Hook>>,
     mcp_servers: Vec<McpServerConfig>,
-    event_handler: Option<Box<dyn Fn(&AgentEvent) + Send + Sync>>,
+    event_handler: Option<AgentEventHandler>,
     broadcast_capacity: Option<usize>,
     reporters: Vec<Arc<dyn Reporter>>,
-    event_filter: Option<Box<dyn Fn(&AgentEvent) -> bool + Send + Sync>>,
+    event_filter: Option<AgentEventFilter>,
     cancel_token: Option<tokio_util::sync::CancellationToken>,
     auto_compact: bool,
     compact_threshold: f64,

@@ -12,13 +12,11 @@ const ANTHROPIC_BETA_HEADER: &str =
 
 // ─── Anthropic provider ──────────────────────────────────────────────────────
 
-#[allow(dead_code)]
 pub struct Anthropic {
     auth: Auth,
     base_url: String,
     default_model: String,
     thinking_budget: Option<u32>,
-    max_retries: u32,
     client: reqwest::Client,
 }
 
@@ -33,7 +31,6 @@ impl Anthropic {
             base_url,
             default_model: "claude-sonnet-4-6".to_string(),
             thinking_budget: None,
-            max_retries: 5,
             client: reqwest::Client::new(),
         }
     }
@@ -52,11 +49,9 @@ impl Anthropic {
     async fn auth_headers(&self) -> Result<Vec<(String, String)>> {
         match &self.auth {
             Auth::ApiKey(key) => Ok(vec![("x-api-key".into(), key.clone())]),
-            Auth::Bearer(token) => Ok(vec![("authorization".into(), format!("Bearer {}", token))]),
-            Auth::OAuth { token, .. } => Ok(vec![(
-                "authorization".into(),
-                format!("Bearer {}", token.access_token),
-            )]),
+            Auth::Bearer(_) | Auth::OAuth { .. } => Err(CerseiError::Auth(
+                "Anthropic OAuth/bearer authentication is not supported; use an API key".into(),
+            )),
             Auth::Custom(provider) => {
                 let (name, value) = provider.get_credentials().await?;
                 Ok(vec![(name, value)])
@@ -304,15 +299,11 @@ fn parse_sse_event(raw: &str) -> Option<StreamEvent> {
                 "stop_sequence" => Some(StopReason::StopSequence),
                 _ => None,
             });
-            let usage = if let Some(u) = json["usage"].as_object() {
-                Some(Usage {
-                    input_tokens: u.get("input_tokens").and_then(|v| v.as_u64()).unwrap_or(0),
-                    output_tokens: u.get("output_tokens").and_then(|v| v.as_u64()).unwrap_or(0),
-                    ..Default::default()
-                })
-            } else {
-                None
-            };
+            let usage = json["usage"].as_object().map(|u| Usage {
+                input_tokens: u.get("input_tokens").and_then(|v| v.as_u64()).unwrap_or(0),
+                output_tokens: u.get("output_tokens").and_then(|v| v.as_u64()).unwrap_or(0),
+                ..Default::default()
+            });
             Some(StreamEvent::MessageDelta { stop_reason, usage })
         }
         "message_stop" => Some(StreamEvent::MessageStop),
@@ -335,8 +326,6 @@ pub struct AnthropicBuilder {
     base_url: Option<String>,
     model: Option<String>,
     thinking_budget: Option<u32>,
-    oauth_token: Option<OAuthToken>,
-    max_retries: Option<u32>,
 }
 
 impl AnthropicBuilder {
@@ -355,34 +344,15 @@ impl AnthropicBuilder {
         self
     }
 
-    pub fn thinking(mut self, budget_tokens: u32) -> Self {
+    pub const fn thinking(mut self, budget_tokens: u32) -> Self {
         self.thinking_budget = Some(budget_tokens);
         self
     }
 
-    pub fn oauth(mut self, token: OAuthToken) -> Self {
-        self.oauth_token = Some(token);
-        self
-    }
-
-    pub fn max_retries(mut self, n: u32) -> Self {
-        self.max_retries = Some(n);
-        self
-    }
-
     pub fn build(self) -> Result<Anthropic> {
-        let auth = if let Some(token) = self.oauth_token {
-            Auth::OAuth {
-                client_id: String::new(),
-                token,
-            }
-        } else if let Some(key) = self.api_key {
-            Auth::ApiKey(key)
-        } else {
-            return Err(CerseiError::Auth(
-                "No API key or OAuth token provided. Set ANTHROPIC_API_KEY or use .oauth()".into(),
-            ));
-        };
+        let auth = self.api_key.map(Auth::ApiKey).ok_or_else(|| {
+            CerseiError::Auth("No API key provided. Set ANTHROPIC_API_KEY or use .api_key()".into())
+        })?;
 
         Ok(Anthropic {
             auth,
@@ -393,7 +363,6 @@ impl AnthropicBuilder {
                 .model
                 .unwrap_or_else(|| "claude-sonnet-4-6".to_string()),
             thinking_budget: self.thinking_budget,
-            max_retries: self.max_retries.unwrap_or(5),
             client: reqwest::Client::new(),
         })
     }

@@ -7,6 +7,7 @@
 use cersei_types::*;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+use std::str::FromStr;
 
 // ─── Constants ───────────────────────────────────────────────────────────────
 
@@ -16,7 +17,7 @@ const MIN_TOOL_CALLS_BETWEEN_EXTRACTIONS: usize = 3;
 // ─── Types ───────────────────────────────────────────────────────────────────
 
 /// Categories of extracted memories.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MemoryCategory {
     UserPreference,
     ProjectFact,
@@ -35,15 +36,22 @@ impl MemoryCategory {
             Self::Constraint => "constraint",
         }
     }
+}
 
-    pub fn from_str(s: &str) -> Option<Self> {
-        match s.to_lowercase().as_str() {
-            "preference" | "userpreference" | "user_preference" => Some(Self::UserPreference),
-            "project" | "projectfact" | "project_fact" => Some(Self::ProjectFact),
-            "pattern" | "codepattern" | "code_pattern" => Some(Self::CodePattern),
-            "decision" => Some(Self::Decision),
-            "constraint" => Some(Self::Constraint),
-            _ => None,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParseMemoryCategoryError;
+
+impl FromStr for MemoryCategory {
+    type Err = ParseMemoryCategoryError;
+
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        match s.trim().to_lowercase().as_str() {
+            "preference" | "userpreference" | "user_preference" => Ok(Self::UserPreference),
+            "project" | "projectfact" | "project_fact" => Ok(Self::ProjectFact),
+            "pattern" | "codepattern" | "code_pattern" => Ok(Self::CodePattern),
+            "decision" => Ok(Self::Decision),
+            "constraint" => Ok(Self::Constraint),
+            _ => Err(ParseMemoryCategoryError),
         }
     }
 }
@@ -126,7 +134,7 @@ pub fn parse_extraction_output(output: &str) -> Vec<ExtractedMemory> {
                 return None;
             }
 
-            let category = MemoryCategory::from_str(parts[0].trim())?;
+            let category = parts[0].trim().parse().ok()?;
             let confidence = parts[1].trim().parse::<f32>().ok()? / 10.0;
             let content = parts[2].trim().to_string();
 
