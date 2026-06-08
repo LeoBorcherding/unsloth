@@ -3,7 +3,7 @@ use ratatui::{
     layout::Rect,
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Paragraph, Widget},
+    widgets::{Block, BorderType, Borders, Clear, Paragraph, Widget},
 };
 
 use crate::state::PromptEditor;
@@ -16,8 +16,10 @@ use super::super::{
     },
 };
 
-pub(super) const HEADER_ORNAMENT: char = 'ᛝ';
-pub(super) const HEADER_RUNES: &[char] = &[HEADER_ORNAMENT, 'ᛟ', 'ᚱ', 'ᚾ'];
+pub(super) const COMMAND_HEADER_RUNES: &[char] = &['ᛝ', 'ᛟ', 'ᚱ', 'ᚾ'];
+pub(super) const LOGIN_HEADER_RUNES: &[char] = &['ᛚ', 'ᛟ', 'ᚷ', 'ᛁ', 'ᚾ'];
+pub(super) const MODEL_HEADER_RUNES: &[char] = &['ᛗ', 'ᛟ', 'ᛞ', 'ᛖ', 'ᛚ'];
+pub(super) const SESSIONS_HEADER_RUNES: &[char] = &['ᛋ', 'ᛖ', 'ᛊ', 'ᛁ', 'ᛟ'];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct DialogLayout {
@@ -58,7 +60,12 @@ pub(super) fn dialog_layout(
     }
 }
 
-pub(super) fn render_dialog_header(label: &'static str, area: Rect, buf: &mut Buffer) {
+pub(super) fn render_dialog_header(
+    label: &'static str,
+    runes: &'static [char],
+    area: Rect,
+    buf: &mut Buffer,
+) {
     let mut spans = vec![Span::styled(
         label,
         Style::default()
@@ -71,7 +78,10 @@ pub(super) fn render_dialog_header(label: &'static str, area: Rect, buf: &mut Bu
     let remaining_width = usize::from(area.width).saturating_sub(label_width);
     if remaining_width > 1 {
         spans.push(Span::styled(" ", Style::default().bg(MODAL_BG)));
-        spans.extend(header_ornament_spans(remaining_width.saturating_sub(1)));
+        spans.extend(header_ornament_spans(
+            remaining_width.saturating_sub(1),
+            runes,
+        ));
     }
 
     Paragraph::new(Line::from(spans))
@@ -140,13 +150,12 @@ pub(super) fn render_editor(
     (&textarea).render(input_area, buf);
 }
 
-pub(super) fn titled_modal_block(title: &'static str) -> Block<'static> {
-    modal_block().title(title).title_style(
-        Style::default()
-            .fg(SECONDARY)
-            .bg(MODAL_BG)
-            .add_modifier(Modifier::BOLD),
-    )
+pub(super) fn render_modal_frame(modal: Rect, buf: &mut Buffer) -> Rect {
+    Clear.render(modal, buf);
+    let block = modal_block();
+    let inner = block.inner(modal);
+    block.render(modal, buf);
+    inner
 }
 
 pub(super) fn modal_block() -> Block<'static> {
@@ -192,18 +201,23 @@ pub(super) fn justify_between(left: &str, right: &str, row_width: u16) -> String
     format!("{left}{}{right}", " ".repeat(gap))
 }
 
-fn header_ornament_spans(width: usize) -> Vec<Span<'static>> {
+fn header_ornament_spans(width: usize, runes: &[char]) -> Vec<Span<'static>> {
     const GOLD_STOPS: [Color; 4] = [
         SECONDARY,
         Color::Rgb(160, 122, 45),
         Color::Rgb(186, 143, 56),
         ACCENT,
     ];
+    let runes = if runes.is_empty() {
+        COMMAND_HEADER_RUNES
+    } else {
+        runes
+    };
 
     (0..width)
         .map(|index| {
             let color = GOLD_STOPS[index * GOLD_STOPS.len() / width.max(1)];
-            let rune = HEADER_RUNES[index % HEADER_RUNES.len()];
+            let rune = runes[index % runes.len()];
             Span::styled(rune.to_string(), Style::default().fg(color).bg(MODAL_BG))
         })
         .collect()

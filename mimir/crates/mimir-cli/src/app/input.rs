@@ -12,6 +12,15 @@ impl App {
         reason = "keyboard handling owns non-Send TUI state on the main task"
     )]
     pub async fn handle_key_events(&mut self, key_event: KeyEvent) -> color_eyre::Result<()> {
+        if !self.state.is_streaming
+            && key_event.modifiers.contains(KeyModifiers::CONTROL)
+            && matches!(key_event.code, KeyCode::Char('p' | 'P'))
+        {
+            self.disarm_quit();
+            self.open_commands();
+            return Ok(());
+        }
+
         if self.state.overlay.is_open() {
             self.handle_overlay_key_events(key_event).await?;
             return Ok(());
@@ -20,7 +29,7 @@ impl App {
         match (key_event.modifiers, key_event.code) {
             (_, KeyCode::Char('/')) if !self.state.is_streaming && self.state.input_is_empty() => {
                 self.disarm_quit();
-                self.open_commands();
+                self.open_command_menu();
             }
             (KeyModifiers::CONTROL, KeyCode::Char('c')) | (_, KeyCode::Esc)
                 if self.state.is_streaming =>
@@ -109,7 +118,7 @@ impl App {
     pub(super) fn handle_paste(&mut self, text: &str) {
         self.disarm_quit();
         match &mut self.state.overlay {
-            Overlay::Commands(commands) => {
+            Overlay::CommandMenu(commands) | Overlay::Commands(commands) => {
                 commands.filter.insert_str(text);
                 commands.clamp_selection();
             }
@@ -137,6 +146,7 @@ impl App {
     async fn handle_overlay_key_events(&mut self, key_event: KeyEvent) -> color_eyre::Result<()> {
         let action = match &mut self.state.overlay {
             Overlay::None => OverlayAction::None,
+            Overlay::CommandMenu(commands) => handle_command_menu_key(commands, key_event),
             Overlay::Commands(commands) => handle_command_key(commands, key_event),
             Overlay::Login(login) => handle_login_key(login, key_event),
             Overlay::Sessions(sessions) => handle_sessions_key(sessions, key_event),
@@ -184,17 +194,42 @@ fn handle_command_key(commands: &mut CommandPalette, key_event: KeyEvent) -> Ove
             commands.select_next();
             OverlayAction::None
         }
-        KeyCode::Enter => match commands.selected_command().map(|command| command.id) {
-            Some(CommandId::Login) => OverlayAction::OpenLogin,
-            Some(CommandId::Sessions) => OverlayAction::OpenSessions,
-            Some(CommandId::Help) => OverlayAction::ShowHelp,
-            None => OverlayAction::None,
-        },
+        KeyCode::Enter => dispatch_command(commands.selected_command().map(|command| command.id)),
         _ => {
             commands.filter.handle_key(key_event);
             commands.clamp_selection();
             OverlayAction::None
         }
+    }
+}
+
+fn handle_command_menu_key(commands: &mut CommandPalette, key_event: KeyEvent) -> OverlayAction {
+    match key_event.code {
+        KeyCode::Esc => OverlayAction::Close,
+        KeyCode::Backspace if commands.is_bare_slash() => OverlayAction::Close,
+        KeyCode::Up => {
+            commands.select_previous();
+            OverlayAction::None
+        }
+        KeyCode::Down | KeyCode::Tab => {
+            commands.select_next();
+            OverlayAction::None
+        }
+        KeyCode::Enter => dispatch_command(commands.selected_command().map(|command| command.id)),
+        _ => {
+            commands.filter.handle_key(key_event);
+            commands.clamp_selection();
+            OverlayAction::None
+        }
+    }
+}
+
+const fn dispatch_command(command: Option<CommandId>) -> OverlayAction {
+    match command {
+        Some(CommandId::Login) => OverlayAction::OpenLogin,
+        Some(CommandId::Sessions) => OverlayAction::OpenSessions,
+        Some(CommandId::Help) => OverlayAction::ShowHelp,
+        None => OverlayAction::None,
     }
 }
 

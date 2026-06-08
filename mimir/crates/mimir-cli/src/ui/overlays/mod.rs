@@ -10,11 +10,15 @@ use crate::state::Overlay;
 pub(super) fn render_overlay(
     overlay: &Overlay,
     area: Rect,
+    prompt_area: Rect,
     cursor_visible: bool,
     buf: &mut Buffer,
 ) {
     match overlay {
         Overlay::None => {}
+        Overlay::CommandMenu(commands) => {
+            commands::render_command_menu(commands, area, prompt_area, buf);
+        }
         Overlay::Commands(commands) => {
             commands::render_command_palette(commands, area, cursor_visible, buf);
         }

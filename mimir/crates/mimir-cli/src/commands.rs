@@ -18,17 +18,17 @@ const COMMANDS: &[CommandItem] = &[
     CommandItem {
         id: CommandId::Login,
         name: "/login",
-        description: "connect model provider",
+        description: "Connect model",
     },
     CommandItem {
         id: CommandId::Sessions,
         name: "/sessions",
-        description: "browse saved sessions",
+        description: "Switch session",
     },
     CommandItem {
         id: CommandId::Help,
         name: "/help",
-        description: "show keyboard shortcuts",
+        description: "Show keyboard shortcuts",
     },
 ];
 
@@ -46,8 +46,25 @@ impl CommandPalette {
         }
     }
 
+    pub fn inline() -> Self {
+        let mut filter = PromptEditor::new();
+        filter.insert_str("/");
+        Self {
+            filter,
+            selected: 0,
+        }
+    }
+
+    pub fn dialog() -> Self {
+        Self::new()
+    }
+
     pub fn filter_text(&self) -> String {
         self.filter.text().trim_start_matches('/').to_lowercase()
+    }
+
+    pub fn is_bare_slash(&self) -> bool {
+        self.filter.text() == "/"
     }
 
     pub fn filtered_commands(&self) -> Vec<CommandItem> {

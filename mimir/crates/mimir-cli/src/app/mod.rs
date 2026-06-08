@@ -198,7 +198,13 @@ impl App {
     }
 
     fn open_commands(&mut self) {
-        self.state.overlay = Overlay::Commands(Box::default());
+        self.state.overlay = Overlay::Commands(Box::new(crate::commands::CommandPalette::dialog()));
+        self.state.set_status("Commands");
+    }
+
+    fn open_command_menu(&mut self) {
+        self.state.overlay =
+            Overlay::CommandMenu(Box::new(crate::commands::CommandPalette::inline()));
         self.state.set_status("Commands");
     }
 
@@ -225,7 +231,7 @@ impl App {
 
     fn show_help(&mut self) {
         self.state.overlay = Overlay::None;
-        self.state.push_system("Shortcuts: / commands · Enter submit · Alt/Shift+Enter newline · Ctrl-U clear prompt · Esc/Ctrl-C cancel stream · Ctrl-C twice quit.");
+        self.state.push_system("Shortcuts: / command menu · Ctrl-P command dialog · Enter submit · Alt/Shift+Enter newline · Ctrl-U clear prompt · Esc/Ctrl-C cancel stream · Ctrl-C twice quit.");
         self.state.set_status("Help");
     }
 
@@ -512,15 +518,100 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn slash_opens_command_palette() {
+    async fn slash_opens_inline_command_menu() {
         let mut app = App::new_with_events(EventHandler::new_for_test());
 
         app.handle_key_events(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE))
             .await
             .unwrap();
 
-        assert!(matches!(app.state.overlay, Overlay::Commands(_)));
+        let Overlay::CommandMenu(commands) = &app.state.overlay else {
+            panic!("expected inline command menu");
+        };
+        assert_eq!(commands.filter.text(), "/");
         assert!(app.state.prompt.is_empty());
+    }
+
+    #[tokio::test]
+    async fn ctrl_p_opens_command_dialog_without_clearing_draft() {
+        let mut app = App::new_with_events(EventHandler::new_for_test());
+        app.state.insert_str("draft prompt");
+
+        app.handle_key_events(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
+            .await
+            .unwrap();
+
+        assert!(matches!(app.state.overlay, Overlay::Commands(_)));
+        assert_eq!(app.state.prompt.text(), "draft prompt");
+
+        app.handle_key_events(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+            .await
+            .unwrap();
+
+        assert!(matches!(app.state.overlay, Overlay::None));
+        assert_eq!(app.state.prompt.text(), "draft prompt");
+    }
+
+    #[tokio::test]
+    async fn inline_command_menu_filters_live() {
+        let mut app = App::new_with_events(EventHandler::new_for_test());
+
+        app.handle_key_events(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE))
+            .await
+            .unwrap();
+        app.handle_key_events(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE))
+            .await
+            .unwrap();
+        app.handle_key_events(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE))
+            .await
+            .unwrap();
+
+        let Overlay::CommandMenu(commands) = &app.state.overlay else {
+            panic!("expected inline command menu");
+        };
+        let filtered = commands.filtered_commands();
+        assert_eq!(commands.filter.text(), "/se");
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].id, crate::commands::CommandId::Sessions);
+    }
+
+    #[tokio::test]
+    async fn inline_sessions_command_opens_sessions_overlay() {
+        let tempdir = tempfile::tempdir().expect("tempdir should be created");
+        let session_config = SessionConfig {
+            id: "fresh-session".to_string(),
+            dir: tempdir.path().to_path_buf(),
+            cwd: PathBuf::from("/workspace/app"),
+        };
+        let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+
+        app.handle_key_events(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE))
+            .await
+            .unwrap();
+        for character in ['s', 'e', 's', 's'] {
+            app.handle_key_events(KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE))
+                .await
+                .unwrap();
+        }
+        app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .await
+            .unwrap();
+
+        assert!(matches!(app.state.overlay, Overlay::Sessions(_)));
+    }
+
+    #[tokio::test]
+    async fn backspace_on_bare_slash_closes_inline_command_menu() {
+        let mut app = App::new_with_events(EventHandler::new_for_test());
+
+        app.handle_key_events(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE))
+            .await
+            .unwrap();
+        app.handle_key_events(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE))
+            .await
+            .unwrap();
+
+        assert!(matches!(app.state.overlay, Overlay::None));
     }
 
     #[tokio::test]

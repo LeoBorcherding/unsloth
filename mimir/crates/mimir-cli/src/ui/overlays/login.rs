@@ -3,7 +3,7 @@ use ratatui::{
     layout::{Alignment, Rect},
     style::Style,
     text::{Line, Span},
-    widgets::{Clear, Paragraph, Widget},
+    widgets::{Paragraph, Widget},
 };
 
 use crate::{
@@ -16,9 +16,27 @@ use super::super::{
     theme::{ERROR, MODAL_BG, SUBTLE_TEXT, TEXT},
 };
 use super::shell::{
-    empty_list_line, render_editor, render_field_label, render_inline_editor, selectable_row_style,
-    titled_modal_block, visible_list_start,
+    LOGIN_HEADER_RUNES, MODEL_HEADER_RUNES, empty_list_line, render_dialog_header, render_editor,
+    render_field_label, render_inline_editor, render_modal_frame, selectable_row_style,
+    visible_list_start,
 };
+
+const LOGIN_DIALOG_WIDTH: u16 = 58;
+const LOGIN_CREDENTIALS_HEIGHT: u16 = 13;
+const LOGIN_VALIDATING_HEIGHT: u16 = 9;
+const MODEL_PICKER_HEIGHT: u16 = 15;
+const LOGIN_HEADER_LABEL: &str = "Login";
+const MODEL_HEADER_LABEL: &str = "Models";
+const CONTENT_INSET_X: u16 = 2;
+const BASE_URL_LABEL_ROW: u16 = 2;
+const BASE_URL_EDITOR_ROW: u16 = 3;
+const API_KEY_LABEL_ROW: u16 = 5;
+const API_KEY_EDITOR_ROW: u16 = 6;
+const ERROR_ROW: u16 = 8;
+const VALIDATING_ROW: u16 = 3;
+const MODEL_FILTER_ROW: u16 = 2;
+const MODEL_LIST_ROW: u16 = 4;
+const MODEL_VISIBLE_ROWS: u16 = 7;
 
 pub(super) fn render_login_overlay(
     login: &LoginOverlay,
@@ -39,21 +57,24 @@ fn render_login_credentials(
     cursor_visible: bool,
     buf: &mut Buffer,
 ) {
-    let modal = centered_rect(area, 58, 11);
-    Clear.render(modal, buf);
-    let block = titled_modal_block(" Login · OpenAI Compatible ");
-    let inner = block.inner(modal);
-    block.render(modal, buf);
+    let inner = render_modal_shell(
+        area,
+        LOGIN_DIALOG_WIDTH,
+        LOGIN_CREDENTIALS_HEIGHT,
+        LOGIN_HEADER_LABEL,
+        LOGIN_HEADER_RUNES,
+        buf,
+    );
 
     render_field_label(
         "Base URL",
         login.active_field == LoginField::BaseUrl,
-        Rect::new(inner.x + 2, inner.y, inner.width.saturating_sub(4), 1),
+        content_row(inner, BASE_URL_LABEL_ROW),
         buf,
     );
     render_editor(
         &login.base_url,
-        Rect::new(inner.x + 2, inner.y + 1, inner.width.saturating_sub(4), 1),
+        content_row(inner, BASE_URL_EDITOR_ROW),
         login.active_field == LoginField::BaseUrl,
         cursor_visible,
         Some(openai_compatible::default_base_url()),
@@ -63,12 +84,12 @@ fn render_login_credentials(
     render_field_label(
         "API Key",
         login.active_field == LoginField::ApiKey,
-        Rect::new(inner.x + 2, inner.y + 3, inner.width.saturating_sub(4), 1),
+        content_row(inner, API_KEY_LABEL_ROW),
         buf,
     );
     render_editor(
         &login.api_key,
-        Rect::new(inner.x + 2, inner.y + 4, inner.width.saturating_sub(4), 1),
+        content_row(inner, API_KEY_EDITOR_ROW),
         login.active_field == LoginField::ApiKey,
         cursor_visible,
         None,
@@ -80,59 +101,56 @@ fn render_login_credentials(
             error.clone(),
             Style::default().fg(ERROR).bg(MODAL_BG),
         ))
-        .render(
-            Rect::new(inner.x + 2, inner.y + 6, inner.width.saturating_sub(4), 1),
-            buf,
-        );
+        .render(content_row(inner, ERROR_ROW), buf);
     }
 
     Paragraph::new(Span::styled(
         "tab next field · enter validate · esc back",
         Style::default().fg(SUBTLE_TEXT).bg(MODAL_BG),
     ))
-    .render(
-        Rect::new(
-            inner.x + 2,
-            inner.bottom().saturating_sub(1),
-            inner.width.saturating_sub(4),
-            1,
-        ),
-        buf,
-    );
+    .render(footer_row(inner), buf);
 }
 
 fn render_login_validating(area: Rect, buf: &mut Buffer) {
-    let modal = centered_rect(area, 58, 9);
-    Clear.render(modal, buf);
-    let block = titled_modal_block(" Login · OpenAI Compatible ");
-    let inner = block.inner(modal);
-    block.render(modal, buf);
+    let inner = render_modal_shell(
+        area,
+        LOGIN_DIALOG_WIDTH,
+        LOGIN_VALIDATING_HEIGHT,
+        LOGIN_HEADER_LABEL,
+        LOGIN_HEADER_RUNES,
+        buf,
+    );
     Paragraph::new(Span::styled(
         "Validating credentials and fetching models...",
         Style::default().fg(TEXT).bg(MODAL_BG),
     ))
     .alignment(Alignment::Center)
-    .render(
-        Rect::new(inner.x + 1, inner.y + 3, inner.width.saturating_sub(2), 1),
-        buf,
-    );
+    .render(content_row(inner, VALIDATING_ROW), buf);
 }
 
 fn render_model_picker(login: &LoginOverlay, area: Rect, cursor_visible: bool, buf: &mut Buffer) {
-    let modal = centered_rect(area, 58, 15);
-    Clear.render(modal, buf);
-    let block = titled_modal_block(" Select Model · OpenAI Compatible ");
-    let inner = block.inner(modal);
-    block.render(modal, buf);
+    let inner = render_modal_shell(
+        area,
+        LOGIN_DIALOG_WIDTH,
+        MODEL_PICKER_HEIGHT,
+        MODEL_HEADER_LABEL,
+        MODEL_HEADER_RUNES,
+        buf,
+    );
 
     render_inline_editor(
         &login.model_filter,
-        Rect::new(inner.x + 2, inner.y + 1, inner.width.saturating_sub(4), 1),
+        content_row(inner, MODEL_FILTER_ROW),
         cursor_visible,
         buf,
     );
 
-    let model_area = Rect::new(inner.x + 2, inner.y + 3, inner.width.saturating_sub(4), 7);
+    let model_area = Rect::new(
+        inner.x + CONTENT_INSET_X,
+        inner.y + MODEL_LIST_ROW,
+        inner.width.saturating_sub(CONTENT_INSET_X * 2),
+        MODEL_VISIBLE_ROWS,
+    );
     Paragraph::new(model_lines(
         &login.filtered_models(),
         login.selected_model,
@@ -145,15 +163,39 @@ fn render_model_picker(login: &LoginOverlay, area: Rect, cursor_visible: bool, b
         "↑/↓ choose · enter connect · esc back",
         Style::default().fg(SUBTLE_TEXT).bg(MODAL_BG),
     ))
-    .render(
-        Rect::new(
-            inner.x + 2,
-            inner.bottom().saturating_sub(1),
-            inner.width.saturating_sub(4),
-            1,
-        ),
-        buf,
-    );
+    .render(footer_row(inner), buf);
+}
+
+fn render_modal_shell(
+    area: Rect,
+    width: u16,
+    height: u16,
+    label: &'static str,
+    runes: &'static [char],
+    buf: &mut Buffer,
+) -> Rect {
+    let modal = centered_rect(area, width, height);
+    let inner = render_modal_frame(modal, buf);
+    render_dialog_header(label, runes, content_row(inner, 0), buf);
+    inner
+}
+
+fn content_row(inner: Rect, row: u16) -> Rect {
+    Rect::new(
+        inner.x.saturating_add(CONTENT_INSET_X),
+        inner.y.saturating_add(row),
+        inner.width.saturating_sub(CONTENT_INSET_X * 2),
+        1,
+    )
+}
+
+fn footer_row(inner: Rect) -> Rect {
+    Rect::new(
+        inner.x.saturating_add(CONTENT_INSET_X),
+        inner.bottom().saturating_sub(1),
+        inner.width.saturating_sub(CONTENT_INSET_X * 2),
+        1,
+    )
 }
 
 fn model_lines(models: &[&str], selected: usize, row_width: u16) -> Vec<Line<'static>> {
@@ -161,7 +203,7 @@ fn model_lines(models: &[&str], selected: usize, row_width: u16) -> Vec<Line<'st
         return vec![empty_list_line("No models found", row_width)];
     }
 
-    let visible_rows = 7;
+    let visible_rows = usize::from(MODEL_VISIBLE_ROWS);
     let start = visible_list_start(selected, visible_rows);
     models
         .iter()
@@ -181,7 +223,7 @@ fn model_lines(models: &[&str], selected: usize, row_width: u16) -> Vec<Line<'st
 mod tests {
     use ratatui::{buffer::Buffer, layout::Rect};
 
-    use super::super::shell::test_support::buffer_text;
+    use super::super::shell::test_support::{buffer_row, buffer_text};
     use super::*;
 
     #[test]
@@ -195,6 +237,8 @@ mod tests {
         render_login_credentials(&login, area, true, &mut buffer);
 
         let text = buffer_text(&buffer);
+        assert!(text.contains(LOGIN_HEADER_LABEL));
+        assert!(text.contains(super::super::shell::LOGIN_HEADER_RUNES[0]));
         assert!(text.contains("Base URL"));
         assert!(text.contains("API Key"));
         assert!(text.contains("sk-visible-test"));
@@ -211,6 +255,36 @@ mod tests {
         let text = buffer_text(&buffer);
         assert!(login.base_url.is_empty());
         assert!(text.contains(openai_compatible::default_base_url()));
+    }
+
+    #[test]
+    fn login_header_renders_inside_modal() {
+        let login = LoginOverlay::new(1);
+        let area = Rect::new(0, 0, 80, 24);
+        let mut buffer = Buffer::empty(area);
+
+        render_login_credentials(&login, area, true, &mut buffer);
+
+        let modal = centered_rect(area, LOGIN_DIALOG_WIDTH, LOGIN_CREDENTIALS_HEIGHT);
+        let top_row = buffer_row(&buffer, area, modal.y);
+        let header_row = buffer_row(&buffer, area, modal.y + 1);
+        assert!(!top_row.contains(LOGIN_HEADER_LABEL));
+        assert!(header_row.contains(LOGIN_HEADER_LABEL));
+    }
+
+    #[test]
+    fn model_picker_uses_own_header_pattern() {
+        let mut login = LoginOverlay::new(1);
+        login.show_models(vec!["llama3.1".to_string()]);
+        let area = Rect::new(0, 0, 80, 24);
+        let mut buffer = Buffer::empty(area);
+
+        render_model_picker(&login, area, true, &mut buffer);
+
+        let text = buffer_text(&buffer);
+        assert!(text.contains(MODEL_HEADER_LABEL));
+        assert!(text.contains(super::super::shell::MODEL_HEADER_RUNES[0]));
+        assert!(!text.contains("Select Model"));
     }
 
     #[test]

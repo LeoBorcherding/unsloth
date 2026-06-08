@@ -9,6 +9,7 @@ use super::selection;
 pub enum Overlay {
     #[default]
     None,
+    CommandMenu(Box<CommandPalette>),
     Commands(Box<CommandPalette>),
     Login(Box<LoginOverlay>),
     Sessions(Box<SessionsOverlay>),

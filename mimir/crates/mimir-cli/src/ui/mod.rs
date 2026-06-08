@@ -87,5 +87,11 @@ fn render_app(
 
     render_prompt_area(app, input_area, buf);
     render_status_area(app, status_area, buf);
-    render_overlay(&app.state.overlay, area, app.state.cursor_visible, buf);
+    render_overlay(
+        &app.state.overlay,
+        area,
+        input_area,
+        app.state.cursor_visible,
+        buf,
+    );
 }

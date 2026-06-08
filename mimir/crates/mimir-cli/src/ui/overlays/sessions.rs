@@ -3,7 +3,7 @@ use ratatui::{
     layout::Rect,
     style::Style,
     text::{Line, Span},
-    widgets::{Clear, Paragraph, Widget},
+    widgets::{Paragraph, Widget},
 };
 
 use crate::{
@@ -16,8 +16,9 @@ use super::super::{
     theme::{ERROR, MODAL_BG, SUBTLE_TEXT, TEXT},
 };
 use super::shell::{
-    DialogLayout, dialog_layout, empty_list_line, justify_between, modal_block,
-    render_dialog_header, render_inline_editor, selectable_row_style, visible_list_start,
+    DialogLayout, SESSIONS_HEADER_RUNES, dialog_layout, empty_list_line, justify_between,
+    render_dialog_header, render_inline_editor, render_modal_frame, selectable_row_style,
+    visible_list_start,
 };
 
 const SESSIONS_DIALOG_WIDTH: u16 = 64;
@@ -32,11 +33,14 @@ pub(super) fn render_sessions_overlay(
     buf: &mut Buffer,
 ) {
     let layout = sessions_dialog_layout(area);
-    Clear.render(layout.modal, buf);
-    let block = modal_block();
-    block.render(layout.modal, buf);
+    render_modal_frame(layout.modal, buf);
 
-    render_dialog_header(SESSIONS_HEADER_LABEL, layout.header, buf);
+    render_dialog_header(
+        SESSIONS_HEADER_LABEL,
+        SESSIONS_HEADER_RUNES,
+        layout.header,
+        buf,
+    );
     render_inline_editor(&sessions.filter, layout.input, cursor_visible, buf);
 
     let filtered_sessions = sessions.filtered_sessions();
@@ -146,7 +150,7 @@ fn truncate_to_width(text: &str, max_width: usize) -> String {
 mod tests {
     use ratatui::{buffer::Buffer, buffer::CellWidth, layout::Rect};
 
-    use super::super::shell::{HEADER_ORNAMENT, test_support::buffer_row};
+    use super::super::shell::{SESSIONS_HEADER_RUNES, test_support::buffer_row};
     use super::*;
 
     #[test]
@@ -192,7 +196,7 @@ mod tests {
         let header_row = buffer_row(&buffer, area, layout.header.y);
         let input_row = buffer_row(&buffer, area, layout.input.y);
         assert!(header_row.contains(SESSIONS_HEADER_LABEL));
-        assert!(header_row.contains(HEADER_ORNAMENT));
+        assert!(header_row.contains(SESSIONS_HEADER_RUNES[0]));
         assert!(input_row.contains('>'));
     }
 
