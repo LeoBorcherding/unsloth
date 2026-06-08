@@ -1,5 +1,3 @@
-use serde::Deserialize;
-
 const OPENAI_DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -10,7 +8,8 @@ pub struct Credentials {
 
 impl Credentials {
     pub fn new(base_url: impl Into<String>, api_key: impl Into<String>) -> Result<Self, String> {
-        let base_url = normalize_base_url(&base_url.into())?;
+        let base_url = cersei::OpenAi::normalize_openai_compatible_base_url(&base_url.into())
+            .map_err(|error| error.to_string())?;
         let api_key = api_key.into().trim().to_string();
         if api_key.is_empty() {
             return Err("API key is required".to_string());
@@ -20,68 +19,21 @@ impl Credentials {
     }
 }
 
-#[derive(Debug, Deserialize)]
-struct ModelsResponse {
-    data: Vec<ModelEntry>,
-}
-
-#[derive(Debug, Deserialize)]
-struct ModelEntry {
-    id: String,
-}
-
 pub const fn default_base_url() -> &'static str {
     OPENAI_DEFAULT_BASE_URL
 }
 
-pub fn normalize_base_url(raw: &str) -> Result<String, String> {
-    let trimmed = raw.trim().trim_end_matches('/');
-    if trimmed.is_empty() {
-        return Err("Base URL is required".to_string());
-    }
-
-    if trimmed.ends_with("/v1") {
-        Ok(trimmed.to_string())
-    } else {
-        Ok(format!("{trimmed}/v1"))
-    }
-}
-
-pub fn models_url(base_url: &str) -> String {
-    format!("{}/models", base_url.trim_end_matches('/'))
-}
-
 pub async fn fetch_models(credentials: Credentials) -> Result<Vec<String>, String> {
-    let response = reqwest::Client::new()
-        .get(models_url(&credentials.base_url))
-        .bearer_auth(credentials.api_key)
-        .send()
+    let provider = cersei::OpenAi::builder()
+        .openai_compatible_base_url(&credentials.base_url)
+        .map_err(|error| error.to_string())?
+        .api_key(credentials.api_key)
+        .build()
+        .map_err(|error| error.to_string())?;
+    let models = provider
+        .list_models()
         .await
-        .map_err(|error| format!("Could not reach provider: {error}"))?;
-
-    if !response.status().is_success() {
-        return Err(format!("Provider returned HTTP {}", response.status()));
-    }
-
-    let body = response
-        .text()
-        .await
-        .map_err(|error| format!("Could not read model response: {error}"))?;
-    parse_models_response(&body)
-}
-
-pub fn parse_models_response(body: &str) -> Result<Vec<String>, String> {
-    let response: ModelsResponse = serde_json::from_str(body)
-        .map_err(|error| format!("Could not parse model response: {error}"))?;
-    let mut models: Vec<String> = response
-        .data
-        .into_iter()
-        .map(|model| model.id)
-        .filter(|id| !id.trim().is_empty())
-        .collect();
-    models.sort();
-    models.dedup();
-
+        .map_err(|error| format!("Could not fetch models: {error}"))?;
     if models.is_empty() {
         Err("Provider returned no models".to_string())
     } else {
@@ -96,29 +48,23 @@ mod tests {
     #[test]
     fn normalizes_base_url_to_v1() {
         assert_eq!(
-            normalize_base_url("https://example.com").unwrap(),
+            Credentials::new("https://example.com", "key")
+                .unwrap()
+                .base_url,
             "https://example.com/v1"
         );
         assert_eq!(
-            normalize_base_url("https://example.com/v1/").unwrap(),
+            Credentials::new("https://example.com/v1/", "key")
+                .unwrap()
+                .base_url,
             "https://example.com/v1"
         );
     }
 
     #[test]
     fn rejects_empty_base_url() {
-        let error = normalize_base_url("   ").unwrap_err();
+        let error = Credentials::new("   ", "key").unwrap_err();
 
         assert!(error.contains("Base URL"));
-    }
-
-    #[test]
-    fn parses_and_sorts_models() {
-        let models = parse_models_response(
-            r#"{"data":[{"id":"z-model"},{"id":"a-model"},{"id":"a-model"}]}"#,
-        )
-        .unwrap();
-
-        assert_eq!(models, ["a-model", "z-model"]);
     }
 }

@@ -3,6 +3,8 @@ use unicode_width::UnicodeWidthStr;
 
 pub(super) const PROMPT_GUTTER_WIDTH: u16 = 2;
 pub(super) const PROMPT_HEIGHT: u16 = 3;
+pub(super) const PROMPT_STATUS_GAP: u16 = 1;
+pub(super) const PROMPT_BOTTOM_PADDING: u16 = 1;
 
 pub(super) fn centered_rect(area: Rect, width: u16, height: u16) -> Rect {
     let width = width.min(area.width.saturating_sub(2)).max(1);
@@ -28,25 +30,6 @@ pub(super) fn prompt_layout(area: Rect, line_count: usize) -> (u16, Rect) {
     (marker_y, editor_area)
 }
 
-pub(super) fn effective_scroll_offset(
-    content_height: usize,
-    viewport_height: u16,
-    sticky_bottom: bool,
-    scroll_from_bottom: Option<u16>,
-    scroll_offset: u16,
-) -> u16 {
-    let bottom_offset = content_height.saturating_sub(usize::from(viewport_height)) as u16;
-    if sticky_bottom {
-        return bottom_offset;
-    }
-
-    if let Some(rows_from_bottom) = scroll_from_bottom {
-        return bottom_offset.saturating_sub(rows_from_bottom);
-    }
-
-    scroll_offset.min(bottom_offset)
-}
-
 pub(super) fn pad_to_width(mut value: String, width: u16) -> String {
     let width = usize::from(width);
     let current_width = UnicodeWidthStr::width(value.as_str());
@@ -61,23 +44,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sticky_bottom_uses_bottom_offset() {
-        assert_eq!(effective_scroll_offset(20, 5, true, None, 0), 15);
-    }
-
-    #[test]
-    fn bottom_relative_scroll_moves_up_from_bottom() {
-        assert_eq!(effective_scroll_offset(20, 5, false, Some(1), 0), 14);
-    }
-
-    #[test]
-    fn top_offset_scroll_clamps_to_bottom_offset() {
-        assert_eq!(effective_scroll_offset(20, 5, false, None, u16::MAX), 15);
-    }
-
-    #[test]
     fn prompt_layout_centers_single_line() {
-        let area = Rect::new(0, 10, 80, 3);
+        let area = Rect::new(0, 10, 80, PROMPT_HEIGHT);
 
         let (marker_y, editor_area) = prompt_layout(area, 1);
 
@@ -87,7 +55,7 @@ mod tests {
 
     #[test]
     fn prompt_layout_expands_multiline_within_bounds() {
-        let area = Rect::new(4, 10, 80, 3);
+        let area = Rect::new(4, 10, 80, PROMPT_HEIGHT);
 
         let (marker_y, editor_area) = prompt_layout(area, 3);
 
@@ -97,7 +65,7 @@ mod tests {
 
     #[test]
     fn prompt_layout_reserves_left_gutter() {
-        let area = Rect::new(7, 0, 20, 3);
+        let area = Rect::new(7, 0, 20, PROMPT_HEIGHT);
 
         let (_, editor_area) = prompt_layout(area, 1);
 

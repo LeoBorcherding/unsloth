@@ -248,7 +248,11 @@ impl MemoryManager {
 
             sessions.push(SessionInfo {
                 id,
+                path: Some(path),
+                cwd: Some(self.project_root.clone()),
                 created_at,
+                updated_at: created_at,
+                title: "Untitled session".to_string(),
                 message_count: 0, // would need to parse to count
                 model: None,
             });

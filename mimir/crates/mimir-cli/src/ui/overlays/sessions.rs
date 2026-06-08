@@ -158,9 +158,13 @@ mod tests {
             .with_timezone(&chrono::Utc);
         let session = SessionListItem {
             id: "session-a".to_string(),
-            path: std::path::PathBuf::from("session-a.jsonl"),
-            title: "Build the sessions list view".to_string(),
+            path: Some(std::path::PathBuf::from("session-a.jsonl")),
+            cwd: Some(std::path::PathBuf::from("/workspace/app")),
+            created_at: now - chrono::Duration::minutes(15),
             updated_at: now - chrono::Duration::minutes(12),
+            title: "Build the sessions list view".to_string(),
+            message_count: 2,
+            model: None,
         };
 
         let row = session_row_text(&session, now, 48);

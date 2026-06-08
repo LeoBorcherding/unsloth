@@ -3,6 +3,7 @@
 use crate::*;
 use cersei_types::*;
 use futures::StreamExt;
+use serde::Deserialize;
 use tokio::sync::mpsc;
 
 const OPENAI_API_BASE: &str = "https://api.openai.com/v1";
@@ -37,6 +38,86 @@ impl OpenAi {
     pub fn builder() -> OpenAiBuilder {
         OpenAiBuilder::default()
     }
+
+    /// Normalizes a base URL for OpenAI-compatible `/v1` APIs.
+    pub fn normalize_openai_compatible_base_url(raw: &str) -> Result<String> {
+        let trimmed = raw.trim().trim_end_matches('/');
+        if trimmed.is_empty() {
+            return Err(CerseiError::Config("Base URL is required".to_string()));
+        }
+
+        if trimmed.ends_with("/v1") {
+            Ok(trimmed.to_string())
+        } else {
+            Ok(format!("{trimmed}/v1"))
+        }
+    }
+
+    /// Lists models from the OpenAI-compatible `/models` endpoint.
+    pub async fn list_models(&self) -> Result<Vec<String>> {
+        #[derive(Deserialize)]
+        struct ModelsResponse {
+            data: Vec<ModelEntry>,
+        }
+
+        #[derive(Deserialize)]
+        struct ModelEntry {
+            id: String,
+        }
+
+        fn model_ids(data: Vec<ModelEntry>) -> Vec<String> {
+            let mut models = data
+                .into_iter()
+                .map(|model| model.id)
+                .filter(|id| !id.trim().is_empty())
+                .collect::<Vec<_>>();
+            models.sort();
+            models.dedup();
+            models
+        }
+
+        let url = format!("{}/models", self.base_url.trim_end_matches('/'));
+        let auth_header = match &self.auth {
+            Auth::ApiKey(key) | Auth::Bearer(key) => format!("Bearer {key}"),
+            Auth::OAuth { token, .. } => format!("Bearer {}", token.access_token),
+            Auth::Custom(provider) => {
+                let (header_name, header_value) = provider.get_credentials().await?;
+                let response = self
+                    .client
+                    .get(&url)
+                    .header(header_name, header_value)
+                    .send()
+                    .await?;
+                let body: ModelsResponse = parse_models_response(response).await?;
+                return Ok(model_ids(body.data));
+            }
+        };
+
+        let response = self
+            .client
+            .get(&url)
+            .header("Authorization", auth_header)
+            .send()
+            .await?;
+        let body: ModelsResponse = parse_models_response(response).await?;
+        Ok(model_ids(body.data))
+    }
+}
+
+async fn parse_models_response<T>(response: reqwest::Response) -> Result<T>
+where
+    T: for<'de> Deserialize<'de>,
+{
+    let status = response.status();
+    if !status.is_success() {
+        let message = response.text().await.unwrap_or_else(|_| status.to_string());
+        return Err(CerseiError::ProviderStatus {
+            status: status.as_u16(),
+            message,
+        });
+    }
+
+    Ok(response.json::<T>().await?)
 }
 
 #[async_trait::async_trait]
@@ -94,7 +175,7 @@ impl Provider for OpenAi {
                             if let ContentBlock::ToolResult {
                                 tool_use_id,
                                 content,
-                                is_error,
+                                is_error: _,
                             } = block
                             {
                                 api_messages.push(serde_json::json!({
@@ -304,9 +385,6 @@ impl Provider for OpenAi {
                                         if data == "[DONE]" {
                                             // Emit accumulated tool calls
                                             for (idx, (id, name, args)) in &tool_calls {
-                                                let input: serde_json::Value =
-                                                    serde_json::from_str(args)
-                                                        .unwrap_or(serde_json::Value::Null);
                                                 let _ = tx
                                                     .send(StreamEvent::ContentBlockStart {
                                                         index: *idx + 1,
@@ -475,6 +553,10 @@ impl Provider for OpenAi {
 
         Ok(CompletionStream::new(rx))
     }
+
+    async fn list_models(&self) -> Result<Vec<String>> {
+        OpenAi::list_models(self).await
+    }
 }
 
 // ─── Builder ─────────────────────────────────────────────────────────────────
@@ -497,6 +579,11 @@ impl OpenAiBuilder {
         self
     }
 
+    pub fn openai_compatible_base_url(mut self, url: impl AsRef<str>) -> Result<Self> {
+        self.base_url = Some(OpenAi::normalize_openai_compatible_base_url(url.as_ref())?);
+        Ok(self)
+    }
+
     pub fn model(mut self, model: impl Into<String>) -> Self {
         self.model = Some(model.into());
         self
@@ -517,5 +604,33 @@ impl OpenAiBuilder {
             default_model: self.model.unwrap_or_else(|| "gpt-4o".to_string()),
             client: reqwest::Client::new(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_base_url_is_not_normalized() {
+        let provider = OpenAi::builder()
+            .base_url("http://localhost:11434")
+            .api_key("test")
+            .build()
+            .expect("provider should build");
+
+        assert_eq!(provider.base_url, "http://localhost:11434");
+    }
+
+    #[test]
+    fn openai_compatible_base_url_normalizes_to_v1() {
+        let provider = OpenAi::builder()
+            .openai_compatible_base_url("http://localhost:11434")
+            .expect("base url should normalize")
+            .api_key("test")
+            .build()
+            .expect("provider should build");
+
+        assert_eq!(provider.base_url, "http://localhost:11434/v1");
     }
 }

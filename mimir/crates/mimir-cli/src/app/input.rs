@@ -1,5 +1,5 @@
 use crate::commands::{CommandId, CommandPalette};
-use crate::session::SessionListItem;
+use crate::session::{SessionListItem, load_sessions};
 use crate::state::{LoginOverlay, LoginStage, Overlay, SessionsOverlay};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
 
@@ -19,28 +19,35 @@ impl App {
 
         match (key_event.modifiers, key_event.code) {
             (_, KeyCode::Char('/')) if !self.state.is_streaming && self.state.input_is_empty() => {
+                self.disarm_quit();
                 self.open_commands();
             }
             (KeyModifiers::CONTROL, KeyCode::Char('c')) if self.state.is_streaming => {
+                self.disarm_quit();
+                self.events.send(AppEvent::Cancel);
+            }
+            (_, KeyCode::Esc) if self.state.is_streaming => {
+                self.disarm_quit();
                 self.events.send(AppEvent::Cancel);
             }
             (KeyModifiers::CONTROL, KeyCode::Char('c')) if self.state.input_is_empty() => {
-                self.events.send(AppEvent::Quit);
+                self.arm_quit();
             }
             (KeyModifiers::CONTROL, KeyCode::Char('c'))
-            | (KeyModifiers::CONTROL, KeyCode::Char('u')) => self.state.clear_input(),
-            (_, KeyCode::Esc) => self.events.send(AppEvent::Quit),
-            (_, KeyCode::Char('q')) if self.state.input_is_empty() && !self.state.is_streaming => {
-                self.events.send(AppEvent::Quit);
+            | (KeyModifiers::CONTROL, KeyCode::Char('u')) => {
+                self.disarm_quit();
+                self.state.clear_input();
             }
             (modifiers, KeyCode::Enter)
                 if !self.state.is_streaming
                     && (modifiers.contains(KeyModifiers::ALT)
                         || modifiers.contains(KeyModifiers::SHIFT)) =>
             {
+                self.disarm_quit();
                 self.state.insert_prompt_newline();
             }
             (_, KeyCode::Enter) if !self.state.is_streaming => {
+                self.disarm_quit();
                 if let Some(prompt) = self.state.submit_input() {
                     self.events.send(AppEvent::SubmitInput(prompt));
                 }
@@ -48,32 +55,43 @@ impl App {
             (_, KeyCode::Up)
                 if !self.state.is_streaming && self.state.can_browse_input_history() =>
             {
+                self.disarm_quit();
                 self.state.history_previous();
             }
             (_, KeyCode::Down)
                 if !self.state.is_streaming && self.state.is_browsing_input_history() =>
             {
+                self.disarm_quit();
                 self.state.history_next();
             }
             (_, KeyCode::Up) if self.state.is_streaming || self.state.input_is_empty() => {
+                self.disarm_quit();
                 self.state.scroll_up(1);
             }
             (_, KeyCode::Down) if self.state.is_streaming || self.state.input_is_empty() => {
+                self.disarm_quit();
                 self.state.scroll_down(1);
             }
             (_, KeyCode::PageUp) => {
+                self.disarm_quit();
                 self.state.scroll_up(10);
             }
             (_, KeyCode::PageDown) => {
+                self.disarm_quit();
                 self.state.scroll_down(10);
             }
             (_, KeyCode::Home) => {
+                self.disarm_quit();
                 self.state.scroll_to_top();
             }
             (_, KeyCode::End) => {
+                self.disarm_quit();
                 self.state.scroll_to_bottom();
             }
-            _ if !self.state.is_streaming => self.state.handle_prompt_key(key_event),
+            _ if !self.state.is_streaming => {
+                self.disarm_quit();
+                self.state.handle_prompt_key(key_event);
+            }
             _ => {}
         }
         Ok(())
@@ -92,6 +110,7 @@ impl App {
     }
 
     pub(super) fn handle_paste(&mut self, text: &str) {
+        self.disarm_quit();
         match &mut self.state.overlay {
             Overlay::Commands(commands) => {
                 commands.filter.insert_str(text);
@@ -131,7 +150,10 @@ impl App {
             OverlayAction::Close => self.close_overlay(),
             OverlayAction::OpenCommands => self.open_commands(),
             OverlayAction::OpenLogin => self.open_login(),
-            OverlayAction::OpenSessions => self.open_sessions(),
+            OverlayAction::OpenSessions => {
+                let sessions = load_sessions(&self.session_config.dir).await;
+                self.open_sessions(sessions);
+            }
             OverlayAction::ShowHelp => self.show_help(),
             OverlayAction::SubmitLogin => self.submit_login(),
             OverlayAction::ConnectModel(model) => self.connect_model(model)?,

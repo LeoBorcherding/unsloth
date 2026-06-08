@@ -44,6 +44,14 @@ pub trait Provider: Send + Sync {
         self.complete(request).await?.collect().await
     }
 
+    /// List models exposed by the provider, when supported.
+    async fn list_models(&self) -> Result<Vec<String>> {
+        Err(CerseiError::Provider(format!(
+            "{} does not support model listing",
+            self.name()
+        )))
+    }
+
     /// Count tokens for a message list. Returns an estimate if exact counting is unavailable.
     async fn count_tokens(&self, messages: &[Message], _model: &str) -> Result<u64> {
         // Default: rough estimate based on character count
@@ -69,6 +77,9 @@ impl Provider for Box<dyn Provider> {
     }
     async fn complete_blocking(&self, request: CompletionRequest) -> Result<CompletionResponse> {
         (**self).complete_blocking(request).await
+    }
+    async fn list_models(&self) -> Result<Vec<String>> {
+        (**self).list_models().await
     }
     async fn count_tokens(&self, messages: &[Message], model: &str) -> Result<u64> {
         (**self).count_tokens(messages, model).await

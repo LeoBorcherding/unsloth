@@ -1,17 +1,66 @@
-//! ChatGPT-derived Markdown rendering for Ratatui text.
+//! Markdown rendering for Mimir transcript cells.
 //!
-//! This module is adapted from OpenAI's Rust TUI markdown renderer
-//! licensed under Apache-2.0.
-//! Mimir intentionally keeps a smaller non-ChatGPT-specific subset for the
-//! foundation: headings, emphasis, lists, block quotes, inline code, fenced
-//! code highlighting, width-aware wrapping, and Ratatui `Line` output.
+//! Adapted from OpenAI's TUI markdown renderer, licensed Apache-2.0.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Mutex, OnceLock};
 
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use unicode_width::UnicodeWidthStr;
 
-use super::highlight;
+use crate::ui::{highlight, text::wrap};
+
+static MARKDOWN_CACHE: OnceLock<Mutex<MarkdownCache>> = OnceLock::new();
+
+const MAX_CACHED_MARKDOWN_BYTES: usize = 256 * 1024;
+const MARKDOWN_CACHE_LIMIT: usize = 128;
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+struct MarkdownCacheKey {
+    text: String,
+    width: u16,
+}
+
+impl MarkdownCacheKey {
+    fn new(text: &str, width: u16) -> Option<Self> {
+        if text.len() > MAX_CACHED_MARKDOWN_BYTES {
+            return None;
+        }
+
+        Some(Self {
+            text: text.to_string(),
+            width,
+        })
+    }
+}
+
+#[derive(Debug, Default)]
+struct MarkdownCache {
+    lines_by_key: HashMap<MarkdownCacheKey, Vec<Line<'static>>>,
+    order: VecDeque<MarkdownCacheKey>,
+}
+
+impl MarkdownCache {
+    fn get(&self, key: &MarkdownCacheKey) -> Option<Vec<Line<'static>>> {
+        self.lines_by_key.get(key).cloned()
+    }
+
+    fn insert(&mut self, key: MarkdownCacheKey, lines: Vec<Line<'static>>) {
+        if self.lines_by_key.contains_key(&key) {
+            return;
+        }
+
+        if self.lines_by_key.len() >= MARKDOWN_CACHE_LIMIT
+            && let Some(expired_key) = self.order.pop_front()
+        {
+            self.lines_by_key.remove(&expired_key);
+        }
+
+        self.order.push_back(key.clone());
+        self.lines_by_key.insert(key, lines);
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 struct MarkdownStyles {
@@ -43,9 +92,15 @@ impl Default for MarkdownStyles {
 }
 
 #[derive(Debug)]
+struct MarkdownLine {
+    line: Line<'static>,
+    preformatted: bool,
+}
+
+#[derive(Debug)]
 struct RenderState {
     styles: MarkdownStyles,
-    lines: Vec<Line<'static>>,
+    lines: Vec<MarkdownLine>,
     spans: Vec<Span<'static>>,
     in_code_block: bool,
     code_lang: String,
@@ -78,8 +133,25 @@ impl RenderState {
 
     fn flush_line(&mut self) {
         if !self.spans.is_empty() {
-            self.lines.push(Line::from(std::mem::take(&mut self.spans)));
+            self.lines.push(MarkdownLine {
+                line: Line::from(std::mem::take(&mut self.spans)),
+                preformatted: false,
+            });
         }
+    }
+
+    fn push_blank_line(&mut self) {
+        self.lines.push(MarkdownLine {
+            line: Line::default(),
+            preformatted: false,
+        });
+    }
+
+    fn push_preformatted(&mut self, line: Line<'static>) {
+        self.lines.push(MarkdownLine {
+            line,
+            preformatted: true,
+        });
     }
 
     fn push_text(&mut self, text: &str) {
@@ -127,7 +199,11 @@ impl RenderState {
         self.in_code_block = true;
         self.code_buffer.clear();
         self.code_lang = match kind {
-            CodeBlockKind::Fenced(lang) => lang.to_string(),
+            CodeBlockKind::Fenced(lang) => lang
+                .split([',', ' ', '\t'])
+                .next()
+                .unwrap_or_default()
+                .to_string(),
             CodeBlockKind::Indented => String::new(),
         };
         let label = if self.code_lang.is_empty() {
@@ -135,18 +211,22 @@ impl RenderState {
         } else {
             &self.code_lang
         };
-        self.lines.push(Line::from(Span::styled(
+        self.push_preformatted(Line::from(Span::styled(
             format!("┌─ {label}"),
             Style::default().fg(Color::DarkGray),
         )));
     }
 
     fn finish_code_block(&mut self) {
-        self.lines.extend(highlight::highlight_code_to_lines(
-            &self.code_buffer,
-            &self.code_lang,
-        ));
-        self.lines.push(Line::from(Span::styled(
+        self.lines.extend(
+            highlight::highlight_code_to_lines(&self.code_buffer, &self.code_lang)
+                .into_iter()
+                .map(|line| MarkdownLine {
+                    line,
+                    preformatted: true,
+                }),
+        );
+        self.push_preformatted(Line::from(Span::styled(
             "└─",
             Style::default().fg(Color::DarkGray),
         )));
@@ -156,8 +236,22 @@ impl RenderState {
     }
 }
 
-/// Renders Markdown text into width-aware Ratatui lines.
 pub fn render_markdown(text: &str, width: u16) -> Vec<Line<'static>> {
+    let cache_key = MarkdownCacheKey::new(text, width);
+    if let Some(cache_key) = &cache_key
+        && let Some(lines) = cached_markdown(cache_key)
+    {
+        return lines;
+    }
+
+    let lines = render_markdown_uncached(text, width);
+    if let Some(cache_key) = cache_key {
+        cache_markdown(cache_key, &lines);
+    }
+    lines
+}
+
+fn render_markdown_uncached(text: &str, width: u16) -> Vec<Line<'static>> {
     let mut options = Options::empty();
     options.insert(Options::ENABLE_STRIKETHROUGH);
     options.insert(Options::ENABLE_TABLES);
@@ -205,7 +299,7 @@ pub fn render_markdown(text: &str, width: u16) -> Vec<Line<'static>> {
             }
             Event::End(TagEnd::Paragraph) => {
                 state.flush_line();
-                state.lines.push(Line::default());
+                state.push_blank_line();
             }
             Event::Text(text) => {
                 if state.in_code_block {
@@ -224,99 +318,47 @@ pub fn render_markdown(text: &str, width: u16) -> Vec<Line<'static>> {
 
     state.flush_line();
     trim_trailing_blank_lines(&mut state.lines);
-    wrap_lines(state.lines, usize::from(width))
+    wrap_markdown_lines(state.lines, width)
 }
 
-fn trim_trailing_blank_lines(lines: &mut Vec<Line<'static>>) {
-    while lines.last().is_some_and(|line| line.spans.is_empty()) {
-        lines.pop();
-    }
-}
-
-fn wrap_lines(lines: Vec<Line<'static>>, max_width: usize) -> Vec<Line<'static>> {
-    if max_width == 0 {
-        return lines;
-    }
-
+fn wrap_markdown_lines(lines: Vec<MarkdownLine>, width: u16) -> Vec<Line<'static>> {
+    let width = usize::from(width.max(1));
     let mut wrapped = Vec::with_capacity(lines.len());
     for line in lines {
-        if line_width(&line) <= max_width {
-            wrapped.push(line);
-            continue;
-        }
-
-        let mut current = Vec::new();
-        let mut current_width = 0_usize;
-        for span in line.spans {
-            for chunk in split_span(
-                span,
-                max_width.saturating_sub(current_width).max(1),
-                max_width,
-            ) {
-                let chunk_width = UnicodeWidthStr::width(chunk.content.as_ref());
-                if current_width + chunk_width > max_width && !current.is_empty() {
-                    wrapped.push(Line::from(std::mem::take(&mut current)));
-                    current_width = 0;
-                }
-                current_width += chunk_width;
-                current.push(chunk);
-                if current_width >= max_width {
-                    wrapped.push(Line::from(std::mem::take(&mut current)));
-                    current_width = 0;
-                }
-            }
-        }
-        if !current.is_empty() {
-            wrapped.push(Line::from(current));
+        if line.preformatted {
+            wrapped.push(line.line);
+        } else {
+            let continuation_indent = wrap::leading_whitespace(&line.line);
+            wrapped.extend(wrap::adaptive_wrap_line(
+                &line.line,
+                wrap::WrapOptions::new(width).subsequent_indent(continuation_indent),
+            ));
         }
     }
-
     wrapped
 }
 
-fn line_width(line: &Line<'_>) -> usize {
-    line.spans
-        .iter()
-        .map(|span| UnicodeWidthStr::width(span.content.as_ref()))
-        .sum()
+fn markdown_cache() -> &'static Mutex<MarkdownCache> {
+    MARKDOWN_CACHE.get_or_init(|| Mutex::new(MarkdownCache::default()))
 }
 
-fn split_span(span: Span<'static>, first_width: usize, max_width: usize) -> Vec<Span<'static>> {
-    let mut chunks = Vec::new();
-    let mut remaining = span.content.to_string();
-    let mut target_width = first_width;
-
-    while !remaining.is_empty() {
-        let split = split_at_width(&remaining, target_width);
-        let chunk = remaining[..split].to_string();
-        chunks.push(Span::styled(chunk, span.style));
-        remaining = remaining[split..].to_string();
-        target_width = max_width;
-    }
-
-    chunks
+fn cached_markdown(key: &MarkdownCacheKey) -> Option<Vec<Line<'static>>> {
+    let cache = markdown_cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    cache.get(key)
 }
 
-fn split_at_width(value: &str, width: usize) -> usize {
-    if width == 0 {
-        return value.chars().next().map(char::len_utf8).unwrap_or(0);
-    }
+fn cache_markdown(key: MarkdownCacheKey, lines: &[Line<'static>]) {
+    let mut cache = markdown_cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    cache.insert(key, lines.to_vec());
+}
 
-    let mut byte_index = 0_usize;
-    let mut used = 0_usize;
-    for character in value.chars() {
-        let character_width = unicode_width::UnicodeWidthChar::width(character).unwrap_or(0);
-        if used + character_width > width {
-            break;
-        }
-        used += character_width;
-        byte_index += character.len_utf8();
-    }
-
-    if byte_index == 0 {
-        value.chars().next().map(char::len_utf8).unwrap_or(0)
-    } else {
-        byte_index
+fn trim_trailing_blank_lines(lines: &mut Vec<MarkdownLine>) {
+    while lines.last().is_some_and(|line| line.line.spans.is_empty()) {
+        lines.pop();
     }
 }
 
@@ -332,8 +374,8 @@ mod tests {
     }
 
     #[test]
-    fn renders_fenced_code_block() {
-        let lines = render_markdown("```rust\nfn main() {}\n```", 80);
+    fn renders_fenced_code_block_without_wrapping_code() {
+        let lines = render_markdown("```rust\nfn main() {}\n```", 8);
         let rendered: String = lines
             .iter()
             .flat_map(|line| line.spans.iter())
@@ -347,5 +389,15 @@ mod tests {
     fn wraps_wide_text_without_byte_boundary_panics() {
         let lines = render_markdown("ééééé", 3);
         assert!(lines.len() > 1);
+    }
+
+    #[test]
+    fn reuses_cached_markdown_lines() {
+        let text = "```typescript\nconst value: number = 1;\n```";
+        let key = MarkdownCacheKey::new(text, 80).expect("small markdown should be cached");
+
+        let _ = render_markdown(text, 80);
+
+        assert!(cached_markdown(&key).is_some());
     }
 }

@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cersei::events::AgentEvent;
 use cersei::prelude::{Message, Role};
@@ -68,6 +68,8 @@ pub struct AppState {
     pub cursor_visible: bool,
     pub should_quit: bool,
     pub dirty: bool,
+    stream_started_at: Option<Instant>,
+    transcript_generation: u64,
 }
 
 impl AppState {
@@ -93,6 +95,8 @@ impl AppState {
             cursor_visible: true,
             should_quit: false,
             dirty: true,
+            stream_started_at: None,
+            transcript_generation: 0,
         }
     }
 
@@ -158,6 +162,7 @@ impl AppState {
 
     pub fn begin_stream(&mut self) {
         self.is_streaming = true;
+        self.stream_started_at = Some(Instant::now());
         self.status = "Streaming".to_string();
         self.scroll_to_bottom();
         self.dirty = true;
@@ -269,6 +274,7 @@ impl AppState {
             && self.active_tools.is_empty()
         {
             self.is_streaming = false;
+            self.stream_started_at = None;
             self.status = "Ready".to_string();
             self.dirty = true;
             return;
@@ -282,6 +288,7 @@ impl AppState {
         });
         self.turn_count = self.turn_count.saturating_add(1);
         self.is_streaming = false;
+        self.stream_started_at = None;
         self.status = "Ready".to_string();
         self.dirty = true;
     }
@@ -297,11 +304,13 @@ impl AppState {
     pub fn cancel_stream(&mut self) {
         if self.is_streaming {
             self.commit_assistant();
-            self.status = "Cancelled".to_string();
+            self.push_system("Operation aborted");
+            self.status = "Operation aborted".to_string();
         } else {
             self.status = "Ready".to_string();
         }
         self.is_streaming = false;
+        self.stream_started_at = None;
         self.dirty = true;
     }
 
@@ -310,10 +319,12 @@ impl AppState {
             .into_iter()
             .filter_map(Turn::from_message)
             .collect();
+        self.transcript_generation = self.transcript_generation.saturating_add(1);
         self.streaming_text.clear();
         self.streaming_thinking.clear();
         self.active_tools.clear();
         self.is_streaming = false;
+        self.stream_started_at = None;
         self.turn_count = bounded_count(
             self.turns
                 .iter()
@@ -332,6 +343,24 @@ impl AppState {
 
     pub const fn is_browsing_input_history(&self) -> bool {
         self.prompt.is_browsing_history()
+    }
+
+    pub fn stream_elapsed_secs(&self) -> Option<u64> {
+        self.stream_elapsed()
+            .map(|elapsed| elapsed.as_secs().max(1))
+    }
+
+    pub const fn transcript_generation(&self) -> u64 {
+        self.transcript_generation
+    }
+
+    pub fn stream_elapsed(&self) -> Option<Duration> {
+        if !self.is_streaming {
+            return None;
+        }
+
+        self.stream_started_at
+            .map(|started_at| started_at.elapsed())
     }
 
     pub fn can_browse_input_history(&self) -> bool {
@@ -423,6 +452,14 @@ impl AppState {
 
     pub const fn toggle_cursor(&mut self) {
         self.cursor_visible = !self.cursor_visible;
+        self.dirty = true;
+    }
+
+    pub const fn mark_clean(&mut self) {
+        self.dirty = false;
+    }
+
+    pub const fn request_redraw(&mut self) {
         self.dirty = true;
     }
 
@@ -623,8 +660,19 @@ mod tests {
     }
 
     #[test]
+    fn request_redraw_marks_state_dirty() {
+        let mut state = AppState::new();
+        state.mark_clean();
+
+        state.request_redraw();
+
+        assert!(state.dirty);
+    }
+
+    #[test]
     fn replace_history_maps_sdk_messages_to_turns() {
         let mut state = AppState::new();
+        let generation = state.transcript_generation();
 
         state.replace_history(vec![
             Message::user("hello"),
@@ -637,5 +685,6 @@ mod tests {
         assert_eq!(state.turns[1].role, TurnRole::Assistant);
         assert_eq!(state.turn_count, 1);
         assert!(state.sticky_bottom);
+        assert!(state.transcript_generation() > generation);
     }
 }

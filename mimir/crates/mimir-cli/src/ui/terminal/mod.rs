@@ -1,0 +1,116 @@
+mod history;
+
+use std::io;
+
+use crossterm::{
+    event::{DisableMouseCapture, EnableMouseCapture},
+    execute,
+    terminal::{LeaveAlternateScreen, disable_raw_mode},
+};
+use ratatui::{DefaultTerminal, TerminalOptions, Viewport};
+
+use crate::{app::App, ui::app_view};
+
+use self::history::TranscriptHistory;
+
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
+pub enum TerminalMode {
+    #[default]
+    Inline,
+    Fullscreen,
+}
+
+impl TerminalMode {
+    pub fn from_env() -> Self {
+        match std::env::var("MIMIR_TUI_MODE") {
+            Ok(value) if value.eq_ignore_ascii_case("fullscreen") => Self::Fullscreen,
+            _ => Self::Inline,
+        }
+    }
+
+    const fn emits_history(self) -> bool {
+        matches!(self, Self::Inline)
+    }
+}
+
+pub struct TerminalHost {
+    terminal: DefaultTerminal,
+    mode: TerminalMode,
+    history: TranscriptHistory,
+    mouse_capture: bool,
+    restored: bool,
+}
+
+impl TerminalHost {
+    pub fn start(mode: TerminalMode) -> io::Result<Self> {
+        let terminal = match mode {
+            TerminalMode::Inline => ratatui::try_init_with_options(TerminalOptions {
+                viewport: Viewport::Inline(inline_viewport_height()?),
+            })?,
+            TerminalMode::Fullscreen => ratatui::try_init()?,
+        };
+        let mouse_capture = matches!(mode, TerminalMode::Fullscreen);
+        if mouse_capture {
+            execute!(std::io::stdout(), EnableMouseCapture)?;
+        }
+        Ok(Self {
+            terminal,
+            mode,
+            history: TranscriptHistory::default(),
+            mouse_capture,
+            restored: false,
+        })
+    }
+
+    pub fn draw(&mut self, app: &App) -> color_eyre::Result<()> {
+        self.terminal.autoresize()?;
+        if self.mode.emits_history() {
+            self.history.sync(&mut self.terminal, app)?;
+        }
+        let emitted_turns = if self.mode.emits_history() {
+            self.history.emitted_turns()
+        } else {
+            0
+        };
+
+        self.terminal
+            .draw(|frame| frame.render_widget(app_view(app, emitted_turns), frame.area()))?;
+        Ok(())
+    }
+
+    pub fn restore(&mut self) -> io::Result<()> {
+        if self.restored {
+            return Ok(());
+        }
+
+        let cursor_result = self.terminal.show_cursor();
+        let mouse_result = if self.mouse_capture {
+            execute!(std::io::stdout(), DisableMouseCapture)
+        } else {
+            Ok(())
+        };
+        let raw_result = disable_raw_mode();
+        let screen_result = match self.mode {
+            TerminalMode::Inline => Ok(()),
+            TerminalMode::Fullscreen => execute!(std::io::stdout(), LeaveAlternateScreen),
+        };
+
+        self.restored = true;
+        cursor_result?;
+        mouse_result?;
+        raw_result?;
+        screen_result?;
+        Ok(())
+    }
+}
+
+impl Drop for TerminalHost {
+    fn drop(&mut self) {
+        let _ = self.restore();
+    }
+}
+
+fn inline_viewport_height() -> io::Result<u16> {
+    let (_, height) = crossterm::terminal::size()?;
+    Ok(height.max(1))
+}

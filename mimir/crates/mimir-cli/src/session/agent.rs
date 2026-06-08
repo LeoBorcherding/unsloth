@@ -10,7 +10,7 @@ pub fn build_agent(
     session: &SessionConfig,
 ) -> color_eyre::Result<cersei::Agent> {
     let provider = cersei::OpenAi::builder()
-        .base_url(credentials.base_url.clone())
+        .openai_compatible_base_url(&credentials.base_url)?
         .api_key(credentials.api_key.clone())
         .model(model)
         .build()?;

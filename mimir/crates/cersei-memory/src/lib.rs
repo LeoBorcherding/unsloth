@@ -21,7 +21,7 @@ use async_trait::async_trait;
 use cersei_types::*;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::io::AsyncWriteExt;
@@ -138,23 +138,31 @@ impl JsonlMemory {
         }
     }
 
-    fn session_path(&self, session_id: &str) -> PathBuf {
+    /// Returns the JSONL path for a session.
+    pub fn session_path(&self, session_id: &str) -> PathBuf {
         self.dir.join(format!("{}.jsonl", session_id))
     }
 
-    async fn load_tree(&self, session_id: &str) -> Result<LoadedTree> {
+    async fn load_tree(&self, session_id: &str) -> Result<SessionTranscript> {
         let path = self.session_path(session_id);
         if !tokio::fs::try_exists(&path).await? {
-            return Ok(LoadedTree::default());
+            return Ok(SessionTranscript::default());
         }
 
         let content = tokio::fs::read_to_string(&path).await?;
-        parse_tree(&content)
+        let mut transcript = parse_tree(&content)?;
+        transcript.path = Some(path);
+        Ok(transcript)
+    }
+
+    /// Loads the full tree-shaped transcript for a session.
+    pub async fn load_transcript(&self, session_id: &str) -> Result<SessionTranscript> {
+        self.load_tree(session_id).await
     }
 
     async fn append_entry<T>(&self, session_id: &str, entry: &T) -> Result<()>
     where
-        T: Serialize,
+        T: Serialize + Sync,
     {
         tokio::fs::create_dir_all(&self.dir).await?;
         let path = self.session_path(session_id);
@@ -169,7 +177,7 @@ impl JsonlMemory {
         Ok(())
     }
 
-    async fn ensure_header(&self, session_id: &str, loaded: &LoadedTree) -> Result<()> {
+    async fn ensure_header(&self, session_id: &str, loaded: &SessionTranscript) -> Result<()> {
         if loaded.header.is_some() {
             return Ok(());
         }
@@ -195,23 +203,23 @@ impl Memory for JsonlMemory {
         let loaded = self.load_tree(session_id).await?;
         self.ensure_header(session_id, &loaded).await?;
 
+        let existing_messages = &loaded.messages;
         let persisted = self.persisted.lock().get(session_id).cloned();
         let (common_len, mut parent_id) = persisted
             .filter(|state| {
                 state.message_count <= messages.len()
-                    && state.message_count <= loaded.active_path.len()
-                    && state.leaf_id == loaded.active_path.last().map(|entry| entry.id.clone())
+                    && state.message_count <= existing_messages.len()
+                    && state.leaf_id == entry_id(existing_messages.last())
             })
             .map(|state| (state.message_count, state.leaf_id))
             .unwrap_or_else(|| {
-                let common_len = common_prefix_len(&loaded.active_path, messages);
+                let common_len = common_prefix_len(existing_messages, messages);
                 let parent_id = if common_len == 0 {
                     None
                 } else {
-                    loaded
-                        .active_path
+                    existing_messages
                         .get(common_len - 1)
-                        .map(|entry| entry.id.clone())
+                        .and_then(|entry| entry_id(Some(entry)))
                 };
                 (common_len, parent_id)
             });
@@ -221,13 +229,10 @@ impl Memory for JsonlMemory {
         }
 
         for message in &messages[common_len..] {
-            let id = message
-                .id
-                .clone()
-                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+            let id = message_id(message);
             let mut stored_message = message.clone();
             stored_message.id = Some(id.clone());
-            let entry = MessageEntry {
+            let entry = SessionMessageEntry {
                 entry_type: "message".to_string(),
                 id: id.clone(),
                 parent_id: parent_id.clone(),
@@ -242,7 +247,7 @@ impl Memory for JsonlMemory {
             session_id.to_string(),
             PersistedSession {
                 message_count: messages.len(),
-                leaf_id: parent_id,
+                leaf_id: parent_id.filter(|id| !id.trim().is_empty()),
             },
         );
 
@@ -254,16 +259,18 @@ impl Memory for JsonlMemory {
         self.persisted.lock().insert(
             session_id.to_string(),
             PersistedSession {
-                message_count: loaded.active_path.len(),
-                leaf_id: loaded.active_path.last().map(|entry| entry.id.clone()),
+                message_count: loaded.messages.len(),
+                leaf_id: entry_id(loaded.messages.last()),
             },
         );
         Ok(loaded
-            .active_path
+            .messages
             .into_iter()
             .map(|entry| {
                 let mut message = entry.message;
-                message.id.get_or_insert(entry.id);
+                if !entry.id.trim().is_empty() {
+                    message.id.get_or_insert(entry.id);
+                }
                 message
             })
             .collect())
@@ -289,29 +296,21 @@ impl Memory for JsonlMemory {
                     .unwrap_or("")
                     .to_string();
                 let metadata = tokio::fs::metadata(&path).await?;
-                let created_at = metadata
-                    .created()
-                    .ok()
-                    .and_then(|t| {
-                        let dur = t.duration_since(std::time::UNIX_EPOCH).ok()?;
-                        chrono::DateTime::from_timestamp(dur.as_secs() as i64, 0)
-                    })
-                    .unwrap_or_else(chrono::Utc::now);
+                let created_at = metadata.created().ok().and_then(system_time_to_utc);
+                let modified_at = metadata.modified().ok().and_then(system_time_to_utc);
                 let content = tokio::fs::read_to_string(&path).await.unwrap_or_default();
-                let loaded = parse_tree(&content).unwrap_or_default();
-                let created_at = loaded
-                    .header
-                    .as_ref()
-                    .and_then(|header| parse_timestamp(&header.timestamp))
-                    .unwrap_or(created_at);
-                sessions.push(SessionInfo {
+                let mut transcript = parse_tree(&content).unwrap_or_default();
+                transcript.path = Some(path.clone());
+                sessions.push(session_info_from_transcript(
                     id,
+                    &path,
+                    &transcript,
                     created_at,
-                    message_count: loaded.messages.len(),
-                    model: None,
-                });
+                    modified_at,
+                ));
             }
         }
+        sessions.sort_by_key(|session| std::cmp::Reverse(session.updated_at));
         Ok(sessions)
     }
 
@@ -324,11 +323,12 @@ impl Memory for JsonlMemory {
     }
 }
 
+/// A tree-shaped session transcript.
 #[derive(Debug, Clone, Default)]
-struct LoadedTree {
-    header: Option<SessionHeader>,
-    messages: Vec<MessageEntry>,
-    active_path: Vec<MessageEntry>,
+pub struct SessionTranscript {
+    pub header: Option<SessionHeader>,
+    pub messages: Vec<SessionMessageEntry>,
+    pub path: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -337,28 +337,30 @@ struct PersistedSession {
     leaf_id: Option<String>,
 }
 
+/// Header metadata for a tree-shaped session transcript.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct SessionHeader {
+pub struct SessionHeader {
     #[serde(rename = "type")]
     entry_type: String,
-    version: u8,
-    id: String,
-    timestamp: String,
-    cwd: String,
+    pub version: u8,
+    pub id: String,
+    pub timestamp: String,
+    pub cwd: String,
 }
 
+/// A message entry in a tree-shaped session transcript.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct MessageEntry {
+pub struct SessionMessageEntry {
     #[serde(rename = "type")]
     entry_type: String,
-    id: String,
+    pub id: String,
     #[serde(rename = "parentId")]
-    parent_id: Option<String>,
-    timestamp: String,
-    message: Message,
+    pub parent_id: Option<String>,
+    pub timestamp: String,
+    pub message: Message,
 }
 
-fn parse_tree(content: &str) -> Result<LoadedTree> {
+fn parse_tree(content: &str) -> Result<SessionTranscript> {
     let mut header = None;
     let mut messages = Vec::new();
 
@@ -375,44 +377,14 @@ fn parse_tree(content: &str) -> Result<LoadedTree> {
         }
     }
 
-    let active_path = active_path(&messages);
-    Ok(LoadedTree {
+    Ok(SessionTranscript {
         header,
         messages,
-        active_path,
+        path: None,
     })
 }
 
-fn active_path(messages: &[MessageEntry]) -> Vec<MessageEntry> {
-    let Some(leaf) = messages.last() else {
-        return Vec::new();
-    };
-
-    let by_id: HashMap<&str, &MessageEntry> = messages
-        .iter()
-        .map(|entry| (entry.id.as_str(), entry))
-        .collect();
-    let mut seen = HashSet::new();
-    let mut path = Vec::new();
-    let mut current = Some(leaf);
-
-    while let Some(entry) = current {
-        if !seen.insert(entry.id.as_str()) {
-            break;
-        }
-
-        path.push(entry.clone());
-        current = entry
-            .parent_id
-            .as_deref()
-            .and_then(|parent_id| by_id.get(parent_id).copied());
-    }
-
-    path.reverse();
-    path
-}
-
-fn common_prefix_len(existing: &[MessageEntry], messages: &[Message]) -> usize {
+fn common_prefix_len(existing: &[SessionMessageEntry], messages: &[Message]) -> usize {
     existing
         .iter()
         .zip(messages.iter())
@@ -426,6 +398,22 @@ fn messages_match(left: &Message, right: &Message) -> bool {
         && serde_json::to_value(&left.metadata).ok() == serde_json::to_value(&right.metadata).ok()
 }
 
+fn message_id(message: &Message) -> String {
+    message
+        .id
+        .as_deref()
+        .filter(|id| !id.trim().is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string())
+}
+
+fn entry_id(entry: Option<&SessionMessageEntry>) -> Option<String> {
+    entry
+        .map(|entry| entry.id.as_str())
+        .filter(|id| !id.trim().is_empty())
+        .map(ToString::to_string)
+}
+
 fn timestamp() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
@@ -434,6 +422,72 @@ fn parse_timestamp(timestamp: &str) -> Option<chrono::DateTime<chrono::Utc>> {
     chrono::DateTime::parse_from_rfc3339(timestamp)
         .ok()
         .map(|value| value.with_timezone(&chrono::Utc))
+}
+
+fn system_time_to_utc(time: std::time::SystemTime) -> Option<chrono::DateTime<chrono::Utc>> {
+    let duration = time.duration_since(std::time::UNIX_EPOCH).ok()?;
+    chrono::DateTime::from_timestamp(duration.as_secs() as i64, 0)
+}
+
+fn session_info_from_transcript(
+    id: String,
+    path: &Path,
+    transcript: &SessionTranscript,
+    fallback_created_at: Option<chrono::DateTime<chrono::Utc>>,
+    fallback_updated_at: Option<chrono::DateTime<chrono::Utc>>,
+) -> SessionInfo {
+    let header_created_at = transcript
+        .header
+        .as_ref()
+        .and_then(|header| parse_timestamp(&header.timestamp));
+    let created_at = header_created_at
+        .or(fallback_created_at)
+        .unwrap_or_else(chrono::Utc::now);
+    let updated_at = transcript
+        .messages
+        .iter()
+        .filter_map(|entry| parse_timestamp(&entry.timestamp))
+        .max()
+        .or(header_created_at)
+        .or(fallback_updated_at)
+        .unwrap_or(created_at);
+    let title = transcript
+        .messages
+        .iter()
+        .find_map(|entry| title_from_message(&entry.message))
+        .unwrap_or_else(|| "Untitled session".to_string());
+    let model = transcript
+        .messages
+        .iter()
+        .rev()
+        .find_map(|entry| entry.message.metadata.as_ref()?.model.clone());
+    let cwd = transcript
+        .header
+        .as_ref()
+        .map(|header| header.cwd.trim())
+        .filter(|cwd| !cwd.is_empty())
+        .map(PathBuf::from);
+
+    SessionInfo {
+        id,
+        path: Some(path.to_path_buf()),
+        cwd,
+        created_at,
+        updated_at,
+        title,
+        message_count: transcript.messages.len(),
+        model,
+    }
+}
+
+fn title_from_message(message: &Message) -> Option<String> {
+    if message.role != Role::User {
+        return None;
+    }
+
+    let title = message.get_all_text();
+    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!title.is_empty()).then_some(title)
 }
 
 // ─── In-Memory Store ─────────────────────────────────────────────────────────
@@ -485,9 +539,19 @@ impl Memory for InMemory {
             .iter()
             .map(|(id, msgs)| SessionInfo {
                 id: id.clone(),
+                path: None,
+                cwd: None,
                 created_at: chrono::Utc::now(),
+                updated_at: chrono::Utc::now(),
+                title: msgs
+                    .iter()
+                    .find_map(title_from_message)
+                    .unwrap_or_else(|| "Untitled session".to_string()),
                 message_count: msgs.len(),
-                model: None,
+                model: msgs
+                    .iter()
+                    .rev()
+                    .find_map(|message| message.metadata.as_ref()?.model.clone()),
             })
             .collect())
     }
@@ -618,7 +682,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn load_returns_latest_leaf_path() {
+    async fn load_returns_full_transcript_order() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("session-a.jsonl");
         let content = [
@@ -662,11 +726,64 @@ mod tests {
         let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
         let messages = memory.load("session-a").await.unwrap();
 
-        assert_eq!(messages.len(), 2);
+        assert_eq!(messages.len(), 3);
         assert_eq!(messages[0].get_all_text(), "root");
-        assert_eq!(messages[1].get_all_text(), "new");
+        assert_eq!(messages[1].get_all_text(), "old");
+        assert_eq!(messages[2].get_all_text(), "new");
         assert_eq!(messages[0].id.as_deref(), Some("root"));
-        assert_eq!(messages[1].id.as_deref(), Some("new-leaf"));
+        assert_eq!(messages[1].id.as_deref(), Some("old-leaf"));
+        assert_eq!(messages[2].id.as_deref(), Some("new-leaf"));
+    }
+
+    #[tokio::test]
+    async fn load_transcript_exposes_entry_metadata() {
+        let temp = tempfile::tempdir().unwrap();
+        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+
+        memory
+            .store(
+                "session-a",
+                &[Message::user("hello"), Message::assistant("hi")],
+            )
+            .await
+            .unwrap();
+
+        let transcript = memory.load_transcript("session-a").await.unwrap();
+
+        assert_eq!(transcript.header.as_ref().unwrap().cwd, "/workspace/app");
+        assert_eq!(transcript.messages.len(), 2);
+        assert_eq!(
+            transcript.messages[1].parent_id,
+            Some(transcript.messages[0].id.clone())
+        );
+        assert_eq!(
+            transcript.path.as_ref().unwrap(),
+            &temp.path().join("session-a.jsonl")
+        );
+    }
+
+    #[tokio::test]
+    async fn store_replaces_blank_message_ids() {
+        let temp = tempfile::tempdir().unwrap();
+        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let mut user = Message::user("hello");
+        user.id = Some(String::new());
+
+        memory.store("session-a", &[user]).await.unwrap();
+
+        let content = tokio::fs::read_to_string(temp.path().join("session-a.jsonl"))
+            .await
+            .unwrap();
+        let message = content
+            .lines()
+            .find(|line| line.contains("\"type\":\"message\""))
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .expect("message line should be stored");
+
+        assert!(message["id"].as_str().is_some_and(|id| !id.is_empty()));
+        assert!(message["message"]["id"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty()));
     }
 
     #[tokio::test]
@@ -686,6 +803,15 @@ mod tests {
 
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].id, "session-a");
+        assert_eq!(sessions[0].title, "hello");
         assert_eq!(sessions[0].message_count, 2);
+        assert_eq!(
+            sessions[0].cwd.as_deref(),
+            Some(Path::new("/workspace/app"))
+        );
+        assert_eq!(
+            sessions[0].path.as_ref().unwrap(),
+            &temp.path().join("session-a.jsonl")
+        );
     }
 }

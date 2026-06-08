@@ -1,8 +1,5 @@
 use crate::app::App;
-use crossterm::{
-    event::{DisableMouseCapture, EnableMouseCapture},
-    execute,
-};
+use crate::ui::terminal::{TerminalHost, TerminalMode};
 
 pub mod app;
 pub mod commands;
@@ -14,17 +11,12 @@ pub mod ui;
 #[tokio::main]
 async fn main() -> color_eyre::Result<()> {
     color_eyre::install()?;
-    let terminal = ratatui::init();
-    if let Err(error) = execute!(std::io::stdout(), EnableMouseCapture) {
-        ratatui::restore();
-        return Err(error.into());
-    }
+    let mut terminal = TerminalHost::start(TerminalMode::from_env())?;
 
-    let result = App::new().run(terminal).await;
-    let disable_mouse_result = execute!(std::io::stdout(), DisableMouseCapture);
-    ratatui::restore();
+    let result = App::new().run(&mut terminal).await;
+    let restore_result = terminal.restore();
 
-    match (result, disable_mouse_result) {
+    match (result, restore_result) {
         (Err(error), _) => Err(error),
         (Ok(()), Err(error)) => Err(error.into()),
         (Ok(()), Ok(())) => Ok(()),

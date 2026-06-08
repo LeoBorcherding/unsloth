@@ -5,16 +5,15 @@ mod input;
 
 use crate::app::events::{AppEvent, Event, EventHandler};
 use crate::llm::openai_compatible;
-use crate::session::{
-    CerseiSession, SessionConfig, SessionListItem, agent, load_messages, load_sessions,
-};
+use crate::session::{CerseiSession, SessionConfig, SessionListItem, agent, load_messages};
 use crate::state::{AppState, LoginOverlay, Overlay, SessionsOverlay};
-use ratatui::DefaultTerminal;
+use crate::ui::terminal::TerminalHost;
 
 // Mouse wheels tend to emit many events; three rows keeps scrolling responsive without jumping.
-const MOUSE_SCROLL_ROWS: u16 = 3;
+const MOUSE_SCROLL_ROWS: u16 = 6;
 // The event loop ticks at 30 FPS, so 15 ticks gives a steady 500 ms cursor blink.
 const CURSOR_BLINK_TICKS: u8 = 15;
+const QUIT_CONFIRM_STATUS: &str = "Press Ctrl-C again to quit";
 
 #[derive(Debug)]
 pub struct App {
@@ -25,6 +24,7 @@ pub struct App {
     pub events: EventHandler,
     next_login_request_id: u64,
     cursor_blink_ticks: u8,
+    quit_armed: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -43,6 +43,7 @@ impl App {
             events: EventHandler::new(),
             next_login_request_id: 1,
             cursor_blink_ticks: 0,
+            quit_armed: false,
         }
     }
 
@@ -56,6 +57,7 @@ impl App {
             events,
             next_login_request_id: 1,
             cursor_blink_ticks: 0,
+            quit_armed: false,
         }
     }
 
@@ -69,6 +71,7 @@ impl App {
             events,
             next_login_request_id: 1,
             cursor_blink_ticks: 0,
+            quit_armed: false,
         }
     }
 
@@ -76,20 +79,34 @@ impl App {
         clippy::future_not_send,
         reason = "the TUI loop is awaited on the main task and owns non-Send Ratatui state"
     )]
-    pub async fn run(mut self, mut terminal: DefaultTerminal) -> color_eyre::Result<()> {
+    pub(crate) async fn run(mut self, terminal: &mut TerminalHost) -> color_eyre::Result<()> {
+        let mut render_due = true;
         while !self.state.should_quit {
-            terminal.draw(|frame| frame.render_widget(&self, frame.area()))?;
+            if render_due {
+                terminal.draw(&self)?;
+                self.state.mark_clean();
+            }
 
             if self.session.is_streaming() {
                 match self.next_streaming_action().await? {
-                    StreamingAction::Event(event) => self.handle_event(event).await?,
+                    StreamingAction::Event(event) => {
+                        let is_tick = matches!(event, Event::Tick);
+                        self.handle_event(event).await?;
+                        render_due = if is_tick && self.state.is_streaming {
+                            true
+                        } else {
+                            self.state.dirty
+                        };
+                    }
                     StreamingAction::Agent(event) => {
                         self.handle_agent_event(event.map(|event| *event));
+                        render_due = !self.state.is_streaming && self.state.dirty;
                     }
                 }
             } else {
                 let event = self.events.next().await?;
                 self.handle_event(event).await?;
+                render_due = self.state.dirty;
             }
         }
         Ok(())
@@ -101,6 +118,7 @@ impl App {
     )]
     async fn next_streaming_action(&mut self) -> color_eyre::Result<StreamingAction> {
         tokio::select! {
+            biased;
             event = self.events.next() => Ok(StreamingAction::Event(event?)),
             agent_event = self.session.next_event() => {
                 Ok(StreamingAction::Agent(agent_event.map(Box::new)))
@@ -127,6 +145,9 @@ impl App {
                 crossterm::event::Event::Mouse(mouse_event) => {
                     self.handle_mouse_event(mouse_event);
                 }
+                crossterm::event::Event::Resize(_, _) => {
+                    self.state.request_redraw();
+                }
                 _ => {}
             },
             Event::App(app_event) => self.handle_app_event(app_event)?,
@@ -136,11 +157,15 @@ impl App {
 
     fn handle_app_event(&mut self, app_event: AppEvent) -> color_eyre::Result<()> {
         match app_event {
-            AppEvent::SubmitInput(prompt) => self.submit_prompt(prompt)?,
+            AppEvent::SubmitInput(prompt) => {
+                self.disarm_quit();
+                self.submit_prompt(prompt)?;
+            }
             AppEvent::ModelsFetched { request_id, result } => {
                 self.handle_models_fetched(request_id, result);
             }
             AppEvent::Cancel => {
+                self.disarm_quit();
                 self.session.cancel();
                 self.state.cancel_stream();
             }
@@ -184,8 +209,8 @@ impl App {
         self.state.set_status("Login");
     }
 
-    fn open_sessions(&mut self) {
-        self.state.overlay = match load_sessions(&self.session_config.dir) {
+    fn open_sessions(&mut self, sessions: color_eyre::Result<Vec<SessionListItem>>) {
+        self.state.overlay = match sessions {
             Ok(sessions) => Overlay::Sessions(Box::new(SessionsOverlay::new(sessions))),
             Err(error) => {
                 Overlay::Sessions(Box::new(SessionsOverlay::with_error(error.to_string())))
@@ -201,8 +226,27 @@ impl App {
 
     fn show_help(&mut self) {
         self.state.overlay = Overlay::None;
-        self.state.push_system("Shortcuts: / commands · Enter submit · Alt/Shift+Enter newline · Ctrl-U clear prompt · PageUp/PageDown or mouse wheel scroll · Ctrl-C cancel/clear/quit.");
+        self.state.push_system("Shortcuts: / commands · Enter submit · Alt/Shift+Enter newline · Ctrl-U clear prompt · Esc/Ctrl-C cancel stream · Ctrl-C twice quit.");
         self.state.set_status("Help");
+    }
+
+    fn arm_quit(&mut self) {
+        if self.quit_armed {
+            self.events.send(AppEvent::Quit);
+            return;
+        }
+
+        self.quit_armed = true;
+        self.state.set_status(QUIT_CONFIRM_STATUS);
+    }
+
+    fn disarm_quit(&mut self) {
+        if self.quit_armed {
+            self.quit_armed = false;
+            if self.state.status == QUIT_CONFIRM_STATUS {
+                self.state.set_status("Ready");
+            }
+        }
     }
 
     fn submit_login(&mut self) {
@@ -327,10 +371,12 @@ enum StreamingAction {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session::load_sessions;
     use cersei::prelude::Message;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEventKind};
     use serde_json::json;
     use std::path::PathBuf;
+    use std::time::Duration;
 
     #[tokio::test]
     async fn ctrl_c_while_streaming_queues_cancel() {
@@ -345,6 +391,109 @@ mod tests {
             Event::App(AppEvent::Cancel) => {}
             event => panic!("expected cancel app event, got {event:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn escape_while_streaming_queues_cancel() {
+        let mut app = App::new_with_events(EventHandler::new_for_test());
+        app.state.begin_stream();
+
+        app.handle_key_events(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+            .await
+            .unwrap();
+
+        match app.events.next().await.unwrap() {
+            Event::App(AppEvent::Cancel) => {}
+            event => panic!("expected cancel app event, got {event:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn resize_event_requests_redraw() {
+        let mut app = App::new_with_events(EventHandler::new_for_test());
+        app.state.mark_clean();
+
+        app.handle_event(Event::Crossterm(crossterm::event::Event::Resize(120, 40)))
+            .await
+            .unwrap();
+
+        assert!(app.state.dirty);
+    }
+
+    #[tokio::test]
+    async fn ctrl_c_empty_prompt_requires_second_press_to_quit() {
+        let mut app = App::new_with_events(EventHandler::new_for_test());
+
+        app.handle_key_events(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL))
+            .await
+            .unwrap();
+
+        assert!(app.quit_armed);
+        assert_eq!(app.state.status, QUIT_CONFIRM_STATUS);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(10), app.events.next())
+                .await
+                .is_err()
+        );
+
+        app.handle_key_events(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL))
+            .await
+            .unwrap();
+
+        match app.events.next().await.unwrap() {
+            Event::App(AppEvent::Quit) => {}
+            event => panic!("expected quit app event, got {event:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn q_inserts_text_instead_of_quitting() {
+        let mut app = App::new_with_events(EventHandler::new_for_test());
+
+        app.handle_key_events(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE))
+            .await
+            .unwrap();
+
+        assert_eq!(app.state.prompt.text(), "q");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(10), app.events.next())
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn escape_idle_does_not_quit() {
+        let mut app = App::new_with_events(EventHandler::new_for_test());
+
+        app.handle_key_events(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+            .await
+            .unwrap();
+
+        assert!(!app.state.should_quit);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(10), app.events.next())
+                .await
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn cancel_app_event_adds_operation_aborted_message() {
+        let mut app = App::new_with_events(EventHandler::new_for_test());
+        app.state.begin_stream();
+
+        app.handle_app_event(AppEvent::Cancel).unwrap();
+
+        assert!(!app.state.is_streaming);
+        assert_eq!(app.state.status, "Operation aborted");
+        let turn = app
+            .state
+            .turns
+            .last()
+            .expect("abort message should be added");
+        assert_eq!(turn.role, crate::state::TurnRole::System);
+        assert_eq!(turn.content, "Operation aborted");
     }
 
     #[tokio::test]
@@ -498,7 +647,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn enter_on_session_resumes_active_parent_path() {
+    async fn enter_on_session_resumes_full_transcript() {
         let tempdir = tempfile::tempdir().expect("tempdir should be created");
         let session_config = SessionConfig {
             id: "fresh-session".to_string(),
@@ -546,7 +695,8 @@ mod tests {
         .expect("session file should be written");
 
         let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
-        app.open_sessions();
+        let sessions = load_sessions(&app.session_config.dir).await;
+        app.open_sessions(sessions);
 
         app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
             .await
@@ -560,7 +710,7 @@ mod tests {
             .iter()
             .map(|turn| turn.content.as_str())
             .collect::<Vec<_>>();
-        assert_eq!(contents, ["root prompt", "new answer"]);
+        assert_eq!(contents, ["root prompt", "old answer", "new answer"]);
         assert_eq!(app.state.status, "Session selected · connect a model");
     }
 }

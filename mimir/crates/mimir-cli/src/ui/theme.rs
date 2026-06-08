@@ -13,7 +13,6 @@ pub(super) const ERROR: Color = Color::Rgb(224, 108, 117);
 pub(super) const WARNING: Color = Color::Rgb(196, 126, 42);
 pub(super) const SUCCESS: Color = Color::Rgb(127, 216, 143);
 pub(super) const MODAL_BG: Color = Color::Rgb(10, 10, 10);
-pub(super) const FIELD_BG: Color = Color::Rgb(30, 30, 30);
 pub(super) const HIGHLIGHT_BG: Color = Color::Rgb(201, 162, 77);
 
 pub(super) fn prompt_style() -> Style {

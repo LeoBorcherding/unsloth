@@ -1,0 +1,253 @@
+//! Width-aware Ratatui line wrapping.
+//!
+//! Adapted from OpenAI's TUI wrapping helpers, licensed Apache-2.0.
+
+use std::{borrow::Cow, ops::Range};
+
+use ratatui::text::{Line, Span};
+use textwrap::{Options, WordSeparator};
+use unicode_width::UnicodeWidthStr;
+
+#[derive(Debug, Clone)]
+pub struct WrapOptions {
+    width: usize,
+    initial_indent: String,
+    subsequent_indent: String,
+}
+
+impl WrapOptions {
+    pub fn new(width: usize) -> Self {
+        Self {
+            width: width.max(1),
+            initial_indent: String::new(),
+            subsequent_indent: String::new(),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn initial_indent(mut self, indent: impl Into<String>) -> Self {
+        self.initial_indent = indent.into();
+        self
+    }
+
+    pub fn subsequent_indent(mut self, indent: impl Into<String>) -> Self {
+        self.subsequent_indent = indent.into();
+        self
+    }
+}
+
+pub fn adaptive_wrap_line(line: &Line<'_>, options: WrapOptions) -> Vec<Line<'static>> {
+    let text = line_plain_text(line);
+    if text.is_empty() {
+        return vec![Line::default()];
+    }
+
+    let total_width = UnicodeWidthStr::width(text.as_str())
+        + UnicodeWidthStr::width(options.initial_indent.as_str());
+    if total_width <= options.width {
+        return vec![prefix_line(line, &options.initial_indent)];
+    }
+
+    let mut textwrap_options = Options::new(options.width)
+        .initial_indent(&options.initial_indent)
+        .subsequent_indent(&options.subsequent_indent);
+    if text_contains_url_like(&text) {
+        textwrap_options = textwrap_options.word_separator(WordSeparator::AsciiSpace);
+    }
+
+    let mut cursor = 0usize;
+    textwrap::wrap(&text, &textwrap_options)
+        .into_iter()
+        .enumerate()
+        .map(|(index, wrapped)| {
+            let synthetic_prefix = if index == 0 {
+                options.initial_indent.as_str()
+            } else {
+                options.subsequent_indent.as_str()
+            };
+            let range = match wrapped {
+                Cow::Borrowed(slice) => borrowed_slice_range(&text, slice).unwrap_or_else(|| {
+                    map_owned_wrapped_line_to_range(&text, cursor, slice, synthetic_prefix)
+                }),
+                Cow::Owned(ref owned) => {
+                    map_owned_wrapped_line_to_range(&text, cursor, owned, synthetic_prefix)
+                }
+            };
+            cursor = range.end;
+            let mut spans = Vec::new();
+            if !synthetic_prefix.is_empty() {
+                spans.push(Span::raw(synthetic_prefix.to_string()));
+            }
+            spans.extend(spans_for_range(line, range));
+            Line::from(spans)
+        })
+        .collect()
+}
+
+pub fn leading_whitespace(line: &Line<'_>) -> String {
+    line.spans
+        .iter()
+        .flat_map(|span| span.content.chars())
+        .take_while(|ch| ch.is_whitespace())
+        .collect()
+}
+
+fn prefix_line(line: &Line<'_>, prefix: &str) -> Line<'static> {
+    if prefix.is_empty() {
+        return line_to_static(line);
+    }
+
+    let mut spans = vec![Span::raw(prefix.to_string())];
+    spans.extend(
+        line.spans
+            .iter()
+            .map(|span| Span::styled(span.content.to_string(), span.style)),
+    );
+    Line::from(spans)
+}
+
+fn line_to_static(line: &Line<'_>) -> Line<'static> {
+    Line::from(
+        line.spans
+            .iter()
+            .map(|span| Span::styled(span.content.to_string(), span.style))
+            .collect::<Vec<_>>(),
+    )
+}
+
+fn line_plain_text(line: &Line<'_>) -> String {
+    line.spans
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect()
+}
+
+fn spans_for_range(line: &Line<'_>, range: Range<usize>) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    let mut offset = 0usize;
+    for span in &line.spans {
+        let text = span.content.as_ref();
+        let span_start = offset;
+        let span_end = span_start + text.len();
+        offset = span_end;
+
+        let start = range.start.max(span_start);
+        let end = range.end.min(span_end);
+        if start >= end {
+            continue;
+        }
+
+        let relative_start = start - span_start;
+        let relative_end = end - span_start;
+        if text.is_char_boundary(relative_start)
+            && text.is_char_boundary(relative_end)
+            && let Some(part) = text.get(relative_start..relative_end)
+        {
+            spans.push(Span::styled(part.to_string(), span.style));
+        }
+    }
+    spans
+}
+
+fn borrowed_slice_range(text: &str, slice: &str) -> Option<Range<usize>> {
+    let text_start = text.as_ptr() as usize;
+    let text_end = text_start.checked_add(text.len())?;
+    let slice_start = slice.as_ptr() as usize;
+    let slice_end = slice_start.checked_add(slice.len())?;
+
+    if slice_start < text_start || slice_end > text_end {
+        return None;
+    }
+
+    Some((slice_start - text_start)..(slice_end - text_start))
+}
+
+fn map_owned_wrapped_line_to_range(
+    text: &str,
+    cursor: usize,
+    wrapped: &str,
+    synthetic_prefix: &str,
+) -> Range<usize> {
+    let wrapped = wrapped.strip_prefix(synthetic_prefix).unwrap_or(wrapped);
+    let mut start = cursor;
+    while start < text.len() && !wrapped.starts_with(' ') {
+        let Some(ch) = text[start..].chars().next() else {
+            break;
+        };
+        if ch != ' ' {
+            break;
+        }
+        start += ch.len_utf8();
+    }
+
+    let mut end = start;
+    let mut chars = wrapped.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if end < text.len()
+            && let Some(source) = text[end..].chars().next()
+            && ch == source
+        {
+            end += source.len_utf8();
+            continue;
+        }
+
+        if ch == '-' && chars.peek().is_none() {
+            continue;
+        }
+    }
+
+    start..end
+}
+
+fn text_contains_url_like(text: &str) -> bool {
+    text.split_ascii_whitespace().any(is_url_like_token)
+}
+
+fn is_url_like_token(raw: &str) -> bool {
+    let token = raw.trim_matches(|ch: char| {
+        matches!(
+            ch,
+            '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | ',' | ';' | '!' | '"' | '\''
+        )
+    });
+    if token.is_empty() {
+        return false;
+    }
+    if url::Url::parse(token).is_ok_and(|url| url.has_host()) {
+        return true;
+    }
+    token.starts_with("localhost:")
+        || token.starts_with("www.")
+        || token.contains(".com/")
+        || token.contains(".org/")
+        || token.contains(".net/")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::style::Stylize;
+
+    #[test]
+    fn wraps_styled_lines_without_losing_style() {
+        let line = Line::from(vec!["hello world".red()]);
+        let wrapped = adaptive_wrap_line(&line, WrapOptions::new(7));
+
+        assert_eq!(wrapped.len(), 2);
+        assert_eq!(wrapped[0].spans[0].style, line.spans[0].style);
+    }
+
+    #[test]
+    fn applies_subsequent_indent() {
+        let line = Line::from("hello world");
+        let wrapped = adaptive_wrap_line(
+            &line,
+            WrapOptions::new(8)
+                .initial_indent("- ")
+                .subsequent_indent("  "),
+        );
+        let text = wrapped.iter().map(line_plain_text).collect::<Vec<_>>();
+
+        assert_eq!(text, ["- hello", "  world"]);
+    }
+}

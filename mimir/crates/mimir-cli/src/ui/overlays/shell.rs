@@ -12,7 +12,7 @@ use crate::state::PromptEditor;
 use super::super::{
     layout::{centered_rect, pad_to_width},
     theme::{
-        ACCENT, APP_BG, FIELD_BG, HIGHLIGHT_BG, MODAL_BG, MUTED_TEXT, SECONDARY, SUBTLE_TEXT, TEXT,
+        ACCENT, APP_BG, HIGHLIGHT_BG, MODAL_BG, MUTED_TEXT, SECONDARY, SUBTLE_TEXT, TEXT,
         cursor_style,
     },
 };
@@ -118,8 +118,8 @@ pub(super) fn render_editor(
     placeholder: Option<&str>,
     buf: &mut Buffer,
 ) {
-    buf.set_style(area, Style::default().fg(TEXT).bg(FIELD_BG));
-    Paragraph::new(Span::styled(">", Style::default().fg(ACCENT).bg(FIELD_BG)))
+    buf.set_style(area, Style::default().fg(TEXT).bg(MODAL_BG));
+    Paragraph::new(Span::styled(">", Style::default().fg(ACCENT).bg(MODAL_BG)))
         .render(Rect::new(area.x.saturating_add(1), area.y, 2, 1), buf);
     let input_area = Rect::new(
         area.x.saturating_add(3),
@@ -133,9 +133,9 @@ pub(super) fn render_editor(
     }
 
     let mut textarea = editor.textarea().clone();
-    textarea.set_style(Style::default().fg(TEXT).bg(FIELD_BG));
+    textarea.set_style(Style::default().fg(TEXT).bg(MODAL_BG));
     if !active || !cursor_visible {
-        textarea.set_cursor_style(Style::default().fg(TEXT).bg(FIELD_BG));
+        textarea.set_cursor_style(Style::default().fg(TEXT).bg(MODAL_BG));
     }
     (&textarea).render(input_area, buf);
 }
@@ -224,7 +224,7 @@ fn render_empty_editor(
     if let Some(placeholder) = placeholder {
         Paragraph::new(Span::styled(
             placeholder.to_string(),
-            Style::default().fg(SUBTLE_TEXT).bg(FIELD_BG),
+            Style::default().fg(SUBTLE_TEXT).bg(MODAL_BG),
         ))
         .render(
             Rect::new(
