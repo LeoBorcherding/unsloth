@@ -1,9 +1,9 @@
 use std::io;
 
 use crossterm::{
+    cursor::Show,
     event::{DisableMouseCapture, EnableMouseCapture},
     execute,
-    terminal::{LeaveAlternateScreen, disable_raw_mode},
 };
 use ratatui::DefaultTerminal;
 
@@ -45,16 +45,12 @@ impl TerminalHost {
             return Ok(());
         }
 
-        let cursor_result = self.terminal.show_cursor();
-        let mouse_result = execute!(std::io::stdout(), DisableMouseCapture);
-        let raw_result = disable_raw_mode();
-        let screen_result = execute!(std::io::stdout(), LeaveAlternateScreen);
+        let terminal_result = ratatui::try_restore();
+        let mouse_result = execute!(std::io::stdout(), DisableMouseCapture, Show);
 
         self.restored = true;
-        cursor_result?;
+        terminal_result?;
         mouse_result?;
-        raw_result?;
-        screen_result?;
         Ok(())
     }
 }

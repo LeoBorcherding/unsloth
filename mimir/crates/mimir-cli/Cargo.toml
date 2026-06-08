@@ -13,7 +13,7 @@ path = "src/main.rs"
 [dependencies]
 cersei = { workspace = true }
 chrono = { workspace = true }
-crossterm = { version = "0.28.1", features = ["event-stream"] }
+crossterm = { version = "0.29.0", features = ["event-stream"] }
 futures = { workspace = true }
 pulldown-cmark = "0.12"
 ratatui = "0.30.1"
