@@ -3,13 +3,14 @@ use std::sync::Arc;
 pub mod events;
 mod input;
 
+use crate::agent;
 use crate::app::events::{AppEvent, Event, EventHandler};
 use crate::llm::openai_compatible;
-use crate::session::{CerseiSession, SessionConfig, SessionListItem, agent, load_messages};
+use crate::session::{CerseiSession, SessionConfig, SessionListItem, load_messages};
 use crate::state::{AppState, LoginOverlay, Overlay, SessionsOverlay};
 use crate::ui::terminal::TerminalHost;
 
-// Mouse wheels tend to emit many events; three rows keeps scrolling responsive without jumping.
+// Mouse wheels tend to emit many events; six rows keeps scrolling responsive without jumping.
 const MOUSE_SCROLL_ROWS: u16 = 6;
 // The event loop ticks at 30 FPS, so 15 ticks gives a steady 500 ms cursor blink.
 const CURSOR_BLINK_TICKS: u8 = 15;
@@ -295,7 +296,7 @@ impl App {
         }
     }
 
-    fn connect_model(&mut self, model: &str) -> color_eyre::Result<()> {
+    async fn connect_model(&mut self, model: &str) -> color_eyre::Result<()> {
         let credentials = match &self.state.overlay {
             Overlay::Login(login) => login
                 .credentials()
@@ -303,7 +304,7 @@ impl App {
             _ => return Ok(()),
         };
 
-        let agent = agent::build_agent(&credentials, model, &self.session_config)?;
+        let agent = agent::build_agent(&credentials, model, &self.session_config).await?;
 
         self.session.attach_agent(Arc::new(agent));
         self.connected_provider = Some(ConnectedProvider {
@@ -328,7 +329,8 @@ impl App {
 
         let status = if let Some(provider) = &self.connected_provider {
             let agent =
-                agent::build_agent(&provider.credentials, &provider.model, &self.session_config)?;
+                agent::build_agent(&provider.credentials, &provider.model, &self.session_config)
+                    .await?;
             self.session.attach_agent(Arc::new(agent));
             "Session resumed"
         } else {

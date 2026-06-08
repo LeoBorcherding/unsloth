@@ -3,15 +3,15 @@
 //! Layers (in query order):
 //! 1. Graph (optional) — Grafeo for relationship-aware recall
 //! 2. Memdir — flat file scanning for MEMORY.md and topic files
-//! 3. GUIDES.md — hierarchical instruction loading
+//! 3. Mimir AGENTS.md — hierarchical instruction loading
 //! 4. Session storage — JSONL transcript persistence
 //!
 //! The manager delegates to the appropriate layer for each operation.
 
-use crate::legacy_instructions::{self};
 use crate::graph::{GraphMemory, GraphStats};
+use crate::instructions;
 use crate::memdir::{self, MemoryFile, MemoryFileMeta, MemoryType};
-use crate::{sanitize_session_cwd, JsonlMemory, Memory};
+use crate::{session_dir_for_cwd, JsonlMemory, Memory};
 use cersei_types::*;
 use std::path::{Path, PathBuf};
 
@@ -33,12 +33,7 @@ impl MemoryManager {
     /// Create a new memory manager for a project.
     pub fn new(project_root: &Path) -> Self {
         let memory_dir = memdir::auto_memory_path(project_root);
-        let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
-        let sessions_dir = home
-            .join(".mimir")
-            .join("agent")
-            .join("sessions")
-            .join(sanitize_session_cwd(project_root));
+        let sessions_dir = session_dir_for_cwd(project_root);
 
         Self {
             project_root: project_root.to_path_buf(),
@@ -79,15 +74,14 @@ impl MemoryManager {
     // ─── Context building ────────────────────────────────────────────────
 
     /// Build the complete memory context for the system prompt.
-    /// Includes MEMORY.md index + GUIDES.md hierarchy.
+    /// Includes Mimir instructions and MEMORY.md content.
     pub fn build_context(&self) -> String {
         let mut parts = Vec::new();
 
-        // GUIDES.md hierarchy
-        let claude_files = legacy_instructions::load_all_memory_files(&self.project_root);
-        let claude_prompt = legacy_instructions::build_memory_prompt(&claude_files);
-        if !claude_prompt.is_empty() {
-            parts.push(claude_prompt);
+        let instruction_files = instructions::load_all_instruction_files(&self.project_root);
+        let instruction_prompt = instructions::build_instruction_prompt(&instruction_files);
+        if !instruction_prompt.is_empty() {
+            parts.push(instruction_prompt);
         }
 
         // MEMORY.md index
@@ -278,10 +272,10 @@ mod tests {
     }
 
     #[test]
-    fn test_manager_context_with_instructions_file() {
+    fn test_manager_context_with_mimir_agents_md() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(
-            tmp.path().join("GUIDES.md"),
+            tmp.path().join("AGENTS.md"),
             "# Project Rules\nUse Rust only.",
         )
         .unwrap();

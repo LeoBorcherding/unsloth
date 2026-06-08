@@ -2,7 +2,7 @@
 //!
 //! End-to-end validation of the complete memory stack:
 //! 1. Memdir — scanning, frontmatter, staleness, MEMORY.md index
-//! 2. GUIDES.md — hierarchical loading, @include, scope ordering
+//! 2. AGENTS.md — hierarchical loading, @include, scope ordering
 //! 3. Session storage — tree JSONL transcripts and round-trip loading
 //! 4. Session memory extraction — parsing, persistence
 //! 5. Auto-dream — gate checks, lock management, state persistence
@@ -159,27 +159,27 @@ fn main() {
         println!();
     }
 
-    // ── 2. GUIDES.md Hierarchy ───────────────────────────────────────────
-    println!("  2. GUIDES.md Hierarchical Loading");
+    // ── 2. AGENTS.md Hierarchy ───────────────────────────────────────────
+    println!("  2. AGENTS.md Hierarchical Loading");
     println!("  ─────────────────────────────────");
     {
-        use cersei_memory::legacy_instructions::*;
+        use cersei_memory::instructions::*;
 
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
 
-        // Create project GUIDES.md
+        // Create project AGENTS.md
         std::fs::write(
-            root.join("GUIDES.md"),
+            root.join("AGENTS.md"),
             "---\nscope: project\n---\n\n# Project Rules\nUse Rust. Write tests.",
         )
         .unwrap();
 
         // Create local override
-        let other_dir = root.join(".other");
-        std::fs::create_dir_all(&other_dir).unwrap();
+        let mimir_dir = root.join(".mimir");
+        std::fs::create_dir_all(&mimir_dir).unwrap();
         std::fs::write(
-            other_dir.join("GUIDES.md"),
+            mimir_dir.join("AGENTS.md"),
             "# Local Override\nDebug mode enabled.",
         )
         .unwrap();
@@ -187,20 +187,24 @@ fn main() {
         // Create include file
         std::fs::write(root.join("extra_rules.md"), "INCLUDED: Always use clippy.").unwrap();
         std::fs::write(
-            root.join("GUIDES.md"),
+            root.join("AGENTS.md"),
             "# Project Rules\nUse Rust.\n@include extra_rules.md\nEnd of rules.",
         )
         .unwrap();
 
-        let files = load_all_memory_files(root);
-        let project = files.iter().find(|f| f.scope == MemoryScope::Project);
-        let local = files.iter().find(|f| f.scope == MemoryScope::Local);
+        let files = load_all_instruction_files(root);
+        let project = files.iter().find(|f| f.scope == InstructionScope::Project);
+        let local = files.iter().find(|f| f.scope == InstructionScope::Local);
 
-        check!("Project GUIDES.md loaded", project.is_some());
+        check!("Project AGENTS.md loaded", project.is_some());
         check!("Local override loaded", local.is_some());
         check!("Project before Local", {
-            let pi = files.iter().position(|f| f.scope == MemoryScope::Project);
-            let li = files.iter().position(|f| f.scope == MemoryScope::Local);
+            let pi = files
+                .iter()
+                .position(|f| f.scope == InstructionScope::Project);
+            let li = files
+                .iter()
+                .position(|f| f.scope == InstructionScope::Local);
             pi.unwrap_or(99) < li.unwrap_or(0)
         });
 
@@ -224,9 +228,12 @@ fn main() {
         std::fs::create_dir_all(&circ_dir).unwrap();
         std::fs::write(circ_dir.join("a.md"), "@include b.md").unwrap();
         std::fs::write(circ_dir.join("b.md"), "@include a.md").unwrap();
-        std::fs::write(circ_dir.join("GUIDES.md"), "@include a.md").unwrap();
-        let circ_files = load_all_memory_files(&circ_dir);
-        if let Some(f) = circ_files.iter().find(|f| f.scope == MemoryScope::Project) {
+        std::fs::write(circ_dir.join("AGENTS.md"), "@include a.md").unwrap();
+        let circ_files = load_all_instruction_files(&circ_dir);
+        if let Some(f) = circ_files
+            .iter()
+            .find(|f| f.scope == InstructionScope::Project)
+        {
             check!("Circular @include handled", f.content.contains("circular"));
         }
 
@@ -237,7 +244,7 @@ fn main() {
         );
 
         // Build prompt
-        let prompt = build_memory_prompt(&files);
+        let prompt = build_instruction_prompt(&files);
         check!("Merged prompt has project", prompt.contains("Use Rust"));
         check!("Merged prompt has local", prompt.contains("Debug mode"));
         println!();
@@ -478,7 +485,7 @@ MEMORY: bad format
         let root = tmp.path();
 
         // Setup project structure
-        std::fs::write(root.join("GUIDES.md"), "# Rules\nUse Rust only.").unwrap();
+        std::fs::write(root.join("AGENTS.md"), "# Rules\nUse Rust only.").unwrap();
         let mem_dir = root.join("memory");
         std::fs::create_dir_all(&mem_dir).unwrap();
         std::fs::write(
@@ -504,7 +511,7 @@ MEMORY: bad format
 
         // Context building
         let context = manager.build_context();
-        check!("Context has GUIDES.md", context.contains("Use Rust only"));
+        check!("Context has AGENTS.md", context.contains("Use Rust only"));
         check!("Context has MEMORY.md", context.contains("Rust tips"));
 
         // Scan
@@ -664,46 +671,44 @@ MEMORY: bad format
         println!();
     }
 
-    // ── 9. Real User Data Compatibility ──────────────────────────────────
-    println!("  9. Real User Data Compatibility");
+    // ── 9. Real Mimir Data ───────────────────────────────────────────────
+    println!("  9. Real Mimir Data");
     println!("  ───────────────────────────────");
     {
-        // Check real ~/.other/ structure
+        // Check real ~/.mimir/ structure
         let home = dirs::home_dir();
         if let Some(home) = home {
-            let other_dir = home.join(".other");
-            if other_dir.exists() {
-                // GUIDES.md
-                let instructions_file = home.join(".other").join("GUIDES.md");
-                if instructions_file.exists() {
-                    let files = cersei_memory::legacy_instructions::load_all_memory_files(
+            let mimir_dir = home.join(".mimir");
+            if mimir_dir.exists() {
+                // AGENTS.md
+                let agents_md = mimir_dir.join("AGENTS.md");
+                if agents_md.exists() {
+                    let files = cersei_memory::instructions::load_all_instruction_files(
                         &std::env::current_dir().unwrap(),
                     );
                     let user_file = files
                         .iter()
-                        .find(|f| f.scope == cersei_memory::legacy_instructions::MemoryScope::User);
-                    check!("Load real ~/.other/GUIDES.md", user_file.is_some());
+                        .find(|f| f.scope == cersei_memory::instructions::InstructionScope::User);
+                    check!("Load real ~/.mimir/AGENTS.md", user_file.is_some());
                     if let Some(f) = user_file {
-                        println!("    User GUIDES.md: {} chars", f.content.len());
+                        println!("    User AGENTS.md: {} chars", f.content.len());
                     }
                 } else {
-                    println!("    No ~/.other/GUIDES.md — skipping");
+                    println!("    No ~/.mimir/AGENTS.md — skipping");
                 }
 
                 // Memory dir
-                let projects_dir = other_dir.join("projects");
-                if projects_dir.exists() {
-                    let projects_accessible = std::fs::read_dir(&projects_dir).map(|entries| {
-                        println!(
-                            "    Found {} project directories in ~/.other/projects/",
-                            entries.count()
-                        );
+                let memory_dir = mimir_dir.join("agent").join("memory");
+                if memory_dir.exists() {
+                    let memory_accessible = std::fs::read_dir(&memory_dir).map(|entries| {
+                        println!("    Found {} memory roots", entries.count());
                     });
-                    check!("Projects dir accessible", projects_accessible.is_ok());
+                    check!("Memory dir accessible", memory_accessible.is_ok());
                 }
 
                 // Sessions
-                let sessions_count = std::fs::read_dir(&projects_dir)
+                let sessions_dir = mimir_dir.join("agent").join("sessions");
+                let sessions_count = std::fs::read_dir(&sessions_dir)
                     .into_iter()
                     .flatten()
                     .flatten()
@@ -713,7 +718,7 @@ MEMORY: bad format
                     .count();
                 println!("    Found {} session transcripts", sessions_count);
             } else {
-                println!("    No ~/.other/ directory — skipping real data tests");
+                println!("    No ~/.mimir/ directory — skipping real data tests");
             }
         }
         println!();

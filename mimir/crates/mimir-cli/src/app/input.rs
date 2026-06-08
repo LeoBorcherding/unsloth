@@ -153,7 +153,7 @@ impl App {
             }
             OverlayAction::ShowHelp => self.show_help(),
             OverlayAction::SubmitLogin => self.submit_login(),
-            OverlayAction::ConnectModel(model) => self.connect_model(&model)?,
+            OverlayAction::ConnectModel(model) => self.connect_model(&model).await?,
             OverlayAction::ResumeSession(session) => self.resume_session(session).await?,
         }
         self.state.dirty = true;

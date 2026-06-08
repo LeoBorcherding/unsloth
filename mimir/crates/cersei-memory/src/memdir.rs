@@ -85,7 +85,7 @@ pub fn sanitize_path_component(path: &str) -> String {
 }
 
 /// Resolve the memory directory for a project.
-/// Default: `~/.other/projects/<sanitized-root>/memory/`
+/// Default: `~/.mimir/agent/memory/<sanitized-root>/`
 pub fn auto_memory_path(project_root: &Path) -> PathBuf {
     // Check override env var first
     if let Ok(override_path) = std::env::var("CERSEI_MEMORY_PATH_OVERRIDE") {
@@ -94,10 +94,10 @@ pub fn auto_memory_path(project_root: &Path) -> PathBuf {
 
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
     let sanitized = sanitize_path_component(&project_root.display().to_string());
-    home.join(".other")
-        .join("projects")
-        .join(sanitized)
+    home.join(".mimir")
+        .join("agent")
         .join("memory")
+        .join(sanitized)
 }
 
 /// Create the memory directory if it doesn't exist.
@@ -461,7 +461,7 @@ mod tests {
     fn test_auto_memory_path() {
         let path = auto_memory_path(Path::new("/Users/test/myproject"));
         assert!(path.to_str().unwrap().contains("memory"));
-        assert!(path.to_str().unwrap().contains(".other"));
+        assert!(path.to_str().unwrap().contains(".mimir"));
     }
 
     #[test]

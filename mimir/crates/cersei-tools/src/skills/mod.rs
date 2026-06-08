@@ -1,8 +1,8 @@
 //! Skills system: discover, load, and execute skill prompt templates.
 //!
 //! Supported formats:
-//! - `.other/commands/*.md` with `$ARGUMENTS` expansion
-//! - `.other/skills/**/SKILL.md` with YAML frontmatter
+//! - `.mimir/commands/*.md` with `$ARGUMENTS` expansion
+//! - `.mimir/skills/**/SKILL.md` with YAML frontmatter
 //! - Custom directories: any path passed to the scanner
 
 pub mod bundled;
@@ -34,9 +34,9 @@ pub struct SkillMeta {
 /// Which format the skill file uses.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum SkillFormat {
-    /// Commands format: .other/commands/<name>.md
+    /// Commands format: .mimir/commands/<name>.md
     Commands,
-    /// Skills format: .other/skills/<name>/SKILL.md with required frontmatter
+    /// Skills format: .mimir/skills/<name>/SKILL.md with required frontmatter
     Skills,
     /// Bundled (compiled into binary)
     Bundled,

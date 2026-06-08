@@ -108,14 +108,14 @@ fn main() {
         println!();
     }
 
-    // ── 2. Disk Skills (external client Format) ──────────────────────────────
-    println!("  2. external client Format (.other/commands/*.md)");
+    // ── 2. Disk Skills (Mimir Commands Format) ───────────────────────────
+    println!("  2. Mimir Commands Format (.mimir/commands/*.md)");
     println!("  ──────────────────────────────────────────────");
     {
         use cersei_tools::skills::discovery::*;
 
         let tmp = tempfile::tempdir().unwrap();
-        let cmd_dir = tmp.path().join(".other/commands");
+        let cmd_dir = tmp.path().join(".mimir/commands");
         std::fs::create_dir_all(&cmd_dir).unwrap();
 
         // Create test skills
@@ -193,7 +193,7 @@ It should still be discoverable.
     }
 
     // ── 3. Disk Skills (Skills Format) ─────────────────────────────────
-    println!("  3. Skills Format (.other/skills/<name>/SKILL.md)");
+    println!("  3. Skills Format (.mimir/skills/<name>/SKILL.md)");
     println!("  ───────────────────────────────────────────────────");
     {
         use cersei_tools::skills::discovery::*;
@@ -201,7 +201,7 @@ It should still be discoverable.
         let tmp = tempfile::tempdir().unwrap();
 
         // Create skills format skill
-        let skill_dir = tmp.path().join(".other/skills/cloudflare");
+        let skill_dir = tmp.path().join(".mimir/skills/cloudflare");
         std::fs::create_dir_all(&skill_dir).unwrap();
         std::fs::write(
             skill_dir.join("SKILL.md"),
@@ -225,7 +225,7 @@ Deploy serverless functions to Cloudflare Workers.
         .unwrap();
 
         // Create agents-sdk skill
-        let skill_dir2 = tmp.path().join(".other/skills/agents-sdk");
+        let skill_dir2 = tmp.path().join(".mimir/skills/agents-sdk");
         std::fs::create_dir_all(&skill_dir2).unwrap();
         std::fs::write(
             skill_dir2.join("SKILL.md"),
@@ -270,7 +270,7 @@ Build durable AI agents that survive restarts.
         use cersei_tools::skills::discovery::*;
 
         let tmp = tempfile::tempdir().unwrap();
-        let cmd_dir = tmp.path().join(".other/commands");
+        let cmd_dir = tmp.path().join(".mimir/commands");
         std::fs::create_dir_all(&cmd_dir).unwrap();
 
         // Create a disk skill with same name as bundled
@@ -295,7 +295,7 @@ Build durable AI agents that survive restarts.
     println!("  ────────────────────────");
     rt.block_on(async {
         let tmp = tempfile::tempdir().unwrap();
-        let cmd_dir = tmp.path().join(".other/commands");
+        let cmd_dir = tmp.path().join(".mimir/commands");
         std::fs::create_dir_all(&cmd_dir).unwrap();
         std::fs::write(cmd_dir.join("greet.md"), "Say hello to $ARGUMENTS warmly.").unwrap();
 
@@ -347,12 +347,12 @@ Build durable AI agents that survive restarts.
     println!();
 
     // ── 6. Real User Skills ──────────────────────────────────────────────
-    println!("  6. Real User Skills (~/.other/commands/)");
+    println!("  6. Real User Skills (~/.mimir/commands/)");
     println!("  ─────────────────────────────────────────");
     {
         use cersei_tools::skills::discovery::*;
 
-        let home_cmds = dirs::home_dir().map(|h| h.join(".other/commands"));
+        let home_cmds = dirs::home_dir().map(|h| h.join(".mimir/commands"));
         if let Some(ref dir) = home_cmds {
             if dir.exists() {
                 let skills = discover_all(None, &[]);
@@ -387,7 +387,7 @@ Build durable AI agents that survive restarts.
                     println!("    (design skill not found — skipping)");
                 }
             } else {
-                println!("    No ~/.other/commands/ directory — skipping real skill tests");
+                println!("    No ~/.mimir/commands/ directory — skipping real skill tests");
             }
         }
         println!();

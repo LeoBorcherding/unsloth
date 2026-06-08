@@ -1,5 +1,3 @@
-pub mod agent;
-
 mod history;
 mod list;
 mod paths;

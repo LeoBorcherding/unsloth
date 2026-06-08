@@ -5,13 +5,13 @@
 //!
 //! ## Modules
 //! - `memdir` — Flat file memory scanning
-//! - `legacy_instructions` — Hierarchical GUIDES.md loading
+//! - `instructions` — Hierarchical Mimir AGENTS.md loading
 
-pub mod legacy_instructions;
 #[cfg(feature = "embed")]
 pub mod embedding_memory;
 pub mod graph;
 pub mod graph_migrate;
+pub mod instructions;
 pub mod manager;
 pub mod memdir;
 
@@ -63,6 +63,7 @@ const TREE_SESSION_VERSION: u8 = 3;
 /// Creates a timestamped session identifier.
 ///
 /// The identifier is suitable for use as a `.jsonl` file stem.
+#[must_use]
 pub fn new_session_id() -> String {
     format!(
         "{}_{}",
@@ -75,6 +76,7 @@ pub fn new_session_id() -> String {
 ///
 /// The returned value is wrapped with double hyphens to match agent session
 /// directory conventions.
+#[must_use]
 pub fn sanitize_session_cwd(cwd: &Path) -> String {
     let raw = cwd.to_string_lossy();
     let body = raw
@@ -96,6 +98,25 @@ pub fn sanitize_session_cwd(cwd: &Path) -> String {
     } else {
         format!("--{body}--")
     }
+}
+
+/// Returns the root directory for Mimir agent session folders.
+#[must_use]
+pub fn sessions_root() -> PathBuf {
+    home_dir().join(".mimir").join("agent").join("sessions")
+}
+
+/// Returns the session directory for a working directory.
+#[must_use]
+pub fn session_dir_for_cwd(cwd: &Path) -> PathBuf {
+    sessions_root().join(sanitize_session_cwd(cwd))
+}
+
+fn home_dir() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 /// File-based memory backend using tree-shaped JSONL.
@@ -137,8 +158,9 @@ impl JsonlMemory {
     }
 
     /// Returns the JSONL path for a session.
+    #[must_use]
     pub fn session_path(&self, session_id: &str) -> PathBuf {
-        self.dir.join(format!("{}.jsonl", session_id))
+        self.dir.join(format!("{session_id}.jsonl"))
     }
 
     async fn load_tree(&self, session_id: &str) -> Result<SessionTranscript> {
@@ -481,8 +503,7 @@ fn message_id(message: &Message) -> String {
         .id
         .as_deref()
         .filter(|id| !id.trim().is_empty())
-        .map(ToString::to_string)
-        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string())
+        .map_or_else(|| uuid::Uuid::new_v4().to_string(), ToString::to_string)
 }
 
 fn entry_id(entry: Option<&SessionMessageEntry>) -> Option<String> {
@@ -508,7 +529,7 @@ fn parse_timestamp(timestamp: &str) -> Option<chrono::DateTime<chrono::Utc>> {
 
 fn system_time_to_utc(time: std::time::SystemTime) -> Option<chrono::DateTime<chrono::Utc>> {
     let duration = time.duration_since(std::time::UNIX_EPOCH).ok()?;
-    chrono::DateTime::from_timestamp(duration.as_secs() as i64, 0)
+    chrono::DateTime::from_timestamp(i64::try_from(duration.as_secs()).ok()?, 0)
 }
 
 async fn session_info_from_file(

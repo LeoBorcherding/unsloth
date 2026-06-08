@@ -218,7 +218,7 @@ mod tests {
     #[tokio::test]
     async fn test_skill_load_from_disk() {
         let tmp = tempfile::tempdir().unwrap();
-        let cmd_dir = tmp.path().join(".other/commands");
+        let cmd_dir = tmp.path().join(".mimir/commands");
         std::fs::create_dir_all(&cmd_dir).unwrap();
         std::fs::write(
             cmd_dir.join("my-deploy.md"),
@@ -253,7 +253,7 @@ mod tests {
     #[tokio::test]
     async fn test_skill_skills_format() {
         let tmp = tempfile::tempdir().unwrap();
-        let skill_dir = tmp.path().join(".other/skills/aws-deploy");
+        let skill_dir = tmp.path().join(".mimir/skills/aws-deploy");
         std::fs::create_dir_all(&skill_dir).unwrap();
         std::fs::write(
             skill_dir.join("SKILL.md"),
@@ -277,7 +277,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_real_user_skills() {
-        // Test compatibility with actual ~/.other/commands/ skills
+        // Test discovery with any actual ~/.mimir/commands/ skills.
         let tool = SkillTool::new();
         let r = tool
             .execute(serde_json::json!({"skill": "list"}), &test_ctx())
@@ -285,7 +285,7 @@ mod tests {
         // Should at least have bundled skills
         assert!(r.content.contains("simplify"));
 
-        // Try loading "design" if it exists (from ~/.other/commands/design.md)
+        // Try loading "design" if it exists in the user's Mimir commands.
         let r = tool
             .execute(serde_json::json!({"skill": "design"}), &test_ctx())
             .await;

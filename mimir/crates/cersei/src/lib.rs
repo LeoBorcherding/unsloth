@@ -25,6 +25,7 @@ pub use cersei_agent::events::{
     self as events, AgentEvent, AgentStream, CompactReason, WarningState,
 };
 pub use cersei_agent::reporters;
+pub use cersei_agent::system_prompt;
 pub use cersei_agent::{Agent, AgentBuilder, AgentOutput, Reporter};
 pub use cersei_hooks as hooks;
 pub use cersei_mcp as mcp;

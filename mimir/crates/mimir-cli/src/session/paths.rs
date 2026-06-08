@@ -23,7 +23,7 @@ impl SessionConfig {
     /// Creates a session config for `cwd` with a fixed id.
     pub fn with_id(cwd: impl Into<PathBuf>, id: impl Into<String>) -> Self {
         let cwd = cwd.into();
-        let dir = sessions_root().join(cersei::memory::sanitize_session_cwd(&cwd));
+        let dir = cersei::memory::session_dir_for_cwd(&cwd);
         Self {
             id: id.into(),
             dir,
@@ -41,17 +41,6 @@ impl Default for SessionConfig {
     fn default() -> Self {
         Self::new()
     }
-}
-
-fn sessions_root() -> PathBuf {
-    home_dir().join(".mimir").join("agent").join("sessions")
-}
-
-fn home_dir() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from))
-        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 #[cfg(test)]

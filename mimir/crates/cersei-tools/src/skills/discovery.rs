@@ -1,15 +1,15 @@
 //! Skill discovery: scan directories for .md skill files.
 //!
-//! Supports commands format (.other/commands/*.md)
-//! and skills format (.other/skills/**/SKILL.md).
+//! Supports commands format (`.mimir/commands/*.md`) and skills format
+//! (`.mimir/skills/**/SKILL.md`).
 
 use super::*;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 /// Default discovery directories relative to a project root.
-const COMMANDS_DIRS: &[&str] = &[".other/commands"];
-const SKILLS_DIRS: &[&str] = &[".other/skills", ".agents/skills"];
+const COMMANDS_DIRS: &[&str] = &[".mimir/commands"];
+const SKILLS_DIRS: &[&str] = &[".mimir/skills"];
 
 /// Scan all standard directories for skills.
 ///
@@ -42,7 +42,7 @@ pub fn discover_all(project_root: Option<&Path>, extra_paths: &[PathBuf]) -> Vec
     // 2. Project-level directories
     if let Some(root) = project_root {
         for dir in COMMANDS_DIRS {
-            scan_review_bot_dir(&root.join(dir), &mut skills, &mut seen_names);
+            scan_commands_dir(&root.join(dir), &mut skills, &mut seen_names);
         }
         for dir in SKILLS_DIRS {
             scan_skills_dir(&root.join(dir), &mut skills, &mut seen_names);
@@ -52,7 +52,7 @@ pub fn discover_all(project_root: Option<&Path>, extra_paths: &[PathBuf]) -> Vec
     // 3. Home-level directories
     if let Some(home) = dirs::home_dir() {
         for dir in COMMANDS_DIRS {
-            scan_review_bot_dir(&home.join(dir), &mut skills, &mut seen_names);
+            scan_commands_dir(&home.join(dir), &mut skills, &mut seen_names);
         }
         for dir in SKILLS_DIRS {
             scan_skills_dir(&home.join(dir), &mut skills, &mut seen_names);
@@ -61,7 +61,7 @@ pub fn discover_all(project_root: Option<&Path>, extra_paths: &[PathBuf]) -> Vec
 
     // 4. Extra paths
     for path in extra_paths {
-        scan_review_bot_dir(path, &mut skills, &mut seen_names);
+        scan_commands_dir(path, &mut skills, &mut seen_names);
         scan_skills_dir(path, &mut skills, &mut seen_names);
     }
 
@@ -69,7 +69,7 @@ pub fn discover_all(project_root: Option<&Path>, extra_paths: &[PathBuf]) -> Vec
 }
 
 /// Scan a commands format directory: `dir/*.md`
-fn scan_review_bot_dir(dir: &Path, skills: &mut Vec<SkillMeta>, seen: &mut HashSet<String>) {
+fn scan_commands_dir(dir: &Path, skills: &mut Vec<SkillMeta>, seen: &mut HashSet<String>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -316,9 +316,9 @@ mod tests {
     }
 
     #[test]
-    fn test_discover_review_bot_format() {
+    fn test_discover_commands_format() {
         let tmp = tempfile::tempdir().unwrap();
-        let cmd_dir = tmp.path().join(".other/commands");
+        let cmd_dir = tmp.path().join(".mimir/commands");
         fs::create_dir_all(&cmd_dir).unwrap();
         fs::write(
             cmd_dir.join("my-skill.md"),
@@ -336,7 +336,7 @@ mod tests {
     #[test]
     fn test_discover_skills_format() {
         let tmp = tempfile::tempdir().unwrap();
-        let skill_dir = tmp.path().join(".other/skills/my-oc-skill");
+        let skill_dir = tmp.path().join(".mimir/skills/my-oc-skill");
         fs::create_dir_all(&skill_dir).unwrap();
         fs::write(
             skill_dir.join("SKILL.md"),
@@ -353,7 +353,7 @@ mod tests {
     #[test]
     fn test_bundled_takes_precedence() {
         let tmp = tempfile::tempdir().unwrap();
-        let cmd_dir = tmp.path().join(".other/commands");
+        let cmd_dir = tmp.path().join(".mimir/commands");
         fs::create_dir_all(&cmd_dir).unwrap();
         // Create a disk skill with same name as bundled
         fs::write(cmd_dir.join("simplify.md"), "# Overridden simplify").unwrap();
@@ -375,7 +375,7 @@ mod tests {
     #[test]
     fn test_load_disk_skill() {
         let tmp = tempfile::tempdir().unwrap();
-        let cmd_dir = tmp.path().join(".other/commands");
+        let cmd_dir = tmp.path().join(".mimir/commands");
         fs::create_dir_all(&cmd_dir).unwrap();
         fs::write(
             cmd_dir.join("deploy.md"),
@@ -401,15 +401,15 @@ mod tests {
     }
 
     #[test]
-    fn test_real_claude_commands() {
-        // Check if the user's actual ~/.other/commands/ has skills
-        let home_cmds = dirs::home_dir().map(|h| h.join(".other/commands"));
+    fn test_real_mimir_commands() {
+        // Check if the user's actual ~/.mimir/commands/ has skills.
+        let home_cmds = dirs::home_dir().map(|h| h.join(".mimir/commands"));
         if let Some(dir) = home_cmds {
             if dir.exists() {
                 let skills = discover_all(None, &[]);
                 let disk_skills: Vec<_> = skills.iter().filter(|s| !s.bundled).collect();
                 println!(
-                    "Found {} disk skills from ~/.other/commands/",
+                    "Found {} disk skills from ~/.mimir/commands/",
                     disk_skills.len()
                 );
                 for s in &disk_skills {
