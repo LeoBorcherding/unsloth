@@ -23,6 +23,8 @@ pub struct MemoryManager {
     memory_dir: PathBuf,
     /// Session storage directory.
     sessions_dir: PathBuf,
+    /// JSONL session transcript storage.
+    session_memory: JsonlMemory,
     /// Optional graph memory layer.
     graph: Option<GraphMemory>,
 }
@@ -41,6 +43,7 @@ impl MemoryManager {
         Self {
             project_root: project_root.to_path_buf(),
             memory_dir,
+            session_memory: JsonlMemory::with_cwd(sessions_dir.clone(), project_root),
             sessions_dir,
             graph: None,
         }
@@ -69,6 +72,7 @@ impl MemoryManager {
     /// Set a custom sessions directory.
     pub fn with_sessions_dir(mut self, dir: PathBuf) -> Self {
         self.sessions_dir = dir;
+        self.session_memory = JsonlMemory::with_cwd(self.sessions_dir.clone(), &self.project_root);
         self
     }
 
@@ -184,18 +188,14 @@ impl MemoryManager {
 
     // ─── Session operations ──────────────────────────────────────────────
 
-    fn jsonl_memory(&self) -> JsonlMemory {
-        JsonlMemory::with_cwd(self.sessions_dir.clone(), &self.project_root)
-    }
-
     /// Get the transcript path for a session.
     pub fn session_path(&self, session_id: &str) -> PathBuf {
-        self.jsonl_memory().session_path(session_id)
+        self.session_memory.session_path(session_id)
     }
 
     /// Write a user message to the session transcript.
     pub async fn write_user_message(&self, session_id: &str, message: Message) -> Result<String> {
-        self.jsonl_memory()
+        self.session_memory
             .append_message(session_id, message, None)
             .await
     }
@@ -207,19 +207,19 @@ impl MemoryManager {
         message: Message,
         parent_uuid: Option<&str>,
     ) -> Result<String> {
-        self.jsonl_memory()
+        self.session_memory
             .append_message(session_id, message, parent_uuid)
             .await
     }
 
     /// Load a session's messages.
     pub async fn load_session_messages(&self, session_id: &str) -> Result<Vec<Message>> {
-        self.jsonl_memory().load(session_id).await
+        self.session_memory.load(session_id).await
     }
 
     /// List all session files.
     pub async fn list_sessions(&self) -> Result<Vec<SessionInfo>> {
-        self.jsonl_memory().sessions().await
+        self.session_memory.sessions().await
     }
 
     // ─── Graph operations ────────────────────────────────────────────────
@@ -306,7 +306,7 @@ mod tests {
             .write_user_message("s1", Message::user("Hello"))
             .await
             .unwrap();
-        manager
+        let assistant_uuid = manager
             .write_assistant_message("s1", Message::assistant("Hi!"), Some(&uuid))
             .await
             .unwrap();
@@ -315,6 +315,17 @@ mod tests {
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[0].get_text().unwrap(), "Hello");
         assert_eq!(messages[1].get_text().unwrap(), "Hi!");
+
+        let content = tokio::fs::read_to_string(manager.session_path("s1"))
+            .await
+            .unwrap();
+        let lines = content
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(lines[1]["id"], uuid);
+        assert_eq!(lines[2]["id"], assistant_uuid);
+        assert_eq!(lines[2]["parentId"], uuid);
     }
 
     #[test]

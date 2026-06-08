@@ -10,17 +10,76 @@ use crate::{
 
 use self::cell::TranscriptCell;
 
-pub fn transcript_lines(app: &App, width: u16) -> Vec<Line<'static>> {
-    transcript_lines_after(app, width, 0)
+#[derive(Debug, Default)]
+pub(crate) struct TranscriptRenderCache {
+    committed: Option<CommittedTranscriptLines>,
+    #[cfg(test)]
+    rebuild_count: usize,
 }
 
-pub fn transcript_lines_after(app: &App, width: u16, emitted_turns: usize) -> Vec<Line<'static>> {
+#[derive(Debug, Clone)]
+struct CommittedTranscriptLines {
+    width: u16,
+    generation: u64,
+    lines: Vec<Line<'static>>,
+}
+
+impl TranscriptRenderCache {
+    fn committed_lines(&mut self, app: &App, width: u16) -> Vec<Line<'static>> {
+        let generation = app.state.transcript_generation();
+        if let Some(committed) = &self.committed
+            && committed.width == width
+            && committed.generation == generation
+        {
+            return committed.lines.clone();
+        }
+
+        let lines = committed_turn_lines(app, width);
+        self.committed = Some(CommittedTranscriptLines {
+            width,
+            generation,
+            lines: lines.clone(),
+        });
+        #[cfg(test)]
+        {
+            self.rebuild_count = self.rebuild_count.saturating_add(1);
+        }
+        lines
+    }
+
+    #[cfg(test)]
+    fn rebuild_count(&self) -> usize {
+        self.rebuild_count
+    }
+}
+
+pub(crate) fn transcript_lines(
+    app: &App,
+    width: u16,
+    cache: &mut TranscriptRenderCache,
+) -> Vec<Line<'static>> {
+    let mut lines = cache.committed_lines(app, width);
+
+    if app.state.is_streaming {
+        lines.extend(streaming_lines(app, width));
+    }
+
+    lines
+}
+
+fn committed_turn_lines(app: &App, width: u16) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
 
-    for turn in app.state.turns.iter().skip(emitted_turns) {
+    for turn in &app.state.turns {
         lines.extend(turn_lines(turn, width));
         lines.push(Line::default());
     }
+
+    lines
+}
+
+fn streaming_lines(app: &App, width: u16) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
 
     if app.state.is_streaming {
         for tool in &app.state.active_tools {
@@ -67,21 +126,50 @@ mod tests {
     use super::*;
     use crate::state::TurnRole;
 
-    #[tokio::test]
-    async fn transcript_lines_after_skips_emitted_turns() {
-        let mut app = App::new();
-        app.state.push_user("old");
-        app.state.push_user("new");
-
-        let lines = transcript_lines_after(&app, 40, 1);
-        let rendered = lines
+    fn rendered_text(lines: &[Line<'_>]) -> String {
+        lines
             .iter()
             .flat_map(|line| line.spans.iter())
             .map(|span| span.content.as_ref())
-            .collect::<String>();
+            .collect()
+    }
 
-        assert!(!rendered.contains("old"));
-        assert!(rendered.contains("new"));
+    #[tokio::test]
+    async fn transcript_cache_reuses_committed_lines_while_streaming() {
+        let mut app = App::new();
+        let mut cache = TranscriptRenderCache::default();
+        app.state.push_user("hello");
+
+        let _ = transcript_lines(&app, 40, &mut cache);
+        assert_eq!(cache.rebuild_count(), 1);
+
+        app.state.begin_stream();
+        app.state.push_text_delta("a");
+        let _ = transcript_lines(&app, 40, &mut cache);
+        assert_eq!(cache.rebuild_count(), 1);
+
+        app.state.push_text_delta("b");
+        let lines = transcript_lines(&app, 40, &mut cache);
+        assert_eq!(cache.rebuild_count(), 1);
+        assert!(rendered_text(&lines).contains("ab"));
+    }
+
+    #[tokio::test]
+    async fn transcript_cache_invalidates_on_width_or_generation_change() {
+        let mut app = App::new();
+        let mut cache = TranscriptRenderCache::default();
+        app.state.push_user("hello");
+
+        let _ = transcript_lines(&app, 40, &mut cache);
+        let _ = transcript_lines(&app, 40, &mut cache);
+        assert_eq!(cache.rebuild_count(), 1);
+
+        let _ = transcript_lines(&app, 41, &mut cache);
+        assert_eq!(cache.rebuild_count(), 2);
+
+        app.state.push_system("changed");
+        let _ = transcript_lines(&app, 41, &mut cache);
+        assert_eq!(cache.rebuild_count(), 3);
     }
 
     #[test]

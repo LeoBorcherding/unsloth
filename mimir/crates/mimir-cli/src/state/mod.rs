@@ -151,6 +151,7 @@ impl AppState {
             tools: Vec::new(),
             thinking: None,
         });
+        self.mark_transcript_changed();
         self.dirty = true;
     }
 
@@ -161,6 +162,7 @@ impl AppState {
             tools: Vec::new(),
             thinking: None,
         });
+        self.mark_transcript_changed();
         self.dirty = true;
     }
 
@@ -294,6 +296,7 @@ impl AppState {
         self.is_streaming = false;
         self.stream_started_at = None;
         self.status = "Ready".to_string();
+        self.mark_transcript_changed();
         self.dirty = true;
     }
 
@@ -320,7 +323,7 @@ impl AppState {
 
     pub fn replace_history(&mut self, messages: &[Message]) {
         self.turns = messages.iter().filter_map(Turn::from_message).collect();
-        self.transcript_generation = self.transcript_generation.saturating_add(1);
+        self.mark_transcript_changed();
         self.streaming_text.clear();
         self.streaming_thinking.clear();
         self.active_tools.clear();
@@ -353,6 +356,10 @@ impl AppState {
 
     pub const fn transcript_generation(&self) -> u64 {
         self.transcript_generation
+    }
+
+    const fn mark_transcript_changed(&mut self) {
+        self.transcript_generation = self.transcript_generation.saturating_add(1);
     }
 
     pub fn stream_elapsed(&self) -> Option<Duration> {
@@ -668,6 +675,21 @@ mod tests {
         state.request_redraw();
 
         assert!(state.dirty);
+    }
+
+    #[test]
+    fn committed_turns_increment_transcript_generation() {
+        let mut state = AppState::new();
+        let initial_generation = state.transcript_generation();
+
+        state.push_user("hello");
+        let user_generation = state.transcript_generation();
+        state.push_text_delta("hi");
+        state.commit_assistant();
+        let assistant_generation = state.transcript_generation();
+
+        assert!(user_generation > initial_generation);
+        assert!(assistant_generation > user_generation);
     }
 
     #[test]

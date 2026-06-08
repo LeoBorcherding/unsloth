@@ -9,7 +9,7 @@ use ratatui::{
 use crate::app::App;
 
 use super::{
-    layout::{PROMPT_GUTTER_WIDTH, prompt_layout},
+    layout::prompt_layout,
     theme::{PROMPT_BG, SUBTLE_TEXT, TEXT, cursor_style, prompt_marker_style, prompt_style},
 };
 
@@ -19,11 +19,8 @@ pub(super) fn render_prompt_area(app: &App, area: Rect, buf: &mut Buffer) {
     let prompt_style = prompt_style();
     buf.set_style(area, prompt_style);
 
-    let (marker_y, editor_area) = prompt_layout(area, app.state.prompt.line_count());
-    Paragraph::new(Span::styled(">", prompt_marker_style())).render(
-        Rect::new(area.x.saturating_add(1), marker_y, PROMPT_GUTTER_WIDTH, 1),
-        buf,
-    );
+    let (_, editor_area) = prompt_layout(area, app.state.prompt.line_count());
+    render_prompt_border(area, buf);
 
     if app.state.is_streaming {
         Paragraph::new(Span::styled("Ctrl-C to cancel", prompt_style)).render(editor_area, buf);
@@ -42,6 +39,13 @@ pub(super) fn render_prompt_area(app: &App, area: Rect, buf: &mut Buffer) {
         prompt.set_cursor_style(Style::default().fg(PROMPT_BG).bg(PROMPT_BG));
     }
     (&prompt).render(editor_area, buf);
+}
+
+fn render_prompt_border(area: Rect, buf: &mut Buffer) {
+    for row in area.y..area.bottom() {
+        Paragraph::new(Span::styled("▌", prompt_marker_style()))
+            .render(Rect::new(area.x, row, 1, 1), buf);
+    }
 }
 
 fn render_empty_prompt(area: Rect, cursor_visible: bool, buf: &mut Buffer) {
