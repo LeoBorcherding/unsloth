@@ -1,4 +1,7 @@
-use ratatui::{buffer::CellWidth, layout::Rect};
+use ratatui::{
+    buffer::CellWidth,
+    layout::{Constraint, Flex, Layout, Rect},
+};
 
 pub(super) const PROMPT_GUTTER_WIDTH: u16 = 2;
 pub(super) const PROMPT_HEIGHT: u16 = 3;
@@ -7,12 +10,13 @@ pub(super) const PROMPT_STATUS_GAP: u16 = 1;
 pub(super) fn centered_rect(area: Rect, width: u16, height: u16) -> Rect {
     let width = width.min(area.width.saturating_sub(2)).max(1);
     let height = height.min(area.height.saturating_sub(2)).max(1);
-    Rect::new(
-        area.x + area.width.saturating_sub(width) / 2,
-        area.y + area.height.saturating_sub(height) / 2,
-        width,
-        height,
-    )
+    let [centered_vertical] = Layout::vertical([Constraint::Length(height)])
+        .flex(Flex::Center)
+        .areas(area);
+    let [centered] = Layout::horizontal([Constraint::Length(width)])
+        .flex(Flex::Center)
+        .areas(centered_vertical);
+    centered
 }
 
 pub(super) fn prompt_layout(area: Rect, line_count: usize) -> (u16, Rect) {

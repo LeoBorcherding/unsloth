@@ -3,7 +3,10 @@ use ratatui::{
     layout::Rect,
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Clear, Paragraph, Widget},
+    widgets::{
+        Block, BorderType, Borders, Clear, HighlightSpacing, List, ListItem, ListState, Paragraph,
+        StatefulWidget, Widget,
+    },
 };
 
 use crate::state::PromptEditor;
@@ -158,6 +161,27 @@ pub(super) fn render_modal_frame(modal: Rect, buf: &mut Buffer) -> Rect {
     inner
 }
 
+pub(super) fn render_selectable_list(
+    lines: Vec<Line<'static>>,
+    selected: Option<usize>,
+    highlight_symbol: &'static str,
+    area: Rect,
+    base_style: Style,
+    selected_style: Style,
+    buf: &mut Buffer,
+) {
+    buf.set_style(area, base_style);
+    let selected = selected.filter(|index| *index < lines.len());
+    let items = lines.into_iter().map(ListItem::new).collect::<Vec<_>>();
+    let list = List::new(items)
+        .style(base_style)
+        .highlight_style(selected_style)
+        .highlight_symbol(highlight_symbol)
+        .highlight_spacing(HighlightSpacing::Always);
+    let mut state = ListState::default().with_selected(selected);
+    StatefulWidget::render(list, area, buf, &mut state);
+}
+
 pub(super) fn modal_block() -> Block<'static> {
     Block::default()
         .borders(Borders::ALL)
@@ -173,19 +197,11 @@ pub(super) fn empty_list_line(message: &str, row_width: u16) -> Line<'static> {
     ))
 }
 
-pub(super) fn selectable_row_style(selected: bool) -> Style {
-    if selected {
-        Style::default()
-            .fg(APP_BG)
-            .bg(HIGHLIGHT_BG)
-            .add_modifier(Modifier::BOLD)
-    } else {
-        Style::default().fg(TEXT).bg(MODAL_BG)
-    }
-}
-
-pub(super) const fn visible_list_start(selected: usize, visible_rows: usize) -> usize {
-    crate::state::selection::visible_start(selected, visible_rows)
+pub(super) fn selected_row_style() -> Style {
+    Style::default()
+        .fg(APP_BG)
+        .bg(HIGHLIGHT_BG)
+        .add_modifier(Modifier::BOLD)
 }
 
 pub(super) fn justify_between(left: &str, right: &str, row_width: u16) -> String {

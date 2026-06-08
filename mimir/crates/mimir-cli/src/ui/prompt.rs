@@ -2,8 +2,9 @@ use ratatui::{
     buffer::Buffer,
     layout::Rect,
     style::Style,
+    symbols::border,
     text::Span,
-    widgets::{Paragraph, Widget},
+    widgets::{Block, Borders, Paragraph, Widget},
 };
 
 use crate::app::App;
@@ -47,10 +48,15 @@ pub(super) fn render_prompt_area(app: &App, area: Rect, buf: &mut Buffer) {
 }
 
 fn render_prompt_border(area: Rect, buf: &mut Buffer) {
-    for row in area.y..area.bottom() {
-        Paragraph::new(Span::styled("▌", prompt_marker_style()))
-            .render(Rect::new(area.x, row, 1, 1), buf);
-    }
+    Block::default()
+        .borders(Borders::LEFT)
+        .border_set(border::Set {
+            vertical_left: "▌",
+            ..border::PLAIN
+        })
+        .border_style(prompt_marker_style())
+        .style(prompt_style())
+        .render(area, buf);
 }
 
 fn render_prompt_editor(editor: &PromptEditor, area: Rect, cursor_visible: bool, buf: &mut Buffer) {

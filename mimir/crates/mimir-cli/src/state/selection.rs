@@ -17,10 +17,6 @@ pub const fn clamp_index(selected: usize, len: usize) -> usize {
     if selected > max { max } else { selected }
 }
 
-pub const fn visible_start(selected: usize, visible_rows: usize) -> usize {
-    selected.saturating_sub(visible_rows.saturating_sub(1))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

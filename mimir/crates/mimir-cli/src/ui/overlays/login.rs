@@ -17,8 +17,8 @@ use super::super::{
 };
 use super::shell::{
     LOGIN_HEADER_RUNES, MODEL_HEADER_RUNES, empty_list_line, render_dialog_header, render_editor,
-    render_field_label, render_inline_editor, render_modal_frame, selectable_row_style,
-    visible_list_start,
+    render_field_label, render_inline_editor, render_modal_frame, render_selectable_list,
+    selected_row_style,
 };
 
 const LOGIN_DIALOG_WIDTH: u16 = 58;
@@ -151,13 +151,16 @@ fn render_model_picker(login: &LoginOverlay, area: Rect, cursor_visible: bool, b
         inner.width.saturating_sub(CONTENT_INSET_X * 2),
         MODEL_VISIBLE_ROWS,
     );
-    Paragraph::new(model_lines(
-        &login.filtered_models(),
-        login.selected_model,
-        model_area.width,
-    ))
-    .style(Style::default().fg(TEXT).bg(MODAL_BG))
-    .render(model_area, buf);
+    let filtered_models = login.filtered_models();
+    render_selectable_list(
+        model_lines(&filtered_models, model_area.width),
+        selected_model_index(filtered_models.len(), login.selected_model),
+        "",
+        model_area,
+        Style::default().fg(TEXT).bg(MODAL_BG),
+        selected_row_style(),
+        buf,
+    );
 
     Paragraph::new(Span::styled(
         "↑/↓ choose · enter connect · esc back",
@@ -198,25 +201,28 @@ fn footer_row(inner: Rect) -> Rect {
     )
 }
 
-fn model_lines(models: &[&str], selected: usize, row_width: u16) -> Vec<Line<'static>> {
+fn model_lines(models: &[&str], row_width: u16) -> Vec<Line<'static>> {
     if models.is_empty() {
         return vec![empty_list_line("No models found", row_width)];
     }
 
-    let visible_rows = usize::from(MODEL_VISIBLE_ROWS);
-    let start = visible_list_start(selected, visible_rows);
     models
         .iter()
-        .enumerate()
-        .skip(start)
-        .take(visible_rows)
-        .map(|(index, model)| {
+        .map(|model| {
             Line::from(Span::styled(
                 pad_to_width((*model).to_string(), row_width),
-                selectable_row_style(index == selected),
+                Style::default().fg(TEXT).bg(MODAL_BG),
             ))
         })
         .collect()
+}
+
+const fn selected_model_index(model_count: usize, selected: usize) -> Option<usize> {
+    if model_count == 0 {
+        None
+    } else {
+        Some(selected)
+    }
 }
 
 #[cfg(test)]
@@ -289,7 +295,7 @@ mod tests {
 
     #[test]
     fn selectable_rows_pad_to_available_width() {
-        let rows = model_lines(&["a"], 0, 12);
+        let rows = model_lines(&["a"], 12);
 
         assert_eq!(rows[0].width(), 12);
     }

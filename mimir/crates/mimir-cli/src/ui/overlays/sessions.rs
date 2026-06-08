@@ -17,8 +17,8 @@ use super::super::{
 };
 use super::shell::{
     DialogLayout, SESSIONS_HEADER_RUNES, dialog_layout, empty_list_line, justify_between,
-    render_dialog_header, render_inline_editor, render_modal_frame, selectable_row_style,
-    visible_list_start,
+    render_dialog_header, render_inline_editor, render_modal_frame, render_selectable_list,
+    selected_row_style,
 };
 
 const SESSIONS_DIALOG_WIDTH: u16 = 64;
@@ -46,13 +46,22 @@ pub(super) fn render_sessions_overlay(
     let filtered_sessions = sessions.filtered_sessions();
     let session_lines = session_lines(
         &filtered_sessions,
-        sessions.selected,
         layout.list.width,
         sessions.error.as_deref(),
     );
-    Paragraph::new(session_lines)
-        .style(Style::default().fg(TEXT).bg(MODAL_BG))
-        .render(layout.list, buf);
+    render_selectable_list(
+        session_lines,
+        selected_session_index(
+            filtered_sessions.len(),
+            sessions.error.is_none(),
+            sessions.selected,
+        ),
+        "",
+        layout.list,
+        Style::default().fg(TEXT).bg(MODAL_BG),
+        selected_row_style(),
+        buf,
+    );
 
     Paragraph::new(Span::styled(
         "↑/↓ choose · enter resume · esc back",
@@ -72,7 +81,6 @@ fn sessions_dialog_layout(area: Rect) -> DialogLayout {
 
 fn session_lines(
     sessions: &[&SessionListItem],
-    selected: usize,
     row_width: u16,
     error: Option<&str>,
 ) -> Vec<Line<'static>> {
@@ -87,21 +95,28 @@ fn session_lines(
         return vec![empty_list_line("No sessions found", row_width)];
     }
 
-    let visible_rows = usize::from(SESSIONS_VISIBLE_ROWS);
-    let start = visible_list_start(selected, visible_rows);
     let now = chrono::Utc::now();
     sessions
         .iter()
-        .enumerate()
-        .skip(start)
-        .take(visible_rows)
-        .map(|(index, session)| {
+        .map(|session| {
             Line::from(Span::styled(
                 session_row_text(session, now, row_width),
-                selectable_row_style(index == selected),
+                Style::default().fg(TEXT).bg(MODAL_BG),
             ))
         })
         .collect()
+}
+
+const fn selected_session_index(
+    session_count: usize,
+    can_select: bool,
+    selected: usize,
+) -> Option<usize> {
+    if can_select && session_count > 0 {
+        Some(selected)
+    } else {
+        None
+    }
 }
 
 fn session_row_text(

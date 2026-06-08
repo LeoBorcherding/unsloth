@@ -2,19 +2,20 @@ use ratatui::{
     buffer::{Buffer, CellWidth},
     layout::Rect,
     style::{Color, Modifier, Style},
+    symbols::border,
     text::{Line, Span},
-    widgets::{Clear, Paragraph, Widget},
+    widgets::{Block, Borders, Clear, Paragraph, Widget},
 };
 
 use crate::commands::{CommandItem, CommandPalette};
 
 use super::super::{
     layout::pad_to_width,
-    theme::{ACCENT, MODAL_BG, PROMPT_BG, SUBTLE_TEXT, TEXT},
+    theme::{ACCENT, MODAL_BG, MUTED_TEXT, PROMPT_BG, SUBTLE_TEXT, TEXT},
 };
 use super::shell::{
     COMMAND_HEADER_RUNES, DialogLayout, dialog_layout, render_dialog_header, render_inline_editor,
-    render_modal_frame, visible_list_start,
+    render_modal_frame, render_selectable_list,
 };
 
 const COMMAND_DIALOG_WIDTH: u16 = 62;
@@ -23,6 +24,7 @@ const COMMAND_VISIBLE_ROWS: u16 = 5;
 const COMMAND_MENU_MAX_ROWS: u16 = 8;
 const COMMAND_DESCRIPTION_GAP: usize = 4;
 const COMMAND_HEADER_LABEL: &str = "Commands";
+const COMMAND_HIGHLIGHT_SYMBOL: &str = "→ ";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CommandRows {
@@ -47,17 +49,22 @@ pub(super) fn render_command_palette(
     );
     render_inline_editor(&commands.filter, layout.input, cursor_visible, buf);
 
+    let filtered_commands = commands.filtered_commands();
     let command_lines = command_lines(
-        &commands.filtered_commands(),
-        commands.selected,
-        layout.list.width,
-        layout.list.height,
+        &filtered_commands,
+        command_content_width(layout.list.width, COMMAND_HIGHLIGHT_SYMBOL),
         CommandRows::Dialog,
         MODAL_BG,
     );
-    Paragraph::new(command_lines)
-        .style(Style::default().fg(TEXT).bg(MODAL_BG))
-        .render(layout.list, buf);
+    render_selectable_list(
+        command_lines,
+        selected_command_index(filtered_commands.len(), commands.selected),
+        COMMAND_HIGHLIGHT_SYMBOL,
+        layout.list,
+        Style::default().fg(TEXT).bg(MODAL_BG),
+        command_row_style(MODAL_BG),
+        buf,
+    );
 
     Paragraph::new(Span::styled(
         "↑/↓ choose · enter confirm · esc cancel",
@@ -85,19 +92,26 @@ pub(super) fn render_command_menu(
         prompt_area.width,
         visible_rows,
     );
+    let menu_block = inline_menu_block();
+    let list_area = menu_block.inner(menu_area);
 
     Clear.render(menu_area, buf);
+    menu_block.render(menu_area, buf);
     let command_lines = command_lines(
         &filtered_commands,
-        commands.selected,
-        menu_area.width,
-        menu_area.height,
+        command_content_width(list_area.width, COMMAND_HIGHLIGHT_SYMBOL),
         CommandRows::Inline,
         PROMPT_BG,
     );
-    Paragraph::new(command_lines)
-        .style(Style::default().fg(TEXT).bg(PROMPT_BG))
-        .render(menu_area, buf);
+    render_selectable_list(
+        command_lines,
+        selected_command_index(filtered_commands.len(), commands.selected),
+        COMMAND_HIGHLIGHT_SYMBOL,
+        list_area,
+        Style::default().fg(TEXT).bg(PROMPT_BG),
+        command_row_style(PROMPT_BG),
+        buf,
+    );
 }
 
 fn command_dialog_layout(area: Rect) -> DialogLayout {
@@ -118,11 +132,20 @@ fn command_menu_rows(command_count: usize, available_rows: u16) -> u16 {
     row_count.min(COMMAND_MENU_MAX_ROWS).min(available_rows)
 }
 
+fn inline_menu_block() -> Block<'static> {
+    Block::default()
+        .borders(Borders::LEFT)
+        .border_set(border::Set {
+            vertical_left: "▌",
+            ..border::PLAIN
+        })
+        .border_style(Style::default().fg(MUTED_TEXT).bg(PROMPT_BG))
+        .style(Style::default().fg(TEXT).bg(PROMPT_BG))
+}
+
 fn command_lines(
     commands: &[CommandItem],
-    selected: usize,
     row_width: u16,
-    visible_rows: u16,
     rows: CommandRows,
     bg: Color,
 ) -> Vec<Line<'static>> {
@@ -130,20 +153,14 @@ fn command_lines(
         return vec![empty_command_line("No commands found", row_width, bg)];
     }
 
-    let visible_rows = usize::from(visible_rows);
-    let start = visible_list_start(selected, visible_rows);
     let name_width = inline_name_width(commands);
 
     commands
         .iter()
-        .enumerate()
-        .skip(start)
-        .take(visible_rows)
-        .map(|(index, command)| {
-            let selected = index == selected;
+        .map(|command| {
             Line::from(Span::styled(
-                command_row_text(command, row_width, rows, name_width, selected),
-                command_row_style(selected, bg),
+                command_row_text(command, row_width, rows, name_width),
+                Style::default().fg(TEXT).bg(bg),
             ))
         })
         .collect()
@@ -154,20 +171,31 @@ fn command_row_text(
     row_width: u16,
     rows: CommandRows,
     name_width: usize,
-    selected: bool,
 ) -> String {
-    let prefix = if selected { "→ " } else { "  " };
     let row = match rows {
         CommandRows::Inline => {
             format!(
-                "{prefix}{}{}",
+                "{}{}",
                 padded_name(command.name, name_width),
                 command.description,
             )
         }
-        CommandRows::Dialog => format!("{prefix}{}", command.description),
+        CommandRows::Dialog => command.description.to_string(),
     };
     pad_to_width(row, row_width)
+}
+
+fn command_content_width(row_width: u16, highlight_symbol: &str) -> u16 {
+    let highlight_width = highlight_symbol.cell_width();
+    row_width.saturating_sub(highlight_width)
+}
+
+const fn selected_command_index(command_count: usize, selected: usize) -> Option<usize> {
+    if command_count == 0 {
+        None
+    } else {
+        Some(selected)
+    }
 }
 
 fn padded_name(name: &str, name_width: usize) -> String {
@@ -192,15 +220,11 @@ fn empty_command_line(message: &str, row_width: u16, bg: Color) -> Line<'static>
     ))
 }
 
-fn command_row_style(selected: bool, bg: Color) -> Style {
-    if selected {
-        Style::default()
-            .fg(ACCENT)
-            .bg(bg)
-            .add_modifier(Modifier::BOLD)
-    } else {
-        Style::default().fg(TEXT).bg(bg)
-    }
+fn command_row_style(bg: Color) -> Style {
+    Style::default()
+        .fg(ACCENT)
+        .bg(bg)
+        .add_modifier(Modifier::BOLD)
 }
 
 #[cfg(test)]
@@ -233,14 +257,14 @@ mod tests {
             name: "/sessions",
             description: "Switch session",
         };
-        let row = command_row_text(&command, 40, CommandRows::Inline, 14, true);
+        let row = command_row_text(&command, 40, CommandRows::Inline, 14);
         let description_start = row
             .find("Switch session")
             .expect("description should be present");
 
-        assert!(row.starts_with("→ /sessions"));
+        assert!(row.starts_with("/sessions"));
         assert_eq!(row.as_str().cell_width(), 40);
-        assert_eq!(row[..description_start].cell_width(), 16);
+        assert_eq!(row[..description_start].cell_width(), 14);
     }
 
     #[test]
@@ -250,9 +274,9 @@ mod tests {
             name: "/sessions",
             description: "Switch session",
         };
-        let row = command_row_text(&command, 40, CommandRows::Dialog, 14, true);
+        let row = command_row_text(&command, 40, CommandRows::Dialog, 14);
 
-        assert!(row.starts_with("→ Switch session"));
+        assert!(row.starts_with("Switch session"));
         assert!(!row.contains("/sessions"));
         assert_eq!(row.as_str().cell_width(), 40);
     }
@@ -265,9 +289,7 @@ mod tests {
                 name: "/login",
                 description: "Connect model",
             }],
-            0,
             40,
-            5,
             CommandRows::Inline,
             PROMPT_BG,
         );
@@ -277,7 +299,7 @@ mod tests {
 
     #[test]
     fn selected_command_rows_use_accent_style() {
-        let style = command_row_style(true, PROMPT_BG);
+        let style = command_row_style(PROMPT_BG);
 
         assert_eq!(style.fg, Some(ACCENT));
         assert!(style.add_modifier.contains(Modifier::BOLD));
@@ -300,7 +322,27 @@ mod tests {
             .collect::<String>();
         assert!(text.contains("/sessions"));
         assert!(text.contains("Switch session"));
-        assert!(text.contains("→"));
+        assert!(text.contains(COMMAND_HIGHLIGHT_SYMBOL));
+    }
+
+    #[test]
+    fn inline_menu_uses_muted_left_marker_above_prompt() {
+        let commands = CommandPalette::inline();
+        let area = Rect::new(0, 0, 80, 24);
+        let prompt_area = Rect::new(2, 20, 76, 3);
+        let mut buffer = Buffer::empty(area);
+
+        render_command_menu(&commands, area, prompt_area, &mut buffer);
+
+        let visible_rows = command_menu_rows(
+            commands.filtered_commands().len(),
+            prompt_area.y.saturating_sub(area.y),
+        );
+        let menu_y = prompt_area.y.saturating_sub(visible_rows);
+        let top_left = &buffer[(prompt_area.x, menu_y)];
+        assert_eq!(top_left.symbol(), "▌");
+        assert_eq!(top_left.fg, MUTED_TEXT);
+        assert_eq!(top_left.bg, PROMPT_BG);
     }
 
     #[test]
