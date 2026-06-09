@@ -343,6 +343,7 @@ You help with software engineering tasks in the user's current workspace.
 - Inspect before changing code.
 - Prefer small, direct changes over broad refactors.
 - Keep behavior, ownership boundaries, and existing style intact unless the task requires otherwise.
+- Keep going until the requested task is complete or blocked.
 - Verify with focused checks when practical.
 "#;
 
@@ -352,6 +353,8 @@ const TOOL_USE_GUIDELINES: &str = r#"
 Use the available tools to inspect and change the workspace instead of guessing.
 Parallelize independent inspection when useful. Avoid spending tokens describing
 tool capabilities that are already provided by tool schemas.
+When a needed next step requires a tool, call the tool in the same turn after
+any brief preamble instead of ending with an intention to do it.
 "#;
 
 const ACTIONS_SECTION: &str = r#"
@@ -681,6 +684,13 @@ mod tests {
     fn test_output_efficiency_always_included() {
         let prompt = build_system_prompt(&default_opts());
         assert!(prompt.contains("Output efficiency"));
+    }
+
+    #[test]
+    fn test_agent_persistence_guidance_is_general() {
+        let prompt = build_system_prompt(&default_opts());
+        assert!(prompt.contains("Keep going until the requested task is complete or blocked."));
+        assert!(prompt.contains("call the tool in the same turn"));
     }
 
     #[test]

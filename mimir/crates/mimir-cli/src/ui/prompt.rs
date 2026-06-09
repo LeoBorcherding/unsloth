@@ -105,7 +105,7 @@ mod tests {
             .iter()
             .map(ratatui::buffer::Cell::symbol)
             .collect::<String>();
-        assert!(text.contains("/"));
+        assert!(text.contains('/'));
         assert!(!text.contains("draft"));
     }
 }

@@ -84,7 +84,7 @@ impl App {
         let mut render_due = true;
         while !self.state.should_quit {
             if render_due {
-                terminal.draw(&self)?;
+                terminal.draw(&mut self)?;
                 self.state.mark_clean();
             }
 
@@ -231,7 +231,7 @@ impl App {
 
     fn show_help(&mut self) {
         self.state.overlay = Overlay::None;
-        self.state.push_system("Shortcuts: / command menu · Ctrl-P command dialog · Enter submit · Alt/Shift+Enter newline · Ctrl-U clear prompt · Esc/Ctrl-C cancel stream · Ctrl-C twice quit.");
+        self.state.push_system("Shortcuts: / command menu · Ctrl-P command dialog · Ctrl-T full tool output · Enter submit · Alt/Shift+Enter newline · Ctrl-U clear prompt · Esc/Ctrl-C cancel stream · Ctrl-C twice quit.");
         self.state.set_status("Help");
     }
 
@@ -499,7 +499,7 @@ mod tests {
             .last()
             .expect("abort message should be added");
         assert_eq!(turn.role, crate::state::TurnRole::System);
-        assert_eq!(turn.content, "Operation aborted");
+        assert_eq!(turn.text_content(), "Operation aborted");
     }
 
     #[tokio::test]
@@ -669,19 +669,21 @@ mod tests {
     async fn page_up_scrolls_chat_with_non_empty_prompt() {
         let mut app = App::new_with_events(EventHandler::new_for_test());
         app.state.insert_str("draft");
+        app.state.update_transcript_scroll_dimensions(20, 5);
 
         app.handle_key_events(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE))
             .await
             .unwrap();
 
         assert_eq!(app.state.prompt.text(), "draft");
-        assert!(!app.state.sticky_bottom);
-        assert_eq!(app.state.scroll_from_bottom, Some(10));
+        assert!(!app.state.is_sticky_bottom());
+        assert_eq!(app.state.transcript_scroll_offset(), 5);
     }
 
     #[test]
     fn mouse_wheel_scrolls_chat() {
         let mut app = App::new_with_events(EventHandler::new_for_test());
+        app.state.update_transcript_scroll_dimensions(20, 5);
 
         app.handle_mouse_event(crossterm::event::MouseEvent {
             kind: MouseEventKind::ScrollUp,
@@ -690,13 +692,14 @@ mod tests {
             modifiers: KeyModifiers::NONE,
         });
 
-        assert!(!app.state.sticky_bottom);
-        assert_eq!(app.state.scroll_from_bottom, Some(MOUSE_SCROLL_ROWS));
+        assert!(!app.state.is_sticky_bottom());
+        assert_eq!(app.state.transcript_scroll_offset(), 9);
     }
 
     #[test]
     fn mouse_wheel_does_not_scroll_behind_overlay() {
         let mut app = App::new_with_events(EventHandler::new_for_test());
+        app.state.update_transcript_scroll_dimensions(20, 5);
         app.open_commands();
 
         app.handle_mouse_event(crossterm::event::MouseEvent {
@@ -706,8 +709,8 @@ mod tests {
             modifiers: KeyModifiers::NONE,
         });
 
-        assert!(app.state.sticky_bottom);
-        assert_eq!(app.state.scroll_from_bottom, None);
+        assert!(app.state.is_sticky_bottom());
+        assert_eq!(app.state.transcript_scroll_offset(), 15);
     }
 
     #[test]
@@ -799,7 +802,7 @@ mod tests {
             .state
             .turns
             .iter()
-            .map(|turn| turn.content.as_str())
+            .map(crate::state::Turn::text_content)
             .collect::<Vec<_>>();
         assert_eq!(contents, ["root prompt", "old answer", "new answer"]);
         assert_eq!(app.state.status, "Session selected · connect a model");

@@ -1,6 +1,6 @@
 use crate::commands::{CommandId, CommandPalette};
 use crate::session::{SessionListItem, load_sessions};
-use crate::state::{LoginOverlay, LoginStage, Overlay, SessionsOverlay};
+use crate::state::{LoginOverlay, LoginStage, Overlay, SessionsOverlay, ToolOutputOverlay};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
 
 use super::events::AppEvent;
@@ -43,6 +43,10 @@ impl App {
             (KeyModifiers::CONTROL, KeyCode::Char('c' | 'u')) => {
                 self.disarm_quit();
                 self.state.clear_input();
+            }
+            (modifiers, KeyCode::Char('t' | 'T')) if modifiers.contains(KeyModifiers::CONTROL) => {
+                self.disarm_quit();
+                self.state.open_latest_tool_output();
             }
             (modifiers, KeyCode::Enter)
                 if !self.state.is_streaming
@@ -103,7 +107,7 @@ impl App {
         Ok(())
     }
 
-    pub(super) const fn handle_mouse_event(&mut self, mouse_event: MouseEvent) {
+    pub(super) fn handle_mouse_event(&mut self, mouse_event: MouseEvent) {
         if self.state.overlay.is_open() {
             return;
         }
@@ -134,6 +138,7 @@ impl App {
                 sessions.filter.insert_str(text);
                 sessions.clamp_selection();
             }
+            Overlay::ToolOutput(_) => {}
             Overlay::None => self.state.insert_str(text),
         }
         self.state.dirty = true;
@@ -150,6 +155,7 @@ impl App {
             Overlay::Commands(commands) => handle_command_key(commands, key_event),
             Overlay::Login(login) => handle_login_key(login, key_event),
             Overlay::Sessions(sessions) => handle_sessions_key(sessions, key_event),
+            Overlay::ToolOutput(output) => handle_tool_output_key(output, key_event),
         };
 
         match action {
@@ -168,6 +174,33 @@ impl App {
         }
         self.state.dirty = true;
         Ok(())
+    }
+}
+
+fn handle_tool_output_key(output: &mut ToolOutputOverlay, key_event: KeyEvent) -> OverlayAction {
+    match key_event.code {
+        KeyCode::Esc => OverlayAction::Close,
+        KeyCode::Up => {
+            output.scroll_up(1);
+            OverlayAction::None
+        }
+        KeyCode::Down => {
+            output.scroll_down(1);
+            OverlayAction::None
+        }
+        KeyCode::PageUp => {
+            output.scroll_up(10);
+            OverlayAction::None
+        }
+        KeyCode::PageDown => {
+            output.scroll_down(10);
+            OverlayAction::None
+        }
+        KeyCode::Home => {
+            output.scroll_up(u16::MAX);
+            OverlayAction::None
+        }
+        _ => OverlayAction::None,
     }
 }
 

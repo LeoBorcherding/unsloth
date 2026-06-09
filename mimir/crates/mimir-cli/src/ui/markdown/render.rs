@@ -6,10 +6,10 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, OnceLock};
 
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use crate::ui::{highlight, text::wrap};
+use crate::ui::{highlight, markdown::plain_heading, text::wrap, theme};
 
 static MARKDOWN_CACHE: OnceLock<Mutex<MarkdownCache>> = OnceLock::new();
 
@@ -73,20 +73,22 @@ struct MarkdownStyles {
     strikethrough: Style,
     list_marker: Style,
     blockquote: Style,
+    code_block_border: Style,
 }
 
 impl Default for MarkdownStyles {
     fn default() -> Self {
         Self {
-            h1: Style::default().add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
-            h2: Style::default().add_modifier(Modifier::BOLD),
-            h3: Style::default().add_modifier(Modifier::BOLD | Modifier::ITALIC),
-            code: Style::default().fg(Color::Cyan),
+            h1: theme::heading_style(1),
+            h2: theme::heading_style(2),
+            h3: theme::heading_style(3),
+            code: theme::inline_code_style(),
             emphasis: Style::default().add_modifier(Modifier::ITALIC),
             strong: Style::default().add_modifier(Modifier::BOLD),
             strikethrough: Style::default().add_modifier(Modifier::CROSSED_OUT),
-            list_marker: Style::default().fg(Color::Blue),
-            blockquote: Style::default().fg(Color::Green),
+            list_marker: theme::list_marker_style(),
+            blockquote: theme::blockquote_style(),
+            code_block_border: theme::code_block_border_style(),
         }
     }
 }
@@ -184,11 +186,9 @@ impl RenderState {
             2 => self.styles.h2,
             _ => self.styles.h3,
         };
-        self.spans.push(Span::styled(
-            format!("{} {text}", "#".repeat(usize::from(self.heading_level))),
-            style,
-        ));
+        self.spans.push(Span::styled(text, style));
         self.flush_line();
+        self.push_blank_line();
         self.heading_level = 0;
     }
 
@@ -217,7 +217,7 @@ impl RenderState {
         };
         self.push_preformatted(Line::from(Span::styled(
             format!("┌─ {label}"),
-            Style::default().fg(Color::DarkGray),
+            self.styles.code_block_border,
         )));
     }
 
@@ -232,7 +232,7 @@ impl RenderState {
         );
         self.push_preformatted(Line::from(Span::styled(
             "└─",
-            Style::default().fg(Color::DarkGray),
+            self.styles.code_block_border,
         )));
         self.in_code_block = false;
         self.code_buffer.clear();
@@ -258,7 +258,6 @@ pub fn render_markdown(text: &str, width: u16) -> Vec<Line<'static>> {
 fn render_markdown_uncached(text: &str, width: u16) -> Vec<Line<'static>> {
     let mut options = Options::empty();
     options.insert(Options::ENABLE_STRIKETHROUGH);
-    options.insert(Options::ENABLE_TABLES);
 
     let mut state = RenderState::new();
     let parser = Parser::new_ext(text, options);
@@ -314,14 +313,35 @@ fn render_markdown_uncached(text: &str, width: u16) -> Vec<Line<'static>> {
             }
             Event::Code(code) => state
                 .spans
-                .push(Span::styled(format!("`{code}`"), state.styles.code)),
+                .push(Span::styled(code.to_string(), state.styles.code)),
             _ => {}
         }
     }
 
     state.flush_line();
+    insert_plain_section_heading_spacing(&mut state.lines);
     trim_trailing_blank_lines(&mut state.lines);
     wrap_markdown_lines(state.lines, width)
+}
+
+fn insert_plain_section_heading_spacing(lines: &mut Vec<MarkdownLine>) {
+    let mut spaced = Vec::with_capacity(lines.len());
+    let mut previous_blank = true;
+
+    for line in lines.drain(..) {
+        if !previous_blank && plain_heading::is_plain_section_heading(&line.line, line.preformatted)
+        {
+            spaced.push(MarkdownLine {
+                line: Line::default(),
+                preformatted: false,
+            });
+        }
+
+        previous_blank = line.line.spans.is_empty();
+        spaced.push(line);
+    }
+
+    *lines = spaced;
 }
 
 fn wrap_markdown_lines(lines: Vec<MarkdownLine>, width: u16) -> Vec<Line<'static>> {
@@ -369,11 +389,80 @@ fn trim_trailing_blank_lines(lines: &mut Vec<MarkdownLine>) {
 mod tests {
     use super::*;
 
+    fn line_text(line: &Line<'_>) -> String {
+        line.spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect()
+    }
+
     #[test]
     fn renders_heading_as_styled_line() {
         let lines = render_markdown("# Hello", 80);
         assert_eq!(lines.len(), 1);
-        assert!(lines[0].spans[0].content.contains("# Hello"));
+        assert_eq!(lines[0].spans[0].content.as_ref(), "Hello");
+        assert_eq!(lines[0].spans[0].style.fg, Some(theme::PINK));
+        assert!(
+            lines[0].spans[0]
+                .style
+                .add_modifier
+                .contains(Modifier::BOLD)
+        );
+    }
+
+    #[test]
+    fn renders_blank_line_after_heading_before_body() {
+        let lines = render_markdown("## Section\nBody text", 80);
+
+        assert_eq!(lines[0].spans[0].content.as_ref(), "Section");
+        assert!(lines[1].spans.is_empty());
+        assert_eq!(lines[2].spans[0].content.as_ref(), "Body text");
+    }
+
+    #[test]
+    fn inserts_blank_line_before_plain_section_heading() {
+        let lines = render_markdown(
+            "Provide mechanisms for memory and lifecycle hooks.\nSummary of Capabilities\nMore detail.",
+            80,
+        );
+        let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+
+        assert_eq!(
+            rendered,
+            [
+                "Provide mechanisms for memory and lifecycle hooks.",
+                "",
+                "Summary of Capabilities",
+                "More detail."
+            ]
+        );
+    }
+
+    #[test]
+    fn plain_heading_spacing_does_not_split_wrapped_sentence() {
+        let lines = render_markdown("This is a sentence\nthat continues naturally.", 80);
+        let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+
+        assert_eq!(
+            rendered,
+            ["This is a sentence", "that continues naturally."]
+        );
+    }
+
+    #[test]
+    fn markdown_tables_remain_readable_without_table_renderer() {
+        let lines = render_markdown(
+            "| Component | Technology |\n| --- | --- |\n| Language | Rust |",
+            80,
+        );
+        let rendered = lines
+            .iter()
+            .flat_map(|line| line.spans.iter())
+            .map(|span| span.content.as_ref())
+            .collect::<String>();
+
+        assert!(rendered.contains("| Component | Technology |"));
+        assert!(!rendered.contains("ComponentTechnology"));
     }
 
     #[test]
@@ -402,5 +491,44 @@ mod tests {
         let _ = render_markdown(text, 80);
 
         assert!(cached_markdown(&key).is_some());
+    }
+
+    #[test]
+    fn styles_inline_code_with_dracula_tokens() {
+        let lines = render_markdown("Use `cargo test`.", 80);
+        let code = lines[0]
+            .spans
+            .iter()
+            .find(|span| span.content.contains("cargo test"))
+            .expect("inline code span should render");
+
+        assert_eq!(code.style.fg, Some(theme::ORANGE));
+        assert_eq!(code.style.bg, None);
+    }
+
+    #[test]
+    fn styles_list_markers_and_blockquotes() {
+        let list = render_markdown("- item", 80);
+        let marker = list[0]
+            .spans
+            .iter()
+            .find(|span| span.content.as_ref() == "• ")
+            .expect("list marker should render");
+        assert_eq!(marker.style.fg, Some(theme::CYAN));
+
+        let quote = render_markdown("> note", 80);
+        assert_eq!(quote[0].spans[0].content.as_ref(), "│ ");
+        assert_eq!(quote[0].spans[0].style.fg, Some(theme::COMMENT));
+    }
+
+    #[test]
+    fn styles_code_block_borders_with_dracula_comment() {
+        let lines = render_markdown("```rust\nfn main() {}\n```", 80);
+
+        assert_eq!(lines[0].spans[0].style.fg, Some(theme::COMMENT));
+        assert_eq!(
+            lines.last().unwrap().spans[0].style.fg,
+            Some(theme::COMMENT)
+        );
     }
 }

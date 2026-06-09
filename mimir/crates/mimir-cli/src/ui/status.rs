@@ -11,14 +11,14 @@ use tui_shimmer::shimmer_spans_with_style;
 
 use crate::app::App;
 
-use super::theme::{ACCENT, MUTED_TEXT, TEXT};
+use super::theme::{ACCENT, APP_BG, MUTED_TEXT, TEXT};
 
 const RUNE_FRAMES: [&str; 6] = ["ᚠ ᚱ ᛟ", "ᛉ ᚨ ᚢ", "ᚦ ᛜ ᚲ", "ᛏ ᚹ ᛇ", "ᚺ ᛒ ᛞ", "ᚾ ᛟ ᛋ"];
 const RUNE_FRAME_MS: u128 = 140;
 
 pub(super) fn render_status_area(app: &App, area: Rect, buf: &mut Buffer) {
     Paragraph::new(status_line(app))
-        .style(Style::default())
+        .style(Style::default().fg(TEXT).bg(APP_BG))
         .render(area, buf);
 }
 

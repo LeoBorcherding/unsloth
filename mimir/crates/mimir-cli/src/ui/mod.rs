@@ -13,25 +13,26 @@ use ratatui::{
     buffer::Buffer,
     layout::{Constraint, Layout, Rect},
     style::Style,
+    text::Line,
     widgets::{Paragraph, Widget},
 };
 
 use crate::app::App;
 
-use self::layout::{PROMPT_HEIGHT, PROMPT_STATUS_GAP, inset_x};
+use self::layout::{PROMPT_HEIGHT, STATUS_HEIGHT, inset_x};
 use self::overlays::render_overlay;
 use self::prompt::render_prompt_area;
 use self::status::render_status_area;
 use self::theme::{APP_BG, TEXT};
-use self::transcript::{TranscriptRenderCache, scroll, transcript_lines};
+use self::transcript::{TranscriptRenderCache, transcript_lines};
 
 pub(crate) struct AppView<'a> {
-    app: &'a App,
+    app: &'a mut App,
     transcript_cache: &'a mut TranscriptRenderCache,
 }
 
 pub(crate) fn app_view<'a>(
-    app: &'a App,
+    app: &'a mut App,
     transcript_cache: &'a mut TranscriptRenderCache,
 ) -> AppView<'a> {
     AppView {
@@ -40,10 +41,18 @@ pub(crate) fn app_view<'a>(
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct AppAreas {
+    root: Rect,
+    messages: Rect,
+    input: Rect,
+    status: Rect,
+}
+
 impl Widget for &App {
     fn render(self, area: Rect, buf: &mut Buffer) {
         let mut transcript_cache = TranscriptRenderCache::default();
-        render_app(self, area, buf, &mut transcript_cache);
+        render_app_readonly(self, area, buf, &mut transcript_cache);
     }
 }
 
@@ -54,6 +63,24 @@ impl Widget for AppView<'_> {
 }
 
 fn render_app(
+    app: &mut App,
+    area: Rect,
+    buf: &mut Buffer,
+    transcript_cache: &mut TranscriptRenderCache,
+) {
+    buf.set_style(area, Style::default().fg(TEXT).bg(APP_BG));
+
+    let areas = app_areas(area);
+
+    let messages = transcript_lines(app, areas.messages.width, transcript_cache);
+    let content_height = messages.len();
+    app.state
+        .update_transcript_scroll_dimensions(content_height, areas.messages.height);
+    let scroll_offset = app.state.transcript_scroll_offset();
+    render_app_parts(app, messages, scroll_offset, areas, buf);
+}
+
+fn render_app_readonly(
     app: &App,
     area: Rect,
     buf: &mut Buffer,
@@ -61,37 +88,71 @@ fn render_app(
 ) {
     buf.set_style(area, Style::default().fg(TEXT).bg(APP_BG));
 
-    let chunks = Layout::vertical([
-        Constraint::Min(1),
-        Constraint::Length(PROMPT_HEIGHT),
-        Constraint::Length(PROMPT_STATUS_GAP),
-    ])
-    .split(area);
-    let messages_area = inset_x(chunks[0], 1);
-    let input_area = inset_x(chunks[1], 1);
-    let status_area = inset_x(chunks[2], 1);
+    let areas = app_areas(area);
 
-    let messages = transcript_lines(app, messages_area.width, transcript_cache);
-    let content_height = scroll::visual_height(&messages, messages_area.width);
-    let scroll_offset = scroll::effective_offset(
-        content_height,
-        messages_area.height,
-        app.state.sticky_bottom,
-        app.state.scroll_from_bottom,
-        app.state.scroll_offset,
-    );
+    let messages = transcript_lines(app, areas.messages.width, transcript_cache);
+    let scroll_offset = app
+        .state
+        .transcript_scroll_offset_for_dimensions(messages.len(), areas.messages.height);
+    render_app_parts(app, messages, scroll_offset, areas, buf);
+}
+
+fn render_app_parts(
+    app: &App,
+    messages: Vec<Line<'static>>,
+    scroll_offset: u16,
+    areas: AppAreas,
+    buf: &mut Buffer,
+) {
     Paragraph::new(messages)
-        .style(Style::default().fg(TEXT))
+        .style(Style::default().fg(TEXT).bg(APP_BG))
         .scroll((scroll_offset, 0))
-        .render(messages_area, buf);
+        .render(areas.messages, buf);
 
-    render_prompt_area(app, input_area, buf);
-    render_status_area(app, status_area, buf);
+    render_prompt_area(app, areas.input, buf);
+    render_status_area(app, areas.status, buf);
     render_overlay(
         &app.state.overlay,
-        area,
-        input_area,
+        areas.root,
+        areas.input,
         app.state.cursor_visible,
         buf,
     );
+}
+
+fn app_areas(area: Rect) -> AppAreas {
+    let chunks = Layout::vertical([
+        Constraint::Min(1),
+        Constraint::Length(PROMPT_HEIGHT),
+        Constraint::Length(STATUS_HEIGHT),
+    ])
+    .split(area);
+    AppAreas {
+        root: area,
+        messages: inset_x(chunks[0], 1),
+        input: inset_x(chunks[1], 1),
+        status: inset_x(chunks[2], 1),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn render_app_paints_every_root_cell_with_app_background() {
+        let mut app = App::new();
+        let mut cache = TranscriptRenderCache::default();
+        let area = Rect::new(0, 0, 40, 8);
+        let mut buffer = Buffer::empty(area);
+
+        render_app(&mut app, area, &mut buffer, &mut cache);
+
+        assert!(
+            buffer
+                .content
+                .iter()
+                .all(|cell| cell.bg == APP_BG || cell.bg == theme::ACCENT)
+        );
+    }
 }

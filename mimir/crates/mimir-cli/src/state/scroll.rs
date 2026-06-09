@@ -1,0 +1,180 @@
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TranscriptScroll {
+    offset: u16,
+    content_height: u16,
+    viewport_height: u16,
+    sticky_bottom: bool,
+}
+
+impl TranscriptScroll {
+    pub const fn new() -> Self {
+        Self {
+            offset: 0,
+            content_height: 0,
+            viewport_height: 0,
+            sticky_bottom: true,
+        }
+    }
+
+    pub const fn offset(self) -> u16 {
+        let max_offset = self.max_offset();
+        if self.sticky_bottom {
+            return max_offset;
+        }
+        if self.offset > max_offset {
+            max_offset
+        } else {
+            self.offset
+        }
+    }
+
+    pub const fn is_sticky_bottom(self) -> bool {
+        self.sticky_bottom
+    }
+
+    pub fn update_dimensions(&mut self, content_height: usize, viewport_height: u16) {
+        self.content_height = u16::try_from(content_height).unwrap_or(u16::MAX);
+        self.viewport_height = viewport_height;
+        if self.sticky_bottom {
+            self.offset = self.max_offset();
+        } else {
+            self.clamp();
+        }
+    }
+
+    pub fn offset_for_dimensions(self, content_height: usize, viewport_height: u16) -> u16 {
+        let mut scroll = self;
+        scroll.update_dimensions(content_height, viewport_height);
+        scroll.offset()
+    }
+
+    pub fn scroll_up(&mut self, rows: u16) {
+        self.sticky_bottom = false;
+        self.offset = self.offset().saturating_sub(rows);
+    }
+
+    pub fn scroll_down(&mut self, rows: u16) {
+        if self.sticky_bottom {
+            return;
+        }
+
+        self.offset = self.offset().saturating_add(rows).min(self.max_offset());
+        if self.offset >= self.max_offset() {
+            self.scroll_to_bottom();
+        }
+    }
+
+    pub const fn scroll_to_top(&mut self) {
+        self.sticky_bottom = false;
+        self.offset = 0;
+    }
+
+    pub const fn scroll_to_bottom(&mut self) {
+        self.sticky_bottom = true;
+        self.offset = self.max_offset();
+    }
+
+    const fn max_offset(self) -> u16 {
+        self.content_height.saturating_sub(self.viewport_height)
+    }
+
+    fn clamp(&mut self) {
+        self.offset = self.offset.min(self.max_offset());
+    }
+}
+
+impl Default for TranscriptScroll {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scroll_up_from_bottom_uses_clamped_absolute_offset() {
+        let mut scroll = TranscriptScroll::new();
+        scroll.update_dimensions(20, 5);
+
+        scroll.scroll_up(1);
+        scroll.scroll_up(2);
+
+        assert!(!scroll.is_sticky_bottom());
+        assert_eq!(scroll.offset(), 12);
+    }
+
+    #[test]
+    fn scroll_down_returns_to_sticky_bottom() {
+        let mut scroll = TranscriptScroll::new();
+        scroll.update_dimensions(20, 5);
+        scroll.scroll_up(3);
+
+        scroll.scroll_down(3);
+
+        assert!(scroll.is_sticky_bottom());
+        assert_eq!(scroll.offset(), 15);
+    }
+
+    #[test]
+    fn scroll_to_top_uses_top_offset_mode() {
+        let mut scroll = TranscriptScroll::new();
+        scroll.update_dimensions(20, 5);
+        scroll.scroll_up(3);
+
+        scroll.scroll_to_top();
+
+        assert!(!scroll.is_sticky_bottom());
+        assert_eq!(scroll.offset(), 0);
+    }
+
+    #[test]
+    fn scroll_up_from_top_stays_at_top() {
+        let mut scroll = TranscriptScroll::new();
+        scroll.update_dimensions(20, 5);
+        scroll.scroll_to_top();
+
+        scroll.scroll_up(1);
+
+        assert!(!scroll.is_sticky_bottom());
+        assert_eq!(scroll.offset(), 0);
+    }
+
+    #[test]
+    fn scroll_down_after_top_overscroll_moves_immediately() {
+        let mut scroll = TranscriptScroll::new();
+        scroll.update_dimensions(20, 5);
+        scroll.scroll_to_top();
+        scroll.scroll_up(100);
+
+        scroll.scroll_down(1);
+
+        assert!(!scroll.is_sticky_bottom());
+        assert_eq!(scroll.offset(), 1);
+    }
+
+    #[test]
+    fn scroll_dimensions_keep_sticky_bottom_at_end() {
+        let mut scroll = TranscriptScroll::new();
+
+        scroll.update_dimensions(20, 5);
+
+        assert!(scroll.is_sticky_bottom());
+        assert_eq!(scroll.offset(), 15);
+        assert_eq!(scroll.content_height, 20);
+        assert_eq!(scroll.viewport_height, 5);
+    }
+
+    #[test]
+    fn scroll_dimensions_clamp_non_sticky_offset() {
+        let mut scroll = TranscriptScroll::new();
+        scroll.update_dimensions(20, 5);
+        scroll.scroll_up(3);
+
+        scroll.update_dimensions(6, 5);
+
+        assert!(!scroll.is_sticky_bottom());
+        assert_eq!(scroll.offset(), 1);
+    }
+}

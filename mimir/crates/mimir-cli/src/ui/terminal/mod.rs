@@ -22,6 +22,11 @@ impl TerminalHost {
     pub fn start() -> io::Result<Self> {
         let terminal = ratatui::try_init()?;
         if let Err(error) = execute!(std::io::stdout(), EnableMouseCapture) {
+            let _ = execute!(
+                std::io::stdout(),
+                DisableMouseCapture,
+                Show
+            );
             ratatui::restore();
             return Err(error);
         }
@@ -32,7 +37,7 @@ impl TerminalHost {
         })
     }
 
-    pub fn draw(&mut self, app: &App) -> color_eyre::Result<()> {
+    pub fn draw(&mut self, app: &mut App) -> color_eyre::Result<()> {
         self.terminal.autoresize()?;
         self.terminal.draw(|frame| {
             frame.render_widget(app_view(app, &mut self.transcript_cache), frame.area());
@@ -45,12 +50,16 @@ impl TerminalHost {
             return Ok(());
         }
 
+        let mode_result = execute!(
+            std::io::stdout(),
+            DisableMouseCapture,
+            Show
+        );
         let terminal_result = ratatui::try_restore();
-        let mouse_result = execute!(std::io::stdout(), DisableMouseCapture, Show);
 
         self.restored = true;
+        mode_result?;
         terminal_result?;
-        mouse_result?;
         Ok(())
     }
 }

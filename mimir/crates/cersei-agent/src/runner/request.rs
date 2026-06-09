@@ -1,0 +1,271 @@
+use std::time::{Duration, SystemTime};
+
+use cersei_provider::{CompletionRequest, CompletionResponse, ProviderOptions, StreamAccumulator};
+use cersei_types::{CerseiError, Message, Result, StreamEvent, ToolDefinition};
+use tokio::sync::mpsc;
+
+use crate::{
+    compact,
+    events::{AgentEvent, WarningState},
+    Agent,
+};
+
+use super::guidance::GuidanceQueue;
+
+const PROVIDER_MAX_RETRIES: u32 = 5;
+
+pub(super) struct CompletionRequestBundle {
+    pub(super) request: CompletionRequest,
+    pub(super) model: String,
+    pub(super) message_count: usize,
+}
+
+pub(super) fn build_completion_request(
+    agent: &Agent,
+    turn: u32,
+    messages: Vec<Message>,
+    guidance: &mut GuidanceQueue,
+) -> CompletionRequestBundle {
+    let model = agent
+        .model
+        .clone()
+        .unwrap_or_else(|| "claude-sonnet-4-6".to_string());
+
+    let mut options = ProviderOptions::default();
+    if let Some(budget) = agent.thinking_budget {
+        options.set("thinking_budget", budget);
+    }
+
+    let system = guidance.drain_into_system(system_prompt_for_turn(agent, turn));
+    let tool_defs: Vec<ToolDefinition> = agent
+        .tools
+        .iter()
+        .map(|tool| tool.to_definition())
+        .collect();
+    let message_count = messages.len();
+
+    CompletionRequestBundle {
+        request: CompletionRequest {
+            model: model.clone(),
+            messages,
+            system,
+            tools: tool_defs,
+            max_tokens: agent.max_tokens,
+            temperature: agent.temperature,
+            stop_sequences: Vec::new(),
+            options,
+        },
+        model,
+        message_count,
+    }
+}
+
+pub(super) async fn open_stream_with_retry(
+    agent: &Agent,
+    request: CompletionRequest,
+    event_tx: &mpsc::Sender<AgentEvent>,
+) -> Result<(mpsc::Receiver<StreamEvent>, StreamAccumulator)> {
+    let mut retry_count = 0u32;
+
+    loop {
+        match agent.provider.complete(request.clone()).await {
+            Ok(stream) => return Ok((stream.into_receiver(), StreamAccumulator::new())),
+            Err(error) if error.is_retryable() && retry_count < PROVIDER_MAX_RETRIES => {
+                retry_count = retry_count.saturating_add(1);
+                let delay = provider_retry_delay(retry_count);
+                tracing::warn!(
+                    "Provider error (retryable, attempt {retry_count}/{PROVIDER_MAX_RETRIES}): {error}. Retrying in {}ms...",
+                    delay.as_millis()
+                );
+                send_status(
+                    agent,
+                    event_tx,
+                    format!(
+                        "Rate limited. Retrying in {:.1}s... ({retry_count}/{PROVIDER_MAX_RETRIES})",
+                        delay.as_secs_f64()
+                    ),
+                )
+                .await;
+                agent.emit(AgentEvent::Status(format!(
+                    "Retrying in {:.1}s ({retry_count}/{PROVIDER_MAX_RETRIES})",
+                    delay.as_secs_f64()
+                )));
+                tokio::time::sleep(delay).await;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+pub(super) async fn collect_stream_response(
+    agent: &Agent,
+    mut rx: mpsc::Receiver<StreamEvent>,
+    mut accumulator: StreamAccumulator,
+    event_tx: &mpsc::Sender<AgentEvent>,
+) -> Result<CompletionResponse> {
+    loop {
+        tokio::select! {
+            event = rx.recv() => {
+                let Some(event) = event else {
+                    break;
+                };
+
+                match &event {
+                    StreamEvent::TextDelta { text, .. } => {
+                        let event = AgentEvent::TextDelta(text.clone());
+                        let _ = event_tx.send(event.clone()).await;
+                        agent.emit(event);
+                    }
+                    StreamEvent::ThinkingDelta { thinking, .. } => {
+                        let event = AgentEvent::ThinkingDelta(thinking.clone());
+                        let _ = event_tx.send(event.clone()).await;
+                        agent.emit(event);
+                    }
+                    StreamEvent::Error { message } => {
+                        return Err(CerseiError::Provider(message.clone()));
+                    }
+                    StreamEvent::MessageStart { .. }
+                    | StreamEvent::ContentBlockStart { .. }
+                    | StreamEvent::InputJsonDelta { .. }
+                    | StreamEvent::ContentBlockStop { .. }
+                    | StreamEvent::MessageDelta { .. }
+                    | StreamEvent::MessageStop
+                    | StreamEvent::Ping => {}
+                }
+                accumulator.process_event(event);
+            }
+            () = agent.cancel_token.cancelled() => {
+                return Err(CerseiError::Cancelled);
+            }
+        }
+    }
+
+    accumulator.into_response()
+}
+
+pub(super) async fn compact_if_needed(agent: &Agent, event_tx: &mpsc::Sender<AgentEvent>) {
+    if !agent.auto_compact {
+        return;
+    }
+
+    let model_name = agent.model.as_deref().unwrap_or("claude-sonnet-4-6");
+    let tokens_used = compact::estimate_messages_tokens(&agent.messages.lock());
+    let context_window = compact::context_window_for_model(model_name);
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "context windows are small estimates displayed as percentages"
+    )]
+    let pct = if context_window > 0 {
+        tokens_used as f64 / context_window as f64
+    } else {
+        0.0
+    };
+
+    if pct >= compact::WARNING_PCT {
+        let state = if pct >= compact::CRITICAL_PCT {
+            WarningState::Critical
+        } else {
+            WarningState::Warning
+        };
+        let event = AgentEvent::TokenWarning {
+            pct_used: pct,
+            state,
+        };
+        let _ = event_tx.send(event.clone()).await;
+        agent.emit(event);
+    }
+
+    if !compact::should_compact(tokens_used, context_window) {
+        return;
+    }
+
+    let msgs_snapshot = agent.messages.lock().clone();
+    let model_name_owned = model_name.to_string();
+    match compact::compact_conversation(
+        agent.provider.as_ref(),
+        &msgs_snapshot,
+        &model_name_owned,
+        compact::KEEP_RECENT_MESSAGES,
+        None,
+    )
+    .await
+    {
+        Ok(result) if !result.summary.is_empty() => {
+            let (before, after) = {
+                let mut msgs = agent.messages.lock();
+                let before = msgs.len();
+                let split_idx =
+                    compact::recent_messages_start(&msgs, compact::KEEP_RECENT_MESSAGES);
+                let recent = msgs[split_idx..].to_vec();
+                *msgs = vec![Message::user(&result.summary)];
+                msgs.extend(recent);
+                (before, msgs.len())
+            };
+            tracing::info!(
+                "LLM compact: {before} → {after} messages, freed ~{} tokens",
+                result.tokens_freed_estimate
+            );
+        }
+        Ok(_) | Err(_) => {
+            let (before, after, freed) = {
+                let mut msgs = agent.messages.lock();
+                let before = msgs.len();
+                let (compacted, freed) = compact::snip_compact(
+                    std::mem::take(&mut *msgs),
+                    compact::KEEP_RECENT_MESSAGES,
+                );
+                *msgs = compacted;
+                (before, msgs.len(), freed)
+            };
+            tracing::info!(
+                "Snip compact (fallback): {before} → {after} messages, freed ~{freed} tokens"
+            );
+        }
+    }
+}
+
+fn system_prompt_for_turn(agent: &Agent, turn: u32) -> Option<String> {
+    if turn <= 2 {
+        return agent.system_prompt.clone();
+    }
+
+    let session_id = agent.session_id.as_deref().unwrap_or("default");
+    let incomplete = cersei_tools::todo_write::get_todos(session_id)
+        .iter()
+        .filter(|todo| todo.status != cersei_tools::todo_write::TodoStatus::Completed)
+        .count();
+
+    if incomplete == 0 {
+        return agent.system_prompt.clone();
+    }
+
+    let plural = if incomplete == 1 { "" } else { "s" };
+    let nudge = format!(
+        "\n\n[system reminder: You have {incomplete} incomplete task{plural} in your TodoWrite list. Make sure to complete all tasks before ending your response. Use tools to make progress on each task.]"
+    );
+    agent
+        .system_prompt
+        .as_ref()
+        .map(|system| format!("{system}{nudge}"))
+}
+
+async fn send_status(agent: &Agent, event_tx: &mpsc::Sender<AgentEvent>, status: String) {
+    let event = AgentEvent::Status(status);
+    let _ = event_tx.send(event.clone()).await;
+    agent.emit(event);
+}
+
+fn provider_retry_delay(retry_count: u32) -> Duration {
+    let delay_ms = (1000 * 2u64.pow(retry_count.saturating_sub(1))).min(30_000);
+    let jitter = delay_ms / 4;
+    Duration::from_millis(delay_ms + (rand_jitter() % jitter.max(1)))
+}
+
+fn rand_jitter() -> u64 {
+    let seed = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .subsec_nanos();
+    let seed = u64::from(seed);
+    seed ^ (seed >> 16) ^ (seed << 7)
+}

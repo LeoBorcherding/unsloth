@@ -1,0 +1,50 @@
+use tokio::sync::mpsc;
+
+use crate::{events::AgentEvent, Agent};
+use cersei_types::Result;
+
+pub(super) async fn load_session_history(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<AgentEvent>,
+) -> Result<()> {
+    if !agent.messages.lock().is_empty() {
+        return Ok(());
+    }
+
+    let (Some(memory), Some(session_id)) = (&agent.memory, &agent.session_id) else {
+        return Ok(());
+    };
+
+    let history = memory.load(session_id).await?;
+    if history.is_empty() {
+        return Ok(());
+    }
+
+    let count = history.len();
+    agent.messages.lock().extend(history);
+    let event = AgentEvent::SessionLoaded {
+        session_id: session_id.clone(),
+        message_count: count,
+    };
+    let _ = event_tx.send(event.clone()).await;
+    agent.emit(event);
+    Ok(())
+}
+
+pub(super) async fn persist_session_history(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<AgentEvent>,
+) -> Result<()> {
+    let (Some(memory), Some(session_id)) = (&agent.memory, &agent.session_id) else {
+        return Ok(());
+    };
+
+    let messages = agent.messages.lock().clone();
+    memory.store(session_id, &messages).await?;
+    let event = AgentEvent::SessionSaved {
+        session_id: session_id.clone(),
+    };
+    let _ = event_tx.send(event.clone()).await;
+    agent.emit(event);
+    Ok(())
+}

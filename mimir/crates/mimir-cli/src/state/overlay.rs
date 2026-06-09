@@ -13,11 +13,37 @@ pub enum Overlay {
     Commands(Box<CommandPalette>),
     Login(Box<LoginOverlay>),
     Sessions(Box<SessionsOverlay>),
+    ToolOutput(Box<ToolOutputOverlay>),
 }
 
 impl Overlay {
     pub const fn is_open(&self) -> bool {
         !matches!(self, Self::None)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolOutputOverlay {
+    pub title: String,
+    pub content: String,
+    pub scroll_offset: u16,
+}
+
+impl ToolOutputOverlay {
+    pub const fn new(title: String, content: String) -> Self {
+        Self {
+            title,
+            content,
+            scroll_offset: 0,
+        }
+    }
+
+    pub const fn scroll_up(&mut self, rows: u16) {
+        self.scroll_offset = self.scroll_offset.saturating_sub(rows);
+    }
+
+    pub const fn scroll_down(&mut self, rows: u16) {
+        self.scroll_offset = self.scroll_offset.saturating_add(rows);
     }
 }
 

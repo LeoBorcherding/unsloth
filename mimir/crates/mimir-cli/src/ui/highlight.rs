@@ -16,6 +16,8 @@ use syntect::parsing::{SyntaxReference, SyntaxSet};
 use syntect::util::LinesWithEndings;
 use two_face::theme::EmbeddedThemeName;
 
+use super::theme;
+
 static SYNTAX_SET: OnceLock<SyntaxSet> = OnceLock::new();
 static THEME: OnceLock<RwLock<Theme>> = OnceLock::new();
 static HIGHLIGHT_CACHE: OnceLock<Mutex<HighlightCache>> = OnceLock::new();
@@ -102,7 +104,7 @@ pub fn highlight_code_to_lines(code: &str, lang: &str) -> Vec<Line<'static>> {
                 .into_iter()
                 .map(|spans| {
                     let mut line_spans =
-                        vec![Span::styled("  │ ", Style::default().fg(Color::DarkGray))];
+                        vec![Span::styled("  │ ", theme::code_block_border_style())];
                     line_spans.extend(spans);
                     Line::from(line_spans)
                 })
@@ -202,14 +204,14 @@ fn plain_code_lines(code: &str) -> Vec<Line<'static>> {
         .lines()
         .map(|line| {
             Line::from(vec![
-                Span::styled("  │ ", Style::default().fg(Color::DarkGray)),
+                Span::styled("  │ ", theme::code_block_border_style()),
                 Span::raw(line.to_string()),
             ])
         })
         .collect::<Vec<_>>();
     if lines.is_empty() {
         lines.push(Line::from(vec![
-            Span::styled("  │ ", Style::default().fg(Color::DarkGray)),
+            Span::styled("  │ ", theme::code_block_border_style()),
             Span::raw(String::new()),
         ]));
     }

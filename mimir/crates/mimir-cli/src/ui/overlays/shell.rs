@@ -14,7 +14,7 @@ use crate::state::PromptEditor;
 use super::super::{
     layout::{centered_rect, pad_to_width},
     theme::{
-        ACCENT, APP_BG, HIGHLIGHT_BG, MODAL_BG, MUTED_TEXT, SECONDARY, SUBTLE_TEXT, TEXT,
+        ACCENT, CYAN, GREEN, HIGHLIGHT_BG, MODAL_BG, MUTED_TEXT, ORANGE, SUBTLE_TEXT, TEXT, YELLOW,
         cursor_style,
     },
 };
@@ -199,7 +199,7 @@ pub(super) fn empty_list_line(message: &str, row_width: u16) -> Line<'static> {
 
 pub(super) fn selected_row_style() -> Style {
     Style::default()
-        .fg(APP_BG)
+        .fg(TEXT)
         .bg(HIGHLIGHT_BG)
         .add_modifier(Modifier::BOLD)
 }
@@ -218,12 +218,7 @@ pub(super) fn justify_between(left: &str, right: &str, row_width: u16) -> String
 }
 
 fn header_ornament_spans(width: usize, runes: &[char]) -> Vec<Span<'static>> {
-    const GOLD_STOPS: [Color; 4] = [
-        SECONDARY,
-        Color::Rgb(160, 122, 45),
-        Color::Rgb(186, 143, 56),
-        ACCENT,
-    ];
+    const ORNAMENT_STOPS: [Color; 4] = [ORANGE, YELLOW, GREEN, CYAN];
     let runes = if runes.is_empty() {
         COMMAND_HEADER_RUNES
     } else {
@@ -232,7 +227,7 @@ fn header_ornament_spans(width: usize, runes: &[char]) -> Vec<Span<'static>> {
 
     (0..width)
         .map(|index| {
-            let color = GOLD_STOPS[index * GOLD_STOPS.len() / width.max(1)];
+            let color = ORNAMENT_STOPS[index * ORNAMENT_STOPS.len() / width.max(1)];
             let rune = runes[index % runes.len()];
             Span::styled(rune.to_string(), Style::default().fg(color).bg(MODAL_BG))
         })

@@ -5,7 +5,7 @@ use ratatui::{
 
 pub(super) const PROMPT_GUTTER_WIDTH: u16 = 2;
 pub(super) const PROMPT_HEIGHT: u16 = 3;
-pub(super) const PROMPT_STATUS_GAP: u16 = 1;
+pub(super) const STATUS_HEIGHT: u16 = 1;
 
 pub(super) fn centered_rect(area: Rect, width: u16, height: u16) -> Rect {
     let width = width.min(area.width.saturating_sub(2)).max(1);
