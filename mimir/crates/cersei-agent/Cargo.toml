@@ -34,11 +34,11 @@ graph-bench    = ["cersei-memory/graph"]
 bench-full     = ["jemalloc-bench", "graph-bench"]
 
 [dependencies.tikv-jemallocator]
-version  = "0.6"
+version  = "0.7"
 optional = true
 
 [dependencies.tikv-jemalloc-ctl]
-version  = "0.6"
+version  = "0.7"
 features = ["stats"]
 optional = true
 

@@ -32,15 +32,15 @@ html2text = { workspace = true }
 chrono = { workspace = true }
 dirs = { workspace = true }
 tree-sitter = "^0.26"
-tree-sitter-bash = "0.23"
-tree-sitter-rust = "0.23"
+tree-sitter-bash = "0.25"
+tree-sitter-rust = "0.24"
 tree-sitter-typescript = "0.23"
-tree-sitter-python = "0.23"
-tree-sitter-go = "0.23"
-notify = { version = "7", optional = true }
-portable-pty = { version = "0.8", optional = true }
+tree-sitter-python = "0.25"
+tree-sitter-go = "0.25"
+notify = { version = "8", optional = true }
+portable-pty = { version = "0.9", optional = true }
 base64 = "0.22"
-tantivy = "0.22"
+tantivy = "0.26"
 cersei-embeddings = { workspace = true }
 cersei-vms = { workspace = true, optional = true }
 

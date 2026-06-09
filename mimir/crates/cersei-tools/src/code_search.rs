@@ -235,7 +235,7 @@ fn bm25_search(
         .parse_query(query)
         .map_err(|e| format!("Query parse: {e}"))?;
     let top = searcher
-        .search(&parsed, &TopDocs::with_limit(limit))
+        .search(&parsed, &TopDocs::with_limit(limit).order_by_score())
         .map_err(|e| format!("Search: {e}"))?;
 
     let mut results = Vec::new();

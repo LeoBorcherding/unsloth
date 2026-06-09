@@ -1,17 +1,48 @@
+#![cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "full Dracula Pro palette tokens are kept for renderer-facing styles"
+    )
+)]
+
 use ratatui::style::{Color, Modifier, Style};
 
-pub(super) const BACKGROUND: Color = Color::Rgb(0x22, 0x21, 0x2C);
-pub(super) const FOREGROUND: Color = Color::Rgb(0xF8, 0xF8, 0xF2);
+pub(super) const BLACK: Color = Color::Rgb(0x22, 0x21, 0x2C);
+pub(super) const RED: Color = Color::Rgb(0xFF, 0x95, 0x80);
+pub(super) const GREEN: Color = Color::Rgb(0x8A, 0xFF, 0x80);
+pub(super) const YELLOW: Color = Color::Rgb(0xFF, 0xFF, 0x80);
+pub(super) const BLUE: Color = Color::Rgb(0x95, 0x80, 0xFF);
+pub(super) const MAGENTA: Color = Color::Rgb(0xFF, 0x80, 0xBF);
+pub(super) const CYAN: Color = Color::Rgb(0x80, 0xFF, 0xEA);
+pub(super) const WHITE: Color = Color::Rgb(0xF8, 0xF8, 0xF2);
+
+pub(super) const BRIGHT_BLACK: Color = Color::Rgb(0x50, 0x4C, 0x67);
+pub(super) const BRIGHT_RED: Color = Color::Rgb(0xFF, 0xAA, 0x99);
+pub(super) const BRIGHT_GREEN: Color = Color::Rgb(0xA2, 0xFF, 0x99);
+pub(super) const BRIGHT_YELLOW: Color = Color::Rgb(0xFF, 0xFF, 0x99);
+pub(super) const BRIGHT_BLUE: Color = Color::Rgb(0xAA, 0x99, 0xFF);
+pub(super) const BRIGHT_MAGENTA: Color = Color::Rgb(0xFF, 0x99, 0xCC);
+pub(super) const BRIGHT_CYAN: Color = Color::Rgb(0x99, 0xFF, 0xEE);
+pub(super) const BRIGHT_WHITE: Color = Color::Rgb(0xFF, 0xFF, 0xFF);
+
+pub(super) const DIM_BLACK: Color = Color::Rgb(0x1B, 0x1A, 0x23);
+pub(super) const DIM_RED: Color = Color::Rgb(0xCC, 0x77, 0x66);
+pub(super) const DIM_GREEN: Color = Color::Rgb(0x6E, 0xCC, 0x66);
+pub(super) const DIM_YELLOW: Color = Color::Rgb(0xCC, 0xCC, 0x66);
+pub(super) const DIM_BLUE: Color = Color::Rgb(0x77, 0x66, 0xCC);
+pub(super) const DIM_MAGENTA: Color = Color::Rgb(0xCC, 0x66, 0x99);
+pub(super) const DIM_CYAN: Color = Color::Rgb(0x66, 0xCC, 0xBB);
+pub(super) const DIM_WHITE: Color = Color::Rgb(0xC6, 0xC6, 0xC2);
+
+pub(super) const BACKGROUND: Color = BLACK;
+pub(super) const FOREGROUND: Color = WHITE;
 pub(super) const COMMENT: Color = Color::Rgb(0x79, 0x70, 0xA9);
 pub(super) const SELECTION: Color = Color::Rgb(0x45, 0x41, 0x58);
-pub(super) const CYAN: Color = Color::Rgb(0x80, 0xFF, 0xEA);
-pub(super) const GREEN: Color = Color::Rgb(0x8A, 0xFF, 0x80);
+pub(super) const CURSOR: Color = COMMENT;
 pub(super) const ORANGE: Color = Color::Rgb(0xFF, 0xCA, 0x80);
-pub(super) const PINK: Color = Color::Rgb(0xFF, 0x80, 0xBF);
-pub(super) const PURPLE: Color = Color::Rgb(0x95, 0x80, 0xFF);
-pub(super) const RED: Color = Color::Rgb(0xFF, 0x95, 0x80);
-pub(super) const YELLOW: Color = Color::Rgb(0xFF, 0xFF, 0x80);
-pub(super) const BRIGHT_BLACK: Color = Color::Rgb(0x50, 0x4C, 0x67);
+pub(super) const PINK: Color = MAGENTA;
+pub(super) const PURPLE: Color = BLUE;
 
 pub(super) const APP_BG: Color = BACKGROUND;
 pub(super) const TEXT: Color = FOREGROUND;
@@ -74,14 +105,8 @@ pub(super) fn error_style() -> Style {
     Style::default().fg(RED).add_modifier(Modifier::BOLD)
 }
 
-pub(super) fn heading_style(level: u8) -> Style {
-    match level {
-        1 => Style::default().fg(PINK).add_modifier(Modifier::BOLD),
-        2 => Style::default().fg(PURPLE).add_modifier(Modifier::BOLD),
-        _ => Style::default()
-            .fg(PURPLE)
-            .add_modifier(Modifier::BOLD | Modifier::ITALIC),
-    }
+pub(super) fn heading_style(_level: u8) -> Style {
+    Style::default().fg(PINK).add_modifier(Modifier::BOLD)
 }
 
 pub(super) fn inline_code_style() -> Style {
@@ -98,6 +123,18 @@ pub(super) fn blockquote_style() -> Style {
 
 pub(super) fn code_block_border_style() -> Style {
     Style::default().fg(COMMENT)
+}
+
+pub(super) fn table_border_style() -> Style {
+    Style::default().fg(BRIGHT_BLACK)
+}
+
+pub(super) fn table_header_style() -> Style {
+    Style::default().fg(TEXT).add_modifier(Modifier::BOLD)
+}
+
+pub(super) fn table_cell_style() -> Style {
+    Style::default().fg(TEXT)
 }
 
 pub(super) fn tool_name_style() -> Style {
@@ -117,18 +154,38 @@ mod tests {
 
     #[test]
     fn dracula_pro_tokens_use_expected_rgb_values() {
+        assert_eq!(BLACK, Color::Rgb(0x22, 0x21, 0x2C));
+        assert_eq!(RED, Color::Rgb(0xFF, 0x95, 0x80));
+        assert_eq!(GREEN, Color::Rgb(0x8A, 0xFF, 0x80));
+        assert_eq!(YELLOW, Color::Rgb(0xFF, 0xFF, 0x80));
+        assert_eq!(BLUE, Color::Rgb(0x95, 0x80, 0xFF));
+        assert_eq!(MAGENTA, Color::Rgb(0xFF, 0x80, 0xBF));
+        assert_eq!(CYAN, Color::Rgb(0x80, 0xFF, 0xEA));
+        assert_eq!(WHITE, Color::Rgb(0xF8, 0xF8, 0xF2));
+        assert_eq!(BRIGHT_BLACK, Color::Rgb(0x50, 0x4C, 0x67));
+        assert_eq!(BRIGHT_RED, Color::Rgb(0xFF, 0xAA, 0x99));
+        assert_eq!(BRIGHT_GREEN, Color::Rgb(0xA2, 0xFF, 0x99));
+        assert_eq!(BRIGHT_YELLOW, Color::Rgb(0xFF, 0xFF, 0x99));
+        assert_eq!(BRIGHT_BLUE, Color::Rgb(0xAA, 0x99, 0xFF));
+        assert_eq!(BRIGHT_MAGENTA, Color::Rgb(0xFF, 0x99, 0xCC));
+        assert_eq!(BRIGHT_CYAN, Color::Rgb(0x99, 0xFF, 0xEE));
+        assert_eq!(BRIGHT_WHITE, Color::Rgb(0xFF, 0xFF, 0xFF));
+        assert_eq!(DIM_BLACK, Color::Rgb(0x1B, 0x1A, 0x23));
+        assert_eq!(DIM_RED, Color::Rgb(0xCC, 0x77, 0x66));
+        assert_eq!(DIM_GREEN, Color::Rgb(0x6E, 0xCC, 0x66));
+        assert_eq!(DIM_YELLOW, Color::Rgb(0xCC, 0xCC, 0x66));
+        assert_eq!(DIM_BLUE, Color::Rgb(0x77, 0x66, 0xCC));
+        assert_eq!(DIM_MAGENTA, Color::Rgb(0xCC, 0x66, 0x99));
+        assert_eq!(DIM_CYAN, Color::Rgb(0x66, 0xCC, 0xBB));
+        assert_eq!(DIM_WHITE, Color::Rgb(0xC6, 0xC6, 0xC2));
         assert_eq!(BACKGROUND, Color::Rgb(0x22, 0x21, 0x2C));
         assert_eq!(FOREGROUND, Color::Rgb(0xF8, 0xF8, 0xF2));
         assert_eq!(COMMENT, Color::Rgb(0x79, 0x70, 0xA9));
         assert_eq!(SELECTION, Color::Rgb(0x45, 0x41, 0x58));
-        assert_eq!(CYAN, Color::Rgb(0x80, 0xFF, 0xEA));
-        assert_eq!(GREEN, Color::Rgb(0x8A, 0xFF, 0x80));
+        assert_eq!(CURSOR, Color::Rgb(0x79, 0x70, 0xA9));
         assert_eq!(ORANGE, Color::Rgb(0xFF, 0xCA, 0x80));
-        assert_eq!(PINK, Color::Rgb(0xFF, 0x80, 0xBF));
-        assert_eq!(PURPLE, Color::Rgb(0x95, 0x80, 0xFF));
-        assert_eq!(RED, Color::Rgb(0xFF, 0x95, 0x80));
-        assert_eq!(YELLOW, Color::Rgb(0xFF, 0xFF, 0x80));
-        assert_eq!(BRIGHT_BLACK, Color::Rgb(0x50, 0x4C, 0x67));
+        assert_eq!(PINK, MAGENTA);
+        assert_eq!(PURPLE, BLUE);
     }
 
     #[test]
@@ -140,6 +197,22 @@ mod tests {
         assert_eq!(assistant_marker_style().fg, Some(PURPLE));
         assert_eq!(system_marker_style().fg, Some(ORANGE));
         assert_eq!(tool_name_style().fg, Some(CYAN));
+        assert_eq!(table_border_style().fg, Some(BRIGHT_BLACK));
+        assert_eq!(table_header_style().fg, Some(FOREGROUND));
+        assert_eq!(table_cell_style().fg, Some(FOREGROUND));
         assert!(user_marker_style().add_modifier.contains(Modifier::BOLD));
+        assert!(table_header_style().add_modifier.contains(Modifier::BOLD));
+    }
+
+    #[test]
+    fn heading_levels_share_one_visual_style() {
+        let heading = heading_style(1);
+
+        assert_eq!(heading.fg, Some(PINK));
+        assert!(heading.add_modifier.contains(Modifier::BOLD));
+        assert!(!heading.add_modifier.contains(Modifier::ITALIC));
+        for level in 2..=6 {
+            assert_eq!(heading_style(level), heading);
+        }
     }
 }

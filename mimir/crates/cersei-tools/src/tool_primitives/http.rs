@@ -167,6 +167,7 @@ pub async fn fetch_html(
 
     let text = if is_html {
         html2text::from_read(resp.body.as_bytes(), 80)
+            .map_err(|e| HttpError::RequestFailed(e.to_string()))?
     } else {
         resp.body
     };
