@@ -24,7 +24,7 @@ use self::overlays::render_overlay;
 use self::prompt::render_prompt_area;
 use self::status::render_status_area;
 use self::theme::{APP_BG, TEXT};
-use self::transcript::{TranscriptRenderCache, transcript_lines};
+use self::transcript::{TranscriptRenderCache, transcript_lines, visible_transcript_lines};
 
 pub(crate) struct AppView<'a> {
     app: &'a mut App,
@@ -77,7 +77,9 @@ fn render_app(
     app.state
         .update_transcript_scroll_dimensions(content_height, areas.messages.height);
     let scroll_offset = app.state.transcript_scroll_offset();
-    render_app_parts(app, messages, scroll_offset, areas, buf);
+    let visible_messages =
+        visible_transcript_lines(&messages, scroll_offset, areas.messages.height);
+    render_app_parts(app, visible_messages, areas, buf);
 }
 
 fn render_app_readonly(
@@ -94,19 +96,14 @@ fn render_app_readonly(
     let scroll_offset = app
         .state
         .transcript_scroll_offset_for_dimensions(messages.len(), areas.messages.height);
-    render_app_parts(app, messages, scroll_offset, areas, buf);
+    let visible_messages =
+        visible_transcript_lines(&messages, scroll_offset, areas.messages.height);
+    render_app_parts(app, visible_messages, areas, buf);
 }
 
-fn render_app_parts(
-    app: &App,
-    messages: Vec<Line<'static>>,
-    scroll_offset: u16,
-    areas: AppAreas,
-    buf: &mut Buffer,
-) {
+fn render_app_parts(app: &App, messages: Vec<Line<'static>>, areas: AppAreas, buf: &mut Buffer) {
     Paragraph::new(messages)
         .style(Style::default().fg(TEXT).bg(APP_BG))
-        .scroll((scroll_offset, 0))
         .render(areas.messages, buf);
 
     render_prompt_area(app, areas.input, buf);

@@ -139,14 +139,18 @@ impl PermissionPolicy for InteractivePolicy {
     }
 }
 
-/// Placeholder policy that emits PermissionRequired events via the agent stream.
+/// Policy marker for stream-driven permission flows.
+///
+/// Mimir currently runs in YOLO mode, so this policy rejects requests instead
+/// of pretending an approval UI exists.
 pub struct StreamDeferredPolicy;
 
 #[async_trait]
 impl PermissionPolicy for StreamDeferredPolicy {
-    async fn check(&self, _request: &PermissionRequest) -> PermissionDecision {
-        // In practice, the agent loop intercepts this and emits
-        // AgentEvent::PermissionRequired, then waits for a response.
-        PermissionDecision::Allow
+    async fn check(&self, request: &PermissionRequest) -> PermissionDecision {
+        PermissionDecision::Deny(format!(
+            "stream permission approval is not wired for '{}'",
+            request.tool_name
+        ))
     }
 }

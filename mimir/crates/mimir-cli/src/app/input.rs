@@ -1,6 +1,6 @@
 use crate::commands::{CommandId, CommandPalette};
 use crate::session::{SessionListItem, load_sessions};
-use crate::state::{LoginOverlay, LoginStage, Overlay, SessionsOverlay, ToolOutputOverlay};
+use crate::state::{LoginOverlay, LoginStage, Overlay, SessionsOverlay};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
 
 use super::events::AppEvent;
@@ -26,6 +26,12 @@ impl App {
             return Ok(());
         }
 
+        if self.state.transcript_expansion_is_open()
+            && self.handle_transcript_expansion_key(key_event)
+        {
+            return Ok(());
+        }
+
         match (key_event.modifiers, key_event.code) {
             (_, KeyCode::Char('/')) if !self.state.is_streaming && self.state.input_is_empty() => {
                 self.disarm_quit();
@@ -46,7 +52,8 @@ impl App {
             }
             (modifiers, KeyCode::Char('t' | 'T')) if modifiers.contains(KeyModifiers::CONTROL) => {
                 self.disarm_quit();
-                self.state.open_latest_tool_output();
+                self.state.open_latest_assistant_transcript();
+                self.state.scroll_to_bottom();
             }
             (modifiers, KeyCode::Enter)
                 if !self.state.is_streaming
@@ -121,6 +128,9 @@ impl App {
 
     pub(super) fn handle_paste(&mut self, text: &str) {
         self.disarm_quit();
+        if self.state.transcript_expansion_is_open() {
+            return;
+        }
         match &mut self.state.overlay {
             Overlay::CommandMenu(commands) | Overlay::Commands(commands) => {
                 commands.filter.insert_str(text);
@@ -138,7 +148,6 @@ impl App {
                 sessions.filter.insert_str(text);
                 sessions.clamp_selection();
             }
-            Overlay::ToolOutput(_) => {}
             Overlay::None => self.state.insert_str(text),
         }
         self.state.dirty = true;
@@ -155,7 +164,6 @@ impl App {
             Overlay::Commands(commands) => handle_command_key(commands, key_event),
             Overlay::Login(login) => handle_login_key(login, key_event),
             Overlay::Sessions(sessions) => handle_sessions_key(sessions, key_event),
-            Overlay::ToolOutput(output) => handle_tool_output_key(output, key_event),
         };
 
         match action {
@@ -175,32 +183,57 @@ impl App {
         self.state.dirty = true;
         Ok(())
     }
-}
 
-fn handle_tool_output_key(output: &mut ToolOutputOverlay, key_event: KeyEvent) -> OverlayAction {
-    match key_event.code {
-        KeyCode::Esc => OverlayAction::Close,
-        KeyCode::Up => {
-            output.scroll_up(1);
-            OverlayAction::None
+    fn handle_transcript_expansion_key(&mut self, key_event: KeyEvent) -> bool {
+        match (key_event.modifiers, key_event.code) {
+            (modifiers, KeyCode::Char('c' | 'C'))
+                if self.state.is_streaming && modifiers.contains(KeyModifiers::CONTROL) =>
+            {
+                false
+            }
+            (_, KeyCode::Esc) => {
+                self.disarm_quit();
+                self.state.close_transcript_expansion();
+                true
+            }
+            (modifiers, KeyCode::Char('n' | 'N')) if modifiers.contains(KeyModifiers::CONTROL) => {
+                self.disarm_quit();
+                self.state.show_full_session_transcript();
+                self.state.scroll_to_bottom();
+                true
+            }
+            (_, KeyCode::Up) => {
+                self.disarm_quit();
+                self.state.scroll_up(1);
+                true
+            }
+            (_, KeyCode::Down) => {
+                self.disarm_quit();
+                self.state.scroll_down(1);
+                true
+            }
+            (_, KeyCode::PageUp) => {
+                self.disarm_quit();
+                self.state.scroll_up(10);
+                true
+            }
+            (_, KeyCode::PageDown) => {
+                self.disarm_quit();
+                self.state.scroll_down(10);
+                true
+            }
+            (_, KeyCode::Home) => {
+                self.disarm_quit();
+                self.state.scroll_to_top();
+                true
+            }
+            (_, KeyCode::End) => {
+                self.disarm_quit();
+                self.state.scroll_to_bottom();
+                true
+            }
+            _ => true,
         }
-        KeyCode::Down => {
-            output.scroll_down(1);
-            OverlayAction::None
-        }
-        KeyCode::PageUp => {
-            output.scroll_up(10);
-            OverlayAction::None
-        }
-        KeyCode::PageDown => {
-            output.scroll_down(10);
-            OverlayAction::None
-        }
-        KeyCode::Home => {
-            output.scroll_up(u16::MAX);
-            OverlayAction::None
-        }
-        _ => OverlayAction::None,
     }
 }
 

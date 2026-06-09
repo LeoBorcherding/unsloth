@@ -2,7 +2,6 @@ mod commands;
 mod login;
 mod sessions;
 mod shell;
-mod tool_output;
 
 use ratatui::{buffer::Buffer, layout::Rect};
 
@@ -26,9 +25,6 @@ pub(super) fn render_overlay(
         Overlay::Login(login) => login::render_login_overlay(login, area, cursor_visible, buf),
         Overlay::Sessions(sessions) => {
             sessions::render_sessions_overlay(sessions, area, cursor_visible, buf);
-        }
-        Overlay::ToolOutput(output) => {
-            tool_output::render_tool_output_overlay(output, area, buf);
         }
     }
 }

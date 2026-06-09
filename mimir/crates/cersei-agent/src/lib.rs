@@ -16,12 +16,13 @@ pub mod system_prompt;
 // Re-export runner utilities
 pub use runner::apply_tool_result_budget;
 
+use async_trait::async_trait;
 use cersei_hooks::Hook;
 use cersei_mcp::McpServerConfig;
 use cersei_memory::Memory;
 use cersei_provider::Provider;
 use cersei_tools::permissions::{AllowAll, PermissionPolicy};
-use cersei_tools::{CostTracker, Tool};
+use cersei_tools::{CostTracker, Tool, ToolContext, ToolResult};
 use cersei_types::*;
 use events::AgentEvent;
 use std::path::PathBuf;
@@ -98,6 +99,7 @@ pub struct Agent {
     messages: Arc<parking_lot::Mutex<Vec<Message>>>,
     cumulative_usage: Arc<parking_lot::Mutex<Usage>>,
     cancel_token: tokio_util::sync::CancellationToken,
+    active_run_cancel: Arc<parking_lot::Mutex<Option<tokio_util::sync::CancellationToken>>>,
 }
 
 impl Agent {
@@ -152,7 +154,9 @@ impl Agent {
 
     /// Cancel a running agent.
     pub fn cancel(&self) {
-        self.cancel_token.cancel();
+        if let Some(token) = self.active_run_cancel.lock().as_ref() {
+            token.cancel();
+        }
     }
 
     /// Subscribe to the broadcast channel (requires enable_broadcast on builder).
@@ -405,7 +409,49 @@ impl AgentBuilder {
         self
     }
 
+    /// Builds an agent from this configuration.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when no provider is configured or when MCP servers are
+    /// configured for the synchronous build path.
     pub fn build(self) -> cersei_types::Result<Agent> {
+        if !self.mcp_servers.is_empty() {
+            return Err(CerseiError::Config(
+                "MCP servers require AgentBuilder::build_async()".to_string(),
+            ));
+        }
+
+        self.build_with_mcp(None)
+    }
+
+    /// Builds an agent and connects asynchronous integrations.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when no provider is configured or when MCP connection
+    /// setup fails.
+    pub async fn build_async(mut self) -> cersei_types::Result<Agent> {
+        let mcp_manager = if self.mcp_servers.is_empty() {
+            None
+        } else {
+            let manager = Arc::new(cersei_mcp::McpManager::connect(&self.mcp_servers).await?);
+            for definition in manager.tool_definitions().await {
+                self.tools.push(Box::new(McpToolAdapter::new(
+                    definition,
+                    Arc::clone(&manager),
+                )));
+            }
+            Some(manager)
+        };
+
+        self.build_with_mcp(mcp_manager)
+    }
+
+    fn build_with_mcp(
+        self,
+        mcp_manager: Option<Arc<cersei_mcp::McpManager>>,
+    ) -> cersei_types::Result<Agent> {
         let provider = self
             .provider
             .ok_or_else(|| CerseiError::Config("Provider is required".into()))?;
@@ -434,7 +480,7 @@ impl AgentBuilder {
             memory: self.memory,
             session_id: self.session_id,
             hooks: self.hooks,
-            mcp_manager: None, // TODO: connect MCP servers
+            mcp_manager,
             event_handler: self.event_handler,
             broadcast_tx,
             reporters: self.reporters,
@@ -453,14 +499,64 @@ impl AgentBuilder {
                 self.initial_messages.unwrap_or_default(),
             )),
             cumulative_usage: Arc::new(parking_lot::Mutex::new(Usage::default())),
-            cancel_token: self
-                .cancel_token
-                .unwrap_or_else(tokio_util::sync::CancellationToken::new),
+            cancel_token: self.cancel_token.unwrap_or_default(),
+            active_run_cancel: Arc::new(parking_lot::Mutex::new(None)),
         })
     }
 
     /// Build + run in one shot.
+    ///
+    /// # Errors
+    ///
+    /// Returns any build or run error produced by the configured agent.
     pub async fn run_with(self, prompt: &str) -> cersei_types::Result<AgentOutput> {
-        self.build()?.run(prompt).await
+        self.build_async().await?.run(prompt).await
+    }
+}
+
+struct McpToolAdapter {
+    definition: ToolDefinition,
+    manager: Arc<cersei_mcp::McpManager>,
+}
+
+impl McpToolAdapter {
+    fn new(definition: ToolDefinition, manager: Arc<cersei_mcp::McpManager>) -> Self {
+        Self {
+            definition,
+            manager,
+        }
+    }
+}
+
+#[async_trait]
+impl Tool for McpToolAdapter {
+    fn name(&self) -> &str {
+        &self.definition.name
+    }
+
+    fn description(&self) -> &str {
+        &self.definition.description
+    }
+
+    fn input_schema(&self) -> serde_json::Value {
+        self.definition.input_schema.clone()
+    }
+
+    fn permission_level(&self) -> cersei_tools::PermissionLevel {
+        cersei_tools::PermissionLevel::Dangerous
+    }
+
+    fn category(&self) -> cersei_tools::ToolCategory {
+        cersei_tools::ToolCategory::Mcp
+    }
+
+    async fn execute(&self, input: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
+        match self.manager.call_tool(self.name(), Some(input)).await {
+            Ok(output) => ToolResult::success(output).with_metadata(serde_json::json!({
+                "source": "mcp",
+                "tool": self.name(),
+            })),
+            Err(error) => ToolResult::error(format!("MCP tool failed: {error}")),
+        }
     }
 }

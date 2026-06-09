@@ -6,12 +6,7 @@ pub mod prompt;
 pub(crate) mod scroll;
 pub(crate) mod selection;
 
-pub use app_state::AppState;
+pub use app_state::{AppState, TranscriptExpansion};
 pub use conversation::{ToolCall, ToolStatus, Turn, TurnPart, TurnRole};
-pub use overlay::{
-    LoginField, LoginOverlay, LoginStage, Overlay, SessionsOverlay, ToolOutputOverlay,
-};
+pub use overlay::{LoginField, LoginOverlay, LoginStage, Overlay, SessionsOverlay};
 pub use prompt::PromptEditor;
-
-#[cfg(test)]
-pub(crate) use conversation::TOOL_OUTPUT_PREVIEW_CHARS;

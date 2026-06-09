@@ -3,20 +3,15 @@ use std::time::{Duration, Instant};
 use cersei::events::AgentEvent;
 use cersei::prelude::Message;
 use crossterm::event::KeyEvent;
+use serde_json::Value;
 
 use super::{
     ToolCall, ToolStatus, Turn, TurnPart, TurnRole,
-    conversation::{
-        find_tool_mut, latest_truncated_transcript_tool, push_text_part, push_thinking_part,
-        tool_input_summary, turns_from_messages,
-    },
-    overlay::{Overlay, ToolOutputOverlay},
+    conversation::{find_tool_mut, push_text_part, push_thinking_part, turns_from_messages},
+    overlay::Overlay,
     prompt::PromptEditor,
     scroll::TranscriptScroll,
 };
-
-#[cfg(test)]
-use super::conversation::TOOL_OUTPUT_PREVIEW_CHARS;
 
 #[derive(Debug, Clone)]
 #[expect(
@@ -37,11 +32,23 @@ pub struct AppState {
     pub turn_count: u32,
     pub tool_count: u32,
     pub(crate) transcript_scroll: TranscriptScroll,
+    latest_transcript_scroll: TranscriptScroll,
+    full_transcript_scroll: TranscriptScroll,
     pub cursor_visible: bool,
     pub should_quit: bool,
     pub dirty: bool,
+    transcript_expansion: TranscriptExpansion,
     stream_started_at: Option<Instant>,
     transcript_generation: u64,
+    streaming_generation: u64,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TranscriptExpansion {
+    #[default]
+    None,
+    LatestAssistant,
+    FullSession,
 }
 
 impl AppState {
@@ -60,11 +67,15 @@ impl AppState {
             turn_count: 0,
             tool_count: 0,
             transcript_scroll: TranscriptScroll::new(),
+            latest_transcript_scroll: TranscriptScroll::new(),
+            full_transcript_scroll: TranscriptScroll::new(),
             cursor_visible: true,
             should_quit: false,
             dirty: true,
+            transcript_expansion: TranscriptExpansion::None,
             stream_started_at: None,
             transcript_generation: 0,
+            streaming_generation: 0,
         }
     }
 
@@ -73,7 +84,7 @@ impl AppState {
             AgentEvent::TextDelta(text) => self.push_text_delta(&text),
             AgentEvent::ThinkingDelta(text) => self.push_thinking_delta(&text),
             AgentEvent::ToolStart { name, id, input } => {
-                self.start_tool(id, name, tool_input_summary(&input));
+                self.start_tool(id, name, input);
             }
             AgentEvent::ToolEnd {
                 name,
@@ -130,6 +141,7 @@ impl AppState {
             self.begin_stream();
         }
         push_text_part(&mut self.streaming_parts, text);
+        self.mark_streaming_changed();
         self.dirty = true;
     }
 
@@ -138,21 +150,18 @@ impl AppState {
             self.begin_stream();
         }
         push_thinking_part(&mut self.streaming_parts, text);
+        self.mark_streaming_changed();
         self.dirty = true;
     }
 
-    pub fn start_tool(
-        &mut self,
-        id: impl Into<String>,
-        name: impl Into<String>,
-        input_summary: impl Into<String>,
-    ) {
+    pub fn start_tool(&mut self, id: impl Into<String>, name: impl Into<String>, arguments: Value) {
         if !self.is_streaming {
             self.begin_stream();
         }
         self.streaming_parts
-            .push(TurnPart::Tool(ToolCall::running(id, name, input_summary)));
+            .push(TurnPart::Tool(ToolCall::running(id, name, arguments)));
         self.tool_count = self.tool_count.saturating_add(1);
+        self.mark_streaming_changed();
         self.dirty = true;
     }
 
@@ -178,10 +187,11 @@ impl AppState {
             if !self.is_streaming {
                 self.begin_stream();
             }
-            let mut tool = ToolCall::running(id, name, String::new());
+            let mut tool = ToolCall::running(id, name, Value::Null);
             tool.finish(status, result, duration_ms);
             self.streaming_parts.push(TurnPart::Tool(tool));
         }
+        self.mark_streaming_changed();
         self.dirty = true;
     }
 
@@ -227,6 +237,7 @@ impl AppState {
         self.stream_started_at = None;
         self.status = "Ready".to_string();
         self.mark_transcript_changed();
+        self.mark_streaming_changed();
         self.dirty = true;
     }
 
@@ -255,8 +266,13 @@ impl AppState {
         self.turns = turns_from_messages(messages);
         self.mark_transcript_changed();
         self.streaming_parts.clear();
+        self.mark_streaming_changed();
         self.is_streaming = false;
         self.stream_started_at = None;
+        self.transcript_expansion = TranscriptExpansion::None;
+        self.transcript_scroll.scroll_to_bottom();
+        self.latest_transcript_scroll.scroll_to_bottom();
+        self.full_transcript_scroll.scroll_to_bottom();
         self.turn_count = bounded_count(
             self.turns
                 .iter()
@@ -284,6 +300,18 @@ impl AppState {
 
     pub const fn transcript_generation(&self) -> u64 {
         self.transcript_generation
+    }
+
+    pub const fn streaming_generation(&self) -> u64 {
+        self.streaming_generation
+    }
+
+    pub const fn transcript_expansion(&self) -> TranscriptExpansion {
+        self.transcript_expansion
+    }
+
+    pub const fn transcript_expansion_is_open(&self) -> bool {
+        !matches!(self.transcript_expansion, TranscriptExpansion::None)
     }
 
     pub fn stream_elapsed(&self) -> Option<Duration> {
@@ -336,22 +364,22 @@ impl AppState {
     }
 
     pub fn scroll_up(&mut self, rows: u16) {
-        self.transcript_scroll.scroll_up(rows);
+        self.active_transcript_scroll_mut().scroll_up(rows);
         self.dirty = true;
     }
 
     pub fn scroll_down(&mut self, rows: u16) {
-        self.transcript_scroll.scroll_down(rows);
+        self.active_transcript_scroll_mut().scroll_down(rows);
         self.dirty = true;
     }
 
-    pub const fn scroll_to_top(&mut self) {
-        self.transcript_scroll.scroll_to_top();
+    pub fn scroll_to_top(&mut self) {
+        self.active_transcript_scroll_mut().scroll_to_top();
         self.dirty = true;
     }
 
-    pub const fn scroll_to_bottom(&mut self) {
-        self.transcript_scroll.scroll_to_bottom();
+    pub fn scroll_to_bottom(&mut self) {
+        self.active_transcript_scroll_mut().scroll_to_bottom();
         self.dirty = true;
     }
 
@@ -360,12 +388,12 @@ impl AppState {
         content_height: usize,
         viewport_height: u16,
     ) {
-        self.transcript_scroll
+        self.active_transcript_scroll_mut()
             .update_dimensions(content_height, viewport_height);
     }
 
-    pub const fn transcript_scroll_offset(&self) -> u16 {
-        self.transcript_scroll.offset()
+    pub fn transcript_scroll_offset(&self) -> u16 {
+        self.active_transcript_scroll().offset()
     }
 
     pub fn transcript_scroll_offset_for_dimensions(
@@ -373,12 +401,12 @@ impl AppState {
         content_height: usize,
         viewport_height: u16,
     ) -> u16 {
-        self.transcript_scroll
+        self.active_transcript_scroll()
             .offset_for_dimensions(content_height, viewport_height)
     }
 
-    pub const fn is_sticky_bottom(&self) -> bool {
-        self.transcript_scroll.is_sticky_bottom()
+    pub fn is_sticky_bottom(&self) -> bool {
+        self.active_transcript_scroll().is_sticky_bottom()
     }
 
     pub const fn toggle_cursor(&mut self) {
@@ -399,17 +427,49 @@ impl AppState {
         self.dirty = true;
     }
 
-    pub fn open_latest_tool_output(&mut self) {
-        let overlay = latest_truncated_transcript_tool(&self.turns, &self.streaming_parts)
-            .and_then(overlay_for_tool);
-        if let Some(overlay) = overlay {
-            self.overlay = Overlay::ToolOutput(Box::new(overlay));
+    pub const fn open_latest_assistant_transcript(&mut self) {
+        self.transcript_expansion = TranscriptExpansion::LatestAssistant;
+        self.latest_transcript_scroll.scroll_to_bottom();
+        self.dirty = true;
+    }
+
+    pub const fn show_full_session_transcript(&mut self) {
+        if self.transcript_expansion_is_open() {
+            self.transcript_expansion = TranscriptExpansion::FullSession;
+            self.full_transcript_scroll.scroll_to_bottom();
+            self.dirty = true;
+        }
+    }
+
+    pub const fn close_transcript_expansion(&mut self) {
+        if self.transcript_expansion_is_open() {
+            self.transcript_expansion = TranscriptExpansion::None;
             self.dirty = true;
         }
     }
 
     const fn mark_transcript_changed(&mut self) {
         self.transcript_generation = self.transcript_generation.saturating_add(1);
+    }
+
+    const fn mark_streaming_changed(&mut self) {
+        self.streaming_generation = self.streaming_generation.saturating_add(1);
+    }
+
+    const fn active_transcript_scroll(&self) -> TranscriptScroll {
+        match self.transcript_expansion {
+            TranscriptExpansion::None => self.transcript_scroll,
+            TranscriptExpansion::LatestAssistant => self.latest_transcript_scroll,
+            TranscriptExpansion::FullSession => self.full_transcript_scroll,
+        }
+    }
+
+    fn active_transcript_scroll_mut(&mut self) -> &mut TranscriptScroll {
+        match self.transcript_expansion {
+            TranscriptExpansion::None => &mut self.transcript_scroll,
+            TranscriptExpansion::LatestAssistant => &mut self.latest_transcript_scroll,
+            TranscriptExpansion::FullSession => &mut self.full_transcript_scroll,
+        }
     }
 }
 
@@ -419,13 +479,6 @@ impl Default for AppState {
     }
 }
 
-fn overlay_for_tool(tool: &ToolCall) -> Option<ToolOutputOverlay> {
-    Some(ToolOutputOverlay::new(
-        format!("{} output", tool.name),
-        tool.output_full()?.to_string(),
-    ))
-}
-
 fn bounded_count(count: usize) -> u32 {
     u32::try_from(count).unwrap_or(u32::MAX)
 }
@@ -433,7 +486,6 @@ fn bounded_count(count: usize) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::Overlay;
     use cersei::prelude::ContentBlock;
 
     fn tool_part(part: &TurnPart) -> &ToolCall {
@@ -497,7 +549,11 @@ mod tests {
     fn tool_finish_matches_by_id() {
         let mut state = AppState::new();
 
-        state.start_tool("tool-1", "Read", "src/main.rs");
+        state.start_tool(
+            "tool-1",
+            "Read",
+            serde_json::json!({ "file_path": "src/main.rs" }),
+        );
         state.finish_tool(
             "tool-1",
             "OtherName",
@@ -518,7 +574,11 @@ mod tests {
         let mut state = AppState::new();
 
         state.push_text_delta("before");
-        state.start_tool("tool-1", "Bash", "echo ok");
+        state.start_tool(
+            "tool-1",
+            "Bash",
+            serde_json::json!({ "command": "echo ok" }),
+        );
         state.finish_tool("tool-1", "Bash", "ok", false, None);
         state.push_text_delta("after");
         state.commit_assistant();
@@ -637,23 +697,43 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_t_overlay_uses_latest_truncated_tool_output() {
+    fn transcript_expansion_state_opens_full_session_and_closes() {
         let mut state = AppState::new();
 
-        state.start_tool("tool-1", "Bash", "printf");
-        state.finish_tool(
-            "tool-1",
-            "Bash",
-            &"x".repeat(TOOL_OUTPUT_PREVIEW_CHARS + 1),
-            false,
-            None,
+        state.open_latest_assistant_transcript();
+        assert_eq!(
+            state.transcript_expansion(),
+            TranscriptExpansion::LatestAssistant
         );
-        state.open_latest_tool_output();
 
-        let Overlay::ToolOutput(output) = &state.overlay else {
-            panic!("expected tool output overlay");
-        };
-        assert_eq!(output.title, "Bash output");
-        assert_eq!(output.content.len(), TOOL_OUTPUT_PREVIEW_CHARS + 1);
+        state.show_full_session_transcript();
+        assert_eq!(
+            state.transcript_expansion(),
+            TranscriptExpansion::FullSession
+        );
+
+        state.close_transcript_expansion();
+        assert_eq!(state.transcript_expansion(), TranscriptExpansion::None);
+    }
+
+    #[test]
+    fn transcript_scroll_state_is_separate_per_expansion_mode() {
+        let mut state = AppState::new();
+        state.update_transcript_scroll_dimensions(100, 10);
+        state.scroll_up(5);
+        assert_eq!(state.transcript_scroll_offset(), 85);
+
+        state.open_latest_assistant_transcript();
+        state.update_transcript_scroll_dimensions(30, 10);
+        assert_eq!(state.transcript_scroll_offset(), 20);
+        state.scroll_up(3);
+        assert_eq!(state.transcript_scroll_offset(), 17);
+
+        state.show_full_session_transcript();
+        state.update_transcript_scroll_dimensions(50, 10);
+        assert_eq!(state.transcript_scroll_offset(), 40);
+
+        state.close_transcript_expansion();
+        assert_eq!(state.transcript_scroll_offset(), 85);
     }
 }

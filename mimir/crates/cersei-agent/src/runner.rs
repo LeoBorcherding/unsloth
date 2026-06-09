@@ -9,6 +9,7 @@ mod tools;
 use cersei_hooks::{HookAction, HookContext, HookEvent};
 use cersei_types::{CerseiError, Message, Result, Role, StopReason, Usage};
 use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     events::{AgentControl, AgentEvent},
@@ -51,8 +52,10 @@ pub async fn run_agent_streaming(
     agent: &Agent,
     prompt: &str,
     event_tx: mpsc::Sender<AgentEvent>,
-    _control_rx: mpsc::Receiver<AgentControl>,
+    mut control_rx: mpsc::Receiver<AgentControl>,
 ) -> Result<AgentOutput> {
+    let run_cancel = install_active_run_cancel(agent);
+    let _active_run = ActiveRunGuard { agent };
     history::load_session_history(agent, &event_tx).await?;
 
     agent.messages.lock().push(Message::user(prompt));
@@ -74,7 +77,8 @@ pub async fn run_agent_streaming(
             break;
         }
 
-        if agent.cancel_token.is_cancelled() {
+        handle_control_messages(&mut control_rx, &run_cancel)?;
+        if agent.cancel_token.is_cancelled() || run_cancel.is_cancelled() {
             return Err(CerseiError::Cancelled);
         }
 
@@ -92,11 +96,25 @@ pub async fn run_agent_streaming(
         );
         emit_model_request_start(agent, &event_tx, turn, request_bundle.message_count).await;
 
-        let (rx, accumulator) =
-            request::open_stream_with_retry(agent, request_bundle.request, &event_tx).await?;
+        let (rx, accumulator) = request::open_stream_with_retry(
+            agent,
+            request_bundle.request,
+            &event_tx,
+            &mut control_rx,
+            &run_cancel,
+        )
+        .await?;
         emit_model_response_start(agent, &event_tx, turn, &request_bundle.model).await;
 
-        let response = request::collect_stream_response(agent, rx, accumulator, &event_tx).await?;
+        let response = request::collect_stream_response(
+            agent,
+            rx,
+            accumulator,
+            &event_tx,
+            &mut control_rx,
+            &run_cancel,
+        )
+        .await?;
         last_stop_reason = response.stop_reason.clone();
 
         agent.cumulative_usage.lock().merge(&response.usage);
@@ -190,6 +208,37 @@ pub async fn run_agent_streaming(
     }
 
     Ok(output)
+}
+
+fn install_active_run_cancel(agent: &Agent) -> CancellationToken {
+    let run_cancel = CancellationToken::new();
+    *agent.active_run_cancel.lock() = Some(run_cancel.clone());
+    run_cancel
+}
+
+struct ActiveRunGuard<'a> {
+    agent: &'a Agent,
+}
+
+impl Drop for ActiveRunGuard<'_> {
+    fn drop(&mut self) {
+        self.agent.active_run_cancel.lock().take();
+    }
+}
+
+fn handle_control_messages(
+    control_rx: &mut mpsc::Receiver<AgentControl>,
+    run_cancel: &CancellationToken,
+) -> Result<()> {
+    if let Ok(AgentControl::Cancel) = control_rx.try_recv() {
+        run_cancel.cancel();
+        return Err(CerseiError::Cancelled);
+    }
+
+    if run_cancel.is_cancelled() {
+        return Err(CerseiError::Cancelled);
+    }
+    Ok(())
 }
 
 async fn emit_turn_start(agent: &Agent, event_tx: &mpsc::Sender<AgentEvent>, turn: u32) {
@@ -306,11 +355,18 @@ async fn run_turns_elapsed_hooks(agent: &Agent, turn: u32, cumulative: &Usage) {
 mod tests {
     use std::{
         collections::VecDeque,
-        sync::{Arc, Mutex},
+        future::pending,
+        sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc, Mutex,
+        },
+        time::Duration,
     };
 
     use async_trait::async_trait;
-    use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
+    use cersei_provider::{
+        CompletionRequest, CompletionStream, Provider, ProviderCapabilities, StreamAccumulator,
+    };
     use cersei_types::StreamEvent;
 
     use super::*;
@@ -319,6 +375,11 @@ mod tests {
     struct CapturingProvider {
         requests: Arc<Mutex<Vec<CompletionRequest>>>,
         stop_reasons: Arc<Mutex<VecDeque<StopReason>>>,
+    }
+
+    #[derive(Clone, Default)]
+    struct PendingProvider {
+        calls: Arc<AtomicUsize>,
     }
 
     impl CapturingProvider {
@@ -334,6 +395,12 @@ mod tests {
                 .lock()
                 .expect("request capture mutex should not be poisoned")
                 .clone()
+        }
+    }
+
+    impl PendingProvider {
+        fn calls(&self) -> usize {
+            self.calls.load(Ordering::SeqCst)
         }
     }
 
@@ -367,6 +434,30 @@ mod tests {
                 .pop_front()
                 .unwrap_or(StopReason::EndTurn);
             Ok(streaming_text_response(stop_reason))
+        }
+    }
+
+    #[async_trait]
+    impl Provider for PendingProvider {
+        fn name(&self) -> &str {
+            "pending"
+        }
+
+        fn context_window(&self, _: &str) -> u64 {
+            4096
+        }
+
+        fn capabilities(&self, _: &str) -> ProviderCapabilities {
+            ProviderCapabilities {
+                streaming: true,
+                tool_use: true,
+                ..Default::default()
+            }
+        }
+
+        async fn complete(&self, _request: CompletionRequest) -> Result<CompletionStream> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            pending().await
         }
     }
 
@@ -407,6 +498,10 @@ mod tests {
             let _ = tx.send(StreamEvent::MessageStop).await;
         });
         CompletionStream::new(rx)
+    }
+
+    fn empty_completion_request() -> CompletionRequest {
+        CompletionRequest::new("capture")
     }
 
     #[tokio::test]
@@ -463,5 +558,129 @@ mod tests {
                 .get_all_text()
                 .contains("Continue from exactly where you stopped.")
         }));
+    }
+
+    #[tokio::test]
+    async fn appended_system_prompt_is_sent_with_base_prompt() {
+        let provider = CapturingProvider::new([StopReason::EndTurn]);
+        let captured = provider.clone();
+        let agent = Agent::builder()
+            .provider(provider)
+            .system_prompt("base instructions")
+            .append_system_prompt("appended instructions")
+            .auto_compact(false)
+            .build()
+            .expect("agent should build");
+
+        run_agent(&agent, "hello")
+            .await
+            .expect("agent should complete");
+
+        let requests = captured.requests();
+        let system = requests[0]
+            .system
+            .as_deref()
+            .expect("system prompt should be present");
+
+        assert!(system.contains("base instructions"));
+        assert!(system.contains("appended instructions"));
+    }
+
+    #[test]
+    fn sync_build_rejects_mcp_servers() {
+        let provider = CapturingProvider::new([StopReason::EndTurn]);
+        let result = Agent::builder()
+            .provider(provider)
+            .mcp_server(cersei_mcp::McpServerConfig::stdio("docs", "node", &[]))
+            .build();
+        let error = match result {
+            Ok(_) => panic!("sync build should reject MCP config"),
+            Err(error) => error,
+        };
+
+        assert!(error.to_string().contains("build_async"));
+    }
+
+    #[tokio::test]
+    async fn idle_agent_cancel_does_not_cancel_future_run() {
+        let provider = CapturingProvider::new([StopReason::EndTurn]);
+        let agent = Agent::builder()
+            .provider(provider)
+            .auto_compact(false)
+            .build()
+            .expect("agent should build");
+
+        agent.cancel();
+        let output = run_agent(&agent, "hello")
+            .await
+            .expect("idle cancel must not poison the next run");
+
+        assert_eq!(output.text(), "answer");
+    }
+
+    #[tokio::test]
+    async fn closed_control_channel_cancels_provider_setup() {
+        let provider = PendingProvider::default();
+        let agent = Agent::builder()
+            .provider(provider.clone())
+            .auto_compact(false)
+            .build()
+            .expect("agent should build");
+        let (event_tx, _event_rx) = mpsc::channel(4);
+        let (control_tx, mut control_rx) = mpsc::channel(1);
+        drop(control_tx);
+        let run_cancel = CancellationToken::new();
+
+        let result = tokio::time::timeout(
+            Duration::from_millis(200),
+            request::open_stream_with_retry(
+                &agent,
+                empty_completion_request(),
+                &event_tx,
+                &mut control_rx,
+                &run_cancel,
+            ),
+        )
+        .await
+        .expect("closed control channel should not hang");
+
+        assert!(matches!(result, Err(CerseiError::Cancelled)));
+        assert!(run_cancel.is_cancelled());
+        assert!(
+            provider.calls() <= 1,
+            "provider setup should not hot-loop after control channel closes"
+        );
+    }
+
+    #[tokio::test]
+    async fn closed_control_channel_cancels_stream_collection() {
+        let provider = CapturingProvider::new([StopReason::EndTurn]);
+        let agent = Agent::builder()
+            .provider(provider)
+            .auto_compact(false)
+            .build()
+            .expect("agent should build");
+        let (event_tx, _event_rx) = mpsc::channel(4);
+        let (_stream_tx, stream_rx) = mpsc::channel(1);
+        let (control_tx, mut control_rx) = mpsc::channel(1);
+        drop(control_tx);
+        let run_cancel = CancellationToken::new();
+
+        let result = tokio::time::timeout(
+            Duration::from_millis(200),
+            request::collect_stream_response(
+                &agent,
+                stream_rx,
+                StreamAccumulator::new(),
+                &event_tx,
+                &mut control_rx,
+                &run_cancel,
+            ),
+        )
+        .await
+        .expect("closed control channel should not hang");
+
+        assert!(matches!(result, Err(CerseiError::Cancelled)));
+        assert!(run_cancel.is_cancelled());
     }
 }

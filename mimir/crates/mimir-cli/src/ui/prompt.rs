@@ -2,12 +2,12 @@ use ratatui::{
     buffer::Buffer,
     layout::Rect,
     style::Style,
-    text::Span,
+    text::{Line, Span},
     widgets::{Paragraph, Widget},
 };
 
 use crate::app::App;
-use crate::state::{Overlay, PromptEditor};
+use crate::state::{Overlay, PromptEditor, TranscriptExpansion};
 
 use super::{
     layout::{PROMPT_GUTTER_WIDTH, prompt_layout},
@@ -19,6 +19,11 @@ const PROMPT_PLACEHOLDER: &str = "Type a prompt and press Enter";
 pub(super) fn render_prompt_area(app: &App, area: Rect, buf: &mut Buffer) {
     let prompt_style = prompt_style();
     buf.set_style(area, prompt_style);
+
+    if app.state.transcript_expansion_is_open() {
+        render_transcript_controls(app.state.transcript_expansion(), area, buf);
+        return;
+    }
 
     let line_count = match &app.state.overlay {
         Overlay::CommandMenu(commands) => commands.filter.line_count(),
@@ -82,6 +87,45 @@ fn render_empty_prompt(area: Rect, cursor_visible: bool, buf: &mut Buffer) {
     );
 }
 
+fn render_transcript_controls(mode: TranscriptExpansion, area: Rect, buf: &mut Buffer) {
+    let rule = "─".repeat(usize::from(area.width));
+    Paragraph::new(Line::from(Span::styled(
+        rule,
+        prompt_style().fg(SUBTLE_TEXT),
+    )))
+    .render(Rect::new(area.x, area.y, area.width, 1), buf);
+
+    render_centered_control("esc to exit", area, 1, buf);
+    let show_more = match mode {
+        TranscriptExpansion::LatestAssistant => "ctrl + n to show more",
+        TranscriptExpansion::FullSession | TranscriptExpansion::None => "full transcript",
+    };
+    render_centered_control(show_more, area, 2, buf);
+}
+
+fn render_centered_control(text: &str, area: Rect, row: u16, buf: &mut Buffer) {
+    if row >= area.height {
+        return;
+    }
+    let text_width = u16::try_from(text.len()).unwrap_or(u16::MAX);
+    let x = area
+        .x
+        .saturating_add(area.width.saturating_sub(text_width) / 2);
+    Paragraph::new(Span::styled(
+        text.to_string(),
+        prompt_style().fg(SUBTLE_TEXT),
+    ))
+    .render(
+        Rect::new(
+            x,
+            area.y.saturating_add(row),
+            area.width.saturating_sub(x - area.x),
+            1,
+        ),
+        buf,
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use ratatui::{buffer::Buffer, layout::Rect};
@@ -106,6 +150,26 @@ mod tests {
             .map(ratatui::buffer::Cell::symbol)
             .collect::<String>();
         assert!(text.contains('/'));
+        assert!(!text.contains("draft"));
+    }
+
+    #[tokio::test]
+    async fn transcript_controls_replace_prompt_area() {
+        let mut app = App::new();
+        app.state.insert_str("draft");
+        app.state.open_latest_assistant_transcript();
+        let area = Rect::new(0, 0, 80, 3);
+        let mut buffer = Buffer::empty(area);
+
+        render_prompt_area(&app, area, &mut buffer);
+
+        let text = buffer
+            .content
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect::<String>();
+        assert!(text.contains("esc to exit"));
+        assert!(text.contains("ctrl + n to show more"));
         assert!(!text.contains("draft"));
     }
 }

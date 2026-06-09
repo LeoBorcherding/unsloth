@@ -3,10 +3,11 @@ use std::time::{Duration, SystemTime};
 use cersei_provider::{CompletionRequest, CompletionResponse, ProviderOptions, StreamAccumulator};
 use cersei_types::{CerseiError, Message, Result, StreamEvent, ToolDefinition};
 use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     compact,
-    events::{AgentEvent, WarningState},
+    events::{AgentControl, AgentEvent, WarningState},
     Agent,
 };
 
@@ -64,11 +65,22 @@ pub(super) async fn open_stream_with_retry(
     agent: &Agent,
     request: CompletionRequest,
     event_tx: &mpsc::Sender<AgentEvent>,
+    control_rx: &mut mpsc::Receiver<AgentControl>,
+    run_cancel: &CancellationToken,
 ) -> Result<(mpsc::Receiver<StreamEvent>, StreamAccumulator)> {
     let mut retry_count = 0u32;
 
     loop {
-        match agent.provider.complete(request.clone()).await {
+        let complete_result = tokio::select! {
+            result = agent.provider.complete(request.clone()) => result,
+            () = agent.cancel_token.cancelled() => return Err(CerseiError::Cancelled),
+            () = run_cancel.cancelled() => return Err(CerseiError::Cancelled),
+            control = control_rx.recv() => {
+                return handle_control_closed_or_cancelled(control, run_cancel);
+            }
+        };
+
+        match complete_result {
             Ok(stream) => return Ok((stream.into_receiver(), StreamAccumulator::new())),
             Err(error) if error.is_retryable() && retry_count < PROVIDER_MAX_RETRIES => {
                 retry_count = retry_count.saturating_add(1);
@@ -90,10 +102,27 @@ pub(super) async fn open_stream_with_retry(
                     "Retrying in {:.1}s ({retry_count}/{PROVIDER_MAX_RETRIES})",
                     delay.as_secs_f64()
                 )));
-                tokio::time::sleep(delay).await;
+                tokio::select! {
+                    () = tokio::time::sleep(delay) => {}
+                    () = agent.cancel_token.cancelled() => return Err(CerseiError::Cancelled),
+                    () = run_cancel.cancelled() => return Err(CerseiError::Cancelled),
+                    control = control_rx.recv() => {
+                        handle_control_closed_or_cancelled(control, run_cancel)?;
+                    }
+                }
             }
             Err(error) => return Err(error),
         }
+    }
+}
+
+fn handle_control_closed_or_cancelled<T>(
+    control: Option<AgentControl>,
+    run_cancel: &CancellationToken,
+) -> Result<T> {
+    run_cancel.cancel();
+    match control {
+        Some(AgentControl::Cancel) | None => Err(CerseiError::Cancelled),
     }
 }
 
@@ -102,6 +131,8 @@ pub(super) async fn collect_stream_response(
     mut rx: mpsc::Receiver<StreamEvent>,
     mut accumulator: StreamAccumulator,
     event_tx: &mpsc::Sender<AgentEvent>,
+    control_rx: &mut mpsc::Receiver<AgentControl>,
+    run_cancel: &CancellationToken,
 ) -> Result<CompletionResponse> {
     loop {
         tokio::select! {
@@ -136,6 +167,21 @@ pub(super) async fn collect_stream_response(
             }
             () = agent.cancel_token.cancelled() => {
                 return Err(CerseiError::Cancelled);
+            }
+            () = run_cancel.cancelled() => {
+                return Err(CerseiError::Cancelled);
+            }
+            control = control_rx.recv() => {
+                match control {
+                    Some(AgentControl::Cancel) => {
+                        run_cancel.cancel();
+                        return Err(CerseiError::Cancelled);
+                    }
+                    None => {
+                        run_cancel.cancel();
+                        return Err(CerseiError::Cancelled);
+                    }
+                }
             }
         }
     }
@@ -175,7 +221,7 @@ pub(super) async fn compact_if_needed(agent: &Agent, event_tx: &mpsc::Sender<Age
         agent.emit(event);
     }
 
-    if !compact::should_compact(tokens_used, context_window) {
+    if !should_compact_at_threshold(tokens_used, context_window, agent.compact_threshold) {
         return;
     }
 
@@ -225,8 +271,9 @@ pub(super) async fn compact_if_needed(agent: &Agent, event_tx: &mpsc::Sender<Age
 }
 
 fn system_prompt_for_turn(agent: &Agent, turn: u32) -> Option<String> {
+    let base_system = base_system_prompt(agent);
     if turn <= 2 {
-        return agent.system_prompt.clone();
+        return base_system;
     }
 
     let session_id = agent.session_id.as_deref().unwrap_or("default");
@@ -236,17 +283,38 @@ fn system_prompt_for_turn(agent: &Agent, turn: u32) -> Option<String> {
         .count();
 
     if incomplete == 0 {
-        return agent.system_prompt.clone();
+        return base_system;
     }
 
     let plural = if incomplete == 1 { "" } else { "s" };
     let nudge = format!(
         "\n\n[system reminder: You have {incomplete} incomplete task{plural} in your TodoWrite list. Make sure to complete all tasks before ending your response. Use tools to make progress on each task.]"
     );
-    agent
-        .system_prompt
-        .as_ref()
-        .map(|system| format!("{system}{nudge}"))
+    match base_system {
+        Some(system) if !system.is_empty() => Some(format!("{system}{nudge}")),
+        Some(_) | None => Some(nudge.trim_start().to_string()),
+    }
+}
+
+fn base_system_prompt(agent: &Agent) -> Option<String> {
+    match (&agent.system_prompt, &agent.append_system_prompt) {
+        (Some(system), Some(append)) if !append.is_empty() => Some(format!("{system}\n\n{append}")),
+        (Some(system), _) => Some(system.clone()),
+        (None, Some(append)) if !append.is_empty() => Some(append.clone()),
+        (None, _) => None,
+    }
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "context compaction thresholds are approximate percentages"
+)]
+fn should_compact_at_threshold(tokens_used: u64, context_limit: u64, threshold: f64) -> bool {
+    if context_limit == 0 {
+        return false;
+    }
+    let threshold = threshold.clamp(0.0, 1.0);
+    (tokens_used as f64 / context_limit as f64) >= threshold
 }
 
 async fn send_status(agent: &Agent, event_tx: &mpsc::Sender<AgentEvent>, status: String) {

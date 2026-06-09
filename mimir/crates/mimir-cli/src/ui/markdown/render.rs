@@ -93,10 +93,25 @@ impl Default for MarkdownStyles {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct MarkdownLine {
     line: Line<'static>,
-    preformatted: bool,
+    kind: MarkdownLineKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MarkdownLineKind {
+    Paragraph,
+    ListItem,
+    Quote,
+    Heading,
+    Preformatted,
+    Blank,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ListFrame {
+    next_ordered: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -115,7 +130,7 @@ struct RenderState {
     italic: bool,
     strike: bool,
     heading_level: u8,
-    list_depth: usize,
+    list_stack: Vec<ListFrame>,
     quote_depth: usize,
 }
 
@@ -132,7 +147,7 @@ impl RenderState {
             italic: false,
             strike: false,
             heading_level: 0,
-            list_depth: 0,
+            list_stack: Vec::new(),
             quote_depth: 0,
         }
     }
@@ -141,7 +156,7 @@ impl RenderState {
         if !self.spans.is_empty() {
             self.lines.push(MarkdownLine {
                 line: Line::from(std::mem::take(&mut self.spans)),
-                preformatted: false,
+                kind: self.current_line_kind(),
             });
         }
     }
@@ -149,14 +164,14 @@ impl RenderState {
     fn push_blank_line(&mut self) {
         self.lines.push(MarkdownLine {
             line: Line::default(),
-            preformatted: false,
+            kind: MarkdownLineKind::Blank,
         });
     }
 
     fn push_preformatted(&mut self, line: Line<'static>) {
         self.lines.push(MarkdownLine {
             line,
-            preformatted: true,
+            kind: MarkdownLineKind::Preformatted,
         });
     }
 
@@ -227,7 +242,7 @@ impl RenderState {
                 .into_iter()
                 .map(|line| MarkdownLine {
                     line,
-                    preformatted: true,
+                    kind: MarkdownLineKind::Preformatted,
                 }),
         );
         self.push_preformatted(Line::from(Span::styled(
@@ -237,6 +252,39 @@ impl RenderState {
         self.in_code_block = false;
         self.code_buffer.clear();
         self.code_lang.clear();
+    }
+
+    fn current_line_kind(&self) -> MarkdownLineKind {
+        if self.heading_level > 0 {
+            MarkdownLineKind::Heading
+        } else if !self.list_stack.is_empty() {
+            MarkdownLineKind::ListItem
+        } else if self.quote_depth > 0 {
+            MarkdownLineKind::Quote
+        } else {
+            MarkdownLineKind::Paragraph
+        }
+    }
+
+    fn list_depth(&self) -> usize {
+        self.list_stack.len()
+    }
+
+    fn push_list_marker(&mut self) {
+        let indent = "  ".repeat(self.list_depth().saturating_sub(1));
+        self.spans.push(Span::raw(indent));
+        let marker = self
+            .list_stack
+            .last_mut()
+            .and_then(|frame| {
+                let next = frame.next_ordered.as_mut()?;
+                let marker = format!("{next}. ");
+                *next = next.saturating_add(1);
+                Some(marker)
+            })
+            .unwrap_or_else(|| "• ".to_string());
+        self.spans
+            .push(Span::styled(marker, self.styles.list_marker));
     }
 }
 
@@ -277,18 +325,18 @@ fn render_markdown_uncached(text: &str, width: u16) -> Vec<Line<'static>> {
             Event::End(TagEnd::Emphasis) => state.italic = false,
             Event::Start(Tag::Strikethrough) => state.strike = true,
             Event::End(TagEnd::Strikethrough) => state.strike = false,
-            Event::Start(Tag::List(_)) => state.list_depth = state.list_depth.saturating_add(1),
+            Event::Start(Tag::List(start)) => {
+                state.list_stack.push(ListFrame {
+                    next_ordered: start,
+                });
+            }
             Event::End(TagEnd::List(_)) => {
-                state.list_depth = state.list_depth.saturating_sub(1);
+                state.list_stack.pop();
             }
             Event::Start(Tag::Item) => {
                 state.flush_line();
                 state.push_quote_prefix();
-                let indent = "  ".repeat(state.list_depth.saturating_sub(1));
-                state.spans.push(Span::raw(indent));
-                state
-                    .spans
-                    .push(Span::styled("• ", state.styles.list_marker));
+                state.push_list_marker();
             }
             Event::End(TagEnd::Item) | Event::SoftBreak | Event::HardBreak => state.flush_line(),
             Event::Start(Tag::BlockQuote(_)) => {
@@ -326,29 +374,141 @@ fn render_markdown_uncached(text: &str, width: u16) -> Vec<Line<'static>> {
 
 fn insert_plain_section_heading_spacing(lines: &mut Vec<MarkdownLine>) {
     let mut spaced = Vec::with_capacity(lines.len());
+    let original = std::mem::take(lines);
     let mut previous_blank = true;
+    let mut previous_nonblank: Option<HeadingContext> = None;
 
-    for line in lines.drain(..) {
-        if !previous_blank && plain_heading::is_plain_section_heading(&line.line, line.preformatted)
+    for (index, line) in original.iter().cloned().enumerate() {
+        let next_nonblank = next_nonblank_context(&original, index);
+        if !previous_blank
+            && is_section_spacing_target(&line, previous_nonblank.as_ref(), next_nonblank.as_ref())
         {
             spaced.push(MarkdownLine {
                 line: Line::default(),
-                preformatted: false,
+                kind: MarkdownLineKind::Blank,
             });
         }
 
-        previous_blank = line.line.spans.is_empty();
+        previous_blank = is_blank_line(&line);
+        if !previous_blank {
+            previous_nonblank = Some(HeadingContext::from_line(&line));
+        }
         spaced.push(line);
     }
 
     *lines = spaced;
 }
 
+#[derive(Debug)]
+struct HeadingContext {
+    kind: MarkdownLineKind,
+    text: String,
+}
+
+impl HeadingContext {
+    fn from_line(line: &MarkdownLine) -> Self {
+        Self {
+            kind: line.kind,
+            text: line_text(&line.line),
+        }
+    }
+}
+
+fn next_nonblank_context(lines: &[MarkdownLine], index: usize) -> Option<HeadingContext> {
+    lines
+        .iter()
+        .skip(index.saturating_add(1))
+        .find(|line| !is_blank_line(line))
+        .map(HeadingContext::from_line)
+}
+
+fn is_section_spacing_target(
+    line: &MarkdownLine,
+    previous: Option<&HeadingContext>,
+    next: Option<&HeadingContext>,
+) -> bool {
+    match line.kind {
+        MarkdownLineKind::Heading => true,
+        MarkdownLineKind::Paragraph => {
+            plain_heading::is_plain_section_heading(&line.line, false)
+                || (plain_heading::is_sentence_case_section_heading(&line.line, false)
+                    && sentence_heading_has_context(previous, next))
+                || numbered_section_heading_title(&line.line)
+                    .is_some_and(|title| numbered_heading_has_context(&title, previous))
+        }
+        MarkdownLineKind::ListItem => numbered_section_heading_title(&line.line)
+            .is_some_and(|title| numbered_heading_has_context(&title, previous)),
+        MarkdownLineKind::Quote | MarkdownLineKind::Preformatted | MarkdownLineKind::Blank => false,
+    }
+}
+
+fn sentence_heading_has_context(
+    previous: Option<&HeadingContext>,
+    next: Option<&HeadingContext>,
+) -> bool {
+    let Some(previous) = previous else {
+        return false;
+    };
+    let Some(next) = next else {
+        return false;
+    };
+
+    ends_section_context(&previous.text) && !starts_with_lowercase_alpha(&next.text)
+}
+
+fn numbered_heading_has_context(title: &str, previous: Option<&HeadingContext>) -> bool {
+    if !plain_heading::is_section_heading_phrase(title) {
+        return false;
+    }
+    !previous.is_some_and(|previous| {
+        previous.kind == MarkdownLineKind::ListItem
+            && ordered_marker_title(&previous.text).is_some()
+    })
+}
+
+fn numbered_section_heading_title(line: &Line<'_>) -> Option<String> {
+    ordered_marker_title(&line_text(line))
+}
+
+fn ordered_marker_title(text: &str) -> Option<String> {
+    let trimmed = text.trim_start();
+    let digit_count = trimmed.bytes().take_while(u8::is_ascii_digit).count();
+    if digit_count == 0 || trimmed.as_bytes().get(digit_count) != Some(&b'.') {
+        return None;
+    }
+    let title = trimmed.get(digit_count.saturating_add(1)..)?.trim_start();
+    (!title.is_empty()).then(|| title.to_string())
+}
+
+fn ends_section_context(text: &str) -> bool {
+    text.trim_end()
+        .chars()
+        .last()
+        .is_some_and(|ch| matches!(ch, '.' | ':' | ';' | ')' | ']'))
+}
+
+fn starts_with_lowercase_alpha(text: &str) -> bool {
+    text.chars()
+        .find(|ch| ch.is_alphabetic())
+        .is_some_and(char::is_lowercase)
+}
+
+fn is_blank_line(line: &MarkdownLine) -> bool {
+    line.line.spans.is_empty()
+}
+
+fn line_text(line: &Line<'_>) -> String {
+    line.spans
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect()
+}
+
 fn wrap_markdown_lines(lines: Vec<MarkdownLine>, width: u16) -> Vec<Line<'static>> {
     let width = usize::from(width.max(1));
     let mut wrapped = Vec::with_capacity(lines.len());
     for line in lines {
-        if line.preformatted {
+        if line.kind == MarkdownLineKind::Preformatted {
             wrapped.push(line.line);
         } else {
             let continuation_indent = wrap::leading_whitespace(&line.line);
@@ -420,6 +580,17 @@ mod tests {
     }
 
     #[test]
+    fn inserts_blank_line_before_explicit_heading() {
+        let lines = render_markdown("Prior paragraph.\n### Summary table\nMore detail.", 80);
+        let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+
+        assert_eq!(
+            rendered,
+            ["Prior paragraph.", "", "Summary table", "", "More detail."]
+        );
+    }
+
+    #[test]
     fn inserts_blank_line_before_plain_section_heading() {
         let lines = render_markdown(
             "Provide mechanisms for memory and lifecycle hooks.\nSummary of Capabilities\nMore detail.",
@@ -439,6 +610,44 @@ mod tests {
     }
 
     #[test]
+    fn inserts_blank_line_before_sentence_case_plain_section_heading() {
+        let lines = render_markdown(
+            "The process is complete.\nSummary table\n| Gate | Purpose |",
+            80,
+        );
+        let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+
+        assert_eq!(
+            rendered,
+            [
+                "The process is complete.",
+                "",
+                "Summary table",
+                "| Gate | Purpose |"
+            ]
+        );
+    }
+
+    #[test]
+    fn inserts_blank_line_before_numbered_section_heading() {
+        let lines = render_markdown(
+            "The first section is complete.\n2. State Management\nThe system stores state.",
+            80,
+        );
+        let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+
+        assert_eq!(
+            rendered,
+            [
+                "The first section is complete.",
+                "",
+                "2. State Management",
+                "The system stores state."
+            ]
+        );
+    }
+
+    #[test]
     fn plain_heading_spacing_does_not_split_wrapped_sentence() {
         let lines = render_markdown("This is a sentence\nthat continues naturally.", 80);
         let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
@@ -447,6 +656,35 @@ mod tests {
             rendered,
             ["This is a sentence", "that continues naturally."]
         );
+    }
+
+    #[test]
+    fn ordered_list_markers_are_preserved() {
+        let lines = render_markdown("1. Edit\n2. ApplyPatch", 80);
+        let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+
+        assert_eq!(rendered, ["1. Edit", "2. ApplyPatch"]);
+    }
+
+    #[test]
+    fn ordered_list_items_do_not_trigger_plain_heading_spacing() {
+        let lines = render_markdown("1. Edit Tool\n2. ApplyPatch Tool", 80);
+        let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+
+        assert!(
+            !rendered
+                .windows(2)
+                .any(|pair| pair == ["", "2. ApplyPatch Tool"])
+        );
+        assert_eq!(rendered, ["1. Edit Tool", "2. ApplyPatch Tool"]);
+    }
+
+    #[test]
+    fn tight_numbered_sections_do_not_get_extra_spacing() {
+        let lines = render_markdown("1. State Setup\n2. State Management", 80);
+        let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+
+        assert_eq!(rendered, ["1. State Setup", "2. State Management"]);
     }
 
     #[test]

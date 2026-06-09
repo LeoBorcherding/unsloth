@@ -1,6 +1,6 @@
 //! Agent events: the full event enum, AgentStream, and control messages.
 
-use cersei_tools::permissions::{PermissionDecision, PermissionRequest};
+use cersei_tools::permissions::PermissionRequest;
 use cersei_tools::PermissionLevel;
 use cersei_types::*;
 use std::time::Duration;
@@ -131,8 +131,7 @@ pub enum CompactReason {
 
 // ─── Agent stream ────────────────────────────────────────────────────────────
 
-/// Returned by `agent.run_stream()`. Provides async iteration over events
-/// and bidirectional control (permissions, cancellation, message injection).
+/// Returned by `agent.run_stream()`. Provides async event iteration and control.
 pub struct AgentStream {
     rx: mpsc::Receiver<AgentEvent>,
     control_tx: mpsc::Sender<AgentControl>,
@@ -146,24 +145,9 @@ impl AgentStream {
         Self { rx, control_tx }
     }
 
-    /// Respond to a PermissionRequired event.
-    pub fn respond_permission(&self, request_id: String, decision: PermissionDecision) {
-        let _ = self.control_tx.try_send(AgentControl::PermissionResponse {
-            request_id,
-            decision,
-        });
-    }
-
     /// Send a cancellation signal.
     pub fn cancel(&self) {
         let _ = self.control_tx.try_send(AgentControl::Cancel);
-    }
-
-    /// Inject a user message mid-stream.
-    pub fn inject_message(&self, message: String) {
-        let _ = self
-            .control_tx
-            .try_send(AgentControl::InjectMessage(message));
     }
 
     /// Receive the next event.
@@ -202,12 +186,5 @@ impl AgentStream {
 
 #[derive(Debug)]
 pub(crate) enum AgentControl {
-    #[allow(dead_code)]
-    PermissionResponse {
-        request_id: String,
-        decision: PermissionDecision,
-    },
     Cancel,
-    #[allow(dead_code)]
-    InjectMessage(String),
 }

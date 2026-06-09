@@ -30,13 +30,14 @@ pub enum TurnRole {
 pub struct ToolCall {
     pub id: String,
     pub name: String,
+    pub arguments: Value,
     pub input_summary: String,
     pub status: ToolStatus,
     pub output_full: Option<String>,
     pub duration_ms: Option<u64>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
 pub enum ToolStatus {
     Running,
     Done,
@@ -74,12 +75,14 @@ impl ToolCall {
     pub(crate) fn running(
         id: impl Into<String>,
         name: impl Into<String>,
-        input_summary: impl Into<String>,
+        arguments: Value,
     ) -> Self {
+        let input_summary = tool_input_summary(&arguments);
         Self {
             id: id.into(),
             name: name.into(),
-            input_summary: input_summary.into(),
+            arguments,
+            input_summary,
             status: ToolStatus::Running,
             output_full: None,
             duration_ms: None,
@@ -191,6 +194,10 @@ pub(crate) fn tool_input_summary(input: &Value) -> String {
         "glob",
     ];
 
+    if let Some(patch) = input.get("patch").and_then(Value::as_str) {
+        return summarize_patch_input(patch).unwrap_or_else(|| "unified diff".to_string());
+    }
+
     SUMMARY_KEYS
         .iter()
         .find_map(|key| input.get(*key).and_then(Value::as_str))
@@ -198,14 +205,6 @@ pub(crate) fn tool_input_summary(input: &Value) -> String {
             || truncate_chars(&input.to_string(), TOOL_INPUT_PREVIEW_CHARS),
             |value| truncate_chars(value, TOOL_INPUT_PREVIEW_CHARS),
         )
-}
-
-pub(crate) fn latest_truncated_transcript_tool<'a>(
-    turns: &'a [Turn],
-    streaming_parts: &'a [TurnPart],
-) -> Option<&'a ToolCall> {
-    latest_truncated_tool(streaming_parts)
-        .or_else(|| turns.iter().rev().find_map(latest_truncated_turn_tool))
 }
 
 fn push_text_message_turn(turns: &mut Vec<Turn>, role: TurnRole, message: &Message) {
@@ -225,11 +224,7 @@ fn assistant_parts_from_message(message: &Message) -> Vec<TurnPart> {
                 id,
                 name,
                 arguments,
-            } => parts.push(TurnPart::Tool(ToolCall::running(
-                id,
-                name,
-                tool_input_summary(&arguments),
-            ))),
+            } => parts.push(TurnPart::Tool(ToolCall::running(id, name, arguments))),
             ContentBlock::Image { .. }
             | ContentBlock::RedactedThinking { .. }
             | ContentBlock::Document { .. }
@@ -277,15 +272,21 @@ fn duration_ms_from_details(details: &Value) -> Option<u64> {
         .find_map(|key| details.get(*key).and_then(Value::as_u64))
 }
 
-fn latest_truncated_tool(parts: &[TurnPart]) -> Option<&ToolCall> {
-    parts.iter().rev().find_map(|part| match part {
-        TurnPart::Tool(tool) if tool.output_is_truncated() => Some(tool),
-        TurnPart::Text(_) | TurnPart::Thinking(_) | TurnPart::Tool(_) => None,
+fn summarize_patch_input(patch: &str) -> Option<String> {
+    patch.lines().find_map(|line| {
+        line.strip_prefix("+++ ")
+            .or_else(|| line.strip_prefix("*** Update File: "))
+            .or_else(|| line.strip_prefix("*** Add File: "))
+            .or_else(|| line.strip_prefix("*** Delete File: "))
+            .map(clean_patch_path)
+            .filter(|path| !path.is_empty() && *path != "/dev/null")
+            .map(ToOwned::to_owned)
     })
 }
 
-fn latest_truncated_turn_tool(turn: &Turn) -> Option<&ToolCall> {
-    latest_truncated_tool(&turn.parts)
+fn clean_patch_path(path: &str) -> &str {
+    let path = path.split('\t').next().unwrap_or(path);
+    path.strip_prefix("b/").unwrap_or(path)
 }
 
 fn truncate_chars(value: &str, max_chars: usize) -> String {
@@ -344,33 +345,5 @@ mod tests {
             turns[0].text_content(),
             "tell me about this\n\n[system hint: old polluted analysis guidance]"
         );
-    }
-
-    #[test]
-    fn latest_truncated_tool_prefers_streaming_output() {
-        let committed = vec![Turn {
-            role: TurnRole::Assistant,
-            parts: vec![TurnPart::Tool(ToolCall {
-                id: "old".to_string(),
-                name: "Bash".to_string(),
-                input_summary: String::new(),
-                status: ToolStatus::Done,
-                output_full: Some("x".repeat(TOOL_OUTPUT_PREVIEW_CHARS + 1)),
-                duration_ms: None,
-            })],
-        }];
-        let streaming = vec![TurnPart::Tool(ToolCall {
-            id: "new".to_string(),
-            name: "Bash".to_string(),
-            input_summary: String::new(),
-            status: ToolStatus::Done,
-            output_full: Some("y".repeat(TOOL_OUTPUT_PREVIEW_CHARS + 1)),
-            duration_ms: None,
-        })];
-
-        let latest = latest_truncated_transcript_tool(&committed, &streaming)
-            .expect("truncated streaming tool should be selected");
-
-        assert_eq!(latest.id, "new");
     }
 }

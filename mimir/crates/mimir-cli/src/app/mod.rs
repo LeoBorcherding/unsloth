@@ -804,7 +804,7 @@ mod tests {
             .iter()
             .map(crate::state::Turn::text_content)
             .collect::<Vec<_>>();
-        assert_eq!(contents, ["root prompt", "old answer", "new answer"]);
+        assert_eq!(contents, ["root prompt", "new answer"]);
         assert_eq!(app.state.status, "Session selected · connect a model");
     }
 }
