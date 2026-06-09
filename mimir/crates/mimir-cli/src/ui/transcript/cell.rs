@@ -10,6 +10,7 @@ use super::super::{
     },
     theme,
 };
+use super::formatting::{normalize_tool_output_line, tool_body_continuation_indent};
 use super::tool::{ToolOutputMode, tool_lines};
 
 const USER_MARKER: &str = "> ";
@@ -18,7 +19,6 @@ const ASSISTANT_CONTINUATION_MARKER: &str = "  ";
 const THINKING_HEADER_PREFIX: &str = "• ";
 const TOOL_BODY_PREFIX: &str = "  │ ";
 const TOOL_BODY_RESERVED_COLS: u16 = 4;
-const TAB_REPLACEMENT: &str = "    ";
 
 pub(super) enum TranscriptCell<'a> {
     User {
@@ -173,7 +173,7 @@ where
                 style_for_line(&normalized),
             )),
             &WrapOptions::new(content_width)
-                .subsequent_indent(body_continuation_indent(&normalized)),
+                .subsequent_indent(" ".repeat(tool_body_continuation_indent(&normalized))),
         );
         for wrapped_line in wrapped {
             lines.push(prefixed_line(
@@ -183,41 +183,6 @@ where
         }
     }
     lines
-}
-
-fn normalize_tool_output_line(line: &str) -> String {
-    line.replace('\t', TAB_REPLACEMENT)
-}
-
-fn body_continuation_indent(line: &str) -> String {
-    let normalized = normalize_tool_output_line(line);
-    let gutter_width = numbered_line_gutter_width(&normalized)
-        .unwrap_or_else(|| leading_ascii_space_width(&normalized));
-    " ".repeat(gutter_width)
-}
-
-fn numbered_line_gutter_width(line: &str) -> Option<usize> {
-    let mut width = leading_ascii_space_width(line);
-    let mut chars = line[width..].chars().peekable();
-    let mut digit_count = 0usize;
-    while chars.peek().is_some_and(char::is_ascii_digit) {
-        chars.next();
-        digit_count = digit_count.saturating_add(1);
-        width = width.saturating_add(1);
-    }
-
-    let mut separator_width = 0usize;
-    while chars.peek().is_some_and(|ch| *ch == ' ') {
-        chars.next();
-        separator_width = separator_width.saturating_add(1);
-        width = width.saturating_add(1);
-    }
-
-    (digit_count > 0 && separator_width >= 2).then_some(width)
-}
-
-fn leading_ascii_space_width(line: &str) -> usize {
-    line.bytes().take_while(|byte| *byte == b' ').count()
 }
 
 #[cfg(test)]

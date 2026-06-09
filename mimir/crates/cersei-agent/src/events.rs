@@ -1,6 +1,5 @@
 //! Agent events: the full event enum, AgentStream, and control messages.
 
-use cersei_tools::permissions::PermissionRequest;
 use cersei_tools::PermissionLevel;
 use cersei_types::*;
 use std::time::Duration;
@@ -34,9 +33,6 @@ pub enum AgentEvent {
         id: String,
         level: PermissionLevel,
     },
-
-    // Permission interaction
-    PermissionRequired(PermissionRequest),
 
     // Turn lifecycle
     TurnStart {

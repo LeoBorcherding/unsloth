@@ -26,7 +26,8 @@ pub async fn build_agent(
         .working_dir(session.cwd.clone())
         .memory(memory)
         .session_id(session.id.clone())
-        .build()?)
+        .build()
+        .await?)
 }
 
 fn mimir_tools(session: &SessionConfig) -> Vec<Box<dyn cersei::tools::Tool>> {

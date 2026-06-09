@@ -54,7 +54,8 @@ pub async fn run(cli: Cli, mut config: AppConfig) -> anyhow::Result<()> {
         None,
         Some(shared_mode.clone()),
         Some(perm_tx),
-    )?;
+    )
+    .await?;
     config.model = resolved_model;
 
     // Show startup banner
@@ -170,7 +171,7 @@ fn detect_proxy(config: &AppConfig) -> Option<String> {
 }
 
 /// Build an agent for a given model string. Reusable for initial build and provider switching.
-pub fn build_agent(
+pub async fn build_agent(
     model_string: &str,
     config: &AppConfig,
     memory_manager: &MemoryManager,
@@ -275,7 +276,7 @@ pub fn build_agent(
         builder = builder.with_messages(msgs);
     }
 
-    let agent = builder.build()?;
+    let agent = builder.build().await?;
     Ok((agent, resolved_model))
 }
 

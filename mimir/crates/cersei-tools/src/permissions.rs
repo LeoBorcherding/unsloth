@@ -125,32 +125,11 @@ impl InteractivePolicy {
             handler: Box::new(handler),
         }
     }
-
-    /// Create a policy that defers to the AgentStream for interactive decisions.
-    pub fn via_stream() -> StreamDeferredPolicy {
-        StreamDeferredPolicy
-    }
 }
 
 #[async_trait]
 impl PermissionPolicy for InteractivePolicy {
     async fn check(&self, request: &PermissionRequest) -> PermissionDecision {
         (self.handler)(request)
-    }
-}
-
-/// Policy marker for stream-driven permission flows.
-///
-/// Mimir currently runs in YOLO mode, so this policy rejects requests instead
-/// of pretending an approval UI exists.
-pub struct StreamDeferredPolicy;
-
-#[async_trait]
-impl PermissionPolicy for StreamDeferredPolicy {
-    async fn check(&self, request: &PermissionRequest) -> PermissionDecision {
-        PermissionDecision::Deny(format!(
-            "stream permission approval is not wired for '{}'",
-            request.tool_name
-        ))
     }
 }

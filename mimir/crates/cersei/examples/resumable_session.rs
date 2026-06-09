@@ -29,7 +29,8 @@ async fn main() -> anyhow::Result<()> {
         .max_turns(3)
         .permission_policy(AllowAll)
         .working_dir(".")
-        .build()?;
+        .build()
+        .await?;
 
     let output = agent
         .run("My name is Alice and I'm working on project Cersei. Remember this.")
@@ -49,7 +50,8 @@ async fn main() -> anyhow::Result<()> {
         .max_turns(3)
         .permission_policy(AllowAll)
         .working_dir(".")
-        .build()?;
+        .build()
+        .await?;
 
     let output2 = agent2
         .run("What's my name and what project am I working on?")

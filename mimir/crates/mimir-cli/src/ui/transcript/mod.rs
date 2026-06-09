@@ -1,18 +1,15 @@
 mod cell;
+mod formatting;
 mod tool;
 
-use std::{
-    collections::{HashMap, VecDeque, hash_map::DefaultHasher},
-    hash::{Hash, Hasher},
-    sync::Arc,
-};
+use std::sync::Arc;
 
 use ratatui::layout::Alignment;
 use ratatui::text::{Line, Span};
 
 use crate::{
     app::App,
-    state::{ToolCall, TranscriptExpansion, Turn, TurnPart, TurnRole},
+    state::{TranscriptExpansion, Turn, TurnPart, TurnRole},
 };
 
 use self::cell::TranscriptCell;
@@ -21,12 +18,11 @@ use super::theme;
 
 #[derive(Debug, Default)]
 pub(crate) struct TranscriptRenderCache {
-    committed: Option<CachedTranscriptLines>,
+    committed_preview: Option<CachedTranscriptLines>,
+    committed_full: Option<CachedTranscriptLines>,
     latest_assistant: Option<CachedTranscriptLines>,
-    full_session: Option<CachedTranscriptLines>,
-    streaming: Option<CachedTranscriptLines>,
-    turn_lines: HashMap<TurnLinesKey, Arc<[Line<'static>]>>,
-    turn_order: VecDeque<TurnLinesKey>,
+    streaming_preview: Option<CachedTranscriptLines>,
+    streaming_full: Option<CachedTranscriptLines>,
     #[cfg(test)]
     rebuild_count: usize,
     #[cfg(test)]
@@ -43,53 +39,73 @@ struct CachedTranscriptLines {
 struct TranscriptLinesKey {
     width: u16,
     generation: u64,
-    streaming_generation: u64,
-    is_streaming: bool,
     output_mode: ToolOutputMode,
 }
-
-#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
-struct TurnLinesKey {
-    width: u16,
-    output_mode: ToolOutputMode,
-    fingerprint: u64,
-}
-
-// Large enough for long sessions while preventing unbounded retained line caches.
-const TURN_CACHE_LIMIT: usize = 512;
 // A small forward overscan keeps wrapped lines stable when the user scrolls one row.
 const VISIBLE_OVERSCAN_ROWS: usize = 2;
 
 impl TranscriptRenderCache {
     fn committed_lines(&mut self, app: &App, width: u16) -> Arc<[Line<'static>]> {
-        let key = transcript_lines_key(app, width, ToolOutputMode::Preview, false);
-        if let Some(committed) = &self.committed
+        self.committed_lines_with_mode(app, width, ToolOutputMode::Preview)
+    }
+
+    fn committed_full_lines(&mut self, app: &App, width: u16) -> Arc<[Line<'static>]> {
+        self.committed_lines_with_mode(app, width, ToolOutputMode::Full)
+    }
+
+    fn committed_lines_with_mode(
+        &mut self,
+        app: &App,
+        width: u16,
+        output_mode: ToolOutputMode,
+    ) -> Arc<[Line<'static>]> {
+        let key = transcript_lines_key(width, app.state.transcript_generation(), output_mode);
+        let slot = match output_mode {
+            ToolOutputMode::Preview => &mut self.committed_preview,
+            ToolOutputMode::Full => &mut self.committed_full,
+        };
+        if let Some(committed) = slot
             && committed.key == key
         {
             return committed.lines.clone();
         }
 
-        let lines = shared_lines(committed_turn_lines(app, width, self));
-        self.committed = Some(CachedTranscriptLines {
+        let lines = shared_lines(committed_turn_lines(app, width, output_mode));
+        *slot = Some(CachedTranscriptLines {
             key,
             lines: lines.clone(),
         });
         #[cfg(test)]
         {
-            self.rebuild_count = self.rebuild_count.saturating_add(1);
+            match output_mode {
+                ToolOutputMode::Preview => {
+                    self.rebuild_count = self.rebuild_count.saturating_add(1);
+                }
+                ToolOutputMode::Full => {
+                    self.expanded_rebuild_count = self.expanded_rebuild_count.saturating_add(1);
+                }
+            }
         }
         lines
     }
 
     fn latest_assistant_lines(&mut self, app: &App, width: u16) -> Arc<[Line<'static>]> {
-        let key = transcript_lines_key(app, width, ToolOutputMode::Full, true);
+        if app.state.is_streaming && !app.state.streaming_parts.is_empty() {
+            return shared_lines(latest_assistant_streaming_lines(app, width, self));
+        }
+
+        let key = transcript_lines_key(
+            width,
+            app.state.transcript_generation(),
+            ToolOutputMode::Full,
+        );
         if let Some(latest) = &self.latest_assistant
             && latest.key == key
         {
             return latest.lines.clone();
         }
 
-        let lines = shared_lines(latest_assistant_transcript_lines(app, width, self));
+        let lines = shared_lines(latest_assistant_transcript_lines(app, width));
         self.latest_assistant = Some(CachedTranscriptLines {
             key,
             lines: lines.clone(),
@@ -102,23 +118,7 @@ impl TranscriptRenderCache {
     }
 
     fn full_session_lines(&mut self, app: &App, width: u16) -> Arc<[Line<'static>]> {
-        let key = transcript_lines_key(app, width, ToolOutputMode::Full, true);
-        if let Some(full) = &self.full_session
-            && full.key == key
-        {
-            return full.lines.clone();
-        }
-
-        let lines = shared_lines(full_session_transcript_lines(app, width, self));
-        self.full_session = Some(CachedTranscriptLines {
-            key,
-            lines: lines.clone(),
-        });
-        #[cfg(test)]
-        {
-            self.expanded_rebuild_count = self.expanded_rebuild_count.saturating_add(1);
-        }
-        lines
+        shared_lines(full_session_transcript_lines(app, width, self))
     }
 
     fn streaming_lines(
@@ -127,44 +127,22 @@ impl TranscriptRenderCache {
         width: u16,
         output_mode: ToolOutputMode,
     ) -> Arc<[Line<'static>]> {
-        let key = transcript_lines_key(app, width, output_mode, true);
-        if let Some(streaming) = &self.streaming
+        let key = transcript_lines_key(width, app.state.streaming_generation(), output_mode);
+        let slot = match output_mode {
+            ToolOutputMode::Preview => &mut self.streaming_preview,
+            ToolOutputMode::Full => &mut self.streaming_full,
+        };
+        if let Some(streaming) = slot
             && streaming.key == key
         {
             return streaming.lines.clone();
         }
 
         let lines = shared_lines(render_parts(&app.state.streaming_parts, width, output_mode));
-        self.streaming = Some(CachedTranscriptLines {
+        *slot = Some(CachedTranscriptLines {
             key,
             lines: lines.clone(),
         });
-        lines
-    }
-
-    fn turn_lines(
-        &mut self,
-        turn: &Turn,
-        width: u16,
-        output_mode: ToolOutputMode,
-    ) -> Arc<[Line<'static>]> {
-        let key = TurnLinesKey {
-            width,
-            output_mode,
-            fingerprint: turn_fingerprint(turn),
-        };
-        if let Some(lines) = self.turn_lines.get(&key) {
-            return lines.clone();
-        }
-
-        let lines = shared_lines(turn_lines_with_mode(turn, width, output_mode));
-        if self.turn_lines.len() >= TURN_CACHE_LIMIT
-            && let Some(expired_key) = self.turn_order.pop_front()
-        {
-            self.turn_lines.remove(&expired_key);
-        }
-        self.turn_order.push_back(key);
-        self.turn_lines.insert(key, lines.clone());
         lines
     }
 
@@ -224,20 +202,11 @@ fn normal_transcript_lines(
     shared_lines(lines)
 }
 
-fn committed_turn_lines(
-    app: &App,
-    width: u16,
-    cache: &mut TranscriptRenderCache,
-) -> Vec<Line<'static>> {
+fn committed_turn_lines(app: &App, width: u16, output_mode: ToolOutputMode) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
 
     for turn in &app.state.turns {
-        lines.extend(
-            cache
-                .turn_lines(turn, width, ToolOutputMode::Preview)
-                .iter()
-                .cloned(),
-        );
+        lines.extend(turn_lines_with_mode(turn, width, output_mode));
         lines.push(Line::default());
     }
 
@@ -267,7 +236,32 @@ fn turn_lines_with_mode(
     }
 }
 
-fn latest_assistant_transcript_lines(
+fn latest_assistant_transcript_lines(app: &App, width: u16) -> Vec<Line<'static>> {
+    let mut lines = transcript_mode_header(
+        "Transcript for the latest response",
+        "Showing latest assistant response • ctrl + n show more",
+        width,
+    );
+    lines.push(Line::default());
+
+    if let Some(turn) = app
+        .state
+        .turns
+        .iter()
+        .rev()
+        .find(|turn| turn.role == TurnRole::Assistant)
+    {
+        lines.extend(turn_lines_with_mode(turn, width, ToolOutputMode::Full));
+    } else {
+        lines.push(Line::from(Span::styled(
+            "No assistant transcript yet",
+            theme::muted_style(),
+        )));
+    }
+    lines
+}
+
+fn latest_assistant_streaming_lines(
     app: &App,
     width: u16,
     cache: &mut TranscriptRenderCache,
@@ -278,36 +272,12 @@ fn latest_assistant_transcript_lines(
         width,
     );
     lines.push(Line::default());
-
-    if app.state.is_streaming && !app.state.streaming_parts.is_empty() {
-        lines.extend(
-            cache
-                .streaming_lines(app, width, ToolOutputMode::Full)
-                .iter()
-                .cloned(),
-        );
-        return lines;
-    }
-
-    if let Some(turn) = app
-        .state
-        .turns
-        .iter()
-        .rev()
-        .find(|turn| turn.role == TurnRole::Assistant)
-    {
-        lines.extend(
-            cache
-                .turn_lines(turn, width, ToolOutputMode::Full)
-                .iter()
-                .cloned(),
-        );
-    } else {
-        lines.push(Line::from(Span::styled(
-            "No assistant transcript yet",
-            theme::muted_style(),
-        )));
-    }
+    lines.extend(
+        cache
+            .streaming_lines(app, width, ToolOutputMode::Full)
+            .iter()
+            .cloned(),
+    );
     lines
 }
 
@@ -323,15 +293,7 @@ fn full_session_transcript_lines(
     );
     lines.push(Line::default());
 
-    for turn in &app.state.turns {
-        lines.extend(
-            cache
-                .turn_lines(turn, width, ToolOutputMode::Full)
-                .iter()
-                .cloned(),
-        );
-        lines.push(Line::default());
-    }
+    lines.extend(cache.committed_full_lines(app, width).iter().cloned());
     if app.state.is_streaming {
         lines.extend(
             cache
@@ -397,64 +359,16 @@ fn push_blank_if_needed(lines: &mut Vec<Line<'static>>) {
     }
 }
 
-fn transcript_lines_key(
-    app: &App,
+const fn transcript_lines_key(
     width: u16,
+    generation: u64,
     output_mode: ToolOutputMode,
-    include_streaming: bool,
 ) -> TranscriptLinesKey {
     TranscriptLinesKey {
         width,
-        generation: app.state.transcript_generation(),
-        streaming_generation: if include_streaming && app.state.is_streaming {
-            app.state.streaming_generation()
-        } else {
-            0
-        },
-        is_streaming: include_streaming && app.state.is_streaming,
+        generation,
         output_mode,
     }
-}
-
-fn turn_fingerprint(turn: &Turn) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    role_fingerprint(turn.role).hash(&mut hasher);
-    turn.parts.len().hash(&mut hasher);
-    for part in &turn.parts {
-        match part {
-            TurnPart::Text(text) => {
-                0u8.hash(&mut hasher);
-                text.hash(&mut hasher);
-            }
-            TurnPart::Thinking(text) => {
-                1u8.hash(&mut hasher);
-                text.hash(&mut hasher);
-            }
-            TurnPart::Tool(tool) => {
-                2u8.hash(&mut hasher);
-                tool_fingerprint(tool, &mut hasher);
-            }
-        }
-    }
-    hasher.finish()
-}
-
-const fn role_fingerprint(role: TurnRole) -> u8 {
-    match role {
-        TurnRole::User => 0,
-        TurnRole::Assistant => 1,
-        TurnRole::System => 2,
-    }
-}
-
-fn tool_fingerprint(tool: &ToolCall, hasher: &mut DefaultHasher) {
-    tool.id.hash(hasher);
-    tool.name.hash(hasher);
-    tool.arguments.to_string().hash(hasher);
-    tool.input_summary.hash(hasher);
-    tool.status.hash(hasher);
-    tool.output_full.hash(hasher);
-    tool.duration_ms.hash(hasher);
 }
 
 #[cfg(test)]
@@ -475,6 +389,16 @@ mod tests {
             .iter()
             .map(|span| span.content.as_ref())
             .collect()
+    }
+
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "test helper accepts inline json! values for readable fixtures"
+    )]
+    fn finished_tool(id: &str, name: &str, input: serde_json::Value, output: &str) -> ToolCall {
+        let mut tool = ToolCall::running(id, name, &input);
+        tool.finish(ToolStatus::Done, output, None);
+        tool
     }
 
     #[tokio::test]
@@ -564,15 +488,12 @@ mod tests {
             role: TurnRole::Assistant,
             parts: vec![
                 TurnPart::Text("before".to_string()),
-                TurnPart::Tool(ToolCall {
-                    id: "tool-1".to_string(),
-                    name: "Bash".to_string(),
-                    arguments: serde_json::json!({ "command": "echo ok" }),
-                    input_summary: "echo ok".to_string(),
-                    status: ToolStatus::Done,
-                    output_full: Some("ok".to_string()),
-                    duration_ms: None,
-                }),
+                TurnPart::Tool(finished_tool(
+                    "tool-1",
+                    "Bash",
+                    serde_json::json!({ "command": "echo ok" }),
+                    "ok",
+                )),
                 TurnPart::Text("after".to_string()),
             ],
         };
@@ -606,24 +527,18 @@ mod tests {
         let turn = Turn {
             role: TurnRole::Assistant,
             parts: vec![
-                TurnPart::Tool(ToolCall {
-                    id: "tool-1".to_string(),
-                    name: "Bash".to_string(),
-                    arguments: serde_json::json!({ "command": "one" }),
-                    input_summary: "one".to_string(),
-                    status: ToolStatus::Done,
-                    output_full: Some("ok".to_string()),
-                    duration_ms: None,
-                }),
-                TurnPart::Tool(ToolCall {
-                    id: "tool-2".to_string(),
-                    name: "Bash".to_string(),
-                    arguments: serde_json::json!({ "command": "two" }),
-                    input_summary: "two".to_string(),
-                    status: ToolStatus::Done,
-                    output_full: Some("ok".to_string()),
-                    duration_ms: None,
-                }),
+                TurnPart::Tool(finished_tool(
+                    "tool-1",
+                    "Bash",
+                    serde_json::json!({ "command": "one" }),
+                    "ok",
+                )),
+                TurnPart::Tool(finished_tool(
+                    "tool-2",
+                    "Bash",
+                    serde_json::json!({ "command": "two" }),
+                    "ok",
+                )),
             ],
         };
 
@@ -653,7 +568,7 @@ mod tests {
         app.state.start_tool(
             "tool-1",
             "Bash",
-            serde_json::json!({ "command": "echo ok" }),
+            &serde_json::json!({ "command": "echo ok" }),
         );
         app.state.finish_tool("tool-1", "Bash", "ok", false, None);
         app.state.push_text_delta("after");
@@ -690,8 +605,11 @@ mod tests {
             .join("\n");
 
         app.state.push_user("run it");
-        app.state
-            .start_tool("tool-1", "Bash", serde_json::json!({ "command": "printf" }));
+        app.state.start_tool(
+            "tool-1",
+            "Bash",
+            &serde_json::json!({ "command": "printf" }),
+        );
         app.state
             .finish_tool("tool-1", "Bash", &output, false, None);
         app.state.commit_assistant();
@@ -760,7 +678,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn expanded_transcript_cache_reuses_lines_until_source_changes() {
+    async fn latest_transcript_cache_reuses_committed_lines_until_source_changes() {
         let mut app = App::new();
         let mut cache = TranscriptRenderCache::default();
 
@@ -774,7 +692,35 @@ mod tests {
 
         app.state.push_text_delta("streaming");
         let _ = transcript_lines(&app, 80, &mut cache);
+        assert_eq!(cache.expanded_rebuild_count(), 1);
+
+        app.state.commit_assistant();
+        let _ = transcript_lines(&app, 80, &mut cache);
         assert_eq!(cache.expanded_rebuild_count(), 2);
+    }
+
+    #[tokio::test]
+    async fn full_session_streaming_reuses_committed_full_lines() {
+        let mut app = App::new();
+        let mut cache = TranscriptRenderCache::default();
+
+        app.state.push_user("first prompt");
+        app.state.push_text_delta("first answer");
+        app.state.commit_assistant();
+        app.state.open_latest_assistant_transcript();
+        app.state.show_full_session_transcript();
+
+        let _ = transcript_lines(&app, 80, &mut cache);
+        assert_eq!(cache.expanded_rebuild_count(), 1);
+
+        app.state.push_text_delta("a");
+        let _ = transcript_lines(&app, 80, &mut cache);
+        assert_eq!(cache.expanded_rebuild_count(), 1);
+
+        app.state.push_text_delta("b");
+        let lines = transcript_lines(&app, 80, &mut cache);
+        assert_eq!(cache.expanded_rebuild_count(), 1);
+        assert!(rendered_text(&lines).contains("ab"));
     }
 
     #[test]

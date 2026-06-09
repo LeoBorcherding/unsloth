@@ -54,7 +54,7 @@ pub async fn run_agent_streaming(
     event_tx: mpsc::Sender<AgentEvent>,
     mut control_rx: mpsc::Receiver<AgentControl>,
 ) -> Result<AgentOutput> {
-    let run_cancel = install_active_run_cancel(agent);
+    let run_cancel = install_active_run_cancel(agent)?;
     let _active_run = ActiveRunGuard { agent };
     history::load_session_history(agent, &event_tx).await?;
 
@@ -210,10 +210,14 @@ pub async fn run_agent_streaming(
     Ok(output)
 }
 
-fn install_active_run_cancel(agent: &Agent) -> CancellationToken {
+fn install_active_run_cancel(agent: &Agent) -> Result<CancellationToken> {
     let run_cancel = CancellationToken::new();
-    *agent.active_run_cancel.lock() = Some(run_cancel.clone());
-    run_cancel
+    let mut active_run_cancel = agent.active_run_cancel.lock();
+    if active_run_cancel.is_some() {
+        return Err(CerseiError::AlreadyRunning);
+    }
+    *active_run_cancel = Some(run_cancel.clone());
+    Ok(run_cancel)
 }
 
 struct ActiveRunGuard<'a> {
@@ -513,6 +517,7 @@ mod tests {
             .system_prompt("base")
             .auto_compact(false)
             .build()
+            .await
             .expect("agent should build");
 
         run_agent(&agent, "analyze this repo")
@@ -541,6 +546,7 @@ mod tests {
             .max_turns(3)
             .auto_compact(false)
             .build()
+            .await
             .expect("agent should build");
 
         run_agent(&agent, "write a long answer")
@@ -570,6 +576,7 @@ mod tests {
             .append_system_prompt("appended instructions")
             .auto_compact(false)
             .build()
+            .await
             .expect("agent should build");
 
         run_agent(&agent, "hello")
@@ -592,13 +599,13 @@ mod tests {
         let result = Agent::builder()
             .provider(provider)
             .mcp_server(cersei_mcp::McpServerConfig::stdio("docs", "node", &[]))
-            .build();
+            .build_sync();
         let error = match result {
             Ok(_) => panic!("sync build should reject MCP config"),
             Err(error) => error,
         };
 
-        assert!(error.to_string().contains("build_async"));
+        assert!(error.to_string().contains("build().await"));
     }
 
     #[tokio::test]
@@ -608,6 +615,7 @@ mod tests {
             .provider(provider)
             .auto_compact(false)
             .build()
+            .await
             .expect("agent should build");
 
         agent.cancel();
@@ -619,12 +627,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn concurrent_runs_return_already_running() {
+        let provider = PendingProvider::default();
+        let agent = Arc::new(
+            Agent::builder()
+                .provider(provider.clone())
+                .auto_compact(false)
+                .build()
+                .await
+                .expect("agent should build"),
+        );
+        let running_agent = Arc::clone(&agent);
+        let first_run = tokio::spawn(async move { run_agent(&running_agent, "first").await });
+
+        for _ in 0..20 {
+            if provider.calls() > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        let second_run = run_agent(&agent, "second")
+            .await
+            .expect_err("second run should fail while the first run is active");
+        assert!(matches!(second_run, CerseiError::AlreadyRunning));
+
+        agent.cancel();
+        let first_result = tokio::time::timeout(Duration::from_millis(200), first_run)
+            .await
+            .expect("active cancel should unblock first run")
+            .expect("first run task should not panic");
+        assert!(matches!(first_result, Err(CerseiError::Cancelled)));
+    }
+
+    #[tokio::test]
     async fn closed_control_channel_cancels_provider_setup() {
         let provider = PendingProvider::default();
         let agent = Agent::builder()
             .provider(provider.clone())
             .auto_compact(false)
             .build()
+            .await
             .expect("agent should build");
         let (event_tx, _event_rx) = mpsc::channel(4);
         let (control_tx, mut control_rx) = mpsc::channel(1);
@@ -659,6 +702,7 @@ mod tests {
             .provider(provider)
             .auto_compact(false)
             .build()
+            .await
             .expect("agent should build");
         let (event_tx, _event_rx) = mpsc::channel(4);
         let (_stream_tx, stream_rx) = mpsc::channel(1);

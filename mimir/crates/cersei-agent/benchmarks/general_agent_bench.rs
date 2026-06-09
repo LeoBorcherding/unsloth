@@ -1,7 +1,7 @@
 //! General Agent Framework Benchmark — Cersei harness
 //!
 //! Five axes:
-//!   1. Instantiation (μs) — Agent::builder().build()
+//!   1. Instantiation (μs) — Agent::builder().build_sync()
 //!   2. Per-agent memory (bytes) — jemalloc allocated delta over N instantiations
 //!   3. Max concurrent agents — spawn N tasks, first-tool-call latency p99, process RSS
 //!   4. Graph memory recall under load — Cersei-only
@@ -361,7 +361,7 @@ fn build_agent() -> Agent {
         .tools(vec![Box::new(EchoTool) as Box<dyn Tool>])
         .permission_policy(AllowAll)
         .max_turns(1)
-        .build()
+        .build_sync()
         .expect("agent build")
 }
 

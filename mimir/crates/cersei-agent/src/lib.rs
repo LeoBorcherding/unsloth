@@ -413,25 +413,9 @@ impl AgentBuilder {
     ///
     /// # Errors
     ///
-    /// Returns an error when no provider is configured or when MCP servers are
-    /// configured for the synchronous build path.
-    pub fn build(self) -> cersei_types::Result<Agent> {
-        if !self.mcp_servers.is_empty() {
-            return Err(CerseiError::Config(
-                "MCP servers require AgentBuilder::build_async()".to_string(),
-            ));
-        }
-
-        self.build_with_mcp(None)
-    }
-
-    /// Builds an agent and connects asynchronous integrations.
-    ///
-    /// # Errors
-    ///
     /// Returns an error when no provider is configured or when MCP connection
     /// setup fails.
-    pub async fn build_async(mut self) -> cersei_types::Result<Agent> {
+    pub async fn build(mut self) -> cersei_types::Result<Agent> {
         let mcp_manager = if self.mcp_servers.is_empty() {
             None
         } else {
@@ -446,6 +430,22 @@ impl AgentBuilder {
         };
 
         self.build_with_mcp(mcp_manager)
+    }
+
+    /// Builds an agent without asynchronous integrations.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when no provider is configured or when MCP servers are
+    /// configured for this synchronous path.
+    pub fn build_sync(self) -> cersei_types::Result<Agent> {
+        if !self.mcp_servers.is_empty() {
+            return Err(CerseiError::Config(
+                "MCP servers require AgentBuilder::build().await".to_string(),
+            ));
+        }
+
+        self.build_with_mcp(None)
     }
 
     fn build_with_mcp(
@@ -510,7 +510,7 @@ impl AgentBuilder {
     ///
     /// Returns any build or run error produced by the configured agent.
     pub async fn run_with(self, prompt: &str) -> cersei_types::Result<AgentOutput> {
-        self.build_async().await?.run(prompt).await
+        self.build().await?.run(prompt).await
     }
 }
 

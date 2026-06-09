@@ -489,6 +489,9 @@ pub enum CerseiError {
     #[error("Cancelled")]
     Cancelled,
 
+    #[error("Agent is already running")]
+    AlreadyRunning,
+
     #[error("Configuration error: {0}")]
     Config(String),
 

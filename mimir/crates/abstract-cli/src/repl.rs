@@ -216,7 +216,9 @@ pub async fn run_repl(
                                     Some(msgs),
                                     None,
                                     None,
-                                ) {
+                                )
+                                .await
+                                {
                                     Ok((new_agent, resolved)) => {
                                         agent = Arc::new(new_agent);
                                         current_model = format!(
@@ -318,7 +320,6 @@ async fn run_agent_streaming(
             } => {
                 renderer.tool_end(&name, &result, is_error, duration);
             }
-            AgentEvent::PermissionRequired(_request) => {}
             AgentEvent::CostUpdate {
                 cumulative_cost,
                 input_tokens,

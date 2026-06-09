@@ -397,7 +397,8 @@ async fn main() -> anyhow::Result<()> {
                 print!("{}", t);
             }
         })
-        .build()?;
+        .build()
+        .await?;
 
     let output = agent
         .run("Analyze this project's structure and give me a summary.")

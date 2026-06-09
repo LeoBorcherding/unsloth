@@ -15,6 +15,11 @@ use super::super::{
     },
     theme,
 };
+use super::formatting::{
+    DiffLineKind, classify_diff_line, diff_continuation_indent, first_diff_path,
+    looks_like_unified_diff, normalize_tool_output_line, parse_numbered_line,
+    tool_body_continuation_indent,
+};
 
 const ASSISTANT_CONTINUATION_MARKER: &str = "  ";
 const TOOL_HEADER_PREFIX: &str = "● ";
@@ -23,7 +28,6 @@ const TOOL_BODY_PREFIX: &str = "  │ ";
 const TOOL_FOOTER_PREFIX: &str = "  └ ";
 const TOOL_LEAD_RESERVED_COLS: u16 = 2;
 const TOOL_BODY_RESERVED_COLS: u16 = 4;
-const TAB_REPLACEMENT: &str = "    ";
 
 // The normal transcript must stay compact; full transcript mode can be large,
 // but still needs a hard cap so pathological tool output does not stall draws.
@@ -48,16 +52,6 @@ enum ToolKind {
     FileSearch,
     Web,
     Generic,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DiffLineKind {
-    Header,
-    Hunk,
-    Insert,
-    Delete,
-    Context,
-    Plain,
 }
 
 struct ToolHeading {
@@ -126,7 +120,7 @@ fn source_text(tool: &ToolCall, kind: ToolKind) -> String {
     let output = tool.output_full().unwrap_or_default();
     if kind == ToolKind::FileChange
         && is_apply_patch_tool(&tool.name)
-        && let Some(patch) = patch_argument(tool)
+        && let Some(patch) = tool.input.patch.as_deref()
     {
         if output.trim().is_empty() {
             return patch.to_string();
@@ -318,10 +312,10 @@ fn tool_lead_lines(content: &str, width: u16) -> Vec<Line<'static>> {
             continue;
         }
 
+        let continuation_indent = tool_body_continuation_indent(&normalized);
         let wrapped = wrap::adaptive_wrap_line(
             &Line::from(Span::styled(normalized, theme::body_style())),
-            &WrapOptions::new(content_width)
-                .subsequent_indent(" ".repeat(tool_body_continuation_indent(source_line))),
+            &WrapOptions::new(content_width).subsequent_indent(" ".repeat(continuation_indent)),
         );
         for wrapped_line in wrapped {
             lines.push(prefixed_line(Span::raw(TOOL_LEAD_PREFIX), wrapped_line));
@@ -375,62 +369,8 @@ fn prefixed_line(prefix: Span<'static>, mut line: Line<'static>) -> Line<'static
     Line::from(spans).style(theme::body_style())
 }
 
-fn normalize_tool_output_line(line: &str) -> String {
-    line.replace('\t', TAB_REPLACEMENT)
-}
-
-fn parse_numbered_line(line: &str) -> Option<(String, String)> {
-    let bytes = line.as_bytes();
-    let mut index = 0usize;
-    while bytes.get(index).is_some_and(u8::is_ascii_whitespace) {
-        if bytes[index] != b' ' {
-            return None;
-        }
-        index = index.saturating_add(1);
-    }
-
-    let digit_start = index;
-    while bytes.get(index).is_some_and(u8::is_ascii_digit) {
-        index = index.saturating_add(1);
-    }
-    if index == digit_start {
-        return None;
-    }
-
-    let separator_start = index;
-    while bytes.get(index).is_some_and(|byte| *byte == b' ') {
-        index = index.saturating_add(1);
-    }
-    if index.saturating_sub(separator_start) < 2 {
-        return None;
-    }
-
-    Some((line[..index].to_string(), line[index..].to_string()))
-}
-
-fn tool_body_continuation_indent(line: &str) -> usize {
-    numbered_line_gutter_width(line).unwrap_or_else(|| leading_ascii_space_width(line))
-}
-
-fn diff_continuation_indent(line: &str) -> usize {
-    match classify_diff_line(line) {
-        DiffLineKind::Insert | DiffLineKind::Delete | DiffLineKind::Context => 1,
-        DiffLineKind::Header | DiffLineKind::Hunk | DiffLineKind::Plain => {
-            leading_ascii_space_width(line)
-        }
-    }
-}
-
-fn numbered_line_gutter_width(line: &str) -> Option<usize> {
-    parse_numbered_line(line).map(|(gutter, _)| gutter.chars().count())
-}
-
-fn leading_ascii_space_width(line: &str) -> usize {
-    line.bytes().take_while(|byte| *byte == b' ').count()
-}
-
 fn tool_truncation_line() -> Line<'static> {
-    tool_footer_line("ctrl+t to see the full output")
+    tool_footer_line("full output available in expanded transcript")
 }
 
 fn tool_clipped_line() -> Line<'static> {
@@ -508,10 +448,10 @@ fn tool_presentation(tool: &ToolCall, kind: ToolKind) -> ToolPresentation {
 }
 
 fn non_empty_summary(tool: &ToolCall) -> Option<String> {
-    if tool.input_summary.is_empty() {
+    if tool.input.summary.is_empty() {
         None
     } else {
-        Some(tool.input_summary.clone())
+        Some(tool.input.summary.clone())
     }
 }
 
@@ -531,9 +471,7 @@ fn web_heading(tool: &ToolCall) -> ToolHeading {
             } else {
                 "Fetched URL".to_string()
             },
-            inline_summary: string_argument(tool, "url")
-                .map(ToOwned::to_owned)
-                .or_else(|| non_empty_summary(tool)),
+            inline_summary: tool.input.url.clone().or_else(|| non_empty_summary(tool)),
         },
         "websearch" | "exasearch" => ToolHeading {
             title: web_search_title(tool),
@@ -552,7 +490,9 @@ fn web_search_title(tool: &ToolCall) -> String {
     } else {
         "Searched web for"
     };
-    string_argument(tool, "query")
+    tool.input
+        .query
+        .as_deref()
         .map_or_else(|| verb.to_string(), |query| format!("{verb} \"{query}\""))
 }
 
@@ -561,7 +501,12 @@ fn file_search_title(tool: &ToolCall) -> String {
         return glob_title(tool);
     }
 
-    let summary = search_query(tool, &["pattern", "query"]);
+    let summary = tool
+        .input
+        .pattern
+        .clone()
+        .or_else(|| tool.input.query.clone())
+        .or_else(|| non_empty_summary(tool));
     let verb = if tool.status == ToolStatus::Running {
         "Searching"
     } else if tool_output_says_no_matches(tool) {
@@ -576,7 +521,11 @@ fn file_search_title(tool: &ToolCall) -> String {
 }
 
 fn glob_title(tool: &ToolCall) -> String {
-    let pattern = search_query(tool, &["pattern"]);
+    let pattern = tool
+        .input
+        .pattern
+        .clone()
+        .or_else(|| non_empty_summary(tool));
     let title = if tool.status == ToolStatus::Running {
         "Matching files for"
     } else if tool_output_says_no_matches(tool) {
@@ -621,8 +570,8 @@ fn numbered_output_range(output: &str) -> Option<(usize, usize)> {
 }
 
 fn argument_line_range(tool: &ToolCall) -> Option<(usize, usize)> {
-    let offset = usize_argument(tool, "offset")?;
-    let limit = usize_argument(tool, "limit")?;
+    let offset = tool.input.offset?;
+    let limit = tool.input.limit?;
     if limit == 0 {
         return None;
     }
@@ -631,13 +580,10 @@ fn argument_line_range(tool: &ToolCall) -> Option<(usize, usize)> {
 }
 
 fn file_change_lead(tool: &ToolCall) -> Option<String> {
-    if is_apply_patch_tool(&tool.name)
-        && let Some(patch) = patch_argument(tool)
-    {
-        let paths = patch_paths(patch);
-        return match paths.len() {
+    if is_apply_patch_tool(&tool.name) && tool.input.patch.is_some() {
+        return match tool.input.patch_paths.len() {
             0 => non_empty_summary(tool),
-            1 => paths.into_iter().next(),
+            1 => tool.input.patch_paths.first().cloned(),
             len => Some(format!("{len} files")),
         };
     }
@@ -645,61 +591,16 @@ fn file_change_lead(tool: &ToolCall) -> Option<String> {
     tool_path(tool).map(ToOwned::to_owned)
 }
 
-fn patch_paths(patch: &str) -> Vec<String> {
-    let mut paths = Vec::new();
-    for line in patch.lines() {
-        let Some(file_path) = patch_path_from_line(line) else {
-            continue;
-        };
-        if !paths.iter().any(|existing| existing == &file_path) {
-            paths.push(file_path);
-        }
-    }
-    paths
-}
-
-fn patch_path_from_line(line: &str) -> Option<String> {
-    let path = line
-        .strip_prefix("+++ ")
-        .or_else(|| line.strip_prefix("--- "))
-        .or_else(|| line.strip_prefix("*** Update File: "))
-        .or_else(|| line.strip_prefix("*** Add File: "))
-        .or_else(|| line.strip_prefix("*** Delete File: "))?;
-    let path = clean_diff_path(path);
-    (!path.is_empty() && path != "/dev/null").then(|| path.to_string())
-}
-
 fn file_search_lead(tool: &ToolCall) -> Option<String> {
     let mut parts = Vec::new();
-    if let Some(path) = string_argument(tool, "path") {
+    if let Some(path) = tool.input.search_path.as_deref() {
         parts.push(format!("in {path}"));
     }
-    if let Some(glob) = string_argument(tool, "glob") {
+    if let Some(glob) = tool.input.glob.as_deref() {
         parts.push(glob.to_string());
     }
 
     (!parts.is_empty()).then(|| parts.join(" • "))
-}
-
-fn string_argument<'a>(tool: &'a ToolCall, key: &str) -> Option<&'a str> {
-    tool.arguments
-        .get(key)
-        .and_then(|value| value.as_str())
-        .filter(|value| !value.is_empty())
-}
-
-fn search_query(tool: &ToolCall, keys: &[&str]) -> Option<String> {
-    keys.iter()
-        .find_map(|key| string_argument(tool, key))
-        .map(ToOwned::to_owned)
-        .or_else(|| non_empty_summary(tool))
-}
-
-fn usize_argument(tool: &ToolCall, key: &str) -> Option<usize> {
-    tool.arguments
-        .get(key)
-        .and_then(serde_json::Value::as_u64)
-        .and_then(|value| usize::try_from(value).ok())
 }
 
 fn is_glob_tool(name: &str) -> bool {
@@ -718,16 +619,11 @@ fn is_apply_patch_tool(name: &str) -> bool {
     )
 }
 
-fn patch_argument(tool: &ToolCall) -> Option<&str> {
-    tool.arguments.get("patch").and_then(|value| value.as_str())
-}
-
 fn tool_path(tool: &ToolCall) -> Option<&str> {
-    tool.arguments
-        .get("file_path")
-        .or_else(|| tool.arguments.get("path"))
-        .and_then(|value| value.as_str())
-        .or_else(|| (!tool.input_summary.is_empty()).then_some(tool.input_summary.as_str()))
+    tool.input
+        .path
+        .as_deref()
+        .or_else(|| (!tool.input.summary.is_empty()).then_some(tool.input.summary.as_str()))
 }
 
 fn diff_language(tool: &ToolCall, content: &str) -> Option<String> {
@@ -737,63 +633,8 @@ fn diff_language(tool: &ToolCall, content: &str) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
-fn first_diff_path(content: &str) -> Option<&str> {
-    content.lines().find_map(|line| {
-        line.strip_prefix("+++ ")
-            .or_else(|| line.strip_prefix("--- "))
-            .map(clean_diff_path)
-            .filter(|path| !path.is_empty() && *path != "/dev/null")
-    })
-}
-
-fn clean_diff_path(path: &str) -> &str {
-    let path = path.split('\t').next().unwrap_or(path);
-    path.strip_prefix("b/")
-        .or_else(|| path.strip_prefix("a/"))
-        .unwrap_or(path)
-}
-
 fn lang_for_path(path: &str) -> Option<&str> {
     Path::new(path).extension()?.to_str()
-}
-
-fn looks_like_unified_diff(content: &str) -> bool {
-    let mut has_hunk = false;
-    let mut has_change = false;
-    for line in content.lines().take(80) {
-        let trimmed = line.trim_start();
-        has_hunk |= trimmed.starts_with("@@ ");
-        has_change |= (trimmed.starts_with('+') && !trimmed.starts_with("+++"))
-            || (trimmed.starts_with('-') && !trimmed.starts_with("---"));
-        if has_hunk && has_change {
-            return true;
-        }
-    }
-    false
-}
-
-fn classify_diff_line(line: &str) -> DiffLineKind {
-    let trimmed = line.trim_start();
-    if trimmed.starts_with("@@") {
-        return DiffLineKind::Hunk;
-    }
-    if trimmed.starts_with("diff ")
-        || trimmed.starts_with("index ")
-        || trimmed.starts_with("+++")
-        || trimmed.starts_with("---")
-    {
-        return DiffLineKind::Header;
-    }
-    if trimmed.starts_with('+') {
-        return DiffLineKind::Insert;
-    }
-    if trimmed.starts_with('-') {
-        return DiffLineKind::Delete;
-    }
-    if line.starts_with(' ') {
-        return DiffLineKind::Context;
-    }
-    DiffLineKind::Plain
 }
 
 #[cfg(test)]
@@ -809,24 +650,32 @@ mod tests {
             .collect()
     }
 
-    fn tool(name: &str, input_summary: &str, output: Option<&str>) -> ToolCall {
-        ToolCall {
-            id: "tool-1".to_string(),
-            name: name.to_string(),
-            arguments: serde_json::Value::Null,
-            input_summary: input_summary.to_string(),
-            status: ToolStatus::Done,
-            output_full: output.map(ToOwned::to_owned),
-            duration_ms: None,
+    fn tool(name: &str, summary: &str, output: Option<&str>) -> ToolCall {
+        let input = if summary.is_empty() {
+            serde_json::Value::Null
+        } else {
+            json!({ "command": summary })
+        };
+        tool_with_input(name, input, output)
+    }
+
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "test helper accepts inline json! values for readable fixtures"
+    )]
+    fn tool_with_input(name: &str, input: serde_json::Value, output: Option<&str>) -> ToolCall {
+        let mut tool = ToolCall::running("tool-1", name, &input);
+        tool.status = ToolStatus::Done;
+        if let Some(output) = output {
+            tool.output_full = Some(output.to_string());
         }
+        tool
     }
 
     #[test]
     fn tool_status_block_uses_mimir_header_and_body() {
-        let tool = ToolCall {
-            duration_ms: Some(12),
-            ..tool("Bash", "cargo test", Some("ok"))
-        };
+        let mut tool = tool("Bash", "cargo test", Some("ok"));
+        tool.duration_ms = Some(12);
 
         let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
             .iter()
@@ -841,10 +690,11 @@ mod tests {
 
     #[test]
     fn read_output_uses_muted_line_gutter_and_highlighted_code() {
-        let tool = ToolCall {
-            arguments: json!({ "file_path": "src/lib.rs" }),
-            ..tool("Read", "src/lib.rs", Some("7  fn main() {}"))
-        };
+        let tool = tool_with_input(
+            "Read",
+            json!({ "file_path": "src/lib.rs" }),
+            Some("7  fn main() {}"),
+        );
 
         let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
         let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
@@ -864,14 +714,15 @@ mod tests {
 
     #[test]
     fn read_lead_uses_offset_and_limit_range_when_output_has_no_numbers() {
-        let tool = ToolCall {
-            arguments: json!({
+        let tool = tool_with_input(
+            "Read",
+            json!({
                 "file_path": "pyproject.toml",
                 "offset": 0,
                 "limit": 120
             }),
-            ..tool("Read", "pyproject.toml", None)
-        };
+            None,
+        );
 
         let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
             .iter()
@@ -884,14 +735,15 @@ mod tests {
 
     #[test]
     fn read_lead_uses_one_based_nonzero_offset_range() {
-        let tool = ToolCall {
-            arguments: json!({
+        let tool = tool_with_input(
+            "Read",
+            json!({
                 "file_path": "src/lib.rs",
                 "offset": 10,
                 "limit": 20
             }),
-            ..tool("Read", "src/lib.rs", None)
-        };
+            None,
+        );
 
         let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
             .iter()
@@ -903,10 +755,7 @@ mod tests {
 
     #[test]
     fn read_lead_keeps_path_only_without_range_data() {
-        let tool = ToolCall {
-            arguments: json!({ "file_path": "src/lib.rs" }),
-            ..tool("Read", "src/lib.rs", None)
-        };
+        let tool = tool_with_input("Read", json!({ "file_path": "src/lib.rs" }), None);
 
         let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
             .iter()
@@ -918,14 +767,11 @@ mod tests {
 
     #[test]
     fn numbered_read_output_wraps_under_content_column() {
-        let tool = ToolCall {
-            arguments: json!({ "file_path": "src/lib.rs" }),
-            ..tool(
-                "Read",
-                "src/lib.rs",
-                Some("7  a very long line that wraps cleanly"),
-            )
-        };
+        let tool = tool_with_input(
+            "Read",
+            json!({ "file_path": "src/lib.rs" }),
+            Some("7  a very long line that wraps cleanly"),
+        );
 
         let rendered = tool_lines(&tool, 24, ToolOutputMode::Preview)
             .iter()
@@ -940,10 +786,7 @@ mod tests {
     #[test]
     fn edit_output_uses_diff_styles() {
         let diff = "The file src/main.rs has been updated.\n--- old\n+++ new\n@@ -1 +1 @@\n-removed\n+added";
-        let tool = ToolCall {
-            arguments: json!({ "file_path": "src/main.rs" }),
-            ..tool("Edit", "src/main.rs", Some(diff))
-        };
+        let tool = tool_with_input("Edit", json!({ "file_path": "src/main.rs" }), Some(diff));
 
         let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
         let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
@@ -963,15 +806,13 @@ mod tests {
 
     #[test]
     fn apply_patch_renders_patch_argument_as_diff() {
-        let tool = ToolCall {
-            name: "ApplyPatch".to_string(),
-            arguments: json!({
+        let tool = tool_with_input(
+            "ApplyPatch",
+            json!({
                 "patch": "--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-old\n+new\n"
             }),
-            input_summary: "README.md".to_string(),
-            output_full: Some("Patch applied to 1 file(s):\n  README.md".to_string()),
-            ..tool("ApplyPatch", "README.md", None)
-        };
+            Some("Patch applied to 1 file(s):\n  README.md"),
+        );
 
         let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
             .iter()
@@ -985,14 +826,13 @@ mod tests {
 
     #[test]
     fn apply_patch_lead_is_plural_for_multi_file_patch() {
-        let tool = ToolCall {
-            name: "ApplyPatch".to_string(),
-            arguments: json!({
+        let tool = tool_with_input(
+            "ApplyPatch",
+            json!({
                 "patch": "--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-old\n+new\n--- a/Cargo.toml\n+++ b/Cargo.toml\n@@ -1 +1 @@\n-old\n+new\n"
             }),
-            output_full: Some("Patch applied to 2 file(s):\n  README.md\n  Cargo.toml".to_string()),
-            ..tool("ApplyPatch", "", None)
-        };
+            Some("Patch applied to 2 file(s):\n  README.md\n  Cargo.toml"),
+        );
 
         let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
             .iter()
@@ -1029,16 +869,17 @@ mod tests {
         assert!(
             rendered
                 .iter()
-                .any(|line| line.contains("ctrl+t to see the full output"))
+                .any(|line| line.contains("full output available in expanded transcript"))
         );
     }
 
     #[test]
     fn grep_no_matches_uses_no_matches_heading() {
-        let tool = ToolCall {
-            arguments: json!({ "pattern": "auto dream" }),
-            ..tool("Grep", "auto dream", Some("No matches found."))
-        };
+        let tool = tool_with_input(
+            "Grep",
+            json!({ "pattern": "auto dream" }),
+            Some("No matches found."),
+        );
 
         let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
             .iter()
@@ -1084,14 +925,15 @@ mod tests {
 
     #[test]
     fn grep_search_lead_shows_path_and_glob_metadata() {
-        let tool = ToolCall {
-            arguments: json!({
+        let tool = tool_with_input(
+            "Grep",
+            json!({
                 "pattern": "AutoDream",
                 "path": "crates",
                 "glob": "*.rs"
             }),
-            ..tool("Grep", "AutoDream", Some("crates/x.rs:10:AutoDream"))
-        };
+            Some("crates/x.rs:10:AutoDream"),
+        );
 
         let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
             .iter()
@@ -1104,10 +946,11 @@ mod tests {
 
     #[test]
     fn glob_header_describes_pattern_matching() {
-        let tool = ToolCall {
-            arguments: json!({ "pattern": "**/*.rs" }),
-            ..tool("Glob", "**/*.rs", Some("No files matched the pattern."))
-        };
+        let tool = tool_with_input(
+            "Glob",
+            json!({ "pattern": "**/*.rs" }),
+            Some("No files matched the pattern."),
+        );
 
         let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
             .iter()
@@ -1120,14 +963,12 @@ mod tests {
 
     #[test]
     fn web_tools_get_specific_titles() {
-        let fetch = ToolCall {
-            arguments: json!({ "url": "https://example.com" }),
-            ..tool("WebFetch", "https://example.com", Some("Example"))
-        };
-        let search = ToolCall {
-            arguments: json!({ "query": "rust tui" }),
-            ..tool("WebSearch", "rust tui", Some("result"))
-        };
+        let fetch = tool_with_input(
+            "WebFetch",
+            json!({ "url": "https://example.com" }),
+            Some("Example"),
+        );
+        let search = tool_with_input("WebSearch", json!({ "query": "rust tui" }), Some("result"));
 
         let fetch_rendered = tool_lines(&fetch, 80, ToolOutputMode::Preview)
             .iter()
@@ -1154,7 +995,7 @@ mod tests {
         assert!(
             rendered
                 .iter()
-                .any(|line| line.contains("ctrl+t to see the full output"))
+                .any(|line| line.contains("full output available in expanded transcript"))
         );
     }
 

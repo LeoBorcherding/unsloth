@@ -139,7 +139,8 @@ async fn main() -> anyhow::Result<()> {
         .system_prompt("You are a helpful assistant. Use tools when needed.")
         .max_turns(5)
         .permission_policy(AllowAll)
-        .build()?;
+        .build()
+        .await?;
 
     let output = agent
         .run("Look up the 'project' and 'version' keys, then count the words in the combined result.")

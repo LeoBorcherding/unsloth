@@ -20,7 +20,8 @@ async fn main() -> anyhow::Result<()> {
         .max_turns(5)
         .permission_policy(AllowAll)
         .working_dir(".")
-        .build()?;
+        .build()
+        .await?;
 
     let agent = std::sync::Arc::new(agent);
     let start = Instant::now();

@@ -152,7 +152,7 @@ impl Tool for AgentTool {
             builder = builder.model(model);
         }
 
-        let agent = match builder.build() {
+        let agent = match builder.build().await {
             Ok(a) => a,
             Err(e) => return ToolResult::error(format!("Failed to build sub-agent: {}", e)),
         };

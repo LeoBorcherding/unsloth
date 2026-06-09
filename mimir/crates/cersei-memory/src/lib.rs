@@ -274,6 +274,14 @@ impl JsonlMemory {
         target_session_id: &str,
         leaf_id: Option<&str>,
     ) -> Result<()> {
+        if tokio::fs::try_exists(self.session_path(target_session_id)).await?
+            || self.persisted.lock().contains_key(target_session_id)
+        {
+            return Err(CerseiError::Config(format!(
+                "Target session '{target_session_id}' already exists"
+            )));
+        }
+
         let loaded = self.load_tree(source_session_id).await?;
         let active_path = loaded.active_path_entries(leaf_id)?;
         let active_path_len = active_path.len();
@@ -496,6 +504,7 @@ impl Memory for JsonlMemory {
         if path.exists() {
             tokio::fs::remove_file(&path).await?;
         }
+        self.persisted.lock().remove(session_id);
         Ok(())
     }
 }
@@ -1078,6 +1087,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn create_branched_session_rejects_existing_target_session() {
+        let temp = tempfile::tempdir().unwrap();
+        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+
+        memory
+            .append_message("source", Message::user("root"), None)
+            .await
+            .unwrap();
+        memory
+            .append_message("target", Message::user("existing"), None)
+            .await
+            .unwrap();
+
+        let error = memory
+            .create_branched_session("source", "target", None)
+            .await
+            .expect_err("branch target collision should be rejected");
+
+        assert!(error.to_string().contains("already exists"));
+        let messages = memory.load("target").await.unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].get_all_text(), "existing");
+    }
+
+    #[tokio::test]
     async fn missing_active_leaf_returns_error() {
         let temp = tempfile::tempdir().unwrap();
         let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
@@ -1093,6 +1127,79 @@ mod tests {
             .expect_err("missing leaf should not silently produce an empty branch");
 
         assert!(error.to_string().contains("missing-leaf"));
+    }
+
+    #[tokio::test]
+    async fn parent_cycle_returns_error() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("session-a.jsonl");
+        let content = [
+            json!({
+                "type": "session",
+                "version": TREE_SESSION_VERSION,
+                "id": "session-a",
+                "timestamp": "2026-06-02T08:23:48.917Z",
+                "cwd": "/workspace/app"
+            }),
+            json!({
+                "type": "message",
+                "id": "a",
+                "parentId": "b",
+                "timestamp": "2026-06-02T08:23:49.000Z",
+                "message": Message::user("a")
+            }),
+            json!({
+                "type": "message",
+                "id": "b",
+                "parentId": "a",
+                "timestamp": "2026-06-02T08:23:50.000Z",
+                "message": Message::assistant("b")
+            }),
+        ]
+        .into_iter()
+        .map(|value| value.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+        tokio::fs::write(&path, format!("{content}\n"))
+            .await
+            .unwrap();
+
+        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let error = memory
+            .set_active_leaf("session-a", Some("a"))
+            .await
+            .expect_err("parent cycles should be rejected");
+
+        assert!(error.to_string().contains("parent cycle"));
+    }
+
+    #[tokio::test]
+    async fn delete_clears_cached_active_leaf() {
+        let temp = tempfile::tempdir().unwrap();
+        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+
+        memory
+            .append_message("session-a", Message::user("root"), None)
+            .await
+            .unwrap();
+        let old_leaf = memory
+            .append_message("session-a", Message::assistant("old"), None)
+            .await
+            .unwrap();
+        memory
+            .set_active_leaf("session-a", Some(&old_leaf))
+            .await
+            .unwrap();
+        memory.delete("session-a").await.unwrap();
+        memory
+            .append_message("session-a", Message::user("new root"), None)
+            .await
+            .unwrap();
+
+        let messages = memory.load("session-a").await.unwrap();
+
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].get_all_text(), "new root");
     }
 
     #[tokio::test]

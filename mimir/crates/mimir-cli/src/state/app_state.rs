@@ -84,7 +84,7 @@ impl AppState {
             AgentEvent::TextDelta(text) => self.push_text_delta(&text),
             AgentEvent::ThinkingDelta(text) => self.push_thinking_delta(&text),
             AgentEvent::ToolStart { name, id, input } => {
-                self.start_tool(id, name, input);
+                self.start_tool(id, name, &input);
             }
             AgentEvent::ToolEnd {
                 name,
@@ -154,7 +154,12 @@ impl AppState {
         self.dirty = true;
     }
 
-    pub fn start_tool(&mut self, id: impl Into<String>, name: impl Into<String>, arguments: Value) {
+    pub fn start_tool(
+        &mut self,
+        id: impl Into<String>,
+        name: impl Into<String>,
+        arguments: &Value,
+    ) {
         if !self.is_streaming {
             self.begin_stream();
         }
@@ -187,7 +192,7 @@ impl AppState {
             if !self.is_streaming {
                 self.begin_stream();
             }
-            let mut tool = ToolCall::running(id, name, Value::Null);
+            let mut tool = ToolCall::running(id, name, &Value::Null);
             tool.finish(status, result, duration_ms);
             self.streaming_parts.push(TurnPart::Tool(tool));
         }
@@ -552,7 +557,7 @@ mod tests {
         state.start_tool(
             "tool-1",
             "Read",
-            serde_json::json!({ "file_path": "src/main.rs" }),
+            &serde_json::json!({ "file_path": "src/main.rs" }),
         );
         state.finish_tool(
             "tool-1",
@@ -577,7 +582,7 @@ mod tests {
         state.start_tool(
             "tool-1",
             "Bash",
-            serde_json::json!({ "command": "echo ok" }),
+            &serde_json::json!({ "command": "echo ok" }),
         );
         state.finish_tool("tool-1", "Bash", "ok", false, None);
         state.push_text_delta("after");
@@ -690,7 +695,7 @@ mod tests {
         assert_eq!(state.turns[0].parts.len(), 3);
         assert!(matches!(state.turns[0].parts[0], TurnPart::Text(_)));
         let tool = tool_part(&state.turns[0].parts[1]);
-        assert_eq!(tool.input_summary, "echo ok");
+        assert_eq!(tool.input.summary, "echo ok");
         assert_eq!(tool.status, ToolStatus::Done);
         assert_eq!(tool.output_full(), Some("ok"));
         assert!(matches!(state.turns[0].parts[2], TurnPart::Text(_)));

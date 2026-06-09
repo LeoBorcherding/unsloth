@@ -652,9 +652,10 @@ Then verify the Python file is valid by running `python3 -c "import ast; ast.par
     let agent = if use_mock {
         builder
             .provider(MockCodingProvider::new(&ws_path))
-            .build()?
+            .build()
+            .await?
     } else {
-        builder.provider(resolve_provider()?).build()?
+        builder.provider(resolve_provider()?).build().await?
     };
 
     let output = agent.run(prompt).await?;

@@ -155,7 +155,8 @@ async fn main() -> anyhow::Result<()> {
         .hook(CostGuard { max_usd: 1.0 })
         .hook(AuditLogger::new())
         .hook(ToolBlocker::new(&["Write"])) // Block file writing
-        .build()?;
+        .build()
+        .await?;
 
     let output = agent
         .run("List all files in the current directory.")

@@ -49,7 +49,8 @@ async fn main() -> anyhow::Result<()> {
                 }
             },
         ))
-        .build()?;
+        .build()
+        .await?;
 
     // Spawn listener 1: Dashboard summary
     if let Some(mut rx) = agent.subscribe() {

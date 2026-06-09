@@ -3,7 +3,6 @@ use std::collections::HashMap;
 use cersei::prelude::{ContentBlock, Message, Role};
 use serde_json::Value;
 
-pub(crate) const TOOL_OUTPUT_PREVIEW_CHARS: usize = 200;
 const TOOL_INPUT_PREVIEW_CHARS: usize = 80;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -13,6 +12,10 @@ pub struct Turn {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "transcript state keeps tool calls inline for straightforward mutation and matching"
+)]
 pub enum TurnPart {
     Text(String),
     Thinking(String),
@@ -30,11 +33,25 @@ pub enum TurnRole {
 pub struct ToolCall {
     pub id: String,
     pub name: String,
-    pub arguments: Value,
-    pub input_summary: String,
+    pub input: ToolInput,
     pub status: ToolStatus,
     pub output_full: Option<String>,
     pub duration_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ToolInput {
+    pub summary: String,
+    pub path: Option<String>,
+    pub search_path: Option<String>,
+    pub glob: Option<String>,
+    pub pattern: Option<String>,
+    pub query: Option<String>,
+    pub url: Option<String>,
+    pub patch: Option<String>,
+    pub patch_paths: Vec<String>,
+    pub offset: Option<usize>,
+    pub limit: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
@@ -75,14 +92,13 @@ impl ToolCall {
     pub(crate) fn running(
         id: impl Into<String>,
         name: impl Into<String>,
-        arguments: Value,
+        arguments: &Value,
     ) -> Self {
-        let input_summary = tool_input_summary(&arguments);
+        let input = ToolInput::from_arguments(arguments);
         Self {
             id: id.into(),
             name: name.into(),
-            arguments,
-            input_summary,
+            input,
             status: ToolStatus::Running,
             output_full: None,
             duration_ms: None,
@@ -95,20 +111,54 @@ impl ToolCall {
         self.duration_ms = duration_ms;
     }
 
-    pub fn output_preview(&self) -> Option<String> {
-        self.output_full
-            .as_deref()
-            .map(|output| truncate_chars(output, TOOL_OUTPUT_PREVIEW_CHARS))
-    }
-
-    pub fn output_is_truncated(&self) -> bool {
-        self.output_full
-            .as_deref()
-            .is_some_and(|output| output.chars().nth(TOOL_OUTPUT_PREVIEW_CHARS).is_some())
-    }
-
     pub fn output_full(&self) -> Option<&str> {
         self.output_full.as_deref()
+    }
+}
+
+impl ToolInput {
+    pub(crate) fn from_arguments(arguments: &Value) -> Self {
+        let patch = string_argument(arguments, "patch");
+        let tool_path_arg =
+            string_argument(arguments, "file_path").or_else(|| string_argument(arguments, "path"));
+        let search_path = string_argument(arguments, "path");
+        let glob = string_argument(arguments, "glob");
+        let pattern = string_argument(arguments, "pattern");
+        let query = string_argument(arguments, "query");
+        let url = string_argument(arguments, "url");
+        let summary = patch
+            .as_deref()
+            .and_then(summarize_patch_input)
+            .or_else(|| {
+                [
+                    "command",
+                    "file_path",
+                    "path",
+                    "pattern",
+                    "query",
+                    "url",
+                    "glob",
+                ]
+                .iter()
+                .find_map(|key| string_argument(arguments, key))
+                .map(|value| truncate_chars(&value, TOOL_INPUT_PREVIEW_CHARS))
+            })
+            .unwrap_or_else(|| truncate_chars(&arguments.to_string(), TOOL_INPUT_PREVIEW_CHARS));
+        let patch_paths = patch.as_deref().map(patch_paths).unwrap_or_default();
+
+        Self {
+            summary,
+            path: tool_path_arg,
+            search_path,
+            glob,
+            pattern,
+            query,
+            url,
+            patch,
+            patch_paths,
+            offset: usize_argument(arguments, "offset"),
+            limit: usize_argument(arguments, "limit"),
+        }
     }
 }
 
@@ -183,30 +233,6 @@ pub(crate) fn find_tool_mut<'a>(
     })
 }
 
-pub(crate) fn tool_input_summary(input: &Value) -> String {
-    const SUMMARY_KEYS: &[&str] = &[
-        "command",
-        "file_path",
-        "path",
-        "pattern",
-        "query",
-        "url",
-        "glob",
-    ];
-
-    if let Some(patch) = input.get("patch").and_then(Value::as_str) {
-        return summarize_patch_input(patch).unwrap_or_else(|| "unified diff".to_string());
-    }
-
-    SUMMARY_KEYS
-        .iter()
-        .find_map(|key| input.get(*key).and_then(Value::as_str))
-        .map_or_else(
-            || truncate_chars(&input.to_string(), TOOL_INPUT_PREVIEW_CHARS),
-            |value| truncate_chars(value, TOOL_INPUT_PREVIEW_CHARS),
-        )
-}
-
 fn push_text_message_turn(turns: &mut Vec<Turn>, role: TurnRole, message: &Message) {
     let content = message.get_all_text();
     if !content.is_empty() {
@@ -224,7 +250,7 @@ fn assistant_parts_from_message(message: &Message) -> Vec<TurnPart> {
                 id,
                 name,
                 arguments,
-            } => parts.push(TurnPart::Tool(ToolCall::running(id, name, arguments))),
+            } => parts.push(TurnPart::Tool(ToolCall::running(id, name, &arguments))),
             ContentBlock::Image { .. }
             | ContentBlock::RedactedThinking { .. }
             | ContentBlock::Document { .. }
@@ -273,20 +299,53 @@ fn duration_ms_from_details(details: &Value) -> Option<u64> {
 }
 
 fn summarize_patch_input(patch: &str) -> Option<String> {
-    patch.lines().find_map(|line| {
-        line.strip_prefix("+++ ")
+    patch_paths(patch)
+        .into_iter()
+        .next()
+        .or_else(|| Some("unified diff".to_string()))
+}
+
+fn patch_paths(patch: &str) -> Vec<String> {
+    let mut paths = Vec::new();
+    for line in patch.lines() {
+        let Some(file_path) = line
+            .strip_prefix("+++ ")
+            .or_else(|| line.strip_prefix("--- "))
             .or_else(|| line.strip_prefix("*** Update File: "))
             .or_else(|| line.strip_prefix("*** Add File: "))
             .or_else(|| line.strip_prefix("*** Delete File: "))
             .map(clean_patch_path)
             .filter(|path| !path.is_empty() && *path != "/dev/null")
-            .map(ToOwned::to_owned)
-    })
+        else {
+            continue;
+        };
+        if !paths.iter().any(|existing| existing == file_path) {
+            paths.push(file_path.to_string());
+        }
+    }
+    paths
 }
 
 fn clean_patch_path(path: &str) -> &str {
     let path = path.split('\t').next().unwrap_or(path);
-    path.strip_prefix("b/").unwrap_or(path)
+    path.strip_prefix("b/")
+        .or_else(|| path.strip_prefix("a/"))
+        .unwrap_or(path)
+}
+
+fn string_argument(arguments: &Value, key: &str) -> Option<String> {
+    arguments
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+fn usize_argument(arguments: &Value, key: &str) -> Option<usize> {
+    arguments
+        .get(key)
+        .and_then(Value::as_u64)
+        .and_then(|value| usize::try_from(value).ok())
 }
 
 fn truncate_chars(value: &str, max_chars: usize) -> String {
@@ -329,7 +388,7 @@ mod tests {
         assert_eq!(turns[0].parts.len(), 3);
         assert!(matches!(turns[0].parts[0], TurnPart::Text(_)));
         let tool = tool_part(&turns[0].parts[1]);
-        assert_eq!(tool.input_summary, "echo ok");
+        assert_eq!(tool.input.summary, "echo ok");
         assert_eq!(tool.status, ToolStatus::Done);
         assert_eq!(tool.output_full(), Some("ok"));
         assert!(matches!(turns[0].parts[2], TurnPart::Text(_)));

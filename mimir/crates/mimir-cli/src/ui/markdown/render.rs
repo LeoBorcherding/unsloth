@@ -375,13 +375,16 @@ fn render_markdown_uncached(text: &str, width: u16) -> Vec<Line<'static>> {
 fn insert_plain_section_heading_spacing(lines: &mut Vec<MarkdownLine>) {
     let mut spaced = Vec::with_capacity(lines.len());
     let original = std::mem::take(lines);
+    let contexts = heading_contexts(&original);
     let mut previous_blank = true;
-    let mut previous_nonblank: Option<HeadingContext> = None;
 
-    for (index, line) in original.iter().cloned().enumerate() {
-        let next_nonblank = next_nonblank_context(&original, index);
+    for (index, line) in original.into_iter().enumerate() {
         if !previous_blank
-            && is_section_spacing_target(&line, previous_nonblank.as_ref(), next_nonblank.as_ref())
+            && is_section_spacing_target(
+                &line,
+                contexts.previous[index].as_ref(),
+                contexts.next[index].as_ref(),
+            )
         {
             spaced.push(MarkdownLine {
                 line: Line::default(),
@@ -390,16 +393,13 @@ fn insert_plain_section_heading_spacing(lines: &mut Vec<MarkdownLine>) {
         }
 
         previous_blank = is_blank_line(&line);
-        if !previous_blank {
-            previous_nonblank = Some(HeadingContext::from_line(&line));
-        }
         spaced.push(line);
     }
 
     *lines = spaced;
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct HeadingContext {
     kind: MarkdownLineKind,
     text: String,
@@ -414,12 +414,31 @@ impl HeadingContext {
     }
 }
 
-fn next_nonblank_context(lines: &[MarkdownLine], index: usize) -> Option<HeadingContext> {
-    lines
-        .iter()
-        .skip(index.saturating_add(1))
-        .find(|line| !is_blank_line(line))
-        .map(HeadingContext::from_line)
+struct HeadingContexts {
+    previous: Vec<Option<HeadingContext>>,
+    next: Vec<Option<HeadingContext>>,
+}
+
+fn heading_contexts(lines: &[MarkdownLine]) -> HeadingContexts {
+    let mut previous = Vec::with_capacity(lines.len());
+    let mut last_nonblank = None;
+    for line in lines {
+        previous.push(last_nonblank.clone());
+        if !is_blank_line(line) {
+            last_nonblank = Some(HeadingContext::from_line(line));
+        }
+    }
+
+    let mut next = vec![None; lines.len()];
+    let mut next_nonblank = None;
+    for index in (0..lines.len()).rev() {
+        next[index].clone_from(&next_nonblank);
+        if !is_blank_line(&lines[index]) {
+            next_nonblank = Some(HeadingContext::from_line(&lines[index]));
+        }
+    }
+
+    HeadingContexts { previous, next }
 }
 
 fn is_section_spacing_target(

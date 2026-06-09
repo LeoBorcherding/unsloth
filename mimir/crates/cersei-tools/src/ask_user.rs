@@ -38,9 +38,9 @@ impl Tool for AskUserQuestionTool {
             Err(e) => return ToolResult::error(format!("Invalid input: {}", e)),
         };
 
-        // In headless/SDK mode, return the question as-is for the caller to handle
-        // via the event system (AgentEvent::PermissionRequired or similar).
-        // In interactive mode, a TUI would intercept this and prompt the user.
+        // In headless/SDK mode, return the question as-is for the caller to
+        // handle at the application boundary. A real interactive protocol
+        // should add request ids, decision delivery, and cancellation handling.
         ToolResult::success(format!(
             "[Question for user]: {}\n\n(Waiting for user response via event handler)",
             input.question
