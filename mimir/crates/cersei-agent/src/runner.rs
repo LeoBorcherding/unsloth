@@ -70,30 +70,9 @@ pub fn apply_tool_result_budget(messages: &mut [Message], budget_chars: usize) {
     // Collect total tool result size
     let total: usize = messages
         .iter()
-        .flat_map(|m| match &m.content {
-            MessageContent::Blocks(blocks) => blocks
-                .iter()
-                .filter_map(|b| {
-                    if let ContentBlock::ToolResult { content, .. } = b {
-                        Some(match content {
-                            ToolResultContent::Text(t) => t.len(),
-                            ToolResultContent::Blocks(b) => b
-                                .iter()
-                                .map(|bb| {
-                                    if let ContentBlock::Text { text } = bb {
-                                        text.len()
-                                    } else {
-                                        0
-                                    }
-                                })
-                                .sum(),
-                        })
-                    } else {
-                        None
-                    }
-                })
-                .collect::<Vec<_>>(),
-            _ => vec![],
+        .map(|message| match message {
+            Message::ToolResult(tool_result) => tool_result_content_len(&tool_result.content),
+            _ => 0,
         })
         .sum();
 
@@ -101,9 +80,7 @@ pub fn apply_tool_result_budget(messages: &mut [Message], budget_chars: usize) {
         return;
     }
 
-    // Truncate oldest tool results first (skip the last KEEP_RECENT messages)
-    let keep_recent = 6; // don't touch recent tool results
-    let truncatable_end = messages.len().saturating_sub(keep_recent);
+    let truncatable_end = compact::recent_messages_start(messages, 6);
     let mut freed = 0usize;
     let target_free = total - budget_chars;
 
@@ -111,25 +88,30 @@ pub fn apply_tool_result_budget(messages: &mut [Message], budget_chars: usize) {
         if freed >= target_free {
             break;
         }
-        if let MessageContent::Blocks(blocks) = &mut msg.content {
-            for block in blocks.iter_mut() {
-                if freed >= target_free {
-                    break;
-                }
-                if let ContentBlock::ToolResult { content, .. } = block {
-                    let size = match content {
-                        ToolResultContent::Text(t) => t.len(),
-                        ToolResultContent::Blocks(_) => 100,
-                    };
-                    if size > 200 {
-                        freed += size;
-                        *content = ToolResultContent::Text(
-                            "[truncated — re-read file if needed]".to_string(),
-                        );
-                    }
-                }
+        if let Message::ToolResult(tool_result) = msg {
+            let size = tool_result_content_len(&tool_result.content);
+            if size > 200 {
+                freed += size;
+                tool_result.content =
+                    ToolResultContent::Text("[truncated — re-read file if needed]".to_string());
             }
         }
+    }
+}
+
+fn tool_result_content_len(content: &ToolResultContent) -> usize {
+    match content {
+        ToolResultContent::Text(text) => text.len(),
+        ToolResultContent::Blocks(blocks) => blocks
+            .iter()
+            .map(|block| {
+                if let ContentBlock::Text { text } = block {
+                    text.len()
+                } else {
+                    0
+                }
+            })
+            .sum(),
     }
 }
 
@@ -598,8 +580,13 @@ pub async fn run_agent_streaming(
                     .content_blocks()
                     .into_iter()
                     .filter_map(|b| {
-                        if let ContentBlock::ToolUse { id, name, input } = b {
-                            Some((id, name, input))
+                        if let ContentBlock::ToolCall {
+                            id,
+                            name,
+                            arguments,
+                        } = b
+                        {
+                            Some((id, name, arguments))
                         } else {
                             None
                         }
@@ -698,7 +685,7 @@ pub async fn run_agent_streaming(
                 let results = futures::future::join_all(exec_futures).await;
 
                 // Phase 3: Process results sequentially (emit events, build result blocks)
-                let mut result_blocks: Vec<ContentBlock> = Vec::new();
+                let mut result_blocks: Vec<Message> = Vec::new();
 
                 for (tool_id, tool_name, tool_input, mut result, duration) in results {
                     // ── Guard: Read-before-edit ──
@@ -759,26 +746,26 @@ pub async fn run_agent_streaming(
                         cap_tool_result(&result.content)
                     };
 
+                    let details = result.metadata.clone().unwrap_or(serde_json::Value::Null);
+
                     tool_calls.push(ToolCallRecord {
-                        name: tool_name,
+                        name: tool_name.clone(),
                         id: tool_id.clone(),
-                        input: tool_input,
+                        input: tool_input.clone(),
                         result: result.content.clone(),
                         is_error: result.is_error,
                         duration,
                     });
-                    result_blocks.push(ContentBlock::ToolResult {
-                        tool_use_id: tool_id,
-                        content: ToolResultContent::Text(capped_content),
-                        is_error: Some(result.is_error),
-                    });
+                    result_blocks.push(Message::tool_result_with_details(
+                        tool_id,
+                        tool_name,
+                        ToolResultContent::Text(capped_content),
+                        result.is_error,
+                        details,
+                    ));
                 }
 
-                // Add tool results as user message
-                agent
-                    .messages
-                    .lock()
-                    .push(Message::user_blocks(result_blocks));
+                agent.messages.lock().extend(result_blocks);
 
                 // ── Doom loop detection ──
                 // Detects two patterns:
@@ -894,8 +881,10 @@ pub async fn run_agent_streaming(
                         let (before, after) = {
                             let mut msgs = agent.messages.lock();
                             let before = msgs.len();
-                            let split_idx =
-                                msgs.len().saturating_sub(compact::KEEP_RECENT_MESSAGES);
+                            let split_idx = compact::recent_messages_start(
+                                &msgs,
+                                compact::KEEP_RECENT_MESSAGES,
+                            );
                             let recent = msgs[split_idx..].to_vec();
                             *msgs = vec![Message::user(&result.summary)];
                             msgs.extend(recent);
@@ -947,7 +936,7 @@ pub async fn run_agent_streaming(
         .lock()
         .iter()
         .rev()
-        .find(|m| m.role == Role::Assistant)
+        .find(|message| message.role() == Role::Assistant)
         .cloned()
         .unwrap_or_else(|| Message::assistant(""));
 
@@ -1053,5 +1042,63 @@ fn benchmark_check_tests(tool_calls: &[ToolCallRecord]) -> BenchmarkVerification
         BenchmarkVerification::Failed(last_test_output)
     } else {
         BenchmarkVerification::Passed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn tool_result_budget_preserves_trailing_tool_batch() {
+        let mut messages = vec![Message::user("old results")];
+        for i in 0..5 {
+            messages.push(Message::tool_result(
+                format!("old_{i}"),
+                "Read",
+                "old result ".repeat(150),
+                false,
+            ));
+        }
+
+        let tool_calls = (0..10)
+            .map(|i| ContentBlock::ToolCall {
+                id: format!("new_{i}"),
+                name: "Read".to_string(),
+                arguments: json!({ "file_path": format!("src/{i}.rs") }),
+            })
+            .collect();
+        messages.push(Message::assistant_blocks(tool_calls));
+        for i in 0..10 {
+            messages.push(Message::tool_result(
+                format!("new_{i}"),
+                "Read",
+                "new result ".repeat(150),
+                false,
+            ));
+        }
+
+        apply_tool_result_budget(&mut messages, 12_000);
+
+        let old_truncated = messages
+            .iter()
+            .filter_map(Message::as_tool_result)
+            .filter(|result| result.tool_call_id.starts_with("old_"))
+            .any(|result| {
+                result.content
+                    == ToolResultContent::Text("[truncated — re-read file if needed]".to_string())
+            });
+        let new_truncated = messages
+            .iter()
+            .filter_map(Message::as_tool_result)
+            .filter(|result| result.tool_call_id.starts_with("new_"))
+            .any(|result| {
+                result.content
+                    == ToolResultContent::Text("[truncated — re-read file if needed]".to_string())
+            });
+
+        assert!(old_truncated);
+        assert!(!new_truncated);
     }
 }

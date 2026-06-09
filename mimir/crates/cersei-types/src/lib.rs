@@ -1,5 +1,7 @@
-//! cersei-types: Provider-agnostic message types, errors, and content blocks
-//! for the Cersei coding agent SDK.
+//! cersei-types: provider-agnostic message, error, and stream types.
+//!
+//! The transcript message model uses role-specific enum variants so tool
+//! results cannot be constructed without their required linkage fields.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -8,17 +10,18 @@ use std::time::Duration;
 // ─── Roles ───────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "camelCase")]
 pub enum Role {
     User,
     Assistant,
     System,
+    ToolResult,
 }
 
 // ─── Content blocks ──────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "type", rename_all = "camelCase")]
 pub enum ContentBlock {
     Text {
         text: String,
@@ -26,16 +29,11 @@ pub enum ContentBlock {
     Image {
         source: ImageSource,
     },
-    ToolUse {
+    ToolCall {
         id: String,
         name: String,
-        input: Value,
-    },
-    ToolResult {
-        tool_use_id: String,
-        content: ToolResultContent,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        is_error: Option<bool>,
+        #[serde(rename = "arguments")]
+        arguments: Value,
     },
     Thinking {
         thinking: String,
@@ -59,14 +57,14 @@ pub enum ContentBlock {
     Opaque,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(untagged)]
 pub enum ToolResultContent {
     Text(String),
     Blocks(Vec<ContentBlock>),
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ImageSource {
     #[serde(rename = "type")]
     pub source_type: String,
@@ -78,7 +76,7 @@ pub struct ImageSource {
     pub url: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DocumentSource {
     #[serde(rename = "type")]
     pub source_type: String,
@@ -90,31 +88,71 @@ pub struct DocumentSource {
     pub url: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CitationsConfig {
     pub enabled: bool,
 }
 
 // ─── Messages ────────────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Message {
-    pub role: Role,
-    pub content: MessageContent,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub metadata: Option<MessageMetadata>,
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "role", rename_all = "camelCase")]
+pub enum Message {
+    User(UserMessage),
+    Assistant(AssistantMessage),
+    System(SystemMessage),
+    ToolResult(ToolResultMessage),
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct UserMessage {
+    pub content: MessageContent,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AssistantMessage {
+    pub content: MessageContent,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Usage>,
+    #[serde(rename = "stopReason", skip_serializing_if = "Option::is_none")]
+    pub stop_reason: Option<StopReason>,
+    #[serde(
+        default,
+        rename = "providerData",
+        skip_serializing_if = "Value::is_null"
+    )]
+    pub provider_data: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SystemMessage {
+    pub content: MessageContent,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ToolResultMessage {
+    #[serde(rename = "toolCallId")]
+    pub tool_call_id: String,
+    #[serde(rename = "toolName")]
+    pub tool_name: String,
+    pub content: ToolResultContent,
+    #[serde(rename = "isError")]
+    pub is_error: bool,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub details: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(untagged)]
 pub enum MessageContent {
     Text(String),
     Blocks(Vec<ContentBlock>),
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct MessageMetadata {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -122,114 +160,211 @@ pub struct MessageMetadata {
     pub usage: Option<Usage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stop_reason: Option<StopReason>,
-    /// Provider-specific metadata (cache tokens, etc.)
+    /// Provider-specific metadata (cache tokens, provider message IDs, etc.).
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub provider_data: Value,
 }
 
 impl Message {
     pub fn user(content: impl Into<String>) -> Self {
-        Self {
-            role: Role::User,
+        Self::User(UserMessage {
             content: MessageContent::Text(content.into()),
-            id: None,
-            metadata: None,
-        }
+        })
     }
 
     pub fn user_blocks(blocks: Vec<ContentBlock>) -> Self {
-        Self {
-            role: Role::User,
+        Self::User(UserMessage {
             content: MessageContent::Blocks(blocks),
-            id: None,
-            metadata: None,
-        }
+        })
     }
 
     pub fn assistant(content: impl Into<String>) -> Self {
-        Self {
-            role: Role::Assistant,
+        Self::Assistant(AssistantMessage {
             content: MessageContent::Text(content.into()),
-            id: None,
-            metadata: None,
-        }
+            model: None,
+            usage: None,
+            stop_reason: None,
+            provider_data: Value::Null,
+        })
     }
 
     pub fn assistant_blocks(blocks: Vec<ContentBlock>) -> Self {
-        Self {
-            role: Role::Assistant,
+        Self::Assistant(AssistantMessage {
             content: MessageContent::Blocks(blocks),
-            id: None,
-            metadata: None,
-        }
+            model: None,
+            usage: None,
+            stop_reason: None,
+            provider_data: Value::Null,
+        })
+    }
+
+    pub fn assistant_with_metadata(content: MessageContent, metadata: MessageMetadata) -> Self {
+        Self::Assistant(AssistantMessage {
+            content,
+            model: metadata.model,
+            usage: metadata.usage,
+            stop_reason: metadata.stop_reason,
+            provider_data: metadata.provider_data,
+        })
     }
 
     pub fn system(content: impl Into<String>) -> Self {
-        Self {
-            role: Role::System,
+        Self::System(SystemMessage {
             content: MessageContent::Text(content.into()),
-            id: None,
-            metadata: None,
+        })
+    }
+
+    pub fn tool_result(
+        tool_call_id: impl Into<String>,
+        tool_name: impl Into<String>,
+        content: impl Into<String>,
+        is_error: bool,
+    ) -> Self {
+        Self::ToolResult(ToolResultMessage {
+            tool_call_id: tool_call_id.into(),
+            tool_name: tool_name.into(),
+            content: ToolResultContent::Text(content.into()),
+            is_error,
+            details: Value::Null,
+        })
+    }
+
+    pub fn tool_result_with_details(
+        tool_call_id: impl Into<String>,
+        tool_name: impl Into<String>,
+        content: ToolResultContent,
+        is_error: bool,
+        details: Value,
+    ) -> Self {
+        Self::ToolResult(ToolResultMessage {
+            tool_call_id: tool_call_id.into(),
+            tool_name: tool_name.into(),
+            content,
+            is_error,
+            details,
+        })
+    }
+
+    pub const fn role(&self) -> Role {
+        match self {
+            Self::User(_) => Role::User,
+            Self::Assistant(_) => Role::Assistant,
+            Self::System(_) => Role::System,
+            Self::ToolResult(_) => Role::ToolResult,
+        }
+    }
+
+    pub const fn content(&self) -> Option<&MessageContent> {
+        match self {
+            Self::User(message) => Some(&message.content),
+            Self::Assistant(message) => Some(&message.content),
+            Self::System(message) => Some(&message.content),
+            Self::ToolResult(_) => None,
+        }
+    }
+
+    pub fn content_mut(&mut self) -> Option<&mut MessageContent> {
+        match self {
+            Self::User(message) => Some(&mut message.content),
+            Self::Assistant(message) => Some(&mut message.content),
+            Self::System(message) => Some(&mut message.content),
+            Self::ToolResult(_) => None,
+        }
+    }
+
+    pub fn metadata(&self) -> Option<MessageMetadata> {
+        match self {
+            Self::Assistant(message) => Some(MessageMetadata {
+                model: message.model.clone(),
+                usage: message.usage.clone(),
+                stop_reason: message.stop_reason.clone(),
+                provider_data: message.provider_data.clone(),
+            }),
+            _ => None,
         }
     }
 
     /// Extract the first text content from this message.
     pub fn get_text(&self) -> Option<&str> {
-        match &self.content {
-            MessageContent::Text(t) => Some(t.as_str()),
-            MessageContent::Blocks(blocks) => blocks.iter().find_map(|b| {
-                if let ContentBlock::Text { text } = b {
-                    Some(text.as_str())
-                } else {
-                    None
-                }
-            }),
+        match self {
+            Self::ToolResult(message) => match &message.content {
+                ToolResultContent::Text(text) => Some(text.as_str()),
+                ToolResultContent::Blocks(blocks) => blocks.iter().find_map(text_block),
+            },
+            _ => match self.content()? {
+                MessageContent::Text(text) => Some(text.as_str()),
+                MessageContent::Blocks(blocks) => blocks.iter().find_map(text_block),
+            },
         }
     }
 
     /// Collect all text content blocks into one concatenated string.
     pub fn get_all_text(&self) -> String {
-        match &self.content {
-            MessageContent::Text(t) => t.clone(),
-            MessageContent::Blocks(blocks) => blocks
-                .iter()
-                .filter_map(|b| {
-                    if let ContentBlock::Text { text } = b {
-                        Some(text.as_str())
-                    } else {
-                        None
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(""),
+        match self {
+            Self::ToolResult(message) => tool_result_content_text(&message.content),
+            _ => match self.content() {
+                Some(MessageContent::Text(text)) => text.clone(),
+                Some(MessageContent::Blocks(blocks)) => blocks
+                    .iter()
+                    .filter_map(text_block)
+                    .collect::<Vec<_>>()
+                    .join(""),
+                None => String::new(),
+            },
         }
     }
 
-    pub fn get_tool_use_blocks(&self) -> Vec<&ContentBlock> {
-        match &self.content {
-            MessageContent::Blocks(blocks) => blocks
+    pub fn get_tool_call_blocks(&self) -> Vec<&ContentBlock> {
+        match self.content() {
+            Some(MessageContent::Blocks(blocks)) => blocks
                 .iter()
-                .filter(|b| matches!(b, ContentBlock::ToolUse { .. }))
+                .filter(|block| matches!(block, ContentBlock::ToolCall { .. }))
                 .collect(),
-            _ => vec![],
+            _ => Vec::new(),
         }
     }
 
-    pub fn has_tool_use(&self) -> bool {
-        !self.get_tool_use_blocks().is_empty()
+    pub fn has_tool_call(&self) -> bool {
+        !self.get_tool_call_blocks().is_empty()
     }
 
     pub fn content_blocks(&self) -> Vec<ContentBlock> {
-        match &self.content {
-            MessageContent::Text(t) => vec![ContentBlock::Text { text: t.clone() }],
-            MessageContent::Blocks(b) => b.clone(),
+        match self.content() {
+            Some(MessageContent::Text(text)) => vec![ContentBlock::Text { text: text.clone() }],
+            Some(MessageContent::Blocks(blocks)) => blocks.clone(),
+            None => Vec::new(),
         }
+    }
+
+    pub const fn as_tool_result(&self) -> Option<&ToolResultMessage> {
+        match self {
+            Self::ToolResult(message) => Some(message),
+            _ => None,
+        }
+    }
+}
+
+fn text_block(block: &ContentBlock) -> Option<&str> {
+    match block {
+        ContentBlock::Text { text } => Some(text.as_str()),
+        _ => None,
+    }
+}
+
+fn tool_result_content_text(content: &ToolResultContent) -> String {
+    match content {
+        ToolResultContent::Text(text) => text.clone(),
+        ToolResultContent::Blocks(blocks) => blocks
+            .iter()
+            .filter_map(text_block)
+            .collect::<Vec<_>>()
+            .join(""),
     }
 }
 
 // ─── Usage / Cost ────────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct Usage {
     pub input_tokens: u64,
     pub output_tokens: u64,
@@ -237,7 +372,7 @@ pub struct Usage {
     pub total_tokens: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cost_usd: Option<f64>,
-    /// Provider-specific usage data (e.g. cache_creation_input_tokens for Anthropic)
+    /// Provider-specific usage data (e.g. cache creation input tokens).
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub provider_usage: Value,
 }
@@ -266,7 +401,7 @@ impl Usage {
 // ─── Stop reasons ────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "camelCase")]
 pub enum StopReason {
     EndTurn,
     MaxTokens,
@@ -277,7 +412,7 @@ pub enum StopReason {
 
 // ─── Tool definition (sent to providers) ─────────────────────────────────────
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ToolDefinition {
     pub name: String,
     pub description: String,
@@ -286,7 +421,7 @@ pub struct ToolDefinition {
 
 // ─── Stream events ───────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum StreamEvent {
     MessageStart {
         id: String,
@@ -295,11 +430,9 @@ pub enum StreamEvent {
     ContentBlockStart {
         index: usize,
         block_type: String,
-        /// For tool_use blocks: the tool use ID. Default: None.
-        #[allow(unused)]
+        /// For tool call blocks: the tool call ID.
         id: Option<String>,
-        /// For tool_use blocks: the tool name. Default: None.
-        #[allow(unused)]
+        /// For tool call blocks: the tool name.
         name: Option<String>,
     },
     TextDelta {
@@ -394,7 +527,7 @@ pub type Result<T> = std::result::Result<T, CerseiError>;
 
 // ─── Session info ────────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SessionInfo {
     pub id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -408,9 +541,54 @@ pub struct SessionInfo {
     pub model: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct MemoryEntry {
     pub content: String,
     pub relevance: f32,
     pub source: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn assistant_tool_call_serializes_as_camel_case() {
+        let message = Message::assistant_blocks(vec![
+            ContentBlock::Text {
+                text: "I'll check.".to_string(),
+            },
+            ContentBlock::ToolCall {
+                id: "call_1".to_string(),
+                name: "Bash".to_string(),
+                arguments: json!({ "command": "ls" }),
+            },
+        ]);
+
+        let value = serde_json::to_value(message).expect("message should serialize");
+
+        assert_eq!(value["role"], "assistant");
+        assert_eq!(value["content"][1]["type"], "toolCall");
+        assert_eq!(value["content"][1]["arguments"]["command"], "ls");
+    }
+
+    #[test]
+    fn tool_result_serializes_with_required_link_fields() {
+        let message = Message::tool_result_with_details(
+            "call_1",
+            "Bash",
+            ToolResultContent::Text("file1\nfile2".to_string()),
+            false,
+            json!({ "exitCode": 0 }),
+        );
+
+        let value = serde_json::to_value(message).expect("message should serialize");
+
+        assert_eq!(value["role"], "toolResult");
+        assert_eq!(value["toolCallId"], "call_1");
+        assert_eq!(value["toolName"], "Bash");
+        assert_eq!(value["isError"], false);
+        assert_eq!(value["details"]["exitCode"], 0);
+    }
 }

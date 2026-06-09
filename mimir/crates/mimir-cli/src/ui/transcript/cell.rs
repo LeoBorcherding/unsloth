@@ -11,11 +11,10 @@ use super::super::{
         width::usable_content_width,
         wrap::{self, WrapOptions},
     },
-    theme::{ACCENT, ERROR, INFO, PROMPT_BG, SECONDARY, SUCCESS, TEXT, WARNING},
+    theme::{ACCENT, ERROR, INFO, SECONDARY, SUCCESS, TEXT, WARNING},
 };
 
-const USER_BORDER: &str = "▌";
-const USER_CONTENT_GUTTER: &str = " ";
+const USER_MARKER: &str = "> ";
 
 pub(super) enum TranscriptCell<'a> {
     User { content: &'a str },
@@ -42,48 +41,31 @@ impl TranscriptCell<'_> {
 
 fn user_message_lines(content: &str, width: u16) -> Vec<Line<'static>> {
     let Some(content_width) = usable_content_width(width, 2) else {
-        return vec![user_background_line(width, Vec::new())];
+        return vec![Line::from(Span::styled(">", user_marker_style()))];
     };
 
-    let mut lines = vec![user_background_line(width, Vec::new())];
-    lines.extend(
-        markdown::render_markdown(content, usize_to_u16_saturating(content_width))
-            .into_iter()
-            .map(|line| user_background_line(width, line.spans)),
-    );
-    lines.push(user_background_line(width, Vec::new()));
+    let lines = markdown::render_markdown(content, usize_to_u16_saturating(content_width));
+    if lines.is_empty() {
+        return vec![Line::from(Span::styled(">", user_marker_style()))];
+    }
+
+    let lines = lines
+        .into_iter()
+        .enumerate()
+        .map(|(index, line)| {
+            let prefix = if index == 0 {
+                Span::styled(USER_MARKER, user_marker_style())
+            } else {
+                Span::raw("  ")
+            };
+            prefixed_line(prefix, line)
+        })
+        .collect();
     lines
 }
 
-fn user_background_line(width: u16, content: Vec<Span<'static>>) -> Line<'static> {
-    let base_style = Style::default().fg(TEXT).bg(PROMPT_BG);
-    let mut spans = vec![
-        Span::styled(
-            USER_BORDER,
-            Style::default()
-                .fg(ACCENT)
-                .bg(PROMPT_BG)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(USER_CONTENT_GUTTER, base_style),
-    ];
-    spans.extend(content.into_iter().map(|span| {
-        Span::styled(
-            span.content.to_string(),
-            Style::default().fg(TEXT).bg(PROMPT_BG).patch(span.style),
-        )
-    }));
-    let mut line = Line::from(spans).style(base_style);
-    pad_line_to_width(&mut line, width, base_style);
-    line
-}
-
-fn pad_line_to_width(line: &mut Line<'static>, width: u16, style: Style) {
-    let remaining_width = usize::from(width).saturating_sub(line.width());
-    if remaining_width > 0 {
-        line.spans
-            .push(Span::styled(" ".repeat(remaining_width), style));
-    }
+fn user_marker_style() -> Style {
+    Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
 }
 
 fn assistant_message_lines(content: &str, width: u16) -> Vec<Line<'static>> {
@@ -184,17 +166,14 @@ mod tests {
     }
 
     #[test]
-    fn user_message_uses_background_padding_and_border() {
+    fn user_message_uses_gold_marker_without_background() {
         let lines = user_message_lines("hello", 40);
 
-        assert_eq!(lines.len(), 3);
-        assert_eq!(
-            line_text(&lines[0]),
-            format!("{USER_BORDER}{}", " ".repeat(39))
-        );
-        assert!(line_text(&lines[1]).starts_with("▌ hello"));
-        assert_eq!(lines[0].style.bg, Some(PROMPT_BG));
-        assert_eq!(lines[1].spans[0].style.fg, Some(ACCENT));
+        assert_eq!(lines.len(), 1);
+        assert_eq!(line_text(&lines[0]), "> hello");
+        assert_eq!(lines[0].style.bg, None);
+        assert_eq!(lines[0].spans[0].style.fg, Some(ACCENT));
+        assert_eq!(lines[0].spans[0].style.bg, None);
     }
 
     #[test]

@@ -11,14 +11,14 @@ use tui_shimmer::shimmer_spans_with_style;
 
 use crate::app::App;
 
-use super::theme::{ACCENT, APP_BG, MUTED_TEXT, TEXT};
+use super::theme::{ACCENT, MUTED_TEXT, TEXT};
 
 const RUNE_FRAMES: [&str; 6] = ["ᚠ ᚱ ᛟ", "ᛉ ᚨ ᚢ", "ᚦ ᛜ ᚲ", "ᛏ ᚹ ᛇ", "ᚺ ᛒ ᛞ", "ᚾ ᛟ ᛋ"];
 const RUNE_FRAME_MS: u128 = 140;
 
 pub(super) fn render_status_area(app: &App, area: Rect, buf: &mut Buffer) {
     Paragraph::new(status_line(app))
-        .style(Style::default().bg(APP_BG))
+        .style(Style::default())
         .render(area, buf);
 }
 
@@ -37,7 +37,7 @@ fn status_line(app: &App) -> Line<'static> {
             app.state.output_tokens,
             app.state.cost_usd,
         ),
-        Style::default().fg(MUTED_TEXT).bg(APP_BG),
+        Style::default().fg(MUTED_TEXT),
     ))
 }
 
@@ -47,16 +47,13 @@ fn working_line(app: &App) -> Line<'static> {
     let mut spans = vec![
         Span::styled(
             rune_frame(elapsed),
-            Style::default()
-                .fg(ACCENT)
-                .bg(APP_BG)
-                .add_modifier(Modifier::BOLD),
+            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
         ),
         Span::raw("  "),
     ];
     spans.extend(shimmer_spans_with_style(
         &format!("Working ({seconds}s • esc to interrupt)"),
-        Style::default().fg(TEXT).bg(APP_BG),
+        Style::default().fg(TEXT),
     ));
     Line::from(spans)
 }

@@ -485,13 +485,14 @@ impl Default for AppState {
 
 impl Turn {
     fn from_message(message: &Message) -> Option<Self> {
-        let role = match message.role {
+        let role = match message.role() {
             Role::User => TurnRole::User,
             Role::Assistant => TurnRole::Assistant,
             Role::System => TurnRole::System,
+            Role::ToolResult => return None,
         };
         let content = message.get_all_text();
-        if content.is_empty() && !message.has_tool_use() {
+        if content.is_empty() && !message.has_tool_call() {
             return None;
         }
 

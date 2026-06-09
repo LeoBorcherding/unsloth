@@ -4,14 +4,14 @@ use ratatui::{
     style::{Color, Modifier, Style},
     symbols::border,
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, Paragraph, Widget},
+    widgets::{Block, Borders, Paragraph, Widget},
 };
 
 use crate::commands::{CommandItem, CommandPalette};
 
 use super::super::{
     layout::pad_to_width,
-    theme::{ACCENT, MODAL_BG, MUTED_TEXT, PROMPT_BG, SUBTLE_TEXT, TEXT},
+    theme::{ACCENT, MODAL_BG, MUTED_TEXT, SUBTLE_TEXT, TEXT},
 };
 use super::shell::{
     COMMAND_HEADER_RUNES, DialogLayout, dialog_layout, render_dialog_header, render_inline_editor,
@@ -54,7 +54,7 @@ pub(super) fn render_command_palette(
         &filtered_commands,
         command_content_width(layout.list.width, COMMAND_HIGHLIGHT_SYMBOL),
         CommandRows::Dialog,
-        MODAL_BG,
+        Some(MODAL_BG),
     );
     render_selectable_list(
         command_lines,
@@ -62,7 +62,7 @@ pub(super) fn render_command_palette(
         COMMAND_HIGHLIGHT_SYMBOL,
         layout.list,
         Style::default().fg(TEXT).bg(MODAL_BG),
-        command_row_style(MODAL_BG),
+        command_row_style(Some(MODAL_BG)),
         buf,
     );
 
@@ -95,21 +95,20 @@ pub(super) fn render_command_menu(
     let menu_block = inline_menu_block();
     let list_area = menu_block.inner(menu_area);
 
-    Clear.render(menu_area, buf);
     menu_block.render(menu_area, buf);
     let command_lines = command_lines(
         &filtered_commands,
         command_content_width(list_area.width, COMMAND_HIGHLIGHT_SYMBOL),
         CommandRows::Inline,
-        PROMPT_BG,
+        None,
     );
     render_selectable_list(
         command_lines,
         selected_command_index(filtered_commands.len(), commands.selected),
         COMMAND_HIGHLIGHT_SYMBOL,
         list_area,
-        Style::default().fg(TEXT).bg(PROMPT_BG),
-        command_row_style(PROMPT_BG),
+        Style::default().fg(TEXT),
+        command_row_style(None),
         buf,
     );
 }
@@ -139,15 +138,15 @@ fn inline_menu_block() -> Block<'static> {
             vertical_left: "▌",
             ..border::PLAIN
         })
-        .border_style(Style::default().fg(MUTED_TEXT).bg(PROMPT_BG))
-        .style(Style::default().fg(TEXT).bg(PROMPT_BG))
+        .border_style(Style::default().fg(MUTED_TEXT))
+        .style(Style::default().fg(TEXT))
 }
 
 fn command_lines(
     commands: &[CommandItem],
     row_width: u16,
     rows: CommandRows,
-    bg: Color,
+    bg: Option<Color>,
 ) -> Vec<Line<'static>> {
     if commands.is_empty() {
         return vec![empty_command_line("No commands found", row_width, bg)];
@@ -160,7 +159,7 @@ fn command_lines(
         .map(|command| {
             Line::from(Span::styled(
                 command_row_text(command, row_width, rows, name_width),
-                Style::default().fg(TEXT).bg(bg),
+                command_text_style(TEXT, bg),
             ))
         })
         .collect()
@@ -213,18 +212,24 @@ fn inline_name_width(commands: &[CommandItem]) -> usize {
         .saturating_add(COMMAND_DESCRIPTION_GAP)
 }
 
-fn empty_command_line(message: &str, row_width: u16, bg: Color) -> Line<'static> {
+fn empty_command_line(message: &str, row_width: u16, bg: Option<Color>) -> Line<'static> {
     Line::from(Span::styled(
         pad_to_width(message.to_string(), row_width),
-        Style::default().fg(SUBTLE_TEXT).bg(bg),
+        command_text_style(SUBTLE_TEXT, bg),
     ))
 }
 
-fn command_row_style(bg: Color) -> Style {
-    Style::default()
-        .fg(ACCENT)
-        .bg(bg)
-        .add_modifier(Modifier::BOLD)
+fn command_row_style(bg: Option<Color>) -> Style {
+    command_text_style(ACCENT, bg).add_modifier(Modifier::BOLD)
+}
+
+fn command_text_style(fg: Color, bg: Option<Color>) -> Style {
+    let style = Style::default().fg(fg);
+    if let Some(bg) = bg {
+        style.bg(bg)
+    } else {
+        style
+    }
 }
 
 #[cfg(test)]
@@ -291,7 +296,7 @@ mod tests {
             }],
             40,
             CommandRows::Inline,
-            PROMPT_BG,
+            None,
         );
 
         assert_eq!(rows[0].width(), 40);
@@ -299,9 +304,10 @@ mod tests {
 
     #[test]
     fn selected_command_rows_use_accent_style() {
-        let style = command_row_style(PROMPT_BG);
+        let style = command_row_style(None);
 
         assert_eq!(style.fg, Some(ACCENT));
+        assert_eq!(style.bg, None);
         assert!(style.add_modifier.contains(Modifier::BOLD));
     }
 
@@ -326,7 +332,7 @@ mod tests {
     }
 
     #[test]
-    fn inline_menu_uses_muted_left_marker_above_prompt() {
+    fn inline_menu_uses_muted_left_marker_without_background() {
         let commands = CommandPalette::inline();
         let area = Rect::new(0, 0, 80, 24);
         let prompt_area = Rect::new(2, 20, 76, 3);
@@ -342,7 +348,7 @@ mod tests {
         let top_left = &buffer[(prompt_area.x, menu_y)];
         assert_eq!(top_left.symbol(), "▌");
         assert_eq!(top_left.fg, MUTED_TEXT);
-        assert_eq!(top_left.bg, PROMPT_BG);
+        assert_eq!(top_left.bg, Color::Reset);
     }
 
     #[test]

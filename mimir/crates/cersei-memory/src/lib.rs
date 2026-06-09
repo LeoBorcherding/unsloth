@@ -250,15 +250,13 @@ impl JsonlMemory {
         message: Message,
         parent_id: Option<String>,
     ) -> Result<String> {
-        let id = message_id(&message);
-        let mut stored_message = message;
-        stored_message.id = Some(id.clone());
+        let id = uuid::Uuid::new_v4().to_string();
         let entry = SessionMessageEntry {
             entry_type: "message".to_string(),
             id: id.clone(),
             parent_id,
             timestamp: timestamp(),
-            message: stored_message,
+            message,
         };
         self.append_entry(session_id, &entry).await?;
         Ok(id)
@@ -363,13 +361,7 @@ impl Memory for JsonlMemory {
         Ok(loaded
             .messages
             .into_iter()
-            .map(|entry| {
-                let mut message = entry.message;
-                if !entry.id.trim().is_empty() {
-                    message.id.get_or_insert(entry.id);
-                }
-                message
-            })
+            .map(|entry| entry.message)
             .collect())
     }
 
@@ -493,17 +485,7 @@ fn common_prefix_len(existing: &[SessionMessageEntry], messages: &[Message]) -> 
 }
 
 fn messages_match(left: &Message, right: &Message) -> bool {
-    left.role == right.role
-        && serde_json::to_value(&left.content).ok() == serde_json::to_value(&right.content).ok()
-        && serde_json::to_value(&left.metadata).ok() == serde_json::to_value(&right.metadata).ok()
-}
-
-fn message_id(message: &Message) -> String {
-    message
-        .id
-        .as_deref()
-        .filter(|id| !id.trim().is_empty())
-        .map_or_else(|| uuid::Uuid::new_v4().to_string(), ToString::to_string)
+    left == right
 }
 
 fn entry_id(entry: Option<&SessionMessageEntry>) -> Option<String> {
@@ -573,7 +555,7 @@ async fn session_info_from_file(
                         None => timestamp,
                     });
                 }
-                if let Some(metadata) = &entry.message.metadata {
+                if let Some(metadata) = entry.message.metadata() {
                     if let Some(message_model) = metadata.model.clone() {
                         model = Some(message_model);
                     }
@@ -613,7 +595,7 @@ async fn session_info_from_file(
 }
 
 fn title_from_message(message: &Message) -> Option<String> {
-    if message.role != Role::User {
+    if message.role() != Role::User {
         return None;
     }
 
@@ -683,7 +665,7 @@ impl Memory for InMemory {
                 model: msgs
                     .iter()
                     .rev()
-                    .find_map(|message| message.metadata.as_ref()?.model.clone()),
+                    .find_map(|message| message.metadata()?.model.clone()),
             })
             .collect())
     }
@@ -862,9 +844,10 @@ mod tests {
         assert_eq!(messages[0].get_all_text(), "root");
         assert_eq!(messages[1].get_all_text(), "old");
         assert_eq!(messages[2].get_all_text(), "new");
-        assert_eq!(messages[0].id.as_deref(), Some("root"));
-        assert_eq!(messages[1].id.as_deref(), Some("old-leaf"));
-        assert_eq!(messages[2].id.as_deref(), Some("new-leaf"));
+        let transcript = memory.load_transcript("session-a").await.unwrap();
+        assert_eq!(transcript.messages[0].id, "root");
+        assert_eq!(transcript.messages[1].id, "old-leaf");
+        assert_eq!(transcript.messages[2].id, "new-leaf");
     }
 
     #[tokio::test]
@@ -923,13 +906,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn store_replaces_blank_message_ids() {
+    async fn store_keeps_entry_ids_outside_messages() {
         let temp = tempfile::tempdir().unwrap();
         let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
-        let mut user = Message::user("hello");
-        user.id = Some(String::new());
 
-        memory.store("session-a", &[user]).await.unwrap();
+        memory
+            .store("session-a", &[Message::user("hello")])
+            .await
+            .unwrap();
 
         let content = tokio::fs::read_to_string(temp.path().join("session-a.jsonl"))
             .await
@@ -941,9 +925,7 @@ mod tests {
             .expect("message line should be stored");
 
         assert!(message["id"].as_str().is_some_and(|id| !id.is_empty()));
-        assert!(message["message"]["id"]
-            .as_str()
-            .is_some_and(|id| !id.is_empty()));
+        assert!(message["message"].get("id").is_none());
     }
 
     #[tokio::test]

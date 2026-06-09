@@ -22,7 +22,7 @@ use self::layout::{PROMPT_HEIGHT, PROMPT_STATUS_GAP, inset_x};
 use self::overlays::render_overlay;
 use self::prompt::render_prompt_area;
 use self::status::render_status_area;
-use self::theme::{APP_BG, SURFACE_BG, TEXT};
+use self::theme::{APP_BG, TEXT};
 use self::transcript::{TranscriptRenderCache, scroll, transcript_lines};
 
 pub(crate) struct AppView<'a> {
@@ -81,7 +81,7 @@ fn render_app(
         app.state.scroll_offset,
     );
     Paragraph::new(messages)
-        .style(Style::default().fg(TEXT).bg(SURFACE_BG))
+        .style(Style::default().fg(TEXT))
         .scroll((scroll_offset, 0))
         .render(messages_area, buf);
 

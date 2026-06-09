@@ -58,7 +58,7 @@ pub async fn run(cli: Cli, mut config: AppConfig) -> anyhow::Result<()> {
     config.model = resolved_model;
 
     // Show startup banner
-    let effort = EffortLevel::from_str(&config.effort);
+    let effort = config.effort.parse::<EffortLevel>().unwrap_or_default();
     // JSON mode: --json flag OR --output-format stream-json
     let json_mode = cli.json || config.output_format == "stream-json";
     if !json_mode {
@@ -202,7 +202,7 @@ pub fn build_agent(
     };
 
     let system_prompt = prompt::build_cli_system_prompt(config, memory_manager, &resolved_model);
-    let effort = EffortLevel::from_str(&config.effort);
+    let effort = config.effort.parse::<EffortLevel>().unwrap_or_default();
 
     let mcp_configs: Vec<McpServerConfig> = config
         .mcp_servers

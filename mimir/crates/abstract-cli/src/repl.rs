@@ -203,7 +203,7 @@ pub async fn run_repl(
                             Recovery::Switch(new_model) => {
                                 // Snapshot messages, pop the last user msg (runner already added it)
                                 let mut msgs = agent.messages();
-                                if msgs.last().map(|m| m.role == Role::User).unwrap_or(false) {
+                                if msgs.last().map(|m| m.role() == Role::User).unwrap_or(false) {
                                     msgs.pop();
                                 }
 

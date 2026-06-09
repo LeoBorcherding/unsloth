@@ -5,6 +5,8 @@
 
 use cersei_provider::Provider;
 use cersei_types::*;
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
 
 // ─── Constants ───────────────────────────────────────────────────────────────
 
@@ -162,8 +164,10 @@ fn extract_topic_hint(messages: &[Message]) -> Option<String> {
     for msg in messages {
         for block in msg.content_blocks() {
             match &block {
-                ContentBlock::ToolUse { name, input, .. } => {
-                    if let Some(path) = input.get("file_path").and_then(|v| v.as_str()) {
+                ContentBlock::ToolCall {
+                    name, arguments, ..
+                } => {
+                    if let Some(path) = arguments.get("file_path").and_then(Value::as_str) {
                         return Some(path.to_string());
                     }
                     return Some(name.clone());
@@ -184,7 +188,7 @@ pub fn group_messages_for_compact(messages: &[Message]) -> Vec<MessageGroup> {
     for msg in messages {
         current.push(msg.clone());
         // End group at assistant messages that don't have tool use (end of a "round")
-        if msg.role == Role::Assistant && !msg.has_tool_use() {
+        if msg.role() == Role::Assistant && !msg.has_tool_call() {
             let token_est = current.iter().map(|m| m.get_all_text().len() / 4).sum();
             let hint = extract_topic_hint(&current);
             groups.push(MessageGroup {
@@ -212,13 +216,46 @@ pub fn group_messages_for_compact(messages: &[Message]) -> Vec<MessageGroup> {
 /// Remove oldest messages, keeping only the newest `keep_n`.
 /// Returns (remaining messages, estimated tokens freed).
 pub fn snip_compact(messages: Vec<Message>, keep_n: usize) -> (Vec<Message>, u64) {
-    if messages.len() <= keep_n {
+    let keep_from = recent_messages_start(&messages, keep_n);
+    if keep_from == 0 {
         return (messages, 0);
     }
-    let removed = &messages[..messages.len() - keep_n];
+    let removed = &messages[..keep_from];
     let freed = estimate_messages_tokens(removed);
-    let kept = messages[messages.len() - keep_n..].to_vec();
+    let kept = messages[keep_from..].to_vec();
     (kept, freed)
+}
+
+/// Returns where the recent-message slice should start.
+///
+/// The returned index keeps at least `keep_n` newest messages and expands the
+/// slice when those messages end inside a trailing assistant tool-call round.
+pub fn recent_messages_start(messages: &[Message], keep_n: usize) -> usize {
+    let count_start = messages.len().saturating_sub(keep_n);
+    trailing_tool_round_start(messages)
+        .map_or(count_start, |round_start| count_start.min(round_start))
+}
+
+fn trailing_tool_round_start(messages: &[Message]) -> Option<usize> {
+    let mut first_trailing_result = messages.len();
+    while first_trailing_result > 0 {
+        if matches!(
+            messages.get(first_trailing_result - 1),
+            Some(Message::ToolResult(_))
+        ) {
+            first_trailing_result -= 1;
+        } else {
+            break;
+        }
+    }
+
+    if first_trailing_result == messages.len() {
+        return None;
+    }
+
+    first_trailing_result
+        .checked_sub(1)
+        .filter(|idx| messages[*idx].role() == Role::Assistant && messages[*idx].has_tool_call())
 }
 
 /// Calculate how many messages to keep given a token budget.
@@ -238,39 +275,20 @@ pub fn calculate_messages_to_keep_index(messages: &[Message], token_budget: u64)
 /// Collapse repeated file read results: if the same file is read multiple
 /// times, only keep the latest result.
 pub fn collapse_read_tool_results(messages: Vec<Message>) -> Vec<Message> {
-    let mut seen_files: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let tool_arguments = tool_call_arguments_by_id(&messages);
+    let mut seen_files: HashSet<String> = HashSet::new();
     let mut result: Vec<Message> = Vec::new();
 
     // Process in reverse to keep latest reads
     for msg in messages.into_iter().rev() {
-        let dominated = match &msg.content {
-            MessageContent::Blocks(blocks) => {
-                blocks.iter().all(|b| {
-                    if let ContentBlock::ToolResult {
-                        tool_use_id,
-                        content,
-                        ..
-                    } = b
-                    {
-                        // Check if this is a file read result we've already seen
-                        if let ToolResultContent::Text(text) = content {
-                            if text.contains('\t') {
-                                // Line-numbered output = file read
-                                let key = tool_use_id.clone();
-                                if seen_files.contains(&key) {
-                                    return true; // dominated, skip
-                                }
-                                seen_files.insert(key);
-                            }
-                        }
-                        false
-                    } else {
-                        false
-                    }
-                })
+        let dominated = read_result_file_key(&msg, &tool_arguments).is_some_and(|key| {
+            if seen_files.contains(&key) {
+                true
+            } else {
+                seen_files.insert(key);
+                false
             }
-            _ => false,
-        };
+        });
 
         if !dominated {
             result.push(msg);
@@ -279,6 +297,34 @@ pub fn collapse_read_tool_results(messages: Vec<Message>) -> Vec<Message> {
 
     result.reverse();
     result
+}
+
+fn tool_call_arguments_by_id(messages: &[Message]) -> HashMap<String, Value> {
+    let mut arguments_by_id = HashMap::new();
+    for message in messages {
+        for block in message.content_blocks() {
+            if let ContentBlock::ToolCall { id, arguments, .. } = block {
+                arguments_by_id.insert(id, arguments);
+            }
+        }
+    }
+    arguments_by_id
+}
+
+fn read_result_file_key(
+    message: &Message,
+    tool_arguments: &HashMap<String, Value>,
+) -> Option<String> {
+    let tool_result = message.as_tool_result()?;
+    if tool_result.is_error || !tool_result.tool_name.eq_ignore_ascii_case("read") {
+        return None;
+    }
+
+    tool_arguments
+        .get(&tool_result.tool_call_id)
+        .and_then(|arguments| arguments.get("file_path"))
+        .and_then(Value::as_str)
+        .map(ToString::to_string)
 }
 
 // ─── Compact prompt ──────────────────────────────────────────────────────────
@@ -339,7 +385,15 @@ pub async fn compact_conversation(
         });
     }
 
-    let split_idx = messages.len() - keep_recent;
+    let split_idx = recent_messages_start(messages, keep_recent);
+    if split_idx == 0 {
+        return Ok(CompactResult {
+            messages_before,
+            messages_after: messages_before,
+            tokens_freed_estimate: 0,
+            summary: String::new(),
+        });
+    }
     let old_messages = &messages[..split_idx];
     let recent_messages = &messages[split_idx..];
 
@@ -347,10 +401,11 @@ pub async fn compact_conversation(
     let old_text: String = old_messages
         .iter()
         .map(|m| {
-            let role = match m.role {
+            let role = match m.role() {
                 Role::User => "User",
                 Role::Assistant => "Assistant",
                 Role::System => "System",
+                Role::ToolResult => "ToolResult",
             };
             format!("{}: {}", role, m.get_all_text())
         })
@@ -506,6 +561,37 @@ mod tests {
         let (kept, freed) = snip_compact(messages, 10);
         assert_eq!(kept.len(), 5);
         assert_eq!(freed, 0);
+    }
+
+    #[test]
+    fn snip_compact_keeps_trailing_tool_round_intact() {
+        let mut messages = make_messages(12);
+        let tool_calls = (0..10)
+            .map(|i| ContentBlock::ToolCall {
+                id: format!("call_{i}"),
+                name: "Read".to_string(),
+                arguments: serde_json::json!({ "file_path": format!("src/{i}.rs") }),
+            })
+            .collect();
+        messages.push(Message::assistant_blocks(tool_calls));
+        for i in 0..10 {
+            messages.push(Message::tool_result(
+                format!("call_{i}"),
+                "Read",
+                format!("content {i}"),
+                false,
+            ));
+        }
+
+        let (kept, freed) = snip_compact(messages, 6);
+
+        assert_eq!(kept.len(), 11);
+        assert!(freed > 0);
+        assert_eq!(kept[0].role(), Role::Assistant);
+        assert!(kept[0].has_tool_call());
+        assert!(kept[1..]
+            .iter()
+            .all(|message| message.role() == Role::ToolResult));
     }
 
     #[test]

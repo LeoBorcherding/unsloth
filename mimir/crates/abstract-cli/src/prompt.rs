@@ -75,7 +75,10 @@ pub fn build_cli_system_prompt(
 
     let opts = SystemPromptOptions {
         prefix: Some(SystemPromptPrefix::Interactive),
-        output_style: OutputStyle::from_str(&config.output_style),
+        output_style: config
+            .output_style
+            .parse::<OutputStyle>()
+            .unwrap_or_default(),
         working_directory: Some(config.working_dir.display().to_string()),
         memory_content,
         extra_cached_sections: extra_cached,

@@ -93,18 +93,11 @@ impl Provider for Anthropic {
             request.model.clone()
         };
 
-        // Build API messages
-        let api_messages: Vec<serde_json::Value> = request
+        let api_messages = request
             .messages
             .iter()
-            .filter(|m| m.role != Role::System)
-            .map(|m| {
-                serde_json::json!({
-                    "role": m.role,
-                    "content": m.content,
-                })
-            })
-            .collect();
+            .filter_map(anthropic_message)
+            .collect::<Vec<_>>();
 
         // Build request body
         let mut body = serde_json::json!({
@@ -227,6 +220,115 @@ impl Provider for Anthropic {
         });
 
         Ok(CompletionStream::new(rx))
+    }
+}
+
+fn anthropic_message(message: &Message) -> Option<serde_json::Value> {
+    match message {
+        Message::User(_) => Some(serde_json::json!({
+            "role": "user",
+            "content": anthropic_content(message.content()?),
+        })),
+        Message::Assistant(_) => Some(serde_json::json!({
+            "role": "assistant",
+            "content": anthropic_content(message.content()?),
+        })),
+        Message::System(_) => None,
+        Message::ToolResult(tool_result) => Some(serde_json::json!({
+            "role": "user",
+            "content": [{
+                "type": "tool_result",
+                "tool_use_id": tool_result.tool_call_id,
+                "content": tool_result_content_text(&tool_result.content),
+                "is_error": tool_result.is_error,
+            }],
+        })),
+    }
+}
+
+fn anthropic_content(content: &MessageContent) -> serde_json::Value {
+    match content {
+        MessageContent::Text(text) => serde_json::json!(text),
+        MessageContent::Blocks(blocks) => serde_json::Value::Array(
+            blocks
+                .iter()
+                .filter_map(anthropic_content_block)
+                .collect::<Vec<_>>(),
+        ),
+    }
+}
+
+fn anthropic_content_block(block: &ContentBlock) -> Option<serde_json::Value> {
+    match block {
+        ContentBlock::Text { text } => Some(serde_json::json!({
+            "type": "text",
+            "text": text,
+        })),
+        ContentBlock::ToolCall {
+            id,
+            name,
+            arguments,
+        } => Some(serde_json::json!({
+            "type": "tool_use",
+            "id": id,
+            "name": name,
+            "input": arguments,
+        })),
+        ContentBlock::Thinking {
+            thinking,
+            signature,
+        } => Some(serde_json::json!({
+            "type": "thinking",
+            "thinking": thinking,
+            "signature": signature,
+        })),
+        ContentBlock::RedactedThinking { data } => Some(serde_json::json!({
+            "type": "redacted_thinking",
+            "data": data,
+        })),
+        ContentBlock::Image { source } => Some(serde_json::json!({
+            "type": "image",
+            "source": source,
+        })),
+        ContentBlock::Document {
+            source,
+            title,
+            context,
+            citations,
+        } => {
+            let mut value = serde_json::json!({
+                "type": "document",
+                "source": source,
+            });
+            if let Some(title) = title {
+                value["title"] = serde_json::json!(title);
+            }
+            if let Some(context) = context {
+                value["context"] = serde_json::json!(context);
+            }
+            if let Some(citations) = citations {
+                value["citations"] = serde_json::json!(citations);
+            }
+            Some(value)
+        }
+        _ => None,
+    }
+}
+
+fn tool_result_content_text(content: &ToolResultContent) -> String {
+    match content {
+        ToolResultContent::Text(text) => text.clone(),
+        ToolResultContent::Blocks(blocks) => blocks
+            .iter()
+            .filter_map(|block| {
+                if let ContentBlock::Text { text } = block {
+                    Some(text.as_str())
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
     }
 }
 
@@ -365,5 +467,44 @@ impl AnthropicBuilder {
             thinking_budget: self.thinking_budget,
             client: reqwest::Client::new(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn anthropic_content_preserves_multimodal_blocks() {
+        let message = Message::user_blocks(vec![
+            ContentBlock::Image {
+                source: ImageSource {
+                    source_type: "base64".to_string(),
+                    media_type: Some("image/png".to_string()),
+                    data: Some("abc123".to_string()),
+                    url: None,
+                },
+            },
+            ContentBlock::Document {
+                source: DocumentSource {
+                    source_type: "text".to_string(),
+                    media_type: Some("text/plain".to_string()),
+                    data: Some("hello".to_string()),
+                    url: None,
+                },
+                title: Some("note.txt".to_string()),
+                context: Some("test fixture".to_string()),
+                citations: Some(CitationsConfig { enabled: true }),
+            },
+        ]);
+
+        let value = anthropic_content(message.content().expect("user message has content"));
+
+        assert_eq!(value[0]["type"], "image");
+        assert_eq!(value[0]["source"]["media_type"], "image/png");
+        assert_eq!(value[1]["type"], "document");
+        assert_eq!(value[1]["source"]["media_type"], "text/plain");
+        assert_eq!(value[1]["title"], "note.txt");
+        assert_eq!(value[1]["citations"]["enabled"], true);
     }
 }

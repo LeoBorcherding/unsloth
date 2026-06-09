@@ -98,45 +98,19 @@ pub fn analyze_context(
     let mut tool_result_tokens: u64 = 0;
 
     for msg in messages {
-        match &msg.content {
-            MessageContent::Text(t) => {
-                conversation_tokens += estimate_tokens(t);
-            }
-            MessageContent::Blocks(blocks) => {
+        if let Message::ToolResult(tool_result) = msg {
+            tool_result_tokens += estimate_tool_result_tokens(&tool_result.content);
+            continue;
+        }
+
+        match msg.content() {
+            Some(MessageContent::Text(text)) => conversation_tokens += estimate_tokens(text),
+            Some(MessageContent::Blocks(blocks)) => {
                 for block in blocks {
-                    match block {
-                        ContentBlock::ToolResult { content, .. } => {
-                            let text = match content {
-                                ToolResultContent::Text(t) => t.len(),
-                                ToolResultContent::Blocks(b) => b
-                                    .iter()
-                                    .map(|bb| {
-                                        if let ContentBlock::Text { text } = bb {
-                                            text.len()
-                                        } else {
-                                            50
-                                        }
-                                    })
-                                    .sum(),
-                            };
-                            tool_result_tokens += (text as u64) / 4;
-                        }
-                        ContentBlock::Text { text } => {
-                            conversation_tokens += estimate_tokens(text);
-                        }
-                        ContentBlock::ToolUse { input, .. } => {
-                            conversation_tokens +=
-                                estimate_tokens(&serde_json::to_string(input).unwrap_or_default());
-                        }
-                        ContentBlock::Thinking { thinking, .. } => {
-                            conversation_tokens += estimate_tokens(thinking);
-                        }
-                        _ => {
-                            conversation_tokens += 10; // small overhead for other types
-                        }
-                    }
+                    conversation_tokens += estimate_content_block_tokens(block);
                 }
             }
+            None => {}
         }
     }
 
@@ -158,6 +132,24 @@ pub fn analyze_context(
         attachments_tokens: 0,
         total_tokens: total,
         compressibility,
+    }
+}
+
+fn estimate_tool_result_tokens(content: &ToolResultContent) -> u64 {
+    match content {
+        ToolResultContent::Text(text) => estimate_tokens(text),
+        ToolResultContent::Blocks(blocks) => blocks.iter().map(estimate_content_block_tokens).sum(),
+    }
+}
+
+fn estimate_content_block_tokens(block: &ContentBlock) -> u64 {
+    match block {
+        ContentBlock::Text { text } => estimate_tokens(text),
+        ContentBlock::ToolCall { arguments, .. } => {
+            estimate_tokens(&serde_json::to_string(arguments).unwrap_or_default())
+        }
+        ContentBlock::Thinking { thinking, .. } => estimate_tokens(thinking),
+        _ => 10,
     }
 }
 
@@ -259,17 +251,18 @@ mod tests {
                 ContentBlock::Text {
                     text: "Here's the file:".into(),
                 },
-                ContentBlock::ToolUse {
+                ContentBlock::ToolCall {
                     id: "t1".into(),
                     name: "Read".into(),
-                    input: serde_json::json!({"file_path": "src/main.rs"}),
+                    arguments: serde_json::json!({"file_path": "src/main.rs"}),
                 },
             ]),
-            Message::user_blocks(vec![ContentBlock::ToolResult {
-                tool_use_id: "t1".into(),
-                content: ToolResultContent::Text("fn main() { println!(\"hello\"); }".repeat(100)),
-                is_error: Some(false),
-            }]),
+            Message::tool_result(
+                "t1",
+                "Read",
+                "fn main() { println!(\"hello\"); }".repeat(100),
+                false,
+            ),
             Message::assistant("The main function prints hello."),
         ]
     }

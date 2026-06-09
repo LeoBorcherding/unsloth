@@ -2,17 +2,16 @@ use ratatui::{
     buffer::Buffer,
     layout::Rect,
     style::Style,
-    symbols::border,
     text::Span,
-    widgets::{Block, Borders, Paragraph, Widget},
+    widgets::{Paragraph, Widget},
 };
 
 use crate::app::App;
 use crate::state::{Overlay, PromptEditor};
 
 use super::{
-    layout::prompt_layout,
-    theme::{PROMPT_BG, SUBTLE_TEXT, TEXT, cursor_style, prompt_marker_style, prompt_style},
+    layout::{PROMPT_GUTTER_WIDTH, prompt_layout},
+    theme::{SUBTLE_TEXT, TEXT, cursor_style, prompt_marker_style, prompt_style},
 };
 
 const PROMPT_PLACEHOLDER: &str = "Type a prompt and press Enter";
@@ -25,8 +24,8 @@ pub(super) fn render_prompt_area(app: &App, area: Rect, buf: &mut Buffer) {
         Overlay::CommandMenu(commands) => commands.filter.line_count(),
         _ => app.state.prompt.line_count(),
     };
-    let (_, editor_area) = prompt_layout(area, line_count);
-    render_prompt_border(area, buf);
+    let (marker_y, editor_area) = prompt_layout(area, line_count);
+    render_prompt_marker(area, marker_y, buf);
 
     if app.state.is_streaming {
         Paragraph::new(Span::styled("Ctrl-C to cancel", prompt_style)).render(editor_area, buf);
@@ -47,23 +46,18 @@ pub(super) fn render_prompt_area(app: &App, area: Rect, buf: &mut Buffer) {
     render_prompt_editor(&app.state.prompt, editor_area, cursor_visible, buf);
 }
 
-fn render_prompt_border(area: Rect, buf: &mut Buffer) {
-    Block::default()
-        .borders(Borders::LEFT)
-        .border_set(border::Set {
-            vertical_left: "▌",
-            ..border::PLAIN
-        })
-        .border_style(prompt_marker_style())
-        .style(prompt_style())
-        .render(area, buf);
+fn render_prompt_marker(area: Rect, marker_y: u16, buf: &mut Buffer) {
+    Paragraph::new(Span::styled("> ", prompt_marker_style())).render(
+        Rect::new(area.x, marker_y, area.width.min(PROMPT_GUTTER_WIDTH), 1),
+        buf,
+    );
 }
 
 fn render_prompt_editor(editor: &PromptEditor, area: Rect, cursor_visible: bool, buf: &mut Buffer) {
     let mut prompt = editor.textarea().clone();
     prompt.set_style(prompt_style().fg(TEXT));
     if !cursor_visible {
-        prompt.set_cursor_style(Style::default().fg(PROMPT_BG).bg(PROMPT_BG));
+        prompt.set_cursor_style(Style::default());
     }
     (&prompt).render(area, buf);
 }

@@ -95,12 +95,22 @@ impl Tool for BashTool {
                 .timeout(std::time::Duration::from_millis(timeout_ms));
             return match sandbox.commands().run(req).await {
                 Ok(out) => {
+                    let details = serde_json::json!({
+                        "shell": "bash",
+                        "command": input.command,
+                        "timeoutMs": timeout_ms,
+                        "cwd": cwd.display().to_string(),
+                        "sandbox": sandbox.id(),
+                        "exitCode": out.exit_code,
+                        "timedOut": out.timed_out,
+                    });
                     if out.timed_out {
                         return ToolResult::error(format!(
                             "Command timed out after {}ms (sandbox: {})",
                             timeout_ms,
                             sandbox.id()
-                        ));
+                        ))
+                        .with_metadata(details);
                     }
                     let mut content = out.stdout;
                     if !out.stderr.is_empty() {
@@ -112,14 +122,26 @@ impl Tool for BashTool {
                     if out.exit_code == 0 {
                         if content.is_empty() {
                             ToolResult::success("(Bash completed with no output)")
+                                .with_metadata(details)
                         } else {
-                            ToolResult::success(content)
+                            ToolResult::success(content).with_metadata(details)
                         }
                     } else {
                         ToolResult::error(format!("Exit code {}\n{}", out.exit_code, content))
+                            .with_metadata(details)
                     }
                 }
-                Err(e) => ToolResult::error(format!("Sandbox exec failed: {e}")),
+                Err(e) => ToolResult::error(format!("Sandbox exec failed: {e}")).with_metadata(
+                    serde_json::json!({
+                        "shell": "bash",
+                        "command": input.command,
+                        "timeoutMs": timeout_ms,
+                        "cwd": cwd.display().to_string(),
+                        "sandbox": sandbox.id(),
+                        "exitCode": null,
+                        "timedOut": false,
+                    }),
+                ),
             };
         }
 
@@ -142,12 +164,23 @@ impl Tool for BashTool {
 
         match pproc::exec(&wrapped_command, opts).await {
             Ok(output) => {
+                let exit_code = output.exit_code;
                 if output.timed_out {
-                    return ToolResult::error(format!("Command timed out after {}ms", timeout_ms));
+                    return ToolResult::error(format!("Command timed out after {}ms", timeout_ms))
+                        .with_metadata(serde_json::json!({
+                            "shell": "bash",
+                            "command": input.command,
+                            "timeoutMs": timeout_ms,
+                            "cwd": cwd.display().to_string(),
+                            "newCwd": null,
+                            "exitCode": exit_code,
+                            "timedOut": true,
+                        }));
                 }
 
                 // Parse sentinel-based output to extract new cwd
                 let (user_output, new_cwd) = parse_sentinel_output(&output.stdout, SENTINEL);
+                let new_cwd_for_details = new_cwd.clone();
 
                 // Persist new cwd
                 if let Some(new_dir) = new_cwd {
@@ -165,17 +198,39 @@ impl Tool for BashTool {
                     content.push_str(&output.stderr);
                 }
 
-                if output.exit_code == 0 {
+                let details = serde_json::json!({
+                    "shell": "bash",
+                    "command": input.command,
+                    "timeoutMs": timeout_ms,
+                    "cwd": cwd.display().to_string(),
+                    "newCwd": new_cwd_for_details,
+                    "exitCode": exit_code,
+                    "timedOut": false,
+                });
+
+                if exit_code == 0 {
                     if content.is_empty() {
                         ToolResult::success("(Bash completed with no output)")
+                            .with_metadata(details)
                     } else {
-                        ToolResult::success(content)
+                        ToolResult::success(content).with_metadata(details)
                     }
                 } else {
-                    ToolResult::error(format!("Exit code {}\n{}", output.exit_code, content))
+                    ToolResult::error(format!("Exit code {}\n{}", exit_code, content))
+                        .with_metadata(details)
                 }
             }
-            Err(e) => ToolResult::error(format!("Failed to execute: {}", e)),
+            Err(e) => ToolResult::error(format!("Failed to execute: {}", e)).with_metadata(
+                serde_json::json!({
+                    "shell": "bash",
+                    "command": input.command,
+                    "timeoutMs": timeout_ms,
+                    "cwd": cwd.display().to_string(),
+                    "newCwd": null,
+                    "exitCode": null,
+                    "timedOut": false,
+                }),
+            ),
         }
     }
 }

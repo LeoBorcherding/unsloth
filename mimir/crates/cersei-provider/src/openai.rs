@@ -167,112 +167,43 @@ impl Provider for OpenAi {
         }
 
         for msg in &request.messages {
-            match msg.role {
-                Role::User => {
-                    // Check if this is a tool result message
-                    if let MessageContent::Blocks(blocks) = &msg.content {
-                        for block in blocks {
-                            if let ContentBlock::ToolResult {
-                                tool_use_id,
-                                content,
-                                is_error: _,
-                            } = block
-                            {
-                                api_messages.push(serde_json::json!({
-                                    "role": "tool",
-                                    "tool_call_id": tool_use_id,
-                                    "content": content,
-                                }));
-                            }
-                        }
-                        // Also include any text blocks as a user message
-                        let text: String = blocks
-                            .iter()
-                            .filter_map(|b| {
-                                if let ContentBlock::Text { text } = b {
-                                    Some(text.as_str())
-                                } else {
-                                    None
-                                }
-                            })
-                            .collect::<Vec<_>>()
-                            .join("\n");
-                        if !text.is_empty() {
-                            api_messages.push(serde_json::json!({
-                                "role": "user",
-                                "content": text,
-                            }));
-                        }
-                    } else {
-                        api_messages.push(serde_json::json!({
-                            "role": "user",
-                            "content": msg.get_all_text(),
-                        }));
-                    }
+            match msg {
+                Message::User(_) => {
+                    api_messages.push(serde_json::json!({
+                        "role": "user",
+                        "content": msg.get_all_text(),
+                    }));
                 }
-                Role::Assistant => {
-                    // Check for tool_use blocks — serialize as tool_calls
-                    if let MessageContent::Blocks(blocks) = &msg.content {
-                        let tool_uses: Vec<&ContentBlock> = blocks
-                            .iter()
-                            .filter(|b| matches!(b, ContentBlock::ToolUse { .. }))
-                            .collect();
-                        if !tool_uses.is_empty() {
-                            let tool_calls: Vec<serde_json::Value> = tool_uses
-                                .iter()
-                                .map(|b| {
-                                    if let ContentBlock::ToolUse { id, name, input } = b {
-                                        serde_json::json!({
-                                            "id": id,
-                                            "type": "function",
-                                            "function": {
-                                                "name": name,
-                                                "arguments": input.to_string(),
-                                            }
-                                        })
-                                    } else {
-                                        serde_json::json!({})
-                                    }
-                                })
-                                .collect();
-
-                            let text_content: String = blocks
-                                .iter()
-                                .filter_map(|b| {
-                                    if let ContentBlock::Text { text } = b {
-                                        Some(text.as_str())
-                                    } else {
-                                        None
-                                    }
-                                })
-                                .collect::<Vec<_>>()
-                                .join("");
-
-                            let mut asst_msg = serde_json::json!({
-                                "role": "assistant",
-                                "tool_calls": tool_calls,
-                            });
-                            if !text_content.is_empty() {
-                                asst_msg["content"] = serde_json::json!(text_content);
-                            }
-                            api_messages.push(asst_msg);
-                        } else {
-                            api_messages.push(serde_json::json!({
-                                "role": "assistant",
-                                "content": msg.get_all_text(),
-                            }));
-                        }
-                    } else {
+                Message::Assistant(message) => {
+                    let tool_calls = assistant_tool_calls(&message.content);
+                    if tool_calls.is_empty() {
                         api_messages.push(serde_json::json!({
                             "role": "assistant",
                             "content": msg.get_all_text(),
                         }));
+                    } else {
+                        let mut assistant_message = serde_json::json!({
+                            "role": "assistant",
+                            "tool_calls": tool_calls,
+                        });
+                        let text = msg.get_all_text();
+                        if !text.is_empty() {
+                            assistant_message["content"] = serde_json::json!(text);
+                        }
+                        api_messages.push(assistant_message);
                     }
                 }
-                Role::System => {
+                Message::System(_) => {
                     api_messages.push(serde_json::json!({
                         "role": "system",
                         "content": msg.get_all_text(),
+                    }));
+                }
+                Message::ToolResult(message) => {
+                    api_messages.push(serde_json::json!({
+                        "role": "tool",
+                        "tool_call_id": message.tool_call_id,
+                        "content": tool_result_content_text(&message.content),
                     }));
                 }
             }
@@ -556,6 +487,52 @@ impl Provider for OpenAi {
 
     async fn list_models(&self) -> Result<Vec<String>> {
         OpenAi::list_models(self).await
+    }
+}
+
+fn assistant_tool_calls(content: &MessageContent) -> Vec<serde_json::Value> {
+    let MessageContent::Blocks(blocks) = content else {
+        return Vec::new();
+    };
+
+    blocks
+        .iter()
+        .filter_map(|block| {
+            if let ContentBlock::ToolCall {
+                id,
+                name,
+                arguments,
+            } = block
+            {
+                Some(serde_json::json!({
+                    "id": id,
+                    "type": "function",
+                    "function": {
+                        "name": name,
+                        "arguments": arguments.to_string(),
+                    }
+                }))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn tool_result_content_text(content: &ToolResultContent) -> String {
+    match content {
+        ToolResultContent::Text(text) => text.clone(),
+        ToolResultContent::Blocks(blocks) => blocks
+            .iter()
+            .filter_map(|block| {
+                if let ContentBlock::Text { text } = block {
+                    Some(text.as_str())
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
     }
 }
 

@@ -82,22 +82,23 @@ impl Provider for Gemini {
             request.model.clone()
         };
 
-        // Build a map of tool_use_id → tool_name from conversation history
+        // Gemini function responses use function names, while the transcript
+        // links results by tool call ID.
         let tool_name_map: std::collections::HashMap<String, String> = request
             .messages
             .iter()
-            .flat_map(|m| match &m.content {
-                MessageContent::Blocks(blocks) => blocks
+            .flat_map(|message| match message.content() {
+                Some(MessageContent::Blocks(blocks)) => blocks
                     .iter()
-                    .filter_map(|b| {
-                        if let ContentBlock::ToolUse { id, name, .. } = b {
+                    .filter_map(|block| {
+                        if let ContentBlock::ToolCall { id, name, .. } = block {
                             Some((id.clone(), name.clone()))
                         } else {
                             None
                         }
                     })
                     .collect::<Vec<_>>(),
-                _ => vec![],
+                _ => Vec::new(),
             })
             .collect();
 
@@ -105,46 +106,15 @@ impl Provider for Gemini {
         let mut contents: Vec<serde_json::Value> = Vec::new();
 
         for msg in &request.messages {
-            match msg.role {
-                Role::User => {
+            match msg {
+                Message::User(_) => {
                     let mut parts: Vec<serde_json::Value> = Vec::new();
 
-                    if let MessageContent::Blocks(blocks) = &msg.content {
+                    if let Some(MessageContent::Blocks(blocks)) = msg.content() {
                         for block in blocks {
                             match block {
                                 ContentBlock::Text { text } => {
                                     parts.push(serde_json::json!({ "text": text }));
-                                }
-                                ContentBlock::ToolResult {
-                                    tool_use_id,
-                                    content,
-                                    ..
-                                } => {
-                                    // Gemini requires the function NAME, not the call ID
-                                    let func_name = tool_name_map
-                                        .get(tool_use_id)
-                                        .cloned()
-                                        .unwrap_or_else(|| tool_use_id.clone());
-                                    let content_str = match content {
-                                        ToolResultContent::Text(s) => s.clone(),
-                                        ToolResultContent::Blocks(blocks) => blocks
-                                            .iter()
-                                            .filter_map(|b| {
-                                                if let ContentBlock::Text { text } = b {
-                                                    Some(text.as_str())
-                                                } else {
-                                                    None
-                                                }
-                                            })
-                                            .collect::<Vec<_>>()
-                                            .join("\n"),
-                                    };
-                                    parts.push(serde_json::json!({
-                                        "functionResponse": {
-                                            "name": func_name,
-                                            "response": { "content": content_str },
-                                        }
-                                    }));
                                 }
                                 _ => {}
                             }
@@ -160,22 +130,26 @@ impl Provider for Gemini {
                         }));
                     }
                 }
-                Role::Assistant => {
+                Message::Assistant(_) => {
                     let mut parts: Vec<serde_json::Value> = Vec::new();
 
-                    if let MessageContent::Blocks(blocks) = &msg.content {
+                    if let Some(MessageContent::Blocks(blocks)) = msg.content() {
                         for block in blocks {
                             match block {
                                 ContentBlock::Text { text } => {
                                     parts.push(serde_json::json!({ "text": text }));
                                 }
-                                ContentBlock::ToolUse { id, name, input } => {
+                                ContentBlock::ToolCall {
+                                    id,
+                                    name,
+                                    arguments,
+                                } => {
                                     // Extract fc_id and thoughtSignature from encoded tool_id
                                     // Format: "gemini-tool-N::fc_id::thoughtSignature" or "gemini-tool-N"
                                     let segments: Vec<&str> = id.splitn(3, "::").collect();
                                     let mut fc = serde_json::json!({
                                         "name": name,
-                                        "args": input,
+                                        "args": arguments,
                                     });
                                     let mut part_obj = serde_json::Map::new();
                                     if segments.len() >= 3 {
@@ -206,8 +180,25 @@ impl Provider for Gemini {
                         }));
                     }
                 }
-                Role::System => {
+                Message::System(_) => {
                     // System messages handled separately via systemInstruction
+                }
+                Message::ToolResult(tool_result) => {
+                    let func_name = tool_name_map
+                        .get(&tool_result.tool_call_id)
+                        .cloned()
+                        .unwrap_or_else(|| tool_result.tool_name.clone());
+                    contents.push(serde_json::json!({
+                        "role": "user",
+                        "parts": [{
+                            "functionResponse": {
+                                "name": func_name,
+                                "response": {
+                                    "content": tool_result_content_text(&tool_result.content),
+                                },
+                            },
+                        }],
+                    }));
                 }
             }
         }
@@ -506,6 +497,23 @@ impl Provider for Gemini {
         });
 
         Ok(CompletionStream::new(rx))
+    }
+}
+
+fn tool_result_content_text(content: &ToolResultContent) -> String {
+    match content {
+        ToolResultContent::Text(text) => text.clone(),
+        ToolResultContent::Blocks(blocks) => blocks
+            .iter()
+            .filter_map(|block| {
+                if let ContentBlock::Text { text } = block {
+                    Some(text.as_str())
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
     }
 }
 

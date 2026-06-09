@@ -202,19 +202,18 @@ fn main() {
                 ContentBlock::Text {
                     text: format!("Here's mod_{}:", i),
                 },
-                ContentBlock::ToolUse {
+                ContentBlock::ToolCall {
                     id: format!("t{}", i),
                     name: "Read".into(),
-                    input: serde_json::json!({"file_path": format!("src/mod_{}.rs", i)}),
+                    arguments: serde_json::json!({"file_path": format!("src/mod_{}.rs", i)}),
                 },
             ]));
-            messages.push(Message::user_blocks(vec![ContentBlock::ToolResult {
-                tool_use_id: format!("t{}", i),
-                content: cersei_types::ToolResultContent::Text(
-                    format!("// module {}\nfn func_{}() {{}}\n", i, i).repeat(50),
-                ),
-                is_error: Some(false),
-            }]));
+            messages.push(Message::tool_result(
+                format!("t{}", i),
+                "Read",
+                format!("// module {}\nfn func_{}() {{}}\n", i, i).repeat(50),
+                false,
+            ));
         }
 
         let sys_prompt = "You are a helpful coding assistant with many capabilities.";
@@ -360,35 +359,27 @@ fn main() {
         let mut messages: Vec<Message> = Vec::new();
         for i in 0..20 {
             messages.push(Message::user(format!("Read file {}", i)));
-            messages.push(Message::user_blocks(vec![ContentBlock::ToolResult {
-                tool_use_id: format!("t{}", i),
-                content: cersei_types::ToolResultContent::Text(
-                    format!("Content of file {} ", i).repeat(500), // ~10KB per result
-                ),
-                is_error: Some(false),
-            }]));
+            messages.push(Message::tool_result(
+                format!("t{}", i),
+                "Read",
+                format!("Content of file {} ", i).repeat(500), // ~10KB per result
+                false,
+            ));
+        }
+
+        fn tool_result_text(message: &Message) -> Option<&str> {
+            let tool_result = message.as_tool_result()?;
+            match &tool_result.content {
+                cersei_types::ToolResultContent::Text(text) => Some(text.as_str()),
+                cersei_types::ToolResultContent::Blocks(_) => None,
+            }
         }
 
         // Calculate total before
         let total_before: usize = messages
             .iter()
-            .flat_map(|m| match &m.content {
-                MessageContent::Blocks(b) => b
-                    .iter()
-                    .filter_map(|bb| {
-                        if let ContentBlock::ToolResult { content, .. } = bb {
-                            if let cersei_types::ToolResultContent::Text(t) = content {
-                                Some(t.len())
-                            } else {
-                                None
-                            }
-                        } else {
-                            None
-                        }
-                    })
-                    .collect::<Vec<_>>(),
-                _ => vec![],
-            })
+            .filter_map(tool_result_text)
+            .map(str::len)
             .sum();
 
         println!(
@@ -402,44 +393,14 @@ fn main() {
 
         let total_after: usize = messages
             .iter()
-            .flat_map(|m| match &m.content {
-                MessageContent::Blocks(b) => b
-                    .iter()
-                    .filter_map(|bb| {
-                        if let ContentBlock::ToolResult { content, .. } = bb {
-                            if let cersei_types::ToolResultContent::Text(t) = content {
-                                Some(t.len())
-                            } else {
-                                None
-                            }
-                        } else {
-                            None
-                        }
-                    })
-                    .collect::<Vec<_>>(),
-                _ => vec![],
-            })
+            .filter_map(tool_result_text)
+            .map(str::len)
             .sum();
 
         let truncated_count = messages
             .iter()
-            .flat_map(|m| match &m.content {
-                MessageContent::Blocks(b) => b
-                    .iter()
-                    .filter(|bb| {
-                        if let ContentBlock::ToolResult { content, .. } = bb {
-                            if let cersei_types::ToolResultContent::Text(t) = content {
-                                t.contains("truncated")
-                            } else {
-                                false
-                            }
-                        } else {
-                            false
-                        }
-                    })
-                    .collect::<Vec<_>>(),
-                _ => vec![],
-            })
+            .filter_map(tool_result_text)
+            .filter(|text| text.contains("truncated"))
             .count();
 
         println!(
@@ -450,20 +411,7 @@ fn main() {
         check!("Some results were truncated", truncated_count > 0);
         check!("Recent results preserved", {
             // Last few messages should NOT be truncated
-            let last_result = messages.iter().rev().find_map(|m| match &m.content {
-                MessageContent::Blocks(b) => b.iter().find_map(|bb| {
-                    if let ContentBlock::ToolResult { content, .. } = bb {
-                        if let cersei_types::ToolResultContent::Text(t) = content {
-                            Some(t.clone())
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    }
-                }),
-                _ => None,
-            });
+            let last_result = messages.iter().rev().find_map(tool_result_text);
             last_result
                 .map(|t| !t.contains("truncated"))
                 .unwrap_or(true)

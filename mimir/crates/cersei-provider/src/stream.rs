@@ -10,8 +10,8 @@ pub struct StreamAccumulator {
     partial_json: HashMap<usize, String>,
     partial_thinking: HashMap<usize, String>,
     block_types: HashMap<usize, String>,
-    tool_use_ids: HashMap<usize, String>,
-    tool_use_names: HashMap<usize, String>,
+    tool_call_ids: HashMap<usize, String>,
+    tool_call_names: HashMap<usize, String>,
     stop_reason: Option<StopReason>,
     usage: Usage,
     model: Option<String>,
@@ -26,8 +26,8 @@ impl StreamAccumulator {
             partial_json: HashMap::new(),
             partial_thinking: HashMap::new(),
             block_types: HashMap::new(),
-            tool_use_ids: HashMap::new(),
-            tool_use_names: HashMap::new(),
+            tool_call_ids: HashMap::new(),
+            tool_call_names: HashMap::new(),
             stop_reason: None,
             usage: Usage::default(),
             model: None,
@@ -49,10 +49,10 @@ impl StreamAccumulator {
             } => {
                 self.block_types.insert(index, block_type);
                 if let Some(id) = id {
-                    self.tool_use_ids.insert(index, id);
+                    self.tool_call_ids.insert(index, id);
                 }
                 if let Some(name) = name {
-                    self.tool_use_names.insert(index, name);
+                    self.tool_call_names.insert(index, name);
                 }
             }
             StreamEvent::TextDelta { index, text } => {
@@ -81,12 +81,12 @@ impl StreamAccumulator {
                     },
                     "tool_use" => {
                         let json_str = self.partial_json.remove(&index).unwrap_or_default();
-                        let input =
+                        let arguments =
                             serde_json::from_str(&json_str).unwrap_or(serde_json::Value::Null);
-                        ContentBlock::ToolUse {
-                            id: self.tool_use_ids.remove(&index).unwrap_or_default(),
-                            name: self.tool_use_names.remove(&index).unwrap_or_default(),
-                            input,
+                        ContentBlock::ToolCall {
+                            id: self.tool_call_ids.remove(&index).unwrap_or_default(),
+                            name: self.tool_call_names.remove(&index).unwrap_or_default(),
+                            arguments,
                         }
                     }
                     "thinking" => ContentBlock::Thinking {
@@ -120,21 +120,24 @@ impl StreamAccumulator {
     }
 
     pub fn into_response(self) -> Result<super::CompletionResponse> {
-        let message = Message {
-            role: Role::Assistant,
-            content: if self.content_blocks.is_empty() {
-                MessageContent::Text(String::new())
-            } else {
-                MessageContent::Blocks(self.content_blocks)
-            },
-            id: self.message_id,
-            metadata: Some(MessageMetadata {
+        let content = if self.content_blocks.is_empty() {
+            MessageContent::Text(String::new())
+        } else {
+            MessageContent::Blocks(self.content_blocks)
+        };
+        let provider_data = self.message_id.filter(|id| !id.is_empty()).map_or(
+            serde_json::Value::Null,
+            |id| serde_json::json!({ "providerMessageId": id }),
+        );
+        let message = Message::assistant_with_metadata(
+            content,
+            MessageMetadata {
                 model: self.model,
                 usage: Some(self.usage.clone()),
                 stop_reason: self.stop_reason.clone(),
-                provider_data: serde_json::Value::Null,
-            }),
-        };
+                provider_data,
+            },
+        );
 
         Ok(super::CompletionResponse {
             message,

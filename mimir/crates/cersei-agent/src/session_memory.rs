@@ -89,8 +89,8 @@ pub fn should_extract(messages: &[Message], state: &SessionMemoryState) -> bool 
     }
 
     // Don't extract if the last assistant message has pending tool calls
-    if let Some(last) = messages.iter().rev().find(|m| m.role == Role::Assistant) {
-        if last.has_tool_use() {
+    if let Some(last) = messages.iter().rev().find(|m| m.role() == Role::Assistant) {
+        if last.has_tool_call() {
             return false;
         }
     }
@@ -102,7 +102,7 @@ pub fn should_extract(messages: &[Message], state: &SessionMemoryState) -> bool 
 pub fn count_tool_calls_since(messages: &[Message], since_index: usize) -> usize {
     messages[since_index..]
         .iter()
-        .map(|m| m.get_tool_use_blocks().len())
+        .map(|m| m.get_tool_call_blocks().len())
         .sum()
 }
 

@@ -67,6 +67,15 @@ impl Tool for PowerShellTool {
 
         match result {
             Ok(Ok(output)) => {
+                let exit_code = output.status.code().unwrap_or(-1);
+                let details = serde_json::json!({
+                    "shell": ps,
+                    "command": input.command,
+                    "timeoutMs": timeout_ms,
+                    "cwd": ctx.working_dir.display().to_string(),
+                    "exitCode": exit_code,
+                    "timedOut": false,
+                });
                 let stdout = String::from_utf8_lossy(&output.stdout);
                 let stderr = String::from_utf8_lossy(&output.stderr);
                 let mut content = String::new();
@@ -85,16 +94,32 @@ impl Tool for PowerShellTool {
                     } else {
                         content
                     })
+                    .with_metadata(details)
                 } else {
-                    ToolResult::error(format!(
-                        "Exit code {}\n{}",
-                        output.status.code().unwrap_or(-1),
-                        content
-                    ))
+                    ToolResult::error(format!("Exit code {}\n{}", exit_code, content))
+                        .with_metadata(details)
                 }
             }
-            Ok(Err(e)) => ToolResult::error(format!("Failed to execute: {}", e)),
-            Err(_) => ToolResult::error(format!("Timed out after {}ms", timeout_ms)),
+            Ok(Err(e)) => ToolResult::error(format!("Failed to execute: {}", e)).with_metadata(
+                serde_json::json!({
+                    "shell": ps,
+                    "command": input.command,
+                    "timeoutMs": timeout_ms,
+                    "cwd": ctx.working_dir.display().to_string(),
+                    "exitCode": null,
+                    "timedOut": false,
+                }),
+            ),
+            Err(_) => ToolResult::error(format!("Timed out after {}ms", timeout_ms)).with_metadata(
+                serde_json::json!({
+                    "shell": ps,
+                    "command": input.command,
+                    "timeoutMs": timeout_ms,
+                    "cwd": ctx.working_dir.display().to_string(),
+                    "exitCode": null,
+                    "timedOut": true,
+                }),
+            ),
         }
     }
 }
