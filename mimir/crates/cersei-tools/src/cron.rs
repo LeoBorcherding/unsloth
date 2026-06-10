@@ -173,26 +173,10 @@ impl Tool for CronDeleteTool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::permissions::AllowAll;
-
-    fn test_ctx() -> ToolContext {
-        ToolContext {
-            working_dir: std::env::temp_dir(),
-            session_id: "cron-test".into(),
-            permission_scope_id: "test-scope".into(),
-            permission_grants: crate::permissions::PermissionGrantStore::new(),
-            task_store: crate::tasks::TaskStore::new(),
-            tool_runtime: crate::ToolRuntimeState::new(),
-            permissions: Arc::new(AllowAll),
-            cost_tracker: Arc::new(CostTracker::new()),
-            mcp_manager: None,
-            extensions: Extensions::default(),
-        }
-    }
 
     #[tokio::test]
     async fn test_cron_lifecycle() {
-        let ctx = test_ctx();
+        let ctx = crate::test_support::tool_context_with_session(std::env::temp_dir(), "cron-test");
         clear_crons(&ctx.tool_runtime);
 
         let create = CronCreateTool;

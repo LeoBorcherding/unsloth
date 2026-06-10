@@ -3,11 +3,11 @@
 use crate::jsonrpc;
 use cersei_types::*;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
-use tokio::sync::{mpsc, oneshot, Mutex};
+use tokio::sync::{Mutex, mpsc, oneshot};
 
 /// Stdio transport: communicates with an MCP server via stdin/stdout of a subprocess.
 pub struct StdioTransport {

@@ -47,30 +47,16 @@ impl Tool for SleepTool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::permissions::AllowAll;
-    use std::sync::Arc;
-
-    fn test_ctx() -> ToolContext {
-        ToolContext {
-            working_dir: std::env::temp_dir(),
-            session_id: "test".into(),
-            permission_scope_id: "test-scope".into(),
-            permission_grants: crate::permissions::PermissionGrantStore::new(),
-            task_store: crate::tasks::TaskStore::new(),
-            tool_runtime: crate::ToolRuntimeState::new(),
-            permissions: Arc::new(AllowAll),
-            cost_tracker: Arc::new(CostTracker::new()),
-            mcp_manager: None,
-            extensions: Extensions::default(),
-        }
-    }
 
     #[tokio::test]
     async fn test_sleep_100ms() {
         let tool = SleepTool;
         let start = std::time::Instant::now();
         let result = tool
-            .execute(serde_json::json!({"duration_ms": 100}), &test_ctx())
+            .execute(
+                serde_json::json!({"duration_ms": 100}),
+                &crate::test_support::tool_context(std::env::temp_dir()),
+            )
             .await;
         assert!(!result.is_error);
         assert!(start.elapsed().as_millis() >= 90);
@@ -81,7 +67,10 @@ mod tests {
         let tool = SleepTool;
         // Should cap at 60000ms, not actually sleep that long in test
         let result = tool
-            .execute(serde_json::json!({"duration_ms": 1}), &test_ctx())
+            .execute(
+                serde_json::json!({"duration_ms": 1}),
+                &crate::test_support::tool_context(std::env::temp_dir()),
+            )
             .await;
         assert!(result.content.contains("1ms"));
     }

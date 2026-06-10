@@ -92,37 +92,18 @@ impl Tool for ConfigTool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::permissions::AllowAll;
-    use std::sync::Arc;
-
-    fn test_ctx() -> ToolContext {
-        ToolContext {
-            working_dir: std::env::temp_dir(),
-            session_id: "cfg-test".into(),
-            permission_scope_id: "test-scope".into(),
-            permission_grants: crate::permissions::PermissionGrantStore::new(),
-            task_store: crate::tasks::TaskStore::new(),
-            tool_runtime: crate::ToolRuntimeState::new(),
-            permissions: Arc::new(AllowAll),
-            cost_tracker: Arc::new(CostTracker::new()),
-            mcp_manager: None,
-            extensions: Extensions::default(),
-        }
-    }
 
     #[tokio::test]
     async fn test_config_set_get() {
         let tool = ConfigTool;
+        let ctx = crate::test_support::tool_context_with_session(std::env::temp_dir(), "cfg-test");
         tool.execute(
             serde_json::json!({"action": "set", "key": "theme", "value": "dark"}),
-            &test_ctx(),
+            &ctx,
         )
         .await;
         let result = tool
-            .execute(
-                serde_json::json!({"action": "get", "key": "theme"}),
-                &test_ctx(),
-            )
+            .execute(serde_json::json!({"action": "get", "key": "theme"}), &ctx)
             .await;
         assert!(result.content.contains("dark"));
     }

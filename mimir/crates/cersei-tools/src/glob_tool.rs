@@ -12,7 +12,7 @@ impl Tool for GlobTool {
         crate::tool_names::GLOB
     }
     fn description(&self) -> &str {
-        "Find files matching a glob pattern."
+        "Find files matching a glob pattern. Searches from the workspace by default; copy returned paths exactly for later file tools."
     }
     fn permission_level(&self) -> PermissionLevel {
         PermissionLevel::ReadOnly
@@ -26,7 +26,7 @@ impl Tool for GlobTool {
             "type": "object",
             "properties": {
                 "pattern": { "type": "string", "description": "Glob pattern (e.g. **/*.rs)" },
-                "path": { "type": "string", "description": "Directory to search in" },
+                "path": { "type": "string", "description": crate::path_guidance::DIRECTORY_PATH_DESCRIPTION },
                 "limit": { "type": "integer", "description": "Max results to return (default 200)" }
             },
             "required": ["pattern"]
@@ -51,14 +51,28 @@ impl Tool for GlobTool {
         let base_dir = input
             .path
             .as_ref()
-            .map(PathBuf::from)
+            .map(|path| crate::permissions::resolve_path(path, &ctx.working_dir))
             .unwrap_or_else(|| ctx.working_dir.clone());
+        if !base_dir.exists() {
+            let requested = input.path.as_deref().unwrap_or(".");
+            return ToolResult::error(crate::path_guidance::missing_path_error(
+                "Search directory",
+                "path",
+                requested,
+                &base_dir,
+                &ctx.working_dir,
+            ));
+        }
 
         match psearch::glob(&input.pattern, &base_dir).await {
             Ok(mut paths) => {
                 paths.sort();
                 if paths.is_empty() {
-                    ToolResult::success("No files matched the pattern.")
+                    ToolResult::success(format!(
+                        "No files matched pattern: {}\nSearch directory: {}\nHint: Adjust the glob or search from the workspace root, then copy any returned path exactly.",
+                        input.pattern,
+                        base_dir.display()
+                    ))
                 } else {
                     let total = paths.len();
                     let truncated = total > max_results;
@@ -76,7 +90,50 @@ impl Tool for GlobTool {
                     ToolResult::success(result)
                 }
             }
-            Err(e) => ToolResult::error(format!("Glob failed: {}", e)),
+            Err(e) => ToolResult::error(format!(
+                "Glob failed: {e}\nPattern: {}\nSearch directory: {}\nHint: Check the glob syntax and use a workspace-relative search path when possible.",
+                input.pattern,
+                base_dir.display()
+            )),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn relative_search_path_resolves_from_working_dir() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let src = temp.path().join("src");
+        std::fs::create_dir(&src).expect("src dir should be created");
+        std::fs::write(src.join("lib.rs"), "fn main() {}\n").expect("fixture should be written");
+
+        let result = GlobTool
+            .execute(
+                serde_json::json!({ "pattern": "*.rs", "path": "src" }),
+                &crate::test_support::tool_context(temp.path().to_path_buf()),
+            )
+            .await;
+
+        assert!(!result.is_error);
+        assert!(result.content.contains("src/lib.rs"));
+    }
+
+    #[tokio::test]
+    async fn missing_search_path_reports_cwd_and_requested_path() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let result = GlobTool
+            .execute(
+                serde_json::json!({ "pattern": "*.rs", "path": "crates/cerei" }),
+                &crate::test_support::tool_context(temp.path().to_path_buf()),
+            )
+            .await;
+
+        assert!(result.is_error);
+        assert!(result.content.contains("Requested path: crates/cerei"));
+        assert!(result.content.contains("Working directory:"));
+        assert!(result.content.contains("copy the exact returned path"));
     }
 }

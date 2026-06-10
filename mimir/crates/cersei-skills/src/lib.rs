@@ -60,6 +60,6 @@ pub mod parser;
 pub mod registry;
 
 pub use parser::{
-    parse_skill, Skill, SkillFrontmatter, SkillMeta, SkillParseError, SkillPrerequisites,
+    Skill, SkillFrontmatter, SkillMeta, SkillParseError, SkillPrerequisites, parse_skill,
 };
 pub use registry::{RegistrySource, SkillRegistry};

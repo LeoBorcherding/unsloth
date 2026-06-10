@@ -77,27 +77,11 @@ impl Tool for SendMessageTool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::permissions::AllowAll;
-
-    fn test_ctx() -> ToolContext {
-        ToolContext {
-            working_dir: std::env::temp_dir(),
-            session_id: "agent-a".into(),
-            permission_scope_id: "test-scope".into(),
-            permission_grants: crate::permissions::PermissionGrantStore::new(),
-            task_store: crate::tasks::TaskStore::new(),
-            tool_runtime: crate::ToolRuntimeState::new(),
-            permissions: Arc::new(AllowAll),
-            cost_tracker: Arc::new(CostTracker::new()),
-            mcp_manager: None,
-            extensions: Extensions::default(),
-        }
-    }
 
     #[tokio::test]
     async fn test_send_and_receive() {
         let tool = SendMessageTool;
-        let ctx = test_ctx();
+        let ctx = crate::test_support::tool_context_with_session(std::env::temp_dir(), "agent-a");
         tool.execute(
             serde_json::json!({"to": "agent-b", "content": "Hello B!"}),
             &ctx,

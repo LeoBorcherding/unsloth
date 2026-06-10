@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "coding agent"
 authors = ["wasim"]
 license = "MIT"
-edition = "2024"
+edition.workspace = true
 
 [[bin]]
 name = "mimir"

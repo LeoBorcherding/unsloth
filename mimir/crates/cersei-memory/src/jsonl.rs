@@ -1,9 +1,9 @@
 //! JSONL memory backend.
 
 use crate::session_tree::{
-    parse_tree, SessionHeader, SessionMessageEntry, SessionTranscript, TREE_SESSION_VERSION,
+    SessionHeader, SessionMessageEntry, SessionTranscript, TREE_SESSION_VERSION, parse_tree,
 };
-use crate::{is_valid_session_id, Memory};
+use crate::{Memory, is_valid_session_id};
 use async_trait::async_trait;
 use cersei_types::{CerseiError, MemoryEntry, Message, Result, Role, SessionInfo};
 use parking_lot::Mutex;

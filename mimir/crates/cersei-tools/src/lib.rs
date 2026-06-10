@@ -18,6 +18,7 @@ pub mod glob_tool;
 pub mod grep_tool;
 pub mod lsp_tool;
 pub mod notebook_edit;
+mod path_guidance;
 pub mod permissions;
 pub mod plan_mode;
 pub mod powershell;
@@ -29,6 +30,8 @@ pub mod sleep;
 pub mod submit_plan;
 pub mod synthetic_output;
 pub mod tasks;
+#[cfg(test)]
+pub(crate) mod test_support;
 pub mod todo_write;
 pub mod tool_primitives;
 pub mod tool_search;

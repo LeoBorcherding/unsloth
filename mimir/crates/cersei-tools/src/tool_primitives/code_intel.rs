@@ -195,14 +195,18 @@ enum Mode { Fast, Slow }
         let intel = analyze_file(Path::new("test.rs"), source).unwrap();
         assert_eq!(intel.language, Language::Rust);
         assert!(intel.imports.len() >= 2);
-        assert!(intel
-            .symbols
-            .iter()
-            .any(|s| s.name == "Config" && s.kind == SymbolKind::Struct));
-        assert!(intel
-            .symbols
-            .iter()
-            .any(|s| s.name == "load_config" && s.kind == SymbolKind::Function));
+        assert!(
+            intel
+                .symbols
+                .iter()
+                .any(|s| s.name == "Config" && s.kind == SymbolKind::Struct)
+        );
+        assert!(
+            intel
+                .symbols
+                .iter()
+                .any(|s| s.name == "load_config" && s.kind == SymbolKind::Function)
+        );
     }
 
     #[test]
@@ -224,14 +228,18 @@ export type Config = { name: string };
         let intel = analyze_file(Path::new("test.ts"), source).unwrap();
         assert_eq!(intel.language, Language::TypeScript);
         assert!(intel.imports.iter().any(|i| i.contains("react")));
-        assert!(intel
-            .symbols
-            .iter()
-            .any(|s| s.name == "AppState" && s.kind == SymbolKind::Interface));
-        assert!(intel
-            .symbols
-            .iter()
-            .any(|s| s.name == "increment" && s.kind == SymbolKind::Function));
+        assert!(
+            intel
+                .symbols
+                .iter()
+                .any(|s| s.name == "AppState" && s.kind == SymbolKind::Interface)
+        );
+        assert!(
+            intel
+                .symbols
+                .iter()
+                .any(|s| s.name == "increment" && s.kind == SymbolKind::Function)
+        );
     }
 
     #[test]
@@ -249,14 +257,18 @@ def train():
         let intel = analyze_file(Path::new("test.py"), source).unwrap();
         assert_eq!(intel.language, Language::Python);
         assert!(intel.imports.len() >= 2);
-        assert!(intel
-            .symbols
-            .iter()
-            .any(|s| s.name == "MyModel" && s.kind == SymbolKind::Class));
-        assert!(intel
-            .symbols
-            .iter()
-            .any(|s| s.name == "train" && s.kind == SymbolKind::Function));
+        assert!(
+            intel
+                .symbols
+                .iter()
+                .any(|s| s.name == "MyModel" && s.kind == SymbolKind::Class)
+        );
+        assert!(
+            intel
+                .symbols
+                .iter()
+                .any(|s| s.name == "train" && s.kind == SymbolKind::Function)
+        );
     }
 
     #[test]

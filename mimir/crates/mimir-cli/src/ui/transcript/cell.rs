@@ -17,11 +17,18 @@ use super::tool::{ToolOutputMode, tool_lines};
 const USER_MARKER: &str = "> ";
 const ASSISTANT_MARKER: &str = "• ";
 const ASSISTANT_CONTINUATION_MARKER: &str = "  ";
-const THINKING_PREFIX: &str = "Thinking: ";
-const THINKING_CONTINUATION_PREFIX: &str = "          ";
-const THINKING_RESERVED_COLS: u16 = 10;
+const THINKING_CLOSED_PREFIX: &str = "+ ";
+const THINKING_OPEN_PREFIX: &str = "- ";
+const THINKING_CONTINUATION_PREFIX: &str = "  ";
+const THINKING_RESERVED_COLS: u16 = 2;
 const TOOL_BODY_PREFIX: &str = "  │ ";
 const TOOL_BODY_RESERVED_COLS: u16 = 4;
+
+#[derive(Clone, Copy)]
+pub(super) enum ThinkingState {
+    Streaming,
+    Complete,
+}
 
 pub(super) enum TranscriptCell<'a> {
     User {
@@ -43,6 +50,8 @@ pub(super) enum TranscriptCell<'a> {
     },
     Thinking {
         content: &'a str,
+        state: ThinkingState,
+        expanded: bool,
     },
 }
 
@@ -57,7 +66,11 @@ impl TranscriptCell<'_> {
             Self::System { content } => system_message_lines(content, width),
             Self::Tool { tool, output_mode } => tool_lines(tool, width, *output_mode),
             Self::Bash { transcript } => bash_transcript_lines(transcript, width),
-            Self::Thinking { content } => thinking_lines(content, width),
+            Self::Thinking {
+                content,
+                state,
+                expanded,
+            } => thinking_lines(content, width, *state, *expanded),
         }
     }
 }
@@ -170,20 +183,130 @@ fn usize_to_u16_saturating(value: usize) -> u16 {
     u16::try_from(value).unwrap_or(u16::MAX)
 }
 
-fn thinking_lines(content: &str, width: u16) -> Vec<Line<'static>> {
-    if content.trim().is_empty() {
+struct ThinkingSummary<'a> {
+    title: Option<&'a str>,
+    body: &'a str,
+}
+
+fn thinking_summary(content: &str) -> ThinkingSummary<'_> {
+    let content = content.trim();
+    let Some(rest) = content.strip_prefix("**") else {
+        return ThinkingSummary {
+            title: None,
+            body: content,
+        };
+    };
+    let Some(title_end) = rest.find("**") else {
+        return ThinkingSummary {
+            title: None,
+            body: content,
+        };
+    };
+
+    let title = rest[..title_end].trim();
+    if title.is_empty() || title.contains(['\n', '\r']) {
+        return ThinkingSummary {
+            title: None,
+            body: content,
+        };
+    }
+
+    let after_title = &rest[title_end + 2..];
+    if after_title.is_empty() {
+        return ThinkingSummary {
+            title: Some(title),
+            body: "",
+        };
+    }
+
+    if let Some(body) = after_title
+        .strip_prefix("\r\n\r\n")
+        .or_else(|| after_title.strip_prefix("\n\n"))
+    {
+        return ThinkingSummary {
+            title: Some(title),
+            body: body.trim_end(),
+        };
+    }
+
+    ThinkingSummary {
+        title: None,
+        body: content,
+    }
+}
+
+fn thinking_lines(
+    content: &str,
+    width: u16,
+    state: ThinkingState,
+    expanded: bool,
+) -> Vec<Line<'static>> {
+    let summary = thinking_summary(content);
+    if summary.body.is_empty() && summary.title.is_none() {
         return Vec::new();
     }
 
+    let mut lines = thinking_header_lines(summary.title, width, state, expanded);
+    if !expanded || summary.body.trim().is_empty() {
+        return lines;
+    }
+
+    lines.extend(thinking_body_lines(summary.body, width));
+    lines
+}
+
+fn thinking_header_lines(
+    title: Option<&str>,
+    width: u16,
+    state: ThinkingState,
+    expanded: bool,
+) -> Vec<Line<'static>> {
+    let label = match state {
+        ThinkingState::Streaming => "Thinking",
+        ThinkingState::Complete => "Thought",
+    };
+    let prefix = if expanded {
+        THINKING_OPEN_PREFIX
+    } else {
+        THINKING_CLOSED_PREFIX
+    };
+    let header = title.map_or_else(
+        || label.to_string(),
+        |title| format!("{label}: {}", normalize_tool_output_line(title)),
+    );
+
     let Some(content_width) = usable_content_width(width, THINKING_RESERVED_COLS) else {
         return vec![Line::from(Span::styled(
-            "Thinking:",
+            prefix.trim(),
             theme::thinking_label_style(),
         ))];
     };
 
+    let wrapped = wrap::adaptive_wrap_line(
+        &Line::from(Span::styled(header, theme::thinking_label_style())),
+        &WrapOptions::new(content_width),
+    );
+    wrapped
+        .into_iter()
+        .enumerate()
+        .map(|(index, wrapped_line)| {
+            let prefix = if index == 0 {
+                Span::styled(prefix, theme::thinking_label_style())
+            } else {
+                Span::styled(THINKING_CONTINUATION_PREFIX, theme::thinking_label_style())
+            };
+            prefixed_line(prefix, wrapped_line)
+        })
+        .collect()
+}
+
+fn thinking_body_lines(content: &str, width: u16) -> Vec<Line<'static>> {
+    let Some(content_width) = usable_content_width(width, THINKING_RESERVED_COLS) else {
+        return Vec::new();
+    };
+
     let mut lines = Vec::new();
-    for (source_index, source_line) in content.lines().enumerate() {
+    for source_line in content.lines() {
         let normalized = normalize_tool_output_line(source_line);
         if normalized.is_empty() {
             lines.push(Line::from(Span::styled(
@@ -201,13 +324,11 @@ fn thinking_lines(content: &str, width: u16) -> Vec<Line<'static>> {
             &WrapOptions::new(content_width)
                 .subsequent_indent(" ".repeat(tool_body_continuation_indent(&normalized))),
         );
-        for (wrapped_index, wrapped_line) in wrapped.into_iter().enumerate() {
-            let prefix = if source_index == 0 && wrapped_index == 0 {
-                Span::styled(THINKING_PREFIX, theme::thinking_label_style())
-            } else {
-                Span::styled(THINKING_CONTINUATION_PREFIX, theme::thinking_body_style())
-            };
-            lines.push(prefixed_line(prefix, wrapped_line));
+        for wrapped_line in wrapped {
+            lines.push(prefixed_line(
+                Span::styled(THINKING_CONTINUATION_PREFIX, theme::thinking_body_style()),
+                wrapped_line,
+            ));
         }
     }
     lines
@@ -326,12 +447,18 @@ After"#;
     }
 
     #[test]
-    fn thinking_renders_streamed_content() {
-        let lines = thinking_lines("checking the plan\nthen editing", 80);
+    fn thinking_collapses_streamed_content() {
+        let lines = thinking_lines(
+            "checking the plan\nthen editing",
+            80,
+            ThinkingState::Streaming,
+            false,
+        );
         let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
-        assert_eq!(rendered[0], "Thinking: checking the plan");
-        assert!(rendered.iter().any(|line| line.contains("then editing")));
+        assert_eq!(rendered, ["+ Thinking"]);
+        assert!(!rendered.iter().any(|line| line.contains("checking")));
+        assert!(!rendered.iter().any(|line| line.contains("then editing")));
         assert_eq!(lines[0].spans[0].style.fg, Some(theme::DIM_BLUE));
         assert!(
             lines[0].spans[0]
@@ -345,5 +472,38 @@ After"#;
                 .add_modifier
                 .contains(ratatui::style::Modifier::DIM)
         );
+    }
+
+    #[test]
+    fn thinking_collapsed_header_uses_summary_title() {
+        let lines = thinking_lines(
+            "**Inspecting context**\n\nchecking the plan",
+            80,
+            ThinkingState::Streaming,
+            false,
+        );
+        let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+
+        assert_eq!(rendered, ["+ Thinking: Inspecting context"]);
+        assert!(!rendered.iter().any(|line| line.contains("checking")));
+    }
+
+    #[test]
+    fn thinking_expanded_mode_keeps_body_rendering_available() {
+        let lines = thinking_lines(
+            "**Inspecting context**\n\nchecking the plan\nthen editing",
+            80,
+            ThinkingState::Complete,
+            true,
+        );
+        let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+
+        assert_eq!(rendered[0], "- Thought: Inspecting context");
+        assert!(
+            rendered
+                .iter()
+                .any(|line| line.contains("checking the plan"))
+        );
+        assert!(rendered.iter().any(|line| line.contains("then editing")));
     }
 }

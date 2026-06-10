@@ -28,5 +28,5 @@ pub mod types;
 
 pub use client::{LspClient, LspError, LspResult};
 pub use config::LspServerConfig;
-pub use manager::{global_lsp_manager, LspManager};
+pub use manager::{LspManager, global_lsp_manager};
 pub use types::*;

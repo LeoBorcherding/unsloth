@@ -12,7 +12,7 @@ use crate::{
     state::{TranscriptExpansion, Turn, TurnPart, TurnRole},
 };
 
-use self::cell::TranscriptCell;
+use self::cell::{ThinkingState, TranscriptCell};
 use self::tool::ToolOutputMode;
 use super::theme;
 
@@ -142,6 +142,7 @@ impl TranscriptRenderCache {
             &app.state.transcript.streaming_parts,
             width,
             output_mode,
+            ThinkingState::Streaming,
         ));
         *slot = Some(CachedTranscriptLines {
             key,
@@ -229,7 +230,9 @@ fn turn_lines_with_mode(
 ) -> Vec<Line<'static>> {
     match turn.role {
         TurnRole::User => user_turn_lines(turn, width),
-        TurnRole::Assistant => render_parts(&turn.parts, width, output_mode),
+        TurnRole::Assistant => {
+            render_parts(&turn.parts, width, output_mode, ThinkingState::Complete)
+        }
         TurnRole::System => TranscriptCell::System {
             content: &turn.text_content(),
         }
@@ -344,7 +347,12 @@ fn transcript_mode_header(title: &str, subtitle: &str, width: u16) -> Vec<Line<'
     ]
 }
 
-fn render_parts(parts: &[TurnPart], width: u16, output_mode: ToolOutputMode) -> Vec<Line<'static>> {
+fn render_parts(
+    parts: &[TurnPart],
+    width: u16,
+    output_mode: ToolOutputMode,
+    thinking_state: ThinkingState,
+) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     let mut showed_assistant_marker = false;
     for (index, part) in parts.iter().enumerate() {
@@ -360,7 +368,15 @@ fn render_parts(parts: &[TurnPart], width: u16, output_mode: ToolOutputMode) -> 
                 showed_assistant_marker = true;
             }
             TurnPart::Thinking(content) => {
-                lines.extend(TranscriptCell::Thinking { content }.display_lines(width));
+                push_blank_if_needed(&mut lines);
+                lines.extend(
+                    TranscriptCell::Thinking {
+                        content,
+                        state: thinking_state,
+                        expanded: false,
+                    }
+                    .display_lines(width),
+                );
             }
             TurnPart::Tool(tool) => {
                 push_blank_if_needed(&mut lines);
@@ -368,8 +384,12 @@ fn render_parts(parts: &[TurnPart], width: u16, output_mode: ToolOutputMode) -> 
             }
             TurnPart::Bash(_) => {}
         }
-        if matches!(part, TurnPart::Tool(_)) && index + 1 < parts.len() {
-            lines.push(Line::default());
+        let trailing_streaming_thinking = matches!(thinking_state, ThinkingState::Streaming)
+            && matches!(part, TurnPart::Thinking(_));
+        if matches!(part, TurnPart::Thinking(_) | TurnPart::Tool(_))
+            && (index + 1 < parts.len() || trailing_streaming_thinking)
+        {
+            push_blank_if_needed(&mut lines);
         }
     }
     lines
@@ -462,7 +482,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn transcript_lines_render_streaming_thinking_content() {
+    async fn transcript_lines_render_streaming_thinking_disclosure() {
         let mut app = App::new();
         let mut cache = TranscriptRenderCache::default();
 
@@ -472,15 +492,24 @@ mod tests {
             .map(line_text)
             .collect::<Vec<_>>();
 
+        assert!(rendered.iter().any(|line| line.contains("+ Thinking")));
         assert!(
-            rendered
+            !rendered
                 .iter()
-                .any(|line| line.contains("Thinking: checking context"))
+                .any(|line| line.contains("checking context"))
+        );
+        let thinking_index = rendered
+            .iter()
+            .position(|line| line.contains("+ Thinking"))
+            .expect("streaming thinking disclosure should render");
+        assert_eq!(
+            rendered.get(thinking_index + 1).map(String::as_str),
+            Some("")
         );
     }
 
     #[test]
-    fn turn_lines_render_committed_thinking_content() {
+    fn turn_lines_render_committed_thinking_disclosure() {
         let turn = Turn {
             role: TurnRole::Assistant,
             parts: vec![
@@ -494,12 +523,56 @@ mod tests {
             .map(line_text)
             .collect::<Vec<_>>();
 
+        assert!(rendered.iter().any(|line| line.contains("+ Thought")));
         assert!(
-            rendered
+            !rendered
                 .iter()
-                .any(|line| line.contains("Thinking: checking context"))
+                .any(|line| line.contains("checking context"))
+        );
+        let thought_index = rendered
+            .iter()
+            .position(|line| line.contains("+ Thought"))
+            .expect("thinking disclosure should render");
+        assert_eq!(
+            rendered.get(thought_index + 1).map(String::as_str),
+            Some("")
         );
         assert!(rendered.iter().any(|line| line.contains("done")));
+    }
+
+    #[test]
+    fn turn_lines_gap_thinking_disclosure_above_and_below() {
+        let turn = Turn {
+            role: TurnRole::Assistant,
+            parts: vec![
+                TurnPart::Text("before".to_string()),
+                TurnPart::Thinking("checking context".to_string()),
+                TurnPart::Text("after".to_string()),
+            ],
+        };
+
+        let rendered = turn_lines(&turn, 80)
+            .iter()
+            .map(line_text)
+            .collect::<Vec<_>>();
+        let thought_index = rendered
+            .iter()
+            .position(|line| line.contains("+ Thought"))
+            .expect("thinking disclosure should render");
+        let line_before_thought = thought_index
+            .checked_sub(1)
+            .expect("thinking disclosure should have a line above");
+
+        assert_eq!(
+            rendered.get(line_before_thought).map(String::as_str),
+            Some("")
+        );
+        assert_eq!(
+            rendered.get(thought_index + 1).map(String::as_str),
+            Some("")
+        );
+        assert!(rendered.iter().any(|line| line.contains("before")));
+        assert!(rendered.iter().any(|line| line.contains("after")));
     }
 
     #[test]

@@ -71,27 +71,10 @@ impl Tool for ExitPlanModeTool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::permissions::AllowAll;
-    use std::sync::Arc;
-
-    fn test_ctx() -> ToolContext {
-        ToolContext {
-            working_dir: std::env::temp_dir(),
-            session_id: "test".into(),
-            permission_scope_id: "test-scope".into(),
-            permission_grants: crate::permissions::PermissionGrantStore::new(),
-            task_store: crate::tasks::TaskStore::new(),
-            tool_runtime: crate::ToolRuntimeState::new(),
-            permissions: Arc::new(AllowAll),
-            cost_tracker: Arc::new(CostTracker::new()),
-            mcp_manager: None,
-            extensions: Extensions::default(),
-        }
-    }
 
     #[tokio::test]
     async fn test_plan_mode_toggle() {
-        let ctx = test_ctx();
+        let ctx = crate::test_support::tool_context(std::env::temp_dir());
         set_plan_mode(&ctx.tool_runtime, &ctx.session_id, false);
         assert!(!is_plan_mode(&ctx.tool_runtime, &ctx.session_id));
 

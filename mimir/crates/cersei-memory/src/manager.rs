@@ -11,7 +11,7 @@
 use crate::graph::{GraphMemory, GraphStats};
 use crate::instructions;
 use crate::memdir::{self, MemoryFile, MemoryFileMeta, MemoryType};
-use crate::{session_dir_for_cwd, JsonlMemory, Memory, SessionTranscript};
+use crate::{JsonlMemory, Memory, SessionTranscript, session_dir_for_cwd};
 use cersei_types::{Message, Result, SessionInfo};
 use std::path::{Path, PathBuf};
 

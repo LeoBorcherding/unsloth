@@ -1,4 +1,4 @@
-use super::{push_named_symbol, Symbol, SymbolKind};
+use super::{Symbol, SymbolKind, push_named_symbol};
 use tree_sitter::Node;
 
 pub(super) fn extract(

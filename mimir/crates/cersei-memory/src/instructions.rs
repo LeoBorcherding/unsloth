@@ -212,9 +212,11 @@ mod tests {
 
         let files = load_all_instruction_files(tmp.path());
 
-        assert!(files
-            .iter()
-            .all(|file| !file.content.contains("Should not load")));
+        assert!(
+            files
+                .iter()
+                .all(|file| !file.content.contains("Should not load"))
+        );
     }
 
     #[test]
@@ -319,9 +321,11 @@ mod tests {
 
         let files = load_all_instruction_files(tmp.path());
 
-        assert!(files
-            .iter()
-            .all(|file| file.scope != InstructionScope::Project));
+        assert!(
+            files
+                .iter()
+                .all(|file| file.scope != InstructionScope::Project)
+        );
     }
 
     #[test]

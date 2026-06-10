@@ -12,7 +12,7 @@ impl Tool for FileReadTool {
         crate::tool_names::READ
     }
     fn description(&self) -> &str {
-        "Read a file from the filesystem."
+        "Read a file from the filesystem. Prefer workspace-relative file_path values; absolute paths are also accepted."
     }
     fn permission_level(&self) -> PermissionLevel {
         PermissionLevel::ReadOnly
@@ -46,7 +46,7 @@ impl Tool for FileReadTool {
         serde_json::json!({
             "type": "object",
             "properties": {
-                "file_path": { "type": "string", "description": "Absolute path to the file" },
+                "file_path": { "type": "string", "description": crate::path_guidance::FILE_PATH_DESCRIPTION },
                 "offset": { "type": "integer", "description": "Line number to start reading from" },
                 "limit": { "type": "integer", "description": "Number of lines to read" }
             },
@@ -69,7 +69,13 @@ impl Tool for FileReadTool {
 
         let path = crate::permissions::resolve_path(&input.file_path, &ctx.working_dir);
         if !path.exists() {
-            return ToolResult::error(format!("File not found: {}", path.display()));
+            return ToolResult::error(crate::path_guidance::missing_path_error(
+                "File",
+                "file_path",
+                &input.file_path,
+                &path,
+                &ctx.working_dir,
+            ));
         }
 
         let offset = input.offset.unwrap_or(0);
@@ -77,7 +83,68 @@ impl Tool for FileReadTool {
 
         match pfs::read_file(&path, offset, limit).await {
             Ok(fc) => ToolResult::success(fc.content),
-            Err(e) => ToolResult::error(format!("Failed to read file: {e}")),
+            Err(e) => ToolResult::error(crate::path_guidance::path_io_error(
+                "Failed to read file",
+                &e,
+                "file_path",
+                &input.file_path,
+                &path,
+                &ctx.working_dir,
+            )),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn schema_prefers_workspace_relative_paths() {
+        let schema = FileReadTool.input_schema();
+        let description = schema["properties"]["file_path"]["description"]
+            .as_str()
+            .expect("file_path description should be a string");
+
+        assert!(description.contains("Workspace-relative file path preferred"));
+        assert!(description.contains("Absolute paths are also accepted"));
+        assert!(description.contains("copy that exact path"));
+    }
+
+    #[tokio::test]
+    async fn missing_file_error_guides_exact_path_retry() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
+        let result = FileReadTool
+            .execute(
+                serde_json::json!({ "file_path": "crates/cerei/src/lib.rs" }),
+                &ctx,
+            )
+            .await;
+
+        assert!(result.is_error);
+        assert!(
+            result
+                .content
+                .contains("Requested file_path: crates/cerei/src/lib.rs")
+        );
+        assert!(result.content.contains("Working directory:"));
+        assert!(result.content.contains("copy the exact returned path"));
+    }
+
+    #[tokio::test]
+    async fn unreadable_existing_path_reports_guided_io_error() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        std::fs::create_dir(temp.path().join("src")).expect("fixture directory should be created");
+        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
+        let result = FileReadTool
+            .execute(serde_json::json!({ "file_path": "src" }), &ctx)
+            .await;
+
+        assert!(result.is_error);
+        assert!(result.content.contains("Failed to read file"));
+        assert!(result.content.contains("Requested file_path: src"));
+        assert!(result.content.contains("Resolved path:"));
+        assert!(result.content.contains("Working directory:"));
     }
 }

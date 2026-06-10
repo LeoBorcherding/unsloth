@@ -483,22 +483,9 @@ impl Tool for TaskOutputTool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::permissions::AllowAll;
-    use crate::{CostTracker, Extensions};
 
     fn test_ctx() -> ToolContext {
-        ToolContext {
-            working_dir: std::env::temp_dir(),
-            session_id: "task-test".into(),
-            permission_scope_id: "task-test".into(),
-            permissions: Arc::new(AllowAll),
-            permission_grants: crate::permissions::PermissionGrantStore::new(),
-            task_store: TaskStore::new(),
-            tool_runtime: crate::ToolRuntimeState::new(),
-            cost_tracker: Arc::new(CostTracker::new()),
-            mcp_manager: None,
-            extensions: Extensions::default(),
-        }
+        crate::test_support::tool_context_with_session(std::env::temp_dir(), "task-test")
     }
 
     #[tokio::test]

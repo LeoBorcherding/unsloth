@@ -588,9 +588,11 @@ mod tests {
         assert!(freed > 0);
         assert_eq!(kept[0].role(), Role::Assistant);
         assert!(kept[0].has_tool_call());
-        assert!(kept[1..]
-            .iter()
-            .all(|message| message.role() == Role::ToolResult));
+        assert!(
+            kept[1..]
+                .iter()
+                .all(|message| message.role() == Role::ToolResult)
+        );
     }
 
     #[test]

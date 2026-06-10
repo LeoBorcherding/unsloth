@@ -153,22 +153,10 @@ fn todos_from_details(details: &Value) -> Option<Vec<TodoItem>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::permissions::AllowAll;
     use cersei_types::{ContentBlock, ToolResultContent};
 
     fn test_ctx() -> ToolContext {
-        ToolContext {
-            working_dir: std::env::temp_dir(),
-            session_id: "todo-test".into(),
-            permission_scope_id: "test-scope".into(),
-            permission_grants: crate::permissions::PermissionGrantStore::new(),
-            task_store: crate::tasks::TaskStore::new(),
-            tool_runtime: crate::ToolRuntimeState::new(),
-            permissions: Arc::new(AllowAll),
-            cost_tracker: Arc::new(CostTracker::new()),
-            mcp_manager: None,
-            extensions: Extensions::default(),
-        }
+        crate::test_support::tool_context_with_session(std::env::temp_dir(), "todo-test")
     }
 
     #[tokio::test]

@@ -70,10 +70,18 @@ pub enum OutputStyle {
 impl OutputStyle {
     pub fn prompt_suffix(self) -> Option<&'static str> {
         match self {
-            Self::Explanatory => Some("When explaining code or concepts, be thorough and educational. Include reasoning, alternatives considered, and potential pitfalls. Err on the side of over-explaining."),
-            Self::Learning => Some("This user is learning. Explain concepts as you implement them. Point out patterns, best practices, and why you made each decision. Use analogies when helpful."),
-            Self::Concise => Some("Be maximally concise. Skip preamble, summaries, and filler. Lead with the answer. One sentence is better than three."),
-            Self::Formal => Some("Maintain a formal, professional tone. Use precise technical language."),
+            Self::Explanatory => Some(
+                "When explaining code or concepts, be thorough and educational. Include reasoning, alternatives considered, and potential pitfalls. Err on the side of over-explaining.",
+            ),
+            Self::Learning => Some(
+                "This user is learning. Explain concepts as you implement them. Point out patterns, best practices, and why you made each decision. Use analogies when helpful.",
+            ),
+            Self::Concise => Some(
+                "Be maximally concise. Skip preamble, summaries, and filler. Lead with the answer. One sentence is better than three.",
+            ),
+            Self::Formal => {
+                Some("Maintain a formal, professional tone. Use precise technical language.")
+            }
             Self::Casual => Some("Use a casual, conversational tone."),
             Self::Default => None,
         }

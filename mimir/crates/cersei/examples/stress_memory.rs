@@ -575,8 +575,8 @@ MEMORY: bad format
     println!("  8. Performance Benchmarks");
     println!("  ─────────────────────────");
     {
-        use cersei_memory::memdir::*;
         use cersei_memory::MemoryStack;
+        use cersei_memory::memdir::*;
 
         let tmp = tempfile::tempdir().unwrap();
         let mem_dir = tmp.path().join("perf_mem");

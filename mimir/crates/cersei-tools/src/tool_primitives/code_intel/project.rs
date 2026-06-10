@@ -1,6 +1,6 @@
 //! Project-level code intelligence helpers.
 
-use super::{analyze_file, FileIntel};
+use super::{FileIntel, analyze_file};
 use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

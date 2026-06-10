@@ -458,8 +458,8 @@ async fn axis_3_max_concurrent(steps: &[usize]) -> Vec<ConcurrencyPoint> {
 
 #[cfg(feature = "graph-bench")]
 async fn axis_4_graph_under_load() -> ScalingLatency {
-    use cersei_memory::memdir::MemoryType;
     use cersei_memory::MemoryStack;
+    use cersei_memory::memdir::MemoryType;
 
     async fn measure(n_nodes: usize) -> LatencyStats {
         let tmp = tempfile::tempdir().unwrap();

@@ -79,30 +79,16 @@ mod tests {
     use super::*;
     use crate::file_read::FileReadTool;
     use crate::file_write::FileWriteTool;
-    use crate::permissions::AllowAll;
-    use std::sync::Arc;
-
-    fn test_ctx() -> ToolContext {
-        ToolContext {
-            working_dir: std::env::temp_dir(),
-            session_id: "test".into(),
-            permission_scope_id: "test-scope".into(),
-            permission_grants: crate::permissions::PermissionGrantStore::new(),
-            task_store: crate::tasks::TaskStore::new(),
-            tool_runtime: crate::ToolRuntimeState::new(),
-            permissions: Arc::new(AllowAll),
-            cost_tracker: Arc::new(CostTracker::new()),
-            mcp_manager: None,
-            extensions: Extensions::default(),
-        }
-    }
 
     #[tokio::test]
     async fn test_search_file() {
         let tools: Vec<Box<dyn Tool>> = vec![Box::new(FileReadTool), Box::new(FileWriteTool)];
         let search = ToolSearchTool::new(&tools);
         let result = search
-            .execute(serde_json::json!({"query": "file"}), &test_ctx())
+            .execute(
+                serde_json::json!({"query": "file"}),
+                &crate::test_support::tool_context(std::env::temp_dir()),
+            )
             .await;
         assert!(!result.is_error);
         assert!(result.content.contains("Read"));
@@ -114,7 +100,10 @@ mod tests {
         let tools: Vec<Box<dyn Tool>> = vec![Box::new(FileReadTool)];
         let search = ToolSearchTool::new(&tools);
         let result = search
-            .execute(serde_json::json!({"query": "xyz123"}), &test_ctx())
+            .execute(
+                serde_json::json!({"query": "xyz123"}),
+                &crate::test_support::tool_context(std::env::temp_dir()),
+            )
             .await;
         assert!(result.content.contains("No tools found"));
     }

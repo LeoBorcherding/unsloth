@@ -46,7 +46,7 @@ impl Tool for FileWriteTool {
         serde_json::json!({
             "type": "object",
             "properties": {
-                "file_path": { "type": "string", "description": "Absolute path to the file" },
+                "file_path": { "type": "string", "description": crate::path_guidance::FILE_PATH_DESCRIPTION },
                 "content": { "type": "string", "description": "Content to write" }
             },
             "required": ["file_path", "content"]
@@ -70,7 +70,31 @@ impl Tool for FileWriteTool {
             Ok(()) => {
                 ToolResult::success(format!("File created successfully at: {}", path.display()))
             }
-            Err(e) => ToolResult::error(format!("Failed to write file: {e}")),
+            Err(e) => ToolResult::error(crate::path_guidance::path_io_error(
+                "Failed to write file",
+                &e,
+                "file_path",
+                &input.file_path,
+                &path,
+                &ctx.working_dir,
+            )),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn schema_prefers_workspace_relative_paths() {
+        let schema = FileWriteTool.input_schema();
+        let description = schema["properties"]["file_path"]["description"]
+            .as_str()
+            .expect("file_path description should be a string");
+
+        assert!(description.contains("Workspace-relative file path preferred"));
+        assert!(description.contains("Absolute paths are also accepted"));
+        assert!(description.contains("copy that exact path"));
     }
 }

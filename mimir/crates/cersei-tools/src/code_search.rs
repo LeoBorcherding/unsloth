@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use tantivy::collector::TopDocs;
 use tantivy::query::QueryParser;
 use tantivy::schema::*;
-use tantivy::{doc, Index, IndexReader, ReloadPolicy, TantivyDocument};
+use tantivy::{Index, IndexReader, ReloadPolicy, TantivyDocument, doc};
 
 // ─── Config ────────────────────────────────────────────────────────────────
 
@@ -409,7 +409,7 @@ impl Tool for CodeSearchTool {
                     "type": "string",
                     "description": "Natural language search query about code behavior, patterns, or concepts."
                 },
-                "path": { "type": "string", "description": "Directory to search in." },
+                "path": { "type": "string", "description": crate::path_guidance::DIRECTORY_PATH_DESCRIPTION },
                 "limit": { "type": "integer", "description": "Max results (default: 10)." }
             },
             "required": ["query"]
@@ -431,8 +431,19 @@ impl Tool for CodeSearchTool {
 
         let search_dir = input
             .path
-            .map(PathBuf::from)
+            .as_ref()
+            .map(|path| crate::permissions::resolve_path(path, &ctx.working_dir))
             .unwrap_or_else(|| ctx.working_dir.clone());
+        if !search_dir.exists() {
+            let requested = input.path.as_deref().unwrap_or(".");
+            return ToolResult::error(crate::path_guidance::missing_path_error(
+                "Search directory",
+                "path",
+                requested,
+                &search_dir,
+                &ctx.working_dir,
+            ));
+        }
         let limit = input.limit.unwrap_or(DEFAULT_RESULTS);
 
         // Build or retrieve index
@@ -530,9 +541,11 @@ impl Tool for CodeSearchTool {
         };
 
         if results.is_empty() {
-            return ToolResult::success(
-                "No results found. Try different search terms or use Grep for exact patterns.",
-            );
+            return ToolResult::success(format!(
+                "No results found for query: {}\nSearch directory: {}\nHint: Try different search terms or use Grep for exact patterns, then copy returned paths exactly.",
+                input.query,
+                search_dir.display()
+            ));
         }
 
         let mut output = String::new();
@@ -548,5 +561,30 @@ impl Tool for CodeSearchTool {
             ));
         }
         ToolResult::success(output)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn missing_search_dir_reports_cwd_and_requested_path() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
+        let result = CodeSearchTool::new()
+            .execute(
+                serde_json::json!({
+                    "query": "session memory",
+                    "path": "crates/cerei"
+                }),
+                &ctx,
+            )
+            .await;
+
+        assert!(result.is_error);
+        assert!(result.content.contains("Requested path: crates/cerei"));
+        assert!(result.content.contains("Working directory:"));
+        assert!(result.content.contains("copy the exact returned path"));
     }
 }

@@ -10,7 +10,7 @@
 use super::*;
 use cersei_lsp::{LspManager, LspServerConfig};
 use serde::Deserialize;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
@@ -34,6 +34,35 @@ impl LspTool {
         Self {
             manager: Arc::new(Mutex::new(mgr)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn missing_file_error_guides_exact_path_retry() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let tool = LspTool::new(temp.path());
+        let result = tool
+            .execute(
+                serde_json::json!({
+                    "action": "symbols",
+                    "file": "crates/cerei/src/lib.rs"
+                }),
+                &crate::test_support::tool_context(temp.path().to_path_buf()),
+            )
+            .await;
+
+        assert!(result.is_error);
+        assert!(
+            result
+                .content
+                .contains("Requested file: crates/cerei/src/lib.rs")
+        );
+        assert!(result.content.contains("Resolved path:"));
+        assert!(result.content.contains("copy the exact returned path"));
     }
 }
 
@@ -69,7 +98,7 @@ impl Tool for LspTool {
                 },
                 "file": {
                     "type": "string",
-                    "description": "Absolute or relative file path"
+                    "description": crate::path_guidance::FILE_PATH_DESCRIPTION
                 },
                 "line": {
                     "type": "integer",
@@ -98,15 +127,16 @@ impl Tool for LspTool {
             Err(e) => return ToolResult::error(format!("Invalid input: {e}")),
         };
 
-        // Resolve path
-        let path = if Path::new(&input.file).is_absolute() {
-            PathBuf::from(&input.file)
-        } else {
-            ctx.working_dir.join(&input.file)
-        };
+        let path = crate::permissions::resolve_path(&input.file, &ctx.working_dir);
 
         if !path.exists() {
-            return ToolResult::error(format!("File not found: {}", path.display()));
+            return ToolResult::error(crate::path_guidance::missing_path_error(
+                "File",
+                "file",
+                &input.file,
+                &path,
+                &ctx.working_dir,
+            ));
         }
 
         let mut mgr = self.manager.lock().await;
@@ -174,9 +204,7 @@ impl Tool for LspTool {
             },
 
             "diagnostics" => match mgr.diagnostics(&path).await {
-                Ok(diags) => {
-                    ToolResult::success(LspManager::format_diagnostics(&diags))
-                }
+                Ok(diags) => ToolResult::success(LspManager::format_diagnostics(&diags)),
                 Err(e) => ToolResult::error(format!("Diagnostics failed: {e}")),
             },
 

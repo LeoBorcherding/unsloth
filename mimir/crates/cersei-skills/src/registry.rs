@@ -8,7 +8,7 @@
 //! No writes happen here — mutating skills is `cersei-tools::skills`
 //! territory. This crate only reads.
 
-use crate::parser::{parse_skill, Skill, SkillMeta};
+use crate::parser::{Skill, SkillMeta, parse_skill};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 

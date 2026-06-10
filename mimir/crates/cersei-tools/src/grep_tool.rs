@@ -12,7 +12,7 @@ impl Tool for GrepTool {
         crate::tool_names::GREP
     }
     fn description(&self) -> &str {
-        "Search file contents using regex patterns."
+        "Search file contents using regex patterns. Searches from the workspace by default; copy returned paths exactly for later file tools."
     }
     fn permission_level(&self) -> PermissionLevel {
         PermissionLevel::ReadOnly
@@ -26,7 +26,7 @@ impl Tool for GrepTool {
             "type": "object",
             "properties": {
                 "pattern": { "type": "string", "description": "Regex pattern to search for" },
-                "path": { "type": "string", "description": "File or directory to search in" },
+                "path": { "type": "string", "description": crate::path_guidance::SEARCH_PATH_DESCRIPTION },
                 "glob": { "type": "string", "description": "Glob pattern to filter files" }
             },
             "required": ["pattern"]
@@ -46,9 +46,21 @@ impl Tool for GrepTool {
             Err(e) => return ToolResult::error(format!("Invalid input: {}", e)),
         };
 
+        let requested_path = input.path.as_deref().unwrap_or(".");
         let search_path = input
             .path
-            .unwrap_or_else(|| ctx.working_dir.display().to_string());
+            .as_ref()
+            .map(|path| crate::permissions::resolve_path(path, &ctx.working_dir))
+            .unwrap_or_else(|| ctx.working_dir.clone());
+        if !search_path.exists() {
+            return ToolResult::error(crate::path_guidance::missing_path_error(
+                "Search path",
+                "path",
+                requested_path,
+                &search_path,
+                &ctx.working_dir,
+            ));
+        }
 
         let opts = psearch::GrepOptions {
             glob_filter: input.glob,
@@ -56,10 +68,14 @@ impl Tool for GrepTool {
             case_insensitive: false,
         };
 
-        match psearch::grep(&input.pattern, std::path::Path::new(&search_path), opts).await {
+        match psearch::grep(&input.pattern, &search_path, opts).await {
             Ok(matches) => {
                 if matches.is_empty() {
-                    ToolResult::success("No matches found.")
+                    ToolResult::success(format!(
+                        "No matches found for pattern: {}\nSearch path: {}\nHint: Try a broader regex or use Glob to locate candidate files, then copy returned paths exactly.",
+                        input.pattern,
+                        search_path.display()
+                    ))
                 } else {
                     let output: Vec<String> = matches
                         .iter()
@@ -70,7 +86,57 @@ impl Tool for GrepTool {
                     ToolResult::success(output.join("\n"))
                 }
             }
-            Err(e) => ToolResult::error(format!("Search failed: {}", e)),
+            Err(e) => ToolResult::error(format!(
+                "Search failed: {e}\nPattern: {}\nSearch path: {}\nHint: Check the regex syntax and use a workspace-relative search path when possible.",
+                input.pattern,
+                search_path.display()
+            )),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn relative_search_path_resolves_from_working_dir() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let src = temp.path().join("src");
+        std::fs::create_dir(&src).expect("src dir should be created");
+        std::fs::write(src.join("lib.rs"), "fn needle() {}\n").expect("fixture should be written");
+
+        let result = GrepTool
+            .execute(
+                serde_json::json!({ "pattern": "needle", "path": "src" }),
+                &crate::test_support::tool_context(temp.path().to_path_buf()),
+            )
+            .await;
+
+        assert!(!result.is_error);
+        assert!(result.content.contains("lib.rs"));
+        assert!(result.content.contains("needle"));
+    }
+
+    #[tokio::test]
+    async fn no_matches_reports_search_path() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        std::fs::write(temp.path().join("lib.rs"), "fn main() {}\n")
+            .expect("fixture should be written");
+
+        let result = GrepTool
+            .execute(
+                serde_json::json!({ "pattern": "missing_symbol" }),
+                &crate::test_support::tool_context(temp.path().to_path_buf()),
+            )
+            .await;
+
+        assert!(!result.is_error);
+        assert!(
+            result
+                .content
+                .contains("No matches found for pattern: missing_symbol")
+        );
+        assert!(result.content.contains("Search path:"));
     }
 }

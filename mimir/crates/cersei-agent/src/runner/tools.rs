@@ -108,7 +108,7 @@ pub(super) async fn execute_tool_calls(
     let mut result_blocks = Vec::new();
     for (tool_id, tool_name, tool_input, mut result, duration) in results {
         apply_read_before_edit_guard(state, &tool_name, &tool_input, &mut result);
-        annotate_tool_error_counts(state, &tool_name, &mut result);
+        annotate_tool_error_counts(state, &tool_name, &tool_input, &mut result);
         emit_tool_end(agent, event_tx, &tool_name, &tool_id, &result, duration).await;
 
         let capped_content = capped_tool_result(agent, &tool_name, &tool_input, &result);
@@ -393,7 +393,9 @@ fn apply_read_before_edit_guard(
             .get("file_path")
             .and_then(serde_json::Value::as_str)
         {
-            state.files_read.insert(path.to_string());
+            state
+                .files_read
+                .insert(tool_path_key(path, &state.tool_ctx.working_dir));
         }
         return;
     }
@@ -408,12 +410,13 @@ fn apply_read_before_edit_guard(
     else {
         return;
     };
-    if state.files_read.contains(path) {
+    let path_key = tool_path_key(path, &state.tool_ctx.working_dir);
+    if state.files_read.contains(&path_key) {
         return;
     }
 
-    let file_exists =
-        std::path::Path::new(path).exists() || state.tool_ctx.working_dir.join(path).exists();
+    let resolved_path = cersei_tools::permissions::resolve_path(path, &state.tool_ctx.working_dir);
+    let file_exists = resolved_path.exists();
     if file_exists {
         *result = ToolResult::error(format!(
             "You must Read '{path}' before editing it. Read the file first to understand its current contents."
@@ -424,13 +427,12 @@ fn apply_read_before_edit_guard(
 fn annotate_tool_error_counts(
     state: &mut ToolExecutionState,
     tool_name: &str,
+    tool_input: &serde_json::Value,
     result: &mut ToolResult,
 ) {
+    let key = tool_error_count_key(tool_name, tool_input, &state.tool_ctx.working_dir);
     if result.is_error {
-        let count = state
-            .tool_error_counts
-            .entry(tool_name.to_string())
-            .or_insert(0);
+        let count = state.tool_error_counts.entry(key).or_insert(0);
         *count = count.saturating_add(1);
         let remaining = MAX_TOOL_ERRORS_PER_TOOL.saturating_sub(*count);
         result.content = format!(
@@ -438,8 +440,31 @@ fn annotate_tool_error_counts(
             result.content, tool_name, count, remaining
         );
     } else {
-        state.tool_error_counts.remove(tool_name);
+        state.tool_error_counts.remove(&key);
     }
+}
+
+fn tool_error_count_key(
+    tool_name: &str,
+    tool_input: &serde_json::Value,
+    working_dir: &std::path::Path,
+) -> String {
+    if let Some(path) = tool_input
+        .get("file_path")
+        .or_else(|| tool_input.get("path"))
+        .and_then(serde_json::Value::as_str)
+    {
+        return format!("{tool_name}:path:{}", tool_path_key(path, working_dir));
+    }
+
+    let input = serde_json::to_string(tool_input).unwrap_or_else(|_| tool_input.to_string());
+    format!("{tool_name}:input:{input}")
+}
+
+fn tool_path_key(path: &str, working_dir: &std::path::Path) -> String {
+    let resolved = cersei_tools::permissions::resolve_path(path, working_dir);
+    let canonical = resolved.canonicalize().unwrap_or(resolved);
+    canonical.to_string_lossy().replace('\\', "/")
 }
 
 async fn emit_tool_end(
@@ -641,6 +666,80 @@ mod tests {
 
         assert!(old_truncated);
         assert!(!new_truncated);
+    }
+
+    #[test]
+    fn tool_error_counts_are_scoped_to_input_path() {
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .auto_compact(false)
+            .build_sync()
+            .expect("agent should build");
+        let mut state = ToolExecutionState::new(&agent);
+
+        let mut first_path = ToolResult::error("File not found: src/missing.rs");
+        annotate_tool_error_counts(
+            &mut state,
+            "Read",
+            &json!({ "file_path": "src/missing.rs" }),
+            &mut first_path,
+        );
+
+        let mut second_path = ToolResult::error("File not found: src/other.rs");
+        annotate_tool_error_counts(
+            &mut state,
+            "Read",
+            &json!({ "file_path": "src/other.rs" }),
+            &mut second_path,
+        );
+
+        let mut repeated_first_path = ToolResult::error("File not found: src/missing.rs");
+        annotate_tool_error_counts(
+            &mut state,
+            "Read",
+            &json!({ "file_path": "src/missing.rs" }),
+            &mut repeated_first_path,
+        );
+
+        assert!(first_path.content.contains("failed 1 time(s)"));
+        assert!(second_path.content.contains("failed 1 time(s)"));
+        assert!(repeated_first_path.content.contains("failed 2 time(s)"));
+    }
+
+    #[test]
+    fn read_before_edit_guard_matches_absolute_and_relative_paths() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let src = temp.path().join("src");
+        std::fs::create_dir(&src).expect("src dir should be created");
+        let file = src.join("lib.rs");
+        std::fs::write(&file, "fn main() {}\n").expect("fixture should be written");
+
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .working_dir(temp.path())
+            .auto_compact(false)
+            .build_sync()
+            .expect("agent should build");
+        let mut state = ToolExecutionState::new(&agent);
+
+        let mut read_result = ToolResult::success("file contents");
+        apply_read_before_edit_guard(
+            &mut state,
+            "Read",
+            &json!({ "file_path": file.display().to_string() }),
+            &mut read_result,
+        );
+
+        let mut edit_result = ToolResult::success("edit ok");
+        apply_read_before_edit_guard(
+            &mut state,
+            "Edit",
+            &json!({ "file_path": "src/lib.rs" }),
+            &mut edit_result,
+        );
+
+        assert!(!edit_result.is_error);
+        assert_eq!(edit_result.content, "edit ok");
     }
 
     #[tokio::test]

@@ -46,7 +46,7 @@ impl Tool for NotebookEditTool {
         serde_json::json!({
             "type": "object",
             "properties": {
-                "file_path": { "type": "string", "description": "Path to .ipynb file" },
+                "file_path": { "type": "string", "description": crate::path_guidance::NOTEBOOK_PATH_DESCRIPTION },
                 "cell_index": { "type": "integer", "description": "0-based cell index to edit" },
                 "new_source": { "type": "string", "description": "New cell source content" },
                 "cell_type": { "type": "string", "description": "Optional: 'code' or 'markdown'" }
@@ -55,7 +55,7 @@ impl Tool for NotebookEditTool {
         })
     }
 
-    async fn execute(&self, input: Value, _ctx: &ToolContext) -> ToolResult {
+    async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
         #[derive(Deserialize)]
         struct Input {
             file_path: String,
@@ -69,9 +69,29 @@ impl Tool for NotebookEditTool {
             Err(e) => return ToolResult::error(format!("Invalid input: {}", e)),
         };
 
-        let content = match tokio::fs::read_to_string(&input.file_path).await {
+        let path = crate::permissions::resolve_path(&input.file_path, &ctx.working_dir);
+        if !path.exists() {
+            return ToolResult::error(crate::path_guidance::missing_path_error(
+                "Notebook",
+                "file_path",
+                &input.file_path,
+                &path,
+                &ctx.working_dir,
+            ));
+        }
+
+        let content = match tokio::fs::read_to_string(&path).await {
             Ok(c) => c,
-            Err(e) => return ToolResult::error(format!("Failed to read notebook: {}", e)),
+            Err(e) => {
+                return ToolResult::error(crate::path_guidance::path_io_error(
+                    "Failed to read notebook",
+                    &e,
+                    "file_path",
+                    &input.file_path,
+                    &path,
+                    &ctx.working_dir,
+                ));
+            }
         };
 
         let mut notebook: Value = match serde_json::from_str(&content) {
@@ -119,12 +139,19 @@ impl Tool for NotebookEditTool {
         }
 
         let output = serde_json::to_string_pretty(&notebook).unwrap_or_default();
-        match tokio::fs::write(&input.file_path, output).await {
+        match tokio::fs::write(&path, output).await {
             Ok(()) => ToolResult::success(format!(
                 "Updated cell {} in {}",
                 input.cell_index, input.file_path
             )),
-            Err(e) => ToolResult::error(format!("Failed to write notebook: {}", e)),
+            Err(e) => ToolResult::error(crate::path_guidance::path_io_error(
+                "Failed to write notebook",
+                &e,
+                "file_path",
+                &input.file_path,
+                &path,
+                &ctx.working_dir,
+            )),
         }
     }
 }
@@ -132,23 +159,6 @@ impl Tool for NotebookEditTool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::permissions::AllowAll;
-    use std::sync::Arc;
-
-    fn test_ctx() -> ToolContext {
-        ToolContext {
-            working_dir: std::env::temp_dir(),
-            session_id: "nb-test".into(),
-            permission_scope_id: "test-scope".into(),
-            permission_grants: crate::permissions::PermissionGrantStore::new(),
-            task_store: crate::tasks::TaskStore::new(),
-            tool_runtime: crate::ToolRuntimeState::new(),
-            permissions: Arc::new(AllowAll),
-            cost_tracker: Arc::new(CostTracker::new()),
-            mcp_manager: None,
-            extensions: Extensions::default(),
-        }
-    }
 
     #[tokio::test]
     async fn test_notebook_edit() {
@@ -173,7 +183,7 @@ mod tests {
                     "cell_index": 0,
                     "new_source": "print('updated')"
                 }),
-                &test_ctx(),
+                &crate::test_support::tool_context(tmp.path().to_path_buf()),
             )
             .await;
 
@@ -185,5 +195,37 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(&nb_path).unwrap()).unwrap();
         let source = content["cells"][0]["source"][0].as_str().unwrap();
         assert!(source.contains("updated"));
+    }
+
+    #[tokio::test]
+    async fn relative_path_resolves_from_working_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let nb_path = tmp.path().join("test.ipynb");
+        let notebook = serde_json::json!({
+            "nbformat": 4,
+            "nbformat_minor": 5,
+            "metadata": {},
+            "cells": [
+                {"cell_type": "markdown", "source": ["# Title\n"], "metadata": {}}
+            ]
+        });
+        std::fs::write(&nb_path, serde_json::to_string(&notebook).unwrap()).unwrap();
+
+        let tool = NotebookEditTool;
+        let result = tool
+            .execute(
+                serde_json::json!({
+                    "file_path": "test.ipynb",
+                    "cell_index": 0,
+                    "new_source": "# Updated"
+                }),
+                &crate::test_support::tool_context(tmp.path().to_path_buf()),
+            )
+            .await;
+
+        assert!(!result.is_error);
+        let content: Value =
+            serde_json::from_str(&std::fs::read_to_string(&nb_path).unwrap()).unwrap();
+        assert_eq!(content["cells"][0]["source"][0], "# Updated");
     }
 }

@@ -15,7 +15,6 @@ members = [
     "crates/cersei-embeddings",
     "crates/cersei-skills",
     "crates/cersei-vms",
-    "crates/abstract-cli",
     "crates/mimir-cli",
 ]
 
