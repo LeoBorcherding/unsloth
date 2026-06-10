@@ -2,8 +2,10 @@
 
 mod guidance;
 mod history;
+mod plan_stop;
 mod request;
 mod stop;
+mod tool_policy;
 mod tools;
 
 use cersei_hooks::{HookAction, HookContext, HookEvent};

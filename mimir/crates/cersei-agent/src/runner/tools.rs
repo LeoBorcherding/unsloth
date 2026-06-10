@@ -5,14 +5,13 @@ use std::{
 };
 
 use cersei_hooks::{HookAction, HookContext, HookEvent};
-use cersei_tools::{
-    PermissionLevel, ToolContext, ToolResult,
-    permissions::{PermissionDecision, PermissionRequest},
-};
+use cersei_tools::{ToolContext, ToolResult, permissions::PermissionDecision};
 use cersei_types::{ContentBlock, Message, ToolResultContent};
 use tokio::sync::mpsc;
 
 use crate::{Agent, ToolCallRecord, compact, events::AgentEvent};
+
+use super::tool_policy::{self, ToolInvocationOrigin};
 
 const MAX_TOOL_ERRORS_PER_TOOL: u32 = 3;
 const MAX_HEAD_LINES: usize = 80;
@@ -182,12 +181,6 @@ fn cap_tool_result(content: &str) -> String {
 type ToolUseBlock = (String, String, serde_json::Value);
 type ToolExecutionResult = (String, String, serde_json::Value, ToolResult, Duration);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ToolInvocationOrigin {
-    Model,
-    User,
-}
-
 pub(super) async fn execute_tool_once(
     agent: &Agent,
     tool_name: String,
@@ -301,6 +294,25 @@ async fn run_tools_parallel(
                 let mut executed_input = tool_input.clone();
                 let result = if let Some(idx) = tool_idx {
                     let tool = &agent.tools[idx];
+                    let pre_hook_request = tool_policy::permission_request(
+                        &tool_id,
+                        tool.as_ref(),
+                        &tool_name,
+                        tool_input.clone(),
+                        &tool_ctx,
+                    );
+                    if let Some(reason) =
+                        tool_policy::model_plan_mode_denial(origin, &tool_ctx, &pre_hook_request)
+                    {
+                        return (
+                            tool_id,
+                            tool_name,
+                            executed_input,
+                            ToolResult::error(format!("Permission denied: {reason}")),
+                            start.elapsed(),
+                        );
+                    }
+
                     let hook_ctx = HookContext {
                         event: HookEvent::PreToolUse,
                         tool_name: Some(tool_name.clone()),
@@ -325,33 +337,20 @@ async fn run_tools_parallel(
                                 HookAction::Block(_) => unreachable!(),
                             };
                             executed_input = final_input.clone();
-                            let perm_req = PermissionRequest {
-                                id: tool_id.clone(),
-                                session_id: tool_ctx.session_id.clone(),
-                                permission_scope_id: tool_ctx.permission_scope_id.clone(),
-                                working_dir: tool_ctx.working_dir.clone(),
-                                tool_name: tool_name.clone(),
-                                tool_category: tool.category(),
-                                permission_level: tool.permission_level(),
-                                tool_input: final_input.clone(),
-                                targets: tool.permission_targets(&final_input, &tool_ctx),
-                                description: format!("Execute tool '{tool_name}'"),
-                            }
-                            .with_normalized_targets();
+                            let perm_req = tool_policy::permission_request(
+                                &tool_id,
+                                tool.as_ref(),
+                                &tool_name,
+                                final_input.clone(),
+                                &tool_ctx,
+                            );
 
-                            let decision = if origin == ToolInvocationOrigin::Model {
-                                if let Some(reason) = plan_mode_denial(&tool_ctx, &perm_req) {
-                                    PermissionDecision::Deny { reason }
-                                } else if permission_grants.allows(&perm_req) {
-                                    PermissionDecision::Allow
-                                } else {
-                                    permission_policy.check(&perm_req).await
-                                }
-                            } else if permission_grants.allows(&perm_req) {
-                                PermissionDecision::Allow
-                            } else {
-                                permission_policy.check(&perm_req).await
-                            };
+                            let decision = tool_policy::permission_decision(
+                                &perm_req,
+                                &permission_grants,
+                                &permission_policy,
+                            )
+                            .await;
 
                             match decision {
                                 PermissionDecision::Allow => {
@@ -377,33 +376,6 @@ async fn run_tools_parallel(
         .collect::<Vec<_>>();
 
     futures::future::join_all(futures).await
-}
-
-fn plan_mode_denial(ctx: &ToolContext, request: &PermissionRequest) -> Option<String> {
-    if !ctx.tool_runtime.is_plan_mode(&ctx.session_id) {
-        return None;
-    }
-
-    if matches!(
-        request.tool_name.as_str(),
-        cersei_tools::tool_names::ENTER_PLAN_MODE
-            | cersei_tools::tool_names::EXIT_PLAN_MODE
-            | cersei_tools::tool_names::TODO_WRITE
-            | cersei_tools::tool_names::SUBMIT_PLAN
-    ) {
-        return None;
-    }
-
-    match request.permission_level {
-        PermissionLevel::None | PermissionLevel::ReadOnly => None,
-        PermissionLevel::Write
-        | PermissionLevel::Execute
-        | PermissionLevel::Dangerous
-        | PermissionLevel::Forbidden => Some(format!(
-            "Tool '{}' requires {:?} permission while plan mode is active",
-            request.tool_name, request.permission_level
-        )),
-    }
 }
 
 fn apply_read_before_edit_guard(
@@ -506,12 +478,117 @@ fn capped_tool_result(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cersei_tools::{
-        CostTracker, Extensions, ToolCategory,
-        permissions::{AllowAll, PermissionGrantStore, PermissionTarget},
-    };
+    use async_trait::async_trait;
+    use cersei_hooks::{Hook, HookAction, HookContext, HookEvent};
+    use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
+    use cersei_tools::{PermissionLevel, Tool, ToolContext};
     use serde_json::json;
-    use std::sync::Arc;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    const PRE_TOOL_EVENTS: &[HookEvent] = &[HookEvent::PreToolUse];
+
+    struct NoopProvider;
+
+    struct TestWriteTool;
+
+    struct TestReadTool;
+
+    #[derive(Clone)]
+    struct CountingHook {
+        calls: Arc<AtomicUsize>,
+        action: HookAction,
+    }
+
+    #[async_trait]
+    impl Provider for NoopProvider {
+        fn name(&self) -> &str {
+            "noop"
+        }
+
+        fn context_window(&self, _: &str) -> u64 {
+            4096
+        }
+
+        fn capabilities(&self, _: &str) -> ProviderCapabilities {
+            ProviderCapabilities::default()
+        }
+
+        async fn complete(&self, _: CompletionRequest) -> cersei_types::Result<CompletionStream> {
+            Err(cersei_types::CerseiError::Provider(
+                "noop provider should not run".to_string(),
+            ))
+        }
+    }
+
+    #[async_trait]
+    impl Tool for TestWriteTool {
+        fn name(&self) -> &str {
+            "TestWrite"
+        }
+
+        fn description(&self) -> &str {
+            "Write test tool"
+        }
+
+        fn input_schema(&self) -> serde_json::Value {
+            json!({ "type": "object" })
+        }
+
+        fn permission_level(&self) -> PermissionLevel {
+            PermissionLevel::Write
+        }
+
+        async fn execute(&self, _input: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
+            ToolResult::success("write executed")
+        }
+    }
+
+    #[async_trait]
+    impl Tool for TestReadTool {
+        fn name(&self) -> &str {
+            "TestRead"
+        }
+
+        fn description(&self) -> &str {
+            "Read test tool"
+        }
+
+        fn input_schema(&self) -> serde_json::Value {
+            json!({ "type": "object" })
+        }
+
+        fn permission_level(&self) -> PermissionLevel {
+            PermissionLevel::ReadOnly
+        }
+
+        async fn execute(&self, input: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
+            ToolResult::success(
+                input
+                    .get("value")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("missing"),
+            )
+        }
+    }
+
+    #[async_trait]
+    impl Hook for CountingHook {
+        fn events(&self) -> &[HookEvent] {
+            PRE_TOOL_EVENTS
+        }
+
+        async fn on_event(&self, _ctx: &HookContext) -> HookAction {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.action.clone()
+        }
+
+        fn name(&self) -> &str {
+            "counting-hook"
+        }
+    }
 
     #[test]
     fn tool_result_budget_preserves_trailing_tool_batch() {
@@ -566,71 +643,78 @@ mod tests {
         assert!(!new_truncated);
     }
 
-    fn plan_mode_ctx() -> ToolContext {
-        let tool_runtime = cersei_tools::ToolRuntimeState::new();
-        tool_runtime.set_plan_mode("plan-session", true);
-        ToolContext {
-            working_dir: std::env::temp_dir(),
-            session_id: "plan-session".into(),
-            permission_scope_id: "plan-scope".into(),
-            permissions: Arc::new(AllowAll),
-            permission_grants: PermissionGrantStore::new(),
-            task_store: cersei_tools::tasks::TaskStore::new(),
-            tool_runtime,
-            cost_tracker: Arc::new(CostTracker::new()),
-            mcp_manager: None,
-            extensions: Extensions::default(),
-        }
+    #[tokio::test]
+    async fn model_plan_mode_denial_skips_pre_tool_hooks() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool(TestWriteTool)
+            .hook(CountingHook {
+                calls: Arc::clone(&calls),
+                action: HookAction::Continue,
+            })
+            .session_id("plan-session")
+            .auto_compact(false)
+            .build_sync()
+            .expect("agent should build");
+        agent.set_mode(crate::SessionMode::Plan);
+        let state = ToolExecutionState::new(&agent);
+        let blocks = vec![("tool-1".to_string(), "TestWrite".to_string(), json!({}))];
+
+        let results = run_tools_parallel(
+            &agent,
+            &state.tool_ctx,
+            &blocks,
+            1,
+            0.0,
+            1,
+            ToolInvocationOrigin::Model,
+        )
+        .await;
+
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(results.len(), 1);
+        assert!(results[0].3.is_error);
+        assert!(results[0].3.content.contains("Permission denied"));
     }
 
-    fn permission_request(tool_name: &str, level: PermissionLevel) -> PermissionRequest {
-        PermissionRequest {
-            id: format!("req-{tool_name}"),
-            session_id: "plan-session".into(),
-            permission_scope_id: "plan-scope".into(),
-            working_dir: std::env::temp_dir(),
-            tool_name: tool_name.into(),
-            tool_category: ToolCategory::Custom,
-            permission_level: level,
-            tool_input: serde_json::Value::Null,
-            targets: vec![PermissionTarget::tool(tool_name)],
-            description: tool_name.into(),
-        }
-    }
+    #[tokio::test]
+    async fn model_plan_mode_allowed_tools_still_run_hooks_and_execute() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool(TestReadTool)
+            .hook(CountingHook {
+                calls: Arc::clone(&calls),
+                action: HookAction::ModifyInput(json!({ "value": "hooked" })),
+            })
+            .session_id("plan-session")
+            .auto_compact(false)
+            .build_sync()
+            .expect("agent should build");
+        agent.set_mode(crate::SessionMode::Plan);
+        let state = ToolExecutionState::new(&agent);
+        let blocks = vec![(
+            "tool-1".to_string(),
+            "TestRead".to_string(),
+            json!({ "value": "original" }),
+        )];
 
-    #[test]
-    fn plan_mode_allows_todo_but_blocks_cross_session_message() {
-        let ctx = plan_mode_ctx();
+        let results = run_tools_parallel(
+            &agent,
+            &state.tool_ctx,
+            &blocks,
+            1,
+            0.0,
+            1,
+            ToolInvocationOrigin::Model,
+        )
+        .await;
 
-        assert!(
-            plan_mode_denial(
-                &ctx,
-                &permission_request(
-                    cersei_tools::tool_names::TODO_WRITE,
-                    PermissionLevel::Execute,
-                )
-            )
-            .is_none()
-        );
-        assert!(
-            plan_mode_denial(
-                &ctx,
-                &permission_request(
-                    cersei_tools::tool_names::SUBMIT_PLAN,
-                    PermissionLevel::Execute,
-                )
-            )
-            .is_none()
-        );
-        assert!(
-            plan_mode_denial(
-                &ctx,
-                &permission_request(
-                    cersei_tools::tool_names::SEND_MESSAGE,
-                    PermissionLevel::Execute,
-                )
-            )
-            .is_some()
-        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(results.len(), 1);
+        assert!(!results[0].3.is_error);
+        assert_eq!(results[0].2, json!({ "value": "hooked" }));
+        assert_eq!(results[0].3.content, "hooked");
     }
 }

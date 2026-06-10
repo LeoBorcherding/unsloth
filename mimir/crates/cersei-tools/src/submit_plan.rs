@@ -152,8 +152,8 @@ fn validate_plan(plan: &SubmittedPlan) -> std::result::Result<(), String> {
     if plan.name.is_empty() {
         return Err("SubmitPlan requires a non-empty name".to_string());
     }
-    if plan.proposal.is_empty() {
-        return Err("SubmitPlan requires at least one proposal tab".to_string());
+    if plan.proposal.len() < 2 {
+        return Err("SubmitPlan requires at least 2 proposal tabs".to_string());
     }
     if !(2..=5).contains(&plan.delivery_plan.len()) {
         return Err("SubmitPlan requires 2-5 delivery_plan stages".to_string());
@@ -190,16 +190,73 @@ fn validate_plan(plan: &SubmittedPlan) -> std::result::Result<(), String> {
 }
 
 fn has_concrete_reference(body: &str) -> bool {
-    body.split_whitespace().any(|token| {
-        token.contains('/')
-            || token.contains("::")
-            || token.contains("()")
-            || token.contains(".rs")
-            || token.contains(".ts")
-            || token.contains(".tsx")
-            || token.contains(".py")
-            || token.starts_with('`')
+    body.split_whitespace()
+        .map(trim_reference_token)
+        .any(is_concrete_reference_token)
+}
+
+fn trim_reference_token(token: &str) -> &str {
+    token.trim_matches(|ch: char| {
+        matches!(
+            ch,
+            '`' | '\'' | '"' | ',' | ';' | ':' | '.' | '[' | ']' | '{' | '}'
+        )
     })
+}
+
+fn is_concrete_reference_token(token: &str) -> bool {
+    if token.is_empty() {
+        return false;
+    }
+
+    token.contains('/')
+        || token.contains('\\')
+        || token.contains("::")
+        || token.contains("()")
+        || has_file_extension(token)
+        || has_dotted_symbol(token)
+}
+
+fn has_file_extension(token: &str) -> bool {
+    const FILE_EXTENSIONS: &[&str] = &[
+        ".c", ".cc", ".cpp", ".cs", ".go", ".h", ".hpp", ".java", ".js", ".jsx", ".json", ".kt",
+        ".md", ".mdx", ".php", ".py", ".rb", ".rs", ".scala", ".sql", ".swift", ".toml", ".ts",
+        ".tsx", ".yaml", ".yml",
+    ];
+
+    let token = token.to_ascii_lowercase();
+    FILE_EXTENSIONS
+        .iter()
+        .any(|extension| token.ends_with(extension))
+}
+
+fn has_dotted_symbol(token: &str) -> bool {
+    let mut parts = token.split('.');
+    let Some(first) = parts.next() else {
+        return false;
+    };
+    let mut count = 1usize;
+    if !is_symbol_segment(first) {
+        return false;
+    }
+    for part in parts {
+        count = count.saturating_add(1);
+        if !is_symbol_segment(part) {
+            return false;
+        }
+    }
+
+    count >= 2
+}
+
+fn is_symbol_segment(segment: &str) -> bool {
+    segment.len() >= 2
+        && segment
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        && segment
+            .chars()
+            .any(|ch| ch.is_ascii_alphabetic() || ch == '_')
 }
 
 fn plan_details(plan: &SubmittedPlan) -> Value {
@@ -300,6 +357,65 @@ mod tests {
 
         assert!(result.is_error);
         assert!(result.content.contains("2-5"));
+    }
+
+    #[tokio::test]
+    async fn submit_plan_rejects_one_proposal_tab() {
+        let tool = SubmitPlanTool;
+        let mut input = valid_plan_json("One-tab plan");
+        input["proposal"] = serde_json::json!([
+            {
+                "title": "Technical Design",
+                "body": "Update crates/cersei-tools/src/submit_plan.rs."
+            }
+        ]);
+
+        let result = tool.execute(input, &test_ctx()).await;
+
+        assert!(result.is_error);
+        assert!(result.content.contains("at least 2 proposal tabs"));
+    }
+
+    #[tokio::test]
+    async fn submit_plan_rejects_generic_backtick_design_references() {
+        let tool = SubmitPlanTool;
+        let mut input = valid_plan_json("Generic design");
+        input["proposal"][1]["body"] =
+            serde_json::json!("Use `types` and `helpers` to keep implementation tidy.");
+
+        let result = tool.execute(input, &test_ctx()).await;
+
+        assert!(result.is_error);
+        assert!(result.content.contains("Technical Design"));
+    }
+
+    #[tokio::test]
+    async fn submit_plan_accepts_dotted_code_symbols() {
+        let tool = SubmitPlanTool;
+        let mut input = valid_plan_json("Dotted symbol design");
+        input["proposal"][1]["body"] =
+            serde_json::json!("Wire App.handle_agent_event to SubmitPlanTool output.");
+
+        let result = tool.execute(input, &test_ctx()).await;
+
+        assert!(!result.is_error);
+        assert!(result.content.contains("Plan submitted"));
+    }
+
+    #[test]
+    fn concrete_reference_detection_is_specific() {
+        assert!(has_concrete_reference("Update src/lib.rs."));
+        assert!(has_concrete_reference(
+            "Call runner::tools from the coordinator."
+        ));
+        assert!(has_concrete_reference(
+            "Use submit_plan() for fallback parsing."
+        ));
+        assert!(has_concrete_reference("Wire App.handle_agent_event."));
+        assert!(!has_concrete_reference("Use `helpers` and `types`."));
+        assert!(!has_concrete_reference(
+            "For example, keep the design concise."
+        ));
     }
 
     #[test]
