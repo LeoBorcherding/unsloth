@@ -1,0 +1,1027 @@
+use super::*;
+use crate::plan::PlanDocument;
+use crate::session::load_sessions;
+use cersei::prelude::Message;
+use cersei::types::ToolResultContent;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
+use serde_json::json;
+use std::path::PathBuf;
+use std::time::Duration;
+
+fn submitted_plan_details(name: &str) -> serde_json::Value {
+    json!({
+        "tool": cersei::tools::tool_names::SUBMIT_PLAN,
+        "plan": {
+            "name": name,
+            "proposal": [
+                {
+                    "title": "Requirements",
+                    "body": "Ship the structured plan."
+                },
+                {
+                    "title": "Technical Design",
+                    "body": "Wire `SubmitPlanTool` through crates/mimir-cli/src/app/mod.rs."
+                },
+                {
+                    "title": "Testing",
+                    "body": "Cover live save and resume."
+                }
+            ],
+            "delivery_plan": [
+                {
+                    "title": "Tool metadata",
+                    "body": "Persist the submitted plan in tool-result details."
+                },
+                {
+                    "title": "Mimir save",
+                    "body": "Render and save the plan from ToolEnd details."
+                }
+            ]
+        },
+        "proposal_tabs": 3,
+        "delivery_stages": 2
+    })
+}
+
+fn printed_submit_plan_text() -> String {
+    r#"Here is the plan.
+
+<SubmitPlan
+  name="Printed Submit Plan"
+  proposal="[
+    {
+      \"title\": \"Requirements\",
+      \"body\": \"Recover a printed SubmitPlan payload.\"
+    },
+    {
+      \"title\": \"Technical Design\",
+      \"body\": \"Update `crates/mimir-cli/src/plan.rs` and `crates/mimir-cli/src/app/mod.rs`.\"
+    },
+    {
+      \"title\": \"Testing\",
+      \"body\": \"Cover live completion and resume restore.\"
+    }
+  ]"
+  delivery_plan="[
+    {
+      \"title\": \"Recover\",
+      \"body\": \"Parse the printed payload into a structured plan.\"
+    },
+    {
+      \"title\": \"Verify\",
+      \"body\": \"Run focused tests.\"
+    }
+  ]"
+/>
+"#
+    .to_string()
+}
+
+#[tokio::test]
+async fn ctrl_c_while_streaming_queues_cancel() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.begin_stream();
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+
+    match app.events.next().await.unwrap() {
+        Event::App(AppEvent::Cancel) => {}
+        event => panic!("expected cancel app event, got {event:?}"),
+    }
+}
+
+#[tokio::test]
+async fn escape_while_streaming_queues_cancel() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.begin_stream();
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    match app.events.next().await.unwrap() {
+        Event::App(AppEvent::Cancel) => {}
+        event => panic!("expected cancel app event, got {event:?}"),
+    }
+}
+
+#[tokio::test]
+async fn resize_event_requests_redraw() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.mark_clean();
+
+    app.handle_event(Event::Crossterm(crossterm::event::Event::Resize(120, 40)))
+        .await
+        .unwrap();
+
+    assert!(app.state.view.dirty);
+}
+
+#[tokio::test]
+async fn ctrl_c_empty_prompt_requires_second_press_to_quit() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+
+    assert!(app.quit_armed);
+    assert_eq!(app.state.view.status, QUIT_CONFIRM_STATUS);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(10), app.events.next())
+            .await
+            .is_err()
+    );
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+
+    match app.events.next().await.unwrap() {
+        Event::App(AppEvent::Quit) => {}
+        event => panic!("expected quit app event, got {event:?}"),
+    }
+}
+
+#[tokio::test]
+async fn q_inserts_text_instead_of_quitting() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(app.state.prompt.text(), "q");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(10), app.events.next())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn escape_idle_does_not_quit() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert!(!app.state.view.should_quit);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(10), app.events.next())
+            .await
+            .is_err()
+    );
+}
+
+#[test]
+fn cancel_app_event_adds_operation_aborted_message() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.begin_stream();
+
+    app.handle_app_event(AppEvent::Cancel);
+
+    assert!(!app.state.view.is_streaming);
+    assert_eq!(app.state.view.status, "Operation aborted");
+    let turn = app
+        .state
+        .transcript
+        .turns
+        .last()
+        .expect("abort message should be added");
+    assert_eq!(turn.role, crate::state::TurnRole::System);
+    assert_eq!(turn.text_content(), "Operation aborted");
+}
+
+#[tokio::test]
+async fn enter_submits_buffered_input() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.insert_str("hello agent");
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    match app.events.next().await.unwrap() {
+        Event::App(AppEvent::SubmitInput(prompt)) => assert_eq!(prompt, "hello agent"),
+        event => panic!("expected submit app event, got {event:?}"),
+    }
+}
+
+#[tokio::test]
+async fn slash_opens_inline_command_menu() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    let Overlay::CommandMenu(commands) = &app.state.view.overlay else {
+        panic!("expected inline command menu");
+    };
+    assert_eq!(commands.filter.text(), "/");
+    assert!(app.state.prompt.is_empty());
+}
+
+#[tokio::test]
+async fn ctrl_p_toggles_plan_view_without_clearing_draft_when_plan_active() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.insert_str("draft prompt");
+
+    app.handle_key_events(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT))
+        .await
+        .unwrap();
+
+    assert!(app.state.is_plan_mode());
+    assert!(!app.state.plan.view_open);
+    assert_eq!(app.state.prompt.text(), "draft prompt");
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+
+    assert!(app.state.plan.view_open);
+    assert!(matches!(app.state.view.overlay, Overlay::None));
+    assert_eq!(app.state.prompt.text(), "draft prompt");
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+
+    assert!(!app.state.plan.view_open);
+    assert!(matches!(app.state.view.overlay, Overlay::None));
+    assert_eq!(app.state.prompt.text(), "draft prompt");
+}
+
+#[tokio::test]
+async fn ctrl_p_without_plan_reports_no_plan() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+
+    assert!(!app.state.plan.view_open);
+    assert!(matches!(app.state.view.overlay, Overlay::None));
+    assert_eq!(app.state.view.status, "No plan yet");
+}
+
+#[tokio::test]
+async fn shift_tab_toggles_chat_and_plan_modes() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.handle_key_events(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT))
+        .await
+        .unwrap();
+
+    assert_eq!(app.state.prompt_mode, crate::state::PromptMode::Plan);
+    assert!(!app.state.plan.view_open);
+
+    app.handle_key_events(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT))
+        .await
+        .unwrap();
+
+    assert_eq!(app.state.prompt_mode, crate::state::PromptMode::Chat);
+    assert!(app.state.plan.action.is_none());
+}
+
+#[test]
+fn slash_plan_toggles_plan_mode() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.submit_prompt("/plan");
+
+    assert_eq!(app.state.prompt_mode, crate::state::PromptMode::Plan);
+    assert!(!app.state.plan.view_open);
+    assert_eq!(app.state.view.status, "Plan Mode");
+}
+
+#[test]
+fn plan_progress_update_does_not_open_actions_or_save_plan() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    app.state.set_prompt_mode(crate::state::PromptMode::Plan);
+    app.current_plan_slug = Some("progress".to_string());
+    app.state.transcript.turns.push(crate::state::Turn {
+        role: crate::state::TurnRole::Assistant,
+        parts: vec![crate::state::TurnPart::Text(
+            "I am still investigating the codebase.".to_string(),
+        )],
+    });
+
+    app.handle_assistant_completion();
+
+    assert!(app.state.plan.document.is_none());
+    assert!(!app.state.plan.view_open);
+    assert!(app.state.plan.action.is_none());
+    assert_eq!(app.state.view.status, PLAN_FORMAT_STATUS);
+    assert!(!tmp.path().join(".mimir/plans/progress.md").exists());
+}
+
+#[test]
+fn proposed_plan_saves_and_opens_actions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    app.state.set_prompt_mode(crate::state::PromptMode::Plan);
+    app.current_plan_slug = Some("ship-feature".to_string());
+    app.state.transcript.turns.push(crate::state::Turn {
+        role: crate::state::TurnRole::Assistant,
+        parts: vec![crate::state::TurnPart::Text(
+            "<proposed_plan>\n# Requirements\nNeed it\n# Testing\nRun tests\n</proposed_plan>"
+                .to_string(),
+        )],
+    });
+
+    app.handle_assistant_completion();
+
+    let document = app
+        .state
+        .plan
+        .document
+        .as_ref()
+        .expect("proposal should become saved plan");
+    assert_eq!(document.slug, "ship-feature");
+    assert_eq!(document.sections.len(), 2);
+    assert!(app.state.plan.view_open);
+    assert!(app.state.plan.action.is_some());
+    assert!(tmp.path().join(".mimir/plans/ship-feature.md").exists());
+}
+
+#[tokio::test]
+async fn submit_plan_tool_end_saves_and_ctrl_p_opens_during_streaming() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    app.state.set_prompt_mode(crate::state::PromptMode::Plan);
+
+    app.handle_agent_event(Some(cersei::events::AgentEvent::ToolEnd {
+        name: cersei::tools::tool_names::SUBMIT_PLAN.to_string(),
+        id: "plan-1".to_string(),
+        result: "Plan submitted".to_string(),
+        is_error: false,
+        details: submitted_plan_details("Structured plan"),
+        duration: Duration::from_millis(25),
+    }));
+
+    let document = app
+        .state
+        .plan
+        .document
+        .as_ref()
+        .expect("submitted plan should save immediately");
+    assert_eq!(document.slug, "structured-plan");
+    assert!(document.markdown.contains("# Delivery Plan"));
+    assert!(app.state.plan.view_open);
+    assert!(app.state.plan.action.is_some());
+    assert!(app.state.view.is_streaming);
+    assert!(tmp.path().join(".mimir/plans/structured-plan.md").exists());
+
+    app.state.plan.close_view();
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+
+    assert!(app.state.plan.view_open);
+}
+
+#[test]
+fn printed_submit_plan_text_saves_and_opens_actions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    app.state.set_prompt_mode(crate::state::PromptMode::Plan);
+    app.state.transcript.turns.push(crate::state::Turn {
+        role: crate::state::TurnRole::Assistant,
+        parts: vec![crate::state::TurnPart::Text(printed_submit_plan_text())],
+    });
+
+    app.handle_assistant_completion();
+
+    let document = app
+        .state
+        .plan
+        .document
+        .as_ref()
+        .expect("printed SubmitPlan should become saved plan");
+    assert_eq!(document.slug, "printed-submit-plan");
+    assert!(document.markdown.contains("# Technical Design"));
+    assert!(document.markdown.contains("# Delivery Plan"));
+    assert!(app.state.plan.view_open);
+    assert!(app.state.plan.action.is_some());
+    assert!(
+        tmp.path()
+            .join(".mimir/plans/printed-submit-plan.md")
+            .exists()
+    );
+}
+
+#[test]
+fn restore_plan_from_history_uses_latest_tagged_proposal() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    let messages = vec![
+        Message::user("Add Perplexity search"),
+        Message::assistant("<proposed_plan>\n# Requirements\nOld plan\n</proposed_plan>"),
+        Message::assistant(
+            "<proposed_plan>\n# Requirements\nLatest plan\n# Testing\nRun tests\n</proposed_plan>",
+        ),
+    ];
+
+    app.state.replace_history(&messages);
+    app.restore_plan_from_messages(&messages)
+        .expect("plan should restore");
+
+    let document = app
+        .state
+        .plan
+        .document
+        .as_ref()
+        .expect("latest proposal should restore");
+    assert_eq!(document.slug, "add-perplexity-search");
+    assert!(document.markdown.contains("Latest plan"));
+    assert!(!document.markdown.contains("Old plan"));
+    assert_eq!(document.sections.len(), 2);
+    assert!(!app.state.plan.view_open);
+    assert!(app.state.plan.action.is_none());
+    assert!(
+        tmp.path()
+            .join(".mimir/plans/add-perplexity-search.md")
+            .exists()
+    );
+}
+
+#[test]
+fn restore_plan_from_history_uses_printed_submit_plan_fallback() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    let messages = vec![
+        Message::user("Add Perplexity search"),
+        Message::assistant(printed_submit_plan_text()),
+    ];
+
+    app.state.replace_history(&messages);
+    app.restore_plan_from_messages(&messages)
+        .expect("printed SubmitPlan should restore");
+
+    let document = app
+        .state
+        .plan
+        .document
+        .as_ref()
+        .expect("printed SubmitPlan should restore");
+    assert_eq!(document.slug, "printed-submit-plan");
+    assert!(
+        document
+            .markdown
+            .contains("Update `crates/mimir-cli/src/plan.rs`")
+    );
+    assert!(!app.state.plan.view_open);
+    assert!(app.state.plan.action.is_none());
+    assert!(
+        tmp.path()
+            .join(".mimir/plans/printed-submit-plan.md")
+            .exists()
+    );
+}
+
+#[test]
+fn restore_plan_from_history_prefers_latest_structured_submit_plan() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    let messages = vec![
+        Message::user("Add structured plan submission"),
+        Message::assistant("<proposed_plan>\n# Requirements\nTagged fallback\n</proposed_plan>"),
+        Message::tool_result_with_details(
+            "plan-1",
+            cersei::tools::tool_names::SUBMIT_PLAN,
+            ToolResultContent::Text("Plan submitted".to_string()),
+            false,
+            submitted_plan_details("Structured restored plan"),
+        ),
+    ];
+
+    app.state.replace_history(&messages);
+    app.restore_plan_from_messages(&messages)
+        .expect("structured plan should restore");
+
+    let document = app
+        .state
+        .plan
+        .document
+        .as_ref()
+        .expect("structured plan should restore");
+    assert_eq!(document.slug, "structured-restored-plan");
+    assert!(document.markdown.contains("Ship the structured plan."));
+    assert!(!document.markdown.contains("Tagged fallback"));
+    assert!(!app.state.plan.view_open);
+    assert!(app.state.plan.action.is_none());
+    assert!(
+        tmp.path()
+            .join(".mimir/plans/structured-restored-plan.md")
+            .exists()
+    );
+}
+
+#[test]
+fn restore_plan_from_history_ignores_untagged_markdown() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    let messages = vec![
+        Message::user("Add Perplexity search"),
+        Message::assistant("# Requirements\nPlain markdown plan"),
+    ];
+
+    app.state.replace_history(&messages);
+    app.restore_plan_from_messages(&messages)
+        .expect("untagged history should not fail");
+
+    assert!(app.state.plan.document.is_none());
+    assert!(!app.state.plan.view_open);
+    assert!(
+        !tmp.path()
+            .join(".mimir/plans/add-perplexity-search.md")
+            .exists()
+    );
+}
+
+#[tokio::test]
+async fn plan_view_tabs_keep_focus_when_action_chooser_is_open() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.set_prompt_mode(crate::state::PromptMode::Plan);
+    app.state.plan.set_document(PlanDocument::new(
+        "session-a".to_string(),
+        "ship-feature".to_string(),
+        "plan.md".into(),
+        "# Requirements\nNeed it\n# Testing\nRun tests".to_string(),
+    ));
+    app.state.plan.open_view();
+    app.state.plan.show_actions();
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(app.state.plan.selected_tab, 1);
+    assert_eq!(
+        app.state
+            .plan
+            .action
+            .as_ref()
+            .expect("action chooser should remain open")
+            .selected,
+        0
+    );
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(app.state.plan.selected_tab, 1);
+    assert_eq!(
+        app.state
+            .plan
+            .action
+            .as_ref()
+            .expect("action chooser should remain open")
+            .selected,
+        1
+    );
+}
+
+#[tokio::test]
+async fn streaming_plan_view_keeps_tab_navigation_enabled() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.set_prompt_mode(crate::state::PromptMode::Plan);
+    app.state.plan.set_document(PlanDocument::new(
+        "session-a".to_string(),
+        "ship-feature".to_string(),
+        "plan.md".into(),
+        "# Requirements\nNeed it\n# Testing\nRun tests".to_string(),
+    ));
+    app.state.plan.open_view();
+    app.state.plan.show_actions();
+    app.state.view.is_streaming = true;
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(app.state.plan.selected_tab, 1);
+    assert_eq!(
+        app.state
+            .plan
+            .action
+            .as_ref()
+            .expect("action chooser should remain open")
+            .selected,
+        0
+    );
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        app.state
+            .plan
+            .action
+            .as_ref()
+            .expect("action chooser should remain open")
+            .selected,
+        0
+    );
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert!(app.state.plan.view_open);
+}
+
+#[tokio::test]
+async fn plan_action_chooser_blocks_prompt_editing() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.plan.show_actions();
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert!(app.state.prompt.is_empty());
+    assert!(app.state.plan.action.is_some());
+}
+
+#[tokio::test]
+async fn declining_plan_stays_in_plan_mode_and_closes_plan_view() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.set_prompt_mode(crate::state::PromptMode::Plan);
+    app.state.plan.set_document(PlanDocument::new(
+        "session-a".to_string(),
+        "ship-feature".to_string(),
+        "plan.md".into(),
+        "# Requirements\nNeed it\n# Testing\nRun tests".to_string(),
+    ));
+    app.state.plan.open_view();
+    app.state.plan.show_actions();
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    app.handle_key_events(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(app.state.prompt_mode, crate::state::PromptMode::Plan);
+    assert!(!app.state.plan.view_open);
+    assert!(app.state.plan.action.is_none());
+    assert_eq!(app.state.view.status, "Plan Mode");
+}
+
+#[test]
+fn mouse_click_selects_visible_plan_tab() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.plan.set_document(PlanDocument::new(
+        "session-a".to_string(),
+        "ship-feature".to_string(),
+        "plan.md".into(),
+        "# Requirements\nNeed it\n# Testing\nRun tests".to_string(),
+    ));
+    app.state.plan.open_view();
+    app.state.view.messages_area = Some(ratatui::layout::Rect::new(1, 0, 80, 12));
+
+    app.handle_mouse_event(crossterm::event::MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 16,
+        row: 1,
+        modifiers: KeyModifiers::NONE,
+    });
+
+    assert_eq!(app.state.plan.selected_tab, 1);
+}
+
+#[test]
+fn slash_plan_with_prompt_enters_plan_mode_and_submits_seed() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.submit_prompt("/plan add shell context");
+
+    assert_eq!(app.state.prompt_mode, crate::state::PromptMode::Plan);
+    assert_eq!(app.current_plan_slug.as_deref(), Some("add-shell-context"));
+    assert_eq!(
+        app.state
+            .transcript
+            .turns
+            .first()
+            .map(crate::state::Turn::text_content)
+            .as_deref(),
+        Some("add shell context")
+    );
+    assert_eq!(app.state.view.status, "No agent attached");
+}
+
+#[tokio::test]
+async fn empty_bang_enters_bash_and_empty_enter_returns_to_chat() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('!'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(app.state.prompt_mode, crate::state::PromptMode::Bash);
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(app.state.prompt_mode, crate::state::PromptMode::Chat);
+    assert_eq!(app.state.view.status, "Ready");
+}
+
+#[tokio::test]
+async fn bash_mode_returns_to_previous_plan_mode() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.handle_key_events(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT))
+        .await
+        .unwrap();
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('!'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(app.state.prompt_mode, crate::state::PromptMode::Bash);
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(app.state.prompt_mode, crate::state::PromptMode::Plan);
+}
+
+#[tokio::test]
+async fn inline_command_menu_filters_live() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    let Overlay::CommandMenu(commands) = &app.state.view.overlay else {
+        panic!("expected inline command menu");
+    };
+    let filtered = commands.filtered_commands();
+    assert_eq!(commands.filter.text(), "/se");
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0].id, crate::commands::CommandId::Sessions);
+}
+
+#[tokio::test]
+async fn inline_sessions_command_opens_sessions_overlay() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let session_config = SessionConfig {
+        id: "fresh-session".to_string(),
+        dir: tempdir.path().to_path_buf(),
+        cwd: PathBuf::from("/workspace/app"),
+    };
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+    for character in ['s', 'e', 's', 's'] {
+        app.handle_key_events(KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE))
+            .await
+            .unwrap();
+    }
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert!(matches!(app.state.view.overlay, Overlay::Sessions(_)));
+}
+
+#[tokio::test]
+async fn backspace_on_bare_slash_closes_inline_command_menu() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+    app.handle_key_events(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert!(matches!(app.state.view.overlay, Overlay::None));
+}
+
+#[tokio::test]
+async fn escape_closes_open_overlay() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.open_commands();
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert!(matches!(app.state.view.overlay, Overlay::None));
+}
+
+#[tokio::test]
+async fn modified_enter_inserts_prompt_newline() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.insert_str("first");
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT))
+        .await
+        .unwrap();
+    app.state.insert_str("second");
+
+    assert_eq!(app.state.prompt.text(), "first\nsecond");
+}
+
+#[tokio::test]
+async fn ctrl_u_clears_prompt() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.insert_str("draft");
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+
+    assert!(app.state.prompt.is_empty());
+}
+
+#[tokio::test]
+async fn up_keeps_non_empty_multiline_prompt_in_editor() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.insert_str("history");
+    app.state.submit_input();
+    app.state.insert_str("draft");
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(app.state.prompt.text(), "draft");
+}
+
+#[tokio::test]
+async fn page_up_scrolls_chat_with_non_empty_prompt() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.insert_str("draft");
+    app.state.update_transcript_scroll_dimensions(20, 5);
+
+    app.handle_key_events(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(app.state.prompt.text(), "draft");
+    assert!(!app.state.is_sticky_bottom());
+    assert_eq!(app.state.transcript.transcript_scroll_offset(), 5);
+}
+
+#[test]
+fn mouse_wheel_scrolls_chat() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.update_transcript_scroll_dimensions(20, 5);
+
+    app.handle_mouse_event(crossterm::event::MouseEvent {
+        kind: MouseEventKind::ScrollUp,
+        column: 0,
+        row: 0,
+        modifiers: KeyModifiers::NONE,
+    });
+
+    assert!(!app.state.is_sticky_bottom());
+    assert_eq!(app.state.transcript.transcript_scroll_offset(), 9);
+}
+
+#[test]
+fn mouse_wheel_does_not_scroll_behind_overlay() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.update_transcript_scroll_dimensions(20, 5);
+    app.open_commands();
+
+    app.handle_mouse_event(crossterm::event::MouseEvent {
+        kind: MouseEventKind::ScrollUp,
+        column: 0,
+        row: 0,
+        modifiers: KeyModifiers::NONE,
+    });
+
+    assert!(app.state.is_sticky_bottom());
+    assert_eq!(app.state.transcript.transcript_scroll_offset(), 15);
+}
+
+#[test]
+fn tick_toggles_cursor_after_blink_interval() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    for _ in 0..CURSOR_BLINK_TICKS.saturating_sub(1) {
+        app.tick();
+    }
+    assert!(app.state.view.cursor_visible);
+
+    app.tick();
+
+    assert!(!app.state.view.cursor_visible);
+}
+
+#[tokio::test]
+async fn paste_inserts_multiline_prompt_text() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.handle_event(Event::Crossterm(crossterm::event::Event::Paste(
+        "first\nsecond".to_string(),
+    )))
+    .await
+    .unwrap();
+
+    assert_eq!(app.state.prompt.text(), "first\nsecond");
+}
+
+#[tokio::test]
+async fn enter_on_session_resumes_full_transcript() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let session_config = SessionConfig {
+        id: "fresh-session".to_string(),
+        dir: tempdir.path().to_path_buf(),
+        cwd: PathBuf::from("/workspace/app"),
+    };
+    let content = [
+        json!({
+            "type": "session",
+            "version": 3,
+            "id": "session-a",
+            "timestamp": "2026-06-08T10:00:00Z",
+            "cwd": "/workspace/app"
+        }),
+        json!({
+            "type": "message",
+            "id": "root",
+            "parentId": null,
+            "timestamp": "2026-06-08T10:01:00Z",
+            "message": Message::user("root prompt")
+        }),
+        json!({
+            "type": "message",
+            "id": "old-leaf",
+            "parentId": "root",
+            "timestamp": "2026-06-08T10:02:00Z",
+            "message": Message::assistant("old answer")
+        }),
+        json!({
+            "type": "message",
+            "id": "new-leaf",
+            "parentId": "root",
+            "timestamp": "2026-06-08T10:03:00Z",
+            "message": Message::assistant("new answer")
+        }),
+    ]
+    .into_iter()
+    .map(|value| value.to_string())
+    .collect::<Vec<_>>()
+    .join("\n");
+    std::fs::write(
+        tempdir.path().join("session-a.jsonl"),
+        format!("{content}\n"),
+    )
+    .expect("session file should be written");
+
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    let sessions = load_sessions(&app.session_config.dir).await;
+    app.open_sessions(sessions);
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(app.session_config.id, "session-a");
+    assert!(matches!(app.state.view.overlay, Overlay::None));
+    let contents = app
+        .state
+        .transcript
+        .turns
+        .iter()
+        .map(crate::state::Turn::text_content)
+        .collect::<Vec<_>>();
+    assert_eq!(contents, ["root prompt", "new answer"]);
+    assert_eq!(app.state.view.status, "Session selected · connect a model");
+}
