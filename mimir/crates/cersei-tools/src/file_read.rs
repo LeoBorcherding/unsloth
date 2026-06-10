@@ -24,23 +24,22 @@ impl Tool for FileReadTool {
     fn permission_targets(
         &self,
         input: &Value,
-        _ctx: &ToolContext,
+        ctx: &ToolContext,
     ) -> Vec<crate::permissions::PermissionTarget> {
-        input
-            .get("file_path")
-            .and_then(Value::as_str)
-            .map(|path| {
-                vec![crate::permissions::PermissionTarget::path_in_workdir(
-                    path,
-                    crate::permissions::PathAccess::Read,
-                    &_ctx.working_dir,
-                )]
-            })
-            .unwrap_or_else(|| {
+        input.get("file_path").and_then(Value::as_str).map_or_else(
+            || {
                 vec![crate::permissions::PermissionTarget::category(
                     ToolCategory::FileSystem,
                 )]
-            })
+            },
+            |path| {
+                vec![crate::permissions::PermissionTarget::path_in_workdir(
+                    path,
+                    crate::permissions::PathAccess::Read,
+                    &ctx.working_dir,
+                )]
+            },
+        )
     }
 
     fn input_schema(&self) -> Value {
@@ -55,7 +54,7 @@ impl Tool for FileReadTool {
         })
     }
 
-    async fn execute(&self, input: Value, _ctx: &ToolContext) -> ToolResult {
+    async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
         #[derive(Deserialize)]
         struct Input {
             file_path: String,
@@ -65,20 +64,20 @@ impl Tool for FileReadTool {
 
         let input: Input = match serde_json::from_value(input) {
             Ok(i) => i,
-            Err(e) => return ToolResult::error(format!("Invalid input: {}", e)),
+            Err(e) => return ToolResult::error(format!("Invalid input: {e}")),
         };
 
-        let path = std::path::Path::new(&input.file_path);
+        let path = crate::permissions::resolve_path(&input.file_path, &ctx.working_dir);
         if !path.exists() {
-            return ToolResult::error(format!("File not found: {}", input.file_path));
+            return ToolResult::error(format!("File not found: {}", path.display()));
         }
 
         let offset = input.offset.unwrap_or(0);
         let limit = input.limit.unwrap_or(2000);
 
-        match pfs::read_file(path, offset, limit).await {
+        match pfs::read_file(&path, offset, limit).await {
             Ok(fc) => ToolResult::success(fc.content),
-            Err(e) => ToolResult::error(format!("Failed to read file: {}", e)),
+            Err(e) => ToolResult::error(format!("Failed to read file: {e}")),
         }
     }
 }

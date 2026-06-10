@@ -44,6 +44,7 @@ async fn parse_response(response: reqwest::Response, tx: mpsc::Sender<StreamEven
     let mut text_started = false;
     let mut tool_calls = std::collections::HashMap::<usize, (String, String, String)>::new();
     let mut has_tool_calls = false;
+    let mut stop_reason = None;
 
     while let Some(chunk) = stream.next().await {
         match chunk {
@@ -56,12 +57,23 @@ async fn parse_response(response: reqwest::Response, tx: mpsc::Sender<StreamEven
                     if let Some(data) = line.strip_prefix("data: ") {
                         let data = data.trim();
                         if data == "[DONE]" {
-                            finish_stream(&tx, &tool_calls, text_started, has_tool_calls).await;
+                            finish_stream(
+                                &tx,
+                                &tool_calls,
+                                text_started,
+                                has_tool_calls,
+                                stop_reason,
+                            )
+                            .await;
                             return;
                         }
 
                         if let Ok(json) = serde_json::from_str::<serde_json::Value>(data) {
-                            handle_chunk(&tx, &json, &mut text_started, &mut tool_calls).await;
+                            if let Some(reason) =
+                                handle_chunk(&tx, &json, &mut text_started, &mut tool_calls).await
+                            {
+                                stop_reason = Some(reason);
+                            }
                             if json["choices"][0]["delta"]["tool_calls"].is_array() {
                                 has_tool_calls = true;
                             }
@@ -86,6 +98,7 @@ async fn finish_stream(
     tool_calls: &std::collections::HashMap<usize, (String, String, String)>,
     text_started: bool,
     has_tool_calls: bool,
+    stop_reason: Option<StopReason>,
 ) {
     let base_index = usize::from(text_started);
     let mut tool_calls = tool_calls.iter().collect::<Vec<_>>();
@@ -115,11 +128,13 @@ async fn finish_stream(
         let _ = tx.send(StreamEvent::ContentBlockStop { index: 0 }).await;
     }
 
-    let stop = if has_tool_calls {
-        StopReason::ToolUse
-    } else {
-        StopReason::EndTurn
-    };
+    let stop = stop_reason.unwrap_or({
+        if has_tool_calls {
+            StopReason::ToolUse
+        } else {
+            StopReason::EndTurn
+        }
+    });
     let _ = tx
         .send(StreamEvent::MessageDelta {
             stop_reason: Some(stop),
@@ -134,9 +149,11 @@ async fn handle_chunk(
     json: &serde_json::Value,
     text_started: &mut bool,
     tool_calls: &mut std::collections::HashMap<usize, (String, String, String)>,
-) {
+) -> Option<StopReason> {
     let delta = &json["choices"][0]["delta"];
-    let finish_reason = json["choices"][0]["finish_reason"].as_str();
+    let finish_reason = json["choices"][0]["finish_reason"]
+        .as_str()
+        .and_then(openai_stop_reason);
 
     if let Some(text) = delta["content"].as_str() {
         if !*text_started {
@@ -189,12 +206,7 @@ async fn handle_chunk(
             .unwrap_or(0);
         let _ = tx
             .send(StreamEvent::MessageDelta {
-                stop_reason: finish_reason.and_then(|reason| match reason {
-                    "stop" => Some(StopReason::EndTurn),
-                    "tool_calls" => Some(StopReason::ToolUse),
-                    "length" => Some(StopReason::MaxTokens),
-                    _ => None,
-                }),
+                stop_reason: finish_reason.clone(),
                 usage: Some(Usage {
                     input_tokens,
                     output_tokens,
@@ -202,5 +214,42 @@ async fn handle_chunk(
                 }),
             })
             .await;
+    }
+
+    finish_reason
+}
+
+fn openai_stop_reason(reason: &str) -> Option<StopReason> {
+    match reason {
+        "stop" => Some(StopReason::EndTurn),
+        "tool_calls" => Some(StopReason::ToolUse),
+        "length" => Some(StopReason::MaxTokens),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn finish_reason_is_returned_without_usage_chunk() {
+        let (tx, _rx) = mpsc::channel(4);
+        let mut text_started = false;
+        let mut tool_calls = std::collections::HashMap::new();
+        let reason = handle_chunk(
+            &tx,
+            &serde_json::json!({
+                "choices": [{
+                    "delta": {},
+                    "finish_reason": "length"
+                }]
+            }),
+            &mut text_started,
+            &mut tool_calls,
+        )
+        .await;
+
+        assert_eq!(reason, Some(StopReason::MaxTokens));
     }
 }

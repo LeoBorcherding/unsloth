@@ -9,6 +9,7 @@ pub struct StreamAccumulator {
     partial_text: HashMap<usize, String>,
     partial_json: HashMap<usize, String>,
     partial_thinking: HashMap<usize, String>,
+    partial_thinking_signatures: HashMap<usize, String>,
     block_types: HashMap<usize, String>,
     tool_call_ids: HashMap<usize, String>,
     tool_call_names: HashMap<usize, String>,
@@ -26,6 +27,7 @@ impl StreamAccumulator {
             partial_text: HashMap::new(),
             partial_json: HashMap::new(),
             partial_thinking: HashMap::new(),
+            partial_thinking_signatures: HashMap::new(),
             block_types: HashMap::new(),
             tool_call_ids: HashMap::new(),
             tool_call_names: HashMap::new(),
@@ -79,35 +81,14 @@ impl StreamAccumulator {
                     .or_default()
                     .push_str(&thinking);
             }
+            StreamEvent::ThinkingSignatureDelta { index, signature } => {
+                self.partial_thinking_signatures
+                    .entry(index)
+                    .or_default()
+                    .push_str(&signature);
+            }
             StreamEvent::ContentBlockStop { index } => {
-                let block_type = self.block_types.get(&index).cloned().unwrap_or_default();
-                let block = match block_type.as_str() {
-                    "text" => ContentBlock::Text {
-                        text: self.partial_text.remove(&index).unwrap_or_default(),
-                    },
-                    "tool_use" => {
-                        let json_str = self.partial_json.remove(&index).unwrap_or_default();
-                        let arguments =
-                            serde_json::from_str(&json_str).unwrap_or(serde_json::Value::Null);
-                        ContentBlock::ToolCall {
-                            id: self.tool_call_ids.remove(&index).unwrap_or_default(),
-                            name: self.tool_call_names.remove(&index).unwrap_or_default(),
-                            arguments,
-                            provider_data: self
-                                .provider_data
-                                .remove(&index)
-                                .unwrap_or(serde_json::Value::Null),
-                        }
-                    }
-                    "thinking" => ContentBlock::Thinking {
-                        thinking: self.partial_thinking.remove(&index).unwrap_or_default(),
-                        signature: String::new(),
-                    },
-                    _ => ContentBlock::Text {
-                        text: self.partial_text.remove(&index).unwrap_or_default(),
-                    },
-                };
-                // Ensure we have enough slots
+                let block = self.finish_content_block(index);
                 while self.content_blocks.len() <= index {
                     self.content_blocks.push(ContentBlock::Text {
                         text: String::new(),
@@ -123,10 +104,55 @@ impl StreamAccumulator {
                     self.usage.merge(&u);
                 }
             }
-            StreamEvent::MessageStop => {}
-            StreamEvent::Ping => {}
-            StreamEvent::Error { .. } => {}
+            StreamEvent::MessageStop | StreamEvent::Ping | StreamEvent::Error { .. } => {}
         }
+    }
+
+    fn finish_content_block(&mut self, index: usize) -> ContentBlock {
+        let block_type = self.block_types.get(&index).cloned().unwrap_or_default();
+        match block_type.as_str() {
+            "text" => ContentBlock::Text {
+                text: self.partial_text.remove(&index).unwrap_or_default(),
+            },
+            "tool_use" => {
+                let json_str = self.partial_json.remove(&index).unwrap_or_default();
+                let arguments = serde_json::from_str(&json_str).unwrap_or(serde_json::Value::Null);
+                ContentBlock::ToolCall {
+                    id: self.tool_call_ids.remove(&index).unwrap_or_default(),
+                    name: self.tool_call_names.remove(&index).unwrap_or_default(),
+                    arguments,
+                    provider_data: self
+                        .provider_data
+                        .remove(&index)
+                        .unwrap_or(serde_json::Value::Null),
+                }
+            }
+            "thinking" => ContentBlock::Thinking {
+                thinking: self.partial_thinking.remove(&index).unwrap_or_default(),
+                signature: self
+                    .partial_thinking_signatures
+                    .remove(&index)
+                    .unwrap_or_default(),
+            },
+            "redacted_thinking" | "redactedThinking" => ContentBlock::RedactedThinking {
+                data: self.redacted_thinking_data(index),
+            },
+            _ => ContentBlock::Unknown {
+                block_type,
+                data: self.unknown_block_data(index),
+            },
+        }
+    }
+
+    fn redacted_thinking_data(&mut self, index: usize) -> String {
+        self.provider_data
+            .remove(&index)
+            .and_then(|value| match value {
+                serde_json::Value::Object(mut map) => map.remove("data"),
+                _ => None,
+            })
+            .and_then(|value| value.as_str().map(ToString::to_string))
+            .unwrap_or_default()
     }
 
     pub fn into_response(self) -> Result<super::CompletionResponse> {
@@ -159,6 +185,35 @@ impl StreamAccumulator {
     /// Get accumulated text so far (for streaming display).
     pub fn current_text(&self) -> String {
         self.partial_text.values().cloned().collect()
+    }
+
+    fn unknown_block_data(&mut self, index: usize) -> serde_json::Map<String, serde_json::Value> {
+        let mut data = self
+            .provider_data
+            .remove(&index)
+            .and_then(|value| match value {
+                serde_json::Value::Object(map) => Some(map),
+                _ => None,
+            })
+            .unwrap_or_default();
+
+        if let Some(text) = self.partial_text.remove(&index) {
+            data.insert("text".into(), serde_json::Value::String(text));
+        }
+        if let Some(partial_json) = self.partial_json.remove(&index) {
+            data.insert(
+                "partialJson".into(),
+                serde_json::Value::String(partial_json),
+            );
+        }
+        if let Some(thinking) = self.partial_thinking.remove(&index) {
+            data.insert("thinking".into(), serde_json::Value::String(thinking));
+        }
+        if let Some(signature) = self.partial_thinking_signatures.remove(&index) {
+            data.insert("signature".into(), serde_json::Value::String(signature));
+        }
+
+        data
     }
 }
 
@@ -205,5 +260,94 @@ mod tests {
         };
         assert_eq!(id, "gemini-tool-0");
         assert_eq!(provider_data["gemini"]["functionCallId"], "fc-1");
+    }
+
+    #[test]
+    fn thinking_block_preserves_signature() {
+        let mut accumulator = StreamAccumulator::new();
+        accumulator.process_event(StreamEvent::ContentBlockStart {
+            index: 0,
+            block_type: "thinking".into(),
+            id: None,
+            name: None,
+            provider_data: serde_json::Value::Null,
+        });
+        accumulator.process_event(StreamEvent::ThinkingDelta {
+            index: 0,
+            thinking: "reasoning".into(),
+        });
+        accumulator.process_event(StreamEvent::ThinkingSignatureDelta {
+            index: 0,
+            signature: "sig-1".into(),
+        });
+        accumulator.process_event(StreamEvent::ContentBlockStop { index: 0 });
+
+        let response = accumulator.into_response().unwrap();
+        let MessageContent::Blocks(blocks) = response.message.content().unwrap() else {
+            panic!("expected block content");
+        };
+        assert!(matches!(
+            &blocks[0],
+            ContentBlock::Thinking {
+                thinking,
+                signature,
+            } if thinking == "reasoning" && signature == "sig-1"
+        ));
+    }
+
+    #[test]
+    fn redacted_thinking_block_preserves_data() {
+        let mut accumulator = StreamAccumulator::new();
+        accumulator.process_event(StreamEvent::ContentBlockStart {
+            index: 0,
+            block_type: "redacted_thinking".into(),
+            id: None,
+            name: None,
+            provider_data: serde_json::json!({
+                "type": "redacted_thinking",
+                "data": "encrypted-payload"
+            }),
+        });
+        accumulator.process_event(StreamEvent::ContentBlockStop { index: 0 });
+
+        let response = accumulator.into_response().unwrap();
+        let MessageContent::Blocks(blocks) = response.message.content().unwrap() else {
+            panic!("expected block content");
+        };
+        assert!(matches!(
+            &blocks[0],
+            ContentBlock::RedactedThinking { data } if data == "encrypted-payload"
+        ));
+    }
+
+    #[test]
+    fn unknown_stream_block_preserves_raw_data() {
+        let mut accumulator = StreamAccumulator::new();
+        accumulator.process_event(StreamEvent::ContentBlockStart {
+            index: 0,
+            block_type: "provider_block".into(),
+            id: None,
+            name: None,
+            provider_data: serde_json::json!({
+                "type": "provider_block",
+                "providerField": true
+            }),
+        });
+        accumulator.process_event(StreamEvent::TextDelta {
+            index: 0,
+            text: "payload".into(),
+        });
+        accumulator.process_event(StreamEvent::ContentBlockStop { index: 0 });
+
+        let response = accumulator.into_response().unwrap();
+        let MessageContent::Blocks(blocks) = response.message.content().unwrap() else {
+            panic!("expected block content");
+        };
+        let ContentBlock::Unknown { block_type, data } = &blocks[0] else {
+            panic!("expected unknown block");
+        };
+        assert_eq!(block_type, "provider_block");
+        assert_eq!(data["providerField"], true);
+        assert_eq!(data["text"], "payload");
     }
 }

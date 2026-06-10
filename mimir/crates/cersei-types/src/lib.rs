@@ -621,6 +621,10 @@ pub enum StreamEvent {
         index: usize,
         thinking: String,
     },
+    ThinkingSignatureDelta {
+        index: usize,
+        signature: String,
+    },
     ContentBlockStop {
         index: usize,
     },

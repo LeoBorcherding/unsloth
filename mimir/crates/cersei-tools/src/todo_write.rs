@@ -20,6 +20,7 @@ pub enum TodoStatus {
 }
 
 /// Get the current todo list for a session.
+#[must_use]
 pub fn get_todos(state: &ToolRuntimeState, session_id: &str) -> Vec<TodoItem> {
     state.get_todos(session_id)
 }
@@ -40,7 +41,7 @@ impl Tool for TodoWriteTool {
         "Create and manage a structured task list. Tracks progress with pending/in_progress/completed states."
     }
     fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::None
+        PermissionLevel::Execute
     }
 
     fn input_schema(&self) -> Value {
@@ -73,7 +74,7 @@ impl Tool for TodoWriteTool {
 
         let input: Input = match serde_json::from_value(input) {
             Ok(i) => i,
-            Err(e) => return ToolResult::error(format!("Invalid input: {}", e)),
+            Err(e) => return ToolResult::error(format!("Invalid input: {e}")),
         };
 
         ctx.tool_runtime

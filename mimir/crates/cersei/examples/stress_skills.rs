@@ -8,6 +8,8 @@
 //! ```
 
 use cersei::prelude::*;
+use cersei::tools::permissions::PermissionGrantStore;
+use cersei::tools::{CostTracker, Extensions};
 use std::sync::Arc;
 
 fn main() {

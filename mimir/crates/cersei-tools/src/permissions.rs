@@ -41,6 +41,7 @@ pub enum PermissionTarget {
     Category { category: ToolCategory },
     Path { path: String, access: PathAccess },
     Command { command: String },
+    Invocation { description: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -94,6 +95,13 @@ impl PermissionTarget {
                 Self::path_in_workdir(path.clone(), *access, working_dir)
             }
             Self::Command { command } => Self::command(command),
+            Self::Invocation { description } => Self::invocation(description),
+        }
+    }
+
+    pub fn invocation(description: impl Into<String>) -> Self {
+        Self::Invocation {
+            description: description.into().trim().to_string(),
         }
     }
 }
@@ -167,6 +175,7 @@ fn permission_target_sort_key(target: &PermissionTarget) -> (u8, String, u8) {
         }
         PermissionTarget::Path { path, access } => (2, path.clone(), path_access_sort_key(*access)),
         PermissionTarget::Command { command } => (3, command.clone(), 0),
+        PermissionTarget::Invocation { description } => (4, description.clone(), 0),
     }
 }
 
@@ -302,10 +311,24 @@ impl PermissionRule {
         }
 
         self.path_pattern.as_deref().is_none_or(|pattern| {
-            request
+            let path_targets = request
                 .targets
                 .iter()
-                .any(|target| path_matches(pattern, target, &request.working_dir))
+                .filter(|target| matches!(target, PermissionTarget::Path { .. }))
+                .collect::<Vec<_>>();
+
+            if path_targets.is_empty() {
+                return false;
+            }
+
+            match self.action {
+                PermissionAction::Allow => path_targets
+                    .iter()
+                    .all(|target| path_matches(pattern, target, &request.working_dir)),
+                PermissionAction::Deny => path_targets
+                    .iter()
+                    .any(|target| path_matches(pattern, target, &request.working_dir)),
+            }
         })
     }
 }
@@ -349,6 +372,12 @@ fn candidate_paths(path: &str, working_dir: &Path) -> Vec<String> {
     candidates.sort();
     candidates.dedup();
     candidates
+}
+
+/// Resolves a path exactly like permission targets do.
+#[must_use]
+pub fn resolve_path(path: impl AsRef<Path>, working_dir: impl AsRef<Path>) -> PathBuf {
+    normalize_path(path.as_ref(), working_dir.as_ref())
 }
 
 fn normalize_path(path: &Path, working_dir: &Path) -> PathBuf {
@@ -440,6 +469,42 @@ mod tests {
             .await;
 
         assert!(matches!(decision, PermissionDecision::Allow));
+    }
+
+    #[tokio::test]
+    async fn path_glob_requires_every_path_target_to_match() {
+        let policy = RuleBased::new(vec![PermissionRule {
+            tool_name: Some("ApplyPatch".into()),
+            tool_category: None,
+            path_pattern: Some("src/**".into()),
+            action: PermissionAction::Allow,
+        }]);
+        let request = request_with_targets(vec![
+            PermissionTarget::path("src/lib.rs", PathAccess::Write),
+            PermissionTarget::path("outside.txt", PathAccess::Write),
+        ]);
+
+        let decision = policy.check(&request).await;
+
+        assert!(matches!(decision, PermissionDecision::Deny { .. }));
+    }
+
+    #[tokio::test]
+    async fn deny_path_glob_matches_any_path_target() {
+        let policy = RuleBased::allow_by_default(vec![PermissionRule {
+            tool_name: None,
+            tool_category: None,
+            path_pattern: Some("secrets/**".into()),
+            action: PermissionAction::Deny,
+        }]);
+        let request = request_with_targets(vec![
+            PermissionTarget::path("src/lib.rs", PathAccess::Write),
+            PermissionTarget::path("secrets/key.txt", PathAccess::Write),
+        ]);
+
+        let decision = policy.check(&request).await;
+
+        assert!(matches!(decision, PermissionDecision::Deny { .. }));
     }
 
     #[test]

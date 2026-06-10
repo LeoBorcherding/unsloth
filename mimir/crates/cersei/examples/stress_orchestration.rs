@@ -9,6 +9,8 @@
 
 use cersei::prelude::*;
 use cersei::provider::{CompletionStream, ProviderCapabilities};
+use cersei::tools::permissions::PermissionGrantStore;
+use cersei::tools::{CostTracker, Extensions};
 use std::sync::Arc;
 use tokio::sync::mpsc;
 

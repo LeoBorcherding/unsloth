@@ -359,16 +359,18 @@ fn parse_sse_event(raw: &str) -> Option<StreamEvent> {
         }
         "content_block_start" => {
             let index = json["index"].as_u64().unwrap_or(0) as usize;
-            let block_type = json["content_block"]["type"]
-                .as_str()
-                .unwrap_or("text")
-                .to_string();
+            let content_block = &json["content_block"];
+            let block_type = content_block["type"].as_str().unwrap_or("text").to_string();
+            let provider_data = match block_type.as_str() {
+                "text" | "tool_use" | "thinking" => serde_json::Value::Null,
+                _ => content_block.clone(),
+            };
             Some(StreamEvent::ContentBlockStart {
                 index,
                 block_type,
-                id: json["content_block"]["id"].as_str().map(String::from),
-                name: json["content_block"]["name"].as_str().map(String::from),
-                provider_data: serde_json::Value::Null,
+                id: content_block["id"].as_str().map(String::from),
+                name: content_block["name"].as_str().map(String::from),
+                provider_data,
             })
         }
         "content_block_delta" => {
@@ -387,6 +389,10 @@ fn parse_sse_event(raw: &str) -> Option<StreamEvent> {
                 "thinking_delta" => Some(StreamEvent::ThinkingDelta {
                     index,
                     thinking: delta["thinking"].as_str().unwrap_or("").to_string(),
+                }),
+                "signature_delta" => Some(StreamEvent::ThinkingSignatureDelta {
+                    index,
+                    signature: delta["signature"].as_str().unwrap_or("").to_string(),
                 }),
                 _ => None,
             }
@@ -508,5 +514,26 @@ mod tests {
         assert_eq!(value[1]["source"]["media_type"], "text/plain");
         assert_eq!(value[1]["title"], "note.txt");
         assert_eq!(value[1]["citations"]["enabled"], true);
+    }
+
+    #[test]
+    fn redacted_thinking_start_preserves_provider_data() {
+        let event = parse_sse_event(
+            r#"event: content_block_start
+data: {"index":0,"content_block":{"type":"redacted_thinking","data":"encrypted-payload"}}"#,
+        )
+        .expect("event parses");
+
+        let StreamEvent::ContentBlockStart {
+            block_type,
+            provider_data,
+            ..
+        } = event
+        else {
+            panic!("expected content block start");
+        };
+
+        assert_eq!(block_type, "redacted_thinking");
+        assert_eq!(provider_data["data"], "encrypted-payload");
     }
 }

@@ -3,7 +3,7 @@
 use crate::session_tree::{
     parse_tree, SessionHeader, SessionMessageEntry, SessionTranscript, TREE_SESSION_VERSION,
 };
-use crate::Memory;
+use crate::{is_valid_session_id, Memory};
 use async_trait::async_trait;
 use cersei_types::{CerseiError, MemoryEntry, Message, Result, Role, SessionInfo};
 use parking_lot::Mutex;
@@ -59,8 +59,18 @@ impl JsonlMemory {
         self.dir.join(format!("{session_id}.jsonl"))
     }
 
+    fn checked_session_path(&self, session_id: &str) -> Result<PathBuf> {
+        if is_valid_session_id(session_id) {
+            Ok(self.session_path(session_id))
+        } else {
+            Err(CerseiError::Config(format!(
+                "Invalid session id '{session_id}'"
+            )))
+        }
+    }
+
     async fn load_tree(&self, session_id: &str) -> Result<SessionTranscript> {
-        let path = self.session_path(session_id);
+        let path = self.checked_session_path(session_id)?;
         if !tokio::fs::try_exists(&path).await? {
             return Ok(SessionTranscript::default());
         }
@@ -72,7 +82,7 @@ impl JsonlMemory {
     }
 
     async fn load_append_state(&self, session_id: &str) -> Result<AppendState> {
-        let path = self.session_path(session_id);
+        let path = self.checked_session_path(session_id)?;
         if !tokio::fs::try_exists(&path).await? {
             return Ok(AppendState::default());
         }
@@ -185,7 +195,14 @@ impl JsonlMemory {
         target_session_id: &str,
         leaf_id: Option<&str>,
     ) -> Result<()> {
-        if tokio::fs::try_exists(self.session_path(target_session_id)).await?
+        let source_path = self.checked_session_path(source_session_id)?;
+        let target_path = self.checked_session_path(target_session_id)?;
+        if !tokio::fs::try_exists(source_path).await? {
+            return Err(CerseiError::Config(format!(
+                "Source session '{source_session_id}' does not exist"
+            )));
+        }
+        if tokio::fs::try_exists(target_path).await?
             || self.persisted.lock().contains_key(target_session_id)
         {
             return Err(CerseiError::Config(format!(
@@ -222,7 +239,7 @@ impl JsonlMemory {
         T: Serialize + Sync,
     {
         tokio::fs::create_dir_all(&self.dir).await?;
-        let path = self.session_path(session_id);
+        let path = self.checked_session_path(session_id)?;
         let mut file = tokio::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -278,7 +295,6 @@ impl JsonlMemory {
         parent_id: Option<&str>,
     ) -> Result<String> {
         let state = self.load_append_state(session_id).await?;
-        self.ensure_header(session_id, state.header_present).await?;
 
         let parent_id = parent_id
             .map(str::trim)
@@ -300,6 +316,7 @@ impl JsonlMemory {
                 .saturating_add(1),
             None => 1,
         };
+        self.ensure_header(session_id, state.header_present).await?;
         let id = self
             .append_stored_message(session_id, message, parent_id)
             .await?;
@@ -403,6 +420,9 @@ impl Memory for JsonlMemory {
                     .and_then(|s| s.to_str())
                     .unwrap_or("")
                     .to_string();
+                if !is_valid_session_id(&id) {
+                    continue;
+                }
                 let metadata = tokio::fs::metadata(&path).await?;
                 let created_at = metadata.created().ok().and_then(system_time_to_utc);
                 let modified_at = metadata.modified().ok().and_then(system_time_to_utc);
@@ -414,7 +434,7 @@ impl Memory for JsonlMemory {
     }
 
     async fn delete(&self, session_id: &str) -> Result<()> {
-        let path = self.session_path(session_id);
+        let path = self.checked_session_path(session_id)?;
         if path.exists() {
             tokio::fs::remove_file(&path).await?;
         }
@@ -850,6 +870,48 @@ mod tests {
         let messages = memory.load("target").await.unwrap();
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].get_all_text(), "existing");
+    }
+
+    #[tokio::test]
+    async fn create_branched_session_rejects_missing_source() {
+        let temp = tempfile::tempdir().unwrap();
+        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+
+        let error = memory
+            .create_branched_session("missing", "target", None)
+            .await
+            .expect_err("missing source should be rejected");
+
+        assert!(error.to_string().contains("does not exist"));
+        assert!(!temp.path().join("target.jsonl").exists());
+    }
+
+    #[tokio::test]
+    async fn append_with_invalid_parent_does_not_create_header_only_session() {
+        let temp = tempfile::tempdir().unwrap();
+        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+
+        let error = memory
+            .append_message("session-a", Message::user("orphan"), Some("missing-parent"))
+            .await
+            .expect_err("missing parent should be rejected");
+
+        assert!(error.to_string().contains("missing-parent"));
+        assert!(!temp.path().join("session-a.jsonl").exists());
+    }
+
+    #[tokio::test]
+    async fn invalid_session_id_is_rejected_before_disk_access() {
+        let temp = tempfile::tempdir().unwrap();
+        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+
+        let error = memory
+            .append_message("../outside", Message::user("bad"), None)
+            .await
+            .expect_err("path-like session id should be rejected");
+
+        assert!(error.to_string().contains("Invalid session id"));
+        assert!(!temp.path().join("..").join("outside.jsonl").exists());
     }
 
     #[tokio::test]

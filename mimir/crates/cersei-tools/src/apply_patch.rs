@@ -101,25 +101,52 @@ impl Tool for ApplyPatchTool {
 
 fn patch_target_paths(patch: &str, working_dir: &std::path::Path) -> Vec<PathBuf> {
     let mut paths = Vec::new();
-    for line in patch.lines() {
-        let Some(rest) = line.strip_prefix("+++ ") else {
+
+    let mut lines = patch.lines();
+    while let Some(line) = lines.next() {
+        let Some(old_path) = line.strip_prefix("--- ") else {
             continue;
         };
-        let target = rest.split_whitespace().next().unwrap_or_default();
-        if target == "/dev/null" || target.is_empty() {
+
+        let Some(new_line) = lines.next() else {
+            break;
+        };
+        if !new_line.starts_with("+++ ") {
             continue;
         }
-        let target = target.strip_prefix("b/").unwrap_or(target);
-        let path = PathBuf::from(target);
-        if path.is_absolute() {
-            paths.push(path);
-        } else {
-            paths.push(working_dir.join(path));
+
+        let new_path = new_line.strip_prefix("+++ ").unwrap_or_default();
+        if let Some(path) = patch_header_path(new_path).or_else(|| patch_header_path(old_path)) {
+            paths.push(resolve_patch_path(path, working_dir));
         }
     }
+
     paths.sort();
     paths.dedup();
     paths
+}
+
+fn patch_header_path(header: &str) -> Option<&str> {
+    let target = header.split_whitespace().next().unwrap_or_default();
+    if target == "/dev/null" || target.is_empty() {
+        return None;
+    }
+
+    Some(
+        target
+            .strip_prefix("a/")
+            .or_else(|| target.strip_prefix("b/"))
+            .unwrap_or(target),
+    )
+}
+
+fn resolve_patch_path(path: &str, working_dir: &std::path::Path) -> PathBuf {
+    let path = PathBuf::from(path);
+    if path.is_absolute() {
+        path
+    } else {
+        working_dir.join(path)
+    }
 }
 
 /// Apply a unified diff patch. Returns list of modified files.
@@ -128,7 +155,7 @@ fn apply_unified_patch(
     working_dir: &std::path::Path,
 ) -> std::result::Result<Vec<PathBuf>, String> {
     let mut modified = Vec::new();
-    let mut current_file: Option<PathBuf> = None;
+    let mut current_file: Option<PatchFile> = None;
     let mut original_lines: Vec<String> = Vec::new();
     let mut hunks: Vec<Hunk> = Vec::new();
 
@@ -143,20 +170,23 @@ fn apply_unified_patch(
             // Flush previous file
             if let Some(ref file) = current_file {
                 apply_hunks(file, &original_lines, &hunks)?;
-                modified.push(file.clone());
+                modified.push(file.path.clone());
             }
 
             // Parse file paths
+            let old_header = line.strip_prefix("--- ").unwrap_or(line);
             i += 1;
             if i >= lines.len() || !lines[i].starts_with("+++ ") {
                 return Err("Expected +++ line after ---".into());
             }
 
-            let target = lines[i].strip_prefix("+++ ").unwrap_or(lines[i]);
-            let target = target.split('\t').next().unwrap_or(target); // Strip timestamp
-            let target = target.strip_prefix("b/").unwrap_or(target); // Strip git prefix
+            let new_header = lines[i].strip_prefix("+++ ").unwrap_or(lines[i]);
+            let delete_file = patch_header_path(new_header).is_none();
+            let target = patch_header_path(new_header)
+                .or_else(|| patch_header_path(old_header))
+                .ok_or_else(|| "Patch file header does not contain a file path".to_string())?;
 
-            let file_path = working_dir.join(target);
+            let file_path = resolve_patch_path(target, working_dir);
             original_lines = if file_path.exists() {
                 std::fs::read_to_string(&file_path)
                     .map_err(|e| format!("Cannot read {}: {e}", file_path.display()))?
@@ -167,7 +197,10 @@ fn apply_unified_patch(
                 Vec::new() // New file
             };
 
-            current_file = Some(file_path);
+            current_file = Some(PatchFile {
+                path: file_path,
+                delete_file,
+            });
             hunks.clear();
             i += 1;
             continue;
@@ -199,10 +232,15 @@ fn apply_unified_patch(
     // Flush last file
     if let Some(ref file) = current_file {
         apply_hunks(file, &original_lines, &hunks)?;
-        modified.push(file.clone());
+        modified.push(file.path.clone());
     }
 
     Ok(modified)
+}
+
+struct PatchFile {
+    path: PathBuf,
+    delete_file: bool,
 }
 
 struct Hunk {
@@ -234,7 +272,7 @@ fn parse_hunk_header(line: &str) -> Option<(usize, usize, usize, usize)> {
 }
 
 fn apply_hunks(
-    file: &std::path::Path,
+    file: &PatchFile,
     original: &[String],
     hunks: &[Hunk],
 ) -> std::result::Result<(), String> {
@@ -256,7 +294,7 @@ fn apply_hunks(
                 old_removed += 1; // context line replaces itself
             } else {
                 // No prefix = context line
-                new_lines.push(line.to_string());
+                new_lines.push(line.clone());
                 old_removed += 1;
             }
         }
@@ -268,11 +306,40 @@ fn apply_hunks(
     }
 
     // Write result
-    if let Some(parent) = file.parent() {
+    if file.delete_file {
+        if file.path.exists() {
+            std::fs::remove_file(&file.path)
+                .map_err(|e| format!("Cannot delete {}: {e}", file.path.display()))?;
+        }
+        return Ok(());
+    }
+
+    if let Some(parent) = file.path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("Cannot create directory: {e}"))?;
     }
-    std::fs::write(file, result.join("\n") + "\n")
-        .map_err(|e| format!("Cannot write {}: {e}", file.display()))?;
+    std::fs::write(&file.path, result.join("\n") + "\n")
+        .map_err(|e| format!("Cannot write {}: {e}", file.path.display()))?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delete_patch_targets_old_path() {
+        let working_dir = std::path::Path::new("/repo");
+        let paths = patch_target_paths(
+            "\
+--- a/src/old.rs
++++ /dev/null
+@@ -1 +0,0 @@
+-old
+",
+            working_dir,
+        );
+
+        assert_eq!(paths, vec![working_dir.join("src/old.rs")]);
+    }
 }

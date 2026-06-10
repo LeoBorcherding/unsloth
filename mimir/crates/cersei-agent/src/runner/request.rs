@@ -76,8 +76,9 @@ pub(super) async fn open_stream_with_retry(
             result = agent.provider.complete(request.clone()) => result,
             () = agent.runtime.cancel_token.cancelled() => return Err(CerseiError::Cancelled),
             () = run_cancel.cancelled() => return Err(CerseiError::Cancelled),
-            control = control_rx.recv() => {
-                return handle_control_closed_or_cancelled(control, run_cancel);
+            _control = control_rx.recv() => {
+                run_cancel.cancel();
+                return Err(CerseiError::Cancelled);
             }
         };
 
@@ -107,23 +108,14 @@ pub(super) async fn open_stream_with_retry(
                     () = tokio::time::sleep(delay) => {}
                     () = agent.runtime.cancel_token.cancelled() => return Err(CerseiError::Cancelled),
                     () = run_cancel.cancelled() => return Err(CerseiError::Cancelled),
-                    control = control_rx.recv() => {
-                        handle_control_closed_or_cancelled(control, run_cancel)?;
+                    _control = control_rx.recv() => {
+                        run_cancel.cancel();
+                        return Err(CerseiError::Cancelled);
                     }
                 }
             }
             Err(error) => return Err(error),
         }
-    }
-}
-
-fn handle_control_closed_or_cancelled<T>(
-    control: Option<AgentControl>,
-    run_cancel: &CancellationToken,
-) -> Result<T> {
-    run_cancel.cancel();
-    match control {
-        Some(AgentControl::Cancel) | None => Err(CerseiError::Cancelled),
     }
 }
 
@@ -159,6 +151,7 @@ pub(super) async fn collect_stream_response(
                     StreamEvent::MessageStart { .. }
                     | StreamEvent::ContentBlockStart { .. }
                     | StreamEvent::InputJsonDelta { .. }
+                    | StreamEvent::ThinkingSignatureDelta { .. }
                     | StreamEvent::ContentBlockStop { .. }
                     | StreamEvent::MessageDelta { .. }
                     | StreamEvent::MessageStop
@@ -172,17 +165,9 @@ pub(super) async fn collect_stream_response(
             () = run_cancel.cancelled() => {
                 return Err(CerseiError::Cancelled);
             }
-            control = control_rx.recv() => {
-                match control {
-                    Some(AgentControl::Cancel) => {
-                        run_cancel.cancel();
-                        return Err(CerseiError::Cancelled);
-                    }
-                    None => {
-                        run_cancel.cancel();
-                        return Err(CerseiError::Cancelled);
-                    }
-                }
+            _control = control_rx.recv() => {
+                run_cancel.cancel();
+                return Err(CerseiError::Cancelled);
             }
         }
     }
@@ -281,7 +266,7 @@ fn system_prompt_for_turn(agent: &Agent, turn: u32) -> Option<String> {
         .conversation
         .session_id
         .as_deref()
-        .unwrap_or("default");
+        .expect("agent session id is assigned during build");
     let incomplete = agent
         .runtime
         .tool_runtime

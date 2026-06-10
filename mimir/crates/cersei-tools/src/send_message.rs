@@ -11,11 +11,13 @@ pub struct InboxMessage {
 }
 
 /// Drain all pending messages for a session.
+#[must_use]
 pub fn drain_inbox(state: &ToolRuntimeState, session_id: &str) -> Vec<InboxMessage> {
     state.drain_inbox(session_id)
 }
 
 /// Peek at pending messages without consuming them.
+#[must_use]
 pub fn peek_inbox(state: &ToolRuntimeState, session_id: &str) -> Vec<InboxMessage> {
     state.peek_inbox(session_id)
 }
@@ -31,7 +33,7 @@ impl Tool for SendMessageTool {
         "Send a message to another agent or session by ID."
     }
     fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::None
+        PermissionLevel::Execute
     }
     fn category(&self) -> ToolCategory {
         ToolCategory::Orchestration
@@ -57,7 +59,7 @@ impl Tool for SendMessageTool {
 
         let input: Input = match serde_json::from_value(input) {
             Ok(i) => i,
-            Err(e) => return ToolResult::error(format!("Invalid input: {}", e)),
+            Err(e) => return ToolResult::error(format!("Invalid input: {e}")),
         };
 
         let msg = InboxMessage {

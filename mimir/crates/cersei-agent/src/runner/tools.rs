@@ -7,7 +7,7 @@ use std::{
 use cersei_hooks::{HookAction, HookContext, HookEvent};
 use cersei_tools::{
     permissions::{PermissionDecision, PermissionRequest},
-    ToolContext, ToolResult,
+    PermissionLevel, ToolContext, ToolResult,
 };
 use cersei_types::{ContentBlock, Message, ToolResultContent};
 use tokio::sync::mpsc;
@@ -34,7 +34,7 @@ impl ToolExecutionState {
                     .conversation
                     .session_id
                     .clone()
-                    .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+                    .expect("agent session id is assigned during build"),
                 permission_scope_id: agent.runtime.permission_scope_id.clone(),
                 permissions: Arc::clone(&agent.runtime.permission_policy),
                 permission_grants: agent.runtime.permission_grants.clone(),
@@ -280,11 +280,14 @@ async fn run_tools_parallel(
                                 description: format!("Execute tool '{tool_name}'"),
                             };
 
-                            let decision = if permission_grants.allows(&perm_req) {
-                                PermissionDecision::Allow
-                            } else {
-                                permission_policy.check(&perm_req).await
-                            };
+                            let decision =
+                                if let Some(reason) = plan_mode_denial(&tool_ctx, &perm_req) {
+                                    PermissionDecision::Deny { reason }
+                                } else if permission_grants.allows(&perm_req) {
+                                    PermissionDecision::Allow
+                                } else {
+                                    permission_policy.check(&perm_req).await
+                                };
 
                             match decision {
                                 PermissionDecision::Allow => {
@@ -310,6 +313,32 @@ async fn run_tools_parallel(
         .collect::<Vec<_>>();
 
     futures::future::join_all(futures).await
+}
+
+fn plan_mode_denial(ctx: &ToolContext, request: &PermissionRequest) -> Option<String> {
+    if !ctx.tool_runtime.is_plan_mode(&ctx.session_id) {
+        return None;
+    }
+
+    if matches!(
+        request.tool_name.as_str(),
+        cersei_tools::tool_names::ENTER_PLAN_MODE
+            | cersei_tools::tool_names::EXIT_PLAN_MODE
+            | cersei_tools::tool_names::TODO_WRITE
+    ) {
+        return None;
+    }
+
+    match request.permission_level {
+        PermissionLevel::None | PermissionLevel::ReadOnly => None,
+        PermissionLevel::Write
+        | PermissionLevel::Execute
+        | PermissionLevel::Dangerous
+        | PermissionLevel::Forbidden => Some(format!(
+            "Tool '{}' requires {:?} permission while plan mode is active",
+            request.tool_name, request.permission_level
+        )),
+    }
 }
 
 fn apply_read_before_edit_guard(
@@ -411,7 +440,12 @@ fn capped_tool_result(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cersei_tools::{
+        permissions::{AllowAll, PermissionGrantStore, PermissionTarget},
+        CostTracker, Extensions, ToolCategory,
+    };
     use serde_json::json;
+    use std::sync::Arc;
 
     #[test]
     fn tool_result_budget_preserves_trailing_tool_batch() {
@@ -464,5 +498,59 @@ mod tests {
 
         assert!(old_truncated);
         assert!(!new_truncated);
+    }
+
+    fn plan_mode_ctx() -> ToolContext {
+        let tool_runtime = cersei_tools::ToolRuntimeState::new();
+        tool_runtime.set_plan_mode("plan-session", true);
+        ToolContext {
+            working_dir: std::env::temp_dir(),
+            session_id: "plan-session".into(),
+            permission_scope_id: "plan-scope".into(),
+            permissions: Arc::new(AllowAll),
+            permission_grants: PermissionGrantStore::new(),
+            task_store: cersei_tools::tasks::TaskStore::new(),
+            tool_runtime,
+            cost_tracker: Arc::new(CostTracker::new()),
+            mcp_manager: None,
+            extensions: Extensions::default(),
+        }
+    }
+
+    fn permission_request(tool_name: &str, level: PermissionLevel) -> PermissionRequest {
+        PermissionRequest {
+            id: format!("req-{tool_name}"),
+            session_id: "plan-session".into(),
+            permission_scope_id: "plan-scope".into(),
+            working_dir: std::env::temp_dir(),
+            tool_name: tool_name.into(),
+            tool_category: ToolCategory::Custom,
+            permission_level: level,
+            tool_input: serde_json::Value::Null,
+            targets: vec![PermissionTarget::tool(tool_name)],
+            description: tool_name.into(),
+        }
+    }
+
+    #[test]
+    fn plan_mode_allows_todo_but_blocks_cross_session_message() {
+        let ctx = plan_mode_ctx();
+
+        assert!(plan_mode_denial(
+            &ctx,
+            &permission_request(
+                cersei_tools::tool_names::TODO_WRITE,
+                PermissionLevel::Execute,
+            )
+        )
+        .is_none());
+        assert!(plan_mode_denial(
+            &ctx,
+            &permission_request(
+                cersei_tools::tool_names::SEND_MESSAGE,
+                PermissionLevel::Execute,
+            )
+        )
+        .is_some());
     }
 }

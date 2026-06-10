@@ -24,23 +24,22 @@ impl Tool for FileWriteTool {
     fn permission_targets(
         &self,
         input: &Value,
-        _ctx: &ToolContext,
+        ctx: &ToolContext,
     ) -> Vec<crate::permissions::PermissionTarget> {
-        input
-            .get("file_path")
-            .and_then(Value::as_str)
-            .map(|path| {
-                vec![crate::permissions::PermissionTarget::path_in_workdir(
-                    path,
-                    crate::permissions::PathAccess::Write,
-                    &_ctx.working_dir,
-                )]
-            })
-            .unwrap_or_else(|| {
+        input.get("file_path").and_then(Value::as_str).map_or_else(
+            || {
                 vec![crate::permissions::PermissionTarget::category(
                     ToolCategory::FileSystem,
                 )]
-            })
+            },
+            |path| {
+                vec![crate::permissions::PermissionTarget::path_in_workdir(
+                    path,
+                    crate::permissions::PathAccess::Write,
+                    &ctx.working_dir,
+                )]
+            },
+        )
     }
 
     fn input_schema(&self) -> Value {
@@ -54,7 +53,7 @@ impl Tool for FileWriteTool {
         })
     }
 
-    async fn execute(&self, input: Value, _ctx: &ToolContext) -> ToolResult {
+    async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
         #[derive(Deserialize)]
         struct Input {
             file_path: String,
@@ -63,15 +62,15 @@ impl Tool for FileWriteTool {
 
         let input: Input = match serde_json::from_value(input) {
             Ok(i) => i,
-            Err(e) => return ToolResult::error(format!("Invalid input: {}", e)),
+            Err(e) => return ToolResult::error(format!("Invalid input: {e}")),
         };
 
-        let path = std::path::Path::new(&input.file_path);
-        match pfs::write_file(path, &input.content).await {
+        let path = crate::permissions::resolve_path(&input.file_path, &ctx.working_dir);
+        match pfs::write_file(&path, &input.content).await {
             Ok(()) => {
-                ToolResult::success(format!("File created successfully at: {}", input.file_path))
+                ToolResult::success(format!("File created successfully at: {}", path.display()))
             }
-            Err(e) => ToolResult::error(format!("Failed to write file: {}", e)),
+            Err(e) => ToolResult::error(format!("Failed to write file: {e}")),
         }
     }
 }

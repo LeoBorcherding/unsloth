@@ -2,6 +2,18 @@
 
 use std::path::{Path, PathBuf};
 
+/// Returns whether a session id is safe as a single file stem.
+#[must_use]
+pub fn is_valid_session_id(id: &str) -> bool {
+    let trimmed = id.trim();
+    !trimmed.is_empty()
+        && trimmed == id
+        && !trimmed.contains("..")
+        && trimmed
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+}
+
 /// Creates a timestamped session identifier.
 ///
 /// The identifier is suitable for use as a `.jsonl` file stem.

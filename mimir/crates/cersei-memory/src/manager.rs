@@ -11,7 +11,7 @@
 use crate::graph::{GraphMemory, GraphStats};
 use crate::instructions;
 use crate::memdir::{self, MemoryFile, MemoryFileMeta, MemoryType};
-use crate::{session_dir_for_cwd, JsonlMemory, Memory};
+use crate::{session_dir_for_cwd, JsonlMemory, Memory, SessionTranscript};
 use cersei_types::{Message, Result, SessionInfo};
 use std::path::{Path, PathBuf};
 
@@ -239,6 +239,51 @@ impl MemoryStack {
     /// Returns an error if the session transcript cannot be read.
     pub async fn load_session_messages(&self, session_id: &str) -> Result<Vec<Message>> {
         self.session_memory.load(session_id).await
+    }
+
+    /// Load a full tree-shaped session transcript.
+    ///
+    /// # Errors
+    /// Returns an error if the transcript cannot be read or parsed.
+    pub async fn load_session_transcript(&self, session_id: &str) -> Result<SessionTranscript> {
+        self.session_memory.load_transcript(session_id).await
+    }
+
+    /// Return the active leaf for a session.
+    ///
+    /// # Errors
+    /// Returns an error if the transcript cannot be read or parsed.
+    pub async fn active_session_leaf(&self, session_id: &str) -> Result<Option<String>> {
+        self.session_memory.active_leaf(session_id).await
+    }
+
+    /// Set the active leaf used when loading a session.
+    ///
+    /// # Errors
+    /// Returns an error if the requested leaf does not exist.
+    pub async fn set_active_session_leaf(
+        &self,
+        session_id: &str,
+        leaf_id: Option<&str>,
+    ) -> Result<()> {
+        self.session_memory
+            .set_active_leaf(session_id, leaf_id)
+            .await
+    }
+
+    /// Create a new session from one branch of an existing session.
+    ///
+    /// # Errors
+    /// Returns an error if the source/leaf is missing or the target exists.
+    pub async fn create_branched_session(
+        &self,
+        source_session_id: &str,
+        target_session_id: &str,
+        leaf_id: Option<&str>,
+    ) -> Result<()> {
+        self.session_memory
+            .create_branched_session(source_session_id, target_session_id, leaf_id)
+            .await
     }
 
     /// List all session files.

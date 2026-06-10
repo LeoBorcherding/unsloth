@@ -582,12 +582,14 @@ impl AgentBuilder {
             tx
         });
 
-        let session_id = self.conversation.session_id;
-        let permission_scope_id = self.runtime.permission_scope_id.unwrap_or_else(|| {
-            session_id
-                .clone()
-                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string())
-        });
+        let session_id = self
+            .conversation
+            .session_id
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let permission_scope_id = self
+            .runtime
+            .permission_scope_id
+            .unwrap_or_else(|| session_id.clone());
 
         Ok(Agent {
             provider,
@@ -627,7 +629,7 @@ impl AgentBuilder {
                 event_filter: self.integrations.event_filter,
             },
             conversation: ConversationState {
-                session_id,
+                session_id: Some(session_id),
                 messages: Arc::new(parking_lot::Mutex::new(
                     self.conversation.initial_messages.unwrap_or_default(),
                 )),

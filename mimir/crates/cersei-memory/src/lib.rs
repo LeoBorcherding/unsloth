@@ -22,7 +22,9 @@ pub use jsonl::JsonlMemory;
 #[doc(inline)]
 pub use manager::MemoryStack;
 #[doc(inline)]
-pub use paths::{new_session_id, sanitize_session_cwd, session_dir_for_cwd, sessions_root};
+pub use paths::{
+    is_valid_session_id, new_session_id, sanitize_session_cwd, session_dir_for_cwd, sessions_root,
+};
 #[doc(inline)]
 pub use session_tree::{SessionHeader, SessionMessageEntry, SessionTranscript};
 
