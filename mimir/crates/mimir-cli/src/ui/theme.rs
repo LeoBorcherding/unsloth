@@ -113,6 +113,10 @@ pub(super) fn inline_code_style() -> Style {
     Style::default().fg(ORANGE)
 }
 
+pub(super) fn link_style() -> Style {
+    Style::default().fg(CYAN).add_modifier(Modifier::UNDERLINED)
+}
+
 pub(super) fn list_marker_style() -> Style {
     Style::default().fg(CYAN).add_modifier(Modifier::BOLD)
 }

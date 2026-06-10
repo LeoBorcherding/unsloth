@@ -1,4 +1,5 @@
 mod highlight;
+mod hyperlink;
 mod layout;
 mod markdown;
 mod overlays;
@@ -106,6 +107,7 @@ fn render_app_parts(app: &App, messages: Vec<Line<'static>>, areas: AppAreas, bu
     Paragraph::new(messages)
         .style(Style::default().fg(TEXT).bg(APP_BG))
         .render(areas.messages, buf);
+    hyperlink::linkify_visible_urls(buf, areas.messages);
 
     render_prompt_area(app, areas.input, buf);
     render_status_area(app, areas.status, buf);

@@ -16,8 +16,6 @@ use syntect::parsing::{SyntaxReference, SyntaxSet};
 use syntect::util::LinesWithEndings;
 use two_face::theme::EmbeddedThemeName;
 
-use super::theme;
-
 static SYNTAX_SET: OnceLock<SyntaxSet> = OnceLock::new();
 static THEME: OnceLock<RwLock<Theme>> = OnceLock::new();
 static HIGHLIGHT_CACHE: OnceLock<Mutex<HighlightCache>> = OnceLock::new();
@@ -28,6 +26,7 @@ const MAX_HIGHLIGHT_LINES: usize = 2_000;
 const MAX_CACHED_CODE_BYTES: usize = MAX_HIGHLIGHT_BYTES;
 // A short chat history can contain several code blocks; this bounds memory use.
 const HIGHLIGHT_CACHE_LIMIT: usize = 64;
+const CODE_BODY_INDENT: &str = "  ";
 const DEFAULT_THEME: EmbeddedThemeName = EmbeddedThemeName::CatppuccinMocha;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -88,7 +87,7 @@ fn highlight_cache() -> &'static Mutex<HighlightCache> {
     HIGHLIGHT_CACHE.get_or_init(|| Mutex::new(HighlightCache::default()))
 }
 
-/// Highlights code into prefixed Ratatui lines.
+/// Highlights code into Ratatui lines.
 pub fn highlight_code_to_lines(code: &str, lang: &str) -> Vec<Line<'static>> {
     let cache_key = HighlightCacheKey::new(code, lang);
     if let Some(cache_key) = &cache_key
@@ -99,17 +98,7 @@ pub fn highlight_code_to_lines(code: &str, lang: &str) -> Vec<Line<'static>> {
 
     let lines = highlight_code_to_styled_spans(code, lang).map_or_else(
         || plain_code_lines(code),
-        |lines| {
-            lines
-                .into_iter()
-                .map(|spans| {
-                    let mut line_spans =
-                        vec![Span::styled("  │ ", theme::code_block_border_style())];
-                    line_spans.extend(spans);
-                    Line::from(line_spans)
-                })
-                .collect()
-        },
+        |lines| lines.into_iter().map(indented_code_line).collect(),
     );
     if let Some(cache_key) = cache_key {
         cache_highlight(cache_key, &lines);
@@ -202,20 +191,17 @@ fn syntect_style_to_ratatui(style: SyntectStyle) -> Style {
 fn plain_code_lines(code: &str) -> Vec<Line<'static>> {
     let mut lines = code
         .lines()
-        .map(|line| {
-            Line::from(vec![
-                Span::styled("  │ ", theme::code_block_border_style()),
-                Span::raw(line.to_string()),
-            ])
-        })
+        .map(|line| indented_code_line(vec![Span::raw(line.to_string())]))
         .collect::<Vec<_>>();
     if lines.is_empty() {
-        lines.push(Line::from(vec![
-            Span::styled("  │ ", theme::code_block_border_style()),
-            Span::raw(String::new()),
-        ]));
+        lines.push(indented_code_line(Vec::new()));
     }
     lines
+}
+
+fn indented_code_line(mut spans: Vec<Span<'static>>) -> Line<'static> {
+    spans.insert(0, Span::raw(CODE_BODY_INDENT));
+    Line::from(spans)
 }
 
 fn cached_highlight(key: &HighlightCacheKey) -> Option<Vec<Line<'static>>> {

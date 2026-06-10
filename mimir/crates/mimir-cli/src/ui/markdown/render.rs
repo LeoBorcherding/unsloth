@@ -71,6 +71,7 @@ struct MarkdownStyles {
     emphasis: Style,
     strong: Style,
     strikethrough: Style,
+    link: Style,
     list_marker: Style,
     blockquote: Style,
     code_block_border: Style,
@@ -86,6 +87,7 @@ impl Default for MarkdownStyles {
             emphasis: Style::default().add_modifier(Modifier::ITALIC),
             strong: Style::default().add_modifier(Modifier::BOLD),
             strikethrough: Style::default().add_modifier(Modifier::CROSSED_OUT),
+            link: theme::link_style(),
             list_marker: theme::list_marker_style(),
             blockquote: theme::blockquote_style(),
             code_block_border: theme::code_block_border_style(),
@@ -115,6 +117,12 @@ struct ListFrame {
     next_ordered: Option<u64>,
 }
 
+#[derive(Clone, Debug)]
+struct LinkFrame {
+    span_start: usize,
+    url: String,
+}
+
 #[derive(Debug)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -132,6 +140,7 @@ struct RenderState {
     strike: bool,
     heading_level: u8,
     list_stack: Vec<ListFrame>,
+    link_stack: Vec<LinkFrame>,
     quote_depth: usize,
     table: Option<table::TableBuilder>,
 }
@@ -150,6 +159,7 @@ impl RenderState {
             strike: false,
             heading_level: 0,
             list_stack: Vec::new(),
+            link_stack: Vec::new(),
             quote_depth: 0,
             table: None,
         }
@@ -190,6 +200,37 @@ impl RenderState {
             style = style.patch(self.styles.strikethrough);
         }
         self.spans.push(Span::styled(text.to_string(), style));
+    }
+
+    fn start_link(&mut self, url: &str) {
+        self.link_stack.push(LinkFrame {
+            span_start: self.spans.len(),
+            url: url.to_string(),
+        });
+    }
+
+    fn finish_link(&mut self) {
+        let Some(frame) = self.link_stack.pop() else {
+            return;
+        };
+        if frame.span_start > self.spans.len() {
+            return;
+        }
+
+        let link_text = self.spans[frame.span_start..]
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect::<String>();
+        for span in &mut self.spans[frame.span_start..] {
+            span.style = span.style.patch(self.styles.link);
+        }
+
+        if link_text.trim().is_empty() {
+            self.spans.push(Span::styled(frame.url, self.styles.link));
+        } else if link_text.trim() != frame.url.trim() {
+            self.spans
+                .push(Span::styled(format!(" ({})", frame.url), self.styles.link));
+        }
     }
 
     fn push_heading(&mut self) {
@@ -354,6 +395,7 @@ impl RenderState {
                 self.heading_level = level as u8;
             }
             Tag::CodeBlock(kind) => self.start_code_block(kind),
+            Tag::Link { dest_url, .. } => self.start_link(&dest_url),
             Tag::Strong => self.bold = true,
             Tag::Emphasis => self.italic = true,
             Tag::Strikethrough => self.strike = true,
@@ -392,6 +434,7 @@ impl RenderState {
             TagEnd::TableCell => self.finish_table_cell(),
             TagEnd::Heading(_) => self.push_heading(),
             TagEnd::CodeBlock => self.finish_code_block(),
+            TagEnd::Link => self.finish_link(),
             TagEnd::Strong => self.bold = false,
             TagEnd::Emphasis => self.italic = false,
             TagEnd::Strikethrough => self.strike = false,
@@ -753,6 +796,31 @@ mod tests {
             .collect();
         assert!(rendered.contains("rust"));
         assert!(rendered.contains("fn main"));
+    }
+
+    #[test]
+    fn renders_code_block_body_without_gutter_prefix() {
+        let lines = render_markdown("```rust\nfn main() {}\n```", 80);
+        let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+
+        assert_eq!(rendered[0], "┌─ rust");
+        assert!(rendered.iter().any(|line| line.starts_with("  fn main")));
+        assert!(!rendered.iter().any(|line| line.starts_with("  │ ")));
+    }
+
+    #[test]
+    fn renders_markdown_links_with_visible_target() {
+        let lines = render_markdown("Read [the docs](https://example.com/docs).", 80);
+        let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+
+        assert_eq!(rendered, ["Read the docs (https://example.com/docs)."]);
+        let link = lines[0]
+            .spans
+            .iter()
+            .find(|span| span.content.contains("the docs"))
+            .expect("link label should render");
+        assert_eq!(link.style.fg, Some(theme::CYAN));
+        assert!(link.style.add_modifier.contains(Modifier::UNDERLINED));
     }
 
     #[test]
