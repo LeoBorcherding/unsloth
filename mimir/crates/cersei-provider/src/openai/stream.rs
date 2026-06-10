@@ -2,7 +2,51 @@
 
 use cersei_types::{StopReason, StreamEvent, Usage};
 use futures::StreamExt;
+use std::collections::HashMap;
 use tokio::sync::mpsc;
+
+#[derive(Default)]
+struct OpenAiStreamState {
+    next_index: usize,
+    text_index: Option<usize>,
+    thinking_index: Option<usize>,
+    tool_calls: HashMap<usize, OpenAiToolCall>,
+    has_tool_calls: bool,
+    stop_reason: Option<StopReason>,
+}
+
+struct OpenAiToolCall {
+    block_index: usize,
+    id: String,
+    name: String,
+    args: String,
+}
+
+impl OpenAiStreamState {
+    fn next_block_index(&mut self) -> usize {
+        let index = self.next_index;
+        self.next_index += 1;
+        index
+    }
+
+    fn tool_call_mut(&mut self, delta_index: usize) -> &mut OpenAiToolCall {
+        if !self.tool_calls.contains_key(&delta_index) {
+            let block_index = self.next_block_index();
+            self.tool_calls.insert(
+                delta_index,
+                OpenAiToolCall {
+                    block_index,
+                    id: String::new(),
+                    name: String::new(),
+                    args: String::new(),
+                },
+            );
+        }
+        self.tool_calls
+            .get_mut(&delta_index)
+            .expect("tool call should exist after insertion")
+    }
+}
 
 pub(crate) fn spawn(client: reqwest::Client, req: reqwest::Request, tx: mpsc::Sender<StreamEvent>) {
     tokio::spawn(async move {
@@ -41,10 +85,7 @@ pub(crate) fn spawn(client: reqwest::Client, req: reqwest::Request, tx: mpsc::Se
 async fn parse_response(response: reqwest::Response, tx: mpsc::Sender<StreamEvent>) {
     let mut stream = response.bytes_stream();
     let mut buffer = String::new();
-    let mut text_started = false;
-    let mut tool_calls = std::collections::HashMap::<usize, (String, String, String)>::new();
-    let mut has_tool_calls = false;
-    let mut stop_reason = None;
+    let mut state = OpenAiStreamState::default();
 
     while let Some(chunk) = stream.next().await {
         match chunk {
@@ -57,26 +98,14 @@ async fn parse_response(response: reqwest::Response, tx: mpsc::Sender<StreamEven
                     if let Some(data) = line.strip_prefix("data: ") {
                         let data = data.trim();
                         if data == "[DONE]" {
-                            finish_stream(
-                                &tx,
-                                &tool_calls,
-                                text_started,
-                                has_tool_calls,
-                                stop_reason,
-                            )
-                            .await;
+                            finish_stream(&tx, &state).await;
                             return;
                         }
 
-                        if let Ok(json) = serde_json::from_str::<serde_json::Value>(data) {
-                            if let Some(reason) =
-                                handle_chunk(&tx, &json, &mut text_started, &mut tool_calls).await
-                            {
-                                stop_reason = Some(reason);
-                            }
-                            if json["choices"][0]["delta"]["tool_calls"].is_array() {
-                                has_tool_calls = true;
-                            }
+                        if let Ok(json) = serde_json::from_str::<serde_json::Value>(data)
+                            && let Some(reason) = handle_chunk(&tx, &json, &mut state).await
+                        {
+                            state.stop_reason = Some(reason);
                         }
                     }
                 }
@@ -93,43 +122,41 @@ async fn parse_response(response: reqwest::Response, tx: mpsc::Sender<StreamEven
     }
 }
 
-async fn finish_stream(
-    tx: &mpsc::Sender<StreamEvent>,
-    tool_calls: &std::collections::HashMap<usize, (String, String, String)>,
-    text_started: bool,
-    has_tool_calls: bool,
-    stop_reason: Option<StopReason>,
-) {
-    let base_index = usize::from(text_started);
-    let mut tool_calls = tool_calls.iter().collect::<Vec<_>>();
-    tool_calls.sort_by_key(|(idx, _)| *idx);
+async fn finish_stream(tx: &mpsc::Sender<StreamEvent>, state: &OpenAiStreamState) {
+    let mut tool_calls = state.tool_calls.values().collect::<Vec<_>>();
+    tool_calls.sort_by_key(|call| call.block_index);
 
-    for (idx, (id, name, args)) in tool_calls {
-        let index = base_index + *idx;
+    for tool_call in tool_calls {
+        let index = tool_call.block_index;
         let _ = tx
             .send(StreamEvent::ContentBlockStart {
                 index,
                 block_type: "tool_use".into(),
-                id: Some(id.clone()),
-                name: Some(name.clone()),
+                id: Some(tool_call.id.clone()),
+                name: Some(tool_call.name.clone()),
                 provider_data: serde_json::Value::Null,
             })
             .await;
         let _ = tx
             .send(StreamEvent::InputJsonDelta {
                 index,
-                partial_json: args.clone(),
+                partial_json: tool_call.args.clone(),
             })
             .await;
         let _ = tx.send(StreamEvent::ContentBlockStop { index }).await;
     }
 
-    if text_started {
-        let _ = tx.send(StreamEvent::ContentBlockStop { index: 0 }).await;
+    let mut open_blocks = [state.thinking_index, state.text_index]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+    open_blocks.sort_unstable();
+    for index in open_blocks {
+        let _ = tx.send(StreamEvent::ContentBlockStop { index }).await;
     }
 
-    let stop = stop_reason.unwrap_or({
-        if has_tool_calls {
+    let stop = state.stop_reason.clone().unwrap_or({
+        if state.has_tool_calls {
             StopReason::ToolUse
         } else {
             StopReason::EndTurn
@@ -147,50 +174,82 @@ async fn finish_stream(
 async fn handle_chunk(
     tx: &mpsc::Sender<StreamEvent>,
     json: &serde_json::Value,
-    text_started: &mut bool,
-    tool_calls: &mut std::collections::HashMap<usize, (String, String, String)>,
+    state: &mut OpenAiStreamState,
 ) -> Option<StopReason> {
     let delta = &json["choices"][0]["delta"];
     let finish_reason = json["choices"][0]["finish_reason"]
         .as_str()
         .and_then(openai_stop_reason);
 
-    if let Some(text) = delta["content"].as_str() {
-        if !*text_started {
-            *text_started = true;
+    if let Some(thinking) = delta["reasoning_content"]
+        .as_str()
+        .filter(|thinking| !thinking.is_empty())
+    {
+        let index = if let Some(index) = state.thinking_index {
+            index
+        } else {
+            let index = state.next_block_index();
+            state.thinking_index = Some(index);
             let _ = tx
                 .send(StreamEvent::ContentBlockStart {
-                    index: 0,
+                    index,
+                    block_type: "thinking".into(),
+                    id: None,
+                    name: None,
+                    provider_data: serde_json::Value::Null,
+                })
+                .await;
+            index
+        };
+        let _ = tx
+            .send(StreamEvent::ThinkingDelta {
+                index,
+                thinking: thinking.to_string(),
+            })
+            .await;
+    }
+
+    if let Some(text) = delta["content"].as_str() {
+        let index = if let Some(index) = state.text_index {
+            index
+        } else {
+            let index = state.next_block_index();
+            state.text_index = Some(index);
+            let _ = tx
+                .send(StreamEvent::ContentBlockStart {
+                    index,
                     block_type: "text".into(),
                     id: None,
                     name: None,
                     provider_data: serde_json::Value::Null,
                 })
                 .await;
-        }
+            index
+        };
         let _ = tx
             .send(StreamEvent::TextDelta {
-                index: 0,
+                index,
                 text: text.to_string(),
             })
             .await;
     }
 
     if let Some(tc_array) = delta["tool_calls"].as_array() {
+        state.has_tool_calls = true;
         for tool_call in tc_array {
             let idx = tool_call["index"]
                 .as_u64()
                 .and_then(|value| usize::try_from(value).ok())
                 .unwrap_or(0);
-            let entry = tool_calls.entry(idx).or_default();
+            let entry = state.tool_call_mut(idx);
             if let Some(id) = tool_call["id"].as_str() {
-                entry.0 = id.to_string();
+                entry.id = id.to_string();
             }
             if let Some(name) = tool_call["function"]["name"].as_str() {
-                entry.1 = name.to_string();
+                entry.name = name.to_string();
             }
             if let Some(args) = tool_call["function"]["arguments"].as_str() {
-                entry.2.push_str(args);
+                entry.args.push_str(args);
             }
         }
     }
@@ -231,12 +290,27 @@ fn openai_stop_reason(reason: &str) -> Option<StopReason> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::StreamAccumulator;
+    use cersei_types::{ContentBlock, MessageContent};
+
+    async fn collect_response(mut rx: mpsc::Receiver<StreamEvent>) -> crate::CompletionResponse {
+        let mut accumulator = StreamAccumulator::new();
+        while let Some(event) = rx.recv().await {
+            let is_stop = matches!(event, StreamEvent::MessageStop);
+            accumulator.process_event(event);
+            if is_stop {
+                break;
+            }
+        }
+        accumulator
+            .into_response()
+            .expect("stream should accumulate into a response")
+    }
 
     #[tokio::test]
     async fn finish_reason_is_returned_without_usage_chunk() {
         let (tx, _rx) = mpsc::channel(4);
-        let mut text_started = false;
-        let mut tool_calls = std::collections::HashMap::new();
+        let mut state = OpenAiStreamState::default();
         let reason = handle_chunk(
             &tx,
             &serde_json::json!({
@@ -245,11 +319,127 @@ mod tests {
                     "finish_reason": "length"
                 }]
             }),
-            &mut text_started,
-            &mut tool_calls,
+            &mut state,
         )
         .await;
 
         assert_eq!(reason, Some(StopReason::MaxTokens));
+    }
+
+    #[tokio::test]
+    async fn reasoning_content_streams_as_thinking_block() {
+        let (tx, rx) = mpsc::channel(16);
+        let mut state = OpenAiStreamState::default();
+
+        handle_chunk(
+            &tx,
+            &serde_json::json!({
+                "choices": [{
+                    "delta": { "reasoning_content": "thinking" },
+                    "finish_reason": null
+                }]
+            }),
+            &mut state,
+        )
+        .await;
+        handle_chunk(
+            &tx,
+            &serde_json::json!({
+                "choices": [{
+                    "delta": { "content": "Hello" },
+                    "finish_reason": "stop"
+                }]
+            }),
+            &mut state,
+        )
+        .await;
+        finish_stream(&tx, &state).await;
+        drop(tx);
+
+        let response = collect_response(rx).await;
+        let MessageContent::Blocks(blocks) = response.message.content().unwrap() else {
+            panic!("response should contain content blocks");
+        };
+
+        assert!(matches!(
+            &blocks[0],
+            ContentBlock::Thinking { thinking, .. } if thinking == "thinking"
+        ));
+        assert!(matches!(
+            &blocks[1],
+            ContentBlock::Text { text } if text == "Hello"
+        ));
+    }
+
+    #[tokio::test]
+    async fn reasoning_before_tool_call_preserves_block_order() {
+        let (tx, rx) = mpsc::channel(16);
+        let mut state = OpenAiStreamState::default();
+
+        handle_chunk(
+            &tx,
+            &serde_json::json!({
+                "choices": [{
+                    "delta": { "reasoning_content": "Need a tool." },
+                    "finish_reason": null
+                }]
+            }),
+            &mut state,
+        )
+        .await;
+        handle_chunk(
+            &tx,
+            &serde_json::json!({
+                "choices": [{
+                    "delta": {
+                        "tool_calls": [{
+                            "index": 0,
+                            "id": "call-1",
+                            "function": {
+                                "name": "lookup",
+                                "arguments": "{\"query\""
+                            }
+                        }]
+                    },
+                    "finish_reason": null
+                }]
+            }),
+            &mut state,
+        )
+        .await;
+        handle_chunk(
+            &tx,
+            &serde_json::json!({
+                "choices": [{
+                    "delta": {
+                        "tool_calls": [{
+                            "index": 0,
+                            "function": { "arguments": ":\"weather\"}" }
+                        }]
+                    },
+                    "finish_reason": "tool_calls"
+                }]
+            }),
+            &mut state,
+        )
+        .await;
+        finish_stream(&tx, &state).await;
+        drop(tx);
+
+        let response = collect_response(rx).await;
+        let MessageContent::Blocks(blocks) = response.message.content().unwrap() else {
+            panic!("response should contain content blocks");
+        };
+
+        assert!(matches!(
+            &blocks[0],
+            ContentBlock::Thinking { thinking, .. } if thinking == "Need a tool."
+        ));
+        assert!(matches!(
+            &blocks[1],
+            ContentBlock::ToolCall { id, name, arguments, .. }
+                if id == "call-1" && name == "lookup" && arguments["query"] == "weather"
+        ));
+        assert_eq!(response.stop_reason, StopReason::ToolUse);
     }
 }

@@ -15,6 +15,7 @@ pub mod agent;
 pub mod app;
 pub mod commands;
 pub mod llm;
+pub mod plan;
 pub mod session;
 pub mod state;
 pub mod ui;

@@ -228,16 +228,32 @@ fn turn_lines_with_mode(
     output_mode: ToolOutputMode,
 ) -> Vec<Line<'static>> {
     match turn.role {
-        TurnRole::User => TranscriptCell::User {
-            content: &turn.text_content(),
-        }
-        .display_lines(width),
+        TurnRole::User => user_turn_lines(turn, width),
         TurnRole::Assistant => render_parts(&turn.parts, width, output_mode),
         TurnRole::System => TranscriptCell::System {
             content: &turn.text_content(),
         }
         .display_lines(width),
     }
+}
+
+fn user_turn_lines(turn: &Turn, width: u16) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    for (index, part) in turn.parts.iter().enumerate() {
+        match part {
+            TurnPart::Text(content) => {
+                lines.extend(TranscriptCell::User { content }.display_lines(width));
+            }
+            TurnPart::Bash(transcript) => {
+                lines.extend(TranscriptCell::Bash { transcript }.display_lines(width));
+            }
+            TurnPart::Thinking(_) | TurnPart::Tool(_) => {}
+        }
+        if index + 1 < turn.parts.len() {
+            lines.push(Line::default());
+        }
+    }
+    lines
 }
 
 fn latest_assistant_transcript_lines(app: &App, width: u16) -> Vec<Line<'static>> {
@@ -350,6 +366,7 @@ fn render_parts(parts: &[TurnPart], width: u16, output_mode: ToolOutputMode) -> 
                 push_blank_if_needed(&mut lines);
                 lines.extend(TranscriptCell::Tool { tool, output_mode }.display_lines(width));
             }
+            TurnPart::Bash(_) => {}
         }
         if matches!(part, TurnPart::Tool(_)) && index + 1 < parts.len() {
             lines.push(Line::default());
@@ -455,11 +472,10 @@ mod tests {
             .map(line_text)
             .collect::<Vec<_>>();
 
-        assert!(rendered.iter().any(|line| line.contains("thinking")));
         assert!(
             rendered
                 .iter()
-                .any(|line| line.contains("checking context"))
+                .any(|line| line.contains("Thinking: checking context"))
         );
     }
 
@@ -478,11 +494,10 @@ mod tests {
             .map(line_text)
             .collect::<Vec<_>>();
 
-        assert!(rendered.iter().any(|line| line.contains("thinking")));
         assert!(
             rendered
                 .iter()
-                .any(|line| line.contains("checking context"))
+                .any(|line| line.contains("Thinking: checking context"))
         );
         assert!(rendered.iter().any(|line| line.contains("done")));
     }

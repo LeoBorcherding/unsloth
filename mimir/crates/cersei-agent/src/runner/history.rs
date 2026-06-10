@@ -1,6 +1,6 @@
 use tokio::sync::mpsc;
 
-use crate::{events::AgentEvent, Agent};
+use crate::{Agent, events::AgentEvent};
 use cersei_types::Result;
 
 pub(super) async fn load_session_history(
@@ -23,6 +23,7 @@ pub(super) async fn load_session_history(
     }
 
     let count = history.len();
+    agent.restore_todo_state(&history);
     agent.conversation.messages.lock().extend(history);
     let event = AgentEvent::SessionLoaded {
         session_id: session_id.clone(),

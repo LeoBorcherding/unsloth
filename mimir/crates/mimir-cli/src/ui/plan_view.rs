@@ -1,0 +1,262 @@
+use ratatui::{
+    buffer::{Buffer, CellWidth},
+    layout::{Constraint, Layout, Rect},
+    style::{Modifier, Style},
+    text::{Line, Span},
+    widgets::{Paragraph, Widget},
+};
+
+use crate::{
+    app::App,
+    plan::{DEFAULT_PLAN_BODY, PlanSection},
+    state::PlanState,
+};
+
+use super::{
+    layout::pad_to_width,
+    markdown,
+    theme::{ACCENT, APP_BG, HIGHLIGHT_BG, MUTED_TEXT, SUBTLE_TEXT, TEXT},
+    transcript::visible_transcript_lines,
+};
+
+const HEADER_HEIGHT: u16 = 3;
+const FOOTER_HEIGHT: u16 = 1;
+
+pub(super) fn render_plan_view(app: &mut App, area: Rect, buf: &mut Buffer) {
+    let layout = plan_layout(area);
+    let body_lines = body_lines(app, layout.body.width);
+    app.state
+        .update_plan_scroll_dimensions(body_lines.len(), layout.body.height);
+    let scroll_offset = app
+        .state
+        .plan_scroll_offset_for_dimensions(body_lines.len(), layout.body.height);
+    render_plan_view_parts(app, area, layout, &body_lines, scroll_offset, buf);
+}
+
+pub(super) fn render_plan_view_readonly(app: &App, area: Rect, buf: &mut Buffer) {
+    let layout = plan_layout(area);
+    let body_lines = body_lines(app, layout.body.width);
+    let scroll_offset = app
+        .state
+        .plan_scroll_offset_for_dimensions(body_lines.len(), layout.body.height);
+    render_plan_view_parts(app, area, layout, &body_lines, scroll_offset, buf);
+}
+
+pub(crate) fn tab_at(plan: &PlanState, area: Rect, column: u16, row: u16) -> Option<usize> {
+    if row != area.y.saturating_add(1) || column < area.x {
+        return None;
+    }
+
+    let document = plan.document.as_ref()?;
+    let relative_x = column.saturating_sub(area.x);
+    tab_spans(document.sections.as_slice(), area.width)
+        .into_iter()
+        .find(|span| relative_x >= span.start && relative_x < span.end)
+        .map(|span| span.index)
+}
+
+fn render_plan_view_parts(
+    app: &App,
+    area: Rect,
+    layout: PlanLayout,
+    body_lines: &[Line<'static>],
+    scroll_offset: u16,
+    buf: &mut Buffer,
+) {
+    buf.set_style(area, Style::default().fg(TEXT).bg(APP_BG));
+
+    render_header(app, layout.header, buf);
+    let visible_lines = visible_transcript_lines(body_lines, scroll_offset, layout.body.height);
+    Paragraph::new(visible_lines)
+        .style(Style::default().fg(TEXT).bg(APP_BG))
+        .render(layout.body, buf);
+    render_footer(layout.footer, buf);
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PlanLayout {
+    header: Rect,
+    body: Rect,
+    footer: Rect,
+}
+
+fn plan_layout(area: Rect) -> PlanLayout {
+    let [header, body, footer] = Layout::vertical([
+        Constraint::Length(HEADER_HEIGHT.min(area.height)),
+        Constraint::Min(1),
+        Constraint::Length(FOOTER_HEIGHT.min(area.height)),
+    ])
+    .areas(area);
+
+    PlanLayout {
+        header,
+        body,
+        footer,
+    }
+}
+
+fn render_header(app: &App, area: Rect, buf: &mut Buffer) {
+    if area.height == 0 {
+        return;
+    }
+
+    let title = app.state.plan.document.as_ref().map_or_else(
+        || "Plan Mode".to_string(),
+        |document| format!("Plan · {}", document.slug),
+    );
+    Paragraph::new(Line::from(Span::styled(
+        title,
+        Style::default()
+            .fg(ACCENT)
+            .bg(APP_BG)
+            .add_modifier(Modifier::BOLD),
+    )))
+    .render(Rect::new(area.x, area.y, area.width, 1), buf);
+
+    if area.height > 1 {
+        Paragraph::new(tab_line(app, area.width)).render(
+            Rect::new(area.x, area.y.saturating_add(1), area.width, 1),
+            buf,
+        );
+    }
+
+    if area.height > 2 {
+        Paragraph::new(Span::styled(
+            "─".repeat(usize::from(area.width)),
+            Style::default().fg(MUTED_TEXT).bg(APP_BG),
+        ))
+        .render(
+            Rect::new(area.x, area.y.saturating_add(2), area.width, 1),
+            buf,
+        );
+    }
+}
+
+fn tab_line(app: &App, width: u16) -> Line<'static> {
+    let mut spans = Vec::new();
+    let sections = app
+        .state
+        .plan
+        .document
+        .as_ref()
+        .map_or(&[] as &[PlanSection], |document| {
+            document.sections.as_slice()
+        });
+
+    if sections.is_empty() {
+        spans.push(Span::styled(
+            "Waiting for the first plan proposal",
+            Style::default().fg(SUBTLE_TEXT).bg(APP_BG),
+        ));
+        return Line::from(spans);
+    }
+
+    for span in tab_spans(sections, width) {
+        let style = if span.index == app.state.plan.selected_tab {
+            Style::default()
+                .fg(TEXT)
+                .bg(HIGHLIGHT_BG)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(MUTED_TEXT).bg(APP_BG)
+        };
+        spans.push(Span::styled(span.label, style));
+        spans.push(Span::raw(" "));
+    }
+    Line::from(spans)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TabSpan {
+    index: usize,
+    start: u16,
+    end: u16,
+    label: String,
+}
+
+fn tab_spans(sections: &[PlanSection], width: u16) -> Vec<TabSpan> {
+    let mut spans = Vec::new();
+    let mut cursor = 0u16;
+    for (index, section) in sections.iter().enumerate() {
+        let label = format!(" {} ", section.title);
+        let label_width = label.as_str().cell_width();
+        let end = cursor.saturating_add(label_width);
+        if end > width {
+            break;
+        }
+        spans.push(TabSpan {
+            index,
+            start: cursor,
+            end,
+            label,
+        });
+        cursor = end.saturating_add(1);
+    }
+    spans
+}
+
+fn body_lines(app: &App, width: u16) -> Vec<Line<'static>> {
+    let Some(document) = &app.state.plan.document else {
+        return markdown::render_markdown(DEFAULT_PLAN_BODY, width);
+    };
+    let Some(section) = document.selected_section(app.state.plan.selected_tab) else {
+        return Vec::new();
+    };
+    render_section(section, width)
+}
+
+fn render_section(section: &PlanSection, width: u16) -> Vec<Line<'static>> {
+    let markdown = if section.body.is_empty() {
+        format!("# {}\n\n", section.title)
+    } else {
+        format!("# {}\n\n{}", section.title, section.body)
+    };
+    markdown::render_markdown(&markdown, width)
+}
+
+fn render_footer(area: Rect, buf: &mut Buffer) {
+    if area.height == 0 {
+        return;
+    }
+
+    let text = "Esc/b back · o path · s save · Tab/←/→ tabs";
+    Paragraph::new(Span::styled(
+        pad_to_width(text.to_string(), area.width),
+        Style::default().fg(SUBTLE_TEXT).bg(APP_BG),
+    ))
+    .render(area, buf);
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::{buffer::Buffer, layout::Rect};
+
+    use crate::{app::App, plan::PlanDocument};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn plan_view_renders_tabs_and_footer() {
+        let mut app = App::new();
+        app.state.plan.set_document(PlanDocument::new(
+            "session-a".to_string(),
+            "ship-feature".to_string(),
+            "plan.md".into(),
+            "# Requirements\nNeed it\n# Testing\nRun tests".to_string(),
+        ));
+        app.state.plan.open_view();
+        let area = Rect::new(0, 0, 80, 12);
+        let mut buffer = Buffer::empty(area);
+
+        render_plan_view(&mut app, area, &mut buffer);
+
+        let text = buffer
+            .content
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect::<String>();
+        assert!(text.contains("Plan · ship-feature"));
+        assert!(text.contains("Requirements"));
+        assert!(text.contains("Esc/b back"));
+    }
+}

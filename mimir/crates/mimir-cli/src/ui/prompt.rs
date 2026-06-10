@@ -1,20 +1,24 @@
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
-    style::Style,
+    style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Paragraph, Widget},
 };
 
 use crate::app::App;
-use crate::state::{Overlay, PromptEditor, TranscriptExpansion};
+use crate::state::{Overlay, PlanActionChooser, PromptEditor, PromptMode, TranscriptExpansion};
 
 use super::{
-    layout::{PROMPT_GUTTER_WIDTH, prompt_layout},
-    theme::{SUBTLE_TEXT, TEXT, cursor_style, prompt_marker_style, prompt_style},
+    layout::{pad_to_width, prompt_layout_with_gutter},
+    theme::{
+        ACCENT, HIGHLIGHT_BG, SUBTLE_TEXT, TEXT, cursor_style, prompt_marker_style, prompt_style,
+    },
 };
 
 const PROMPT_PLACEHOLDER: &str = "Type a prompt and press Enter";
+const PLAN_PLACEHOLDER: &str = "What are we planning?";
+const BASH_PLACEHOLDER: &str = "Type your command...";
 
 pub(super) fn render_prompt_area(app: &App, area: Rect, buf: &mut Buffer) {
     let prompt_style = prompt_style();
@@ -25,12 +29,22 @@ pub(super) fn render_prompt_area(app: &App, area: Rect, buf: &mut Buffer) {
         return;
     }
 
+    if let Some(action) = &app.state.plan.action
+        && !app.state.view.is_streaming
+        && !app.state.view.overlay.is_open()
+    {
+        render_plan_action_chooser(action, area, buf);
+        return;
+    }
+
     let line_count = match &app.state.view.overlay {
         Overlay::CommandMenu(commands) => commands.filter.line_count(),
         _ => app.state.prompt.line_count(),
     };
-    let (marker_y, editor_area) = prompt_layout(area, line_count);
-    render_prompt_marker(area, marker_y, buf);
+    let marker = prompt_marker(app.state.prompt_mode);
+    let gutter_width = marker_width(marker);
+    let (marker_y, editor_area) = prompt_layout_with_gutter(area, line_count, gutter_width);
+    render_prompt_marker(area, marker_y, marker, buf);
 
     if app.state.view.is_streaming {
         Paragraph::new(Span::styled("Ctrl-C to cancel", prompt_style)).render(editor_area, buf);
@@ -49,16 +63,57 @@ pub(super) fn render_prompt_area(app: &App, area: Rect, buf: &mut Buffer) {
 
     let cursor_visible = app.state.view.cursor_visible && !app.state.view.overlay.is_open();
     if app.state.prompt.is_empty() {
-        render_empty_prompt(editor_area, cursor_visible, buf);
+        render_empty_prompt(
+            editor_area,
+            cursor_visible,
+            prompt_placeholder(app.state.prompt_mode),
+            buf,
+        );
         return;
     }
 
     render_prompt_editor(&app.state.prompt, editor_area, cursor_visible, buf);
 }
 
-fn render_prompt_marker(area: Rect, marker_y: u16, buf: &mut Buffer) {
-    Paragraph::new(Span::styled("> ", prompt_marker_style())).render(
-        Rect::new(area.x, marker_y, area.width.min(PROMPT_GUTTER_WIDTH), 1),
+fn render_plan_action_chooser(action: &PlanActionChooser, area: Rect, buf: &mut Buffer) {
+    Paragraph::new(Span::styled(
+        pad_to_width("Choose how to continue".to_string(), area.width),
+        prompt_style().fg(ACCENT).add_modifier(Modifier::BOLD),
+    ))
+    .render(Rect::new(area.x, area.y, area.width, 1), buf);
+
+    for (index, option) in PlanActionChooser::actions().iter().enumerate() {
+        let y = area
+            .y
+            .saturating_add(u16::try_from(index + 1).unwrap_or(u16::MAX));
+        if y >= area.bottom() {
+            break;
+        }
+
+        let marker = if index == action.selected {
+            "→ "
+        } else {
+            "  "
+        };
+        let style = if index == action.selected {
+            prompt_style()
+                .fg(TEXT)
+                .bg(HIGHLIGHT_BG)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            prompt_style().fg(SUBTLE_TEXT)
+        };
+        Paragraph::new(Span::styled(
+            pad_to_width(format!("{marker}{}", option.label()), area.width),
+            style,
+        ))
+        .render(Rect::new(area.x, y, area.width, 1), buf);
+    }
+}
+
+fn render_prompt_marker(area: Rect, marker_y: u16, marker: &'static str, buf: &mut Buffer) {
+    Paragraph::new(Span::styled(marker, prompt_marker_style())).render(
+        Rect::new(area.x, marker_y, area.width.min(marker_width(marker)), 1),
         buf,
     );
 }
@@ -72,16 +127,17 @@ fn render_prompt_editor(editor: &PromptEditor, area: Rect, cursor_visible: bool,
     (&prompt).render(area, buf);
 }
 
-fn render_empty_prompt(area: Rect, cursor_visible: bool, buf: &mut Buffer) {
+fn render_empty_prompt(
+    area: Rect,
+    cursor_visible: bool,
+    placeholder: &'static str,
+    buf: &mut Buffer,
+) {
     if cursor_visible {
         Paragraph::new(Span::styled(" ", cursor_style()))
             .render(Rect::new(area.x, area.y, 1, 1), buf);
     }
-    Paragraph::new(Span::styled(
-        PROMPT_PLACEHOLDER,
-        prompt_style().fg(SUBTLE_TEXT),
-    ))
-    .render(
+    Paragraph::new(Span::styled(placeholder, prompt_style().fg(SUBTLE_TEXT))).render(
         Rect::new(
             area.x.saturating_add(1),
             area.y,
@@ -90,6 +146,26 @@ fn render_empty_prompt(area: Rect, cursor_visible: bool, buf: &mut Buffer) {
         ),
         buf,
     );
+}
+
+const fn prompt_marker(mode: PromptMode) -> &'static str {
+    match mode {
+        PromptMode::Chat => "> ",
+        PromptMode::Plan => "Plan >   ",
+        PromptMode::Bash => "Bash !   ",
+    }
+}
+
+const fn prompt_placeholder(mode: PromptMode) -> &'static str {
+    match mode {
+        PromptMode::Chat => PROMPT_PLACEHOLDER,
+        PromptMode::Plan => PLAN_PLACEHOLDER,
+        PromptMode::Bash => BASH_PLACEHOLDER,
+    }
+}
+
+fn marker_width(marker: &str) -> u16 {
+    u16::try_from(marker.chars().count()).unwrap_or(u16::MAX)
 }
 
 fn render_transcript_controls(mode: TranscriptExpansion, area: Rect, buf: &mut Buffer) {
@@ -163,7 +239,7 @@ mod tests {
         let mut app = App::new();
         app.state.insert_str("draft");
         app.state.open_latest_assistant_transcript();
-        let area = Rect::new(0, 0, 80, 3);
+        let area = Rect::new(0, 0, 80, 4);
         let mut buffer = Buffer::empty(area);
 
         render_prompt_area(&app, area, &mut buffer);
@@ -176,5 +252,26 @@ mod tests {
         assert!(text.contains("esc to exit"));
         assert!(text.contains("ctrl + n to show more"));
         assert!(!text.contains("draft"));
+    }
+
+    #[tokio::test]
+    async fn plan_action_chooser_replaces_prompt_editor() {
+        let mut app = App::new();
+        app.state.set_prompt_mode(crate::state::PromptMode::Plan);
+        app.state.plan.show_actions();
+        let area = Rect::new(0, 0, 80, 4);
+        let mut buffer = Buffer::empty(area);
+
+        render_prompt_area(&app, area, &mut buffer);
+
+        let text = buffer
+            .content
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect::<String>();
+        assert!(text.contains("Choose how to continue"));
+        assert!(text.contains("→ Yes, implement this plan"));
+        assert!(!text.contains("Plan >"));
+        assert!(!text.contains("What are we planning?"));
     }
 }

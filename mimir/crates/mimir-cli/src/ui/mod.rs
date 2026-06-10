@@ -3,11 +3,13 @@ mod hyperlink;
 mod layout;
 mod markdown;
 mod overlays;
+mod plan_view;
 mod prompt;
 mod status;
 pub(crate) mod terminal;
 mod text;
 mod theme;
+mod todos;
 mod transcript;
 
 use ratatui::{
@@ -22,10 +24,23 @@ use crate::app::App;
 
 use self::layout::{PROMPT_HEIGHT, STATUS_HEIGHT, inset_x};
 use self::overlays::render_overlay;
+use self::plan_view::{render_plan_view, render_plan_view_readonly};
 use self::prompt::render_prompt_area;
 use self::status::render_status_area;
 use self::theme::{APP_BG, TEXT};
+use self::todos::{MAX_TODO_HEIGHT, render_todo_band};
 use self::transcript::{TranscriptRenderCache, transcript_lines, visible_transcript_lines};
+
+const PLAN_ACTION_GAP_HEIGHT: u16 = 1;
+
+pub(crate) fn plan_tab_at(
+    plan: &crate::state::PlanState,
+    area: Rect,
+    column: u16,
+    row: u16,
+) -> Option<usize> {
+    self::plan_view::tab_at(plan, area, column, row)
+}
 
 pub(crate) struct AppView<'a> {
     app: &'a mut App,
@@ -46,6 +61,7 @@ pub(crate) fn app_view<'a>(
 struct AppAreas {
     root: Rect,
     messages: Rect,
+    todos: Option<Rect>,
     input: Rect,
     status: Rect,
 }
@@ -71,7 +87,22 @@ fn render_app(
 ) {
     buf.set_style(area, Style::default().fg(TEXT).bg(APP_BG));
 
-    let areas = app_areas(area);
+    let areas = app_areas(area, todo_height(app), plan_action_gap_height(app));
+    app.state.view.messages_area = Some(areas.messages);
+
+    if app.state.plan.view_open {
+        render_plan_view(app, areas.messages, buf);
+        render_prompt_area(app, areas.input, buf);
+        render_status_area(app, areas.status, buf);
+        render_overlay(
+            &app.state.view.overlay,
+            areas.root,
+            areas.input,
+            app.state.view.cursor_visible,
+            buf,
+        );
+        return;
+    }
 
     let messages = transcript_lines(app, areas.messages.width, transcript_cache);
     let content_height = messages.len();
@@ -91,7 +122,21 @@ fn render_app_readonly(
 ) {
     buf.set_style(area, Style::default().fg(TEXT).bg(APP_BG));
 
-    let areas = app_areas(area);
+    let areas = app_areas(area, todo_height(app), plan_action_gap_height(app));
+
+    if app.state.plan.view_open {
+        render_plan_view_readonly(app, areas.messages, buf);
+        render_prompt_area(app, areas.input, buf);
+        render_status_area(app, areas.status, buf);
+        render_overlay(
+            &app.state.view.overlay,
+            areas.root,
+            areas.input,
+            app.state.view.cursor_visible,
+            buf,
+        );
+        return;
+    }
 
     let messages = transcript_lines(app, areas.messages.width, transcript_cache);
     let scroll_offset = app
@@ -109,6 +154,7 @@ fn render_app_parts(app: &App, messages: Vec<Line<'static>>, areas: AppAreas, bu
         .render(areas.messages, buf);
     hyperlink::linkify_visible_urls(buf, areas.messages);
 
+    render_optional_todos(app, areas.todos, buf);
     render_prompt_area(app, areas.input, buf);
     render_status_area(app, areas.status, buf);
     render_overlay(
@@ -120,18 +166,67 @@ fn render_app_parts(app: &App, messages: Vec<Line<'static>>, areas: AppAreas, bu
     );
 }
 
-fn app_areas(area: Rect) -> AppAreas {
-    let chunks = Layout::vertical([
-        Constraint::Min(1),
+fn render_optional_todos(app: &App, area: Option<Rect>, buf: &mut Buffer) {
+    if let Some(area) = area {
+        render_todo_band(&app.state.todos, area, buf);
+    }
+}
+
+fn todo_height(app: &App) -> u16 {
+    if app.state.plan.view_open {
+        0
+    } else {
+        app.state.todos.visible_height(MAX_TODO_HEIGHT)
+    }
+}
+
+fn app_areas(area: Rect, todo_height: u16, prompt_gap_height: u16) -> AppAreas {
+    let mut constraints = vec![Constraint::Min(1)];
+    if todo_height > 0 {
+        constraints.push(Constraint::Length(todo_height));
+        constraints.push(Constraint::Length(1));
+    }
+    if prompt_gap_height > 0 {
+        constraints.push(Constraint::Length(prompt_gap_height));
+    }
+    constraints.extend([
         Constraint::Length(PROMPT_HEIGHT),
         Constraint::Length(STATUS_HEIGHT),
-    ])
-    .split(area);
+    ]);
+    let chunks = Layout::vertical(constraints).split(area);
+    let messages = chunks[0];
+    let mut index = 1;
+    let todos = if todo_height > 0 {
+        let area = chunks[index];
+        index += 2;
+        Some(inset_x(area, 1))
+    } else {
+        None
+    };
+    if prompt_gap_height > 0 {
+        index += 1;
+    }
+    let input = chunks[index];
+    let status = chunks[index + 1];
+
     AppAreas {
         root: area,
-        messages: inset_x(chunks[0], 1),
-        input: inset_x(chunks[1], 1),
-        status: inset_x(chunks[2], 1),
+        messages: inset_x(messages, 1),
+        todos,
+        input: inset_x(input, 1),
+        status: inset_x(status, 1),
+    }
+}
+
+fn plan_action_gap_height(app: &App) -> u16 {
+    if app.state.plan.view_open
+        && app.state.plan.action.is_some()
+        && !app.state.view.is_streaming
+        && !app.state.view.overlay.is_open()
+    {
+        PLAN_ACTION_GAP_HEIGHT
+    } else {
+        0
     }
 }
 
@@ -154,5 +249,99 @@ mod tests {
                 .iter()
                 .all(|cell| cell.bg == APP_BG || cell.bg == theme::ACCENT)
         );
+    }
+
+    #[tokio::test]
+    async fn render_app_places_todos_above_prompt() {
+        let mut app = App::new();
+        app.state
+            .set_todos(vec![cersei::tools::todo_write::TodoItem {
+                content: "Map repository".to_string(),
+                status: cersei::tools::todo_write::TodoStatus::InProgress,
+                active_form: "Mapping repository".to_string(),
+            }]);
+        let mut cache = TranscriptRenderCache::default();
+        let area = Rect::new(0, 0, 80, 10);
+        let mut buffer = Buffer::empty(area);
+
+        render_app(&mut app, area, &mut buffer, &mut cache);
+
+        let text = buffer
+            .content
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect::<String>();
+        assert!(text.contains("● Todos (0/1)"));
+        assert!(text.contains("◐ #1 Map repository"));
+        assert!(text.contains("Type a prompt and press Enter"));
+    }
+
+    #[test]
+    fn app_areas_leave_blank_row_between_todos_and_prompt() {
+        let areas = app_areas(Rect::new(0, 0, 80, 12), 3, 0);
+        let todos = areas.todos.expect("todos should be visible");
+
+        assert_eq!(areas.input.y, todos.y + todos.height + 1);
+    }
+
+    #[test]
+    fn app_areas_leave_blank_row_between_plan_and_action_chooser() {
+        let areas = app_areas(Rect::new(0, 0, 80, 12), 0, PLAN_ACTION_GAP_HEIGHT);
+
+        assert_eq!(areas.input.y, areas.messages.y + areas.messages.height + 1);
+    }
+
+    #[tokio::test]
+    async fn plan_action_gap_only_appears_with_visible_plan_actions() {
+        let mut app = App::new();
+
+        assert_eq!(plan_action_gap_height(&app), 0);
+
+        app.state.plan.set_document(crate::plan::PlanDocument::new(
+            "session-a".to_string(),
+            "ship-feature".to_string(),
+            "plan.md".into(),
+            "# Requirements\nNeed it".to_string(),
+        ));
+        app.state.plan.open_view();
+        app.state.plan.show_actions();
+
+        assert_eq!(plan_action_gap_height(&app), PLAN_ACTION_GAP_HEIGHT);
+
+        app.state.view.is_streaming = true;
+
+        assert_eq!(plan_action_gap_height(&app), 0);
+    }
+
+    #[tokio::test]
+    async fn render_app_hides_todos_in_plan_view() {
+        let mut app = App::new();
+        app.state
+            .set_todos(vec![cersei::tools::todo_write::TodoItem {
+                content: "Map repository".to_string(),
+                status: cersei::tools::todo_write::TodoStatus::InProgress,
+                active_form: "Mapping repository".to_string(),
+            }]);
+        app.state.plan.set_document(crate::plan::PlanDocument::new(
+            "session-a".to_string(),
+            "ship-feature".to_string(),
+            "plan.md".into(),
+            "# Requirements\nNeed it".to_string(),
+        ));
+        app.state.plan.open_view();
+        let mut cache = TranscriptRenderCache::default();
+        let area = Rect::new(0, 0, 80, 10);
+        let mut buffer = Buffer::empty(area);
+
+        render_app(&mut app, area, &mut buffer, &mut cache);
+
+        let text = buffer
+            .content
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect::<String>();
+        assert!(text.contains("Plan · ship-feature"));
+        assert!(!text.contains("● Todos"));
+        assert!(!text.contains("◐ #1 Map repository"));
     }
 }

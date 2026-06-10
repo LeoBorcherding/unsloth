@@ -23,6 +23,11 @@ impl Tool for WebSearchTool {
     fn permission_level(&self) -> PermissionLevel {
         PermissionLevel::ReadOnly
     }
+
+    fn is_available(&self) -> bool {
+        search_api_key_from_env().is_some()
+    }
+
     fn category(&self) -> ToolCategory {
         ToolCategory::Web
     }
@@ -50,13 +55,13 @@ impl Tool for WebSearchTool {
             Err(e) => return ToolResult::error(format!("Invalid input: {}", e)),
         };
 
-        let api_key = match std::env::var(SEARCH_API_KEY_ENV) {
-            Ok(k) if !k.is_empty() => k,
+        let api_key = match search_api_key_from_env() {
+            Some(k) => k,
             _ => {
                 return ToolResult::error(format!(
                     "Web search requires {}. Set it to your Brave Search API key.",
                     SEARCH_API_KEY_ENV
-                ))
+                ));
             }
         };
 
@@ -123,14 +128,45 @@ impl Tool for WebSearchTool {
     }
 }
 
+fn search_api_key_from_env() -> Option<String> {
+    std::env::var(SEARCH_API_KEY_ENV)
+        .ok()
+        .filter(|key| !key.is_empty())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn test_schema() {
         let tool = WebSearchTool;
         assert!(tool.input_schema()["properties"]["query"].is_object());
         assert_eq!(tool.category(), ToolCategory::Web);
+    }
+
+    #[test]
+    fn availability_tracks_search_api_key() {
+        let _guard = ENV_LOCK.lock().expect("env lock should not be poisoned");
+        let previous = std::env::var_os(SEARCH_API_KEY_ENV);
+        let tool = WebSearchTool;
+
+        // SAFETY: This test serializes environment mutation and restores the
+        // original value before releasing the lock.
+        unsafe {
+            std::env::remove_var(SEARCH_API_KEY_ENV);
+            assert!(!tool.is_available());
+
+            std::env::set_var(SEARCH_API_KEY_ENV, "key");
+            assert!(tool.is_available());
+
+            match previous {
+                Some(value) => std::env::set_var(SEARCH_API_KEY_ENV, value),
+                None => std::env::remove_var(SEARCH_API_KEY_ENV),
+            }
+        }
     }
 }

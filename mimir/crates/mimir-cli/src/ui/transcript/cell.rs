@@ -1,6 +1,7 @@
 use ratatui::text::{Line, Span};
 
-use crate::state::ToolCall;
+use crate::plan::strip_printed_submit_plan_blocks;
+use crate::state::{BashTranscript, ToolCall};
 
 use super::super::{
     markdown,
@@ -16,7 +17,9 @@ use super::tool::{ToolOutputMode, tool_lines};
 const USER_MARKER: &str = "> ";
 const ASSISTANT_MARKER: &str = "• ";
 const ASSISTANT_CONTINUATION_MARKER: &str = "  ";
-const THINKING_HEADER_PREFIX: &str = "• ";
+const THINKING_PREFIX: &str = "Thinking: ";
+const THINKING_CONTINUATION_PREFIX: &str = "          ";
+const THINKING_RESERVED_COLS: u16 = 10;
 const TOOL_BODY_PREFIX: &str = "  │ ";
 const TOOL_BODY_RESERVED_COLS: u16 = 4;
 
@@ -35,6 +38,9 @@ pub(super) enum TranscriptCell<'a> {
         tool: &'a ToolCall,
         output_mode: ToolOutputMode,
     },
+    Bash {
+        transcript: &'a BashTranscript,
+    },
     Thinking {
         content: &'a str,
     },
@@ -50,6 +56,7 @@ impl TranscriptCell<'_> {
             } => assistant_message_lines(content, width, *show_marker),
             Self::System { content } => system_message_lines(content, width),
             Self::Tool { tool, output_mode } => tool_lines(tool, width, *output_mode),
+            Self::Bash { transcript } => bash_transcript_lines(transcript, width),
             Self::Thinking { content } => thinking_lines(content, width),
         }
     }
@@ -80,6 +87,7 @@ fn user_message_lines(content: &str, width: u16) -> Vec<Line<'static>> {
 }
 
 fn assistant_message_lines(content: &str, width: u16, show_marker: bool) -> Vec<Line<'static>> {
+    let content = strip_printed_submit_plan_blocks(content);
     if content.is_empty() {
         return Vec::new();
     }
@@ -92,7 +100,7 @@ fn assistant_message_lines(content: &str, width: u16, show_marker: bool) -> Vec<
     };
     let mut output = Vec::new();
     for (source_index, line) in
-        markdown::render_markdown(content, usize_to_u16_saturating(content_width))
+        markdown::render_markdown(&content, usize_to_u16_saturating(content_width))
             .into_iter()
             .enumerate()
     {
@@ -123,6 +131,35 @@ fn system_message_lines(content: &str, width: u16) -> Vec<Line<'static>> {
         .collect()
 }
 
+fn bash_transcript_lines(transcript: &BashTranscript, width: u16) -> Vec<Line<'static>> {
+    let status = if transcript.is_error { "error" } else { "done" };
+    let mut header = vec![
+        Span::styled(USER_MARKER, theme::user_marker_style()),
+        Span::styled("Bash ! ", theme::tool_name_style()),
+        Span::styled(transcript.command.clone(), theme::inline_code_style()),
+        Span::styled(format!(" · {status}"), theme::muted_style()),
+    ];
+    if let Some(duration_ms) = transcript.duration_ms {
+        header.push(Span::styled(
+            format!(" · {duration_ms}ms"),
+            theme::muted_style(),
+        ));
+    }
+
+    let mut lines = vec![Line::from(header).style(theme::body_style())];
+    let output = transcript.output.trim_end();
+    if !output.is_empty() {
+        lines.extend(block_body_lines(output, width, |_| {
+            if transcript.is_error {
+                theme::error_style()
+            } else {
+                theme::body_style()
+            }
+        }));
+    }
+    lines
+}
+
 fn prefixed_line(prefix: Span<'static>, mut line: Line<'static>) -> Line<'static> {
     let mut spans = vec![prefix];
     spans.append(&mut line.spans);
@@ -138,13 +175,41 @@ fn thinking_lines(content: &str, width: u16) -> Vec<Line<'static>> {
         return Vec::new();
     }
 
-    let mut lines = vec![Line::from(vec![
-        Span::styled(THINKING_HEADER_PREFIX, theme::block_border_style()),
-        Span::styled("thinking", theme::thinking_header_style()),
-    ])];
-    lines.extend(block_body_lines(content, width, |_| {
-        theme::thinking_body_style()
-    }));
+    let Some(content_width) = usable_content_width(width, THINKING_RESERVED_COLS) else {
+        return vec![Line::from(Span::styled(
+            "Thinking:",
+            theme::thinking_label_style(),
+        ))];
+    };
+
+    let mut lines = Vec::new();
+    for (source_index, source_line) in content.lines().enumerate() {
+        let normalized = normalize_tool_output_line(source_line);
+        if normalized.is_empty() {
+            lines.push(Line::from(Span::styled(
+                THINKING_CONTINUATION_PREFIX,
+                theme::thinking_body_style(),
+            )));
+            continue;
+        }
+
+        let wrapped = wrap::adaptive_wrap_line(
+            &Line::from(Span::styled(
+                normalized.clone(),
+                theme::thinking_body_style(),
+            )),
+            &WrapOptions::new(content_width)
+                .subsequent_indent(" ".repeat(tool_body_continuation_indent(&normalized))),
+        );
+        for (wrapped_index, wrapped_line) in wrapped.into_iter().enumerate() {
+            let prefix = if source_index == 0 && wrapped_index == 0 {
+                Span::styled(THINKING_PREFIX, theme::thinking_label_style())
+            } else {
+                Span::styled(THINKING_CONTINUATION_PREFIX, theme::thinking_body_style())
+            };
+            lines.push(prefixed_line(prefix, wrapped_line));
+        }
+    }
     lines
 }
 
@@ -229,17 +294,56 @@ mod tests {
     }
 
     #[test]
+    fn assistant_message_hides_printed_submit_plan_payload() {
+        let content = r#"Before
+<SubmitPlan
+  name="Printed plan"
+  proposal="[
+    { \"title\": \"Requirements\", \"body\": \"Ship it\" },
+    { \"title\": \"Technical Design\", \"body\": \"Update `src/lib.rs`.\" }
+  ]"
+  delivery_plan="[
+    { \"title\": \"Build\", \"body\": \"Implement it\" },
+    { \"title\": \"Verify\", \"body\": \"Run tests\" }
+  ]"
+/>
+After"#;
+
+        let rendered = assistant_message_lines(content, 100, true)
+            .iter()
+            .map(line_text)
+            .collect::<Vec<_>>();
+
+        assert!(rendered.iter().any(|line| line.contains("Before")));
+        assert!(
+            rendered
+                .iter()
+                .any(|line| line.contains("Submitted plan: Printed plan"))
+        );
+        assert!(rendered.iter().any(|line| line.contains("After")));
+        assert!(!rendered.iter().any(|line| line.contains("proposal=")));
+        assert!(!rendered.iter().any(|line| line.contains("delivery_plan=")));
+    }
+
+    #[test]
     fn thinking_renders_streamed_content() {
         let lines = thinking_lines("checking the plan\nthen editing", 80);
         let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
-        assert_eq!(rendered[0], "• thinking");
-        assert!(
-            rendered
-                .iter()
-                .any(|line| line.contains("checking the plan"))
-        );
+        assert_eq!(rendered[0], "Thinking: checking the plan");
         assert!(rendered.iter().any(|line| line.contains("then editing")));
-        assert_eq!(lines[1].spans[1].style.fg, Some(theme::COMMENT));
+        assert_eq!(lines[0].spans[0].style.fg, Some(theme::DIM_BLUE));
+        assert!(
+            lines[0].spans[0]
+                .style
+                .add_modifier
+                .contains(ratatui::style::Modifier::ITALIC)
+        );
+        assert!(
+            lines[0].spans[0]
+                .style
+                .add_modifier
+                .contains(ratatui::style::Modifier::DIM)
+        );
     }
 }

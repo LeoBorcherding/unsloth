@@ -26,6 +26,7 @@ pub enum AgentEvent {
         id: String,
         result: String,
         is_error: bool,
+        details: serde_json::Value,
         duration: Duration,
     },
     ToolPermissionCheck {

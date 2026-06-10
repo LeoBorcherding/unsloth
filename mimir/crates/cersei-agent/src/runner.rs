@@ -13,8 +13,8 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
+    Agent, AgentOutput, ToolCallRecord,
     events::{AgentControl, AgentEvent},
-    Agent, AgentOutput,
 };
 
 use self::{
@@ -24,6 +24,14 @@ use self::{
 };
 
 pub use tools::apply_tool_result_budget;
+
+pub(crate) async fn execute_tool_once(
+    agent: &Agent,
+    tool_name: String,
+    tool_input: serde_json::Value,
+) -> ToolCallRecord {
+    tools::execute_tool_once(agent, tool_name, tool_input).await
+}
 
 /// Run the agent without streaming (blocking until complete).
 pub async fn run_agent(agent: &Agent, prompt: &str) -> Result<AgentOutput> {
@@ -395,8 +403,8 @@ mod tests {
         collections::VecDeque,
         future::pending,
         sync::{
-            atomic::{AtomicUsize, Ordering},
             Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
         },
         time::Duration,
     };
@@ -420,6 +428,8 @@ mod tests {
         calls: Arc<AtomicUsize>,
     }
 
+    struct UnavailableReadTool;
+
     impl CapturingProvider {
         fn new(stop_reasons: impl IntoIterator<Item = StopReason>) -> Self {
             Self {
@@ -439,6 +449,37 @@ mod tests {
     impl PendingProvider {
         fn calls(&self) -> usize {
             self.calls.load(Ordering::SeqCst)
+        }
+    }
+
+    #[async_trait]
+    impl cersei_tools::Tool for UnavailableReadTool {
+        fn name(&self) -> &str {
+            "UnavailableRead"
+        }
+
+        fn description(&self) -> &str {
+            "Read-only test tool that is not configured."
+        }
+
+        fn input_schema(&self) -> serde_json::Value {
+            serde_json::json!({ "type": "object" })
+        }
+
+        fn permission_level(&self) -> cersei_tools::PermissionLevel {
+            cersei_tools::PermissionLevel::ReadOnly
+        }
+
+        fn is_available(&self) -> bool {
+            false
+        }
+
+        async fn execute(
+            &self,
+            _input: serde_json::Value,
+            _ctx: &cersei_tools::ToolContext,
+        ) -> cersei_tools::ToolResult {
+            cersei_tools::ToolResult::success("unused")
         }
     }
 
@@ -566,10 +607,12 @@ mod tests {
             .expect("analysis guidance should be system text");
         assert!(system.contains("base"));
         assert!(system.contains("repository-analysis"));
-        assert!(agent
-            .messages()
-            .iter()
-            .all(|message| !message.get_all_text().contains("repository-analysis")));
+        assert!(
+            agent
+                .messages()
+                .iter()
+                .all(|message| !message.get_all_text().contains("repository-analysis"))
+        );
     }
 
     #[tokio::test]
@@ -590,10 +633,12 @@ mod tests {
 
         let requests = captured.requests();
         assert_eq!(requests.len(), 2);
-        assert!(requests[1]
-            .system
-            .as_deref()
-            .is_some_and(|system| system.contains("Continue from exactly where you stopped.")));
+        assert!(
+            requests[1]
+                .system
+                .as_deref()
+                .is_some_and(|system| system.contains("Continue from exactly where you stopped."))
+        );
         assert!(agent.messages().iter().all(|message| {
             !message
                 .get_all_text()
@@ -626,6 +671,136 @@ mod tests {
 
         assert!(system.contains("base instructions"));
         assert!(system.contains("appended instructions"));
+    }
+
+    #[tokio::test]
+    async fn plan_mode_prompt_is_request_local_system_text() {
+        let provider = CapturingProvider::new([StopReason::EndTurn, StopReason::EndTurn]);
+        let captured = provider.clone();
+        let agent = Agent::builder()
+            .provider(provider)
+            .system_prompt("base instructions")
+            .plan_mode_prompt("plan-only instructions")
+            .auto_compact(false)
+            .build()
+            .await
+            .expect("agent should build");
+
+        run_agent(&agent, "hello")
+            .await
+            .expect("default-mode run should complete");
+        agent.set_mode(crate::SessionMode::Plan);
+        run_agent(&agent, "plan this")
+            .await
+            .expect("plan-mode run should complete");
+
+        let requests = captured.requests();
+        assert_eq!(requests.len(), 2);
+        assert!(
+            !requests[0]
+                .system
+                .as_deref()
+                .is_some_and(|system| system.contains("plan-only instructions"))
+        );
+        assert!(
+            requests[1]
+                .system
+                .as_deref()
+                .is_some_and(|system| system.contains("plan-only instructions"))
+        );
+        assert!(
+            agent
+                .messages()
+                .iter()
+                .all(|message| { !message.get_all_text().contains("plan-only instructions") })
+        );
+    }
+
+    #[tokio::test]
+    async fn plan_mode_request_exposes_only_planning_and_read_tools() {
+        let provider = CapturingProvider::new([StopReason::EndTurn, StopReason::EndTurn]);
+        let captured = provider.clone();
+        let agent = Agent::builder()
+            .provider(provider)
+            .tool(cersei_tools::file_read::FileReadTool)
+            .tool(cersei_tools::file_write::FileWriteTool)
+            .tool(cersei_tools::file_edit::FileEditTool)
+            .tool(cersei_tools::bash::BashTool)
+            .tool(cersei_tools::plan_mode::EnterPlanModeTool)
+            .tool(cersei_tools::plan_mode::ExitPlanModeTool)
+            .tool(cersei_tools::todo_write::TodoWriteTool)
+            .tool(cersei_tools::submit_plan::SubmitPlanTool)
+            .auto_compact(false)
+            .build()
+            .await
+            .expect("agent should build");
+
+        run_agent(&agent, "default work")
+            .await
+            .expect("default-mode run should complete");
+        agent.set_mode(crate::SessionMode::Plan);
+        run_agent(&agent, "plan this")
+            .await
+            .expect("plan-mode run should complete");
+
+        let requests = captured.requests();
+        assert!(requests.len() >= 2);
+
+        let default_tools: Vec<_> = requests[0]
+            .tools
+            .iter()
+            .map(|tool| tool.name.as_str())
+            .collect();
+        assert!(default_tools.contains(&cersei_tools::tool_names::READ));
+        assert!(default_tools.contains(&cersei_tools::tool_names::WRITE));
+        assert!(default_tools.contains(&cersei_tools::tool_names::EDIT));
+        assert!(default_tools.contains(&cersei_tools::tool_names::BASH));
+        assert!(default_tools.contains(&cersei_tools::tool_names::TODO_WRITE));
+        assert!(default_tools.contains(&cersei_tools::tool_names::SUBMIT_PLAN));
+
+        for request in &requests[1..] {
+            let plan_tools: Vec<_> = request
+                .tools
+                .iter()
+                .map(|tool| tool.name.as_str())
+                .collect();
+            assert!(plan_tools.contains(&cersei_tools::tool_names::READ));
+            assert!(plan_tools.contains(&cersei_tools::tool_names::ENTER_PLAN_MODE));
+            assert!(plan_tools.contains(&cersei_tools::tool_names::EXIT_PLAN_MODE));
+            assert!(plan_tools.contains(&cersei_tools::tool_names::TODO_WRITE));
+            assert!(plan_tools.contains(&cersei_tools::tool_names::SUBMIT_PLAN));
+            assert!(!plan_tools.contains(&cersei_tools::tool_names::WRITE));
+            assert!(!plan_tools.contains(&cersei_tools::tool_names::EDIT));
+            assert!(!plan_tools.contains(&cersei_tools::tool_names::BASH));
+        }
+    }
+
+    #[tokio::test]
+    async fn unavailable_tools_are_hidden_from_model_requests() {
+        let provider = CapturingProvider::new([StopReason::EndTurn]);
+        let captured = provider.clone();
+        let agent = Agent::builder()
+            .provider(provider)
+            .tool(cersei_tools::file_read::FileReadTool)
+            .tool(UnavailableReadTool)
+            .auto_compact(false)
+            .build()
+            .await
+            .expect("agent should build");
+
+        run_agent(&agent, "hello")
+            .await
+            .expect("run should complete");
+
+        let requests = captured.requests();
+        assert_eq!(requests.len(), 1);
+        let tools: Vec<_> = requests[0]
+            .tools
+            .iter()
+            .map(|tool| tool.name.as_str())
+            .collect();
+        assert!(tools.contains(&cersei_tools::tool_names::READ));
+        assert!(!tools.contains(&"UnavailableRead"));
     }
 
     #[test]

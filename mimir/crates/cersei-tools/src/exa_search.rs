@@ -124,6 +124,10 @@ impl Tool for ExaSearchTool {
         PermissionLevel::ReadOnly
     }
 
+    fn is_available(&self) -> bool {
+        exa_api_key_from_env().is_some()
+    }
+
     fn category(&self) -> ToolCategory {
         ToolCategory::Web
     }
@@ -187,79 +191,89 @@ impl Tool for ExaSearchTool {
     }
 
     async fn execute(&self, input: Value, _ctx: &ToolContext) -> ToolResult {
-        let input: Input = match serde_json::from_value(input) {
-            Ok(i) => i,
-            Err(e) => return ToolResult::error(format!("Invalid input: {}", e)),
-        };
-
-        let api_key = match std::env::var(EXA_API_KEY_ENV) {
-            Ok(k) if !k.is_empty() => k,
-            _ => {
-                return ToolResult::error(format!(
-                    "Exa search requires {}. Get a key at https://dashboard.exa.ai/api-keys",
-                    EXA_API_KEY_ENV
-                ))
-            }
-        };
-
-        let num_results = input.num_results.unwrap_or(10).min(100);
-        let content_mode = input.content_mode.as_deref().unwrap_or("highlights");
-
-        let contents = build_contents(content_mode, input.max_characters);
-
-        let request_body = ExaSearchRequest {
-            query: input.query.clone(),
-            r#type: input.search_type.or_else(|| Some("auto".to_string())),
-            num_results: Some(num_results),
-            category: input.category,
-            contents: Some(contents),
-            include_domains: input.include_domains,
-            exclude_domains: input.exclude_domains,
-            start_published_date: input.start_published_date,
-            end_published_date: input.end_published_date,
-            user_location: input.user_location,
-        };
-
-        let client = match reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(30))
-            .build()
-        {
-            Ok(c) => c,
-            Err(e) => return ToolResult::error(format!("HTTP client error: {}", e)),
-        };
-
-        let response = match client
-            .post(EXA_SEARCH_URL)
-            .header("x-api-key", &api_key)
-            .header("x-exa-integration", "cersei")
-            .header("Content-Type", "application/json")
-            .json(&request_body)
-            .send()
-            .await
-        {
-            Ok(r) => r,
-            Err(e) => return ToolResult::error(format!("Exa search request failed: {}", e)),
-        };
-
-        if !response.status().is_success() {
-            let status = response.status();
-            let body = response.text().await.unwrap_or_default();
-            return ToolResult::error(format!("Exa API error ({}): {}", status, body));
-        }
-
-        let exa_response: ExaSearchResponse = match response.json().await {
-            Ok(r) => r,
-            Err(e) => return ToolResult::error(format!("Failed to parse Exa response: {}", e)),
-        };
-
-        let output = format_results(&exa_response.results, num_results);
-
-        if output.is_empty() {
-            ToolResult::success(format!("No results found for: {}", input.query))
-        } else {
-            ToolResult::success(output)
-        }
+        execute_exa_search(input, exa_api_key_from_env()).await
     }
+}
+
+async fn execute_exa_search(input: Value, api_key: Option<String>) -> ToolResult {
+    let input: Input = match serde_json::from_value(input) {
+        Ok(i) => i,
+        Err(e) => return ToolResult::error(format!("Invalid input: {}", e)),
+    };
+
+    let api_key = match api_key {
+        Some(k) if !k.is_empty() => k,
+        _ => {
+            return ToolResult::error(format!(
+                "Exa search requires {}. Get a key at https://dashboard.exa.ai/api-keys",
+                EXA_API_KEY_ENV
+            ));
+        }
+    };
+
+    let num_results = input.num_results.unwrap_or(10).min(100);
+    let content_mode = input.content_mode.as_deref().unwrap_or("highlights");
+
+    let contents = build_contents(content_mode, input.max_characters);
+
+    let request_body = ExaSearchRequest {
+        query: input.query.clone(),
+        r#type: input.search_type.or_else(|| Some("auto".to_string())),
+        num_results: Some(num_results),
+        category: input.category,
+        contents: Some(contents),
+        include_domains: input.include_domains,
+        exclude_domains: input.exclude_domains,
+        start_published_date: input.start_published_date,
+        end_published_date: input.end_published_date,
+        user_location: input.user_location,
+    };
+
+    let client = match reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => return ToolResult::error(format!("HTTP client error: {}", e)),
+    };
+
+    let response = match client
+        .post(EXA_SEARCH_URL)
+        .header("x-api-key", &api_key)
+        .header("x-exa-integration", "cersei")
+        .header("Content-Type", "application/json")
+        .json(&request_body)
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => return ToolResult::error(format!("Exa search request failed: {}", e)),
+    };
+
+    if !response.status().is_success() {
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        return ToolResult::error(format!("Exa API error ({}): {}", status, body));
+    }
+
+    let exa_response: ExaSearchResponse = match response.json().await {
+        Ok(r) => r,
+        Err(e) => return ToolResult::error(format!("Failed to parse Exa response: {}", e)),
+    };
+
+    let output = format_results(&exa_response.results, num_results);
+
+    if output.is_empty() {
+        ToolResult::success(format!("No results found for: {}", input.query))
+    } else {
+        ToolResult::success(output)
+    }
+}
+
+fn exa_api_key_from_env() -> Option<String> {
+    std::env::var(EXA_API_KEY_ENV)
+        .ok()
+        .filter(|key| !key.is_empty())
 }
 
 /// Build the `contents` object based on the requested content mode.
@@ -355,6 +369,9 @@ fn extract_snippet(result: &ExaResult) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn test_schema() {
@@ -363,6 +380,28 @@ mod tests {
         assert_eq!(tool.category(), ToolCategory::Web);
         assert_eq!(tool.permission_level(), PermissionLevel::ReadOnly);
         assert_eq!(tool.name(), "ExaSearch");
+    }
+
+    #[test]
+    fn availability_tracks_exa_api_key() {
+        let _guard = ENV_LOCK.lock().expect("env lock should not be poisoned");
+        let previous = std::env::var_os(EXA_API_KEY_ENV);
+        let tool = ExaSearchTool;
+
+        // SAFETY: This test serializes environment mutation and restores the
+        // original value before releasing the lock.
+        unsafe {
+            std::env::remove_var(EXA_API_KEY_ENV);
+            assert!(!tool.is_available());
+
+            std::env::set_var(EXA_API_KEY_ENV, "key");
+            assert!(tool.is_available());
+
+            match previous {
+                Some(value) => std::env::set_var(EXA_API_KEY_ENV, value),
+                None => std::env::remove_var(EXA_API_KEY_ENV),
+            }
+        }
     }
 
     #[test]
@@ -549,26 +588,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_disabled_without_api_key() {
-        // Ensure the env var is unset for this test
-        std::env::remove_var(EXA_API_KEY_ENV);
-
-        let tool = ExaSearchTool;
-        let ctx = ToolContext {
-            working_dir: std::path::PathBuf::from("/tmp"),
-            session_id: "test".to_string(),
-            permission_scope_id: "test-scope".into(),
-            permission_grants: crate::permissions::PermissionGrantStore::new(),
-            task_store: crate::tasks::TaskStore::new(),
-            tool_runtime: crate::ToolRuntimeState::new(),
-            permissions: std::sync::Arc::new(crate::permissions::AllowAll),
-            cost_tracker: std::sync::Arc::new(CostTracker::new()),
-            mcp_manager: None,
-            extensions: Extensions::default(),
-        };
-
-        let result = tool
-            .execute(serde_json::json!({"query": "test"}), &ctx)
-            .await;
+        let result = execute_exa_search(serde_json::json!({"query": "test"}), None).await;
         assert!(result.is_error);
         assert!(result.content.contains("EXA_API_KEY"));
     }

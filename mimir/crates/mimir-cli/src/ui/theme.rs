@@ -85,12 +85,16 @@ pub(super) fn body_style() -> Style {
     Style::default().fg(TEXT)
 }
 
-pub(super) fn thinking_header_style() -> Style {
-    Style::default().fg(PURPLE).add_modifier(Modifier::BOLD)
+pub(super) fn thinking_label_style() -> Style {
+    Style::default()
+        .fg(DIM_BLUE)
+        .add_modifier(Modifier::ITALIC | Modifier::BOLD | Modifier::DIM)
 }
 
 pub(super) fn thinking_body_style() -> Style {
-    Style::default().fg(COMMENT).add_modifier(Modifier::ITALIC)
+    Style::default()
+        .fg(COMMENT)
+        .add_modifier(Modifier::ITALIC | Modifier::DIM)
 }
 
 pub(super) fn block_border_style() -> Style {

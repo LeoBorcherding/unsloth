@@ -14,6 +14,7 @@ pub struct OpenAi {
     auth: Auth,
     base_url: String,
     default_model: String,
+    reasoning_content_replay: bool,
     client: reqwest::Client,
 }
 
@@ -25,6 +26,7 @@ impl OpenAi {
             .unwrap_or_else(|| OPENAI_API_BASE.to_string());
         Self {
             auth,
+            reasoning_content_replay: Self::default_reasoning_content_replay(&base_url),
             base_url,
             default_model: "gpt-4o".to_string(),
             client: reqwest::Client::new(),
@@ -53,6 +55,10 @@ impl OpenAi {
         } else {
             Ok(format!("{trimmed}/v1"))
         }
+    }
+
+    fn default_reasoning_content_replay(base_url: &str) -> bool {
+        base_url.trim_end_matches('/') != OPENAI_API_BASE
     }
 
     /// Lists models from the OpenAI-compatible `/models` endpoint.
@@ -145,7 +151,7 @@ impl Provider for OpenAi {
             streaming: true,
             tool_use: true,
             vision: true,
-            thinking: false,
+            thinking: self.reasoning_content_replay,
             system_prompt: true,
             caching: false,
         }
@@ -158,7 +164,7 @@ impl Provider for OpenAi {
             request.model.clone()
         };
 
-        let body = request::build_body(&request, &model);
+        let body = request::build_body(&request, &model, self.reasoning_content_replay);
 
         let url = format!("{}/chat/completions", self.base_url);
         let auth_header = request::auth_header(&self.auth);
@@ -191,6 +197,7 @@ pub struct OpenAiBuilder {
     api_key: Option<String>,
     base_url: Option<String>,
     model: Option<String>,
+    reasoning_content_replay: Option<bool>,
 }
 
 impl OpenAiBuilder {
@@ -214,6 +221,12 @@ impl OpenAiBuilder {
         self
     }
 
+    /// Configures OpenAI-compatible `reasoning_content` replay.
+    pub fn reasoning_content_replay(mut self, enabled: bool) -> Self {
+        self.reasoning_content_replay = Some(enabled);
+        self
+    }
+
     pub fn build(self) -> Result<OpenAi> {
         let auth = if let Some(key) = self.api_key {
             Auth::ApiKey(key)
@@ -223,10 +236,16 @@ impl OpenAiBuilder {
             ));
         };
 
+        let base_url = self.base_url.unwrap_or_else(|| OPENAI_API_BASE.to_string());
+        let reasoning_content_replay = self
+            .reasoning_content_replay
+            .unwrap_or_else(|| OpenAi::default_reasoning_content_replay(&base_url));
+
         Ok(OpenAi {
             auth,
-            base_url: self.base_url.unwrap_or_else(|| OPENAI_API_BASE.to_string()),
+            base_url,
             default_model: self.model.unwrap_or_else(|| "gpt-4o".to_string()),
+            reasoning_content_replay,
             client: reqwest::Client::new(),
         })
     }
@@ -245,6 +264,7 @@ mod tests {
             .expect("provider should build");
 
         assert_eq!(provider.base_url, "http://localhost:11434");
+        assert!(provider.reasoning_content_replay);
     }
 
     #[test]
@@ -257,5 +277,30 @@ mod tests {
             .expect("provider should build");
 
         assert_eq!(provider.base_url, "http://localhost:11434/v1");
+        assert!(provider.reasoning_content_replay);
+    }
+
+    #[test]
+    fn official_openai_base_disables_reasoning_content_replay_by_default() {
+        let provider = OpenAi::builder()
+            .api_key("test")
+            .build()
+            .expect("provider should build");
+
+        assert_eq!(provider.base_url, OPENAI_API_BASE);
+        assert!(!provider.reasoning_content_replay);
+    }
+
+    #[test]
+    fn reasoning_content_replay_can_be_overridden() {
+        let provider = OpenAi::builder()
+            .openai_compatible_base_url("http://localhost:11434")
+            .expect("base url should normalize")
+            .reasoning_content_replay(false)
+            .api_key("test")
+            .build()
+            .expect("provider should build");
+
+        assert!(!provider.reasoning_content_replay);
     }
 }

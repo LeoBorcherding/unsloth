@@ -3,20 +3,26 @@ use std::time::{Duration, Instant};
 use cersei::events::AgentEvent;
 use cersei::prelude::Message;
 use crossterm::event::KeyEvent;
+use ratatui::layout::Rect;
 use serde_json::Value;
 
 use super::{
-    ToolCall, ToolStatus, Turn, TurnPart, TurnRole,
+    BashTranscript, PlanState, PromptMode, ToolCall, ToolStatus, Turn, TurnPart, TurnRole,
     conversation::{find_tool_mut, push_text_part, push_thinking_part, turns_from_messages},
     overlay::Overlay,
     prompt::PromptEditor,
     scroll::TranscriptScroll,
+    todo::TodoState,
 };
 
 #[derive(Debug, Clone)]
 pub struct AppState {
     pub transcript: TranscriptState,
     pub prompt: PromptEditor,
+    pub prompt_mode: PromptMode,
+    bash_return_mode: Option<PromptMode>,
+    pub plan: PlanState,
+    pub todos: TodoState,
     pub stats: StatsState,
     pub view: ViewState,
 }
@@ -55,6 +61,7 @@ pub struct ViewState {
     pub cursor_visible: bool,
     pub should_quit: bool,
     pub dirty: bool,
+    pub messages_area: Option<Rect>,
     stream_started_at: Option<Instant>,
 }
 
@@ -160,6 +167,10 @@ impl AppState {
                 streaming_generation: 0,
             },
             prompt: PromptEditor::new(),
+            prompt_mode: PromptMode::Chat,
+            bash_return_mode: None,
+            plan: PlanState::new(),
+            todos: TodoState::new(),
             stats: StatsState {
                 input_tokens: 0,
                 output_tokens: 0,
@@ -175,9 +186,15 @@ impl AppState {
                 cursor_visible: true,
                 should_quit: false,
                 dirty: true,
+                messages_area: None,
                 stream_started_at: None,
             },
         }
+    }
+
+    pub fn set_todos(&mut self, todos: Vec<cersei::tools::todo_write::TodoItem>) {
+        self.todos.set_items(todos);
+        self.view.dirty = true;
     }
 
     pub fn apply_agent_event(&mut self, event: AgentEvent) {
@@ -193,6 +210,7 @@ impl AppState {
                 result,
                 is_error,
                 duration,
+                ..
             } => self.finish_tool(&id, &name, &result, is_error, Some(duration)),
             AgentEvent::Status(status) => self.set_status(status),
             AgentEvent::CostUpdate {
@@ -226,6 +244,27 @@ impl AppState {
             parts: vec![TurnPart::Text(content.into())],
         });
         self.mark_transcript_changed();
+        self.view.dirty = true;
+    }
+
+    pub fn push_bash_transcript(
+        &mut self,
+        command: impl Into<String>,
+        output: impl Into<String>,
+        is_error: bool,
+        duration_ms: Option<u64>,
+    ) {
+        self.transcript.turns.push(Turn {
+            role: TurnRole::User,
+            parts: vec![TurnPart::Bash(BashTranscript {
+                command: command.into(),
+                output: output.into(),
+                is_error,
+                duration_ms,
+            })],
+        });
+        self.mark_transcript_changed();
+        self.scroll_to_bottom();
         self.view.dirty = true;
     }
 
@@ -371,6 +410,7 @@ impl AppState {
 
     pub fn replace_history(&mut self, messages: &[Message]) {
         self.transcript.turns = turns_from_messages(messages);
+        self.todos = TodoState::from_messages(messages);
         self.mark_transcript_changed();
         self.transcript.streaming_parts.clear();
         self.mark_streaming_changed();
@@ -396,6 +436,51 @@ impl AppState {
 
     pub fn input_is_empty(&self) -> bool {
         self.prompt.is_empty()
+    }
+
+    pub const fn is_bash_mode(&self) -> bool {
+        matches!(self.prompt_mode, PromptMode::Bash)
+    }
+
+    pub const fn is_plan_mode(&self) -> bool {
+        matches!(self.prompt_mode, PromptMode::Plan)
+    }
+
+    pub fn set_prompt_mode(&mut self, mode: PromptMode) {
+        self.prompt_mode = mode;
+        if !matches!(mode, PromptMode::Bash) {
+            self.bash_return_mode = None;
+        }
+        self.view.dirty = true;
+    }
+
+    pub fn toggle_plan_mode(&mut self) -> PromptMode {
+        let mode = if self.is_plan_mode() {
+            PromptMode::Chat
+        } else {
+            PromptMode::Plan
+        };
+        self.set_prompt_mode(mode);
+        mode
+    }
+
+    pub fn enter_bash_mode(&mut self) {
+        if matches!(self.prompt_mode, PromptMode::Bash) {
+            return;
+        }
+        self.bash_return_mode = Some(self.prompt_mode);
+        self.prompt_mode = PromptMode::Bash;
+        self.clear_input();
+        self.view.dirty = true;
+    }
+
+    pub fn exit_bash_mode(&mut self) {
+        if !matches!(self.prompt_mode, PromptMode::Bash) {
+            return;
+        }
+        self.prompt_mode = self.bash_return_mode.take().unwrap_or(PromptMode::Chat);
+        self.clear_input();
+        self.view.dirty = true;
     }
 
     pub const fn is_browsing_input_history(&self) -> bool {
@@ -493,12 +578,37 @@ impl AppState {
         self.view.dirty = true;
     }
 
+    pub fn plan_scroll_up(&mut self, rows: u16) {
+        self.plan.scroll_up(rows);
+        self.view.dirty = true;
+    }
+
+    pub fn plan_scroll_down(&mut self, rows: u16) {
+        self.plan.scroll_down(rows);
+        self.view.dirty = true;
+    }
+
+    pub fn plan_scroll_to_top(&mut self) {
+        self.plan.scroll_to_top();
+        self.view.dirty = true;
+    }
+
+    pub fn plan_scroll_to_bottom(&mut self) {
+        self.plan.scroll_to_bottom();
+        self.view.dirty = true;
+    }
+
     pub fn update_transcript_scroll_dimensions(
         &mut self,
         content_height: usize,
         viewport_height: u16,
     ) {
         self.transcript
+            .update_scroll_dimensions(content_height, viewport_height);
+    }
+
+    pub fn update_plan_scroll_dimensions(&mut self, content_height: usize, viewport_height: u16) {
+        self.plan
             .update_scroll_dimensions(content_height, viewport_height);
     }
 
@@ -513,6 +623,15 @@ impl AppState {
     ) -> u16 {
         self.transcript
             .transcript_scroll_offset_for_dimensions(content_height, viewport_height)
+    }
+
+    pub fn plan_scroll_offset_for_dimensions(
+        &self,
+        content_height: usize,
+        viewport_height: u16,
+    ) -> u16 {
+        self.plan
+            .scroll_offset_for_dimensions(content_height, viewport_height)
     }
 
     pub fn is_sticky_bottom(&self) -> bool {
@@ -581,11 +700,12 @@ fn bounded_count(count: usize) -> u32 {
 mod tests {
     use super::*;
     use cersei::prelude::ContentBlock;
+    use cersei::types::ToolResultContent;
 
     fn tool_part(part: &TurnPart) -> &ToolCall {
         match part {
             TurnPart::Tool(tool) => tool,
-            TurnPart::Text(_) | TurnPart::Thinking(_) => {
+            TurnPart::Text(_) | TurnPart::Thinking(_) | TurnPart::Bash(_) => {
                 panic!("expected tool part");
             }
         }
@@ -804,6 +924,43 @@ mod tests {
             state.transcript.turns[0].parts[2],
             TurnPart::Text(_)
         ));
+    }
+
+    #[test]
+    fn replace_history_restores_todo_snapshot() {
+        let mut state = AppState::new();
+
+        state.replace_history(&[
+            Message::assistant_blocks(vec![ContentBlock::ToolCall {
+                id: "todo-1".to_string(),
+                name: cersei::tools::tool_names::TODO_WRITE.to_string(),
+                arguments: serde_json::json!({
+                    "todos": [
+                        {"content": "Old", "status": "pending", "activeForm": "Doing old"}
+                    ]
+                }),
+                provider_data: serde_json::Value::Null,
+            }]),
+            Message::tool_result_with_details(
+                "todo-1",
+                cersei::tools::tool_names::TODO_WRITE,
+                ToolResultContent::Text("Todos updated".to_string()),
+                false,
+                serde_json::json!({
+                    "tool": cersei::tools::tool_names::TODO_WRITE,
+                    "todos": [
+                        {"content": "Map repository", "status": "completed", "activeForm": "Mapping repository"},
+                        {"content": "Inspect package", "status": "in_progress", "activeForm": "Inspecting package"}
+                    ],
+                    "completed": 1,
+                    "total": 2
+                }),
+            ),
+        ]);
+
+        assert_eq!(state.todos.total_count(), 2);
+        assert_eq!(state.todos.completed_count(), 1);
+        assert_eq!(state.todos.items()[1].content, "Inspect package");
     }
 
     #[test]

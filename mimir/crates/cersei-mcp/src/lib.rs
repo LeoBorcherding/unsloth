@@ -434,12 +434,49 @@ pub fn expand_server_config(config: &McpServerConfig) -> McpServerConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Mutex, MutexGuard};
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    struct TestEnv {
+        _lock: MutexGuard<'static, ()>,
+        keys: Vec<&'static str>,
+    }
+
+    impl TestEnv {
+        fn set(vars: &[(&'static str, &'static str)]) -> Self {
+            let lock = ENV_LOCK.lock().expect("test env mutex should not poison");
+            for (key, value) in vars {
+                // SAFETY: these tests serialize all reads and writes of their
+                // CERSEI_* environment variables through `ENV_LOCK`.
+                unsafe {
+                    std::env::set_var(key, value);
+                }
+            }
+            Self {
+                _lock: lock,
+                keys: vars.iter().map(|(key, _)| *key).collect(),
+            }
+        }
+    }
+
+    impl Drop for TestEnv {
+        fn drop(&mut self) {
+            for key in &self.keys {
+                // SAFETY: the guard holds `ENV_LOCK`, matching the mutation
+                // invariant established in `TestEnv::set`.
+                unsafe {
+                    std::env::remove_var(key);
+                }
+            }
+        }
+    }
 
     #[test]
     fn test_expand_env_vars_simple() {
-        std::env::set_var("CERSEI_TEST_VAR", "hello");
+        let _env = TestEnv::set(&[("CERSEI_TEST_VAR", "hello")]);
+
         assert_eq!(expand_env_vars("${CERSEI_TEST_VAR}"), "hello");
-        std::env::remove_var("CERSEI_TEST_VAR");
     }
 
     #[test]
@@ -455,11 +492,9 @@ mod tests {
 
     #[test]
     fn test_expand_env_vars_multiple() {
-        std::env::set_var("CERSEI_A", "one");
-        std::env::set_var("CERSEI_B", "two");
+        let _env = TestEnv::set(&[("CERSEI_A", "one"), ("CERSEI_B", "two")]);
+
         assert_eq!(expand_env_vars("${CERSEI_A}-${CERSEI_B}"), "one-two");
-        std::env::remove_var("CERSEI_A");
-        std::env::remove_var("CERSEI_B");
     }
 
     #[test]
@@ -491,7 +526,7 @@ mod tests {
 
     #[test]
     fn test_expand_server_config() {
-        std::env::set_var("CERSEI_MCP_CMD", "/usr/bin/node");
+        let _env = TestEnv::set(&[("CERSEI_MCP_CMD", "/usr/bin/node")]);
         let config = McpServerConfig {
             name: "test".into(),
             command: Some("${CERSEI_MCP_CMD}".into()),
@@ -504,6 +539,5 @@ mod tests {
         assert_eq!(expanded.command.as_deref(), Some("/usr/bin/node"));
         assert_eq!(expanded.args[0], "/usr/bin/node");
         assert_eq!(expanded.env["KEY"], "/usr/bin/node");
-        std::env::remove_var("CERSEI_MCP_CMD");
     }
 }

@@ -4,7 +4,11 @@ use crate::Auth;
 use crate::CompletionRequest;
 use cersei_types::{ContentBlock, Message, MessageContent, ToolResultContent};
 
-pub(crate) fn build_body(request: &CompletionRequest, model: &str) -> serde_json::Value {
+pub(crate) fn build_body(
+    request: &CompletionRequest,
+    model: &str,
+    replay_reasoning_content: bool,
+) -> serde_json::Value {
     let mut api_messages = Vec::new();
 
     if let Some(system) = &request.system {
@@ -24,11 +28,17 @@ pub(crate) fn build_body(request: &CompletionRequest, model: &str) -> serde_json
             }
             Message::Assistant(message) => {
                 let tool_calls = assistant_tool_calls(&message.content);
+                let reasoning_content =
+                    replay_reasoning_content.then(|| assistant_reasoning(&message.content));
                 if tool_calls.is_empty() {
-                    api_messages.push(serde_json::json!({
+                    let mut assistant_message = serde_json::json!({
                         "role": "assistant",
                         "content": msg.get_all_text(),
-                    }));
+                    });
+                    if let Some(reasoning) = reasoning_content.filter(|text| !text.is_empty()) {
+                        assistant_message["reasoning_content"] = serde_json::json!(reasoning);
+                    }
+                    api_messages.push(assistant_message);
                 } else {
                     let mut assistant_message = serde_json::json!({
                         "role": "assistant",
@@ -37,6 +47,9 @@ pub(crate) fn build_body(request: &CompletionRequest, model: &str) -> serde_json
                     let text = msg.get_all_text();
                     if !text.is_empty() {
                         assistant_message["content"] = serde_json::json!(text);
+                    }
+                    if let Some(reasoning) = reasoning_content.filter(|text| !text.is_empty()) {
+                        assistant_message["reasoning_content"] = serde_json::json!(reasoning);
                     }
                     api_messages.push(assistant_message);
                 }
@@ -136,6 +149,24 @@ fn assistant_tool_calls(content: &MessageContent) -> Vec<serde_json::Value> {
         .collect()
 }
 
+fn assistant_reasoning(content: &MessageContent) -> String {
+    let MessageContent::Blocks(blocks) = content else {
+        return String::new();
+    };
+
+    blocks
+        .iter()
+        .filter_map(|block| {
+            if let ContentBlock::Thinking { thinking, .. } = block {
+                Some(thinking.as_str())
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("")
+}
+
 fn tool_result_content_text(content: &ToolResultContent) -> String {
     match content {
         ToolResultContent::Text(text) => text.clone(),
@@ -150,5 +181,48 @@ fn tool_result_content_text(content: &ToolResultContent) -> String {
             })
             .collect::<Vec<_>>()
             .join("\n"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replay_reasoning_content_when_enabled() {
+        let mut request = CompletionRequest::new("local");
+        request.messages.push(Message::assistant_blocks(vec![
+            ContentBlock::Thinking {
+                thinking: "thinking".to_string(),
+                signature: String::new(),
+            },
+            ContentBlock::Text {
+                text: "Hello".to_string(),
+            },
+        ]));
+
+        let body = build_body(&request, "local", true);
+
+        assert_eq!(body["messages"][0]["content"], "Hello");
+        assert_eq!(body["messages"][0]["reasoning_content"], "thinking");
+    }
+
+    #[test]
+    fn omit_reasoning_content_when_replay_is_disabled() {
+        let mut request = CompletionRequest::new("openai");
+        request.messages.push(Message::assistant_blocks(vec![
+            ContentBlock::Thinking {
+                thinking: "thinking".to_string(),
+                signature: String::new(),
+            },
+            ContentBlock::Text {
+                text: "Hello".to_string(),
+            },
+        ]));
+
+        let body = build_body(&request, "openai", false);
+
+        assert_eq!(body["messages"][0]["content"], "Hello");
+        assert!(body["messages"][0]["reasoning_content"].is_null());
     }
 }

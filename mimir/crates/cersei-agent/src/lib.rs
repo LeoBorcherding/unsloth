@@ -21,6 +21,7 @@ use cersei_mcp::McpServerConfig;
 use cersei_memory::Memory;
 use cersei_provider::Provider;
 use cersei_tools::permissions::{AllowAll, PermissionGrantStore, PermissionPolicy};
+use cersei_tools::todo_write::TodoItem;
 use cersei_tools::{CostTracker, Tool, ToolContext, ToolResult};
 use cersei_types::*;
 use events::AgentEvent;
@@ -98,6 +99,7 @@ struct ModelSettings {
 struct PromptSettings {
     system_prompt: Option<String>,
     append_system_prompt: Option<String>,
+    plan_mode_prompt: Option<String>,
 }
 
 struct RuntimeSettings {
@@ -164,6 +166,24 @@ impl Agent {
             .set_plan_mode(self.session_id(), matches!(mode, SessionMode::Plan));
     }
 
+    /// Return the current TodoWrite snapshot for this session.
+    #[must_use]
+    pub fn todos(&self) -> Vec<TodoItem> {
+        self.runtime.tool_runtime.get_todos(self.session_id())
+    }
+
+    /// Restore TodoWrite state from persisted session messages.
+    pub fn restore_todo_state(&self, messages: &[Message]) {
+        let todos = cersei_tools::todo_write::latest_todos_from_messages(messages);
+        if todos.is_empty() {
+            self.runtime.tool_runtime.clear_todos(self.session_id());
+        } else {
+            self.runtime
+                .tool_runtime
+                .set_todos(self.session_id(), todos);
+        }
+    }
+
     /// Toggle plan mode for this agent session.
     #[must_use]
     pub fn toggle_plan_mode(&self) -> SessionMode {
@@ -225,6 +245,61 @@ impl Agent {
     #[must_use]
     pub fn messages(&self) -> Vec<Message> {
         self.conversation.messages.lock().clone()
+    }
+
+    /// Append a caller-supplied message to the active conversation.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the agent is running or persistence fails.
+    pub async fn append_message(&self, message: Message) -> cersei_types::Result<()> {
+        if self.runtime.active_run_cancel.lock().is_some() {
+            return Err(CerseiError::AlreadyRunning);
+        }
+
+        let should_load_history = self.conversation.messages.lock().is_empty();
+        if should_load_history {
+            if let (Some(memory), Some(session_id)) =
+                (&self.integrations.memory, &self.conversation.session_id)
+            {
+                let history = memory.load(session_id).await?;
+                if !history.is_empty() {
+                    self.restore_todo_state(&history);
+                    self.conversation.messages.lock().extend(history);
+                }
+            }
+        }
+
+        let messages = {
+            let mut messages = self.conversation.messages.lock();
+            messages.push(message);
+            messages.clone()
+        };
+
+        if let (Some(memory), Some(session_id)) =
+            (&self.integrations.memory, &self.conversation.session_id)
+        {
+            memory.store(session_id, &messages).await?;
+        }
+
+        Ok(())
+    }
+
+    /// Execute one tool as an explicit user action.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when another agent run is active.
+    pub async fn execute_tool_once(
+        &self,
+        tool_name: impl Into<String>,
+        input: serde_json::Value,
+    ) -> cersei_types::Result<ToolCallRecord> {
+        if self.runtime.active_run_cancel.lock().is_some() {
+            return Err(CerseiError::AlreadyRunning);
+        }
+
+        Ok(runner::execute_tool_once(self, tool_name.into(), input).await)
     }
 
     /// Get cumulative usage/cost.
@@ -400,6 +475,13 @@ impl AgentBuilder {
     #[must_use]
     pub fn append_system_prompt(mut self, s: impl Into<String>) -> Self {
         self.prompts.append_system_prompt = Some(s.into());
+        self
+    }
+
+    /// Add system instructions used only while [`SessionMode::Plan`] is active.
+    #[must_use]
+    pub fn plan_mode_prompt(mut self, s: impl Into<String>) -> Self {
+        self.prompts.plan_mode_prompt = Some(s.into());
         self
     }
 

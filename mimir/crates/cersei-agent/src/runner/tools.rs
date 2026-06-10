@@ -6,13 +6,13 @@ use std::{
 
 use cersei_hooks::{HookAction, HookContext, HookEvent};
 use cersei_tools::{
-    permissions::{PermissionDecision, PermissionRequest},
     PermissionLevel, ToolContext, ToolResult,
+    permissions::{PermissionDecision, PermissionRequest},
 };
 use cersei_types::{ContentBlock, Message, ToolResultContent};
 use tokio::sync::mpsc;
 
-use crate::{compact, events::AgentEvent, Agent, ToolCallRecord};
+use crate::{Agent, ToolCallRecord, compact, events::AgentEvent};
 
 const MAX_TOOL_ERRORS_PER_TOOL: u32 = 3;
 const MAX_HEAD_LINES: usize = 80;
@@ -102,6 +102,7 @@ pub(super) async fn execute_tool_calls(
         turn,
         cumulative_cost_usd,
         msg_count,
+        ToolInvocationOrigin::Model,
     )
     .await;
 
@@ -181,6 +182,62 @@ fn cap_tool_result(content: &str) -> String {
 type ToolUseBlock = (String, String, serde_json::Value);
 type ToolExecutionResult = (String, String, serde_json::Value, ToolResult, Duration);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ToolInvocationOrigin {
+    Model,
+    User,
+}
+
+pub(super) async fn execute_tool_once(
+    agent: &Agent,
+    tool_name: String,
+    tool_input: serde_json::Value,
+) -> ToolCallRecord {
+    let state = ToolExecutionState::new(agent);
+    let blocks = vec![(
+        format!("user-{}", uuid::Uuid::new_v4()),
+        tool_name,
+        tool_input,
+    )];
+    let message_count = agent.conversation.messages.lock().len();
+    let cumulative_cost_usd = agent
+        .conversation
+        .cumulative_usage
+        .lock()
+        .cost_usd
+        .unwrap_or(0.0);
+    let mut results = run_tools_parallel(
+        agent,
+        &state.tool_ctx,
+        &blocks,
+        0,
+        cumulative_cost_usd,
+        message_count,
+        ToolInvocationOrigin::User,
+    )
+    .await;
+
+    let Some((tool_id, tool_name, tool_input, result, duration)) = results.pop() else {
+        return ToolCallRecord {
+            name: String::new(),
+            id: String::new(),
+            input: serde_json::Value::Null,
+            result: "Tool execution did not produce a result".to_string(),
+            is_error: true,
+            duration: Duration::default(),
+        };
+    };
+
+    ToolCallRecord {
+        name: tool_name,
+        id: tool_id,
+        input: tool_input,
+        result: result.content,
+        is_error: result.is_error,
+        duration,
+    }
+}
+
 fn tool_use_blocks(message: &Message) -> Vec<ToolUseBlock> {
     message
         .content_blocks()
@@ -225,6 +282,7 @@ async fn run_tools_parallel(
     turn: u32,
     cumulative_cost_usd: f64,
     message_count: usize,
+    origin: ToolInvocationOrigin,
 ) -> Vec<ToolExecutionResult> {
     let futures = tool_use_blocks
         .iter()
@@ -281,14 +339,19 @@ async fn run_tools_parallel(
                             }
                             .with_normalized_targets();
 
-                            let decision =
+                            let decision = if origin == ToolInvocationOrigin::Model {
                                 if let Some(reason) = plan_mode_denial(&tool_ctx, &perm_req) {
                                     PermissionDecision::Deny { reason }
                                 } else if permission_grants.allows(&perm_req) {
                                     PermissionDecision::Allow
                                 } else {
                                     permission_policy.check(&perm_req).await
-                                };
+                                }
+                            } else if permission_grants.allows(&perm_req) {
+                                PermissionDecision::Allow
+                            } else {
+                                permission_policy.check(&perm_req).await
+                            };
 
                             match decision {
                                 PermissionDecision::Allow => {
@@ -326,6 +389,7 @@ fn plan_mode_denial(ctx: &ToolContext, request: &PermissionRequest) -> Option<St
         cersei_tools::tool_names::ENTER_PLAN_MODE
             | cersei_tools::tool_names::EXIT_PLAN_MODE
             | cersei_tools::tool_names::TODO_WRITE
+            | cersei_tools::tool_names::SUBMIT_PLAN
     ) {
         return None;
     }
@@ -419,6 +483,7 @@ async fn emit_tool_end(
         id: tool_id.to_string(),
         result: result.content.clone(),
         is_error: result.is_error,
+        details: result.metadata.clone().unwrap_or(serde_json::Value::Null),
         duration,
     };
     let _ = event_tx.send(event.clone()).await;
@@ -442,8 +507,8 @@ fn capped_tool_result(
 mod tests {
     use super::*;
     use cersei_tools::{
-        permissions::{AllowAll, PermissionGrantStore, PermissionTarget},
         CostTracker, Extensions, ToolCategory,
+        permissions::{AllowAll, PermissionGrantStore, PermissionTarget},
     };
     use serde_json::json;
     use std::sync::Arc;
@@ -537,21 +602,35 @@ mod tests {
     fn plan_mode_allows_todo_but_blocks_cross_session_message() {
         let ctx = plan_mode_ctx();
 
-        assert!(plan_mode_denial(
-            &ctx,
-            &permission_request(
-                cersei_tools::tool_names::TODO_WRITE,
-                PermissionLevel::Execute,
+        assert!(
+            plan_mode_denial(
+                &ctx,
+                &permission_request(
+                    cersei_tools::tool_names::TODO_WRITE,
+                    PermissionLevel::Execute,
+                )
             )
-        )
-        .is_none());
-        assert!(plan_mode_denial(
-            &ctx,
-            &permission_request(
-                cersei_tools::tool_names::SEND_MESSAGE,
-                PermissionLevel::Execute,
+            .is_none()
+        );
+        assert!(
+            plan_mode_denial(
+                &ctx,
+                &permission_request(
+                    cersei_tools::tool_names::SUBMIT_PLAN,
+                    PermissionLevel::Execute,
+                )
             )
-        )
-        .is_some());
+            .is_none()
+        );
+        assert!(
+            plan_mode_denial(
+                &ctx,
+                &permission_request(
+                    cersei_tools::tool_names::SEND_MESSAGE,
+                    PermissionLevel::Execute,
+                )
+            )
+            .is_some()
+        );
     }
 }

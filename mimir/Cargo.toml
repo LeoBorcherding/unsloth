@@ -21,7 +21,7 @@ members = [
 
 [workspace.package]
 version = "0.1.9"
-edition = "2021"
+edition = "2024"
 authors = ["Adib Mohsin"]
 license = "MIT"
 description = "A modular Rust SDK for building coding agents"

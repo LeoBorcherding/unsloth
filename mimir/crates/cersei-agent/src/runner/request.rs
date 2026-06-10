@@ -1,14 +1,14 @@
 use std::time::{Duration, SystemTime};
 
 use cersei_provider::{CompletionRequest, CompletionResponse, ProviderOptions, StreamAccumulator};
+use cersei_tools::{PermissionLevel, Tool};
 use cersei_types::{CerseiError, Message, Result, StreamEvent, ToolDefinition};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    compact,
+    Agent, SessionMode, compact,
     events::{AgentControl, AgentEvent, WarningState},
-    Agent,
 };
 
 use super::guidance::GuidanceQueue;
@@ -38,10 +38,12 @@ pub(super) fn build_completion_request(
         options.set("thinking_budget", budget);
     }
 
+    let mode = agent.mode();
     let system = guidance.drain_into_system(system_prompt_for_turn(agent, turn));
     let tool_defs: Vec<ToolDefinition> = agent
         .tools
         .iter()
+        .filter(|tool| tool_visible_for_mode(mode, tool.as_ref()))
         .map(|tool| tool.to_definition())
         .collect();
     let message_count = messages.len();
@@ -59,6 +61,28 @@ pub(super) fn build_completion_request(
         },
         model,
         message_count,
+    }
+}
+
+fn tool_visible_for_mode(mode: SessionMode, tool: &dyn Tool) -> bool {
+    if !tool.is_available() {
+        return false;
+    }
+
+    match mode {
+        SessionMode::Default => true,
+        SessionMode::Plan => {
+            matches!(
+                tool.name(),
+                cersei_tools::tool_names::ENTER_PLAN_MODE
+                    | cersei_tools::tool_names::EXIT_PLAN_MODE
+                    | cersei_tools::tool_names::TODO_WRITE
+                    | cersei_tools::tool_names::SUBMIT_PLAN
+            ) || matches!(
+                tool.permission_level(),
+                PermissionLevel::None | PermissionLevel::ReadOnly
+            )
+        }
     }
 }
 
@@ -261,6 +285,9 @@ fn system_prompt_for_turn(agent: &Agent, turn: u32) -> Option<String> {
     if turn <= 2 {
         return base_system;
     }
+    if agent.mode() == crate::SessionMode::Plan {
+        return base_system;
+    }
 
     let session_id = agent
         .conversation
@@ -290,15 +317,27 @@ fn system_prompt_for_turn(agent: &Agent, turn: u32) -> Option<String> {
 }
 
 fn base_system_prompt(agent: &Agent) -> Option<String> {
-    match (
-        &agent.prompts.system_prompt,
-        &agent.prompts.append_system_prompt,
-    ) {
-        (Some(system), Some(append)) if !append.is_empty() => Some(format!("{system}\n\n{append}")),
-        (Some(system), _) => Some(system.clone()),
-        (None, Some(append)) if !append.is_empty() => Some(append.clone()),
-        (None, _) => None,
+    let mut sections = Vec::new();
+    if let Some(system) = non_empty_prompt(agent.prompts.system_prompt.as_deref()) {
+        sections.push(system.to_string());
     }
+    if let Some(append) = non_empty_prompt(agent.prompts.append_system_prompt.as_deref()) {
+        sections.push(append.to_string());
+    }
+
+    if agent.mode() == crate::SessionMode::Plan
+        && let Some(plan_prompt) = non_empty_prompt(agent.prompts.plan_mode_prompt.as_deref())
+    {
+        sections.push(format!(
+            "<plan_mode_instructions>\n{plan_prompt}\n</plan_mode_instructions>"
+        ));
+    }
+
+    (!sections.is_empty()).then(|| sections.join("\n\n"))
+}
+
+fn non_empty_prompt(prompt: Option<&str>) -> Option<&str> {
+    prompt.map(str::trim).filter(|prompt| !prompt.is_empty())
 }
 
 #[expect(

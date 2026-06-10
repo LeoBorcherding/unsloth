@@ -3,8 +3,7 @@ use ratatui::{
     layout::{Constraint, Flex, Layout, Rect},
 };
 
-pub(super) const PROMPT_GUTTER_WIDTH: u16 = 2;
-pub(super) const PROMPT_HEIGHT: u16 = 3;
+pub(super) const PROMPT_HEIGHT: u16 = 4;
 pub(super) const STATUS_HEIGHT: u16 = 1;
 
 pub(super) fn centered_rect(area: Rect, width: u16, height: u16) -> Rect {
@@ -19,15 +18,19 @@ pub(super) fn centered_rect(area: Rect, width: u16, height: u16) -> Rect {
     centered
 }
 
-pub(super) fn prompt_layout(area: Rect, line_count: usize) -> (u16, Rect) {
+pub(super) fn prompt_layout_with_gutter(
+    area: Rect,
+    line_count: usize,
+    gutter_width: u16,
+) -> (u16, Rect) {
     let bounded_height = line_count.max(1).min(usize::from(area.height));
     let visible_height = u16::try_from(bounded_height).unwrap_or(area.height);
     let y = area.y + area.height.saturating_sub(visible_height) / 2;
     let marker_y = area.y + area.height.saturating_sub(1) / 2;
     let editor_area = Rect::new(
-        area.x.saturating_add(PROMPT_GUTTER_WIDTH),
+        area.x.saturating_add(gutter_width),
         y,
-        area.width.saturating_sub(PROMPT_GUTTER_WIDTH),
+        area.width.saturating_sub(gutter_width),
         visible_height,
     );
     (marker_y, editor_area)
@@ -59,7 +62,7 @@ mod tests {
     fn prompt_layout_centers_single_line() {
         let area = Rect::new(0, 10, 80, PROMPT_HEIGHT);
 
-        let (marker_y, editor_area) = prompt_layout(area, 1);
+        let (marker_y, editor_area) = prompt_layout_with_gutter(area, 1, 2);
 
         assert_eq!(marker_y, 11);
         assert_eq!(editor_area, Rect::new(2, 11, 78, 1));
@@ -69,7 +72,7 @@ mod tests {
     fn prompt_layout_expands_multiline_within_bounds() {
         let area = Rect::new(4, 10, 80, PROMPT_HEIGHT);
 
-        let (marker_y, editor_area) = prompt_layout(area, 3);
+        let (marker_y, editor_area) = prompt_layout_with_gutter(area, 3, 2);
 
         assert_eq!(marker_y, 11);
         assert_eq!(editor_area, Rect::new(6, 10, 78, 3));
@@ -79,7 +82,7 @@ mod tests {
     fn prompt_layout_reserves_left_gutter() {
         let area = Rect::new(7, 0, 20, PROMPT_HEIGHT);
 
-        let (_, editor_area) = prompt_layout(area, 1);
+        let (_, editor_area) = prompt_layout_with_gutter(area, 1, 2);
 
         assert_eq!(editor_area.x, 9);
         assert_eq!(editor_area.width, 18);

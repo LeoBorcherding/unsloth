@@ -26,6 +26,7 @@ pub mod send_message;
 pub mod skill_tool;
 pub mod skills;
 pub mod sleep;
+pub mod submit_plan;
 pub mod synthetic_output;
 pub mod tasks;
 pub mod todo_write;
@@ -62,6 +63,11 @@ pub trait Tool: Send + Sync {
     /// Permission level required for this tool.
     fn permission_level(&self) -> PermissionLevel {
         PermissionLevel::None
+    }
+
+    /// Returns whether this tool can be used in the current environment.
+    fn is_available(&self) -> bool {
+        true
     }
 
     /// Category for grouping in tool listings.
@@ -194,6 +200,7 @@ pub mod tool_names {
     pub const ENTER_PLAN_MODE: &str = "EnterPlanMode";
     pub const EXIT_PLAN_MODE: &str = "ExitPlanMode";
     pub const TODO_WRITE: &str = "TodoWrite";
+    pub const SUBMIT_PLAN: &str = "SubmitPlan";
     pub const CRON_CREATE: &str = "CronCreate";
     pub const CRON_LIST: &str = "CronList";
     pub const CRON_DELETE: &str = "CronDelete";
@@ -471,7 +478,7 @@ impl ToolRuntimeState {
 
 // ─── Built-in tool sets ──────────────────────────────────────────────────────
 
-/// All built-in tools (35 tools).
+/// All built-in tools (36 tools).
 #[must_use]
 pub fn all() -> Vec<Box<dyn Tool>> {
     let mut tools: Vec<Box<dyn Tool>> = Vec::new();
@@ -531,13 +538,14 @@ pub fn web() -> Vec<Box<dyn Tool>> {
     ]
 }
 
-/// Planning tools: `EnterPlanMode`, `ExitPlanMode`, `TodoWrite`.
+/// Planning tools: `EnterPlanMode`, `ExitPlanMode`, `TodoWrite`, `SubmitPlan`.
 #[must_use]
 pub fn planning() -> Vec<Box<dyn Tool>> {
     vec![
         Box::new(plan_mode::EnterPlanModeTool),
         Box::new(plan_mode::ExitPlanModeTool),
         Box::new(todo_write::TodoWriteTool),
+        Box::new(submit_plan::SubmitPlanTool),
     ]
 }
 

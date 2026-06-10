@@ -2,7 +2,8 @@ use std::fmt;
 use std::sync::Arc;
 
 use cersei::events::AgentEvent;
-use cersei::{Agent, AgentStream};
+use cersei::prelude::Message;
+use cersei::{Agent, AgentStream, SessionMode, ToolCallRecord};
 use color_eyre::eyre::{Result, eyre};
 
 #[derive(Default)]
@@ -35,6 +36,23 @@ impl CerseiSession {
         self.agent.is_some()
     }
 
+    pub fn set_mode(&self, mode: SessionMode) {
+        if let Some(agent) = &self.agent {
+            agent.set_mode(mode);
+        }
+    }
+
+    pub fn mode(&self) -> Option<SessionMode> {
+        self.agent.as_ref().map(|agent| agent.mode())
+    }
+
+    pub fn todos(&self) -> Vec<cersei::tools::todo_write::TodoItem> {
+        self.agent
+            .as_ref()
+            .map(|agent| agent.todos())
+            .unwrap_or_default()
+    }
+
     pub const fn is_streaming(&self) -> bool {
         self.stream.is_some()
     }
@@ -61,6 +79,27 @@ impl CerseiSession {
         self.last_prompt = Some(prompt.to_string());
         self.cancel_requested = false;
         Ok(())
+    }
+
+    pub async fn append_message(&self, message: Message) -> Result<()> {
+        let agent = self
+            .agent
+            .as_ref()
+            .ok_or_else(|| eyre!("no Cersei agent is attached"))?;
+        agent.append_message(message).await?;
+        Ok(())
+    }
+
+    pub async fn execute_tool_once(
+        &self,
+        tool_name: impl Into<String>,
+        input: serde_json::Value,
+    ) -> Result<ToolCallRecord> {
+        let agent = self
+            .agent
+            .as_ref()
+            .ok_or_else(|| eyre!("no Cersei agent is attached"))?;
+        Ok(agent.execute_tool_once(tool_name, input).await?)
     }
 
     pub async fn next_event(&mut self) -> Option<AgentEvent> {

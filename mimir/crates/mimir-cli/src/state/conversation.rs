@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use cersei::prelude::{ContentBlock, Message, Role};
+use cersei::tools::todo_write::TodoItem;
 use serde_json::Value;
 
 const TOOL_INPUT_PREVIEW_CHARS: usize = 80;
@@ -20,6 +21,7 @@ pub enum TurnPart {
     Text(String),
     Thinking(String),
     Tool(ToolCall),
+    Bash(BashTranscript),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,6 +29,14 @@ pub enum TurnRole {
     User,
     Assistant,
     System,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BashTranscript {
+    pub command: String,
+    pub output: String,
+    pub is_error: bool,
+    pub duration_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,6 +60,8 @@ pub struct ToolInput {
     pub url: Option<String>,
     pub patch: Option<String>,
     pub patch_paths: Vec<String>,
+    pub todos: Option<Vec<TodoItem>>,
+    pub plan_name: Option<String>,
     pub offset: Option<usize>,
     pub limit: Option<usize>,
 }
@@ -67,7 +79,7 @@ impl Turn {
             .iter()
             .filter_map(|part| match part {
                 TurnPart::Text(text) => Some(text.as_str()),
-                TurnPart::Thinking(_) | TurnPart::Tool(_) => None,
+                TurnPart::Thinking(_) | TurnPart::Tool(_) | TurnPart::Bash(_) => None,
             })
             .collect::<Vec<_>>()
             .join("")
@@ -126,6 +138,8 @@ impl ToolInput {
         let pattern = string_argument(arguments, "pattern");
         let query = string_argument(arguments, "query");
         let url = string_argument(arguments, "url");
+        let plan_name = string_argument(arguments, "name");
+        let todos = todo_items_argument(arguments);
         let summary = patch
             .as_deref()
             .and_then(summarize_patch_input)
@@ -138,6 +152,7 @@ impl ToolInput {
                     "query",
                     "url",
                     "glob",
+                    "name",
                 ]
                 .iter()
                 .find_map(|key| string_argument(arguments, key))
@@ -156,6 +171,8 @@ impl ToolInput {
             url,
             patch,
             patch_paths,
+            todos,
+            plan_name,
             offset: usize_argument(arguments, "offset"),
             limit: usize_argument(arguments, "limit"),
         }
@@ -201,7 +218,7 @@ pub(crate) fn push_text_part(parts: &mut Vec<TurnPart>, text: &str) {
 
     match parts.last_mut() {
         Some(TurnPart::Text(existing)) => existing.push_str(text),
-        Some(TurnPart::Thinking(_) | TurnPart::Tool(_)) | None => {
+        Some(TurnPart::Thinking(_) | TurnPart::Tool(_) | TurnPart::Bash(_)) | None => {
             parts.push(TurnPart::Text(text.to_string()));
         }
     }
@@ -214,7 +231,7 @@ pub(crate) fn push_thinking_part(parts: &mut Vec<TurnPart>, text: &str) {
 
     match parts.last_mut() {
         Some(TurnPart::Thinking(existing)) => existing.push_str(text),
-        Some(TurnPart::Text(_) | TurnPart::Tool(_)) | None => {
+        Some(TurnPart::Text(_) | TurnPart::Tool(_) | TurnPart::Bash(_)) | None => {
             parts.push(TurnPart::Thinking(text.to_string()));
         }
     }
@@ -229,7 +246,7 @@ pub(crate) fn find_tool_mut<'a>(
         TurnPart::Tool(tool) if tool.id == id || (tool.id.is_empty() && tool.name == name) => {
             Some(tool)
         }
-        TurnPart::Text(_) | TurnPart::Thinking(_) | TurnPart::Tool(_) => None,
+        TurnPart::Text(_) | TurnPart::Thinking(_) | TurnPart::Tool(_) | TurnPart::Bash(_) => None,
     })
 }
 
@@ -349,6 +366,10 @@ fn usize_argument(arguments: &Value, key: &str) -> Option<usize> {
         .and_then(|value| usize::try_from(value).ok())
 }
 
+fn todo_items_argument(arguments: &Value) -> Option<Vec<TodoItem>> {
+    serde_json::from_value(arguments.get("todos")?.clone()).ok()
+}
+
 fn truncate_chars(value: &str, max_chars: usize) -> String {
     value.chars().take(max_chars).collect()
 }
@@ -360,7 +381,7 @@ mod tests {
     fn tool_part(part: &TurnPart) -> &ToolCall {
         match part {
             TurnPart::Tool(tool) => tool,
-            TurnPart::Text(_) | TurnPart::Thinking(_) => {
+            TurnPart::Text(_) | TurnPart::Thinking(_) | TurnPart::Bash(_) => {
                 panic!("expected tool part");
             }
         }
@@ -394,6 +415,34 @@ mod tests {
         assert_eq!(tool.status, ToolStatus::Done);
         assert_eq!(tool.output_full(), Some("ok"));
         assert!(matches!(turns[0].parts[2], TurnPart::Text(_)));
+    }
+
+    #[test]
+    fn tool_input_keeps_structured_todo_preview() {
+        let turns =
+            turns_from_messages(&[Message::assistant_blocks(vec![ContentBlock::ToolCall {
+                id: "todo-1".to_string(),
+                name: cersei::tools::tool_names::TODO_WRITE.to_string(),
+                arguments: serde_json::json!({
+                    "todos": [
+                        {
+                            "content": "Inspect Python package",
+                            "status": "in_progress",
+                            "activeForm": "Inspecting Python package"
+                        }
+                    ]
+                }),
+                provider_data: serde_json::Value::Null,
+            }])]);
+
+        let tool = tool_part(&turns[0].parts[0]);
+        let todos = tool
+            .input
+            .todos
+            .as_ref()
+            .expect("todo input should be parsed");
+        assert_eq!(todos.len(), 1);
+        assert_eq!(todos[0].content, "Inspect Python package");
     }
 
     #[test]

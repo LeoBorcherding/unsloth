@@ -1,6 +1,7 @@
 use crate::commands::{CommandId, CommandPalette};
 use crate::session::{SessionListItem, load_sessions};
 use crate::state::{LoginOverlay, LoginStage, Overlay, SessionsOverlay};
+use crate::ui::plan_tab_at;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
 
 use super::events::AppEvent;
@@ -10,6 +11,10 @@ impl App {
     #[expect(
         clippy::future_not_send,
         reason = "keyboard handling owns non-Send TUI state on the main task"
+    )]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "central key dispatch keeps mode precedence visible in one place"
     )]
     pub async fn handle_key_events(&mut self, key_event: KeyEvent) -> color_eyre::Result<()> {
         if self.handle_key_preflight(key_event).await? {
@@ -22,6 +27,15 @@ impl App {
             {
                 self.disarm_quit();
                 self.open_command_menu();
+            }
+            (_, KeyCode::Char('!'))
+                if !self.state.view.is_streaming
+                    && self.state.input_is_empty()
+                    && !self.state.is_bash_mode() =>
+            {
+                self.disarm_quit();
+                self.state.enter_bash_mode();
+                self.state.set_status("Bash Mode");
             }
             (KeyModifiers::CONTROL, KeyCode::Char('c')) | (_, KeyCode::Esc)
                 if self.state.view.is_streaming =>
@@ -52,7 +66,13 @@ impl App {
             (_, KeyCode::Enter) if !self.state.view.is_streaming => {
                 self.disarm_quit();
                 if let Some(prompt) = self.state.submit_input() {
-                    self.events.send(AppEvent::SubmitInput(prompt));
+                    if self.state.is_bash_mode() {
+                        self.run_user_bash(&prompt).await;
+                    } else {
+                        self.events.send(AppEvent::SubmitInput(prompt));
+                    }
+                } else if self.state.is_bash_mode() {
+                    self.run_user_bash("").await;
                 }
             }
             (_, KeyCode::Up)
@@ -105,17 +125,38 @@ impl App {
         reason = "keyboard handling owns non-Send TUI state on the main task"
     )]
     async fn handle_key_preflight(&mut self, key_event: KeyEvent) -> color_eyre::Result<bool> {
-        if !self.state.view.is_streaming
-            && key_event.modifiers.contains(KeyModifiers::CONTROL)
+        if key_event.modifiers.contains(KeyModifiers::CONTROL)
             && matches!(key_event.code, KeyCode::Char('p' | 'P'))
         {
             self.disarm_quit();
-            self.open_commands();
+            self.toggle_plan_view();
             return Ok(true);
         }
 
         if self.state.view.overlay.is_open() {
             self.handle_overlay_key_events(key_event).await?;
+            return Ok(true);
+        }
+
+        if self.state.plan.view_open
+            && self.handle_plan_view_key(key_event, !self.state.view.is_streaming)
+        {
+            return Ok(true);
+        }
+
+        if !self.state.view.is_streaming
+            && self.state.plan.action.is_some()
+            && self.handle_plan_action_key(key_event).await?
+        {
+            return Ok(true);
+        }
+
+        if !self.state.view.is_streaming
+            && matches!(key_event.code, KeyCode::BackTab)
+            && !self.state.is_bash_mode()
+        {
+            self.disarm_quit();
+            self.toggle_plan_mode();
             return Ok(true);
         }
 
@@ -134,6 +175,21 @@ impl App {
         }
 
         match mouse_event.kind {
+            MouseEventKind::Down(_) if self.state.plan.view_open => {
+                if let Some(area) = self.state.view.messages_area
+                    && let Some(tab) =
+                        plan_tab_at(&self.state.plan, area, mouse_event.column, mouse_event.row)
+                {
+                    self.state.plan.select_tab(tab);
+                    self.state.view.dirty = true;
+                }
+            }
+            MouseEventKind::ScrollUp if self.state.plan.view_open => {
+                self.state.plan_scroll_up(MOUSE_SCROLL_ROWS);
+            }
+            MouseEventKind::ScrollDown if self.state.plan.view_open => {
+                self.state.plan_scroll_down(MOUSE_SCROLL_ROWS);
+            }
             MouseEventKind::ScrollUp => self.state.scroll_up(MOUSE_SCROLL_ROWS),
             MouseEventKind::ScrollDown => self.state.scroll_down(MOUSE_SCROLL_ROWS),
             _ => {}
@@ -188,6 +244,14 @@ impl App {
             OverlayAction::OpenSessions => {
                 let sessions = load_sessions(&self.session_config.dir).await;
                 self.open_sessions(sessions);
+            }
+            OverlayAction::SubmitPlanPrompt(prompt) => {
+                self.state.view.overlay = Overlay::None;
+                self.submit_prompt(&format!("/plan {prompt}"));
+            }
+            OverlayAction::TogglePlanMode => {
+                self.state.view.overlay = Overlay::None;
+                self.toggle_plan_mode();
             }
             OverlayAction::ShowHelp => self.show_help(),
             OverlayAction::SubmitLogin => self.submit_login(),
@@ -249,6 +313,75 @@ impl App {
             _ => true,
         }
     }
+
+    fn toggle_plan_view(&mut self) {
+        self.disarm_quit();
+        if self.state.plan.has_document() || self.state.is_plan_mode() {
+            self.state.plan.toggle_view();
+            if self.state.plan.view_open {
+                self.state.set_status("Plan view");
+            } else {
+                self.state.set_status("Ready");
+            }
+        } else {
+            self.state.set_status("No plan yet");
+        }
+        self.state.view.dirty = true;
+    }
+
+    #[expect(
+        clippy::future_not_send,
+        reason = "plan action handling can rebuild session while owning TUI state"
+    )]
+    async fn handle_plan_action_key(&mut self, key_event: KeyEvent) -> color_eyre::Result<bool> {
+        let Some(action) = &mut self.state.plan.action else {
+            return Ok(false);
+        };
+
+        match key_event.code {
+            KeyCode::Esc => {
+                self.state.plan.close_actions();
+                self.state.set_status("Plan Mode");
+            }
+            KeyCode::Up => action.select_previous(),
+            KeyCode::Down => action.select_next(),
+            KeyCode::Enter => {
+                let selected = action.selected_action();
+                self.handle_plan_action(selected).await?;
+            }
+            _ => return Ok(true),
+        }
+        self.state.view.dirty = true;
+        Ok(true)
+    }
+
+    fn handle_plan_view_key(&mut self, key_event: KeyEvent, allow_actions: bool) -> bool {
+        match key_event.code {
+            KeyCode::Esc | KeyCode::Char('b' | 'B')
+                if allow_actions && self.state.plan.action.is_none() =>
+            {
+                self.state.plan.close_view();
+                self.state.set_status("Ready");
+            }
+            KeyCode::Tab | KeyCode::Right => self.state.plan.select_next_tab(),
+            KeyCode::BackTab | KeyCode::Left => self.state.plan.select_previous_tab(),
+            KeyCode::Up if self.state.plan.action.is_none() || !allow_actions => {
+                self.state.plan_scroll_up(1);
+            }
+            KeyCode::Down if self.state.plan.action.is_none() || !allow_actions => {
+                self.state.plan_scroll_down(1);
+            }
+            KeyCode::PageUp => self.state.plan_scroll_up(10),
+            KeyCode::PageDown => self.state.plan_scroll_down(10),
+            KeyCode::Home => self.state.plan_scroll_to_top(),
+            KeyCode::End => self.state.plan_scroll_to_bottom(),
+            KeyCode::Char('o' | 'O') if allow_actions => self.show_plan_path(),
+            KeyCode::Char('s' | 'S') if allow_actions => self.save_current_plan(),
+            _ => return false,
+        }
+        self.state.view.dirty = true;
+        true
+    }
 }
 
 enum OverlayAction {
@@ -257,6 +390,8 @@ enum OverlayAction {
     OpenCommands,
     OpenLogin,
     OpenSessions,
+    SubmitPlanPrompt(String),
+    TogglePlanMode,
     ShowHelp,
     SubmitLogin,
     ConnectModel(String),
@@ -274,7 +409,10 @@ fn handle_command_key(commands: &mut CommandPalette, key_event: KeyEvent) -> Ove
             commands.select_next();
             OverlayAction::None
         }
-        KeyCode::Enter => dispatch_command(commands.selected_command().map(|command| command.id)),
+        KeyCode::Enter => plan_prompt_from_filter(commands).map_or_else(
+            || dispatch_command(commands.selected_command().map(|command| command.id)),
+            OverlayAction::SubmitPlanPrompt,
+        ),
         _ => {
             commands.filter.handle_key(key_event);
             commands.clamp_selection();
@@ -295,7 +433,10 @@ fn handle_command_menu_key(commands: &mut CommandPalette, key_event: KeyEvent) -
             commands.select_next();
             OverlayAction::None
         }
-        KeyCode::Enter => dispatch_command(commands.selected_command().map(|command| command.id)),
+        KeyCode::Enter => plan_prompt_from_filter(commands).map_or_else(
+            || dispatch_command(commands.selected_command().map(|command| command.id)),
+            OverlayAction::SubmitPlanPrompt,
+        ),
         _ => {
             commands.filter.handle_key(key_event);
             commands.clamp_selection();
@@ -304,10 +445,21 @@ fn handle_command_menu_key(commands: &mut CommandPalette, key_event: KeyEvent) -
     }
 }
 
+fn plan_prompt_from_filter(commands: &CommandPalette) -> Option<String> {
+    let text = commands.filter.text();
+    let rest = text.trim().strip_prefix("/plan")?;
+    if rest.is_empty() || !rest.chars().next().is_some_and(char::is_whitespace) {
+        return None;
+    }
+    let prompt = rest.trim();
+    (!prompt.is_empty()).then(|| prompt.to_string())
+}
+
 const fn dispatch_command(command: Option<CommandId>) -> OverlayAction {
     match command {
         Some(CommandId::Login) => OverlayAction::OpenLogin,
         Some(CommandId::Sessions) => OverlayAction::OpenSessions,
+        Some(CommandId::Plan) => OverlayAction::TogglePlanMode,
         Some(CommandId::Help) => OverlayAction::ShowHelp,
         None => OverlayAction::None,
     }

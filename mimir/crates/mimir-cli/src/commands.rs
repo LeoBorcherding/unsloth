@@ -4,6 +4,7 @@ use crate::state::{PromptEditor, selection};
 pub enum CommandId {
     Login,
     Sessions,
+    Plan,
     Help,
 }
 
@@ -24,6 +25,11 @@ const COMMANDS: &[CommandItem] = &[
         id: CommandId::Sessions,
         name: "/sessions",
         description: "Switch session",
+    },
+    CommandItem {
+        id: CommandId::Plan,
+        name: "/plan",
+        description: "Toggle Plan Mode",
     },
     CommandItem {
         id: CommandId::Help,

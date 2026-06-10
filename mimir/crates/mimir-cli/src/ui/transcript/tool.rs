@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use cersei::tools::todo_write::{TodoItem, TodoStatus};
 use ratatui::{
     style::Style,
     text::{Line, Span},
@@ -50,6 +51,8 @@ enum ToolKind {
     FileOpen,
     FileChange,
     FileSearch,
+    Todo,
+    Plan,
     Web,
     Generic,
 }
@@ -117,6 +120,15 @@ fn preview_bounds(kind: ToolKind) -> (usize, usize) {
 }
 
 fn source_text(tool: &ToolCall, kind: ToolKind) -> String {
+    if kind == ToolKind::Todo
+        && let Some(text) = todo_status_text(tool)
+    {
+        return text;
+    }
+    if kind == ToolKind::Plan && tool.status != ToolStatus::Error {
+        return String::new();
+    }
+
     let output = tool.output_full().unwrap_or_default();
     if kind == ToolKind::FileChange
         && is_apply_patch_tool(&tool.name)
@@ -390,6 +402,8 @@ fn classify_tool_kind(name: &str) -> ToolKind {
         "read" => ToolKind::FileOpen,
         "applypatch" | "apply_patch" | "edit" | "write" | "notebookedit" => ToolKind::FileChange,
         "grep" | "glob" | "codesearch" | "toolsearch" => ToolKind::FileSearch,
+        "todowrite" => ToolKind::Todo,
+        "submitplan" => ToolKind::Plan,
         "websearch" | "webfetch" | "exasearch" => ToolKind::Web,
         _ => ToolKind::Generic,
     }
@@ -443,6 +457,24 @@ fn tool_presentation(tool: &ToolCall, kind: ToolKind) -> ToolPresentation {
                 inline_summary: None,
             },
             lead: file_search_lead(tool),
+        },
+        ToolKind::Todo => ToolPresentation {
+            heading: ToolHeading {
+                title: tool.name.clone(),
+                inline_summary: todo_inline_summary(tool).or_else(|| non_empty_summary(tool)),
+            },
+            lead: None,
+        },
+        ToolKind::Plan => ToolPresentation {
+            heading: ToolHeading {
+                title: "Submitted plan".to_string(),
+                inline_summary: tool
+                    .input
+                    .plan_name
+                    .clone()
+                    .or_else(|| non_empty_summary(tool)),
+            },
+            lead: None,
         },
     }
 }
@@ -603,6 +635,43 @@ fn file_search_lead(tool: &ToolCall) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" • "))
 }
 
+fn todo_inline_summary(tool: &ToolCall) -> Option<String> {
+    let todos = tool.input.todos.as_deref()?;
+    if let Some(todo) = first_todo_with_status(todos, &TodoStatus::InProgress) {
+        return Some(format!("→ {}", todo.content));
+    }
+    if let Some(todo) = first_todo_with_status(todos, &TodoStatus::Pending) {
+        return Some(format!("○ {}", todo.content));
+    }
+    todos.last().map(|todo| format!("✓ {}", todo.content))
+}
+
+fn todo_status_text(tool: &ToolCall) -> Option<String> {
+    if tool.status == ToolStatus::Error {
+        return tool
+            .output_full()
+            .map(str::trim)
+            .filter(|output| !output.is_empty())
+            .map(ToOwned::to_owned);
+    }
+
+    let todos = tool.input.todos.as_deref()?;
+    if todos
+        .iter()
+        .any(|todo| todo.status == TodoStatus::InProgress)
+    {
+        return Some("◐ in progress".to_string());
+    }
+    if todos.iter().any(|todo| todo.status == TodoStatus::Pending) {
+        return Some("○ pending".to_string());
+    }
+    (!todos.is_empty()).then(|| "✓ completed".to_string())
+}
+
+fn first_todo_with_status<'a>(todos: &'a [TodoItem], status: &TodoStatus) -> Option<&'a TodoItem> {
+    todos.iter().find(|todo| &todo.status == status)
+}
+
 fn is_glob_tool(name: &str) -> bool {
     name.eq_ignore_ascii_case("glob")
 }
@@ -686,6 +755,90 @@ mod tests {
         assert_eq!(rendered[1], "  │ ok");
         assert!(!rendered[0].contains('✓'));
         assert!(!rendered[0].contains("12ms"));
+    }
+
+    #[test]
+    fn todowrite_output_uses_active_todo_summary() {
+        let tool = tool_with_input(
+            "TodoWrite",
+            json!({
+                "todos": [
+                    {
+                        "content": "Map repository",
+                        "status": "completed",
+                        "activeForm": "Mapping repository"
+                    },
+                    {
+                        "content": "Inspect Python package",
+                        "status": "in_progress",
+                        "activeForm": "Inspecting Python package"
+                    }
+                ]
+            }),
+            Some("Todos updated (2 items):\n1. [x] Map repository\n2. [>] Inspect Python package"),
+        );
+
+        let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+            .iter()
+            .map(line_text)
+            .collect::<Vec<_>>();
+
+        assert_eq!(rendered[0], "● TodoWrite:  → Inspect Python package");
+        assert_eq!(rendered[1], "  │ ◐ in progress");
+        assert!(!rendered.iter().any(|line| line.contains("Todos updated")));
+    }
+
+    #[test]
+    fn todowrite_completed_output_is_compact() {
+        let tool = tool_with_input(
+            "TodoWrite",
+            json!({
+                "todos": [
+                    {
+                        "content": "Summarize findings",
+                        "status": "completed",
+                        "activeForm": "Summarizing findings"
+                    }
+                ]
+            }),
+            Some("Todos updated (1 items):\n1. [x] Summarize findings"),
+        );
+
+        let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+            .iter()
+            .map(line_text)
+            .collect::<Vec<_>>();
+
+        assert_eq!(rendered[0], "● TodoWrite:  ✓ Summarize findings");
+        assert_eq!(rendered[1], "  │ ✓ completed");
+    }
+
+    #[test]
+    fn submit_plan_output_is_compact() {
+        let tool = tool_with_input(
+            "SubmitPlan",
+            json!({
+                "name": "Structured plan",
+                "proposal": [
+                    {"title": "Requirements", "body": "A long requirements section"},
+                    {"title": "Technical Design", "body": "A long technical design section"}
+                ],
+                "delivery_plan": [
+                    {"title": "Stage one", "body": "Implement the tool"},
+                    {"title": "Stage two", "body": "Verify the flow"}
+                ]
+            }),
+            Some("Plan submitted: Structured plan\nTabs: 2\nDelivery stages: 2"),
+        );
+
+        let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+            .iter()
+            .map(line_text)
+            .collect::<Vec<_>>();
+
+        assert_eq!(rendered, vec!["● Submitted plan:  Structured plan"]);
+        assert!(!rendered.iter().any(|line| line.contains("Plan submitted")));
+        assert!(!rendered.iter().any(|line| line.contains("requirements")));
     }
 
     #[test]
