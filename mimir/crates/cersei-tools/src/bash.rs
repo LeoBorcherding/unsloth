@@ -30,7 +30,7 @@ pub struct BashTool;
 #[async_trait]
 impl Tool for BashTool {
     fn name(&self) -> &str {
-        "Bash"
+        crate::tool_names::BASH
     }
 
     fn description(&self) -> &str {
@@ -42,6 +42,22 @@ impl Tool for BashTool {
     }
     fn category(&self) -> ToolCategory {
         ToolCategory::Shell
+    }
+
+    fn permission_targets(
+        &self,
+        input: &Value,
+        _ctx: &ToolContext,
+    ) -> Vec<crate::permissions::PermissionTarget> {
+        input
+            .get("command")
+            .and_then(Value::as_str)
+            .map(|command| vec![crate::permissions::PermissionTarget::command(command)])
+            .unwrap_or_else(|| {
+                vec![crate::permissions::PermissionTarget::category(
+                    ToolCategory::Shell,
+                )]
+            })
     }
 
     fn input_schema(&self) -> Value {
@@ -73,7 +89,7 @@ impl Tool for BashTool {
             Err(e) => return ToolResult::error(format!("Invalid input: {}", e)),
         };
 
-        let shell_state = session_shell_state(&ctx.session_id);
+        let shell_state = ctx.tool_runtime.session_shell_state(&ctx.session_id);
         let (cwd, env_vars) = {
             let state = shell_state.lock();
             (

@@ -76,7 +76,7 @@ fn render_app(
     let content_height = messages.len();
     app.state
         .update_transcript_scroll_dimensions(content_height, areas.messages.height);
-    let scroll_offset = app.state.transcript_scroll_offset();
+    let scroll_offset = app.state.transcript.transcript_scroll_offset();
     let visible_messages =
         visible_transcript_lines(&messages, scroll_offset, areas.messages.height);
     render_app_parts(app, visible_messages, areas, buf);
@@ -95,6 +95,7 @@ fn render_app_readonly(
     let messages = transcript_lines(app, areas.messages.width, transcript_cache);
     let scroll_offset = app
         .state
+        .transcript
         .transcript_scroll_offset_for_dimensions(messages.len(), areas.messages.height);
     let visible_messages =
         visible_transcript_lines(&messages, scroll_offset, areas.messages.height);
@@ -109,10 +110,10 @@ fn render_app_parts(app: &App, messages: Vec<Line<'static>>, areas: AppAreas, bu
     render_prompt_area(app, areas.input, buf);
     render_status_area(app, areas.status, buf);
     render_overlay(
-        &app.state.overlay,
+        &app.state.view.overlay,
         areas.root,
         areas.input,
-        app.state.cursor_visible,
+        app.state.view.cursor_visible,
         buf,
     );
 }

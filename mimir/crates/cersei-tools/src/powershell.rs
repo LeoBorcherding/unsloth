@@ -9,7 +9,7 @@ pub struct PowerShellTool;
 #[async_trait]
 impl Tool for PowerShellTool {
     fn name(&self) -> &str {
-        "PowerShell"
+        crate::tool_names::POWERSHELL
     }
     fn description(&self) -> &str {
         "Execute a PowerShell command. Available on Windows; on macOS/Linux uses pwsh if installed."
@@ -19,6 +19,22 @@ impl Tool for PowerShellTool {
     }
     fn category(&self) -> ToolCategory {
         ToolCategory::Shell
+    }
+
+    fn permission_targets(
+        &self,
+        input: &Value,
+        _ctx: &ToolContext,
+    ) -> Vec<crate::permissions::PermissionTarget> {
+        input
+            .get("command")
+            .and_then(Value::as_str)
+            .map(|command| vec![crate::permissions::PermissionTarget::command(command)])
+            .unwrap_or_else(|| {
+                vec![crate::permissions::PermissionTarget::category(
+                    ToolCategory::Shell,
+                )]
+            })
     }
 
     fn input_schema(&self) -> Value {

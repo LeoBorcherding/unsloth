@@ -20,29 +20,34 @@ pub(super) fn render_prompt_area(app: &App, area: Rect, buf: &mut Buffer) {
     let prompt_style = prompt_style();
     buf.set_style(area, prompt_style);
 
-    if app.state.transcript_expansion_is_open() {
-        render_transcript_controls(app.state.transcript_expansion(), area, buf);
+    if app.state.transcript.transcript_expansion_is_open() {
+        render_transcript_controls(app.state.transcript.transcript_expansion(), area, buf);
         return;
     }
 
-    let line_count = match &app.state.overlay {
+    let line_count = match &app.state.view.overlay {
         Overlay::CommandMenu(commands) => commands.filter.line_count(),
         _ => app.state.prompt.line_count(),
     };
     let (marker_y, editor_area) = prompt_layout(area, line_count);
     render_prompt_marker(area, marker_y, buf);
 
-    if app.state.is_streaming {
+    if app.state.view.is_streaming {
         Paragraph::new(Span::styled("Ctrl-C to cancel", prompt_style)).render(editor_area, buf);
         return;
     }
 
-    if let Overlay::CommandMenu(commands) = &app.state.overlay {
-        render_prompt_editor(&commands.filter, editor_area, app.state.cursor_visible, buf);
+    if let Overlay::CommandMenu(commands) = &app.state.view.overlay {
+        render_prompt_editor(
+            &commands.filter,
+            editor_area,
+            app.state.view.cursor_visible,
+            buf,
+        );
         return;
     }
 
-    let cursor_visible = app.state.cursor_visible && !app.state.overlay.is_open();
+    let cursor_visible = app.state.view.cursor_visible && !app.state.view.overlay.is_open();
     if app.state.prompt.is_empty() {
         render_empty_prompt(editor_area, cursor_visible, buf);
         return;
@@ -138,7 +143,7 @@ mod tests {
     async fn inline_command_menu_filter_renders_in_prompt_area() {
         let mut app = App::new();
         app.state.insert_str("draft");
-        app.state.overlay = Overlay::CommandMenu(Box::new(CommandPalette::inline()));
+        app.state.view.overlay = Overlay::CommandMenu(Box::new(CommandPalette::inline()));
         let area = Rect::new(0, 0, 40, 3);
         let mut buffer = Buffer::empty(area);
 

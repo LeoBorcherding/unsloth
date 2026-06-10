@@ -7,7 +7,7 @@ pub struct SyntheticOutputTool;
 #[async_trait]
 impl Tool for SyntheticOutputTool {
     fn name(&self) -> &str {
-        "SyntheticOutput"
+        crate::tool_names::SYNTHETIC_OUTPUT
     }
     fn description(&self) -> &str {
         "Return structured JSON output for programmatic consumption. Used by coordinator mode and SDK integrations."

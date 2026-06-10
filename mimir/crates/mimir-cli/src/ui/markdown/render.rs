@@ -116,74 +116,6 @@ struct ListFrame {
 }
 
 #[derive(Debug)]
-struct TableBuilder {
-    alignments: Vec<Alignment>,
-    header: table::Row,
-    rows: Vec<table::Row>,
-    current_row: Option<table::Row>,
-    in_header: bool,
-}
-
-impl TableBuilder {
-    fn new(alignments: Vec<Alignment>) -> Self {
-        Self {
-            alignments,
-            header: table::Row::default(),
-            rows: Vec::new(),
-            current_row: None,
-            in_header: false,
-        }
-    }
-
-    fn start_header(&mut self) {
-        self.in_header = true;
-    }
-
-    fn finish_header(&mut self) {
-        self.finish_row();
-        self.in_header = false;
-    }
-
-    fn start_row(&mut self) {
-        self.current_row = Some(table::Row::default());
-    }
-
-    fn finish_row(&mut self) {
-        let Some(row) = self.current_row.take() else {
-            return;
-        };
-        if self.in_header {
-            self.header = row;
-        } else {
-            self.rows.push(row);
-        }
-    }
-
-    fn push_cell(&mut self, spans: Vec<Span<'static>>) {
-        self.current_row
-            .get_or_insert_with(table::Row::default)
-            .cells
-            .push(table::Cell { spans });
-    }
-
-    fn finish(mut self) -> table::Table {
-        if let Some(row) = self.current_row.take() {
-            if self.in_header {
-                self.header = row;
-            } else {
-                self.rows.push(row);
-            }
-        }
-
-        table::Table {
-            alignments: self.alignments,
-            header: self.header,
-            rows: self.rows,
-        }
-    }
-}
-
-#[derive(Debug)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "markdown parsing tracks independent inline states from pulldown-cmark events"
@@ -201,7 +133,7 @@ struct RenderState {
     heading_level: u8,
     list_stack: Vec<ListFrame>,
     quote_depth: usize,
-    table: Option<TableBuilder>,
+    table: Option<table::TableBuilder>,
 }
 
 impl RenderState {
@@ -362,7 +294,7 @@ impl RenderState {
 
     fn start_table(&mut self, alignments: Vec<Alignment>) {
         self.flush_line();
-        self.table = Some(TableBuilder::new(alignments));
+        self.table = Some(table::TableBuilder::new(alignments));
     }
 
     fn finish_table(&mut self, width: u16) {

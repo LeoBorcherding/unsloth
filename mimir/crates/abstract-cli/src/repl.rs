@@ -12,7 +12,7 @@ use crate::status::StatusLine;
 use crate::theme::Theme;
 use cersei::events::AgentEvent;
 use cersei::Agent;
-use cersei_memory::manager::MemoryManager;
+use cersei_memory::MemoryStack;
 use cersei_types::Role;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -126,7 +126,7 @@ pub async fn run_repl(
     theme: &Theme,
     session_id: &str,
     config: &AppConfig,
-    memory_manager: &MemoryManager,
+    memory_manager: &MemoryStack,
     json_mode: bool,
     running: Arc<AtomicBool>,
     cancel_token: CancellationToken,
@@ -261,7 +261,7 @@ pub async fn run_single_shot(
     theme: &Theme,
     session_id: &str,
     config: &AppConfig,
-    _memory_manager: &MemoryManager,
+    _memory_manager: &MemoryStack,
     json_mode: bool,
     running: Arc<AtomicBool>,
     _cancel_token: CancellationToken,

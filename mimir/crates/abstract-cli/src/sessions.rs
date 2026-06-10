@@ -183,7 +183,7 @@ pub fn last_session_id(config: &AppConfig) -> Option<String> {
 
 /// Show memory status.
 pub fn show_memory(config: &AppConfig) -> anyhow::Result<()> {
-    let mm = cersei_memory::manager::MemoryManager::new(&config.working_dir);
+    let mm = cersei_memory::MemoryStack::new(&config.working_dir);
     let context = mm.build_context();
 
     if context.is_empty() {

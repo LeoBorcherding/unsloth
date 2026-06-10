@@ -255,6 +255,7 @@ mod tests {
                     id: "t1".into(),
                     name: "Read".into(),
                     arguments: serde_json::json!({"file_path": "src/main.rs"}),
+                    provider_data: serde_json::Value::Null,
                 },
             ]),
             Message::tool_result(

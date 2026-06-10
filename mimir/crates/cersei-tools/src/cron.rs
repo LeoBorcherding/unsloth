@@ -3,9 +3,6 @@
 use super::*;
 use serde::{Deserialize, Serialize};
 
-static CRON_REGISTRY: once_cell::sync::Lazy<dashmap::DashMap<String, CronEntry>> =
-    once_cell::sync::Lazy::new(dashmap::DashMap::new);
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CronEntry {
     pub id: String,
@@ -16,12 +13,12 @@ pub struct CronEntry {
     pub run_count: u32,
 }
 
-pub fn list_crons() -> Vec<CronEntry> {
-    CRON_REGISTRY.iter().map(|e| e.value().clone()).collect()
+pub fn list_crons(state: &ToolRuntimeState) -> Vec<CronEntry> {
+    state.list_crons()
 }
 
-pub fn clear_crons() {
-    CRON_REGISTRY.clear();
+pub fn clear_crons(state: &ToolRuntimeState) {
+    state.clear_crons();
 }
 
 // ─── CronCreate ──────────────────────────────────────────────────────────────
@@ -31,7 +28,7 @@ pub struct CronCreateTool;
 #[async_trait]
 impl Tool for CronCreateTool {
     fn name(&self) -> &str {
-        "CronCreate"
+        crate::tool_names::CRON_CREATE
     }
     fn description(&self) -> &str {
         "Schedule a recurring or one-shot prompt to run on a cron schedule."
@@ -54,7 +51,7 @@ impl Tool for CronCreateTool {
         })
     }
 
-    async fn execute(&self, input: Value, _ctx: &ToolContext) -> ToolResult {
+    async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
         #[derive(Deserialize)]
         struct Input {
             schedule: String,
@@ -75,7 +72,7 @@ impl Tool for CronCreateTool {
             last_run: None,
             run_count: 0,
         };
-        CRON_REGISTRY.insert(id.clone(), entry);
+        ctx.tool_runtime.insert_cron(entry);
 
         ToolResult::success(format!(
             "Cron job '{}' created: {} → {}",
@@ -91,7 +88,7 @@ pub struct CronListTool;
 #[async_trait]
 impl Tool for CronListTool {
     fn name(&self) -> &str {
-        "CronList"
+        crate::tool_names::CRON_LIST
     }
     fn description(&self) -> &str {
         "List all scheduled cron jobs."
@@ -107,8 +104,8 @@ impl Tool for CronListTool {
         serde_json::json!({"type": "object", "properties": {}, "required": []})
     }
 
-    async fn execute(&self, _input: Value, _ctx: &ToolContext) -> ToolResult {
-        let entries = list_crons();
+    async fn execute(&self, _input: Value, ctx: &ToolContext) -> ToolResult {
+        let entries = ctx.tool_runtime.list_crons();
         if entries.is_empty() {
             return ToolResult::success("No cron jobs scheduled.");
         }
@@ -132,7 +129,7 @@ pub struct CronDeleteTool;
 #[async_trait]
 impl Tool for CronDeleteTool {
     fn name(&self) -> &str {
-        "CronDelete"
+        crate::tool_names::CRON_DELETE
     }
     fn description(&self) -> &str {
         "Delete a scheduled cron job by ID."
@@ -154,7 +151,7 @@ impl Tool for CronDeleteTool {
         })
     }
 
-    async fn execute(&self, input: Value, _ctx: &ToolContext) -> ToolResult {
+    async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
         #[derive(Deserialize)]
         struct Input {
             id: String,
@@ -165,7 +162,7 @@ impl Tool for CronDeleteTool {
             Err(e) => return ToolResult::error(format!("Invalid input: {}", e)),
         };
 
-        if CRON_REGISTRY.remove(&input.id).is_some() {
+        if ctx.tool_runtime.remove_cron(&input.id).is_some() {
             ToolResult::success(format!("Cron job '{}' deleted.", input.id))
         } else {
             ToolResult::error(format!("Cron job '{}' not found.", input.id))
@@ -182,6 +179,10 @@ mod tests {
         ToolContext {
             working_dir: std::env::temp_dir(),
             session_id: "cron-test".into(),
+            permission_scope_id: "test-scope".into(),
+            permission_grants: crate::permissions::PermissionGrantStore::new(),
+            task_store: crate::tasks::TaskStore::new(),
+            tool_runtime: crate::ToolRuntimeState::new(),
             permissions: Arc::new(AllowAll),
             cost_tracker: Arc::new(CostTracker::new()),
             mcp_manager: None,
@@ -191,7 +192,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_cron_lifecycle() {
-        clear_crons();
+        let ctx = test_ctx();
+        clear_crons(&ctx.tool_runtime);
 
         let create = CronCreateTool;
         let result = create
@@ -200,26 +202,24 @@ mod tests {
                     "schedule": "*/5 * * * *",
                     "prompt": "Run tests"
                 }),
-                &test_ctx(),
+                &ctx,
             )
             .await;
         assert!(!result.is_error);
         assert!(result.content.contains("created"));
 
         let list = CronListTool;
-        let result = list.execute(serde_json::json!({}), &test_ctx()).await;
+        let result = list.execute(serde_json::json!({}), &ctx).await;
         assert!(result.content.contains("Run tests"));
 
-        let entries = list_crons();
+        let entries = list_crons(&ctx.tool_runtime);
         assert_eq!(entries.len(), 1);
         let id = entries[0].id.clone();
 
         let delete = CronDeleteTool;
-        let result = delete
-            .execute(serde_json::json!({"id": id}), &test_ctx())
-            .await;
+        let result = delete.execute(serde_json::json!({"id": id}), &ctx).await;
         assert!(!result.is_error);
 
-        assert!(list_crons().is_empty());
+        assert!(list_crons(&ctx.tool_runtime).is_empty());
     }
 }

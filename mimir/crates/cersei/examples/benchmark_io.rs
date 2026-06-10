@@ -145,6 +145,10 @@ async fn main() -> anyhow::Result<()> {
     let ctx = ToolContext {
         working_dir: tmp.path().to_path_buf(),
         session_id: "bench".to_string(),
+        permission_scope_id: "example-scope".into(),
+        permission_grants: PermissionGrantStore::new(),
+        task_store: TaskStore::new(),
+        tool_runtime: cersei_tools::ToolRuntimeState::new(),
         permissions: Arc::new(AllowAll),
         cost_tracker: Arc::new(CostTracker::new()),
         mcp_manager: None,

@@ -7,11 +7,13 @@ pub(super) async fn load_session_history(
     agent: &Agent,
     event_tx: &mpsc::Sender<AgentEvent>,
 ) -> Result<()> {
-    if !agent.messages.lock().is_empty() {
+    if !agent.conversation.messages.lock().is_empty() {
         return Ok(());
     }
 
-    let (Some(memory), Some(session_id)) = (&agent.memory, &agent.session_id) else {
+    let (Some(memory), Some(session_id)) =
+        (&agent.integrations.memory, &agent.conversation.session_id)
+    else {
         return Ok(());
     };
 
@@ -21,13 +23,13 @@ pub(super) async fn load_session_history(
     }
 
     let count = history.len();
-    agent.messages.lock().extend(history);
+    agent.conversation.messages.lock().extend(history);
     let event = AgentEvent::SessionLoaded {
         session_id: session_id.clone(),
         message_count: count,
     };
     let _ = event_tx.send(event.clone()).await;
-    agent.emit(event);
+    agent.emit(&event);
     Ok(())
 }
 
@@ -35,16 +37,18 @@ pub(super) async fn persist_session_history(
     agent: &Agent,
     event_tx: &mpsc::Sender<AgentEvent>,
 ) -> Result<()> {
-    let (Some(memory), Some(session_id)) = (&agent.memory, &agent.session_id) else {
+    let (Some(memory), Some(session_id)) =
+        (&agent.integrations.memory, &agent.conversation.session_id)
+    else {
         return Ok(());
     };
 
-    let messages = agent.messages.lock().clone();
+    let messages = agent.conversation.messages.lock().clone();
     memory.store(session_id, &messages).await?;
     let event = AgentEvent::SessionSaved {
         session_id: session_id.clone(),
     };
     let _ = event_tx.send(event.clone()).await;
-    agent.emit(event);
+    agent.emit(&event);
     Ok(())
 }

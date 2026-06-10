@@ -9,7 +9,7 @@ pub struct FileEditTool;
 #[async_trait]
 impl Tool for FileEditTool {
     fn name(&self) -> &str {
-        "Edit"
+        crate::tool_names::EDIT
     }
     fn description(&self) -> &str {
         "Perform exact string replacements in files."
@@ -19,6 +19,28 @@ impl Tool for FileEditTool {
     }
     fn category(&self) -> ToolCategory {
         ToolCategory::FileSystem
+    }
+
+    fn permission_targets(
+        &self,
+        input: &Value,
+        _ctx: &ToolContext,
+    ) -> Vec<crate::permissions::PermissionTarget> {
+        input
+            .get("file_path")
+            .and_then(Value::as_str)
+            .map(|path| {
+                vec![crate::permissions::PermissionTarget::path_in_workdir(
+                    path,
+                    crate::permissions::PathAccess::Write,
+                    &_ctx.working_dir,
+                )]
+            })
+            .unwrap_or_else(|| {
+                vec![crate::permissions::PermissionTarget::category(
+                    ToolCategory::FileSystem,
+                )]
+            })
     }
 
     fn input_schema(&self) -> Value {

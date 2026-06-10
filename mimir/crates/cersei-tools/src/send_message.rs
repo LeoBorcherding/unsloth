@@ -3,10 +3,6 @@
 use super::*;
 use serde::Deserialize;
 
-/// Global inbox registry keyed by session_id.
-static INBOX_REGISTRY: once_cell::sync::Lazy<dashmap::DashMap<String, Vec<InboxMessage>>> =
-    once_cell::sync::Lazy::new(dashmap::DashMap::new);
-
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct InboxMessage {
     pub from: String,
@@ -15,19 +11,13 @@ pub struct InboxMessage {
 }
 
 /// Drain all pending messages for a session.
-pub fn drain_inbox(session_id: &str) -> Vec<InboxMessage> {
-    INBOX_REGISTRY
-        .remove(session_id)
-        .map(|(_, v)| v)
-        .unwrap_or_default()
+pub fn drain_inbox(state: &ToolRuntimeState, session_id: &str) -> Vec<InboxMessage> {
+    state.drain_inbox(session_id)
 }
 
 /// Peek at pending messages without consuming them.
-pub fn peek_inbox(session_id: &str) -> Vec<InboxMessage> {
-    INBOX_REGISTRY
-        .get(session_id)
-        .map(|v| v.clone())
-        .unwrap_or_default()
+pub fn peek_inbox(state: &ToolRuntimeState, session_id: &str) -> Vec<InboxMessage> {
+    state.peek_inbox(session_id)
 }
 
 pub struct SendMessageTool;
@@ -35,7 +25,7 @@ pub struct SendMessageTool;
 #[async_trait]
 impl Tool for SendMessageTool {
     fn name(&self) -> &str {
-        "SendMessage"
+        crate::tool_names::SEND_MESSAGE
     }
     fn description(&self) -> &str {
         "Send a message to another agent or session by ID."
@@ -76,10 +66,7 @@ impl Tool for SendMessageTool {
             timestamp: chrono::Utc::now().to_rfc3339(),
         };
 
-        INBOX_REGISTRY
-            .entry(input.to.clone())
-            .or_default()
-            .push(msg);
+        ctx.tool_runtime.push_inbox(&input.to, msg);
 
         ToolResult::success(format!("Message sent to '{}'", input.to))
     }
@@ -94,6 +81,10 @@ mod tests {
         ToolContext {
             working_dir: std::env::temp_dir(),
             session_id: "agent-a".into(),
+            permission_scope_id: "test-scope".into(),
+            permission_grants: crate::permissions::PermissionGrantStore::new(),
+            task_store: crate::tasks::TaskStore::new(),
+            tool_runtime: crate::ToolRuntimeState::new(),
             permissions: Arc::new(AllowAll),
             cost_tracker: Arc::new(CostTracker::new()),
             mcp_manager: None,
@@ -104,19 +95,20 @@ mod tests {
     #[tokio::test]
     async fn test_send_and_receive() {
         let tool = SendMessageTool;
+        let ctx = test_ctx();
         tool.execute(
             serde_json::json!({"to": "agent-b", "content": "Hello B!"}),
-            &test_ctx(),
+            &ctx,
         )
         .await;
 
-        let msgs = peek_inbox("agent-b");
+        let msgs = peek_inbox(&ctx.tool_runtime, "agent-b");
         assert_eq!(msgs.len(), 1);
         assert_eq!(msgs[0].from, "agent-a");
         assert_eq!(msgs[0].content, "Hello B!");
 
-        let drained = drain_inbox("agent-b");
+        let drained = drain_inbox(&ctx.tool_runtime, "agent-b");
         assert_eq!(drained.len(), 1);
-        assert!(peek_inbox("agent-b").is_empty());
+        assert!(peek_inbox(&ctx.tool_runtime, "agent-b").is_empty());
     }
 }

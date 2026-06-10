@@ -10,7 +10,7 @@ use crate::Cli;
 
 use cersei_agent::effort::EffortLevel;
 use cersei_mcp::McpServerConfig;
-use cersei_memory::manager::MemoryManager;
+use cersei_memory::MemoryStack;
 use cersei_tools::permissions::AllowAll;
 use cersei_types::Message;
 use std::sync::atomic::AtomicBool;
@@ -174,7 +174,7 @@ fn detect_proxy(config: &AppConfig) -> Option<String> {
 pub async fn build_agent(
     model_string: &str,
     config: &AppConfig,
-    memory_manager: &MemoryManager,
+    memory_manager: &MemoryStack,
     session_id: &str,
     cancel_token: CancellationToken,
     existing_messages: Option<Vec<Message>>,
@@ -280,8 +280,8 @@ pub async fn build_agent(
     Ok((agent, resolved_model))
 }
 
-fn build_memory_manager(config: &AppConfig) -> anyhow::Result<MemoryManager> {
-    let mut mm = MemoryManager::new(&config.working_dir);
+fn build_memory_manager(config: &AppConfig) -> anyhow::Result<MemoryStack> {
+    let mut mm = MemoryStack::new(&config.working_dir);
 
     #[cfg(feature = "graph")]
     if config.graph_memory {

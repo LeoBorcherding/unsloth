@@ -299,6 +299,7 @@ impl Provider for StubProvider {
                     block_type: "text".into(),
                     id: None,
                     name: None,
+                    provider_data: serde_json::Value::Null,
                 })
                 .await;
             let _ = tx
@@ -457,14 +458,14 @@ async fn axis_3_max_concurrent(steps: &[usize]) -> Vec<ConcurrencyPoint> {
 
 #[cfg(feature = "graph-bench")]
 async fn axis_4_graph_under_load() -> ScalingLatency {
-    use cersei_memory::manager::MemoryManager;
     use cersei_memory::memdir::MemoryType;
+    use cersei_memory::MemoryStack;
 
     async fn measure(n_nodes: usize) -> LatencyStats {
         let tmp = tempfile::tempdir().unwrap();
         let graph_path = tmp.path().join("bench.grafeo");
         let mm = Arc::new(
-            MemoryManager::new(tmp.path())
+            MemoryStack::new(tmp.path())
                 .with_graph(&graph_path)
                 .expect("open graph"),
         );

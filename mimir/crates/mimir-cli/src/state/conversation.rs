@@ -250,11 +250,12 @@ fn assistant_parts_from_message(message: &Message) -> Vec<TurnPart> {
                 id,
                 name,
                 arguments,
+                ..
             } => parts.push(TurnPart::Tool(ToolCall::running(id, name, &arguments))),
             ContentBlock::Image { .. }
             | ContentBlock::RedactedThinking { .. }
             | ContentBlock::Document { .. }
-            | ContentBlock::Opaque => {}
+            | ContentBlock::Unknown { .. } => {}
         }
     }
     parts
@@ -376,6 +377,7 @@ mod tests {
                     id: "tool-1".to_string(),
                     name: "Bash".to_string(),
                     arguments: serde_json::json!({ "command": "echo ok" }),
+                    provider_data: serde_json::Value::Null,
                 },
                 ContentBlock::Text {
                     text: "after".to_string(),

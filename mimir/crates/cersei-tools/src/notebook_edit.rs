@@ -8,7 +8,7 @@ pub struct NotebookEditTool;
 #[async_trait]
 impl Tool for NotebookEditTool {
     fn name(&self) -> &str {
-        "NotebookEdit"
+        crate::tool_names::NOTEBOOK_EDIT
     }
     fn description(&self) -> &str {
         "Edit a Jupyter notebook (.ipynb) cell by index. Can replace cell source or change cell type."
@@ -18,6 +18,28 @@ impl Tool for NotebookEditTool {
     }
     fn category(&self) -> ToolCategory {
         ToolCategory::FileSystem
+    }
+
+    fn permission_targets(
+        &self,
+        input: &Value,
+        ctx: &ToolContext,
+    ) -> Vec<crate::permissions::PermissionTarget> {
+        input
+            .get("file_path")
+            .and_then(Value::as_str)
+            .map(|path| {
+                vec![crate::permissions::PermissionTarget::path_in_workdir(
+                    path,
+                    crate::permissions::PathAccess::Write,
+                    &ctx.working_dir,
+                )]
+            })
+            .unwrap_or_else(|| {
+                vec![crate::permissions::PermissionTarget::category(
+                    ToolCategory::FileSystem,
+                )]
+            })
     }
 
     fn input_schema(&self) -> Value {
@@ -117,6 +139,10 @@ mod tests {
         ToolContext {
             working_dir: std::env::temp_dir(),
             session_id: "nb-test".into(),
+            permission_scope_id: "test-scope".into(),
+            permission_grants: crate::permissions::PermissionGrantStore::new(),
+            task_store: crate::tasks::TaskStore::new(),
+            tool_runtime: crate::ToolRuntimeState::new(),
             permissions: Arc::new(AllowAll),
             cost_tracker: Arc::new(CostTracker::new()),
             mcp_manager: None,

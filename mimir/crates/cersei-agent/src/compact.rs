@@ -163,16 +163,14 @@ pub fn should_context_collapse(tokens_used: u64, context_limit: u64) -> bool {
 fn extract_topic_hint(messages: &[Message]) -> Option<String> {
     for msg in messages {
         for block in msg.content_blocks() {
-            match &block {
-                ContentBlock::ToolCall {
-                    name, arguments, ..
-                } => {
-                    if let Some(path) = arguments.get("file_path").and_then(Value::as_str) {
-                        return Some(path.to_string());
-                    }
-                    return Some(name.clone());
+            if let ContentBlock::ToolCall {
+                name, arguments, ..
+            } = &block
+            {
+                if let Some(path) = arguments.get("file_path").and_then(Value::as_str) {
+                    return Some(path.to_string());
                 }
-                _ => {}
+                return Some(name.clone());
             }
         }
     }
@@ -571,6 +569,7 @@ mod tests {
                 id: format!("call_{i}"),
                 name: "Read".to_string(),
                 arguments: serde_json::json!({ "file_path": format!("src/{i}.rs") }),
+                provider_data: serde_json::Value::Null,
             })
             .collect();
         messages.push(Message::assistant_blocks(tool_calls));

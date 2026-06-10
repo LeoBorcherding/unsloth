@@ -40,6 +40,7 @@ pub mod worktree;
 use async_trait::async_trait;
 use cersei_mcp::McpManager;
 use cersei_types::*;
+use permissions::PermissionTarget;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -68,6 +69,14 @@ pub trait Tool: Send + Sync {
         ToolCategory::Custom
     }
 
+    /// Permission targets affected by this invocation.
+    fn permission_targets(&self, _input: &Value, _ctx: &ToolContext) -> Vec<PermissionTarget> {
+        vec![
+            PermissionTarget::tool(self.name()),
+            PermissionTarget::category(self.category()),
+        ]
+    }
+
     /// Execute the tool with the given JSON input.
     async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult;
 
@@ -91,7 +100,8 @@ pub trait ToolExecute: Send + Sync {
 
 // ─── Permission levels ───────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PermissionLevel {
     None,
     ReadOnly,
@@ -103,7 +113,8 @@ pub enum PermissionLevel {
 
 // ─── Tool categories ─────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ToolCategory {
     FileSystem,
     Shell,
@@ -152,10 +163,61 @@ impl ToolResult {
 pub struct ToolContext {
     pub working_dir: PathBuf,
     pub session_id: String,
+    pub permission_scope_id: String,
     pub permissions: Arc<dyn permissions::PermissionPolicy>,
+    pub permission_grants: permissions::PermissionGrantStore,
+    pub task_store: tasks::TaskStore,
+    pub tool_runtime: ToolRuntimeState,
     pub cost_tracker: Arc<CostTracker>,
     pub mcp_manager: Option<Arc<McpManager>>,
     pub extensions: Extensions,
+}
+
+/// Built-in tool names used in policy and delegation filters.
+pub mod tool_names {
+    pub const READ: &str = "Read";
+    pub const WRITE: &str = "Write";
+    pub const EDIT: &str = "Edit";
+    pub const APPLY_PATCH: &str = "ApplyPatch";
+    pub const GLOB: &str = "Glob";
+    pub const GREP: &str = "Grep";
+    pub const CODE_SEARCH: &str = "CodeSearch";
+    pub const LSP: &str = "LSP";
+    pub const TOOL_SEARCH: &str = "ToolSearch";
+    pub const SKILL: &str = "Skill";
+    pub const NOTEBOOK_EDIT: &str = "NotebookEdit";
+    pub const BASH: &str = "Bash";
+    pub const POWERSHELL: &str = "PowerShell";
+    pub const WEB_FETCH: &str = "WebFetch";
+    pub const WEB_SEARCH: &str = "WebSearch";
+    pub const EXA_SEARCH: &str = "ExaSearch";
+    pub const ENTER_PLAN_MODE: &str = "EnterPlanMode";
+    pub const EXIT_PLAN_MODE: &str = "ExitPlanMode";
+    pub const TODO_WRITE: &str = "TodoWrite";
+    pub const CRON_CREATE: &str = "CronCreate";
+    pub const CRON_LIST: &str = "CronList";
+    pub const CRON_DELETE: &str = "CronDelete";
+    pub const SLEEP: &str = "Sleep";
+    pub const REMOTE_TRIGGER: &str = "RemoteTrigger";
+    pub const SEND_MESSAGE: &str = "SendMessage";
+    pub const ASK_USER: &str = "AskUserQuestion";
+    pub const SYNTHETIC_OUTPUT: &str = "SyntheticOutput";
+    pub const CONFIG: &str = "Config";
+    pub const TASK_CREATE: &str = "TaskCreate";
+    pub const TASK_GET: &str = "TaskGet";
+    pub const TASK_UPDATE: &str = "TaskUpdate";
+    pub const TASK_LIST: &str = "TaskList";
+    pub const TASK_STOP: &str = "TaskStop";
+    pub const TASK_OUTPUT: &str = "TaskOutput";
+    pub const ENTER_WORKTREE: &str = "EnterWorktree";
+    pub const EXIT_WORKTREE: &str = "ExitWorktree";
+    pub const SEND_VM_MESSAGE: &str = "SendVmMessage";
+    pub const RECV_VM_MESSAGE: &str = "RecvVmMessage";
+    pub const SHARED_STATE_GET: &str = "SharedStateGet";
+    pub const SHARED_STATE_SET: &str = "SharedStateSet";
+    pub const SANDBOX_SNAPSHOT: &str = "SandboxSnapshot";
+
+    pub const DIRECT_USER_MESSAGE_TOOLS: &[&str] = &[SEND_MESSAGE, ASK_USER, SYNTHETIC_OUTPUT];
 }
 
 /// Type-map for injecting custom data into the tool context.
@@ -235,7 +297,7 @@ pub fn estimate_cost(model: &str, input_tokens: u64, output_tokens: u64) -> f64 
         + (output_tokens as f64 / 1_000_000.0) * output_per_m
 }
 
-// ─── Shell state (persisted across Bash invocations) ─────────────────────────
+// ─── Runtime state ───────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Default)]
 pub struct ShellState {
@@ -243,24 +305,165 @@ pub struct ShellState {
     pub env_vars: HashMap<String, String>,
 }
 
-static SHELL_STATE_REGISTRY: once_cell::sync::Lazy<
-    dashmap::DashMap<String, Arc<parking_lot::Mutex<ShellState>>>,
-> = once_cell::sync::Lazy::new(dashmap::DashMap::new);
-
-pub fn session_shell_state(session_id: &str) -> Arc<parking_lot::Mutex<ShellState>> {
-    SHELL_STATE_REGISTRY
-        .entry(session_id.to_string())
-        .or_insert_with(|| Arc::new(parking_lot::Mutex::new(ShellState::default())))
-        .clone()
+/// Owned state shared by tools in one agent runtime.
+#[derive(Clone, Default)]
+pub struct ToolRuntimeState {
+    todos: Arc<dashmap::DashMap<String, Vec<todo_write::TodoItem>>>,
+    inboxes: Arc<dashmap::DashMap<String, Vec<send_message::InboxMessage>>>,
+    triggers: Arc<dashmap::DashMap<String, Vec<remote_trigger::TriggerEvent>>>,
+    plan_modes: Arc<dashmap::DashMap<String, bool>>,
+    crons: Arc<dashmap::DashMap<String, cron::CronEntry>>,
+    shell_state: Arc<dashmap::DashMap<String, Arc<parking_lot::Mutex<ShellState>>>>,
+    snapshots:
+        Arc<dashmap::DashMap<String, Arc<parking_lot::Mutex<file_snapshot::SnapshotManager>>>>,
 }
 
-pub fn clear_session_shell_state(session_id: &str) {
-    SHELL_STATE_REGISTRY.remove(session_id);
+impl ToolRuntimeState {
+    /// Creates empty tool runtime state.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Replaces the todo list for a session.
+    pub fn set_todos(&self, session_id: &str, todos: Vec<todo_write::TodoItem>) {
+        self.todos.insert(session_id.to_string(), todos);
+    }
+
+    /// Returns the todo list for a session.
+    #[must_use]
+    pub fn get_todos(&self, session_id: &str) -> Vec<todo_write::TodoItem> {
+        self.todos
+            .get(session_id)
+            .map(|todos| todos.clone())
+            .unwrap_or_default()
+    }
+
+    /// Clears todos for a session.
+    pub fn clear_todos(&self, session_id: &str) {
+        self.todos.remove(session_id);
+    }
+
+    /// Adds an inbox message for a session.
+    pub fn push_inbox(&self, session_id: &str, message: send_message::InboxMessage) {
+        self.inboxes
+            .entry(session_id.to_string())
+            .or_default()
+            .push(message);
+    }
+
+    /// Drains all inbox messages for a session.
+    #[must_use]
+    pub fn drain_inbox(&self, session_id: &str) -> Vec<send_message::InboxMessage> {
+        self.inboxes
+            .remove(session_id)
+            .map(|(_, messages)| messages)
+            .unwrap_or_default()
+    }
+
+    /// Returns pending inbox messages without consuming them.
+    #[must_use]
+    pub fn peek_inbox(&self, session_id: &str) -> Vec<send_message::InboxMessage> {
+        self.inboxes
+            .get(session_id)
+            .map(|messages| messages.clone())
+            .unwrap_or_default()
+    }
+
+    /// Adds a trigger event for a session.
+    pub fn push_trigger(&self, session_id: &str, event: remote_trigger::TriggerEvent) {
+        self.triggers
+            .entry(session_id.to_string())
+            .or_default()
+            .push(event);
+    }
+
+    /// Drains trigger events for a session.
+    #[must_use]
+    pub fn drain_triggers(&self, session_id: &str) -> Vec<remote_trigger::TriggerEvent> {
+        self.triggers
+            .remove(session_id)
+            .map(|(_, events)| events)
+            .unwrap_or_default()
+    }
+
+    /// Sets plan-mode state for a session.
+    pub fn set_plan_mode(&self, session_id: &str, active: bool) {
+        if active {
+            self.plan_modes.insert(session_id.to_string(), true);
+        } else {
+            self.plan_modes.remove(session_id);
+        }
+    }
+
+    /// Returns whether plan mode is active for a session.
+    #[must_use]
+    pub fn is_plan_mode(&self, session_id: &str) -> bool {
+        self.plan_modes
+            .get(session_id)
+            .is_some_and(|active| *active)
+    }
+
+    /// Inserts a cron entry.
+    pub fn insert_cron(&self, entry: cron::CronEntry) {
+        self.crons.insert(entry.id.clone(), entry);
+    }
+
+    /// Lists all cron entries in this runtime.
+    #[must_use]
+    pub fn list_crons(&self) -> Vec<cron::CronEntry> {
+        self.crons
+            .iter()
+            .map(|entry| entry.value().clone())
+            .collect()
+    }
+
+    /// Removes a cron entry.
+    #[must_use]
+    pub fn remove_cron(&self, id: &str) -> Option<cron::CronEntry> {
+        self.crons.remove(id).map(|(_, entry)| entry)
+    }
+
+    /// Clears all cron entries.
+    pub fn clear_crons(&self) {
+        self.crons.clear();
+    }
+
+    /// Returns shell state for a session.
+    #[must_use]
+    pub fn session_shell_state(&self, session_id: &str) -> Arc<parking_lot::Mutex<ShellState>> {
+        self.shell_state
+            .entry(session_id.to_string())
+            .or_insert_with(|| Arc::new(parking_lot::Mutex::new(ShellState::default())))
+            .clone()
+    }
+
+    /// Clears shell state for a session.
+    pub fn clear_session_shell_state(&self, session_id: &str) {
+        self.shell_state.remove(session_id);
+    }
+
+    /// Returns snapshot state for a session.
+    #[must_use]
+    pub fn session_snapshots(
+        &self,
+        session_id: &str,
+    ) -> Arc<parking_lot::Mutex<file_snapshot::SnapshotManager>> {
+        self.snapshots
+            .entry(session_id.to_string())
+            .or_insert_with(|| {
+                Arc::new(parking_lot::Mutex::new(
+                    file_snapshot::SnapshotManager::new(),
+                ))
+            })
+            .clone()
+    }
 }
 
 // ─── Built-in tool sets ──────────────────────────────────────────────────────
 
 /// All built-in tools (35 tools).
+#[must_use]
 pub fn all() -> Vec<Box<dyn Tool>> {
     let mut tools: Vec<Box<dyn Tool>> = Vec::new();
     tools.extend(filesystem());
@@ -276,6 +479,7 @@ pub fn all() -> Vec<Box<dyn Tool>> {
 }
 
 /// All coding-oriented tools (filesystem + shell + web).
+#[must_use]
 pub fn coding() -> Vec<Box<dyn Tool>> {
     let mut tools: Vec<Box<dyn Tool>> = Vec::new();
     tools.extend(filesystem());
@@ -284,7 +488,8 @@ pub fn coding() -> Vec<Box<dyn Tool>> {
     tools
 }
 
-/// File system tools: Read, Write, Edit, Glob, Grep, NotebookEdit.
+/// File system tools: `Read`, `Write`, `Edit`, `Glob`, `Grep`, `NotebookEdit`.
+#[must_use]
 pub fn filesystem() -> Vec<Box<dyn Tool>> {
     vec![
         Box::new(file_read::FileReadTool),
@@ -298,7 +503,8 @@ pub fn filesystem() -> Vec<Box<dyn Tool>> {
     ]
 }
 
-/// Shell tools: Bash, PowerShell.
+/// Shell tools: `Bash`, `PowerShell`.
+#[must_use]
 pub fn shell() -> Vec<Box<dyn Tool>> {
     vec![
         Box::new(bash::BashTool),
@@ -306,7 +512,8 @@ pub fn shell() -> Vec<Box<dyn Tool>> {
     ]
 }
 
-/// Web tools: WebFetch, WebSearch, ExaSearch.
+/// Web tools: `WebFetch`, `WebSearch`, `ExaSearch`.
+#[must_use]
 pub fn web() -> Vec<Box<dyn Tool>> {
     vec![
         Box::new(web_fetch::WebFetchTool),
@@ -315,7 +522,8 @@ pub fn web() -> Vec<Box<dyn Tool>> {
     ]
 }
 
-/// Planning tools: EnterPlanMode, ExitPlanMode, TodoWrite.
+/// Planning tools: `EnterPlanMode`, `ExitPlanMode`, `TodoWrite`.
+#[must_use]
 pub fn planning() -> Vec<Box<dyn Tool>> {
     vec![
         Box::new(plan_mode::EnterPlanModeTool),
@@ -324,7 +532,8 @@ pub fn planning() -> Vec<Box<dyn Tool>> {
     ]
 }
 
-/// Scheduling tools: Cron (Create/List/Delete), Sleep, RemoteTrigger.
+/// Scheduling tools: cron create/list/delete, `Sleep`, `RemoteTrigger`.
+#[must_use]
 pub fn scheduling() -> Vec<Box<dyn Tool>> {
     vec![
         Box::new(cron::CronCreateTool),
@@ -335,7 +544,8 @@ pub fn scheduling() -> Vec<Box<dyn Tool>> {
     ]
 }
 
-/// Orchestration tools: SendMessage, Tasks, Worktree.
+/// Orchestration tools: `SendMessage`, task tools, worktree tools.
+#[must_use]
 pub fn orchestration() -> Vec<Box<dyn Tool>> {
     vec![
         Box::new(send_message::SendMessageTool),
@@ -351,6 +561,7 @@ pub fn orchestration() -> Vec<Box<dyn Tool>> {
 }
 
 /// No tools (for pure chat agents).
+#[must_use]
 pub fn none() -> Vec<Box<dyn Tool>> {
     vec![]
 }

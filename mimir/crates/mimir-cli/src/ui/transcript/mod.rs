@@ -90,7 +90,7 @@ impl TranscriptRenderCache {
     }
 
     fn latest_assistant_lines(&mut self, app: &App, width: u16) -> Arc<[Line<'static>]> {
-        if app.state.is_streaming && !app.state.streaming_parts.is_empty() {
+        if app.state.view.is_streaming && !app.state.transcript.streaming_parts.is_empty() {
             return shared_lines(latest_assistant_streaming_lines(app, width, self));
         }
 
@@ -138,7 +138,11 @@ impl TranscriptRenderCache {
             return streaming.lines.clone();
         }
 
-        let lines = shared_lines(render_parts(&app.state.streaming_parts, width, output_mode));
+        let lines = shared_lines(render_parts(
+            &app.state.transcript.streaming_parts,
+            width,
+            output_mode,
+        ));
         *slot = Some(CachedTranscriptLines {
             key,
             lines: lines.clone(),
@@ -191,7 +195,7 @@ fn normal_transcript_lines(
 ) -> Arc<[Line<'static>]> {
     let committed = cache.committed_lines(app, width);
 
-    if !app.state.is_streaming {
+    if !app.state.view.is_streaming {
         return committed;
     }
 
@@ -205,7 +209,7 @@ fn normal_transcript_lines(
 fn committed_turn_lines(app: &App, width: u16, output_mode: ToolOutputMode) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
 
-    for turn in &app.state.turns {
+    for turn in &app.state.transcript.turns {
         lines.extend(turn_lines_with_mode(turn, width, output_mode));
         lines.push(Line::default());
     }
@@ -246,6 +250,7 @@ fn latest_assistant_transcript_lines(app: &App, width: u16) -> Vec<Line<'static>
 
     if let Some(turn) = app
         .state
+        .transcript
         .turns
         .iter()
         .rev()
@@ -294,7 +299,7 @@ fn full_session_transcript_lines(
     lines.push(Line::default());
 
     lines.extend(cache.committed_full_lines(app, width).iter().cloned());
-    if app.state.is_streaming {
+    if app.state.view.is_streaming {
         lines.extend(
             cache
                 .streaming_lines(app, width, ToolOutputMode::Full)

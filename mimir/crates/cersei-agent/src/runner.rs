@@ -33,11 +33,11 @@ pub async fn run_agent(agent: &Agent, prompt: &str) -> Result<AgentOutput> {
 
     match result {
         Ok(output) => {
-            agent.emit(AgentEvent::Complete(output.clone()));
+            agent.emit(&AgentEvent::Complete(output.clone()));
             Ok(output)
         }
         Err(error) => {
-            agent.emit(AgentEvent::Error(error.to_string()));
+            agent.emit(&AgentEvent::Error(error.to_string()));
             Err(error)
         }
     }
@@ -58,7 +58,11 @@ pub async fn run_agent_streaming(
     let _active_run = ActiveRunGuard { agent };
     history::load_session_history(agent, &event_tx).await?;
 
-    agent.messages.lock().push(Message::user(prompt));
+    agent
+        .conversation
+        .messages
+        .lock()
+        .push(Message::user(prompt));
     let mut guidance = GuidanceQueue::new();
     if guidance::is_analysis_prompt(prompt) {
         guidance.push_analysis_hint();
@@ -73,25 +77,25 @@ pub async fn run_agent_streaming(
 
     loop {
         turn = turn.saturating_add(1);
-        if turn > agent.max_turns {
+        if turn > agent.model.max_turns {
             break;
         }
 
         handle_control_messages(&mut control_rx, &run_cancel)?;
-        if agent.cancel_token.is_cancelled() || run_cancel.is_cancelled() {
+        if agent.runtime.cancel_token.is_cancelled() || run_cancel.is_cancelled() {
             return Err(CerseiError::Cancelled);
         }
 
         emit_turn_start(agent, &event_tx, turn).await;
         {
-            let mut messages = agent.messages.lock();
-            apply_tool_result_budget(&mut messages, agent.tool_result_budget);
+            let mut messages = agent.conversation.messages.lock();
+            apply_tool_result_budget(&mut messages, agent.runtime.tool_result_budget);
         }
 
         let request_bundle = request::build_completion_request(
             agent,
             turn,
-            agent.messages.lock().clone(),
+            agent.conversation.messages.lock().clone(),
             &mut guidance,
         );
         emit_model_request_start(agent, &event_tx, turn, request_bundle.message_count).await;
@@ -117,14 +121,23 @@ pub async fn run_agent_streaming(
         .await?;
         last_stop_reason = response.stop_reason.clone();
 
-        agent.cumulative_usage.lock().merge(&response.usage);
         agent
+            .conversation
+            .cumulative_usage
+            .lock()
+            .merge(&response.usage);
+        agent
+            .runtime
             .cost_tracker
             .add_with_model(&response.usage, &request_bundle.model);
 
-        let cumulative = agent.cumulative_usage.lock().clone();
+        let cumulative = agent.conversation.cumulative_usage.lock().clone();
         emit_cost_update(agent, &event_tx, &response.usage, &cumulative).await;
-        agent.messages.lock().push(response.message.clone());
+        agent
+            .conversation
+            .messages
+            .lock()
+            .push(response.message.clone());
 
         run_post_model_hooks(agent, turn, &cumulative).await?;
         run_turns_elapsed_hooks(agent, turn, &cumulative).await;
@@ -187,6 +200,7 @@ pub async fn run_agent_streaming(
     history::persist_session_history(agent, &event_tx).await?;
 
     let last_message = agent
+        .conversation
         .messages
         .lock()
         .iter()
@@ -197,13 +211,13 @@ pub async fn run_agent_streaming(
 
     let output = AgentOutput {
         message: last_message,
-        usage: agent.cumulative_usage.lock().clone(),
+        usage: agent.conversation.cumulative_usage.lock().clone(),
         stop_reason: last_stop_reason,
         turns: turn,
         tool_calls,
     };
 
-    for reporter in &agent.reporters {
+    for reporter in &agent.integrations.reporters {
         reporter.on_complete(&output).await;
     }
 
@@ -212,7 +226,7 @@ pub async fn run_agent_streaming(
 
 fn install_active_run_cancel(agent: &Agent) -> Result<CancellationToken> {
     let run_cancel = CancellationToken::new();
-    let mut active_run_cancel = agent.active_run_cancel.lock();
+    let mut active_run_cancel = agent.runtime.active_run_cancel.lock();
     if active_run_cancel.is_some() {
         return Err(CerseiError::AlreadyRunning);
     }
@@ -226,7 +240,7 @@ struct ActiveRunGuard<'a> {
 
 impl Drop for ActiveRunGuard<'_> {
     fn drop(&mut self) {
-        self.agent.active_run_cancel.lock().take();
+        self.agent.runtime.active_run_cancel.lock().take();
     }
 }
 
@@ -248,7 +262,7 @@ fn handle_control_messages(
 async fn emit_turn_start(agent: &Agent, event_tx: &mpsc::Sender<AgentEvent>, turn: u32) {
     let event = AgentEvent::TurnStart { turn };
     let _ = event_tx.send(event.clone()).await;
-    agent.emit(event);
+    agent.emit(&event);
 }
 
 async fn emit_model_request_start(
@@ -263,7 +277,7 @@ async fn emit_model_request_start(
         token_estimate: 0,
     };
     let _ = event_tx.send(event.clone()).await;
-    agent.emit(event);
+    agent.emit(&event);
 }
 
 async fn emit_model_response_start(
@@ -277,7 +291,7 @@ async fn emit_model_response_start(
         model: model.to_string(),
     };
     let _ = event_tx.send(event.clone()).await;
-    agent.emit(event);
+    agent.emit(&event);
 }
 
 async fn emit_cost_update(
@@ -293,7 +307,7 @@ async fn emit_cost_update(
         output_tokens: cumulative.output_tokens,
     };
     let _ = event_tx.send(event.clone()).await;
-    agent.emit(event);
+    agent.emit(&event);
 }
 
 async fn emit_turn_complete(
@@ -309,13 +323,13 @@ async fn emit_turn_complete(
         usage: usage.clone(),
     };
     let _ = event_tx.send(event.clone()).await;
-    agent.emit(event);
+    agent.emit(&event);
 }
 
 async fn emit_status(agent: &Agent, event_tx: &mpsc::Sender<AgentEvent>, status: &str) {
     let event = AgentEvent::Status(status.to_string());
     let _ = event_tx.send(event.clone()).await;
-    agent.emit(event);
+    agent.emit(&event);
 }
 
 async fn run_post_model_hooks(agent: &Agent, turn: u32, cumulative: &Usage) -> Result<()> {
@@ -327,9 +341,9 @@ async fn run_post_model_hooks(agent: &Agent, turn: u32, cumulative: &Usage) -> R
         tool_is_error: None,
         turn,
         cumulative_cost_usd: cumulative.cost_usd.unwrap_or(0.0),
-        message_count: agent.messages.lock().len(),
+        message_count: agent.conversation.messages.lock().len(),
     };
-    match cersei_hooks::run_hooks(&agent.hooks, &hook_ctx).await {
+    match cersei_hooks::run_hooks(&agent.integrations.hooks, &hook_ctx).await {
         HookAction::Block(reason) => {
             Err(CerseiError::Provider(format!("Blocked by hook: {reason}")))
         }
@@ -338,7 +352,7 @@ async fn run_post_model_hooks(agent: &Agent, turn: u32, cumulative: &Usage) -> R
 }
 
 async fn run_turns_elapsed_hooks(agent: &Agent, turn: u32, cumulative: &Usage) {
-    if turn == 0 || !turn.is_multiple_of(agent.turns_elapsed_cadence) {
+    if turn == 0 || !turn.is_multiple_of(agent.runtime.turns_elapsed_cadence) {
         return;
     }
 
@@ -350,9 +364,9 @@ async fn run_turns_elapsed_hooks(agent: &Agent, turn: u32, cumulative: &Usage) {
         tool_is_error: None,
         turn,
         cumulative_cost_usd: cumulative.cost_usd.unwrap_or(0.0),
-        message_count: agent.messages.lock().len(),
+        message_count: agent.conversation.messages.lock().len(),
     };
-    let _ = cersei_hooks::run_hooks(&agent.hooks, &cadence_ctx).await;
+    let _ = cersei_hooks::run_hooks(&agent.integrations.hooks, &cadence_ctx).await;
 }
 
 #[cfg(test)]
@@ -480,6 +494,7 @@ mod tests {
                     block_type: "text".to_string(),
                     id: None,
                     name: None,
+                    provider_data: serde_json::Value::Null,
                 })
                 .await;
             let _ = tx

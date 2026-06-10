@@ -117,6 +117,7 @@ impl Provider for SimulatedClaude {
                             block_type: "thinking".into(),
                             id: None,
                             name: None,
+                            provider_data: serde_json::Value::Null,
                         })
                         .await;
                     let _ = tx
@@ -133,6 +134,7 @@ impl Provider for SimulatedClaude {
                             block_type: "text".into(),
                             id: None,
                             name: None,
+                            provider_data: serde_json::Value::Null,
                         })
                         .await;
                     let _ = tx
@@ -150,6 +152,7 @@ impl Provider for SimulatedClaude {
                             block_type: "tool_use".into(),
                             id: None,
                             name: None,
+                            provider_data: serde_json::Value::Null,
                         })
                         .await;
                     let _ = tx
@@ -186,6 +189,7 @@ impl Provider for SimulatedClaude {
                             block_type: "text".into(),
                             id: None,
                             name: None,
+                            provider_data: serde_json::Value::Null,
                         })
                         .await;
                     let _ = tx
@@ -202,6 +206,7 @@ impl Provider for SimulatedClaude {
                             block_type: "tool_use".into(),
                             id: None,
                             name: None,
+                            provider_data: serde_json::Value::Null,
                         })
                         .await;
                     let _ = tx
@@ -238,6 +243,7 @@ impl Provider for SimulatedClaude {
                             block_type: "thinking".into(),
                             id: None,
                             name: None,
+                            provider_data: serde_json::Value::Null,
                         })
                         .await;
                     let _ = tx
@@ -255,6 +261,7 @@ impl Provider for SimulatedClaude {
                             block_type: "text".into(),
                             id: None,
                             name: None,
+                            provider_data: serde_json::Value::Null,
                         })
                         .await;
                     let response = "Based on my analysis of the project:\n\n\

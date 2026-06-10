@@ -12,6 +12,7 @@ pub struct StreamAccumulator {
     block_types: HashMap<usize, String>,
     tool_call_ids: HashMap<usize, String>,
     tool_call_names: HashMap<usize, String>,
+    provider_data: HashMap<usize, serde_json::Value>,
     stop_reason: Option<StopReason>,
     usage: Usage,
     model: Option<String>,
@@ -28,6 +29,7 @@ impl StreamAccumulator {
             block_types: HashMap::new(),
             tool_call_ids: HashMap::new(),
             tool_call_names: HashMap::new(),
+            provider_data: HashMap::new(),
             stop_reason: None,
             usage: Usage::default(),
             model: None,
@@ -46,8 +48,12 @@ impl StreamAccumulator {
                 block_type,
                 id,
                 name,
+                provider_data,
             } => {
                 self.block_types.insert(index, block_type);
+                if !provider_data.is_null() {
+                    self.provider_data.insert(index, provider_data);
+                }
                 if let Some(id) = id {
                     self.tool_call_ids.insert(index, id);
                 }
@@ -87,6 +93,10 @@ impl StreamAccumulator {
                             id: self.tool_call_ids.remove(&index).unwrap_or_default(),
                             name: self.tool_call_names.remove(&index).unwrap_or_default(),
                             arguments,
+                            provider_data: self
+                                .provider_data
+                                .remove(&index)
+                                .unwrap_or(serde_json::Value::Null),
                         }
                     }
                     "thinking" => ContentBlock::Thinking {
@@ -155,5 +165,45 @@ impl StreamAccumulator {
 impl Default for StreamAccumulator {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_call_block_preserves_provider_data() {
+        let mut accumulator = StreamAccumulator::new();
+        accumulator.process_event(StreamEvent::ContentBlockStart {
+            index: 0,
+            block_type: "tool_use".into(),
+            id: Some("gemini-tool-0".into()),
+            name: Some("Read".into()),
+            provider_data: serde_json::json!({
+                "gemini": {
+                    "functionCallId": "fc-1",
+                    "thoughtSignature": "sig-1"
+                }
+            }),
+        });
+        accumulator.process_event(StreamEvent::InputJsonDelta {
+            index: 0,
+            partial_json: "{}".into(),
+        });
+        accumulator.process_event(StreamEvent::ContentBlockStop { index: 0 });
+
+        let response = accumulator.into_response().unwrap();
+        let MessageContent::Blocks(blocks) = response.message.content().unwrap() else {
+            panic!("expected block content");
+        };
+        let ContentBlock::ToolCall {
+            id, provider_data, ..
+        } = &blocks[0]
+        else {
+            panic!("expected tool call");
+        };
+        assert_eq!(id, "gemini-tool-0");
+        assert_eq!(provider_data["gemini"]["functionCallId"], "fc-1");
     }
 }

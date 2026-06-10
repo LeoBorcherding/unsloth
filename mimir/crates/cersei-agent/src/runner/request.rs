@@ -29,11 +29,12 @@ pub(super) fn build_completion_request(
 ) -> CompletionRequestBundle {
     let model = agent
         .model
+        .model
         .clone()
         .unwrap_or_else(|| "claude-sonnet-4-6".to_string());
 
     let mut options = ProviderOptions::default();
-    if let Some(budget) = agent.thinking_budget {
+    if let Some(budget) = agent.model.thinking_budget {
         options.set("thinking_budget", budget);
     }
 
@@ -51,8 +52,8 @@ pub(super) fn build_completion_request(
             messages,
             system,
             tools: tool_defs,
-            max_tokens: agent.max_tokens,
-            temperature: agent.temperature,
+            max_tokens: agent.model.max_tokens,
+            temperature: agent.model.temperature,
             stop_sequences: Vec::new(),
             options,
         },
@@ -73,7 +74,7 @@ pub(super) async fn open_stream_with_retry(
     loop {
         let complete_result = tokio::select! {
             result = agent.provider.complete(request.clone()) => result,
-            () = agent.cancel_token.cancelled() => return Err(CerseiError::Cancelled),
+            () = agent.runtime.cancel_token.cancelled() => return Err(CerseiError::Cancelled),
             () = run_cancel.cancelled() => return Err(CerseiError::Cancelled),
             control = control_rx.recv() => {
                 return handle_control_closed_or_cancelled(control, run_cancel);
@@ -98,13 +99,13 @@ pub(super) async fn open_stream_with_retry(
                     ),
                 )
                 .await;
-                agent.emit(AgentEvent::Status(format!(
+                agent.emit(&AgentEvent::Status(format!(
                     "Retrying in {:.1}s ({retry_count}/{PROVIDER_MAX_RETRIES})",
                     delay.as_secs_f64()
                 )));
                 tokio::select! {
                     () = tokio::time::sleep(delay) => {}
-                    () = agent.cancel_token.cancelled() => return Err(CerseiError::Cancelled),
+                    () = agent.runtime.cancel_token.cancelled() => return Err(CerseiError::Cancelled),
                     () = run_cancel.cancelled() => return Err(CerseiError::Cancelled),
                     control = control_rx.recv() => {
                         handle_control_closed_or_cancelled(control, run_cancel)?;
@@ -145,12 +146,12 @@ pub(super) async fn collect_stream_response(
                     StreamEvent::TextDelta { text, .. } => {
                         let event = AgentEvent::TextDelta(text.clone());
                         let _ = event_tx.send(event.clone()).await;
-                        agent.emit(event);
+                        agent.emit(&event);
                     }
                     StreamEvent::ThinkingDelta { thinking, .. } => {
                         let event = AgentEvent::ThinkingDelta(thinking.clone());
                         let _ = event_tx.send(event.clone()).await;
-                        agent.emit(event);
+                        agent.emit(&event);
                     }
                     StreamEvent::Error { message } => {
                         return Err(CerseiError::Provider(message.clone()));
@@ -165,7 +166,7 @@ pub(super) async fn collect_stream_response(
                 }
                 accumulator.process_event(event);
             }
-            () = agent.cancel_token.cancelled() => {
+            () = agent.runtime.cancel_token.cancelled() => {
                 return Err(CerseiError::Cancelled);
             }
             () = run_cancel.cancelled() => {
@@ -190,12 +191,12 @@ pub(super) async fn collect_stream_response(
 }
 
 pub(super) async fn compact_if_needed(agent: &Agent, event_tx: &mpsc::Sender<AgentEvent>) {
-    if !agent.auto_compact {
+    if !agent.runtime.auto_compact {
         return;
     }
 
-    let model_name = agent.model.as_deref().unwrap_or("claude-sonnet-4-6");
-    let tokens_used = compact::estimate_messages_tokens(&agent.messages.lock());
+    let model_name = agent.model.model.as_deref().unwrap_or("claude-sonnet-4-6");
+    let tokens_used = compact::estimate_messages_tokens(&agent.conversation.messages.lock());
     let context_window = compact::context_window_for_model(model_name);
     #[expect(
         clippy::cast_precision_loss,
@@ -218,14 +219,14 @@ pub(super) async fn compact_if_needed(agent: &Agent, event_tx: &mpsc::Sender<Age
             state,
         };
         let _ = event_tx.send(event.clone()).await;
-        agent.emit(event);
+        agent.emit(&event);
     }
 
-    if !should_compact_at_threshold(tokens_used, context_window, agent.compact_threshold) {
+    if !should_compact_at_threshold(tokens_used, context_window, agent.runtime.compact_threshold) {
         return;
     }
 
-    let msgs_snapshot = agent.messages.lock().clone();
+    let msgs_snapshot = agent.conversation.messages.lock().clone();
     let model_name_owned = model_name.to_string();
     match compact::compact_conversation(
         agent.provider.as_ref(),
@@ -238,7 +239,7 @@ pub(super) async fn compact_if_needed(agent: &Agent, event_tx: &mpsc::Sender<Age
     {
         Ok(result) if !result.summary.is_empty() => {
             let (before, after) = {
-                let mut msgs = agent.messages.lock();
+                let mut msgs = agent.conversation.messages.lock();
                 let before = msgs.len();
                 let split_idx =
                     compact::recent_messages_start(&msgs, compact::KEEP_RECENT_MESSAGES);
@@ -254,7 +255,7 @@ pub(super) async fn compact_if_needed(agent: &Agent, event_tx: &mpsc::Sender<Age
         }
         Ok(_) | Err(_) => {
             let (before, after, freed) = {
-                let mut msgs = agent.messages.lock();
+                let mut msgs = agent.conversation.messages.lock();
                 let before = msgs.len();
                 let (compacted, freed) = compact::snip_compact(
                     std::mem::take(&mut *msgs),
@@ -276,8 +277,15 @@ fn system_prompt_for_turn(agent: &Agent, turn: u32) -> Option<String> {
         return base_system;
     }
 
-    let session_id = agent.session_id.as_deref().unwrap_or("default");
-    let incomplete = cersei_tools::todo_write::get_todos(session_id)
+    let session_id = agent
+        .conversation
+        .session_id
+        .as_deref()
+        .unwrap_or("default");
+    let incomplete = agent
+        .runtime
+        .tool_runtime
+        .get_todos(session_id)
         .iter()
         .filter(|todo| todo.status != cersei_tools::todo_write::TodoStatus::Completed)
         .count();
@@ -297,7 +305,10 @@ fn system_prompt_for_turn(agent: &Agent, turn: u32) -> Option<String> {
 }
 
 fn base_system_prompt(agent: &Agent) -> Option<String> {
-    match (&agent.system_prompt, &agent.append_system_prompt) {
+    match (
+        &agent.prompts.system_prompt,
+        &agent.prompts.append_system_prompt,
+    ) {
         (Some(system), Some(append)) if !append.is_empty() => Some(format!("{system}\n\n{append}")),
         (Some(system), _) => Some(system.clone()),
         (None, Some(append)) if !append.is_empty() => Some(append.clone()),
@@ -320,7 +331,7 @@ fn should_compact_at_threshold(tokens_used: u64, context_limit: u64, threshold: 
 async fn send_status(agent: &Agent, event_tx: &mpsc::Sender<AgentEvent>, status: String) {
     let event = AgentEvent::Status(status);
     let _ = event_tx.send(event.clone()).await;
-    agent.emit(event);
+    agent.emit(&event);
 }
 
 fn provider_retry_delay(retry_count: u32) -> Duration {

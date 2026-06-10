@@ -43,7 +43,7 @@ async fn build_system_prompt(
     session: &SessionConfig,
     tools: &[Box<dyn cersei::tools::Tool>],
 ) -> String {
-    let memory = cersei::memory::manager::MemoryManager::new(&session.cwd);
+    let memory = cersei::memory::MemoryStack::new(&session.cwd);
     let memory_content = memory.build_context();
     let tools_available = tools
         .iter()

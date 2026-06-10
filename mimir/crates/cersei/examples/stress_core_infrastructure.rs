@@ -206,6 +206,7 @@ fn main() {
                     id: format!("t{}", i),
                     name: "Read".into(),
                     arguments: serde_json::json!({"file_path": format!("src/mod_{}.rs", i)}),
+                    provider_data: serde_json::Value::Null,
                 },
             ]));
             messages.push(Message::tool_result(

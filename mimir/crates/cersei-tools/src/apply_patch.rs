@@ -9,7 +9,7 @@ pub struct ApplyPatchTool;
 #[async_trait]
 impl Tool for ApplyPatchTool {
     fn name(&self) -> &str {
-        "ApplyPatch"
+        crate::tool_names::APPLY_PATCH
     }
 
     fn description(&self) -> &str {
@@ -23,6 +23,35 @@ impl Tool for ApplyPatchTool {
     }
     fn category(&self) -> ToolCategory {
         ToolCategory::FileSystem
+    }
+
+    fn permission_targets(
+        &self,
+        input: &Value,
+        ctx: &ToolContext,
+    ) -> Vec<crate::permissions::PermissionTarget> {
+        let Some(patch) = input.get("patch").and_then(Value::as_str) else {
+            return vec![crate::permissions::PermissionTarget::category(
+                ToolCategory::FileSystem,
+            )];
+        };
+
+        let mut targets = patch_target_paths(patch, &ctx.working_dir)
+            .into_iter()
+            .map(|path| {
+                crate::permissions::PermissionTarget::path_in_workdir(
+                    path.display().to_string(),
+                    crate::permissions::PathAccess::Write,
+                    &ctx.working_dir,
+                )
+            })
+            .collect::<Vec<_>>();
+        if targets.is_empty() {
+            targets.push(crate::permissions::PermissionTarget::category(
+                ToolCategory::FileSystem,
+            ));
+        }
+        targets
     }
 
     fn input_schema(&self) -> Value {
@@ -68,6 +97,29 @@ impl Tool for ApplyPatchTool {
             Err(e) => ToolResult::error(format!("Failed to apply patch: {e}")),
         }
     }
+}
+
+fn patch_target_paths(patch: &str, working_dir: &std::path::Path) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for line in patch.lines() {
+        let Some(rest) = line.strip_prefix("+++ ") else {
+            continue;
+        };
+        let target = rest.split_whitespace().next().unwrap_or_default();
+        if target == "/dev/null" || target.is_empty() {
+            continue;
+        }
+        let target = target.strip_prefix("b/").unwrap_or(target);
+        let path = PathBuf::from(target);
+        if path.is_absolute() {
+            paths.push(path);
+        } else {
+            paths.push(working_dir.join(path));
+        }
+    }
+    paths.sort();
+    paths.dedup();
+    paths
 }
 
 /// Apply a unified diff patch. Returns list of modified files.
@@ -197,7 +249,7 @@ fn apply_hunks(
         for line in &hunk.lines {
             if let Some(content) = line.strip_prefix('+') {
                 new_lines.push(content.to_string());
-            } else if let Some(_) = line.strip_prefix('-') {
+            } else if line.strip_prefix('-').is_some() {
                 old_removed += 1;
             } else if let Some(content) = line.strip_prefix(' ') {
                 new_lines.push(content.to_string());

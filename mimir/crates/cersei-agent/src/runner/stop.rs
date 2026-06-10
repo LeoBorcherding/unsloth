@@ -130,7 +130,7 @@ impl StopPolicy {
         tool_calls: &[ToolCallRecord],
         turn: u32,
     ) -> bool {
-        agent.benchmark_mode
+        agent.runtime.benchmark_mode
             && !self.completion_verified
             && turn >= 3
             && !tool_calls
@@ -148,7 +148,7 @@ impl StopPolicy {
         event_tx: &mpsc::Sender<AgentEvent>,
         guidance: &mut GuidanceQueue,
     ) -> Option<StopDecision> {
-        if !agent.benchmark_mode
+        if !agent.runtime.benchmark_mode
             || self.benchmark_retries >= BENCHMARK_MAX_RETRIES
             || !mentions_verification_command(prompt)
         {
@@ -308,7 +308,7 @@ fn mentions_verification_command(prompt: &str) -> bool {
 async fn send_status(agent: &Agent, event_tx: &mpsc::Sender<AgentEvent>, status: &str) {
     let event = AgentEvent::Status(status.to_string());
     let _ = event_tx.send(event.clone()).await;
-    agent.emit(event);
+    agent.emit(&event);
 }
 
 #[cfg(test)]

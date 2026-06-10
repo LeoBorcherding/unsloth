@@ -112,7 +112,7 @@ struct Input {
 #[async_trait]
 impl Tool for ExaSearchTool {
     fn name(&self) -> &str {
-        "ExaSearch"
+        crate::tool_names::EXA_SEARCH
     }
 
     fn description(&self) -> &str {
@@ -556,6 +556,10 @@ mod tests {
         let ctx = ToolContext {
             working_dir: std::path::PathBuf::from("/tmp"),
             session_id: "test".to_string(),
+            permission_scope_id: "test-scope".into(),
+            permission_grants: crate::permissions::PermissionGrantStore::new(),
+            task_store: crate::tasks::TaskStore::new(),
+            tool_runtime: crate::ToolRuntimeState::new(),
             permissions: std::sync::Arc::new(crate::permissions::AllowAll),
             cost_tracker: std::sync::Arc::new(CostTracker::new()),
             mcp_manager: None,

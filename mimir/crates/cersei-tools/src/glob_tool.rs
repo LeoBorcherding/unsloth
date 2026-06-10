@@ -9,7 +9,7 @@ pub struct GlobTool;
 #[async_trait]
 impl Tool for GlobTool {
     fn name(&self) -> &str {
-        "Glob"
+        crate::tool_names::GLOB
     }
     fn description(&self) -> &str {
         "Find files matching a glob pattern."

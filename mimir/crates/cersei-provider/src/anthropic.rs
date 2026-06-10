@@ -268,6 +268,7 @@ fn anthropic_content_block(block: &ContentBlock) -> Option<serde_json::Value> {
             id,
             name,
             arguments,
+            ..
         } => Some(serde_json::json!({
             "type": "tool_use",
             "id": id,
@@ -367,6 +368,7 @@ fn parse_sse_event(raw: &str) -> Option<StreamEvent> {
                 block_type,
                 id: json["content_block"]["id"].as_str().map(String::from),
                 name: json["content_block"]["name"].as_str().map(String::from),
+                provider_data: serde_json::Value::Null,
             })
         }
         "content_block_delta" => {

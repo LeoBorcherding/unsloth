@@ -133,17 +133,12 @@ impl SnapshotManager {
     }
 }
 
-/// Global snapshot registry keyed by session_id.
-static SNAPSHOT_REGISTRY: once_cell::sync::Lazy<
-    dashmap::DashMap<String, std::sync::Arc<parking_lot::Mutex<SnapshotManager>>>,
-> = once_cell::sync::Lazy::new(dashmap::DashMap::new);
-
 /// Get or create the snapshot manager for a session.
-pub fn session_snapshots(session_id: &str) -> std::sync::Arc<parking_lot::Mutex<SnapshotManager>> {
-    SNAPSHOT_REGISTRY
-        .entry(session_id.to_string())
-        .or_insert_with(|| std::sync::Arc::new(parking_lot::Mutex::new(SnapshotManager::new())))
-        .clone()
+pub fn session_snapshots(
+    state: &crate::ToolRuntimeState,
+    session_id: &str,
+) -> std::sync::Arc<parking_lot::Mutex<SnapshotManager>> {
+    state.session_snapshots(session_id)
 }
 
 fn now_secs() -> u64 {

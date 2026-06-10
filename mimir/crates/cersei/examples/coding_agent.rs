@@ -359,6 +359,7 @@ impl Provider for MockCodingProvider {
                             block_type: "text".into(),
                             id: None,
                             name: None,
+                            provider_data: serde_json::Value::Null,
                         })
                         .await;
                     let _ = tx
@@ -382,6 +383,7 @@ impl Provider for MockCodingProvider {
                             block_type: "tool_use".into(),
                             id: Some("tu_write1".into()),
                             name: Some("Write".into()),
+                            provider_data: serde_json::Value::Null,
                         })
                         .await;
                     let _ = tx
@@ -419,6 +421,7 @@ impl Provider for MockCodingProvider {
                             block_type: "text".into(),
                             id: None,
                             name: None,
+                            provider_data: serde_json::Value::Null,
                         })
                         .await;
                     let _ = tx
@@ -440,6 +443,7 @@ impl Provider for MockCodingProvider {
                             block_type: "tool_use".into(),
                             id: Some("tu_write2".into()),
                             name: Some("Write".into()),
+                            provider_data: serde_json::Value::Null,
                         })
                         .await;
                     let _ = tx
@@ -477,6 +481,7 @@ impl Provider for MockCodingProvider {
                             block_type: "text".into(),
                             id: None,
                             name: None,
+                            provider_data: serde_json::Value::Null,
                         })
                         .await;
                     let _ = tx
@@ -497,6 +502,7 @@ impl Provider for MockCodingProvider {
                             block_type: "tool_use".into(),
                             id: Some("tu_bash1".into()),
                             name: Some("Bash".into()),
+                            provider_data: serde_json::Value::Null,
                         })
                         .await;
                     let _ = tx
@@ -534,6 +540,7 @@ impl Provider for MockCodingProvider {
                             block_type: "text".into(),
                             id: None,
                             name: None,
+                            provider_data: serde_json::Value::Null,
                         })
                         .await;
                     let summary = "I've created the Python todo CLI application:\n\n\

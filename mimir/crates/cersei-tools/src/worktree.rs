@@ -9,7 +9,7 @@ pub struct EnterWorktreeTool;
 #[async_trait]
 impl Tool for EnterWorktreeTool {
     fn name(&self) -> &str {
-        "EnterWorktree"
+        crate::tool_names::ENTER_WORKTREE
     }
     fn description(&self) -> &str {
         "Create an isolated git worktree for the agent to work in without affecting the main branch."
@@ -18,7 +18,30 @@ impl Tool for EnterWorktreeTool {
         PermissionLevel::Write
     }
     fn category(&self) -> ToolCategory {
-        ToolCategory::FileSystem
+        ToolCategory::Orchestration
+    }
+
+    fn permission_targets(
+        &self,
+        input: &Value,
+        ctx: &ToolContext,
+    ) -> Vec<crate::permissions::PermissionTarget> {
+        let path = input
+            .get("path")
+            .and_then(Value::as_str)
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                let branch = input
+                    .get("branch")
+                    .and_then(Value::as_str)
+                    .unwrap_or("worktree");
+                std::env::temp_dir().join(format!("cersei-wt-{branch}"))
+            });
+        vec![crate::permissions::PermissionTarget::path_in_workdir(
+            path.display().to_string(),
+            crate::permissions::PathAccess::Write,
+            &ctx.working_dir,
+        )]
     }
 
     fn input_schema(&self) -> Value {
@@ -76,7 +99,7 @@ pub struct ExitWorktreeTool;
 #[async_trait]
 impl Tool for ExitWorktreeTool {
     fn name(&self) -> &str {
-        "ExitWorktree"
+        crate::tool_names::EXIT_WORKTREE
     }
     fn description(&self) -> &str {
         "Remove a git worktree."
@@ -85,7 +108,29 @@ impl Tool for ExitWorktreeTool {
         PermissionLevel::Write
     }
     fn category(&self) -> ToolCategory {
-        ToolCategory::FileSystem
+        ToolCategory::Orchestration
+    }
+
+    fn permission_targets(
+        &self,
+        input: &Value,
+        ctx: &ToolContext,
+    ) -> Vec<crate::permissions::PermissionTarget> {
+        input
+            .get("path")
+            .and_then(Value::as_str)
+            .map(|path| {
+                vec![crate::permissions::PermissionTarget::path_in_workdir(
+                    path,
+                    crate::permissions::PathAccess::Write,
+                    &ctx.working_dir,
+                )]
+            })
+            .unwrap_or_else(|| {
+                vec![crate::permissions::PermissionTarget::category(
+                    ToolCategory::FileSystem,
+                )]
+            })
     }
 
     fn input_schema(&self) -> Value {

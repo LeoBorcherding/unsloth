@@ -71,6 +71,7 @@ impl Provider for EchoProvider {
                     block_type: "text".into(),
                     id: None,
                     name: None,
+                    provider_data: serde_json::Value::Null,
                 })
                 .await;
 

@@ -20,7 +20,7 @@ pub struct ConfigTool;
 #[async_trait]
 impl Tool for ConfigTool {
     fn name(&self) -> &str {
-        "Config"
+        crate::tool_names::CONFIG
     }
     fn description(&self) -> &str {
         "Read or modify configuration values."
@@ -99,6 +99,10 @@ mod tests {
         ToolContext {
             working_dir: std::env::temp_dir(),
             session_id: "cfg-test".into(),
+            permission_scope_id: "test-scope".into(),
+            permission_grants: crate::permissions::PermissionGrantStore::new(),
+            task_store: crate::tasks::TaskStore::new(),
+            tool_runtime: crate::ToolRuntimeState::new(),
             permissions: Arc::new(AllowAll),
             cost_tracker: Arc::new(CostTracker::new()),
             mcp_manager: None,

@@ -4,12 +4,12 @@ use crate::config::AppConfig;
 use cersei_agent::system_prompt::{
     build_system_prompt, GitSnapshot, OutputStyle, SystemPromptOptions, SystemPromptPrefix,
 };
-use cersei_memory::manager::MemoryManager;
+use cersei_memory::MemoryStack;
 
 /// Build the complete system prompt for the CLI agent.
 pub fn build_cli_system_prompt(
     config: &AppConfig,
-    memory_manager: &MemoryManager,
+    memory_manager: &MemoryStack,
     model: &str,
 ) -> String {
     if config.benchmark_mode {

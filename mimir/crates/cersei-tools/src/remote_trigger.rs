@@ -3,10 +3,6 @@
 use super::*;
 use serde::Deserialize;
 
-/// Global event registry for cross-session triggers.
-static TRIGGER_REGISTRY: once_cell::sync::Lazy<dashmap::DashMap<String, Vec<TriggerEvent>>> =
-    once_cell::sync::Lazy::new(dashmap::DashMap::new);
-
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct TriggerEvent {
     pub source_session: String,
@@ -17,11 +13,8 @@ pub struct TriggerEvent {
 }
 
 /// Drain pending trigger events for a session.
-pub fn drain_triggers(session_id: &str) -> Vec<TriggerEvent> {
-    TRIGGER_REGISTRY
-        .remove(session_id)
-        .map(|(_, v)| v)
-        .unwrap_or_default()
+pub fn drain_triggers(state: &ToolRuntimeState, session_id: &str) -> Vec<TriggerEvent> {
+    state.drain_triggers(session_id)
 }
 
 pub struct RemoteTriggerTool;
@@ -29,7 +22,7 @@ pub struct RemoteTriggerTool;
 #[async_trait]
 impl Tool for RemoteTriggerTool {
     fn name(&self) -> &str {
-        "RemoteTrigger"
+        crate::tool_names::REMOTE_TRIGGER
     }
     fn description(&self) -> &str {
         "Send an event to another session or agent."
@@ -74,10 +67,7 @@ impl Tool for RemoteTriggerTool {
             timestamp: chrono::Utc::now().to_rfc3339(),
         };
 
-        TRIGGER_REGISTRY
-            .entry(input.target_session.clone())
-            .or_default()
-            .push(event);
+        ctx.tool_runtime.push_trigger(&input.target_session, event);
 
         ToolResult::success(format!(
             "Trigger '{}' sent to session '{}'",
@@ -96,6 +86,10 @@ mod tests {
         ToolContext {
             working_dir: std::env::temp_dir(),
             session_id: "sender".into(),
+            permission_scope_id: "test-scope".into(),
+            permission_grants: crate::permissions::PermissionGrantStore::new(),
+            task_store: crate::tasks::TaskStore::new(),
+            tool_runtime: crate::ToolRuntimeState::new(),
             permissions: Arc::new(AllowAll),
             cost_tracker: Arc::new(CostTracker::new()),
             mcp_manager: None,
@@ -106,6 +100,7 @@ mod tests {
     #[tokio::test]
     async fn test_trigger_send_receive() {
         let tool = RemoteTriggerTool;
+        let ctx = test_ctx();
         let result = tool
             .execute(
                 serde_json::json!({
@@ -113,14 +108,14 @@ mod tests {
                     "event_type": "tests_complete",
                     "payload": {"passed": 42}
                 }),
-                &test_ctx(),
+                &ctx,
             )
             .await;
 
         assert!(!result.is_error);
         assert!(result.content.contains("sent"));
 
-        let events = drain_triggers("receiver");
+        let events = drain_triggers(&ctx.tool_runtime, "receiver");
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].event_type, "tests_complete");
         assert_eq!(events[0].source_session, "sender");

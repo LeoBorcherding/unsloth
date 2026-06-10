@@ -14,7 +14,7 @@ pub mod widgets;
 
 use crate::config::AppConfig;
 use cersei::Agent;
-use cersei_memory::manager::MemoryManager;
+use cersei_memory::MemoryStack;
 use crossterm::{
     event::{
         DisableBracketedPaste, EnableBracketedPaste, KeyboardEnhancementFlags,
@@ -84,7 +84,7 @@ pub fn install_panic_hook() {
 pub async fn run(
     agent: Agent,
     config: &AppConfig,
-    memory_manager: &MemoryManager,
+    memory_manager: &MemoryStack,
     session_id: &str,
     cancel_token: CancellationToken,
     shared_mode: crate::permissions::SharedPermissionMode,

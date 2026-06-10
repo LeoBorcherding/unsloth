@@ -8,7 +8,7 @@ pub struct AskUserQuestionTool;
 #[async_trait]
 impl Tool for AskUserQuestionTool {
     fn name(&self) -> &str {
-        "AskUserQuestion"
+        crate::tool_names::ASK_USER
     }
     fn description(&self) -> &str {
         "Ask the user a question and wait for their response. Use when you need clarification or input."

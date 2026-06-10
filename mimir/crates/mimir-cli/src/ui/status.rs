@@ -23,19 +23,19 @@ pub(super) fn render_status_area(app: &App, area: Rect, buf: &mut Buffer) {
 }
 
 fn status_line(app: &App) -> Line<'static> {
-    if app.state.is_streaming {
+    if app.state.view.is_streaming {
         return working_line(app);
     }
 
     Line::from(Span::styled(
         format!(
             "{} · turns {} · tools {} · in {} / out {} · ${:.4}",
-            app.state.status,
-            app.state.turn_count,
-            app.state.tool_count,
-            app.state.input_tokens,
-            app.state.output_tokens,
-            app.state.cost_usd,
+            app.state.view.status,
+            app.state.stats.turn_count,
+            app.state.stats.tool_count,
+            app.state.stats.input_tokens,
+            app.state.stats.output_tokens,
+            app.state.stats.cost_usd,
         ),
         Style::default().fg(MUTED_TEXT),
     ))

@@ -8,7 +8,7 @@ pub struct SleepTool;
 #[async_trait]
 impl Tool for SleepTool {
     fn name(&self) -> &str {
-        "Sleep"
+        crate::tool_names::SLEEP
     }
     fn description(&self) -> &str {
         "Pause execution for the specified number of milliseconds."
@@ -54,6 +54,10 @@ mod tests {
         ToolContext {
             working_dir: std::env::temp_dir(),
             session_id: "test".into(),
+            permission_scope_id: "test-scope".into(),
+            permission_grants: crate::permissions::PermissionGrantStore::new(),
+            task_store: crate::tasks::TaskStore::new(),
+            tool_runtime: crate::ToolRuntimeState::new(),
             permissions: Arc::new(AllowAll),
             cost_tracker: Arc::new(CostTracker::new()),
             mcp_manager: None,

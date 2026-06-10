@@ -114,7 +114,7 @@ pub struct OAuthToken {
 impl OAuthToken {
     pub fn is_expired(&self) -> bool {
         self.expires_at_ms
-            .map_or(false, |exp| chrono::Utc::now().timestamp_millis() >= exp)
+            .is_some_and(|exp| chrono::Utc::now().timestamp_millis() >= exp)
     }
 }
 

@@ -3,17 +3,73 @@
 //! Tasks represent long-running sub-agent work that runs asynchronously.
 //! The coordinator can create tasks, check their status, and retrieve output.
 
-use super::*;
+use crate::{PermissionLevel, Tool, ToolCategory, ToolContext, ToolResult};
+use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::fmt::{Display, Formatter};
+use std::sync::Arc;
 
 // ─── Task registry ───────────────────────────────────────────────────────────
 
-static TASK_REGISTRY: once_cell::sync::Lazy<dashmap::DashMap<String, TaskEntry>> =
-    once_cell::sync::Lazy::new(dashmap::DashMap::new);
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct TaskId(String);
+
+impl TaskId {
+    /// Creates a new full UUID task identifier.
+    #[must_use]
+    pub fn new() -> Self {
+        Self(uuid::Uuid::new_v4().to_string())
+    }
+
+    /// Parses a task identifier from a string.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `id` is not a UUID.
+    pub fn parse(id: impl Into<String>) -> std::result::Result<Self, uuid::Error> {
+        let id = id.into();
+        uuid::Uuid::parse_str(&id)?;
+        Ok(Self(id))
+    }
+
+    /// Returns the string form of the identifier.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Default for TaskId {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Display for TaskId {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl TryFrom<String> for TaskId {
+    type Error = uuid::Error;
+
+    fn try_from(value: String) -> std::result::Result<Self, Self::Error> {
+        Self::parse(value)
+    }
+}
+
+impl From<TaskId> for String {
+    fn from(value: TaskId) -> Self {
+        value.0
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskEntry {
-    pub id: String,
+    pub id: TaskId,
     pub description: String,
     pub status: TaskStatus,
     pub output: Option<String>,
@@ -32,16 +88,98 @@ pub enum TaskStatus {
     Stopped,
 }
 
-pub fn get_task(id: &str) -> Option<TaskEntry> {
-    TASK_REGISTRY.get(id).map(|e| e.clone())
+#[derive(Clone, Default)]
+pub struct TaskStore {
+    tasks: Arc<dashmap::DashMap<TaskId, TaskEntry>>,
 }
 
-pub fn list_tasks() -> Vec<TaskEntry> {
-    TASK_REGISTRY.iter().map(|e| e.value().clone()).collect()
+impl TaskStore {
+    /// Creates an empty task store.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Creates a task for `session_id`.
+    #[must_use]
+    pub fn create(&self, session_id: &str, description: String) -> TaskEntry {
+        let id = TaskId::new();
+        let now = chrono::Utc::now().to_rfc3339();
+        let task = TaskEntry {
+            id: id.clone(),
+            description,
+            status: TaskStatus::Pending,
+            output: None,
+            created_at: now.clone(),
+            updated_at: now,
+            session_id: session_id.to_string(),
+        };
+        self.tasks.insert(id, task.clone());
+        task
+    }
+
+    /// Gets a task visible to `session_id`.
+    #[must_use]
+    pub fn get(&self, session_id: &str, id: &TaskId) -> Option<TaskEntry> {
+        self.tasks
+            .get(id)
+            .filter(|task| task.session_id == session_id)
+            .map(|task| task.clone())
+    }
+
+    /// Lists tasks visible to `session_id`.
+    #[must_use]
+    pub fn list(&self, session_id: &str) -> Vec<TaskEntry> {
+        self.tasks
+            .iter()
+            .filter(|entry| entry.session_id == session_id)
+            .map(|entry| entry.value().clone())
+            .collect()
+    }
+
+    /// Updates a task visible to `session_id`.
+    #[must_use]
+    pub fn update(
+        &self,
+        session_id: &str,
+        id: &TaskId,
+        status: Option<TaskStatus>,
+        output: Option<String>,
+    ) -> Option<TaskEntry> {
+        let mut entry = self.tasks.get_mut(id)?;
+        if entry.session_id != session_id {
+            return None;
+        }
+        if let Some(status) = status {
+            entry.status = status;
+        }
+        if let Some(output) = output {
+            entry.output = Some(output);
+        }
+        entry.updated_at = chrono::Utc::now().to_rfc3339();
+        Some(entry.clone())
+    }
+
+    /// Stops a task visible to `session_id`.
+    #[must_use]
+    pub fn stop(&self, session_id: &str, id: &TaskId) -> Option<TaskEntry> {
+        self.update(session_id, id, Some(TaskStatus::Stopped), None)
+    }
+
+    /// Clears all tasks in this store.
+    pub fn clear(&self) {
+        self.tasks.clear();
+    }
 }
 
-pub fn clear_tasks() {
-    TASK_REGISTRY.clear();
+#[must_use]
+pub fn get_task(store: &TaskStore, session_id: &str, id: &TaskId) -> Option<TaskEntry> {
+    store.get(session_id, id)
+}
+
+#[must_use]
+pub fn list_tasks(store: &TaskStore, session_id: &str) -> Vec<TaskEntry> {
+    store.list(session_id)
 }
 
 // ─── TaskCreate ──────────────────────────────────────────────────────────────
@@ -51,13 +189,13 @@ pub struct TaskCreateTool;
 #[async_trait]
 impl Tool for TaskCreateTool {
     fn name(&self) -> &str {
-        "TaskCreate"
+        crate::tool_names::TASK_CREATE
     }
     fn description(&self) -> &str {
         "Create a new task for tracking sub-agent work."
     }
     fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::None
+        PermissionLevel::Execute
     }
     fn category(&self) -> ToolCategory {
         ToolCategory::Orchestration
@@ -76,30 +214,24 @@ impl Tool for TaskCreateTool {
 
     async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
         #[derive(Deserialize)]
-        #[allow(dead_code)]
         struct Input {
             description: String,
+            #[expect(
+                dead_code,
+                reason = "Prompt is accepted for forward-compatible task runners"
+            )]
             prompt: Option<String>,
         }
 
         let input: Input = match serde_json::from_value(input) {
             Ok(i) => i,
-            Err(e) => return ToolResult::error(format!("Invalid input: {}", e)),
+            Err(e) => return ToolResult::error(format!("Invalid input: {e}")),
         };
 
-        let id = uuid::Uuid::new_v4().to_string()[..8].to_string();
-        let now = chrono::Utc::now().to_rfc3339();
-        let task = TaskEntry {
-            id: id.clone(),
-            description: input.description.clone(),
-            status: TaskStatus::Pending,
-            output: None,
-            created_at: now.clone(),
-            updated_at: now,
-            session_id: ctx.session_id.clone(),
-        };
-        TASK_REGISTRY.insert(id.clone(), task);
-        ToolResult::success(format!("Task '{}' created: {}", id, input.description))
+        let task = ctx
+            .task_store
+            .create(&ctx.session_id, input.description.clone());
+        ToolResult::success(format!("Task '{}' created: {}", task.id, input.description))
     }
 }
 
@@ -110,13 +242,13 @@ pub struct TaskGetTool;
 #[async_trait]
 impl Tool for TaskGetTool {
     fn name(&self) -> &str {
-        "TaskGet"
+        crate::tool_names::TASK_GET
     }
     fn description(&self) -> &str {
         "Get the status and output of a task by ID."
     }
     fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::None
+        PermissionLevel::ReadOnly
     }
     fn category(&self) -> ToolCategory {
         ToolCategory::Orchestration
@@ -132,23 +264,23 @@ impl Tool for TaskGetTool {
         })
     }
 
-    async fn execute(&self, input: Value, _ctx: &ToolContext) -> ToolResult {
+    async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
         #[derive(Deserialize)]
         struct Input {
-            id: String,
+            id: TaskId,
         }
 
         let input: Input = match serde_json::from_value(input) {
             Ok(i) => i,
-            Err(e) => return ToolResult::error(format!("Invalid input: {}", e)),
+            Err(e) => return ToolResult::error(format!("Invalid input: {e}")),
         };
 
-        match get_task(&input.id) {
+        match ctx.task_store.get(&ctx.session_id, &input.id) {
             Some(task) => {
                 let output = task.output.as_deref().unwrap_or("(no output yet)");
                 ToolResult::success(format!(
-                    "Task [{}] {:?}\n  {}\n  Output: {}",
-                    task.id, task.status, task.description, output
+                    "Task [{}] {:?}\n  {}\n  Output: {output}",
+                    task.id, task.status, task.description
                 ))
             }
             None => ToolResult::error(format!("Task '{}' not found", input.id)),
@@ -163,13 +295,13 @@ pub struct TaskUpdateTool;
 #[async_trait]
 impl Tool for TaskUpdateTool {
     fn name(&self) -> &str {
-        "TaskUpdate"
+        crate::tool_names::TASK_UPDATE
     }
     fn description(&self) -> &str {
         "Update a task's status and/or output."
     }
     fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::None
+        PermissionLevel::Execute
     }
     fn category(&self) -> ToolCategory {
         ToolCategory::Orchestration
@@ -187,30 +319,24 @@ impl Tool for TaskUpdateTool {
         })
     }
 
-    async fn execute(&self, input: Value, _ctx: &ToolContext) -> ToolResult {
+    async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
         #[derive(Deserialize)]
         struct Input {
-            id: String,
+            id: TaskId,
             status: Option<TaskStatus>,
             output: Option<String>,
         }
 
         let input: Input = match serde_json::from_value(input) {
             Ok(i) => i,
-            Err(e) => return ToolResult::error(format!("Invalid input: {}", e)),
+            Err(e) => return ToolResult::error(format!("Invalid input: {e}")),
         };
 
-        match TASK_REGISTRY.get_mut(&input.id) {
-            Some(mut entry) => {
-                if let Some(status) = input.status {
-                    entry.status = status;
-                }
-                if let Some(output) = input.output {
-                    entry.output = Some(output);
-                }
-                entry.updated_at = chrono::Utc::now().to_rfc3339();
-                ToolResult::success(format!("Task '{}' updated", input.id))
-            }
+        match ctx
+            .task_store
+            .update(&ctx.session_id, &input.id, input.status, input.output)
+        {
+            Some(_entry) => ToolResult::success(format!("Task '{}' updated", input.id)),
             None => ToolResult::error(format!("Task '{}' not found", input.id)),
         }
     }
@@ -223,13 +349,13 @@ pub struct TaskListTool;
 #[async_trait]
 impl Tool for TaskListTool {
     fn name(&self) -> &str {
-        "TaskList"
+        crate::tool_names::TASK_LIST
     }
     fn description(&self) -> &str {
         "List all tasks with their status."
     }
     fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::None
+        PermissionLevel::ReadOnly
     }
     fn category(&self) -> ToolCategory {
         ToolCategory::Orchestration
@@ -239,8 +365,8 @@ impl Tool for TaskListTool {
         serde_json::json!({"type": "object", "properties": {}, "required": []})
     }
 
-    async fn execute(&self, _input: Value, _ctx: &ToolContext) -> ToolResult {
-        let tasks = list_tasks();
+    async fn execute(&self, _input: Value, ctx: &ToolContext) -> ToolResult {
+        let tasks = ctx.task_store.list(&ctx.session_id);
         if tasks.is_empty() {
             return ToolResult::success("No tasks.");
         }
@@ -262,13 +388,13 @@ pub struct TaskStopTool;
 #[async_trait]
 impl Tool for TaskStopTool {
     fn name(&self) -> &str {
-        "TaskStop"
+        crate::tool_names::TASK_STOP
     }
     fn description(&self) -> &str {
         "Stop/cancel a running task."
     }
     fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::None
+        PermissionLevel::Execute
     }
     fn category(&self) -> ToolCategory {
         ToolCategory::Orchestration
@@ -284,23 +410,19 @@ impl Tool for TaskStopTool {
         })
     }
 
-    async fn execute(&self, input: Value, _ctx: &ToolContext) -> ToolResult {
+    async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
         #[derive(Deserialize)]
         struct Input {
-            id: String,
+            id: TaskId,
         }
 
         let input: Input = match serde_json::from_value(input) {
             Ok(i) => i,
-            Err(e) => return ToolResult::error(format!("Invalid input: {}", e)),
+            Err(e) => return ToolResult::error(format!("Invalid input: {e}")),
         };
 
-        match TASK_REGISTRY.get_mut(&input.id) {
-            Some(mut entry) => {
-                entry.status = TaskStatus::Stopped;
-                entry.updated_at = chrono::Utc::now().to_rfc3339();
-                ToolResult::success(format!("Task '{}' stopped", input.id))
-            }
+        match ctx.task_store.stop(&ctx.session_id, &input.id) {
+            Some(_entry) => ToolResult::success(format!("Task '{}' stopped", input.id)),
             None => ToolResult::error(format!("Task '{}' not found", input.id)),
         }
     }
@@ -313,13 +435,13 @@ pub struct TaskOutputTool;
 #[async_trait]
 impl Tool for TaskOutputTool {
     fn name(&self) -> &str {
-        "TaskOutput"
+        crate::tool_names::TASK_OUTPUT
     }
     fn description(&self) -> &str {
         "Get the full output of a completed task."
     }
     fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::None
+        PermissionLevel::ReadOnly
     }
     fn category(&self) -> ToolCategory {
         ToolCategory::Orchestration
@@ -335,18 +457,18 @@ impl Tool for TaskOutputTool {
         })
     }
 
-    async fn execute(&self, input: Value, _ctx: &ToolContext) -> ToolResult {
+    async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
         #[derive(Deserialize)]
         struct Input {
-            id: String,
+            id: TaskId,
         }
 
         let input: Input = match serde_json::from_value(input) {
             Ok(i) => i,
-            Err(e) => return ToolResult::error(format!("Invalid input: {}", e)),
+            Err(e) => return ToolResult::error(format!("Invalid input: {e}")),
         };
 
-        match get_task(&input.id) {
+        match ctx.task_store.get(&ctx.session_id, &input.id) {
             Some(task) => match &task.output {
                 Some(output) => ToolResult::success(output.clone()),
                 None => ToolResult::success("(no output yet)"),
@@ -362,12 +484,17 @@ impl Tool for TaskOutputTool {
 mod tests {
     use super::*;
     use crate::permissions::AllowAll;
+    use crate::{CostTracker, Extensions};
 
     fn test_ctx() -> ToolContext {
         ToolContext {
             working_dir: std::env::temp_dir(),
             session_id: "task-test".into(),
+            permission_scope_id: "task-test".into(),
             permissions: Arc::new(AllowAll),
+            permission_grants: crate::permissions::PermissionGrantStore::new(),
+            task_store: TaskStore::new(),
+            tool_runtime: crate::ToolRuntimeState::new(),
             cost_tracker: Arc::new(CostTracker::new()),
             mcp_manager: None,
             extensions: Extensions::default(),
@@ -376,9 +503,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_task_full_lifecycle() {
-        clear_tasks();
         let ctx = ToolContext {
             session_id: format!("task-lifecycle-{}", uuid::Uuid::new_v4()),
+            permission_scope_id: "scope-task-lifecycle".into(),
             ..test_ctx()
         };
 
@@ -390,6 +517,11 @@ mod tests {
         assert!(!r.is_error);
         // Extract ID from "Task 'XXXXXXXX' created: ..."
         let id = r.content.split('\'').nth(1).unwrap().to_string();
+        let task_id = TaskId::parse(id.clone()).unwrap();
+        assert_eq!(
+            task_id.as_str().len(),
+            uuid::Uuid::new_v4().to_string().len()
+        );
 
         // List
         let list = TaskListTool;
@@ -401,7 +533,12 @@ mod tests {
         update
             .execute(serde_json::json!({"id": &id, "status": "running"}), &ctx)
             .await;
-        assert_eq!(get_task(&id).unwrap().status, TaskStatus::Running);
+        assert_eq!(
+            get_task(&ctx.task_store, &ctx.session_id, &task_id)
+                .unwrap()
+                .status,
+            TaskStatus::Running
+        );
 
         // Update with output
         update
@@ -414,7 +551,7 @@ mod tests {
                 &ctx,
             )
             .await;
-        let task = get_task(&id).unwrap();
+        let task = get_task(&ctx.task_store, &ctx.session_id, &task_id).unwrap();
         assert_eq!(task.status, TaskStatus::Completed);
         assert_eq!(task.output.as_deref(), Some("All 42 tests passed"));
 
@@ -433,6 +570,7 @@ mod tests {
     async fn test_task_stop() {
         let ctx = ToolContext {
             session_id: format!("stop-{}", uuid::Uuid::new_v4()),
+            permission_scope_id: "scope-stop".into(),
             ..test_ctx()
         };
 
@@ -441,9 +579,41 @@ mod tests {
             .execute(serde_json::json!({"description": "Long task"}), &ctx)
             .await;
         let id = r.content.split('\'').nth(1).unwrap().to_string();
+        let task_id = TaskId::parse(id.clone()).unwrap();
 
         let stop = TaskStopTool;
         stop.execute(serde_json::json!({"id": &id}), &ctx).await;
-        assert_eq!(get_task(&id).unwrap().status, TaskStatus::Stopped);
+        assert_eq!(
+            get_task(&ctx.task_store, &ctx.session_id, &task_id)
+                .unwrap()
+                .status,
+            TaskStatus::Stopped
+        );
+    }
+
+    #[tokio::test]
+    async fn task_store_is_session_isolated() {
+        let ctx_a = ToolContext {
+            session_id: "session-a".into(),
+            permission_scope_id: "scope".into(),
+            ..test_ctx()
+        };
+        let ctx_b = ToolContext {
+            session_id: "session-b".into(),
+            permission_scope_id: "scope".into(),
+            task_store: ctx_a.task_store.clone(),
+            ..test_ctx()
+        };
+
+        let create = TaskCreateTool;
+        let r = create
+            .execute(serde_json::json!({"description": "private"}), &ctx_a)
+            .await;
+        let id = r.content.split('\'').nth(1).unwrap().to_string();
+
+        let get = TaskGetTool;
+        let r = get.execute(serde_json::json!({"id": &id}), &ctx_b).await;
+        assert!(r.is_error);
+        assert!(ctx_b.task_store.list(&ctx_b.session_id).is_empty());
     }
 }

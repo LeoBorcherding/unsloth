@@ -384,7 +384,7 @@ impl Default for CodeSearchTool {
 #[async_trait]
 impl Tool for CodeSearchTool {
     fn name(&self) -> &str {
-        "CodeSearch"
+        crate::tool_names::CODE_SEARCH
     }
 
     fn description(&self) -> &str {

@@ -10,7 +10,7 @@ use crate::tui::{
 };
 use cersei::events::{AgentEvent, AgentStream};
 use cersei::Agent;
-use cersei_memory::manager::MemoryManager;
+use cersei_memory::MemoryStack;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -22,7 +22,7 @@ pub async fn run(
     terminal: &mut Terminal,
     agent: Arc<Agent>,
     config: &AppConfig,
-    _memory_manager: &MemoryManager,
+    _memory_manager: &MemoryStack,
     session_id: &str,
     cancel_token: CancellationToken,
     shared_mode: crate::permissions::SharedPermissionMode,
@@ -504,7 +504,9 @@ fn handle_overlay_key(state: &mut AppState, key: KeyEvent) {
             // Dismiss overlay — for permissions, send Deny
             if matches!(state.overlay, Overlay::Permission(_)) {
                 if let Some(tx) = state.pending_permission_tx.take() {
-                    let _ = tx.send(PermissionDecision::Deny("User cancelled".into()));
+                    let _ = tx.send(PermissionDecision::Deny {
+                        reason: "User cancelled".into(),
+                    });
                 }
             }
             state.overlay = Overlay::None;
@@ -523,7 +525,7 @@ fn handle_overlay_key(state: &mut AppState, key: KeyEvent) {
         },
         KeyCode::Down => match &mut state.overlay {
             Overlay::Permission(p) => {
-                p.selected = (p.selected + 1).min(3);
+                p.selected = (p.selected + 1).min(2);
             }
             Overlay::Recovery(r) => {
                 if !r.options.is_empty() {
@@ -550,10 +552,11 @@ fn handle_overlay_key(state: &mut AppState, key: KeyEvent) {
             if let Overlay::Permission(ref p) = state.overlay {
                 if let Some(tx) = state.pending_permission_tx.take() {
                     let decision = match p.selected {
-                        0 => PermissionDecision::AllowOnce,
+                        0 => PermissionDecision::Allow,
                         1 => PermissionDecision::AllowForSession,
-                        2 => PermissionDecision::Allow, // Always
-                        _ => PermissionDecision::Deny("User denied".into()),
+                        _ => PermissionDecision::Deny {
+                            reason: "User denied".into(),
+                        },
                     };
                     let _ = tx.send(decision);
                 }
@@ -642,7 +645,9 @@ fn handle_slash_command(state: &mut AppState, input: &str, config: &AppConfig) {
         }
         "undo" => {
             // Undo last file modification via snapshot manager
-            let snapshots = cersei_tools::file_snapshot::session_snapshots(&state.session_id);
+            let tool_runtime = cersei_tools::ToolRuntimeState::new();
+            let snapshots =
+                cersei_tools::file_snapshot::session_snapshots(&tool_runtime, &state.session_id);
             let mut mgr = snapshots.lock();
             let files = mgr.modified_files();
             if let Some(last_file) = files.last() {

@@ -25,6 +25,74 @@ pub(super) struct Table {
     pub(super) rows: Vec<Row>,
 }
 
+#[derive(Debug)]
+pub(super) struct TableBuilder {
+    alignments: Vec<Alignment>,
+    header: Row,
+    rows: Vec<Row>,
+    current_row: Option<Row>,
+    in_header: bool,
+}
+
+impl TableBuilder {
+    pub(super) fn new(alignments: Vec<Alignment>) -> Self {
+        Self {
+            alignments,
+            header: Row::default(),
+            rows: Vec::new(),
+            current_row: None,
+            in_header: false,
+        }
+    }
+
+    pub(super) fn start_header(&mut self) {
+        self.in_header = true;
+    }
+
+    pub(super) fn finish_header(&mut self) {
+        self.finish_row();
+        self.in_header = false;
+    }
+
+    pub(super) fn start_row(&mut self) {
+        self.current_row = Some(Row::default());
+    }
+
+    pub(super) fn finish_row(&mut self) {
+        let Some(row) = self.current_row.take() else {
+            return;
+        };
+        if self.in_header {
+            self.header = row;
+        } else {
+            self.rows.push(row);
+        }
+    }
+
+    pub(super) fn push_cell(&mut self, spans: Vec<Span<'static>>) {
+        self.current_row
+            .get_or_insert_with(Row::default)
+            .cells
+            .push(Cell { spans });
+    }
+
+    pub(super) fn finish(mut self) -> Table {
+        if let Some(row) = self.current_row.take() {
+            if self.in_header {
+                self.header = row;
+            } else {
+                self.rows.push(row);
+            }
+        }
+
+        Table {
+            alignments: self.alignments,
+            header: self.header,
+            rows: self.rows,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct ColumnSize {
     min: usize,

@@ -166,7 +166,7 @@ pub fn scan_memory_dir(dir: &Path) -> Vec<MemoryFileMeta> {
     scan_dir_recursive(dir, dir, &mut results);
 
     // Sort newest-first
-    results.sort_by(|a, b| b.modified_secs.cmp(&a.modified_secs));
+    results.sort_by_key(|memory| std::cmp::Reverse(memory.modified_secs));
 
     // Cap
     results.truncate(MAX_MEMORY_FILES);

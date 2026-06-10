@@ -3,10 +3,6 @@
 use super::*;
 use serde::{Deserialize, Serialize};
 
-/// Global todo storage keyed by session_id.
-static TODO_REGISTRY: once_cell::sync::Lazy<dashmap::DashMap<String, Vec<TodoItem>>> =
-    once_cell::sync::Lazy::new(dashmap::DashMap::new);
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TodoItem {
     pub content: String,
@@ -24,16 +20,13 @@ pub enum TodoStatus {
 }
 
 /// Get the current todo list for a session.
-pub fn get_todos(session_id: &str) -> Vec<TodoItem> {
-    TODO_REGISTRY
-        .get(session_id)
-        .map(|v| v.clone())
-        .unwrap_or_default()
+pub fn get_todos(state: &ToolRuntimeState, session_id: &str) -> Vec<TodoItem> {
+    state.get_todos(session_id)
 }
 
 /// Clear todos for a session.
-pub fn clear_todos(session_id: &str) {
-    TODO_REGISTRY.remove(session_id);
+pub fn clear_todos(state: &ToolRuntimeState, session_id: &str) {
+    state.clear_todos(session_id);
 }
 
 pub struct TodoWriteTool;
@@ -41,7 +34,7 @@ pub struct TodoWriteTool;
 #[async_trait]
 impl Tool for TodoWriteTool {
     fn name(&self) -> &str {
-        "TodoWrite"
+        crate::tool_names::TODO_WRITE
     }
     fn description(&self) -> &str {
         "Create and manage a structured task list. Tracks progress with pending/in_progress/completed states."
@@ -83,7 +76,8 @@ impl Tool for TodoWriteTool {
             Err(e) => return ToolResult::error(format!("Invalid input: {}", e)),
         };
 
-        TODO_REGISTRY.insert(ctx.session_id.clone(), input.todos.clone());
+        ctx.tool_runtime
+            .set_todos(&ctx.session_id, input.todos.clone());
 
         let summary: Vec<String> = input
             .todos
@@ -116,6 +110,10 @@ mod tests {
         ToolContext {
             working_dir: std::env::temp_dir(),
             session_id: "todo-test".into(),
+            permission_scope_id: "test-scope".into(),
+            permission_grants: crate::permissions::PermissionGrantStore::new(),
+            task_store: crate::tasks::TaskStore::new(),
+            tool_runtime: crate::ToolRuntimeState::new(),
             permissions: Arc::new(AllowAll),
             cost_tracker: Arc::new(CostTracker::new()),
             mcp_manager: None,
@@ -125,7 +123,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_todo_create_and_read() {
-        clear_todos("todo-test");
+        let ctx = test_ctx();
+        clear_todos(&ctx.tool_runtime, "todo-test");
         let tool = TodoWriteTool;
         let result = tool
             .execute(
@@ -135,13 +134,13 @@ mod tests {
                         {"content": "Write tests", "status": "pending", "activeForm": "Writing tests"}
                     ]
                 }),
-                &test_ctx(),
+                &ctx,
             )
             .await;
         assert!(!result.is_error);
         assert!(result.content.contains("2 items"));
 
-        let todos = get_todos("todo-test");
+        let todos = get_todos(&ctx.tool_runtime, "todo-test");
         assert_eq!(todos.len(), 2);
         assert_eq!(todos[0].status, TodoStatus::InProgress);
         assert_eq!(todos[1].status, TodoStatus::Pending);
@@ -149,12 +148,12 @@ mod tests {
 
     #[tokio::test]
     async fn test_todo_update() {
-        clear_todos("todo-test2");
         let tool = TodoWriteTool;
         let ctx = ToolContext {
             session_id: "todo-test2".into(),
             ..test_ctx()
         };
+        clear_todos(&ctx.tool_runtime, "todo-test2");
 
         // Create
         tool.execute(
@@ -174,7 +173,7 @@ mod tests {
         )
         .await;
 
-        let todos = get_todos("todo-test2");
+        let todos = get_todos(&ctx.tool_runtime, "todo-test2");
         assert_eq!(todos[0].status, TodoStatus::Completed);
     }
 }

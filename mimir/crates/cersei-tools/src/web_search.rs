@@ -15,7 +15,7 @@ pub struct WebSearchTool;
 #[async_trait]
 impl Tool for WebSearchTool {
     fn name(&self) -> &str {
-        "WebSearch"
+        crate::tool_names::WEB_SEARCH
     }
     fn description(&self) -> &str {
         "Search the web and return relevant results. Requires CERSEI_SEARCH_API_KEY environment variable."

@@ -1,0 +1,233 @@
+//! Gemini stream parsing helpers.
+
+use cersei_types::{StopReason, StreamEvent, Usage};
+use futures::StreamExt;
+use tokio::sync::mpsc;
+
+pub(crate) fn spawn(client: reqwest::Client, req: reqwest::Request, tx: mpsc::Sender<StreamEvent>) {
+    tokio::spawn(async move {
+        match client.execute(req).await {
+            Ok(response) => {
+                if !response.status().is_success() {
+                    let status = response.status().as_u16();
+                    let body = response.text().await.unwrap_or_default();
+                    let _ = tx
+                        .send(StreamEvent::Error {
+                            message: format!("HTTP {status}: {body}"),
+                        })
+                        .await;
+                    return;
+                }
+
+                let _ = tx
+                    .send(StreamEvent::MessageStart {
+                        id: String::new(),
+                        model: String::new(),
+                    })
+                    .await;
+                parse_response(response, tx).await;
+            }
+            Err(error) => {
+                let _ = tx
+                    .send(StreamEvent::Error {
+                        message: error.to_string(),
+                    })
+                    .await;
+            }
+        }
+    });
+}
+
+async fn parse_response(response: reqwest::Response, tx: mpsc::Sender<StreamEvent>) {
+    let mut stream = response.bytes_stream();
+    let mut buffer = String::new();
+    let mut state = GeminiStreamState::default();
+
+    while let Some(chunk) = stream.next().await {
+        match chunk {
+            Ok(bytes) => {
+                buffer.push_str(&String::from_utf8_lossy(&bytes));
+                while let Some(pos) = buffer.find('\n') {
+                    let line = buffer[..pos].to_string();
+                    buffer = buffer[pos + 1..].to_string();
+
+                    if let Some(data) = line.strip_prefix("data: ") {
+                        let data = data.trim();
+                        if data.is_empty() {
+                            continue;
+                        }
+                        if let Ok(json) = serde_json::from_str::<serde_json::Value>(data) {
+                            handle_chunk(&tx, &json, &mut state).await;
+                        }
+                    }
+                }
+            }
+            Err(error) => {
+                let _ = tx
+                    .send(StreamEvent::Error {
+                        message: error.to_string(),
+                    })
+                    .await;
+                return;
+            }
+        }
+    }
+
+    let _ = tx.send(StreamEvent::MessageStop).await;
+}
+
+#[derive(Default)]
+struct GeminiStreamState {
+    block_index: usize,
+    total_input_tokens: u64,
+    total_output_tokens: u64,
+    saw_function_calls: bool,
+}
+
+async fn handle_chunk(
+    tx: &mpsc::Sender<StreamEvent>,
+    json: &serde_json::Value,
+    state: &mut GeminiStreamState,
+) {
+    if let Some(metadata) = json.get("usageMetadata") {
+        state.total_input_tokens = metadata
+            .get("promptTokenCount")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(state.total_input_tokens);
+        state.total_output_tokens = metadata
+            .get("candidatesTokenCount")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(state.total_output_tokens);
+    }
+
+    if let Some(candidates) = json.get("candidates").and_then(|value| value.as_array()) {
+        for candidate in candidates {
+            if let Some(parts) = candidate
+                .get("content")
+                .and_then(|content| content.get("parts"))
+                .and_then(|parts| parts.as_array())
+            {
+                for part in parts {
+                    handle_part(tx, part, state).await;
+                }
+            }
+
+            let finish_reason = candidate
+                .get("finishReason")
+                .and_then(|value| value.as_str());
+            if let Some(reason) = finish_reason {
+                let stop = if state.saw_function_calls {
+                    StopReason::ToolUse
+                } else {
+                    match reason {
+                        "MAX_TOKENS" => StopReason::MaxTokens,
+                        _ => StopReason::EndTurn,
+                    }
+                };
+                let _ = tx
+                    .send(StreamEvent::MessageDelta {
+                        stop_reason: Some(stop),
+                        usage: Some(Usage {
+                            input_tokens: state.total_input_tokens,
+                            output_tokens: state.total_output_tokens,
+                            ..Default::default()
+                        }),
+                    })
+                    .await;
+            }
+        }
+    }
+}
+
+async fn handle_part(
+    tx: &mpsc::Sender<StreamEvent>,
+    part: &serde_json::Value,
+    state: &mut GeminiStreamState,
+) {
+    if let Some(text) = part.get("text").and_then(|value| value.as_str()) {
+        let index = state.block_index;
+        let _ = tx
+            .send(StreamEvent::ContentBlockStart {
+                index,
+                block_type: "text".into(),
+                id: None,
+                name: None,
+                provider_data: serde_json::Value::Null,
+            })
+            .await;
+        let _ = tx
+            .send(StreamEvent::TextDelta {
+                index,
+                text: text.to_string(),
+            })
+            .await;
+        let _ = tx.send(StreamEvent::ContentBlockStop { index }).await;
+        state.block_index += 1;
+    }
+
+    if let Some(function_call) = part.get("functionCall") {
+        state.saw_function_calls = true;
+        let name = function_call
+            .get("name")
+            .and_then(|value| value.as_str())
+            .unwrap_or("")
+            .to_string();
+        let args = function_call
+            .get("args")
+            .cloned()
+            .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()));
+        let provider_data = gemini_provider_data(function_call, part);
+        let index = state.block_index;
+        let tool_id = format!("gemini-tool-{index}");
+
+        let _ = tx
+            .send(StreamEvent::ContentBlockStart {
+                index,
+                block_type: "tool_use".into(),
+                id: Some(tool_id),
+                name: Some(name),
+                provider_data,
+            })
+            .await;
+        let _ = tx
+            .send(StreamEvent::InputJsonDelta {
+                index,
+                partial_json: serde_json::to_string(&args).unwrap_or_default(),
+            })
+            .await;
+        let _ = tx.send(StreamEvent::ContentBlockStop { index }).await;
+        state.block_index += 1;
+    }
+}
+
+fn gemini_provider_data(
+    function_call: &serde_json::Value,
+    part: &serde_json::Value,
+) -> serde_json::Value {
+    let fc_id = function_call
+        .get("id")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    let thought_signature = part
+        .get("thoughtSignature")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    let mut gemini_data = serde_json::Map::new();
+    if !fc_id.is_empty() {
+        gemini_data.insert(
+            "functionCallId".into(),
+            serde_json::Value::String(fc_id.to_string()),
+        );
+    }
+    if !thought_signature.is_empty() {
+        gemini_data.insert(
+            "thoughtSignature".into(),
+            serde_json::Value::String(thought_signature.to_string()),
+        );
+    }
+    if gemini_data.is_empty() {
+        serde_json::Value::Null
+    } else {
+        serde_json::json!({ "gemini": gemini_data })
+    }
+}

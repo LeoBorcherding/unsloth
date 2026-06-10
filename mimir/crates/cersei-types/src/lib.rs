@@ -3,8 +3,8 @@
 //! The transcript message model uses role-specific enum variants so tool
 //! results cannot be constructed without their required linkage fields.
 
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::{Map, Value};
 use std::time::Duration;
 
 // ─── Roles ───────────────────────────────────────────────────────────────────
@@ -20,8 +20,7 @@ pub enum Role {
 
 // ─── Content blocks ──────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(tag = "type", rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ContentBlock {
     Text {
         text: String,
@@ -32,12 +31,11 @@ pub enum ContentBlock {
     ToolCall {
         id: String,
         name: String,
-        #[serde(rename = "arguments")]
         arguments: Value,
+        provider_data: Value,
     },
     Thinking {
         thinking: String,
-        #[serde(default)]
         signature: String,
     },
     RedactedThinking {
@@ -45,16 +43,172 @@ pub enum ContentBlock {
     },
     Document {
         source: DocumentSource,
-        #[serde(skip_serializing_if = "Option::is_none")]
         title: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
         context: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
         citations: Option<CitationsConfig>,
     },
-    /// Escape hatch for provider-specific block types not covered above.
-    #[serde(other)]
-    Opaque,
+    /// Lossless escape hatch for provider-specific block types.
+    Unknown {
+        block_type: String,
+        data: Map<String, Value>,
+    },
+}
+
+impl Serialize for ContentBlock {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let mut map = Map::new();
+        match self {
+            Self::Text { text } => {
+                map.insert("type".into(), Value::String("text".into()));
+                map.insert("text".into(), Value::String(text.clone()));
+            }
+            Self::Image { source } => {
+                map.insert("type".into(), Value::String("image".into()));
+                map.insert(
+                    "source".into(),
+                    serde_json::to_value(source).map_err(serde::ser::Error::custom)?,
+                );
+            }
+            Self::ToolCall {
+                id,
+                name,
+                arguments,
+                provider_data,
+            } => {
+                map.insert("type".into(), Value::String("toolCall".into()));
+                map.insert("id".into(), Value::String(id.clone()));
+                map.insert("name".into(), Value::String(name.clone()));
+                map.insert("arguments".into(), arguments.clone());
+                if !provider_data.is_null() {
+                    map.insert("providerData".into(), provider_data.clone());
+                }
+            }
+            Self::Thinking {
+                thinking,
+                signature,
+            } => {
+                map.insert("type".into(), Value::String("thinking".into()));
+                map.insert("thinking".into(), Value::String(thinking.clone()));
+                if !signature.is_empty() {
+                    map.insert("signature".into(), Value::String(signature.clone()));
+                }
+            }
+            Self::RedactedThinking { data } => {
+                map.insert("type".into(), Value::String("redactedThinking".into()));
+                map.insert("data".into(), Value::String(data.clone()));
+            }
+            Self::Document {
+                source,
+                title,
+                context,
+                citations,
+            } => {
+                map.insert("type".into(), Value::String("document".into()));
+                map.insert(
+                    "source".into(),
+                    serde_json::to_value(source).map_err(serde::ser::Error::custom)?,
+                );
+                if let Some(title) = title {
+                    map.insert("title".into(), Value::String(title.clone()));
+                }
+                if let Some(context) = context {
+                    map.insert("context".into(), Value::String(context.clone()));
+                }
+                if let Some(citations) = citations {
+                    map.insert(
+                        "citations".into(),
+                        serde_json::to_value(citations).map_err(serde::ser::Error::custom)?,
+                    );
+                }
+            }
+            Self::Unknown { block_type, data } => {
+                map.clone_from(data);
+                map.insert("type".into(), Value::String(block_type.clone()));
+            }
+        }
+        Value::Object(map).serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for ContentBlock {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let mut map = Map::<String, Value>::deserialize(deserializer)?;
+        let block_type = map
+            .remove("type")
+            .and_then(|value| value.as_str().map(ToString::to_string))
+            .unwrap_or_default();
+
+        match block_type.as_str() {
+            "text" => Ok(Self::Text {
+                text: take_string(&mut map, "text")?,
+            }),
+            "image" => Ok(Self::Image {
+                source: take_value(&mut map, "source")?,
+            }),
+            "toolCall" => Ok(Self::ToolCall {
+                id: take_string(&mut map, "id")?,
+                name: take_string(&mut map, "name")?,
+                arguments: map.remove("arguments").unwrap_or(Value::Null),
+                provider_data: map.remove("providerData").unwrap_or(Value::Null),
+            }),
+            "thinking" => Ok(Self::Thinking {
+                thinking: take_string(&mut map, "thinking")?,
+                signature: map
+                    .remove("signature")
+                    .and_then(|value| value.as_str().map(ToString::to_string))
+                    .unwrap_or_default(),
+            }),
+            "redactedThinking" => Ok(Self::RedactedThinking {
+                data: take_string(&mut map, "data")?,
+            }),
+            "document" => Ok(Self::Document {
+                source: take_value(&mut map, "source")?,
+                title: optional_string(&mut map, "title"),
+                context: optional_string(&mut map, "context"),
+                citations: map
+                    .remove("citations")
+                    .map(serde_json::from_value)
+                    .transpose()
+                    .map_err(serde::de::Error::custom)?,
+            }),
+            other => Ok(Self::Unknown {
+                block_type: other.to_string(),
+                data: map,
+            }),
+        }
+    }
+}
+
+fn take_string<E>(map: &mut Map<String, Value>, key: &str) -> std::result::Result<String, E>
+where
+    E: serde::de::Error,
+{
+    map.remove(key)
+        .and_then(|value| value.as_str().map(ToString::to_string))
+        .ok_or_else(|| E::custom(format!("missing field `{key}`")))
+}
+
+fn optional_string(map: &mut Map<String, Value>, key: &str) -> Option<String> {
+    map.remove(key)
+        .and_then(|value| value.as_str().map(ToString::to_string))
+}
+
+fn take_value<T, E>(map: &mut Map<String, Value>, key: &str) -> std::result::Result<T, E>
+where
+    T: for<'de> Deserialize<'de>,
+    E: serde::de::Error,
+{
+    map.remove(key)
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(E::custom)?
+        .ok_or_else(|| E::custom(format!("missing field `{key}`")))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -166,18 +320,21 @@ pub struct MessageMetadata {
 }
 
 impl Message {
+    #[must_use]
     pub fn user(content: impl Into<String>) -> Self {
         Self::User(UserMessage {
             content: MessageContent::Text(content.into()),
         })
     }
 
+    #[must_use]
     pub fn user_blocks(blocks: Vec<ContentBlock>) -> Self {
         Self::User(UserMessage {
             content: MessageContent::Blocks(blocks),
         })
     }
 
+    #[must_use]
     pub fn assistant(content: impl Into<String>) -> Self {
         Self::Assistant(AssistantMessage {
             content: MessageContent::Text(content.into()),
@@ -188,6 +345,7 @@ impl Message {
         })
     }
 
+    #[must_use]
     pub fn assistant_blocks(blocks: Vec<ContentBlock>) -> Self {
         Self::Assistant(AssistantMessage {
             content: MessageContent::Blocks(blocks),
@@ -198,6 +356,7 @@ impl Message {
         })
     }
 
+    #[must_use]
     pub fn assistant_with_metadata(content: MessageContent, metadata: MessageMetadata) -> Self {
         Self::Assistant(AssistantMessage {
             content,
@@ -208,12 +367,14 @@ impl Message {
         })
     }
 
+    #[must_use]
     pub fn system(content: impl Into<String>) -> Self {
         Self::System(SystemMessage {
             content: MessageContent::Text(content.into()),
         })
     }
 
+    #[must_use]
     pub fn tool_result(
         tool_call_id: impl Into<String>,
         tool_name: impl Into<String>,
@@ -229,6 +390,7 @@ impl Message {
         })
     }
 
+    #[must_use]
     pub fn tool_result_with_details(
         tool_call_id: impl Into<String>,
         tool_name: impl Into<String>,
@@ -245,6 +407,7 @@ impl Message {
         })
     }
 
+    #[must_use]
     pub const fn role(&self) -> Role {
         match self {
             Self::User(_) => Role::User,
@@ -254,6 +417,7 @@ impl Message {
         }
     }
 
+    #[must_use]
     pub const fn content(&self) -> Option<&MessageContent> {
         match self {
             Self::User(message) => Some(&message.content),
@@ -272,6 +436,7 @@ impl Message {
         }
     }
 
+    #[must_use]
     pub fn metadata(&self) -> Option<MessageMetadata> {
         match self {
             Self::Assistant(message) => Some(MessageMetadata {
@@ -285,6 +450,7 @@ impl Message {
     }
 
     /// Extract the first text content from this message.
+    #[must_use]
     pub fn get_text(&self) -> Option<&str> {
         match self {
             Self::ToolResult(message) => match &message.content {
@@ -299,6 +465,7 @@ impl Message {
     }
 
     /// Collect all text content blocks into one concatenated string.
+    #[must_use]
     pub fn get_all_text(&self) -> String {
         match self {
             Self::ToolResult(message) => tool_result_content_text(&message.content),
@@ -314,6 +481,7 @@ impl Message {
         }
     }
 
+    #[must_use]
     pub fn get_tool_call_blocks(&self) -> Vec<&ContentBlock> {
         match self.content() {
             Some(MessageContent::Blocks(blocks)) => blocks
@@ -324,10 +492,12 @@ impl Message {
         }
     }
 
+    #[must_use]
     pub fn has_tool_call(&self) -> bool {
         !self.get_tool_call_blocks().is_empty()
     }
 
+    #[must_use]
     pub fn content_blocks(&self) -> Vec<ContentBlock> {
         match self.content() {
             Some(MessageContent::Text(text)) => vec![ContentBlock::Text { text: text.clone() }],
@@ -336,6 +506,7 @@ impl Message {
         }
     }
 
+    #[must_use]
     pub const fn as_tool_result(&self) -> Option<&ToolResultMessage> {
         match self {
             Self::ToolResult(message) => Some(message),
@@ -378,6 +549,7 @@ pub struct Usage {
 }
 
 impl Usage {
+    #[must_use]
     pub fn total(&self) -> u64 {
         if self.total_tokens > 0 {
             self.total_tokens
@@ -434,6 +606,8 @@ pub enum StreamEvent {
         id: Option<String>,
         /// For tool call blocks: the tool name.
         name: Option<String>,
+        /// Provider-specific metadata for this content block.
+        provider_data: Value,
     },
     TextDelta {
         index: usize,
@@ -512,6 +686,7 @@ pub enum CerseiError {
 }
 
 impl CerseiError {
+    #[must_use]
     pub fn is_retryable(&self) -> bool {
         matches!(
             self,
@@ -521,6 +696,7 @@ impl CerseiError {
         )
     }
 
+    #[must_use]
     pub fn is_context_limit(&self) -> bool {
         matches!(self, CerseiError::ContextOverflow { .. })
     }
@@ -566,6 +742,7 @@ mod tests {
                 id: "call_1".to_string(),
                 name: "Bash".to_string(),
                 arguments: json!({ "command": "ls" }),
+                provider_data: Value::Null,
             },
         ]);
 
@@ -574,6 +751,7 @@ mod tests {
         assert_eq!(value["role"], "assistant");
         assert_eq!(value["content"][1]["type"], "toolCall");
         assert_eq!(value["content"][1]["arguments"]["command"], "ls");
+        assert!(value["content"][1].get("providerData").is_none());
     }
 
     #[test]
@@ -593,5 +771,17 @@ mod tests {
         assert_eq!(value["toolName"], "Bash");
         assert_eq!(value["isError"], false);
         assert_eq!(value["details"]["exitCode"], 0);
+    }
+
+    #[test]
+    fn unknown_content_block_round_trips_all_raw_fields() {
+        let raw = json!({
+            "type": "providerThing",
+            "alpha": 1,
+            "nested": { "ok": true }
+        });
+
+        let block: ContentBlock = serde_json::from_value(raw.clone()).unwrap();
+        assert_eq!(serde_json::to_value(block).unwrap(), raw);
     }
 }

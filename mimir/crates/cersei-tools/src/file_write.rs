@@ -9,7 +9,7 @@ pub struct FileWriteTool;
 #[async_trait]
 impl Tool for FileWriteTool {
     fn name(&self) -> &str {
-        "Write"
+        crate::tool_names::WRITE
     }
     fn description(&self) -> &str {
         "Write content to a file, creating it if it doesn't exist."
@@ -19,6 +19,28 @@ impl Tool for FileWriteTool {
     }
     fn category(&self) -> ToolCategory {
         ToolCategory::FileSystem
+    }
+
+    fn permission_targets(
+        &self,
+        input: &Value,
+        _ctx: &ToolContext,
+    ) -> Vec<crate::permissions::PermissionTarget> {
+        input
+            .get("file_path")
+            .and_then(Value::as_str)
+            .map(|path| {
+                vec![crate::permissions::PermissionTarget::path_in_workdir(
+                    path,
+                    crate::permissions::PathAccess::Write,
+                    &_ctx.working_dir,
+                )]
+            })
+            .unwrap_or_else(|| {
+                vec![crate::permissions::PermissionTarget::category(
+                    ToolCategory::FileSystem,
+                )]
+            })
     }
 
     fn input_schema(&self) -> Value {

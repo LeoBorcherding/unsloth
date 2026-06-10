@@ -5,8 +5,8 @@
 
 use cersei_agent::auto_dream::AutoDream;
 use cersei_agent::session_memory;
-use cersei_memory::manager::MemoryManager;
 use cersei_memory::memdir::{self, MemoryType};
+use cersei_memory::MemoryStack;
 use cersei_memory::{JsonlMemory, Memory};
 use cersei_types::*;
 use std::path::Path;
@@ -161,7 +161,7 @@ fn main() {
         let mem_dir = root.join(format!("recall_{count}"));
         create_memory_files(&mem_dir, count);
 
-        let mm = MemoryManager::new(root).with_memory_dir(mem_dir);
+        let mm = MemoryStack::new(root).with_memory_dir(mem_dir);
 
         // Recall hit (keyword exists)
         let r = bench(&format!("Recall hit ({} files)", count), 50, || {
@@ -187,7 +187,7 @@ fn main() {
     let ctx_mem = ctx_root.join("memory");
     create_memory_files(&ctx_mem, 100);
 
-    let mm = MemoryManager::new(&ctx_root).with_memory_dir(ctx_mem);
+    let mm = MemoryStack::new(&ctx_root).with_memory_dir(ctx_mem);
 
     let r = bench("Build full context (100 files)", 100, || {
         let _ = mm.build_context();
@@ -218,7 +218,7 @@ fn main() {
     {
         let session_dir = root.join("session_write");
         std::fs::create_dir_all(&session_dir).unwrap();
-        let mm = MemoryManager::new(root).with_sessions_dir(session_dir.clone());
+        let mm = MemoryStack::new(root).with_sessions_dir(session_dir.clone());
 
         let r = bench("Session write (single entry)", 200, || {
             let _ =
@@ -259,7 +259,7 @@ fn main() {
         std::fs::create_dir_all(&graph_dir).unwrap();
         let graph_path = graph_dir.join("bench.grafeo");
 
-        let mm = MemoryManager::new(&graph_dir)
+        let mm = MemoryStack::new(&graph_dir)
             .with_graph(&graph_path)
             .expect("Failed to open graph");
 
@@ -431,7 +431,7 @@ fn main() {
     create_memory_files(&cmp_mem_dir, 100);
 
     // Graph OFF
-    let mm_off = MemoryManager::new(root).with_memory_dir(cmp_mem_dir.clone());
+    let mm_off = MemoryStack::new(root).with_memory_dir(cmp_mem_dir.clone());
 
     let r_off_scan = bench("Scan 100 (graph OFF)", 100, || {
         let _ = mm_off.scan();
@@ -452,14 +452,14 @@ fn main() {
     #[cfg(feature = "graph")]
     {
         let graph_cmp = root.join("cmp_graph.grafeo");
-        let mm_on = MemoryManager::new(root)
+        let mm_on = MemoryStack::new(root)
             .with_memory_dir(cmp_mem_dir.clone())
             .with_graph(&graph_cmp)
             .unwrap();
 
         // Pre-populate graph
         for i in 0..100 {
-            mm_on.store_memory(
+            let _ = mm_on.store_memory(
                 &format!("Graph memory {i} about rust and testing"),
                 MemoryType::Project,
                 0.8,

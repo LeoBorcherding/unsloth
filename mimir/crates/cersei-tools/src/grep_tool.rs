@@ -9,7 +9,7 @@ pub struct GrepTool;
 #[async_trait]
 impl Tool for GrepTool {
     fn name(&self) -> &str {
-        "Grep"
+        crate::tool_names::GREP
     }
     fn description(&self) -> &str {
         "Search file contents using regex patterns."

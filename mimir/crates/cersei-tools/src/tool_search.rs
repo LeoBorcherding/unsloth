@@ -21,7 +21,7 @@ impl ToolSearchTool {
 #[async_trait]
 impl Tool for ToolSearchTool {
     fn name(&self) -> &str {
-        "ToolSearch"
+        crate::tool_names::TOOL_SEARCH
     }
     fn description(&self) -> &str {
         "Search for available tools by keyword. Returns matching tool names and descriptions."
@@ -86,6 +86,10 @@ mod tests {
         ToolContext {
             working_dir: std::env::temp_dir(),
             session_id: "test".into(),
+            permission_scope_id: "test-scope".into(),
+            permission_grants: crate::permissions::PermissionGrantStore::new(),
+            task_store: crate::tasks::TaskStore::new(),
+            tool_runtime: crate::ToolRuntimeState::new(),
             permissions: Arc::new(AllowAll),
             cost_tracker: Arc::new(CostTracker::new()),
             mcp_manager: None,

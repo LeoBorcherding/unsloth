@@ -14,6 +14,10 @@ fn ctx(dir: &std::path::Path) -> ToolContext {
     ToolContext {
         working_dir: dir.to_path_buf(),
         session_id: "phase2-test".into(),
+        permission_scope_id: "example-scope".into(),
+        permission_grants: PermissionGrantStore::new(),
+        task_store: TaskStore::new(),
+        tool_runtime: cersei_tools::ToolRuntimeState::new(),
         permissions: Arc::new(AllowAll),
         cost_tracker: Arc::new(CostTracker::new()),
         mcp_manager: None,
@@ -248,19 +252,19 @@ async fn run() {
     println!("  4. Planning Tools");
     println!("  ─────────────────");
     {
-        cersei_tools::plan_mode::set_plan_mode(false);
+        cersei_tools::plan_mode::set_plan_mode(&ctx.tool_runtime, &ctx.session_id, false);
         let enter = cersei_tools::plan_mode::EnterPlanModeTool;
         enter.execute(serde_json::json!({}), &ctx).await;
         check!(
             "EnterPlanMode sets flag",
-            cersei_tools::plan_mode::is_plan_mode()
+            cersei_tools::plan_mode::is_plan_mode(&ctx.tool_runtime, &ctx.session_id)
         );
 
         let exit = cersei_tools::plan_mode::ExitPlanModeTool;
         exit.execute(serde_json::json!({}), &ctx).await;
         check!(
             "ExitPlanMode clears flag",
-            !cersei_tools::plan_mode::is_plan_mode()
+            !cersei_tools::plan_mode::is_plan_mode(&ctx.tool_runtime, &ctx.session_id)
         );
 
         let todo = cersei_tools::todo_write::TodoWriteTool;
@@ -276,8 +280,8 @@ async fn run() {
             )
             .await;
         check!("TodoWrite creates items", r.content.contains("2 items"));
-        let todos = cersei_tools::todo_write::get_todos("phase2-test");
-        check!("Todos persisted in registry", todos.len() == 2);
+        let todos = cersei_tools::todo_write::get_todos(&ctx.tool_runtime, "phase2-test");
+        check!("Todos persisted in runtime state", todos.len() == 2);
         println!();
     }
 
@@ -285,7 +289,7 @@ async fn run() {
     println!("  5. Scheduling Tools");
     println!("  ───────────────────");
     {
-        cersei_tools::cron::clear_crons();
+        cersei_tools::cron::clear_crons(&ctx.tool_runtime);
         let create = cersei_tools::cron::CronCreateTool;
         let r = create
             .execute(
@@ -305,13 +309,13 @@ async fn run() {
             r.content.contains("Check build status")
         );
 
-        let entries = cersei_tools::cron::list_crons();
+        let entries = cersei_tools::cron::list_crons(&ctx.tool_runtime);
         let id = entries[0].id.clone();
         let delete = cersei_tools::cron::CronDeleteTool;
         delete.execute(serde_json::json!({"id": id}), &ctx).await;
         check!(
             "CronDelete removes entry",
-            cersei_tools::cron::list_crons().is_empty()
+            cersei_tools::cron::list_crons(&ctx.tool_runtime).is_empty()
         );
 
         let sleep = cersei_tools::sleep::SleepTool;
@@ -333,7 +337,7 @@ async fn run() {
             )
             .await;
         check!("RemoteTrigger sends", !r.is_error);
-        let events = cersei_tools::remote_trigger::drain_triggers("other");
+        let events = cersei_tools::remote_trigger::drain_triggers(&ctx.tool_runtime, "other");
         check!(
             "Trigger received",
             events.len() == 1 && events[0].event_type == "deploy"
@@ -353,15 +357,16 @@ async fn run() {
             )
             .await;
         check!("SendMessage delivers", !r.is_error);
-        let msgs = cersei_tools::send_message::peek_inbox("worker-1");
+        let msgs = cersei_tools::send_message::peek_inbox(&ctx.tool_runtime, "worker-1");
         check!(
             "Inbox has message",
             msgs.len() == 1 && msgs[0].content == "Start task"
         );
-        let drained = cersei_tools::send_message::drain_inbox("worker-1");
+        let drained = cersei_tools::send_message::drain_inbox(&ctx.tool_runtime, "worker-1");
         check!(
             "Drain clears inbox",
-            drained.len() == 1 && cersei_tools::send_message::peek_inbox("worker-1").is_empty()
+            drained.len() == 1
+                && cersei_tools::send_message::peek_inbox(&ctx.tool_runtime, "worker-1").is_empty()
         );
         println!();
     }

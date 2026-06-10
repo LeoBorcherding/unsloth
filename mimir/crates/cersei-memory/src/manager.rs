@@ -1,4 +1,4 @@
-//! Unified Memory Manager: composes all memory layers into a single API.
+//! Unified Memory Stack: composes all memory layers into a single API.
 //!
 //! Layers (in query order):
 //! 1. Graph (optional) — Grafeo for relationship-aware recall
@@ -12,11 +12,11 @@ use crate::graph::{GraphMemory, GraphStats};
 use crate::instructions;
 use crate::memdir::{self, MemoryFile, MemoryFileMeta, MemoryType};
 use crate::{session_dir_for_cwd, JsonlMemory, Memory};
-use cersei_types::*;
+use cersei_types::{Message, Result, SessionInfo};
 use std::path::{Path, PathBuf};
 
-/// Unified memory manager composing all layers.
-pub struct MemoryManager {
+/// Unified memory stack composing all layers.
+pub struct MemoryStack {
     /// Project root for resolving paths.
     project_root: PathBuf,
     /// Memory directory path.
@@ -29,8 +29,9 @@ pub struct MemoryManager {
     graph: Option<GraphMemory>,
 }
 
-impl MemoryManager {
-    /// Create a new memory manager for a project.
+impl MemoryStack {
+    /// Create a new memory stack for a project.
+    #[must_use]
     pub fn new(project_root: &Path) -> Self {
         let memory_dir = memdir::auto_memory_path(project_root);
         let sessions_dir = session_dir_for_cwd(project_root);
@@ -45,26 +46,36 @@ impl MemoryManager {
     }
 
     /// Enable graph memory at a given path.
+    ///
     /// Requires the `graph` feature.
+    ///
+    /// # Errors
+    /// Returns an error if the graph store cannot be opened.
     pub fn with_graph(mut self, path: &Path) -> Result<Self> {
         self.graph = Some(GraphMemory::open(path)?);
         Ok(self)
     }
 
-    /// Enable in-memory graph (no persistence).
+    /// Enable in-memory graph without persistence.
+    ///
     /// Requires the `graph` feature.
+    ///
+    /// # Errors
+    /// Returns an error if the graph store cannot be initialized.
     pub fn with_graph_in_memory(mut self) -> Result<Self> {
         self.graph = Some(GraphMemory::open_in_memory()?);
         Ok(self)
     }
 
     /// Set a custom memory directory.
+    #[must_use]
     pub fn with_memory_dir(mut self, dir: PathBuf) -> Self {
         self.memory_dir = dir;
         self
     }
 
     /// Set a custom sessions directory.
+    #[must_use]
     pub fn with_sessions_dir(mut self, dir: PathBuf) -> Self {
         self.sessions_dir = dir;
         self.session_memory = JsonlMemory::with_cwd(self.sessions_dir.clone(), &self.project_root);
@@ -74,7 +85,9 @@ impl MemoryManager {
     // ─── Context building ────────────────────────────────────────────────
 
     /// Build the complete memory context for the system prompt.
+    ///
     /// Includes Mimir instructions and MEMORY.md content.
+    #[must_use]
     pub fn build_context(&self) -> String {
         let mut parts = Vec::new();
 
@@ -96,16 +109,19 @@ impl MemoryManager {
     // ─── Memory operations ───────────────────────────────────────────────
 
     /// Scan memory directory for all memory file metadata.
+    #[must_use]
     pub fn scan(&self) -> Vec<MemoryFileMeta> {
         memdir::scan_memory_dir(&self.memory_dir)
     }
 
     /// Load a specific memory file by path.
+    #[must_use]
     pub fn load_file(&self, path: &Path) -> Option<MemoryFile> {
         memdir::load_memory_file(path)
     }
 
     /// Store a memory (writes to graph if available, always returns success).
+    #[must_use]
     pub fn store_memory(
         &self,
         content: &str,
@@ -120,7 +136,9 @@ impl MemoryManager {
     }
 
     /// Recall memories matching a query.
+    ///
     /// Uses graph if available, falls back to memdir scan + text matching.
+    #[must_use]
     pub fn recall(&self, query: &str, limit: usize) -> Vec<String> {
         // Try graph first
         if let Some(graph) = &self.graph {
@@ -163,6 +181,7 @@ impl MemoryManager {
     }
 
     /// Get memories by type (graph only, returns empty without graph).
+    #[must_use]
     pub fn by_type(&self, mem_type: MemoryType) -> Vec<String> {
         if let Some(graph) = &self.graph {
             graph.by_type(mem_type)
@@ -172,6 +191,7 @@ impl MemoryManager {
     }
 
     /// Get memories by topic (graph only).
+    #[must_use]
     pub fn by_topic(&self, topic: &str) -> Vec<String> {
         if let Some(graph) = &self.graph {
             graph.by_topic(topic)
@@ -183,11 +203,15 @@ impl MemoryManager {
     // ─── Session operations ──────────────────────────────────────────────
 
     /// Get the transcript path for a session.
+    #[must_use]
     pub fn session_path(&self, session_id: &str) -> PathBuf {
         self.session_memory.session_path(session_id)
     }
 
     /// Write a user message to the session transcript.
+    ///
+    /// # Errors
+    /// Returns an error if the session transcript cannot be written.
     pub async fn write_user_message(&self, session_id: &str, message: Message) -> Result<String> {
         self.session_memory
             .append_message(session_id, message, None)
@@ -195,6 +219,9 @@ impl MemoryManager {
     }
 
     /// Write an assistant message to the session transcript.
+    ///
+    /// # Errors
+    /// Returns an error if the session transcript cannot be written.
     pub async fn write_assistant_message(
         &self,
         session_id: &str,
@@ -207,11 +234,17 @@ impl MemoryManager {
     }
 
     /// Load a session's messages.
+    ///
+    /// # Errors
+    /// Returns an error if the session transcript cannot be read.
     pub async fn load_session_messages(&self, session_id: &str) -> Result<Vec<Message>> {
         self.session_memory.load(session_id).await
     }
 
     /// List all session files.
+    ///
+    /// # Errors
+    /// Returns an error if the session directory cannot be read.
     pub async fn list_sessions(&self) -> Result<Vec<SessionInfo>> {
         self.session_memory.sessions().await
     }
@@ -219,13 +252,18 @@ impl MemoryManager {
     // ─── Graph operations ────────────────────────────────────────────────
 
     /// Check if graph memory is available.
+    #[must_use]
     pub fn has_graph(&self) -> bool {
         self.graph.is_some()
     }
 
     /// Get graph statistics (returns default if no graph).
+    #[must_use]
     pub fn graph_stats(&self) -> GraphStats {
-        self.graph.as_ref().map(|g| g.stats()).unwrap_or_default()
+        self.graph
+            .as_ref()
+            .map(GraphMemory::stats)
+            .unwrap_or_default()
     }
 
     /// Tag a memory in the graph (no-op without graph).
@@ -242,13 +280,20 @@ impl MemoryManager {
         }
     }
 
-    /// Access paths.
+    /// Access the memory directory path.
+    #[must_use]
     pub fn memory_dir(&self) -> &Path {
         &self.memory_dir
     }
+
+    /// Access the session storage directory path.
+    #[must_use]
     pub fn sessions_dir(&self) -> &Path {
         &self.sessions_dir
     }
+
+    /// Access the project root path.
+    #[must_use]
     pub fn project_root(&self) -> &Path {
         &self.project_root
     }
@@ -263,7 +308,7 @@ mod tests {
     #[test]
     fn test_manager_basic() {
         let tmp = tempfile::tempdir().unwrap();
-        let manager = MemoryManager::new(tmp.path())
+        let manager = MemoryStack::new(tmp.path())
             .with_memory_dir(tmp.path().join("memory"))
             .with_sessions_dir(tmp.path().join("sessions"));
 
@@ -284,7 +329,7 @@ mod tests {
         std::fs::create_dir_all(&mem_dir).unwrap();
         std::fs::write(mem_dir.join("MEMORY.md"), "- [pref](pref.md) — user prefs").unwrap();
 
-        let manager = MemoryManager::new(tmp.path()).with_memory_dir(mem_dir);
+        let manager = MemoryStack::new(tmp.path()).with_memory_dir(mem_dir);
 
         let context = manager.build_context();
         assert!(context.contains("Use Rust only"));
@@ -294,7 +339,7 @@ mod tests {
     #[tokio::test]
     async fn test_manager_session_write_load() {
         let tmp = tempfile::tempdir().unwrap();
-        let manager = MemoryManager::new(tmp.path()).with_sessions_dir(tmp.path().join("sessions"));
+        let manager = MemoryStack::new(tmp.path()).with_sessions_dir(tmp.path().join("sessions"));
 
         let uuid = manager
             .write_user_message("s1", Message::user("Hello"))
@@ -338,7 +383,7 @@ mod tests {
         )
         .unwrap();
 
-        let manager = MemoryManager::new(tmp.path()).with_memory_dir(mem_dir);
+        let manager = MemoryStack::new(tmp.path()).with_memory_dir(mem_dir);
 
         let results = manager.recall("clippy", 10);
         assert_eq!(results.len(), 1);
@@ -357,7 +402,7 @@ mod tests {
         std::fs::write(mem_dir.join("b.md"), "content b").unwrap();
         std::fs::write(mem_dir.join("MEMORY.md"), "index").unwrap();
 
-        let manager = MemoryManager::new(tmp.path()).with_memory_dir(mem_dir);
+        let manager = MemoryStack::new(tmp.path()).with_memory_dir(mem_dir);
 
         let metas = manager.scan();
         assert_eq!(metas.len(), 2); // excludes MEMORY.md
@@ -372,7 +417,7 @@ mod tests {
         std::fs::write(sessions_dir.join("s2.jsonl"), "{}").unwrap();
         std::fs::write(sessions_dir.join("not-a-session.txt"), "x").unwrap();
 
-        let manager = MemoryManager::new(tmp.path()).with_sessions_dir(sessions_dir);
+        let manager = MemoryStack::new(tmp.path()).with_sessions_dir(sessions_dir);
 
         let sessions = manager.list_sessions().await.unwrap();
         assert_eq!(sessions.len(), 2);

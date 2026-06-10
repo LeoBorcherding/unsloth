@@ -116,7 +116,7 @@ fn render_permission(f: &mut Frame, p: &PermissionOverlay, theme: &Theme) {
     let area = centered_rect(f.area(), 75, 55);
     f.render_widget(Clear, area);
 
-    let options = vec!["Allow once", "Allow for session", "Always allow", "Deny"];
+    let options = vec!["Allow", "Allow for session", "Deny"];
     let mut lines = vec![
         Line::default(),
         Line::from(Span::styled(

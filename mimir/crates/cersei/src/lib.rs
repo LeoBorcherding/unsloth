@@ -58,16 +58,17 @@ pub mod prelude {
 
     // Tools
     pub use cersei_tools::permissions::{
-        AllowAll, AllowReadOnly, DenyAll, InteractivePolicy, PermissionDecision, PermissionPolicy,
-        PermissionRequest, RuleBased,
+        AllowAll, AllowReadOnly, DenyAll, InteractivePolicy, PathAccess, PermissionDecision,
+        PermissionGrantStore, PermissionPolicy, PermissionRequest, PermissionTarget, RuleBased,
     };
+    pub use cersei_tools::tasks::{TaskId, TaskStore};
     pub use cersei_tools::{
         CostTracker, Extensions, PermissionLevel, Tool, ToolCategory, ToolContext, ToolExecute,
-        ToolResult,
+        ToolResult, ToolRuntimeState,
     };
 
     // Memory
-    pub use cersei_memory::Memory;
+    pub use cersei_memory::{Memory, MemoryStack};
 
     // Hooks
     pub use cersei_hooks::{Hook, HookAction, HookContext, HookEvent};

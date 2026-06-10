@@ -12,33 +12,19 @@ impl App {
         reason = "keyboard handling owns non-Send TUI state on the main task"
     )]
     pub async fn handle_key_events(&mut self, key_event: KeyEvent) -> color_eyre::Result<()> {
-        if !self.state.is_streaming
-            && key_event.modifiers.contains(KeyModifiers::CONTROL)
-            && matches!(key_event.code, KeyCode::Char('p' | 'P'))
-        {
-            self.disarm_quit();
-            self.open_commands();
-            return Ok(());
-        }
-
-        if self.state.overlay.is_open() {
-            self.handle_overlay_key_events(key_event).await?;
-            return Ok(());
-        }
-
-        if self.state.transcript_expansion_is_open()
-            && self.handle_transcript_expansion_key(key_event)
-        {
+        if self.handle_key_preflight(key_event).await? {
             return Ok(());
         }
 
         match (key_event.modifiers, key_event.code) {
-            (_, KeyCode::Char('/')) if !self.state.is_streaming && self.state.input_is_empty() => {
+            (_, KeyCode::Char('/'))
+                if !self.state.view.is_streaming && self.state.input_is_empty() =>
+            {
                 self.disarm_quit();
                 self.open_command_menu();
             }
             (KeyModifiers::CONTROL, KeyCode::Char('c')) | (_, KeyCode::Esc)
-                if self.state.is_streaming =>
+                if self.state.view.is_streaming =>
             {
                 self.disarm_quit();
                 self.events.send(AppEvent::Cancel);
@@ -56,36 +42,36 @@ impl App {
                 self.state.scroll_to_bottom();
             }
             (modifiers, KeyCode::Enter)
-                if !self.state.is_streaming
+                if !self.state.view.is_streaming
                     && (modifiers.contains(KeyModifiers::ALT)
                         || modifiers.contains(KeyModifiers::SHIFT)) =>
             {
                 self.disarm_quit();
                 self.state.insert_prompt_newline();
             }
-            (_, KeyCode::Enter) if !self.state.is_streaming => {
+            (_, KeyCode::Enter) if !self.state.view.is_streaming => {
                 self.disarm_quit();
                 if let Some(prompt) = self.state.submit_input() {
                     self.events.send(AppEvent::SubmitInput(prompt));
                 }
             }
             (_, KeyCode::Up)
-                if !self.state.is_streaming && self.state.can_browse_input_history() =>
+                if !self.state.view.is_streaming && self.state.can_browse_input_history() =>
             {
                 self.disarm_quit();
                 self.state.history_previous();
             }
             (_, KeyCode::Down)
-                if !self.state.is_streaming && self.state.is_browsing_input_history() =>
+                if !self.state.view.is_streaming && self.state.is_browsing_input_history() =>
             {
                 self.disarm_quit();
                 self.state.history_next();
             }
-            (_, KeyCode::Up) if self.state.is_streaming || self.state.input_is_empty() => {
+            (_, KeyCode::Up) if self.state.view.is_streaming || self.state.input_is_empty() => {
                 self.disarm_quit();
                 self.state.scroll_up(1);
             }
-            (_, KeyCode::Down) if self.state.is_streaming || self.state.input_is_empty() => {
+            (_, KeyCode::Down) if self.state.view.is_streaming || self.state.input_is_empty() => {
                 self.disarm_quit();
                 self.state.scroll_down(1);
             }
@@ -105,7 +91,7 @@ impl App {
                 self.disarm_quit();
                 self.state.scroll_to_bottom();
             }
-            _ if !self.state.is_streaming => {
+            _ if !self.state.view.is_streaming => {
                 self.disarm_quit();
                 self.state.handle_prompt_key(key_event);
             }
@@ -114,8 +100,36 @@ impl App {
         Ok(())
     }
 
+    #[expect(
+        clippy::future_not_send,
+        reason = "keyboard handling owns non-Send TUI state on the main task"
+    )]
+    async fn handle_key_preflight(&mut self, key_event: KeyEvent) -> color_eyre::Result<bool> {
+        if !self.state.view.is_streaming
+            && key_event.modifiers.contains(KeyModifiers::CONTROL)
+            && matches!(key_event.code, KeyCode::Char('p' | 'P'))
+        {
+            self.disarm_quit();
+            self.open_commands();
+            return Ok(true);
+        }
+
+        if self.state.view.overlay.is_open() {
+            self.handle_overlay_key_events(key_event).await?;
+            return Ok(true);
+        }
+
+        if self.state.transcript.transcript_expansion_is_open()
+            && self.handle_transcript_expansion_key(key_event)
+        {
+            return Ok(true);
+        }
+
+        Ok(false)
+    }
+
     pub(super) fn handle_mouse_event(&mut self, mouse_event: MouseEvent) {
-        if self.state.overlay.is_open() {
+        if self.state.view.overlay.is_open() {
             return;
         }
 
@@ -128,10 +142,10 @@ impl App {
 
     pub(super) fn handle_paste(&mut self, text: &str) {
         self.disarm_quit();
-        if self.state.transcript_expansion_is_open() {
+        if self.state.transcript.transcript_expansion_is_open() {
             return;
         }
-        match &mut self.state.overlay {
+        match &mut self.state.view.overlay {
             Overlay::CommandMenu(commands) | Overlay::Commands(commands) => {
                 commands.filter.insert_str(text);
                 commands.clamp_selection();
@@ -150,7 +164,7 @@ impl App {
             }
             Overlay::None => self.state.insert_str(text),
         }
-        self.state.dirty = true;
+        self.state.view.dirty = true;
     }
 
     #[expect(
@@ -158,7 +172,7 @@ impl App {
         reason = "overlay handling may await session loading while owning TUI state"
     )]
     async fn handle_overlay_key_events(&mut self, key_event: KeyEvent) -> color_eyre::Result<()> {
-        let action = match &mut self.state.overlay {
+        let action = match &mut self.state.view.overlay {
             Overlay::None => OverlayAction::None,
             Overlay::CommandMenu(commands) => handle_command_menu_key(commands, key_event),
             Overlay::Commands(commands) => handle_command_key(commands, key_event),
@@ -180,14 +194,14 @@ impl App {
             OverlayAction::ConnectModel(model) => self.connect_model(&model).await?,
             OverlayAction::ResumeSession(session) => self.resume_session(session).await?,
         }
-        self.state.dirty = true;
+        self.state.view.dirty = true;
         Ok(())
     }
 
     fn handle_transcript_expansion_key(&mut self, key_event: KeyEvent) -> bool {
         match (key_event.modifiers, key_event.code) {
             (modifiers, KeyCode::Char('c' | 'C'))
-                if self.state.is_streaming && modifiers.contains(KeyModifiers::CONTROL) =>
+                if self.state.view.is_streaming && modifiers.contains(KeyModifiers::CONTROL) =>
             {
                 false
             }

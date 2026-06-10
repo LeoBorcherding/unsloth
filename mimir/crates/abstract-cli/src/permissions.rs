@@ -6,8 +6,6 @@
 
 use cersei_tools::permissions::{PermissionDecision, PermissionPolicy, PermissionRequest};
 use cersei_tools::PermissionLevel;
-use parking_lot::Mutex;
-use std::collections::HashSet;
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
@@ -43,20 +41,13 @@ pub fn permission_channel() -> (
 /// Permission policy for TUI mode. Sends requests to the TUI via channel,
 /// awaits the user's decision rendered as an overlay.
 pub struct TuiPermissionPolicy {
-    session_allowed: Mutex<HashSet<String>>,
-    always_allowed: Mutex<HashSet<String>>,
     mode: SharedPermissionMode,
     request_tx: mpsc::Sender<TuiPermissionRequest>,
 }
 
 impl TuiPermissionPolicy {
     pub fn new(mode: SharedPermissionMode, request_tx: mpsc::Sender<TuiPermissionRequest>) -> Self {
-        Self {
-            session_allowed: Mutex::new(HashSet::new()),
-            always_allowed: Mutex::new(HashSet::new()),
-            mode,
-            request_tx,
-        }
+        Self { mode, request_tx }
     }
 }
 
@@ -88,11 +79,17 @@ impl PermissionPolicy for TuiPermissionPolicy {
                 PermissionLevel::None | PermissionLevel::ReadOnly => {
                     return PermissionDecision::Allow
                 }
-                _ => return PermissionDecision::Deny("Plan mode: read-only".into()),
+                _ => {
+                    return PermissionDecision::Deny {
+                        reason: "Plan mode: read-only".into(),
+                    }
+                }
             },
             2 => {
                 if request.tool_name == "Bash" || request.tool_name == "PowerShell" {
-                    return PermissionDecision::Deny("Editor mode: shell commands disabled".into());
+                    return PermissionDecision::Deny {
+                        reason: "Editor mode: shell commands disabled".into(),
+                    };
                 }
                 return PermissionDecision::Allow;
             }
@@ -103,17 +100,11 @@ impl PermissionPolicy for TuiPermissionPolicy {
         match request.permission_level {
             PermissionLevel::None | PermissionLevel::ReadOnly => return PermissionDecision::Allow,
             PermissionLevel::Forbidden => {
-                return PermissionDecision::Deny("Operation is forbidden".into())
+                return PermissionDecision::Deny {
+                    reason: "Operation is forbidden".into(),
+                }
             }
             _ => {}
-        }
-
-        // Check caches
-        if self.always_allowed.lock().contains(&request.tool_name) {
-            return PermissionDecision::Allow;
-        }
-        if self.session_allowed.lock().contains(&request.tool_name) {
-            return PermissionDecision::Allow;
         }
 
         // Send request to TUI and await response
@@ -125,28 +116,17 @@ impl PermissionPolicy for TuiPermissionPolicy {
         };
 
         if self.request_tx.send(tui_request).await.is_err() {
-            return PermissionDecision::Deny("TUI channel closed".into());
+            return PermissionDecision::Deny {
+                reason: "TUI channel closed".into(),
+            };
         }
 
         // Wait for user's decision from TUI
         match response_rx.await {
-            Ok(decision) => {
-                // Cache session/always decisions
-                match &decision {
-                    PermissionDecision::AllowForSession => {
-                        self.session_allowed
-                            .lock()
-                            .insert(request.tool_name.clone());
-                    }
-                    PermissionDecision::Allow => {
-                        // "Always allow" — cache permanently for session
-                        self.always_allowed.lock().insert(request.tool_name.clone());
-                    }
-                    _ => {}
-                }
-                decision
-            }
-            Err(_) => PermissionDecision::Deny("Permission response channel closed".into()),
+            Ok(decision) => decision,
+            Err(_) => PermissionDecision::Deny {
+                reason: "Permission response channel closed".into(),
+            },
         }
     }
 }
@@ -156,26 +136,18 @@ impl PermissionPolicy for TuiPermissionPolicy {
 /// Interactive permission policy for non-TUI modes (REPL, single-shot).
 /// Reads from stdin directly. Do NOT use in TUI mode.
 pub struct CliPermissionPolicy {
-    session_allowed: Mutex<HashSet<String>>,
-    always_allowed: Mutex<HashSet<String>>,
     mode: SharedPermissionMode,
 }
 
 impl CliPermissionPolicy {
     pub fn new() -> Self {
         Self {
-            session_allowed: Mutex::new(HashSet::new()),
-            always_allowed: Mutex::new(HashSet::new()),
             mode: new_shared_mode(),
         }
     }
 
     pub fn with_mode(mode: SharedPermissionMode) -> Self {
-        Self {
-            session_allowed: Mutex::new(HashSet::new()),
-            always_allowed: Mutex::new(HashSet::new()),
-            mode,
-        }
+        Self { mode }
     }
 }
 
@@ -190,11 +162,17 @@ impl PermissionPolicy for CliPermissionPolicy {
                 PermissionLevel::None | PermissionLevel::ReadOnly => {
                     return PermissionDecision::Allow
                 }
-                _ => return PermissionDecision::Deny("Plan mode: read-only".into()),
+                _ => {
+                    return PermissionDecision::Deny {
+                        reason: "Plan mode: read-only".into(),
+                    }
+                }
             },
             2 => {
                 if request.tool_name == "Bash" || request.tool_name == "PowerShell" {
-                    return PermissionDecision::Deny("Editor mode: shell commands disabled".into());
+                    return PermissionDecision::Deny {
+                        reason: "Editor mode: shell commands disabled".into(),
+                    };
                 }
                 return PermissionDecision::Allow;
             }
@@ -204,16 +182,11 @@ impl PermissionPolicy for CliPermissionPolicy {
         match request.permission_level {
             PermissionLevel::None | PermissionLevel::ReadOnly => return PermissionDecision::Allow,
             PermissionLevel::Forbidden => {
-                return PermissionDecision::Deny("Operation is forbidden".into())
+                return PermissionDecision::Deny {
+                    reason: "Operation is forbidden".into(),
+                }
             }
             _ => {}
-        }
-
-        if self.always_allowed.lock().contains(&request.tool_name) {
-            return PermissionDecision::Allow;
-        }
-        if self.session_allowed.lock().contains(&request.tool_name) {
-            return PermissionDecision::Allow;
         }
 
         // Direct stdin prompt (non-TUI only)
@@ -223,23 +196,16 @@ impl PermissionPolicy for CliPermissionPolicy {
             request.tool_name
         );
         eprint!("  \x1b[90m{}\x1b[0m\n", request.description);
-        eprint!("  \x1b[33m[Y]es  [N]o  [S]ession  [A]lways\x1b[0m ");
+        eprint!("  \x1b[33m[Y]es  [N]o  [S]ession\x1b[0m ");
         let _ = io::stderr().flush();
 
         let decision = read_permission_char();
         match decision {
-            'y' | 'Y' | '\n' => PermissionDecision::AllowOnce,
-            's' | 'S' => {
-                self.session_allowed
-                    .lock()
-                    .insert(request.tool_name.clone());
-                PermissionDecision::AllowForSession
-            }
-            'a' | 'A' => {
-                self.always_allowed.lock().insert(request.tool_name.clone());
-                PermissionDecision::Allow
-            }
-            _ => PermissionDecision::Deny("User denied".into()),
+            'y' | 'Y' | '\n' => PermissionDecision::Allow,
+            's' | 'S' => PermissionDecision::AllowForSession,
+            _ => PermissionDecision::Deny {
+                reason: "User denied".into(),
+            },
         }
     }
 }

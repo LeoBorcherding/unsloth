@@ -40,7 +40,7 @@ impl LspTool {
 #[async_trait]
 impl Tool for LspTool {
     fn name(&self) -> &str {
-        "LSP"
+        crate::tool_names::LSP
     }
 
     fn description(&self) -> &str {

@@ -35,6 +35,11 @@ fn require_kv(ctx: &ToolContext) -> std::result::Result<KvStore, ToolResult> {
         .ok_or_else(|| ToolResult::error("no KvStore registered in tool context"))
 }
 
+type SubscriptionKey = (String, String);
+type Subscription = Arc<AsyncMutex<MailboxSubscription>>;
+type SubscriptionMap = std::collections::HashMap<SubscriptionKey, Subscription>;
+type SharedSubscriptions = Arc<parking_lot::Mutex<SubscriptionMap>>;
+
 // ─── SendVmMessage ──────────────────────────────────────────────────────────
 
 pub struct SendVmMessageTool;
@@ -42,7 +47,7 @@ pub struct SendVmMessageTool;
 #[async_trait]
 impl Tool for SendVmMessageTool {
     fn name(&self) -> &str {
-        "SendVmMessage"
+        crate::tool_names::SEND_VM_MESSAGE
     }
     fn description(&self) -> &str {
         "Publish a JSON message to a cross-sandbox topic. Other agents subscribed to the same topic will receive it."
@@ -95,11 +100,7 @@ impl Tool for SendVmMessageTool {
 
 #[derive(Clone, Default)]
 struct SubscriptionRegistry {
-    subs: Arc<
-        parking_lot::Mutex<
-            std::collections::HashMap<(String, String), Arc<AsyncMutex<MailboxSubscription>>>,
-        >,
-    >,
+    subs: SharedSubscriptions,
 }
 
 pub struct RecvVmMessageTool;
@@ -107,7 +108,7 @@ pub struct RecvVmMessageTool;
 #[async_trait]
 impl Tool for RecvVmMessageTool {
     fn name(&self) -> &str {
-        "RecvVmMessage"
+        crate::tool_names::RECV_VM_MESSAGE
     }
     fn description(&self) -> &str {
         "Receive the next message on a cross-sandbox topic. Blocks until a message arrives or the optional timeout elapses."
@@ -183,7 +184,7 @@ pub struct SharedStateGetTool;
 #[async_trait]
 impl Tool for SharedStateGetTool {
     fn name(&self) -> &str {
-        "SharedStateGet"
+        crate::tool_names::SHARED_STATE_GET
     }
     fn description(&self) -> &str {
         "Read a value from the cross-sandbox key/value store. Returns the value as a UTF-8 string, the version, and updated_at."
@@ -234,7 +235,7 @@ pub struct SharedStateSetTool;
 #[async_trait]
 impl Tool for SharedStateSetTool {
     fn name(&self) -> &str {
-        "SharedStateSet"
+        crate::tool_names::SHARED_STATE_SET
     }
     fn description(&self) -> &str {
         "Write a UTF-8 value to the cross-sandbox key/value store. Optional expected_version enables compare-and-swap."
@@ -298,7 +299,7 @@ pub struct SandboxSnapshotTool;
 #[async_trait]
 impl Tool for SandboxSnapshotTool {
     fn name(&self) -> &str {
-        "SandboxSnapshot"
+        crate::tool_names::SANDBOX_SNAPSHOT
     }
     fn description(&self) -> &str {
         "Take a snapshot of the current sandbox (filesystem + KV state) and return the snapshot id."

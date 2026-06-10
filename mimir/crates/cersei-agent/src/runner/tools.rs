@@ -29,14 +29,19 @@ impl ToolExecutionState {
     pub(super) fn new(agent: &Agent) -> Self {
         Self {
             tool_ctx: ToolContext {
-                working_dir: agent.working_dir.clone(),
+                working_dir: agent.runtime.working_dir.clone(),
                 session_id: agent
+                    .conversation
                     .session_id
                     .clone()
                     .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
-                permissions: Arc::clone(&agent.permission_policy),
-                cost_tracker: Arc::clone(&agent.cost_tracker),
-                mcp_manager: agent.mcp_manager.clone(),
+                permission_scope_id: agent.runtime.permission_scope_id.clone(),
+                permissions: Arc::clone(&agent.runtime.permission_policy),
+                permission_grants: agent.runtime.permission_grants.clone(),
+                task_store: agent.runtime.task_store.clone(),
+                tool_runtime: agent.runtime.tool_runtime.clone(),
+                cost_tracker: Arc::clone(&agent.runtime.cost_tracker),
+                mcp_manager: agent.integrations.mcp_manager.clone(),
                 extensions: cersei_tools::Extensions::default(),
             },
             files_read: HashSet::new(),
@@ -89,7 +94,7 @@ pub(super) async fn execute_tool_calls(
     let tool_use_blocks = tool_use_blocks(response_message);
     emit_tool_starts(agent, event_tx, &tool_use_blocks).await;
 
-    let msg_count = agent.messages.lock().len();
+    let msg_count = agent.conversation.messages.lock().len();
     let results = run_tools_parallel(
         agent,
         &state.tool_ctx,
@@ -125,7 +130,7 @@ pub(super) async fn execute_tool_calls(
         ));
     }
 
-    agent.messages.lock().extend(result_blocks);
+    agent.conversation.messages.lock().extend(result_blocks);
 }
 
 fn tool_result_content_len(content: &ToolResultContent) -> usize {
@@ -140,7 +145,7 @@ fn tool_result_content_len(content: &ToolResultContent) -> usize {
                 | ContentBlock::Thinking { .. }
                 | ContentBlock::RedactedThinking { .. }
                 | ContentBlock::Document { .. }
-                | ContentBlock::Opaque => 0,
+                | ContentBlock::Unknown { .. } => 0,
             })
             .sum(),
     }
@@ -185,13 +190,14 @@ fn tool_use_blocks(message: &Message) -> Vec<ToolUseBlock> {
                 id,
                 name,
                 arguments,
+                ..
             } => Some((id, name, arguments)),
             ContentBlock::Text { .. }
             | ContentBlock::Image { .. }
             | ContentBlock::Thinking { .. }
             | ContentBlock::RedactedThinking { .. }
             | ContentBlock::Document { .. }
-            | ContentBlock::Opaque => None,
+            | ContentBlock::Unknown { .. } => None,
         })
         .collect()
 }
@@ -208,7 +214,7 @@ async fn emit_tool_starts(
             input: tool_input.clone(),
         };
         let _ = event_tx.send(event.clone()).await;
-        agent.emit(event);
+        agent.emit(&event);
     }
 }
 
@@ -227,57 +233,78 @@ async fn run_tools_parallel(
             let tool_id = tool_id.clone();
             let tool_input = tool_input.clone();
             let tool_ctx = tool_ctx.clone();
-            let permission_policy = Arc::clone(&agent.permission_policy);
-            let hooks = agent.hooks.clone();
+            let permission_policy = Arc::clone(&agent.runtime.permission_policy);
+            let permission_grants = agent.runtime.permission_grants.clone();
+            let hooks = agent.integrations.hooks.clone();
             let tool_idx = agent.tools.iter().position(|tool| tool.name() == tool_name);
 
             async move {
                 let start = Instant::now();
+                let mut executed_input = tool_input.clone();
                 let result = if let Some(idx) = tool_idx {
                     let tool = &agent.tools[idx];
-                    let perm_req = PermissionRequest {
-                        tool_name: tool_name.clone(),
-                        tool_input: tool_input.clone(),
-                        permission_level: tool.permission_level(),
-                        description: format!("Execute tool '{tool_name}'"),
-                        id: tool_id.clone(),
+                    let hook_ctx = HookContext {
+                        event: HookEvent::PreToolUse,
+                        tool_name: Some(tool_name.clone()),
+                        tool_input: Some(tool_input.clone()),
+                        tool_result: None,
+                        tool_is_error: None,
+                        turn,
+                        cumulative_cost_usd,
+                        message_count,
                     };
 
-                    match permission_policy.check(&perm_req).await {
-                        PermissionDecision::Allow
-                        | PermissionDecision::AllowOnce
-                        | PermissionDecision::AllowForSession => {
-                            let hook_ctx = HookContext {
-                                event: HookEvent::PreToolUse,
-                                tool_name: Some(tool_name.clone()),
-                                tool_input: Some(tool_input.clone()),
-                                tool_result: None,
-                                tool_is_error: None,
-                                turn,
-                                cumulative_cost_usd,
-                                message_count,
-                            };
-                            match cersei_hooks::run_hooks(&hooks, &hook_ctx).await {
-                                HookAction::Block(reason) => {
-                                    ToolResult::error(format!("Blocked by hook: {reason}"))
-                                }
-                                HookAction::ModifyInput(new_input) => {
-                                    tool.execute(new_input, &tool_ctx).await
-                                }
+                    match cersei_hooks::run_hooks(&hooks, &hook_ctx).await {
+                        HookAction::Block(reason) => {
+                            ToolResult::error(format!("Blocked by hook: {reason}"))
+                        }
+                        hook_action => {
+                            let final_input = match hook_action {
+                                HookAction::ModifyInput(new_input) => new_input,
                                 HookAction::Continue | HookAction::InjectMessage(_) => {
-                                    tool.execute(tool_input.clone(), &tool_ctx).await
+                                    tool_input.clone()
+                                }
+                                HookAction::Block(_) => unreachable!(),
+                            };
+                            executed_input = final_input.clone();
+                            let perm_req = PermissionRequest {
+                                id: tool_id.clone(),
+                                session_id: tool_ctx.session_id.clone(),
+                                permission_scope_id: tool_ctx.permission_scope_id.clone(),
+                                working_dir: tool_ctx.working_dir.clone(),
+                                tool_name: tool_name.clone(),
+                                tool_category: tool.category(),
+                                permission_level: tool.permission_level(),
+                                tool_input: final_input.clone(),
+                                targets: tool.permission_targets(&final_input, &tool_ctx),
+                                description: format!("Execute tool '{tool_name}'"),
+                            };
+
+                            let decision = if permission_grants.allows(&perm_req) {
+                                PermissionDecision::Allow
+                            } else {
+                                permission_policy.check(&perm_req).await
+                            };
+
+                            match decision {
+                                PermissionDecision::Allow => {
+                                    tool.execute(final_input, &tool_ctx).await
+                                }
+                                PermissionDecision::AllowForSession => {
+                                    permission_grants.grant(&perm_req);
+                                    tool.execute(final_input, &tool_ctx).await
+                                }
+                                PermissionDecision::Deny { reason } => {
+                                    ToolResult::error(format!("Permission denied: {reason}"))
                                 }
                             }
-                        }
-                        PermissionDecision::Deny(reason) => {
-                            ToolResult::error(format!("Permission denied: {reason}"))
                         }
                     }
                 } else {
                     ToolResult::error(format!("Unknown tool: {tool_name}"))
                 };
 
-                (tool_id, tool_name, tool_input, result, start.elapsed())
+                (tool_id, tool_name, executed_input, result, start.elapsed())
             }
         })
         .collect::<Vec<_>>();
@@ -295,7 +322,7 @@ fn apply_read_before_edit_guard(
         return;
     }
 
-    if matches!(tool_name, "Read" | "read") {
+    if tool_name.eq_ignore_ascii_case(cersei_tools::tool_names::READ) {
         if let Some(path) = tool_input
             .get("file_path")
             .and_then(serde_json::Value::as_str)
@@ -305,7 +332,7 @@ fn apply_read_before_edit_guard(
         return;
     }
 
-    if !matches!(tool_name, "Edit" | "edit") {
+    if !tool_name.eq_ignore_ascii_case(cersei_tools::tool_names::EDIT) {
         return;
     }
 
@@ -365,7 +392,7 @@ async fn emit_tool_end(
         duration,
     };
     let _ = event_tx.send(event.clone()).await;
-    agent.emit(event);
+    agent.emit(&event);
 }
 
 fn capped_tool_result(
@@ -403,6 +430,7 @@ mod tests {
                 id: format!("new_{i}"),
                 name: "Read".to_string(),
                 arguments: json!({ "file_path": format!("src/{i}.rs") }),
+                provider_data: serde_json::Value::Null,
             })
             .collect();
         messages.push(Message::assistant_blocks(tool_calls));

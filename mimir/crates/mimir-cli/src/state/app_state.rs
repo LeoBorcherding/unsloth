@@ -14,33 +14,48 @@ use super::{
 };
 
 #[derive(Debug, Clone)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "TUI state keeps independent render, scroll, cursor, and lifecycle flags"
-)]
 pub struct AppState {
+    pub transcript: TranscriptState,
+    pub prompt: PromptEditor,
+    pub stats: StatsState,
+    pub view: ViewState,
+}
+
+#[derive(Debug, Clone)]
+pub struct TranscriptState {
     pub turns: Vec<Turn>,
     pub streaming_parts: Vec<TurnPart>,
-    pub prompt: PromptEditor,
-    pub overlay: Overlay,
-    pub is_streaming: bool,
-    pub status: String,
+    pub(crate) transcript_scroll: TranscriptScroll,
+    latest_transcript_scroll: TranscriptScroll,
+    full_transcript_scroll: TranscriptScroll,
+    transcript_expansion: TranscriptExpansion,
+    transcript_generation: u64,
+    streaming_generation: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct StatsState {
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub cost_usd: f64,
     pub context_pct: f64,
     pub turn_count: u32,
     pub tool_count: u32,
-    pub(crate) transcript_scroll: TranscriptScroll,
-    latest_transcript_scroll: TranscriptScroll,
-    full_transcript_scroll: TranscriptScroll,
+}
+
+#[derive(Debug, Clone)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "TUI view state keeps independent render, cursor, and lifecycle flags"
+)]
+pub struct ViewState {
+    pub overlay: Overlay,
+    pub is_streaming: bool,
+    pub status: String,
     pub cursor_visible: bool,
     pub should_quit: bool,
     pub dirty: bool,
-    transcript_expansion: TranscriptExpansion,
     stream_started_at: Option<Instant>,
-    transcript_generation: u64,
-    streaming_generation: u64,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -51,31 +66,117 @@ pub enum TranscriptExpansion {
     FullSession,
 }
 
+impl TranscriptState {
+    pub const fn transcript_generation(&self) -> u64 {
+        self.transcript_generation
+    }
+
+    pub const fn streaming_generation(&self) -> u64 {
+        self.streaming_generation
+    }
+
+    pub const fn transcript_expansion(&self) -> TranscriptExpansion {
+        self.transcript_expansion
+    }
+
+    pub const fn transcript_expansion_is_open(&self) -> bool {
+        !matches!(self.transcript_expansion, TranscriptExpansion::None)
+    }
+
+    pub fn transcript_scroll_offset(&self) -> u16 {
+        self.active_scroll().offset()
+    }
+
+    pub fn transcript_scroll_offset_for_dimensions(
+        &self,
+        content_height: usize,
+        viewport_height: u16,
+    ) -> u16 {
+        self.active_scroll()
+            .offset_for_dimensions(content_height, viewport_height)
+    }
+
+    pub fn is_sticky_bottom(&self) -> bool {
+        self.active_scroll().is_sticky_bottom()
+    }
+
+    fn scroll_up(&mut self, rows: u16) {
+        self.active_scroll_mut().scroll_up(rows);
+    }
+
+    fn scroll_down(&mut self, rows: u16) {
+        self.active_scroll_mut().scroll_down(rows);
+    }
+
+    fn scroll_to_top(&mut self) {
+        self.active_scroll_mut().scroll_to_top();
+    }
+
+    fn scroll_to_bottom(&mut self) {
+        self.active_scroll_mut().scroll_to_bottom();
+    }
+
+    fn update_scroll_dimensions(&mut self, content_height: usize, viewport_height: u16) {
+        self.active_scroll_mut()
+            .update_dimensions(content_height, viewport_height);
+    }
+
+    const fn mark_transcript_changed(&mut self) {
+        self.transcript_generation = self.transcript_generation.saturating_add(1);
+    }
+
+    const fn mark_streaming_changed(&mut self) {
+        self.streaming_generation = self.streaming_generation.saturating_add(1);
+    }
+
+    const fn active_scroll(&self) -> TranscriptScroll {
+        match self.transcript_expansion {
+            TranscriptExpansion::None => self.transcript_scroll,
+            TranscriptExpansion::LatestAssistant => self.latest_transcript_scroll,
+            TranscriptExpansion::FullSession => self.full_transcript_scroll,
+        }
+    }
+
+    fn active_scroll_mut(&mut self) -> &mut TranscriptScroll {
+        match self.transcript_expansion {
+            TranscriptExpansion::None => &mut self.transcript_scroll,
+            TranscriptExpansion::LatestAssistant => &mut self.latest_transcript_scroll,
+            TranscriptExpansion::FullSession => &mut self.full_transcript_scroll,
+        }
+    }
+}
+
 impl AppState {
     pub fn new() -> Self {
         Self {
-            turns: Vec::new(),
-            streaming_parts: Vec::new(),
+            transcript: TranscriptState {
+                turns: Vec::new(),
+                streaming_parts: Vec::new(),
+                transcript_scroll: TranscriptScroll::new(),
+                latest_transcript_scroll: TranscriptScroll::new(),
+                full_transcript_scroll: TranscriptScroll::new(),
+                transcript_expansion: TranscriptExpansion::None,
+                transcript_generation: 0,
+                streaming_generation: 0,
+            },
             prompt: PromptEditor::new(),
-            overlay: Overlay::None,
-            is_streaming: false,
-            status: "Ready".to_string(),
-            input_tokens: 0,
-            output_tokens: 0,
-            cost_usd: 0.0,
-            context_pct: 0.0,
-            turn_count: 0,
-            tool_count: 0,
-            transcript_scroll: TranscriptScroll::new(),
-            latest_transcript_scroll: TranscriptScroll::new(),
-            full_transcript_scroll: TranscriptScroll::new(),
-            cursor_visible: true,
-            should_quit: false,
-            dirty: true,
-            transcript_expansion: TranscriptExpansion::None,
-            stream_started_at: None,
-            transcript_generation: 0,
-            streaming_generation: 0,
+            stats: StatsState {
+                input_tokens: 0,
+                output_tokens: 0,
+                cost_usd: 0.0,
+                context_pct: 0.0,
+                turn_count: 0,
+                tool_count: 0,
+            },
+            view: ViewState {
+                overlay: Overlay::None,
+                is_streaming: false,
+                status: "Ready".to_string(),
+                cursor_visible: true,
+                should_quit: false,
+                dirty: true,
+                stream_started_at: None,
+            },
         }
     }
 
@@ -111,47 +212,47 @@ impl AppState {
     }
 
     pub fn push_user(&mut self, content: impl Into<String>) {
-        self.turns.push(Turn {
+        self.transcript.turns.push(Turn {
             role: TurnRole::User,
             parts: vec![TurnPart::Text(content.into())],
         });
         self.mark_transcript_changed();
-        self.dirty = true;
+        self.view.dirty = true;
     }
 
     pub fn push_system(&mut self, content: impl Into<String>) {
-        self.turns.push(Turn {
+        self.transcript.turns.push(Turn {
             role: TurnRole::System,
             parts: vec![TurnPart::Text(content.into())],
         });
         self.mark_transcript_changed();
-        self.dirty = true;
+        self.view.dirty = true;
     }
 
     pub fn begin_stream(&mut self) {
-        self.is_streaming = true;
-        self.stream_started_at = Some(Instant::now());
-        self.status = "Streaming".to_string();
+        self.view.is_streaming = true;
+        self.view.stream_started_at = Some(Instant::now());
+        self.view.status = "Streaming".to_string();
         self.scroll_to_bottom();
-        self.dirty = true;
+        self.view.dirty = true;
     }
 
     pub fn push_text_delta(&mut self, text: &str) {
-        if !self.is_streaming {
+        if !self.view.is_streaming {
             self.begin_stream();
         }
-        push_text_part(&mut self.streaming_parts, text);
+        push_text_part(&mut self.transcript.streaming_parts, text);
         self.mark_streaming_changed();
-        self.dirty = true;
+        self.view.dirty = true;
     }
 
     pub fn push_thinking_delta(&mut self, text: &str) {
-        if !self.is_streaming {
+        if !self.view.is_streaming {
             self.begin_stream();
         }
-        push_thinking_part(&mut self.streaming_parts, text);
+        push_thinking_part(&mut self.transcript.streaming_parts, text);
         self.mark_streaming_changed();
-        self.dirty = true;
+        self.view.dirty = true;
     }
 
     pub fn start_tool(
@@ -160,14 +261,15 @@ impl AppState {
         name: impl Into<String>,
         arguments: &Value,
     ) {
-        if !self.is_streaming {
+        if !self.view.is_streaming {
             self.begin_stream();
         }
-        self.streaming_parts
+        self.transcript
+            .streaming_parts
             .push(TurnPart::Tool(ToolCall::running(id, name, arguments)));
-        self.tool_count = self.tool_count.saturating_add(1);
+        self.stats.tool_count = self.stats.tool_count.saturating_add(1);
         self.mark_streaming_changed();
-        self.dirty = true;
+        self.view.dirty = true;
     }
 
     pub fn finish_tool(
@@ -186,23 +288,23 @@ impl AppState {
             ToolStatus::Done
         };
 
-        if let Some(tool) = find_tool_mut(&mut self.streaming_parts, id, name) {
+        if let Some(tool) = find_tool_mut(&mut self.transcript.streaming_parts, id, name) {
             tool.finish(status, result, duration_ms);
         } else {
-            if !self.is_streaming {
+            if !self.view.is_streaming {
                 self.begin_stream();
             }
             let mut tool = ToolCall::running(id, name, &Value::Null);
             tool.finish(status, result, duration_ms);
-            self.streaming_parts.push(TurnPart::Tool(tool));
+            self.transcript.streaming_parts.push(TurnPart::Tool(tool));
         }
         self.mark_streaming_changed();
-        self.dirty = true;
+        self.view.dirty = true;
     }
 
     pub fn set_status(&mut self, status: impl Into<String>) {
-        self.status = status.into();
-        self.dirty = true;
+        self.view.status = status.into();
+        self.view.dirty = true;
     }
 
     pub const fn update_usage(
@@ -211,83 +313,85 @@ impl AppState {
         output_tokens: u64,
         cost_usd: Option<f64>,
     ) {
-        self.input_tokens = input_tokens;
-        self.output_tokens = output_tokens;
+        self.stats.input_tokens = input_tokens;
+        self.stats.output_tokens = output_tokens;
         if let Some(cost_usd) = cost_usd {
-            self.cost_usd = cost_usd;
+            self.stats.cost_usd = cost_usd;
         }
-        self.dirty = true;
+        self.view.dirty = true;
     }
 
     pub const fn update_context(&mut self, context_pct: f64) {
-        self.context_pct = context_pct.clamp(0.0, 1.0);
-        self.dirty = true;
+        self.stats.context_pct = context_pct.clamp(0.0, 1.0);
+        self.view.dirty = true;
     }
 
     pub fn commit_assistant(&mut self) {
-        if self.streaming_parts.is_empty() {
-            self.is_streaming = false;
-            self.stream_started_at = None;
-            self.status = "Ready".to_string();
-            self.dirty = true;
+        if self.transcript.streaming_parts.is_empty() {
+            self.view.is_streaming = false;
+            self.view.stream_started_at = None;
+            self.view.status = "Ready".to_string();
+            self.view.dirty = true;
             return;
         }
 
-        self.turns.push(Turn {
+        self.transcript.turns.push(Turn {
             role: TurnRole::Assistant,
-            parts: std::mem::take(&mut self.streaming_parts),
+            parts: std::mem::take(&mut self.transcript.streaming_parts),
         });
-        self.turn_count = self.turn_count.saturating_add(1);
-        self.is_streaming = false;
-        self.stream_started_at = None;
-        self.status = "Ready".to_string();
+        self.stats.turn_count = self.stats.turn_count.saturating_add(1);
+        self.view.is_streaming = false;
+        self.view.stream_started_at = None;
+        self.view.status = "Ready".to_string();
         self.mark_transcript_changed();
         self.mark_streaming_changed();
-        self.dirty = true;
+        self.view.dirty = true;
     }
 
     pub fn fail_stream(&mut self, message: impl Into<String>) {
         self.commit_assistant();
         self.push_system(format!("Error: {}", message.into()));
-        self.status = "Error".to_string();
-        self.is_streaming = false;
-        self.dirty = true;
+        self.view.status = "Error".to_string();
+        self.view.is_streaming = false;
+        self.view.dirty = true;
     }
 
     pub fn cancel_stream(&mut self) {
-        if self.is_streaming {
+        if self.view.is_streaming {
             self.commit_assistant();
             self.push_system("Operation aborted");
-            self.status = "Operation aborted".to_string();
+            self.view.status = "Operation aborted".to_string();
         } else {
-            self.status = "Ready".to_string();
+            self.view.status = "Ready".to_string();
         }
-        self.is_streaming = false;
-        self.stream_started_at = None;
-        self.dirty = true;
+        self.view.is_streaming = false;
+        self.view.stream_started_at = None;
+        self.view.dirty = true;
     }
 
     pub fn replace_history(&mut self, messages: &[Message]) {
-        self.turns = turns_from_messages(messages);
+        self.transcript.turns = turns_from_messages(messages);
         self.mark_transcript_changed();
-        self.streaming_parts.clear();
+        self.transcript.streaming_parts.clear();
         self.mark_streaming_changed();
-        self.is_streaming = false;
-        self.stream_started_at = None;
-        self.transcript_expansion = TranscriptExpansion::None;
-        self.transcript_scroll.scroll_to_bottom();
-        self.latest_transcript_scroll.scroll_to_bottom();
-        self.full_transcript_scroll.scroll_to_bottom();
-        self.turn_count = bounded_count(
-            self.turns
+        self.view.is_streaming = false;
+        self.view.stream_started_at = None;
+        self.transcript.transcript_expansion = TranscriptExpansion::None;
+        self.transcript.transcript_scroll.scroll_to_bottom();
+        self.transcript.latest_transcript_scroll.scroll_to_bottom();
+        self.transcript.full_transcript_scroll.scroll_to_bottom();
+        self.stats.turn_count = bounded_count(
+            self.transcript
+                .turns
                 .iter()
                 .filter(|turn| turn.role == TurnRole::Assistant)
                 .count(),
         );
-        self.tool_count = bounded_count(self.turns.iter().map(Turn::tool_count).sum());
-        self.status = "Ready".to_string();
+        self.stats.tool_count =
+            bounded_count(self.transcript.turns.iter().map(Turn::tool_count).sum());
+        self.view.status = "Ready".to_string();
         self.scroll_to_bottom();
-        self.dirty = true;
+        self.view.dirty = true;
     }
 
     pub fn input_is_empty(&self) -> bool {
@@ -304,27 +408,28 @@ impl AppState {
     }
 
     pub const fn transcript_generation(&self) -> u64 {
-        self.transcript_generation
+        self.transcript.transcript_generation()
     }
 
     pub const fn streaming_generation(&self) -> u64 {
-        self.streaming_generation
+        self.transcript.streaming_generation()
     }
 
     pub const fn transcript_expansion(&self) -> TranscriptExpansion {
-        self.transcript_expansion
+        self.transcript.transcript_expansion()
     }
 
     pub const fn transcript_expansion_is_open(&self) -> bool {
-        !matches!(self.transcript_expansion, TranscriptExpansion::None)
+        self.transcript.transcript_expansion_is_open()
     }
 
     pub fn stream_elapsed(&self) -> Option<Duration> {
-        if !self.is_streaming {
+        if !self.view.is_streaming {
             return None;
         }
 
-        self.stream_started_at
+        self.view
+            .stream_started_at
             .map(|started_at| started_at.elapsed())
     }
 
@@ -334,58 +439,58 @@ impl AppState {
 
     pub fn handle_prompt_key(&mut self, key_event: KeyEvent) {
         self.prompt.handle_key(key_event);
-        self.dirty = true;
+        self.view.dirty = true;
     }
 
     pub fn insert_prompt_newline(&mut self) {
         self.prompt.insert_newline();
-        self.dirty = true;
+        self.view.dirty = true;
     }
 
     pub fn insert_str(&mut self, text: &str) {
         self.prompt.insert_str(text);
-        self.dirty = true;
+        self.view.dirty = true;
     }
 
     pub fn clear_input(&mut self) {
         self.prompt.clear();
-        self.dirty = true;
+        self.view.dirty = true;
     }
 
     pub fn submit_input(&mut self) -> Option<String> {
         let submitted = self.prompt.submit();
-        self.dirty = true;
+        self.view.dirty = true;
         submitted
     }
 
     pub fn history_previous(&mut self) {
         self.prompt.history_previous();
-        self.dirty = true;
+        self.view.dirty = true;
     }
 
     pub fn history_next(&mut self) {
         self.prompt.history_next();
-        self.dirty = true;
+        self.view.dirty = true;
     }
 
     pub fn scroll_up(&mut self, rows: u16) {
-        self.active_transcript_scroll_mut().scroll_up(rows);
-        self.dirty = true;
+        self.transcript.scroll_up(rows);
+        self.view.dirty = true;
     }
 
     pub fn scroll_down(&mut self, rows: u16) {
-        self.active_transcript_scroll_mut().scroll_down(rows);
-        self.dirty = true;
+        self.transcript.scroll_down(rows);
+        self.view.dirty = true;
     }
 
     pub fn scroll_to_top(&mut self) {
-        self.active_transcript_scroll_mut().scroll_to_top();
-        self.dirty = true;
+        self.transcript.scroll_to_top();
+        self.view.dirty = true;
     }
 
     pub fn scroll_to_bottom(&mut self) {
-        self.active_transcript_scroll_mut().scroll_to_bottom();
-        self.dirty = true;
+        self.transcript.scroll_to_bottom();
+        self.view.dirty = true;
     }
 
     pub fn update_transcript_scroll_dimensions(
@@ -393,12 +498,12 @@ impl AppState {
         content_height: usize,
         viewport_height: u16,
     ) {
-        self.active_transcript_scroll_mut()
-            .update_dimensions(content_height, viewport_height);
+        self.transcript
+            .update_scroll_dimensions(content_height, viewport_height);
     }
 
     pub fn transcript_scroll_offset(&self) -> u16 {
-        self.active_transcript_scroll().offset()
+        self.transcript.transcript_scroll_offset()
     }
 
     pub fn transcript_scroll_offset_for_dimensions(
@@ -406,75 +511,59 @@ impl AppState {
         content_height: usize,
         viewport_height: u16,
     ) -> u16 {
-        self.active_transcript_scroll()
-            .offset_for_dimensions(content_height, viewport_height)
+        self.transcript
+            .transcript_scroll_offset_for_dimensions(content_height, viewport_height)
     }
 
     pub fn is_sticky_bottom(&self) -> bool {
-        self.active_transcript_scroll().is_sticky_bottom()
+        self.transcript.is_sticky_bottom()
     }
 
     pub const fn toggle_cursor(&mut self) {
-        self.cursor_visible = !self.cursor_visible;
-        self.dirty = true;
+        self.view.cursor_visible = !self.view.cursor_visible;
+        self.view.dirty = true;
     }
 
     pub const fn mark_clean(&mut self) {
-        self.dirty = false;
+        self.view.dirty = false;
     }
 
     pub const fn request_redraw(&mut self) {
-        self.dirty = true;
+        self.view.dirty = true;
     }
 
     pub const fn quit(&mut self) {
-        self.should_quit = true;
-        self.dirty = true;
+        self.view.should_quit = true;
+        self.view.dirty = true;
     }
 
-    pub const fn open_latest_assistant_transcript(&mut self) {
-        self.transcript_expansion = TranscriptExpansion::LatestAssistant;
-        self.latest_transcript_scroll.scroll_to_bottom();
-        self.dirty = true;
+    pub fn open_latest_assistant_transcript(&mut self) {
+        self.transcript.transcript_expansion = TranscriptExpansion::LatestAssistant;
+        self.transcript.latest_transcript_scroll.scroll_to_bottom();
+        self.view.dirty = true;
     }
 
-    pub const fn show_full_session_transcript(&mut self) {
-        if self.transcript_expansion_is_open() {
-            self.transcript_expansion = TranscriptExpansion::FullSession;
-            self.full_transcript_scroll.scroll_to_bottom();
-            self.dirty = true;
+    pub fn show_full_session_transcript(&mut self) {
+        if self.transcript.transcript_expansion_is_open() {
+            self.transcript.transcript_expansion = TranscriptExpansion::FullSession;
+            self.transcript.full_transcript_scroll.scroll_to_bottom();
+            self.view.dirty = true;
         }
     }
 
-    pub const fn close_transcript_expansion(&mut self) {
-        if self.transcript_expansion_is_open() {
-            self.transcript_expansion = TranscriptExpansion::None;
-            self.dirty = true;
+    pub fn close_transcript_expansion(&mut self) {
+        if self.transcript.transcript_expansion_is_open() {
+            self.transcript.transcript_expansion = TranscriptExpansion::None;
+            self.view.dirty = true;
         }
     }
 
     const fn mark_transcript_changed(&mut self) {
-        self.transcript_generation = self.transcript_generation.saturating_add(1);
+        self.transcript.mark_transcript_changed();
     }
 
     const fn mark_streaming_changed(&mut self) {
-        self.streaming_generation = self.streaming_generation.saturating_add(1);
-    }
-
-    const fn active_transcript_scroll(&self) -> TranscriptScroll {
-        match self.transcript_expansion {
-            TranscriptExpansion::None => self.transcript_scroll,
-            TranscriptExpansion::LatestAssistant => self.latest_transcript_scroll,
-            TranscriptExpansion::FullSession => self.full_transcript_scroll,
-        }
-    }
-
-    fn active_transcript_scroll_mut(&mut self) -> &mut TranscriptScroll {
-        match self.transcript_expansion {
-            TranscriptExpansion::None => &mut self.transcript_scroll,
-            TranscriptExpansion::LatestAssistant => &mut self.latest_transcript_scroll,
-            TranscriptExpansion::FullSession => &mut self.full_transcript_scroll,
-        }
+        self.transcript.mark_streaming_changed();
     }
 }
 
@@ -505,14 +594,14 @@ mod tests {
     #[test]
     fn push_user_marks_state_dirty() {
         let mut state = AppState::new();
-        state.dirty = false;
+        state.view.dirty = false;
 
         state.push_user("hello");
 
-        assert!(state.dirty);
-        assert_eq!(state.turns.len(), 1);
-        assert_eq!(state.turns[0].role, TurnRole::User);
-        assert_eq!(state.turns[0].text_content(), "hello");
+        assert!(state.view.dirty);
+        assert_eq!(state.transcript.turns.len(), 1);
+        assert_eq!(state.transcript.turns[0].role, TurnRole::User);
+        assert_eq!(state.transcript.turns[0].text_content(), "hello");
     }
 
     #[test]
@@ -521,12 +610,12 @@ mod tests {
 
         state.apply_agent_event(AgentEvent::TextDelta("hello".to_string()));
 
-        assert!(state.is_streaming);
+        assert!(state.view.is_streaming);
         assert_eq!(
-            state.streaming_parts,
+            state.transcript.streaming_parts,
             vec![TurnPart::Text("hello".to_string())]
         );
-        assert_eq!(state.status, "Streaming");
+        assert_eq!(state.view.status, "Streaming");
     }
 
     #[test]
@@ -537,17 +626,17 @@ mod tests {
         state.push_thinking_delta("thinking");
         state.commit_assistant();
 
-        assert!(!state.is_streaming);
-        assert_eq!(state.turns.len(), 1);
-        assert_eq!(state.turns[0].role, TurnRole::Assistant);
+        assert!(!state.view.is_streaming);
+        assert_eq!(state.transcript.turns.len(), 1);
+        assert_eq!(state.transcript.turns[0].role, TurnRole::Assistant);
         assert_eq!(
-            state.turns[0].parts,
+            state.transcript.turns[0].parts,
             vec![
                 TurnPart::Text("hello".to_string()),
                 TurnPart::Thinking("thinking".to_string())
             ]
         );
-        assert!(state.streaming_parts.is_empty());
+        assert!(state.transcript.streaming_parts.is_empty());
     }
 
     #[test]
@@ -567,8 +656,8 @@ mod tests {
             Some(Duration::from_millis(12)),
         );
 
-        assert_eq!(state.streaming_parts.len(), 1);
-        let tool = tool_part(&state.streaming_parts[0]);
+        assert_eq!(state.transcript.streaming_parts.len(), 1);
+        let tool = tool_part(&state.transcript.streaming_parts[0]);
         assert_eq!(tool.status, ToolStatus::Done);
         assert_eq!(tool.duration_ms, Some(12));
         assert_eq!(tool.output_full(), Some("done"));
@@ -588,10 +677,19 @@ mod tests {
         state.push_text_delta("after");
         state.commit_assistant();
 
-        assert_eq!(state.turns.len(), 1);
-        assert!(matches!(state.turns[0].parts[0], TurnPart::Text(_)));
-        assert!(matches!(state.turns[0].parts[1], TurnPart::Tool(_)));
-        assert!(matches!(state.turns[0].parts[2], TurnPart::Text(_)));
+        assert_eq!(state.transcript.turns.len(), 1);
+        assert!(matches!(
+            state.transcript.turns[0].parts[0],
+            TurnPart::Text(_)
+        ));
+        assert!(matches!(
+            state.transcript.turns[0].parts[1],
+            TurnPart::Tool(_)
+        ));
+        assert!(matches!(
+            state.transcript.turns[0].parts[2],
+            TurnPart::Text(_)
+        ));
     }
 
     #[test]
@@ -618,12 +716,12 @@ mod tests {
     #[test]
     fn toggle_cursor_marks_state_dirty() {
         let mut state = AppState::new();
-        state.dirty = false;
+        state.view.dirty = false;
 
         state.toggle_cursor();
 
-        assert!(!state.cursor_visible);
-        assert!(state.dirty);
+        assert!(!state.view.cursor_visible);
+        assert!(state.view.dirty);
     }
 
     #[test]
@@ -633,19 +731,19 @@ mod tests {
 
         state.request_redraw();
 
-        assert!(state.dirty);
+        assert!(state.view.dirty);
     }
 
     #[test]
     fn committed_turns_increment_transcript_generation() {
         let mut state = AppState::new();
-        let initial_generation = state.transcript_generation();
+        let initial_generation = state.transcript.transcript_generation();
 
         state.push_user("hello");
-        let user_generation = state.transcript_generation();
+        let user_generation = state.transcript.transcript_generation();
         state.push_text_delta("hi");
         state.commit_assistant();
-        let assistant_generation = state.transcript_generation();
+        let assistant_generation = state.transcript.transcript_generation();
 
         assert!(user_generation > initial_generation);
         assert!(assistant_generation > user_generation);
@@ -654,7 +752,7 @@ mod tests {
     #[test]
     fn replace_history_maps_sdk_messages_to_turns() {
         let mut state = AppState::new();
-        let generation = state.transcript_generation();
+        let generation = state.transcript.transcript_generation();
 
         state.replace_history(&[
             Message::user("hello"),
@@ -662,12 +760,12 @@ mod tests {
             Message::system("note"),
         ]);
 
-        assert_eq!(state.turns.len(), 3);
-        assert_eq!(state.turns[0].role, TurnRole::User);
-        assert_eq!(state.turns[1].role, TurnRole::Assistant);
-        assert_eq!(state.turn_count, 1);
+        assert_eq!(state.transcript.turns.len(), 3);
+        assert_eq!(state.transcript.turns[0].role, TurnRole::User);
+        assert_eq!(state.transcript.turns[1].role, TurnRole::Assistant);
+        assert_eq!(state.stats.turn_count, 1);
         assert!(state.is_sticky_bottom());
-        assert!(state.transcript_generation() > generation);
+        assert!(state.transcript.transcript_generation() > generation);
     }
 
     #[test]
@@ -683,6 +781,7 @@ mod tests {
                     id: "tool-1".to_string(),
                     name: "Bash".to_string(),
                     arguments: serde_json::json!({ "command": "echo ok" }),
+                    provider_data: serde_json::Value::Null,
                 },
                 ContentBlock::Text {
                     text: "after".to_string(),
@@ -691,14 +790,20 @@ mod tests {
             Message::tool_result("tool-1", "Bash", "ok", false),
         ]);
 
-        assert_eq!(state.turns.len(), 1);
-        assert_eq!(state.turns[0].parts.len(), 3);
-        assert!(matches!(state.turns[0].parts[0], TurnPart::Text(_)));
-        let tool = tool_part(&state.turns[0].parts[1]);
+        assert_eq!(state.transcript.turns.len(), 1);
+        assert_eq!(state.transcript.turns[0].parts.len(), 3);
+        assert!(matches!(
+            state.transcript.turns[0].parts[0],
+            TurnPart::Text(_)
+        ));
+        let tool = tool_part(&state.transcript.turns[0].parts[1]);
         assert_eq!(tool.input.summary, "echo ok");
         assert_eq!(tool.status, ToolStatus::Done);
         assert_eq!(tool.output_full(), Some("ok"));
-        assert!(matches!(state.turns[0].parts[2], TurnPart::Text(_)));
+        assert!(matches!(
+            state.transcript.turns[0].parts[2],
+            TurnPart::Text(_)
+        ));
     }
 
     #[test]
@@ -707,18 +812,21 @@ mod tests {
 
         state.open_latest_assistant_transcript();
         assert_eq!(
-            state.transcript_expansion(),
+            state.transcript.transcript_expansion(),
             TranscriptExpansion::LatestAssistant
         );
 
         state.show_full_session_transcript();
         assert_eq!(
-            state.transcript_expansion(),
+            state.transcript.transcript_expansion(),
             TranscriptExpansion::FullSession
         );
 
         state.close_transcript_expansion();
-        assert_eq!(state.transcript_expansion(), TranscriptExpansion::None);
+        assert_eq!(
+            state.transcript.transcript_expansion(),
+            TranscriptExpansion::None
+        );
     }
 
     #[test]
@@ -726,19 +834,19 @@ mod tests {
         let mut state = AppState::new();
         state.update_transcript_scroll_dimensions(100, 10);
         state.scroll_up(5);
-        assert_eq!(state.transcript_scroll_offset(), 85);
+        assert_eq!(state.transcript.transcript_scroll_offset(), 85);
 
         state.open_latest_assistant_transcript();
         state.update_transcript_scroll_dimensions(30, 10);
-        assert_eq!(state.transcript_scroll_offset(), 20);
+        assert_eq!(state.transcript.transcript_scroll_offset(), 20);
         state.scroll_up(3);
-        assert_eq!(state.transcript_scroll_offset(), 17);
+        assert_eq!(state.transcript.transcript_scroll_offset(), 17);
 
         state.show_full_session_transcript();
         state.update_transcript_scroll_dimensions(50, 10);
-        assert_eq!(state.transcript_scroll_offset(), 40);
+        assert_eq!(state.transcript.transcript_scroll_offset(), 40);
 
         state.close_transcript_expansion();
-        assert_eq!(state.transcript_scroll_offset(), 85);
+        assert_eq!(state.transcript.transcript_scroll_offset(), 85);
     }
 }

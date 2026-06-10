@@ -479,7 +479,7 @@ MEMORY: bad format
     println!("  7. Unified Memory Manager");
     println!("  ─────────────────────────");
     {
-        use cersei_memory::manager::MemoryManager;
+        use cersei_memory::MemoryStack;
 
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
@@ -505,7 +505,7 @@ MEMORY: bad format
         .unwrap();
 
         let sessions_dir = root.join("sessions");
-        let manager = MemoryManager::new(root)
+        let manager = MemoryStack::new(root)
             .with_memory_dir(mem_dir)
             .with_sessions_dir(sessions_dir);
 
@@ -575,8 +575,8 @@ MEMORY: bad format
     println!("  8. Performance Benchmarks");
     println!("  ─────────────────────────");
     {
-        use cersei_memory::manager::MemoryManager;
         use cersei_memory::memdir::*;
+        use cersei_memory::MemoryStack;
 
         let tmp = tempfile::tempdir().unwrap();
         let mem_dir = tmp.path().join("perf_mem");
@@ -611,10 +611,10 @@ MEMORY: bad format
         );
 
         // Benchmark recall
-        let manager = MemoryManager::new(tmp.path()).with_memory_dir(mem_dir.clone());
+        let manager = MemoryStack::new(tmp.path()).with_memory_dir(mem_dir.clone());
         let start = Instant::now();
         for _ in 0..iters {
-            manager.recall("testing", 5);
+            let _ = manager.recall("testing", 5);
         }
         let recall_us = start.elapsed().as_micros() / iters as u128;
         check!(

@@ -1,7 +1,6 @@
 //! cersei-agent: The high-level Agent API with builder pattern, agentic loop,
 //! realtime event streaming, broadcast channels, and reporters.
 
-pub mod agent_tool;
 pub mod auto_dream;
 pub mod compact;
 pub mod context_analyzer;
@@ -21,7 +20,7 @@ use cersei_hooks::Hook;
 use cersei_mcp::McpServerConfig;
 use cersei_memory::Memory;
 use cersei_provider::Provider;
-use cersei_tools::permissions::{AllowAll, PermissionPolicy};
+use cersei_tools::permissions::{AllowAll, PermissionGrantStore, PermissionPolicy};
 use cersei_tools::{CostTracker, Tool, ToolContext, ToolResult};
 use cersei_types::*;
 use events::AgentEvent;
@@ -46,6 +45,7 @@ pub struct AgentOutput {
 }
 
 impl AgentOutput {
+    #[must_use]
     pub fn text(&self) -> &str {
         self.message.get_text().unwrap_or("")
     }
@@ -66,54 +66,83 @@ pub type AgentEventFilter = Box<dyn Fn(&AgentEvent) -> bool + Send + Sync>;
 
 // ─── Agent ───────────────────────────────────────────────────────────────────
 
-#[allow(dead_code)]
 pub struct Agent {
     provider: Box<dyn Provider>,
     tools: Vec<Box<dyn Tool>>,
-    system_prompt: Option<String>,
-    append_system_prompt: Option<String>,
+    model: ModelSettings,
+    prompts: PromptSettings,
+    runtime: RuntimeSettings,
+    integrations: AgentIntegrations,
+    conversation: ConversationState,
+}
+
+struct ModelSettings {
     model: Option<String>,
     max_turns: u32,
     max_tokens: u32,
     temperature: Option<f32>,
     thinking_budget: Option<u32>,
+}
+
+#[derive(Default)]
+struct PromptSettings {
+    system_prompt: Option<String>,
+    append_system_prompt: Option<String>,
+}
+
+struct RuntimeSettings {
     working_dir: PathBuf,
     permission_policy: Arc<dyn PermissionPolicy>,
+    permission_grants: PermissionGrantStore,
+    permission_scope_id: String,
+    task_store: cersei_tools::tasks::TaskStore,
+    tool_runtime: cersei_tools::ToolRuntimeState,
+    cost_tracker: Arc<CostTracker>,
+    auto_compact: bool,
+    compact_threshold: f64,
+    tool_result_budget: usize,
+    /// Cadence in turns for `HookEvent::TurnsElapsed`.
+    turns_elapsed_cadence: u32,
+    benchmark_mode: bool,
+    cancel_token: tokio_util::sync::CancellationToken,
+    active_run_cancel: Arc<parking_lot::Mutex<Option<tokio_util::sync::CancellationToken>>>,
+}
+
+struct AgentIntegrations {
     memory: Option<Arc<dyn Memory>>,
-    session_id: Option<String>,
     hooks: Vec<Arc<dyn Hook>>,
     mcp_manager: Option<Arc<cersei_mcp::McpManager>>,
     event_handler: Option<AgentEventHandler>,
     broadcast_tx: Option<broadcast::Sender<AgentEvent>>,
     reporters: Vec<Arc<dyn Reporter>>,
     event_filter: Option<AgentEventFilter>,
-    cost_tracker: Arc<CostTracker>,
-    auto_compact: bool,
-    compact_threshold: f64,
-    tool_result_budget: usize,
-    /// Cadence (in turns) at which `HookEvent::TurnsElapsed` fires. Default
-    /// 10. Setting to 0 disables the event entirely. Used by the
-    /// `SkillNudgeHook` for agent-curated skill review.
-    pub(crate) turns_elapsed_cadence: u32,
-    pub benchmark_mode: bool,
+}
+
+struct ConversationState {
+    session_id: Option<String>,
     messages: Arc<parking_lot::Mutex<Vec<Message>>>,
     cumulative_usage: Arc<parking_lot::Mutex<Usage>>,
-    cancel_token: tokio_util::sync::CancellationToken,
-    active_run_cancel: Arc<parking_lot::Mutex<Option<tokio_util::sync::CancellationToken>>>,
 }
 
 impl Agent {
+    #[must_use]
     pub fn builder() -> AgentBuilder {
         AgentBuilder::default()
     }
 
     /// Run a prompt through the agentic loop.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when provider completion, tool execution, memory, MCP,
+    /// or hook processing fails.
     pub async fn run(&self, prompt: &str) -> cersei_types::Result<AgentOutput> {
         runner::run_agent(self, prompt).await
     }
 
-    /// Run with streaming — returns a stream of AgentEvents.
+    /// Run with streaming — returns a stream of `AgentEvent`s.
     /// Takes `Arc<Self>` so the agent can safely outlive the caller in the spawned task.
+    #[must_use]
     pub fn run_stream(self: &Arc<Self>, prompt: &str) -> AgentStream {
         let (event_tx, event_rx) = mpsc::channel(512);
         let (control_tx, control_rx) = mpsc::channel(64);
@@ -138,53 +167,64 @@ impl Agent {
     }
 
     /// Multi-turn: send a follow-up message in the same conversation.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when provider completion, tool execution, memory, MCP,
+    /// or hook processing fails.
     pub async fn reply(&self, message: &str) -> cersei_types::Result<AgentOutput> {
         runner::run_agent(self, message).await
     }
 
     /// Access the conversation history.
+    #[must_use]
     pub fn messages(&self) -> Vec<Message> {
-        self.messages.lock().clone()
+        self.conversation.messages.lock().clone()
     }
 
     /// Get cumulative usage/cost.
+    #[must_use]
     pub fn usage(&self) -> Usage {
-        self.cumulative_usage.lock().clone()
+        self.conversation.cumulative_usage.lock().clone()
     }
 
     /// Cancel a running agent.
     pub fn cancel(&self) {
-        if let Some(token) = self.active_run_cancel.lock().as_ref() {
+        if let Some(token) = self.runtime.active_run_cancel.lock().as_ref() {
             token.cancel();
         }
     }
 
-    /// Subscribe to the broadcast channel (requires enable_broadcast on builder).
+    /// Subscribe to the broadcast channel (requires `enable_broadcast` on builder).
+    #[must_use]
     pub fn subscribe(&self) -> Option<broadcast::Receiver<AgentEvent>> {
-        self.broadcast_tx.as_ref().map(|tx| tx.subscribe())
+        self.integrations
+            .broadcast_tx
+            .as_ref()
+            .map(broadcast::Sender::subscribe)
     }
 
     /// Emit an event to all listeners.
-    pub(crate) fn emit(&self, event: AgentEvent) {
+    pub(crate) fn emit(&self, event: &AgentEvent) {
         // Apply filter
-        if let Some(filter) = &self.event_filter {
-            if !filter(&event) {
+        if let Some(filter) = &self.integrations.event_filter {
+            if !filter(event) {
                 return;
             }
         }
 
         // Callback handler
-        if let Some(handler) = &self.event_handler {
-            handler(&event);
+        if let Some(handler) = &self.integrations.event_handler {
+            handler(event);
         }
 
         // Broadcast channel
-        if let Some(tx) = &self.broadcast_tx {
+        if let Some(tx) = &self.integrations.broadcast_tx {
             let _ = tx.send(event.clone());
         }
 
         // Reporters
-        for reporter in &self.reporters {
+        for reporter in &self.integrations.reporters {
             let reporter = Arc::clone(reporter);
             let event = event.clone();
             tokio::spawn(async move {
@@ -199,30 +239,42 @@ impl Agent {
 pub struct AgentBuilder {
     provider: Option<Box<dyn Provider>>,
     tools: Vec<Box<dyn Tool>>,
-    system_prompt: Option<String>,
-    append_system_prompt: Option<String>,
-    model: Option<String>,
-    max_turns: u32,
-    max_tokens: u32,
-    temperature: Option<f32>,
-    thinking_budget: Option<u32>,
+    model: ModelSettings,
+    prompts: PromptSettings,
+    runtime: BuilderRuntimeSettings,
+    integrations: BuilderIntegrations,
+    conversation: BuilderConversationState,
+}
+
+struct BuilderRuntimeSettings {
     working_dir: Option<PathBuf>,
     permission_policy: Option<Arc<dyn PermissionPolicy>>,
+    permission_grants: PermissionGrantStore,
+    permission_scope_id: Option<String>,
+    task_store: cersei_tools::tasks::TaskStore,
+    tool_runtime: cersei_tools::ToolRuntimeState,
+    cancel_token: Option<tokio_util::sync::CancellationToken>,
+    auto_compact: bool,
+    compact_threshold: f64,
+    tool_result_budget: usize,
+    turns_elapsed_cadence: u32,
+    benchmark_mode: bool,
+}
+
+struct BuilderIntegrations {
     memory: Option<Arc<dyn Memory>>,
-    session_id: Option<String>,
     hooks: Vec<Arc<dyn Hook>>,
     mcp_servers: Vec<McpServerConfig>,
     event_handler: Option<AgentEventHandler>,
     broadcast_capacity: Option<usize>,
     reporters: Vec<Arc<dyn Reporter>>,
     event_filter: Option<AgentEventFilter>,
-    cancel_token: Option<tokio_util::sync::CancellationToken>,
-    auto_compact: bool,
-    compact_threshold: f64,
-    tool_result_budget: usize,
-    turns_elapsed_cadence: u32,
+}
+
+#[derive(Default)]
+struct BuilderConversationState {
+    session_id: Option<String>,
     initial_messages: Option<Vec<Message>>,
-    benchmark_mode: bool,
 }
 
 impl Default for AgentBuilder {
@@ -230,35 +282,44 @@ impl Default for AgentBuilder {
         Self {
             provider: None,
             tools: Vec::new(),
-            system_prompt: None,
-            append_system_prompt: None,
-            model: None,
-            max_turns: 10,
-            max_tokens: 16384,
-            temperature: None,
-            thinking_budget: None,
-            working_dir: None,
-            permission_policy: None,
-            memory: None,
-            session_id: None,
-            hooks: Vec::new(),
-            mcp_servers: Vec::new(),
-            event_handler: None,
-            broadcast_capacity: None,
-            reporters: Vec::new(),
-            event_filter: None,
-            cancel_token: None,
-            auto_compact: true,
-            compact_threshold: 0.9,
-            tool_result_budget: 50_000,
-            turns_elapsed_cadence: 10,
-            initial_messages: None,
-            benchmark_mode: false,
+            model: ModelSettings {
+                model: None,
+                max_turns: 10,
+                max_tokens: 16384,
+                temperature: None,
+                thinking_budget: None,
+            },
+            prompts: PromptSettings::default(),
+            runtime: BuilderRuntimeSettings {
+                working_dir: None,
+                permission_policy: None,
+                permission_grants: PermissionGrantStore::new(),
+                permission_scope_id: None,
+                task_store: cersei_tools::tasks::TaskStore::new(),
+                tool_runtime: cersei_tools::ToolRuntimeState::new(),
+                cancel_token: None,
+                auto_compact: true,
+                compact_threshold: 0.9,
+                tool_result_budget: 50_000,
+                turns_elapsed_cadence: 10,
+                benchmark_mode: false,
+            },
+            integrations: BuilderIntegrations {
+                memory: None,
+                hooks: Vec::new(),
+                mcp_servers: Vec::new(),
+                event_handler: None,
+                broadcast_capacity: None,
+                reporters: Vec::new(),
+                event_filter: None,
+            },
+            conversation: BuilderConversationState::default(),
         }
     }
 }
 
 impl AgentBuilder {
+    #[must_use]
     pub fn provider(mut self, p: impl Provider + 'static) -> Self {
         self.provider = Some(Box::new(p));
         self
@@ -267,145 +328,199 @@ impl AgentBuilder {
     /// Accept a pre-boxed provider. Useful when the caller already has a
     /// `Box<dyn Provider>` (e.g., the delegation primitive, which builds
     /// child providers via a factory closure).
+    #[must_use]
     pub fn provider_boxed(mut self, p: Box<dyn Provider>) -> Self {
         self.provider = Some(p);
         self
     }
 
+    #[must_use]
     pub fn tool(mut self, t: impl Tool + 'static) -> Self {
         self.tools.push(Box::new(t));
         self
     }
 
+    #[must_use]
     pub fn tools(mut self, ts: Vec<Box<dyn Tool>>) -> Self {
         self.tools.extend(ts);
         self
     }
 
+    #[must_use]
     pub fn system_prompt(mut self, s: impl Into<String>) -> Self {
-        self.system_prompt = Some(s.into());
+        self.prompts.system_prompt = Some(s.into());
         self
     }
 
+    #[must_use]
     pub fn append_system_prompt(mut self, s: impl Into<String>) -> Self {
-        self.append_system_prompt = Some(s.into());
+        self.prompts.append_system_prompt = Some(s.into());
         self
     }
 
+    #[must_use]
     pub fn model(mut self, m: impl Into<String>) -> Self {
-        self.model = Some(m.into());
+        self.model.model = Some(m.into());
         self
     }
 
+    #[must_use]
     pub fn max_turns(mut self, n: u32) -> Self {
-        self.max_turns = n;
+        self.model.max_turns = n;
         self
     }
 
+    #[must_use]
     pub fn max_tokens(mut self, n: u32) -> Self {
-        self.max_tokens = n;
+        self.model.max_tokens = n;
         self
     }
 
+    #[must_use]
     pub fn temperature(mut self, t: f32) -> Self {
-        self.temperature = Some(t);
+        self.model.temperature = Some(t);
         self
     }
 
+    #[must_use]
     pub fn thinking_budget(mut self, tokens: u32) -> Self {
-        self.thinking_budget = Some(tokens);
+        self.model.thinking_budget = Some(tokens);
         self
     }
 
+    #[must_use]
     pub fn working_dir(mut self, p: impl Into<PathBuf>) -> Self {
-        self.working_dir = Some(p.into());
+        self.runtime.working_dir = Some(p.into());
         self
     }
 
+    #[must_use]
     pub fn permission_policy(mut self, p: impl PermissionPolicy + 'static) -> Self {
-        self.permission_policy = Some(Arc::new(p));
+        self.runtime.permission_policy = Some(Arc::new(p));
         self
     }
 
+    #[must_use]
+    pub fn permission_policy_arc(mut self, p: Arc<dyn PermissionPolicy>) -> Self {
+        self.runtime.permission_policy = Some(p);
+        self
+    }
+
+    #[must_use]
+    pub fn inherited_task_store(mut self, store: cersei_tools::tasks::TaskStore) -> Self {
+        self.runtime.task_store = store;
+        self
+    }
+
+    #[must_use]
+    pub fn inherited_tool_runtime(mut self, state: cersei_tools::ToolRuntimeState) -> Self {
+        self.runtime.tool_runtime = state;
+        self
+    }
+
+    #[must_use]
+    pub fn inherited_permission_grants(mut self, grants: PermissionGrantStore) -> Self {
+        self.runtime.permission_grants = grants;
+        self
+    }
+
+    #[must_use]
+    pub fn permission_scope_id(mut self, id: impl Into<String>) -> Self {
+        self.runtime.permission_scope_id = Some(id.into());
+        self
+    }
+
+    #[must_use]
     pub fn memory(mut self, m: impl Memory + 'static) -> Self {
-        self.memory = Some(Arc::new(m));
+        self.integrations.memory = Some(Arc::new(m));
         self
     }
 
+    #[must_use]
     pub fn session_id(mut self, id: impl Into<String>) -> Self {
-        self.session_id = Some(id.into());
+        self.conversation.session_id = Some(id.into());
         self
     }
 
+    #[must_use]
     pub fn hook(mut self, h: impl Hook + 'static) -> Self {
-        self.hooks.push(Arc::new(h));
+        self.integrations.hooks.push(Arc::new(h));
         self
     }
 
+    #[must_use]
     pub fn mcp_server(mut self, config: McpServerConfig) -> Self {
-        self.mcp_servers.push(config);
+        self.integrations.mcp_servers.push(config);
         self
     }
 
+    #[must_use]
     pub fn on_event(mut self, f: impl Fn(&AgentEvent) + Send + Sync + 'static) -> Self {
-        self.event_handler = Some(Box::new(f));
+        self.integrations.event_handler = Some(Box::new(f));
         self
     }
 
+    #[must_use]
     pub fn enable_broadcast(mut self, capacity: usize) -> Self {
-        self.broadcast_capacity = Some(capacity);
+        self.integrations.broadcast_capacity = Some(capacity);
         self
     }
 
+    #[must_use]
     pub fn reporter(mut self, r: impl Reporter + 'static) -> Self {
-        self.reporters.push(Arc::new(r));
+        self.integrations.reporters.push(Arc::new(r));
         self
     }
 
+    #[must_use]
     pub fn event_filter(mut self, f: impl Fn(&AgentEvent) -> bool + Send + Sync + 'static) -> Self {
-        self.event_filter = Some(Box::new(f));
+        self.integrations.event_filter = Some(Box::new(f));
         self
     }
 
+    #[must_use]
     pub fn cancel_token(mut self, token: tokio_util::sync::CancellationToken) -> Self {
-        self.cancel_token = Some(token);
+        self.runtime.cancel_token = Some(token);
         self
     }
 
+    #[must_use]
     pub fn auto_compact(mut self, enabled: bool) -> Self {
-        self.auto_compact = enabled;
+        self.runtime.auto_compact = enabled;
         self
     }
 
+    #[must_use]
     pub fn compact_threshold(mut self, threshold: f64) -> Self {
-        self.compact_threshold = threshold;
+        self.runtime.compact_threshold = threshold;
         self
     }
 
+    #[must_use]
     pub fn tool_result_budget(mut self, chars: usize) -> Self {
-        self.tool_result_budget = chars;
+        self.runtime.tool_result_budget = chars;
         self
     }
 
-    /// Set the tool-output compression level (default `Off`). Compression is
-    /// applied to each tool result before the per-result cap and the overall
-    /// tool-result budget run.
     /// How often `HookEvent::TurnsElapsed` fires (default 10). Set to 0 to
     /// disable. Used by skill-nudge hooks for agent-curated skill review.
+    #[must_use]
     pub fn turns_elapsed_cadence(mut self, n: u32) -> Self {
-        self.turns_elapsed_cadence = n;
+        self.runtime.turns_elapsed_cadence = n;
         self
     }
 
     /// Pre-populate conversation history (for provider switching mid-session).
+    #[must_use]
     pub fn with_messages(mut self, msgs: Vec<Message>) -> Self {
-        self.initial_messages = Some(msgs);
+        self.conversation.initial_messages = Some(msgs);
         self
     }
 
     /// Enable benchmark mode (self-verification loop for terminal-bench).
+    #[must_use]
     pub fn benchmark_mode(mut self, enabled: bool) -> Self {
-        self.benchmark_mode = enabled;
+        self.runtime.benchmark_mode = enabled;
         self
     }
 
@@ -416,10 +531,11 @@ impl AgentBuilder {
     /// Returns an error when no provider is configured or when MCP connection
     /// setup fails.
     pub async fn build(mut self) -> cersei_types::Result<Agent> {
-        let mcp_manager = if self.mcp_servers.is_empty() {
+        let mcp_manager = if self.integrations.mcp_servers.is_empty() {
             None
         } else {
-            let manager = Arc::new(cersei_mcp::McpManager::connect(&self.mcp_servers).await?);
+            let manager =
+                Arc::new(cersei_mcp::McpManager::connect(&self.integrations.mcp_servers).await?);
             for definition in manager.tool_definitions().await {
                 self.tools.push(Box::new(McpToolAdapter::new(
                     definition,
@@ -439,7 +555,7 @@ impl AgentBuilder {
     /// Returns an error when no provider is configured or when MCP servers are
     /// configured for this synchronous path.
     pub fn build_sync(self) -> cersei_types::Result<Agent> {
-        if !self.mcp_servers.is_empty() {
+        if !self.integrations.mcp_servers.is_empty() {
             return Err(CerseiError::Config(
                 "MCP servers require AgentBuilder::build().await".to_string(),
             ));
@@ -457,50 +573,66 @@ impl AgentBuilder {
             .ok_or_else(|| CerseiError::Config("Provider is required".into()))?;
 
         let working_dir = self
+            .runtime
             .working_dir
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
 
-        let broadcast_tx = self.broadcast_capacity.map(|cap| {
+        let broadcast_tx = self.integrations.broadcast_capacity.map(|cap| {
             let (tx, _) = broadcast::channel(cap);
             tx
+        });
+
+        let session_id = self.conversation.session_id;
+        let permission_scope_id = self.runtime.permission_scope_id.unwrap_or_else(|| {
+            session_id
+                .clone()
+                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string())
         });
 
         Ok(Agent {
             provider,
             tools: self.tools,
-            system_prompt: self.system_prompt,
-            append_system_prompt: self.append_system_prompt,
             model: self.model,
-            max_turns: self.max_turns,
-            max_tokens: self.max_tokens,
-            temperature: self.temperature,
-            thinking_budget: self.thinking_budget,
-            working_dir,
-            permission_policy: self.permission_policy.unwrap_or_else(|| Arc::new(AllowAll)),
-            memory: self.memory,
-            session_id: self.session_id,
-            hooks: self.hooks,
-            mcp_manager,
-            event_handler: self.event_handler,
-            broadcast_tx,
-            reporters: self.reporters,
-            event_filter: self.event_filter,
-            cost_tracker: Arc::new(CostTracker::new()),
-            auto_compact: self.auto_compact,
-            compact_threshold: self.compact_threshold,
-            tool_result_budget: self.tool_result_budget,
-            turns_elapsed_cadence: if self.turns_elapsed_cadence == 0 {
-                u32::MAX
-            } else {
-                self.turns_elapsed_cadence
+            prompts: self.prompts,
+            runtime: RuntimeSettings {
+                working_dir,
+                permission_policy: self
+                    .runtime
+                    .permission_policy
+                    .unwrap_or_else(|| Arc::new(AllowAll)),
+                permission_grants: self.runtime.permission_grants,
+                permission_scope_id,
+                task_store: self.runtime.task_store,
+                tool_runtime: self.runtime.tool_runtime,
+                cost_tracker: Arc::new(CostTracker::new()),
+                auto_compact: self.runtime.auto_compact,
+                compact_threshold: self.runtime.compact_threshold,
+                tool_result_budget: self.runtime.tool_result_budget,
+                turns_elapsed_cadence: if self.runtime.turns_elapsed_cadence == 0 {
+                    u32::MAX
+                } else {
+                    self.runtime.turns_elapsed_cadence
+                },
+                benchmark_mode: self.runtime.benchmark_mode,
+                cancel_token: self.runtime.cancel_token.unwrap_or_default(),
+                active_run_cancel: Arc::new(parking_lot::Mutex::new(None)),
             },
-            benchmark_mode: self.benchmark_mode,
-            messages: Arc::new(parking_lot::Mutex::new(
-                self.initial_messages.unwrap_or_default(),
-            )),
-            cumulative_usage: Arc::new(parking_lot::Mutex::new(Usage::default())),
-            cancel_token: self.cancel_token.unwrap_or_default(),
-            active_run_cancel: Arc::new(parking_lot::Mutex::new(None)),
+            integrations: AgentIntegrations {
+                memory: self.integrations.memory,
+                hooks: self.integrations.hooks,
+                mcp_manager,
+                event_handler: self.integrations.event_handler,
+                broadcast_tx,
+                reporters: self.integrations.reporters,
+                event_filter: self.integrations.event_filter,
+            },
+            conversation: ConversationState {
+                session_id,
+                messages: Arc::new(parking_lot::Mutex::new(
+                    self.conversation.initial_messages.unwrap_or_default(),
+                )),
+                cumulative_usage: Arc::new(parking_lot::Mutex::new(Usage::default())),
+            },
         })
     }
 

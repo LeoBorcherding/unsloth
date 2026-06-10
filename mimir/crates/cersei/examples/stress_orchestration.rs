@@ -1,6 +1,6 @@
 //! # Phase 3 Stress Test — Sub-Agent Orchestration
 //!
-//! Tests AgentTool (sub-agent spawning), coordinator mode, task system,
+//! Tests coordinator mode, task system,
 //! and message passing between agents.
 //!
 //! ```bash
@@ -55,6 +55,7 @@ impl Provider for EchoProvider {
                     block_type: "text".into(),
                     id: None,
                     name: None,
+                    provider_data: serde_json::Value::Null,
                 })
                 .await;
             let _ = tx
@@ -108,75 +109,15 @@ async fn run() {
     let ctx = ToolContext {
         working_dir: std::env::temp_dir(),
         session_id: "phase3".into(),
+        permission_scope_id: "example-scope".into(),
+        permission_grants: PermissionGrantStore::new(),
+        task_store: TaskStore::new(),
+        tool_runtime: cersei_tools::ToolRuntimeState::new(),
         permissions: Arc::new(AllowAll),
         cost_tracker: Arc::new(CostTracker::new()),
         mcp_manager: None,
         extensions: Extensions::default(),
     };
-
-    // ── 1. AgentTool ─────────────────────────────────────────────────────
-    println!("  1. AgentTool (Sub-Agent Spawning)");
-    println!("  ─────────────────────────────────");
-    {
-        use cersei_agent::agent_tool::AgentTool;
-
-        let agent_tool = AgentTool::new(|| Box::new(EchoProvider), cersei::tools::filesystem());
-
-        // Basic spawn
-        let r = agent_tool
-            .execute(
-                serde_json::json!({
-                    "description": "test sub-agent",
-                    "prompt": "Hello from parent agent"
-                }),
-                &ctx,
-            )
-            .await;
-        check!("Sub-agent spawns and returns", !r.is_error);
-        check!("Sub-agent echoes prompt", r.content.contains("Echo"));
-        check!("Sub-agent has metadata", r.metadata.is_some());
-
-        if let Some(meta) = &r.metadata {
-            check!("Metadata has turns", meta["turns"].is_number());
-            check!("Metadata has tool_calls", meta["tool_calls"].is_number());
-        }
-
-        // With custom system prompt
-        let r = agent_tool
-            .execute(
-                serde_json::json!({
-                    "description": "custom system",
-                    "prompt": "Do something",
-                    "system_prompt": "You are a Rust expert.",
-                    "max_turns": 3
-                }),
-                &ctx,
-            )
-            .await;
-        check!("Custom system prompt works", !r.is_error);
-
-        // Multiple sub-agents (parallel)
-        let a1 = agent_tool.execute(
-            serde_json::json!({
-                "description": "worker 1", "prompt": "Task A"
-            }),
-            &ctx,
-        );
-        let a2 = agent_tool.execute(
-            serde_json::json!({
-                "description": "worker 2", "prompt": "Task B"
-            }),
-            &ctx,
-        );
-        let (r1, r2) = tokio::join!(a1, a2);
-        check!(
-            "Parallel sub-agents both complete",
-            !r1.is_error && !r2.is_error
-        );
-        check!("Worker 1 got Task A", r1.content.contains("Task A"));
-        check!("Worker 2 got Task B", r2.content.contains("Task B"));
-        println!();
-    }
 
     // ── 2. Coordinator Mode ──────────────────────────────────────────────
     println!("  2. Coordinator Mode");
@@ -231,7 +172,7 @@ async fn run() {
     println!("  3. Task System (6 tools)");
     println!("  ────────────────────────");
     {
-        cersei_tools::tasks::clear_tasks();
+        ctx.task_store.clear();
 
         // Create
         let create = cersei_tools::tasks::TaskCreateTool;
@@ -251,7 +192,8 @@ async fn run() {
         update
             .execute(serde_json::json!({"id": &id, "status": "running"}), &ctx)
             .await;
-        let task = cersei_tools::tasks::get_task(&id).unwrap();
+        let task_id = TaskId::parse(id.clone()).unwrap();
+        let task = ctx.task_store.get(&ctx.session_id, &task_id).unwrap();
         check!(
             "TaskUpdate sets running",
             task.status == cersei_tools::tasks::TaskStatus::Running
@@ -266,7 +208,7 @@ async fn run() {
                 &ctx,
             )
             .await;
-        let task = cersei_tools::tasks::get_task(&id).unwrap();
+        let task = ctx.task_store.get(&ctx.session_id, &task_id).unwrap();
         check!(
             "Task completed with output",
             task.status == cersei_tools::tasks::TaskStatus::Completed
@@ -289,7 +231,7 @@ async fn run() {
         create
             .execute(serde_json::json!({"description": "Run migrations"}), &ctx)
             .await;
-        let tasks = cersei_tools::tasks::list_tasks();
+        let tasks = ctx.task_store.list(&ctx.session_id);
         let second_id = tasks
             .iter()
             .find(|t| t.description == "Run migrations")
@@ -299,7 +241,7 @@ async fn run() {
         let stop = cersei_tools::tasks::TaskStopTool;
         stop.execute(serde_json::json!({"id": &second_id}), &ctx)
             .await;
-        let task = cersei_tools::tasks::get_task(&second_id).unwrap();
+        let task = ctx.task_store.get(&ctx.session_id, &second_id).unwrap();
         check!(
             "TaskStop stops task",
             task.status == cersei_tools::tasks::TaskStatus::Stopped
@@ -330,7 +272,7 @@ async fn run() {
         .await;
 
         // Agent B receives
-        let msgs = cersei_tools::send_message::peek_inbox("agent-beta");
+        let msgs = cersei_tools::send_message::peek_inbox(&ctx.tool_runtime, "agent-beta");
         check!("2 messages queued", msgs.len() == 2);
         check!(
             "Messages from alpha",
@@ -338,11 +280,11 @@ async fn run() {
         );
 
         // Drain
-        let drained = cersei_tools::send_message::drain_inbox("agent-beta");
+        let drained = cersei_tools::send_message::drain_inbox(&ctx.tool_runtime, "agent-beta");
         check!("Drain returns all messages", drained.len() == 2);
         check!(
             "Inbox empty after drain",
-            cersei_tools::send_message::peek_inbox("agent-beta").is_empty()
+            cersei_tools::send_message::peek_inbox(&ctx.tool_runtime, "agent-beta").is_empty()
         );
 
         // Cross-session triggers
@@ -357,82 +299,10 @@ async fn run() {
                 &ctx_a,
             )
             .await;
-        let events = cersei_tools::remote_trigger::drain_triggers("deploy-agent");
+        let events =
+            cersei_tools::remote_trigger::drain_triggers(&ctx.tool_runtime, "deploy-agent");
         check!("Trigger delivered", events.len() == 1);
         check!("Trigger has payload", events[0].payload["passed"] == 99);
-        println!();
-    }
-
-    // ── 5. Full orchestration scenario ───────────────────────────────────
-    println!("  5. Full Orchestration Scenario");
-    println!("  ──────────────────────────────");
-    {
-        use cersei_agent::agent_tool::AgentTool;
-        cersei_tools::tasks::clear_tasks();
-
-        // Simulate coordinator creating tasks and spawning workers
-        let create = cersei_tools::tasks::TaskCreateTool;
-        create
-            .execute(serde_json::json!({"description": "Lint check"}), &ctx)
-            .await;
-        create
-            .execute(serde_json::json!({"description": "Test suite"}), &ctx)
-            .await;
-        create
-            .execute(serde_json::json!({"description": "Build release"}), &ctx)
-            .await;
-
-        let tasks = cersei_tools::tasks::list_tasks();
-        check!("3 tasks created", tasks.len() >= 3);
-
-        // Spawn 3 parallel workers
-        let agent_tool = AgentTool::new(|| Box::new(EchoProvider), cersei::tools::coding());
-        let mut handles = Vec::new();
-        for task in &tasks {
-            let desc = task.description.clone();
-            let id = task.id.clone();
-            let at = AgentTool::new(|| Box::new(EchoProvider), cersei::tools::coding());
-            let ctx_clone = ctx.clone();
-            handles.push(tokio::spawn(async move {
-                let r = at
-                    .execute(
-                        serde_json::json!({
-                            "description": desc.clone(),
-                            "prompt": format!("Execute: {}", desc)
-                        }),
-                        &ctx_clone,
-                    )
-                    .await;
-                (id, r)
-            }));
-        }
-
-        let results: Vec<_> = futures::future::join_all(handles).await;
-        let all_ok = results
-            .iter()
-            .all(|r| r.as_ref().map(|(_, r)| !r.is_error).unwrap_or(false));
-        check!("All 3 workers completed", all_ok);
-
-        // Mark tasks complete
-        let update = cersei_tools::tasks::TaskUpdateTool;
-        for (id, result) in results.iter().filter_map(|r| r.as_ref().ok()) {
-            update
-                .execute(
-                    serde_json::json!({
-                        "id": id,
-                        "status": "completed",
-                        "output": &result.content
-                    }),
-                    &ctx,
-                )
-                .await;
-        }
-
-        let completed = cersei_tools::tasks::list_tasks()
-            .iter()
-            .filter(|t| t.status == cersei_tools::tasks::TaskStatus::Completed)
-            .count();
-        check!(&format!("{}/3 tasks completed", completed), completed >= 3);
         println!();
     }
 

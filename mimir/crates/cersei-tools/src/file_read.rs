@@ -9,7 +9,7 @@ pub struct FileReadTool;
 #[async_trait]
 impl Tool for FileReadTool {
     fn name(&self) -> &str {
-        "Read"
+        crate::tool_names::READ
     }
     fn description(&self) -> &str {
         "Read a file from the filesystem."
@@ -19,6 +19,28 @@ impl Tool for FileReadTool {
     }
     fn category(&self) -> ToolCategory {
         ToolCategory::FileSystem
+    }
+
+    fn permission_targets(
+        &self,
+        input: &Value,
+        _ctx: &ToolContext,
+    ) -> Vec<crate::permissions::PermissionTarget> {
+        input
+            .get("file_path")
+            .and_then(Value::as_str)
+            .map(|path| {
+                vec![crate::permissions::PermissionTarget::path_in_workdir(
+                    path,
+                    crate::permissions::PathAccess::Read,
+                    &_ctx.working_dir,
+                )]
+            })
+            .unwrap_or_else(|| {
+                vec![crate::permissions::PermissionTarget::category(
+                    ToolCategory::FileSystem,
+                )]
+            })
     }
 
     fn input_schema(&self) -> Value {

@@ -82,7 +82,7 @@ impl App {
     )]
     pub(crate) async fn run(mut self, terminal: &mut TerminalHost) -> color_eyre::Result<()> {
         let mut render_due = true;
-        while !self.state.should_quit {
+        while !self.state.view.should_quit {
             if render_due {
                 terminal.draw(&mut self)?;
                 self.state.mark_clean();
@@ -93,21 +93,21 @@ impl App {
                     StreamingAction::Event(event) => {
                         let is_tick = matches!(event, Event::Tick);
                         self.handle_event(event).await?;
-                        render_due = if is_tick && self.state.is_streaming {
+                        render_due = if is_tick && self.state.view.is_streaming {
                             true
                         } else {
-                            self.state.dirty
+                            self.state.view.dirty
                         };
                     }
                     StreamingAction::Agent(event) => {
                         self.handle_agent_event(event.map(|event| *event));
-                        render_due = !self.state.is_streaming && self.state.dirty;
+                        render_due = !self.state.view.is_streaming && self.state.view.dirty;
                     }
                 }
             } else {
                 let event = self.events.next().await?;
                 self.handle_event(event).await?;
-                render_due = self.state.dirty;
+                render_due = self.state.view.dirty;
             }
         }
         Ok(())
@@ -140,7 +140,7 @@ impl App {
                 {
                     self.handle_key_events(key_event).await?;
                 }
-                crossterm::event::Event::Paste(text) if !self.state.is_streaming => {
+                crossterm::event::Event::Paste(text) if !self.state.view.is_streaming => {
                     self.handle_paste(&text);
                 }
                 crossterm::event::Event::Mouse(mouse_event) => {
@@ -177,7 +177,7 @@ impl App {
     fn handle_agent_event(&mut self, event: Option<cersei::events::AgentEvent>) {
         if let Some(event) = event {
             self.state.apply_agent_event(event);
-        } else if self.state.is_streaming {
+        } else if self.state.view.is_streaming {
             self.state.commit_assistant();
         }
     }
@@ -198,24 +198,25 @@ impl App {
     }
 
     fn open_commands(&mut self) {
-        self.state.overlay = Overlay::Commands(Box::new(crate::commands::CommandPalette::dialog()));
+        self.state.view.overlay =
+            Overlay::Commands(Box::new(crate::commands::CommandPalette::dialog()));
         self.state.set_status("Commands");
     }
 
     fn open_command_menu(&mut self) {
-        self.state.overlay =
+        self.state.view.overlay =
             Overlay::CommandMenu(Box::new(crate::commands::CommandPalette::inline()));
         self.state.set_status("Commands");
     }
 
     fn open_login(&mut self) {
         let request_id = self.allocate_login_request_id();
-        self.state.overlay = Overlay::Login(Box::new(LoginOverlay::new(request_id)));
+        self.state.view.overlay = Overlay::Login(Box::new(LoginOverlay::new(request_id)));
         self.state.set_status("Login");
     }
 
     fn open_sessions(&mut self, sessions: color_eyre::Result<Vec<SessionListItem>>) {
-        self.state.overlay = match sessions {
+        self.state.view.overlay = match sessions {
             Ok(sessions) => Overlay::Sessions(Box::new(SessionsOverlay::new(sessions))),
             Err(error) => {
                 Overlay::Sessions(Box::new(SessionsOverlay::with_error(error.to_string())))
@@ -225,12 +226,12 @@ impl App {
     }
 
     fn close_overlay(&mut self) {
-        self.state.overlay = Overlay::None;
+        self.state.view.overlay = Overlay::None;
         self.state.set_status("Ready");
     }
 
     fn show_help(&mut self) {
-        self.state.overlay = Overlay::None;
+        self.state.view.overlay = Overlay::None;
         self.state.push_system("Shortcuts: / command menu · Ctrl-P command dialog · Ctrl-T full tool output · Enter submit · Alt/Shift+Enter newline · Ctrl-U clear prompt · Esc/Ctrl-C cancel stream · Ctrl-C twice quit.");
         self.state.set_status("Help");
     }
@@ -248,18 +249,18 @@ impl App {
     fn disarm_quit(&mut self) {
         if self.quit_armed {
             self.quit_armed = false;
-            if self.state.status == QUIT_CONFIRM_STATUS {
+            if self.state.view.status == QUIT_CONFIRM_STATUS {
                 self.state.set_status("Ready");
             }
         }
     }
 
     fn submit_login(&mut self) {
-        let credentials = match &self.state.overlay {
+        let credentials = match &self.state.view.overlay {
             Overlay::Login(login) => match login.credentials() {
                 Ok(credentials) => credentials,
                 Err(error) => {
-                    if let Overlay::Login(login) = &mut self.state.overlay {
+                    if let Overlay::Login(login) = &mut self.state.view.overlay {
                         login.show_error(error);
                     }
                     self.state.set_status("Login error");
@@ -270,7 +271,7 @@ impl App {
         };
 
         let request_id = self.allocate_login_request_id();
-        if let Overlay::Login(login) = &mut self.state.overlay {
+        if let Overlay::Login(login) = &mut self.state.view.overlay {
             login.begin_validating(request_id);
         }
         self.state.set_status("Validating provider");
@@ -283,7 +284,7 @@ impl App {
     }
 
     fn handle_models_fetched(&mut self, request_id: u64, result: Result<Vec<String>, String>) {
-        let Overlay::Login(login) = &mut self.state.overlay else {
+        let Overlay::Login(login) = &mut self.state.view.overlay else {
             return;
         };
         if login.request_id != request_id {
@@ -303,7 +304,7 @@ impl App {
     }
 
     async fn connect_model(&mut self, model: &str) -> color_eyre::Result<()> {
-        let credentials = match &self.state.overlay {
+        let credentials = match &self.state.view.overlay {
             Overlay::Login(login) => login
                 .credentials()
                 .map_err(|error| color_eyre::eyre::eyre!(error))?,
@@ -317,7 +318,7 @@ impl App {
             credentials,
             model: model.to_string(),
         });
-        self.state.overlay = Overlay::None;
+        self.state.view.overlay = Overlay::None;
         self.state
             .set_status(format!("Connected · openai-compatible/{model}"));
         Ok(())
@@ -343,7 +344,7 @@ impl App {
             "Session selected · connect a model"
         };
 
-        self.state.overlay = Overlay::None;
+        self.state.view.overlay = Overlay::None;
         self.state.set_status(status);
         Ok(())
     }
@@ -423,7 +424,7 @@ mod tests {
             .await
             .unwrap();
 
-        assert!(app.state.dirty);
+        assert!(app.state.view.dirty);
     }
 
     #[tokio::test]
@@ -435,7 +436,7 @@ mod tests {
             .unwrap();
 
         assert!(app.quit_armed);
-        assert_eq!(app.state.status, QUIT_CONFIRM_STATUS);
+        assert_eq!(app.state.view.status, QUIT_CONFIRM_STATUS);
         assert!(
             tokio::time::timeout(Duration::from_millis(10), app.events.next())
                 .await
@@ -476,7 +477,7 @@ mod tests {
             .await
             .unwrap();
 
-        assert!(!app.state.should_quit);
+        assert!(!app.state.view.should_quit);
         assert!(
             tokio::time::timeout(Duration::from_millis(10), app.events.next())
                 .await
@@ -491,10 +492,11 @@ mod tests {
 
         app.handle_app_event(AppEvent::Cancel);
 
-        assert!(!app.state.is_streaming);
-        assert_eq!(app.state.status, "Operation aborted");
+        assert!(!app.state.view.is_streaming);
+        assert_eq!(app.state.view.status, "Operation aborted");
         let turn = app
             .state
+            .transcript
             .turns
             .last()
             .expect("abort message should be added");
@@ -525,7 +527,7 @@ mod tests {
             .await
             .unwrap();
 
-        let Overlay::CommandMenu(commands) = &app.state.overlay else {
+        let Overlay::CommandMenu(commands) = &app.state.view.overlay else {
             panic!("expected inline command menu");
         };
         assert_eq!(commands.filter.text(), "/");
@@ -541,14 +543,14 @@ mod tests {
             .await
             .unwrap();
 
-        assert!(matches!(app.state.overlay, Overlay::Commands(_)));
+        assert!(matches!(app.state.view.overlay, Overlay::Commands(_)));
         assert_eq!(app.state.prompt.text(), "draft prompt");
 
         app.handle_key_events(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
             .await
             .unwrap();
 
-        assert!(matches!(app.state.overlay, Overlay::None));
+        assert!(matches!(app.state.view.overlay, Overlay::None));
         assert_eq!(app.state.prompt.text(), "draft prompt");
     }
 
@@ -566,7 +568,7 @@ mod tests {
             .await
             .unwrap();
 
-        let Overlay::CommandMenu(commands) = &app.state.overlay else {
+        let Overlay::CommandMenu(commands) = &app.state.view.overlay else {
             panic!("expected inline command menu");
         };
         let filtered = commands.filtered_commands();
@@ -597,7 +599,7 @@ mod tests {
             .await
             .unwrap();
 
-        assert!(matches!(app.state.overlay, Overlay::Sessions(_)));
+        assert!(matches!(app.state.view.overlay, Overlay::Sessions(_)));
     }
 
     #[tokio::test]
@@ -611,7 +613,7 @@ mod tests {
             .await
             .unwrap();
 
-        assert!(matches!(app.state.overlay, Overlay::None));
+        assert!(matches!(app.state.view.overlay, Overlay::None));
     }
 
     #[tokio::test]
@@ -623,7 +625,7 @@ mod tests {
             .await
             .unwrap();
 
-        assert!(matches!(app.state.overlay, Overlay::None));
+        assert!(matches!(app.state.view.overlay, Overlay::None));
     }
 
     #[tokio::test]
@@ -677,7 +679,7 @@ mod tests {
 
         assert_eq!(app.state.prompt.text(), "draft");
         assert!(!app.state.is_sticky_bottom());
-        assert_eq!(app.state.transcript_scroll_offset(), 5);
+        assert_eq!(app.state.transcript.transcript_scroll_offset(), 5);
     }
 
     #[test]
@@ -693,7 +695,7 @@ mod tests {
         });
 
         assert!(!app.state.is_sticky_bottom());
-        assert_eq!(app.state.transcript_scroll_offset(), 9);
+        assert_eq!(app.state.transcript.transcript_scroll_offset(), 9);
     }
 
     #[test]
@@ -710,7 +712,7 @@ mod tests {
         });
 
         assert!(app.state.is_sticky_bottom());
-        assert_eq!(app.state.transcript_scroll_offset(), 15);
+        assert_eq!(app.state.transcript.transcript_scroll_offset(), 15);
     }
 
     #[test]
@@ -720,11 +722,11 @@ mod tests {
         for _ in 0..CURSOR_BLINK_TICKS.saturating_sub(1) {
             app.tick();
         }
-        assert!(app.state.cursor_visible);
+        assert!(app.state.view.cursor_visible);
 
         app.tick();
 
-        assert!(!app.state.cursor_visible);
+        assert!(!app.state.view.cursor_visible);
     }
 
     #[tokio::test]
@@ -797,14 +799,15 @@ mod tests {
             .unwrap();
 
         assert_eq!(app.session_config.id, "session-a");
-        assert!(matches!(app.state.overlay, Overlay::None));
+        assert!(matches!(app.state.view.overlay, Overlay::None));
         let contents = app
             .state
+            .transcript
             .turns
             .iter()
             .map(crate::state::Turn::text_content)
             .collect::<Vec<_>>();
         assert_eq!(contents, ["root prompt", "new answer"]);
-        assert_eq!(app.state.status, "Session selected · connect a model");
+        assert_eq!(app.state.view.status, "Session selected · connect a model");
     }
 }
