@@ -323,6 +323,117 @@ impl RenderState {
             table.push_cell(spans);
         }
     }
+
+    fn handle_event(&mut self, event: Event<'_>, width: u16) {
+        match event {
+            Event::Start(tag) => self.handle_start_tag(tag),
+            Event::End(tag) => self.handle_end_tag(tag, width),
+            Event::SoftBreak | Event::HardBreak => self.handle_break(),
+            Event::Text(text) => self.handle_text(&text),
+            Event::Code(code) => self.push_inline_code(&code),
+            _ => {}
+        }
+    }
+
+    fn handle_start_tag(&mut self, tag: Tag<'_>) {
+        match tag {
+            Tag::Table(alignments) => self.start_table(alignments),
+            Tag::TableHead => {
+                if let Some(table) = &mut self.table {
+                    table.start_header();
+                }
+            }
+            Tag::TableRow => {
+                if let Some(table) = &mut self.table {
+                    table.start_row();
+                }
+            }
+            Tag::TableCell => self.start_table_cell(),
+            Tag::Heading { level, .. } => {
+                self.flush_line();
+                self.heading_level = level as u8;
+            }
+            Tag::CodeBlock(kind) => self.start_code_block(kind),
+            Tag::Strong => self.bold = true,
+            Tag::Emphasis => self.italic = true,
+            Tag::Strikethrough => self.strike = true,
+            Tag::List(start) => {
+                self.list_stack.push(ListFrame {
+                    next_ordered: start,
+                });
+            }
+            Tag::Item => {
+                self.flush_line();
+                self.push_quote_prefix();
+                self.push_list_marker();
+            }
+            Tag::BlockQuote(_) => {
+                self.flush_line();
+                self.quote_depth = self.quote_depth.saturating_add(1);
+                self.push_quote_prefix();
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_end_tag(&mut self, tag: TagEnd, width: u16) {
+        match tag {
+            TagEnd::Table => self.finish_table(width),
+            TagEnd::TableHead => {
+                if let Some(table) = &mut self.table {
+                    table.finish_header();
+                }
+            }
+            TagEnd::TableRow => {
+                if let Some(table) = &mut self.table {
+                    table.finish_row();
+                }
+            }
+            TagEnd::TableCell => self.finish_table_cell(),
+            TagEnd::Heading(_) => self.push_heading(),
+            TagEnd::CodeBlock => self.finish_code_block(),
+            TagEnd::Strong => self.bold = false,
+            TagEnd::Emphasis => self.italic = false,
+            TagEnd::Strikethrough => self.strike = false,
+            TagEnd::List(_) => {
+                self.list_stack.pop();
+                if self.list_stack.is_empty() {
+                    self.push_blank_line();
+                }
+            }
+            TagEnd::Item => self.flush_line(),
+            TagEnd::BlockQuote(_) => {
+                self.flush_line();
+                self.quote_depth = self.quote_depth.saturating_sub(1);
+            }
+            TagEnd::Paragraph if self.table.is_none() => {
+                self.flush_line();
+                self.push_blank_line();
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_break(&mut self) {
+        if self.table.is_some() {
+            self.push_text("\n");
+        } else {
+            self.flush_line();
+        }
+    }
+
+    fn handle_text(&mut self, text: &str) {
+        if self.in_code_block {
+            self.code_buffer.push_str(text);
+        } else {
+            self.push_text(text);
+        }
+    }
+
+    fn push_inline_code(&mut self, code: &str) {
+        self.spans
+            .push(Span::styled(code.to_string(), self.styles.code));
+    }
 }
 
 pub fn render_markdown(text: &str, width: u16) -> Vec<Line<'static>> {
@@ -349,93 +460,7 @@ fn render_markdown_uncached(text: &str, width: u16) -> Vec<Line<'static>> {
     let parser = Parser::new_ext(text, options);
 
     for event in parser {
-        match event {
-            Event::Start(Tag::Table(alignments)) => state.start_table(alignments),
-            Event::End(TagEnd::Table) => state.finish_table(width),
-            Event::Start(Tag::TableHead) => {
-                if let Some(table) = &mut state.table {
-                    table.start_header();
-                }
-            }
-            Event::End(TagEnd::TableHead) => {
-                if let Some(table) = &mut state.table {
-                    table.finish_header();
-                }
-            }
-            Event::Start(Tag::TableRow) => {
-                if let Some(table) = &mut state.table {
-                    table.start_row();
-                }
-            }
-            Event::End(TagEnd::TableRow) => {
-                if let Some(table) = &mut state.table {
-                    table.finish_row();
-                }
-            }
-            Event::Start(Tag::TableCell) => state.start_table_cell(),
-            Event::End(TagEnd::TableCell) => state.finish_table_cell(),
-            Event::Start(Tag::Heading { level, .. }) => {
-                state.flush_line();
-                state.heading_level = level as u8;
-            }
-            Event::End(TagEnd::Heading(_)) => state.push_heading(),
-            Event::Start(Tag::CodeBlock(kind)) => state.start_code_block(kind),
-            Event::End(TagEnd::CodeBlock) => state.finish_code_block(),
-            Event::Start(Tag::Strong) => state.bold = true,
-            Event::End(TagEnd::Strong) => state.bold = false,
-            Event::Start(Tag::Emphasis) => state.italic = true,
-            Event::End(TagEnd::Emphasis) => state.italic = false,
-            Event::Start(Tag::Strikethrough) => state.strike = true,
-            Event::End(TagEnd::Strikethrough) => state.strike = false,
-            Event::Start(Tag::List(start)) => {
-                state.list_stack.push(ListFrame {
-                    next_ordered: start,
-                });
-            }
-            Event::End(TagEnd::List(_)) => {
-                state.list_stack.pop();
-                if state.list_stack.is_empty() {
-                    state.push_blank_line();
-                }
-            }
-            Event::Start(Tag::Item) => {
-                state.flush_line();
-                state.push_quote_prefix();
-                state.push_list_marker();
-            }
-            Event::End(TagEnd::Item) => state.flush_line(),
-            Event::SoftBreak | Event::HardBreak => {
-                if state.table.is_some() {
-                    state.push_text("\n");
-                } else {
-                    state.flush_line();
-                }
-            }
-            Event::Start(Tag::BlockQuote(_)) => {
-                state.flush_line();
-                state.quote_depth = state.quote_depth.saturating_add(1);
-                state.push_quote_prefix();
-            }
-            Event::End(TagEnd::BlockQuote(_)) => {
-                state.flush_line();
-                state.quote_depth = state.quote_depth.saturating_sub(1);
-            }
-            Event::End(TagEnd::Paragraph) if state.table.is_none() => {
-                state.flush_line();
-                state.push_blank_line();
-            }
-            Event::Text(text) => {
-                if state.in_code_block {
-                    state.code_buffer.push_str(&text);
-                } else {
-                    state.push_text(&text);
-                }
-            }
-            Event::Code(code) => state
-                .spans
-                .push(Span::styled(code.to_string(), state.styles.code)),
-            _ => {}
-        }
+        state.handle_event(event, width);
     }
 
     state.flush_line();

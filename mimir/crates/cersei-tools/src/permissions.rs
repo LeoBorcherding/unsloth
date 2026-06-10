@@ -28,6 +28,20 @@ pub struct PermissionRequest {
     pub description: String,
 }
 
+impl PermissionRequest {
+    /// Return this request with canonical permission targets.
+    #[must_use]
+    pub fn with_normalized_targets(mut self) -> Self {
+        self.normalize_targets();
+        self
+    }
+
+    /// Canonicalize target paths and ordering in place.
+    pub fn normalize_targets(&mut self) {
+        self.targets = normalized_targets(&self.targets, &self.working_dir);
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum PermissionDecision {
     Allow,
@@ -149,22 +163,24 @@ struct PermissionGrantKey {
 
 impl PermissionGrantKey {
     fn from_request(request: &PermissionRequest) -> Self {
-        let mut targets = request
-            .targets
-            .iter()
-            .map(|target| target.normalized_for(&request.working_dir))
-            .collect::<Vec<_>>();
-        targets.sort_by_key(permission_target_sort_key);
-        targets.dedup();
-
         Self {
             permission_scope_id: request.permission_scope_id.clone(),
             tool_name: request.tool_name.clone(),
             tool_category: request.tool_category,
             permission_level: request.permission_level,
-            targets,
+            targets: normalized_targets(&request.targets, &request.working_dir),
         }
     }
+}
+
+fn normalized_targets(targets: &[PermissionTarget], working_dir: &Path) -> Vec<PermissionTarget> {
+    let mut targets = targets
+        .iter()
+        .map(|target| target.normalized_for(working_dir))
+        .collect::<Vec<_>>();
+    targets.sort_by_key(permission_target_sort_key);
+    targets.dedup();
+    targets
 }
 
 fn permission_target_sort_key(target: &PermissionTarget) -> (u8, String, u8) {
@@ -555,6 +571,38 @@ mod tests {
         ];
 
         assert!(store.allows(&same_grant));
+    }
+
+    #[test]
+    fn permission_request_normalizes_targets_for_policy_and_grants() {
+        let mut request = request_with_targets(vec![
+            PermissionTarget::Command {
+                command: " cargo test ".into(),
+            },
+            PermissionTarget::Path {
+                path: "src/../src/main.rs".into(),
+                access: PathAccess::Write,
+            },
+            PermissionTarget::command("cargo test"),
+        ]);
+        request.working_dir = std::env::current_dir().unwrap();
+
+        request.normalize_targets();
+
+        assert_eq!(
+            request.targets,
+            vec![
+                PermissionTarget::Path {
+                    path: request
+                        .working_dir
+                        .join("src/main.rs")
+                        .to_string_lossy()
+                        .replace('\\', "/"),
+                    access: PathAccess::Write,
+                },
+                PermissionTarget::command("cargo test"),
+            ]
+        );
     }
 
     #[test]

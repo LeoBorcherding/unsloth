@@ -278,7 +278,8 @@ async fn run_tools_parallel(
                                 tool_input: final_input.clone(),
                                 targets: tool.permission_targets(&final_input, &tool_ctx),
                                 description: format!("Execute tool '{tool_name}'"),
-                            };
+                            }
+                            .with_normalized_targets();
 
                             let decision =
                                 if let Some(reason) = plan_mode_denial(&tool_ctx, &perm_req) {

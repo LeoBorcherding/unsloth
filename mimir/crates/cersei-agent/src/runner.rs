@@ -7,6 +7,7 @@ mod stop;
 mod tools;
 
 use cersei_hooks::{HookAction, HookContext, HookEvent};
+use cersei_provider::CompletionResponse;
 use cersei_types::{CerseiError, Message, Result, Role, StopReason, Usage};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -121,23 +122,8 @@ pub async fn run_agent_streaming(
         .await?;
         last_stop_reason = response.stop_reason.clone();
 
-        agent
-            .conversation
-            .cumulative_usage
-            .lock()
-            .merge(&response.usage);
-        agent
-            .runtime
-            .cost_tracker
-            .add_with_model(&response.usage, &request_bundle.model);
-
-        let cumulative = agent.conversation.cumulative_usage.lock().clone();
-        emit_cost_update(agent, &event_tx, &response.usage, &cumulative).await;
-        agent
-            .conversation
-            .messages
-            .lock()
-            .push(response.message.clone());
+        let cumulative =
+            record_model_response(agent, &event_tx, &request_bundle.model, &response).await;
 
         run_post_model_hooks(agent, turn, &cumulative).await?;
         run_turns_elapsed_hooks(agent, turn, &cumulative).await;
@@ -198,30 +184,7 @@ pub async fn run_agent_streaming(
     }
 
     history::persist_session_history(agent, &event_tx).await?;
-
-    let last_message = agent
-        .conversation
-        .messages
-        .lock()
-        .iter()
-        .rev()
-        .find(|message| message.role() == Role::Assistant)
-        .cloned()
-        .unwrap_or_else(|| Message::assistant(""));
-
-    let output = AgentOutput {
-        message: last_message,
-        usage: agent.conversation.cumulative_usage.lock().clone(),
-        stop_reason: last_stop_reason,
-        turns: turn,
-        tool_calls,
-    };
-
-    for reporter in &agent.integrations.reporters {
-        reporter.on_complete(&output).await;
-    }
-
-    Ok(output)
+    Ok(build_output_and_report(agent, last_stop_reason, turn, tool_calls).await)
 }
 
 fn install_active_run_cancel(agent: &Agent) -> Result<CancellationToken> {
@@ -330,6 +293,63 @@ async fn emit_status(agent: &Agent, event_tx: &mpsc::Sender<AgentEvent>, status:
     let event = AgentEvent::Status(status.to_string());
     let _ = event_tx.send(event.clone()).await;
     agent.emit(&event);
+}
+
+async fn record_model_response(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<AgentEvent>,
+    model: &str,
+    response: &CompletionResponse,
+) -> Usage {
+    agent
+        .conversation
+        .cumulative_usage
+        .lock()
+        .merge(&response.usage);
+    agent
+        .runtime
+        .cost_tracker
+        .add_with_model(&response.usage, model);
+
+    let cumulative = agent.conversation.cumulative_usage.lock().clone();
+    emit_cost_update(agent, event_tx, &response.usage, &cumulative).await;
+    agent
+        .conversation
+        .messages
+        .lock()
+        .push(response.message.clone());
+    cumulative
+}
+
+async fn build_output_and_report(
+    agent: &Agent,
+    stop_reason: StopReason,
+    turns: u32,
+    tool_calls: Vec<crate::ToolCallRecord>,
+) -> AgentOutput {
+    let last_message = agent
+        .conversation
+        .messages
+        .lock()
+        .iter()
+        .rev()
+        .find(|message| message.role() == Role::Assistant)
+        .cloned()
+        .unwrap_or_else(|| Message::assistant(""));
+
+    let output = AgentOutput {
+        message: last_message,
+        usage: agent.conversation.cumulative_usage.lock().clone(),
+        stop_reason,
+        turns,
+        tool_calls,
+    };
+
+    for reporter in &agent.integrations.reporters {
+        reporter.on_complete(&output).await;
+    }
+
+    output
 }
 
 async fn run_post_model_hooks(agent: &Agent, turn: u32, cumulative: &Usage) -> Result<()> {

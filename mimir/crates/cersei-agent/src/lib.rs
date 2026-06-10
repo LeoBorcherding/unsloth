@@ -61,6 +61,16 @@ pub struct ToolCallRecord {
     pub duration: Duration,
 }
 
+/// Agent session access mode.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SessionMode {
+    /// Normal operation with the configured permission policy.
+    #[default]
+    Default,
+    /// Read-only planning mode.
+    Plan,
+}
+
 pub type AgentEventHandler = Box<dyn Fn(&AgentEvent) + Send + Sync>;
 pub type AgentEventFilter = Box<dyn Fn(&AgentEvent) -> bool + Send + Sync>;
 
@@ -128,6 +138,41 @@ impl Agent {
     #[must_use]
     pub fn builder() -> AgentBuilder {
         AgentBuilder::default()
+    }
+
+    fn session_id(&self) -> &str {
+        self.conversation
+            .session_id
+            .as_deref()
+            .expect("agent session id is assigned during build")
+    }
+
+    /// Return the current session access mode.
+    #[must_use]
+    pub fn mode(&self) -> SessionMode {
+        if self.runtime.tool_runtime.is_plan_mode(self.session_id()) {
+            SessionMode::Plan
+        } else {
+            SessionMode::Default
+        }
+    }
+
+    /// Set the current session access mode.
+    pub fn set_mode(&self, mode: SessionMode) {
+        self.runtime
+            .tool_runtime
+            .set_plan_mode(self.session_id(), matches!(mode, SessionMode::Plan));
+    }
+
+    /// Toggle plan mode for this agent session.
+    #[must_use]
+    pub fn toggle_plan_mode(&self) -> SessionMode {
+        let mode = match self.mode() {
+            SessionMode::Default => SessionMode::Plan,
+            SessionMode::Plan => SessionMode::Default,
+        };
+        self.set_mode(mode);
+        mode
     }
 
     /// Run a prompt through the agentic loop.
@@ -692,5 +737,57 @@ impl Tool for McpToolAdapter {
             })),
             Err(error) => ToolResult::error(format!("MCP tool failed: {error}")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
+
+    struct NoopProvider;
+
+    #[async_trait]
+    impl Provider for NoopProvider {
+        fn name(&self) -> &'static str {
+            "noop"
+        }
+
+        fn context_window(&self, _: &str) -> u64 {
+            4096
+        }
+
+        fn capabilities(&self, _: &str) -> ProviderCapabilities {
+            ProviderCapabilities::default()
+        }
+
+        async fn complete(&self, _: CompletionRequest) -> cersei_types::Result<CompletionStream> {
+            Err(CerseiError::Provider("noop provider should not run".into()))
+        }
+    }
+
+    #[test]
+    fn session_mode_facade_is_session_scoped() {
+        let runtime = cersei_tools::ToolRuntimeState::new();
+        let first = Agent::builder()
+            .provider(NoopProvider)
+            .session_id("first")
+            .inherited_tool_runtime(runtime.clone())
+            .build_sync()
+            .expect("first agent should build");
+        let second = Agent::builder()
+            .provider(NoopProvider)
+            .session_id("second")
+            .inherited_tool_runtime(runtime)
+            .build_sync()
+            .expect("second agent should build");
+
+        assert_eq!(first.mode(), SessionMode::Default);
+        assert_eq!(first.toggle_plan_mode(), SessionMode::Plan);
+        assert_eq!(first.mode(), SessionMode::Plan);
+        assert_eq!(second.mode(), SessionMode::Default);
+
+        first.set_mode(SessionMode::Default);
+        assert_eq!(first.mode(), SessionMode::Default);
     }
 }

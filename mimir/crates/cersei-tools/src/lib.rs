@@ -308,14 +308,19 @@ pub struct ShellState {
 /// Owned state shared by tools in one agent runtime.
 #[derive(Clone, Default)]
 pub struct ToolRuntimeState {
-    todos: Arc<dashmap::DashMap<String, Vec<todo_write::TodoItem>>>,
+    planning: PlanningRuntimeState,
     inboxes: Arc<dashmap::DashMap<String, Vec<send_message::InboxMessage>>>,
     triggers: Arc<dashmap::DashMap<String, Vec<remote_trigger::TriggerEvent>>>,
-    plan_modes: Arc<dashmap::DashMap<String, bool>>,
     crons: Arc<dashmap::DashMap<String, cron::CronEntry>>,
     shell_state: Arc<dashmap::DashMap<String, Arc<parking_lot::Mutex<ShellState>>>>,
     snapshots:
         Arc<dashmap::DashMap<String, Arc<parking_lot::Mutex<file_snapshot::SnapshotManager>>>>,
+}
+
+#[derive(Clone, Default)]
+struct PlanningRuntimeState {
+    todos: Arc<dashmap::DashMap<String, Vec<todo_write::TodoItem>>>,
+    plan_modes: Arc<dashmap::DashMap<String, bool>>,
 }
 
 impl ToolRuntimeState {
@@ -327,13 +332,14 @@ impl ToolRuntimeState {
 
     /// Replaces the todo list for a session.
     pub fn set_todos(&self, session_id: &str, todos: Vec<todo_write::TodoItem>) {
-        self.todos.insert(session_id.to_string(), todos);
+        self.planning.todos.insert(session_id.to_string(), todos);
     }
 
     /// Returns the todo list for a session.
     #[must_use]
     pub fn get_todos(&self, session_id: &str) -> Vec<todo_write::TodoItem> {
-        self.todos
+        self.planning
+            .todos
             .get(session_id)
             .map(|todos| todos.clone())
             .unwrap_or_default()
@@ -341,7 +347,7 @@ impl ToolRuntimeState {
 
     /// Clears todos for a session.
     pub fn clear_todos(&self, session_id: &str) {
-        self.todos.remove(session_id);
+        self.planning.todos.remove(session_id);
     }
 
     /// Adds an inbox message for a session.
@@ -390,16 +396,19 @@ impl ToolRuntimeState {
     /// Sets plan-mode state for a session.
     pub fn set_plan_mode(&self, session_id: &str, active: bool) {
         if active {
-            self.plan_modes.insert(session_id.to_string(), true);
+            self.planning
+                .plan_modes
+                .insert(session_id.to_string(), true);
         } else {
-            self.plan_modes.remove(session_id);
+            self.planning.plan_modes.remove(session_id);
         }
     }
 
     /// Returns whether plan mode is active for a session.
     #[must_use]
     pub fn is_plan_mode(&self, session_id: &str) -> bool {
-        self.plan_modes
+        self.planning
+            .plan_modes
             .get(session_id)
             .is_some_and(|active| *active)
     }

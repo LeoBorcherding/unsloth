@@ -101,11 +101,7 @@ mod gql {
         format!("MATCH (:Topic {{name: '{topic}'}})-[:TAGGED]->(m:Memory) RETURN m.content")
     }
 
-    pub fn revalidate(memory_id: &str, _now: &str) -> String {
-        // Since Grafeo may not support SET, we use a workaround:
-        // Delete and re-insert would lose data. Instead we just track validation
-        // through the SchemaVersion system. For now this is a no-op query that
-        // verifies the node exists.
+    pub fn memory_exists(memory_id: &str) -> String {
         format!("MATCH (m:Memory {{id: '{memory_id}'}}) RETURN m.id")
     }
 
@@ -236,18 +232,18 @@ impl GraphMemory {
         Ok(())
     }
 
-    /// Revalidate a memory — resets the confidence decay clock.
-    /// Returns Ok(true) if the memory was found, Ok(false) if not.
+    /// Return whether a memory exists.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the graph query fails.
     #[cfg(feature = "graph")]
-    pub fn revalidate_memory(&self, memory_id: &str) -> Result<bool> {
+    pub fn memory_exists(&self, memory_id: &str) -> Result<bool> {
         let session = self.db.session();
-        let query = gql::revalidate(memory_id, &chrono::Utc::now().to_rfc3339());
+        let query = gql::memory_exists(memory_id);
         match session.execute(&query) {
             Ok(result) => Ok(result.iter().next().is_some()),
-            Err(e) => Err(CerseiError::Config(format!(
-                "Graph revalidate failed: {}",
-                e
-            ))),
+            Err(e) => Err(CerseiError::Config(format!("Graph lookup failed: {}", e))),
         }
     }
 
@@ -396,8 +392,13 @@ impl GraphMemory {
         Err(CerseiError::Config("Graph feature not enabled".into()))
     }
 
+    /// Return whether a memory exists.
+    ///
+    /// # Errors
+    ///
+    /// Always returns an error when the `graph` feature is disabled.
     #[cfg(not(feature = "graph"))]
-    pub fn revalidate_memory(&self, _: &str) -> Result<bool> {
+    pub fn memory_exists(&self, _: &str) -> Result<bool> {
         Err(CerseiError::Config("Graph feature not enabled".into()))
     }
 

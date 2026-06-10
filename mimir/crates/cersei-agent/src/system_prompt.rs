@@ -176,11 +176,8 @@ pub struct SystemPromptOptions {
 // ─── Main assembly ──────────────────────────────────────────────────────────
 
 pub fn build_system_prompt(opts: &SystemPromptOptions) -> String {
-    // Replace mode
-    if opts.replace_system_prompt {
-        if let Some(custom) = &opts.custom_system_prompt {
-            return format!("{}\n\n{}", custom, SYSTEM_PROMPT_DYNAMIC_BOUNDARY);
-        }
+    if let Some(prompt) = replacement_prompt(opts) {
+        return prompt;
     }
 
     let prefix = opts.prefix.unwrap_or_else(|| {
@@ -188,34 +185,36 @@ pub fn build_system_prompt(opts: &SystemPromptOptions) -> String {
     });
 
     let mut parts: Vec<String> = Vec::new();
+    push_cached_sections(&mut parts, opts, prefix);
+    parts.push(SYSTEM_PROMPT_DYNAMIC_BOUNDARY.to_string());
+    push_dynamic_sections(&mut parts, opts);
+    parts.join("\n")
+}
 
-    // ── CACHEABLE sections ──────────────────────────────────────────────
+fn replacement_prompt(opts: &SystemPromptOptions) -> Option<String> {
+    if opts.replace_system_prompt {
+        opts.custom_system_prompt
+            .as_ref()
+            .map(|custom| format!("{}\n\n{}", custom, SYSTEM_PROMPT_DYNAMIC_BOUNDARY))
+    } else {
+        None
+    }
+}
 
-    // 1. Attribution
+fn push_cached_sections(
+    parts: &mut Vec<String>,
+    opts: &SystemPromptOptions,
+    prefix: SystemPromptPrefix,
+) {
     parts.push(prefix.attribution_text().to_string());
-
-    // 2. Core capabilities
     parts.push(CORE_CAPABILITIES.to_string());
-
-    // 3. Tool use guidelines
     parts.push(TOOL_USE_GUIDELINES.to_string());
-
-    // 4. Actions with care
     parts.push(ACTIONS_SECTION.to_string());
-
-    // 5. Safety
     parts.push(SAFETY_GUIDELINES.to_string());
-
-    // 6. Security
     parts.push(SECURITY_SECTION.to_string());
-
-    // 7. Output efficiency
     parts.push(OUTPUT_EFFICIENCY.to_string());
-
-    // 8. Summarize tool results
     parts.push(SUMMARIZE_TOOL_RESULTS.to_string());
 
-    // 9. Output style
     if let Some(style_text) = opts
         .custom_output_style_prompt
         .as_deref()
@@ -225,12 +224,10 @@ pub fn build_system_prompt(opts: &SystemPromptOptions) -> String {
         parts.push(format!("\n## Output Style\n{}", style_text));
     }
 
-    // 10. Coordinator mode
     if opts.coordinator_mode {
         parts.push(COORDINATOR_SECTION.to_string());
     }
 
-    // 11. Session guidance: Agent tool
     if opts
         .tools_available
         .iter()
@@ -239,29 +236,24 @@ pub fn build_system_prompt(opts: &SystemPromptOptions) -> String {
         parts.push(SESSION_AGENT_GUIDANCE.to_string());
     }
 
-    // 12. Session guidance: Skills
     if opts.tools_available.iter().any(|t| t == "Skill") {
         parts.push(SESSION_SKILLS_GUIDANCE.to_string());
     }
 
-    // 13. Session guidance: Memory
     if opts.has_memory {
         parts.push(SESSION_MEMORY_GUIDANCE.to_string());
     }
 
-    // 14. Function result clearing warning
     if opts.has_auto_compact {
         parts.push(FUNCTION_RESULT_CLEARING.to_string());
     }
 
-    // 15. Language preference
     if let Some(lang) = &opts.language {
         parts.push(format!(
             "\n## Language\nAlways respond in {lang}. Use {lang} for all explanations, comments, and communications. Technical terms and code identifiers should remain in their original form."
         ));
     }
 
-    // 16. Custom system prompt
     if let Some(custom) = &opts.custom_system_prompt {
         parts.push(format!(
             "\n<custom_instructions>\n{}\n</custom_instructions>",
@@ -269,49 +261,24 @@ pub fn build_system_prompt(opts: &SystemPromptOptions) -> String {
         ));
     }
 
-    // 17. Extra cached sections
     for (tag, content) in &opts.extra_cached_sections {
         parts.push(format!("\n<{}>\n{}\n</{}>", tag, content, tag));
     }
+}
 
-    // ── BOUNDARY ────────────────────────────────────────────────────────
-    parts.push(SYSTEM_PROMPT_DYNAMIC_BOUNDARY.to_string());
-
-    // ── DYNAMIC sections ────────────────────────────────────────────────
-
-    // 18. Working directory
+fn push_dynamic_sections(parts: &mut Vec<String>, opts: &SystemPromptOptions) {
     if let Some(cwd) = &opts.working_directory {
         parts.push(format!("\n<working_directory>{}</working_directory>", cwd));
     }
 
-    // 19. Git status snapshot
     if let Some(git) = &opts.git_status {
-        let mut git_section = format!("\n<git_status>\nBranch: {}", git.branch);
-        if let Some(user) = &git.user {
-            git_section.push_str(&format!("\nUser: {}", user));
-        }
-        if !git.status_lines.is_empty() {
-            git_section.push_str("\nStatus:");
-            for line in &git.status_lines {
-                git_section.push_str(&format!("\n  {}", line));
-            }
-        }
-        if !git.recent_commits.is_empty() {
-            git_section.push_str("\nRecent commits:");
-            for commit in &git.recent_commits {
-                git_section.push_str(&format!("\n  {}", commit));
-            }
-        }
-        git_section.push_str("\n</git_status>");
-        parts.push(git_section);
+        parts.push(git_status_section(git));
     }
 
-    // 20. Memory
     if !opts.memory_content.is_empty() {
         parts.push(format!("\n<memory>\n{}\n</memory>", opts.memory_content));
     }
 
-    // 21. MCP server instructions
     if !opts.mcp_instructions.is_empty() {
         let mut mcp_section = String::from("\n<mcp_instructions>");
         for (name, instructions) in &opts.mcp_instructions {
@@ -321,17 +288,34 @@ pub fn build_system_prompt(opts: &SystemPromptOptions) -> String {
         parts.push(mcp_section);
     }
 
-    // 22. Extra dynamic sections
     for (tag, content) in &opts.extra_dynamic_sections {
         parts.push(format!("\n<{}>\n{}\n</{}>", tag, content, tag));
     }
 
-    // 23. Appended system prompt
     if let Some(append) = &opts.append_system_prompt {
         parts.push(format!("\n{}", append));
     }
+}
 
-    parts.join("\n")
+fn git_status_section(git: &GitSnapshot) -> String {
+    let mut git_section = format!("\n<git_status>\nBranch: {}", git.branch);
+    if let Some(user) = &git.user {
+        git_section.push_str(&format!("\nUser: {}", user));
+    }
+    if !git.status_lines.is_empty() {
+        git_section.push_str("\nStatus:");
+        for line in &git.status_lines {
+            git_section.push_str(&format!("\n  {}", line));
+        }
+    }
+    if !git.recent_commits.is_empty() {
+        git_section.push_str("\nRecent commits:");
+        for commit in &git.recent_commits {
+            git_section.push_str(&format!("\n  {}", commit));
+        }
+    }
+    git_section.push_str("\n</git_status>");
+    git_section
 }
 
 // ─── Static sections ────────────────────────────────────────────────────────

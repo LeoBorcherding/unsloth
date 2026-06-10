@@ -26,7 +26,9 @@ pub use cersei_agent::events::{
 };
 pub use cersei_agent::reporters;
 pub use cersei_agent::system_prompt;
-pub use cersei_agent::{Agent, AgentBuilder, AgentOutput, Reporter};
+pub use cersei_agent::{
+    Agent, AgentBuilder, AgentOutput, Reporter, SessionMode,
+};
 pub use cersei_hooks as hooks;
 pub use cersei_mcp as mcp;
 pub use cersei_memory as memory;
@@ -43,7 +45,7 @@ pub use cersei_provider::openai::OpenAi;
 /// The prelude — import this for the most common types.
 pub mod prelude {
     // Core agent
-    pub use crate::{Agent, AgentBuilder, AgentOutput};
+    pub use crate::{Agent, AgentBuilder, AgentOutput, SessionMode};
     pub use crate::{AgentEvent, AgentStream, Reporter};
 
     // Providers
