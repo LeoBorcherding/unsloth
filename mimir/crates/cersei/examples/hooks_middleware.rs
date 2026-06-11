@@ -159,7 +159,7 @@ async fn main() -> anyhow::Result<()> {
         .await?;
 
     let output = agent
-        .run("List all files in the current directory.")
+        .run(RunInput::new("List all files in the current directory."))
         .await?;
 
     println!("\n─── Result ───");

@@ -14,20 +14,18 @@
 //! let output = Agent::builder()
 //!     .provider(Anthropic::from_env()?)
 //!     .tools(cersei::tools::coding())
-//!     .run_with("Fix the failing tests")
+//!     .run_with(RunInput::new("Fix the failing tests"))
 //!     .await?;
 //!
 //! println!("{}", output.text());
 //! ```
 
 // Re-export sub-crates
-pub use cersei_agent::events::{
-    self as events, AgentEvent, AgentStream, CompactReason, WarningState,
-};
+pub use cersei_agent::events::{self as events, AgentEvent, AgentStream, WarningState};
 pub use cersei_agent::reporters;
 pub use cersei_agent::system_prompt;
 pub use cersei_agent::{
-    Agent, AgentBuilder, AgentOutput, Reporter, SessionMode,
+    Agent, AgentBuilder, AgentOutput, Reporter, RunInput, SessionMode,
     ToolCallRecord,
 };
 pub use cersei_hooks as hooks;
@@ -47,7 +45,8 @@ pub use cersei_provider::openai::OpenAi;
 pub mod prelude {
     // Core agent
     pub use crate::{
-        Agent, AgentBuilder, AgentOutput, SessionMode, ToolCallRecord,
+        Agent, AgentBuilder, AgentOutput, RunInput, SessionMode,
+        ToolCallRecord,
     };
     pub use crate::{AgentEvent, AgentStream, Reporter};
 

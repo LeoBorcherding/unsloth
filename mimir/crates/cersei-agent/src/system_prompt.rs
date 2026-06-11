@@ -5,53 +5,12 @@
 //! Dynamic components go after (recomputed each turn).
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use std::convert::Infallible;
 use std::str::FromStr;
-use std::sync::{Mutex, OnceLock};
 
 // ─── Dynamic boundary marker ────────────────────────────────────────────────
 
 pub const SYSTEM_PROMPT_DYNAMIC_BOUNDARY: &str = "__SYSTEM_PROMPT_DYNAMIC_BOUNDARY__";
-
-// ─── Section cache ──────────────────────────────────────────────────────────
-
-fn section_cache() -> &'static Mutex<HashMap<String, Option<String>>> {
-    static CACHE: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-pub fn clear_system_prompt_sections() {
-    if let Ok(mut cache) = section_cache().lock() {
-        cache.clear();
-    }
-}
-
-// ─── Section type (kept for backward compat) ────────────────────────────────
-
-#[derive(Debug, Clone)]
-pub struct SystemPromptSection {
-    pub tag: String,
-    pub content: Option<String>,
-    pub cache_break: bool,
-}
-
-impl SystemPromptSection {
-    pub fn cached(tag: impl Into<String>, content: impl Into<String>) -> Self {
-        Self {
-            tag: tag.into(),
-            content: Some(content.into()),
-            cache_break: false,
-        }
-    }
-    pub fn uncached(tag: impl Into<String>, content: Option<String>) -> Self {
-        Self {
-            tag: tag.into(),
-            content,
-            cache_break: true,
-        }
-    }
-}
 
 // ─── Output style ───────────────────────────────────────────────────────────
 
@@ -560,17 +519,6 @@ mod tests {
         let context_pos = prompt.find("today is Monday").unwrap();
         assert!(rules_pos < boundary);
         assert!(context_pos > boundary);
-    }
-
-    #[test]
-    fn test_clear_section_cache() {
-        {
-            let mut cache = section_cache().lock().unwrap();
-            cache.insert("test".to_string(), Some("content".to_string()));
-        }
-        clear_system_prompt_sections();
-        let cache = section_cache().lock().unwrap();
-        assert!(cache.is_empty());
     }
 
     // ── New component tests ──

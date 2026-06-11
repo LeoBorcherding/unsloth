@@ -25,7 +25,9 @@ async fn main() -> anyhow::Result<()> {
 
     let agent = std::sync::Arc::new(agent);
     let start = Instant::now();
-    let mut stream = agent.run_stream("What files are in the current directory? List them.");
+    let mut stream = agent.run_stream(RunInput::new(
+        "What files are in the current directory? List them.",
+    ));
 
     let mut text_bytes = 0usize;
     let mut tool_count = 0u32;

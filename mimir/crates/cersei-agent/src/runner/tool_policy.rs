@@ -1,9 +1,12 @@
 use std::sync::Arc;
 
 use cersei_tools::{
-    PermissionLevel, Tool, ToolContext,
+    Tool, ToolContext,
     permissions::{PermissionDecision, PermissionGrantStore, PermissionPolicy, PermissionRequest},
 };
+
+use crate::SessionMode;
+use crate::plan_mode::PlanModeContract;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ToolInvocationOrigin {
@@ -18,6 +21,7 @@ pub(super) fn permission_request(
     tool_input: serde_json::Value,
     tool_ctx: &ToolContext,
 ) -> PermissionRequest {
+    let permission_level = permission_level_for_invocation(tool, tool_name, &tool_input);
     PermissionRequest {
         id: id.to_string(),
         session_id: tool_ctx.session_id.clone(),
@@ -25,12 +29,59 @@ pub(super) fn permission_request(
         working_dir: tool_ctx.working_dir.clone(),
         tool_name: tool_name.to_string(),
         tool_category: tool.category(),
-        permission_level: tool.permission_level(),
+        permission_level,
         targets: tool.permission_targets(&tool_input, tool_ctx),
         tool_input,
         description: format!("Execute tool '{tool_name}'"),
     }
     .with_normalized_targets()
+}
+
+pub(super) fn availability_denial(
+    mode: SessionMode,
+    tool: &dyn Tool,
+    origin: ToolInvocationOrigin,
+) -> Option<String> {
+    match origin {
+        ToolInvocationOrigin::Model => {
+            if PlanModeContract::new().tool_visible(mode, tool) {
+                None
+            } else if !tool.is_available() {
+                Some(format!("Tool '{}' is unavailable", tool.name()))
+            } else {
+                Some(format!(
+                    "Tool '{}' is not visible in {:?} mode",
+                    tool.name(),
+                    mode
+                ))
+            }
+        }
+        ToolInvocationOrigin::User => {
+            if tool.is_available() {
+                None
+            } else {
+                Some(format!("Tool '{}' is unavailable", tool.name()))
+            }
+        }
+    }
+}
+
+fn permission_level_for_invocation(
+    tool: &dyn Tool,
+    tool_name: &str,
+    tool_input: &serde_json::Value,
+) -> cersei_tools::PermissionLevel {
+    if tool_name == cersei_tools::tool_names::BASH {
+        if let Some(command) = tool_input
+            .get("command")
+            .and_then(serde_json::Value::as_str)
+        {
+            return cersei_tools::bash_classifier::classify_bash_command(command)
+                .to_permission_level();
+        }
+    }
+
+    tool.permission_level()
 }
 
 pub(super) fn model_plan_mode_denial(
@@ -57,37 +108,14 @@ pub(super) async fn permission_decision(
 }
 
 fn plan_mode_denial(ctx: &ToolContext, request: &PermissionRequest) -> Option<String> {
-    if !ctx.tool_runtime.is_plan_mode(&ctx.session_id) {
-        return None;
-    }
-
-    if matches!(
-        request.tool_name.as_str(),
-        cersei_tools::tool_names::ENTER_PLAN_MODE
-            | cersei_tools::tool_names::EXIT_PLAN_MODE
-            | cersei_tools::tool_names::TODO_WRITE
-            | cersei_tools::tool_names::SUBMIT_PLAN
-    ) {
-        return None;
-    }
-
-    match request.permission_level {
-        PermissionLevel::None | PermissionLevel::ReadOnly => None,
-        PermissionLevel::Write
-        | PermissionLevel::Execute
-        | PermissionLevel::Dangerous
-        | PermissionLevel::Forbidden => Some(format!(
-            "Tool '{}' requires {:?} permission while plan mode is active",
-            request.tool_name, request.permission_level
-        )),
-    }
+    PlanModeContract::new().model_tool_denial(ctx, request)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use cersei_tools::{
-        CostTracker, Extensions, ToolCategory,
+        CostTracker, Extensions, PermissionLevel, ToolCategory,
         permissions::{AllowAll, PermissionTarget},
     };
     use std::sync::Arc;
@@ -99,6 +127,7 @@ mod tests {
             working_dir: std::env::temp_dir(),
             session_id: "plan-session".into(),
             permission_scope_id: "plan-scope".into(),
+            cancel_token: tokio_util::sync::CancellationToken::new(),
             permissions: Arc::new(AllowAll),
             permission_grants: PermissionGrantStore::new(),
             task_store: cersei_tools::tasks::TaskStore::new(),
@@ -122,6 +151,38 @@ mod tests {
             targets: vec![PermissionTarget::tool(tool_name)],
             description: tool_name.into(),
         }
+    }
+
+    #[test]
+    fn bash_permission_request_uses_command_risk() {
+        let ctx = plan_mode_ctx();
+        let bash = cersei_tools::bash::BashTool;
+
+        let safe = permission_request(
+            "safe",
+            &bash,
+            cersei_tools::tool_names::BASH,
+            serde_json::json!({ "command": "pwd" }),
+            &ctx,
+        );
+        let high = permission_request(
+            "high",
+            &bash,
+            cersei_tools::tool_names::BASH,
+            serde_json::json!({ "command": "git reset --hard HEAD~1" }),
+            &ctx,
+        );
+        let critical = permission_request(
+            "critical",
+            &bash,
+            cersei_tools::tool_names::BASH,
+            serde_json::json!({ "command": "rm -rf /" }),
+            &ctx,
+        );
+
+        assert_eq!(safe.permission_level, PermissionLevel::ReadOnly);
+        assert_eq!(high.permission_level, PermissionLevel::Dangerous);
+        assert_eq!(critical.permission_level, PermissionLevel::Forbidden);
     }
 
     #[test]

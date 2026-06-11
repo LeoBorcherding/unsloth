@@ -611,6 +611,7 @@ mod tests {
             working_dir: std::env::current_dir().unwrap(),
             session_id: "session-1".into(),
             permission_scope_id: "scope-1".into(),
+            cancel_token: tokio_util::sync::CancellationToken::new(),
             permissions: Arc::new(AllowAll),
             permission_grants: PermissionGrantStore::new(),
             task_store: crate::tasks::TaskStore::new(),

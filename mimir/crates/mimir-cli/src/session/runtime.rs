@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use cersei::events::AgentEvent;
 use cersei::prelude::Message;
-use cersei::{Agent, AgentStream, SessionMode, ToolCallRecord};
+use cersei::{Agent, AgentStream, RunInput, SessionMode, ToolCallRecord};
 use color_eyre::eyre::{Result, eyre};
 
 #[derive(Default)]
@@ -65,7 +65,7 @@ impl CerseiSession {
         self.cancel_requested
     }
 
-    pub fn start(&mut self, prompt: &str) -> Result<()> {
+    pub fn start(&mut self, input: RunInput) -> Result<()> {
         if self.stream.is_some() {
             return Err(eyre!("an agent stream is already active"));
         }
@@ -75,8 +75,8 @@ impl CerseiSession {
             .as_ref()
             .ok_or_else(|| eyre!("no Cersei agent is attached"))?;
 
-        self.stream = Some(agent.run_stream(prompt));
-        self.last_prompt = Some(prompt.to_string());
+        self.last_prompt = Some(input.visible_text().to_string());
+        self.stream = Some(agent.run_stream(input));
         self.cancel_requested = false;
         Ok(())
     }
@@ -165,7 +165,7 @@ mod tests {
         let mut session = CerseiSession::new();
 
         let error = session
-            .start("hello")
+            .start(RunInput::new("hello"))
             .expect_err("missing agent should error");
 
         assert!(error.to_string().contains("no Cersei agent is attached"));

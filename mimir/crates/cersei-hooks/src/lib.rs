@@ -1,10 +1,9 @@
 //! cersei-hooks: Hook/middleware system for the Cersei SDK.
 //!
 //! Hooks intercept events in the agent lifecycle (pre/post tool use, model turns, etc.)
-//! and can block, modify, or inject messages.
+//! and can block or modify operations.
 
 use async_trait::async_trait;
-use cersei_types::Message;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -72,8 +71,6 @@ pub enum HookAction {
     Block(String),
     /// Replace the tool input with modified data (PreToolUse only).
     ModifyInput(Value),
-    /// Inject a message into the conversation.
-    InjectMessage(Message),
 }
 
 // ─── Shell hook (compat with cc-core HookEntry) ──────────────────────────────

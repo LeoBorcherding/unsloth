@@ -15,13 +15,13 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Agent, AgentOutput, ToolCallRecord,
+    Agent, AgentOutput, RunInput, ToolCallRecord,
     events::{AgentControl, AgentEvent},
 };
 
 use self::{
     guidance::GuidanceQueue,
-    stop::{EndTurnContext, StopDecision, StopPolicy},
+    stop::{EndTurnContext, StopDecision, StopPolicy, TerminalStopContext},
     tools::ToolExecutionState,
 };
 
@@ -36,11 +36,11 @@ pub(crate) async fn execute_tool_once(
 }
 
 /// Run the agent without streaming (blocking until complete).
-pub async fn run_agent(agent: &Agent, prompt: &str) -> Result<AgentOutput> {
+pub async fn run_agent(agent: &Agent, input: RunInput) -> Result<AgentOutput> {
     let (event_tx, _event_rx) = mpsc::channel(512);
     let (_control_tx, control_rx) = mpsc::channel(64);
 
-    let result = run_agent_streaming(agent, prompt, event_tx, control_rx).await;
+    let result = run_agent_streaming(agent, input, event_tx, control_rx).await;
 
     match result {
         Ok(output) => {
@@ -61,11 +61,13 @@ pub async fn run_agent(agent: &Agent, prompt: &str) -> Result<AgentOutput> {
 )]
 pub async fn run_agent_streaming(
     agent: &Agent,
-    prompt: &str,
+    input: RunInput,
     event_tx: mpsc::Sender<AgentEvent>,
     mut control_rx: mpsc::Receiver<AgentControl>,
 ) -> Result<AgentOutput> {
+    let prompt = input.visible_text().to_string();
     let run_cancel = install_active_run_cancel(agent)?;
+    let tool_cancel = combined_cancellation(agent.runtime.cancel_token.clone(), run_cancel.clone());
     let _active_run = ActiveRunGuard { agent };
     history::load_session_history(agent, &event_tx).await?;
 
@@ -73,25 +75,32 @@ pub async fn run_agent_streaming(
         .conversation
         .messages
         .lock()
-        .push(Message::user(prompt));
+        .push(Message::user(&prompt));
     let mut guidance = GuidanceQueue::new();
-    if guidance::is_analysis_prompt(prompt) {
+    for transient in input.transient_guidance() {
+        guidance.push_transient(transient);
+    }
+    if guidance::is_analysis_prompt(&prompt) {
         guidance.push_analysis_hint();
     }
 
     let mut tool_calls = Vec::new();
-    let mut tool_state = ToolExecutionState::new(agent);
+    let mut tool_state = ToolExecutionState::new(agent, tool_cancel);
     let mut stop_policy = StopPolicy::new();
     let mut had_tool_use = false;
     let mut last_stop_reason = StopReason::EndTurn;
     let mut turn = 0u32;
 
     loop {
-        turn = turn.saturating_add(1);
-        if turn > agent.model.max_turns {
+        if agent
+            .model
+            .max_turns
+            .is_some_and(|max_turns| turn >= max_turns)
+        {
             break;
         }
 
+        turn = turn.saturating_add(1);
         handle_control_messages(&mut control_rx, &run_cancel)?;
         if agent.runtime.cancel_token.is_cancelled() || run_cancel.is_cancelled() {
             return Err(CerseiError::Cancelled);
@@ -151,7 +160,7 @@ pub async fn run_agent_streaming(
                 match stop_policy
                     .handle_end_turn(EndTurnContext {
                         agent,
-                        prompt,
+                        prompt: &prompt,
                         tool_calls: &tool_calls,
                         had_tool_use,
                         turn,
@@ -160,7 +169,9 @@ pub async fn run_agent_streaming(
                     })
                     .await
                 {
-                    StopDecision::Continue => continue,
+                    StopDecision::Continue => {
+                        continue;
+                    }
                     StopDecision::Break => break,
                 }
             }
@@ -177,6 +188,11 @@ pub async fn run_agent_streaming(
                     &mut tool_calls,
                 )
                 .await;
+                if stop_policy.handle_after_tool_use(agent, &tool_calls, &mut guidance)
+                    == StopDecision::Break
+                {
+                    break;
+                }
                 if stop_policy.detect_doom_loop(&tool_calls) {
                     guidance.push_doom_loop();
                     emit_status(agent, &event_tx, "Repeated failing tool pattern detected").await;
@@ -184,10 +200,38 @@ pub async fn run_agent_streaming(
             }
             StopReason::MaxTokens => {
                 if stop_policy.handle_max_tokens(&mut guidance) == StopDecision::Break {
-                    break;
+                    match stop_policy
+                        .handle_terminal_stop(TerminalStopContext {
+                            agent,
+                            tool_calls: &tool_calls,
+                            event_tx: &event_tx,
+                            guidance: &mut guidance,
+                        })
+                        .await
+                    {
+                        StopDecision::Continue => {
+                            continue;
+                        }
+                        StopDecision::Break => break,
+                    }
                 }
             }
-            StopReason::StopSequence | StopReason::ContentFilter => break,
+            StopReason::StopSequence | StopReason::ContentFilter => {
+                match stop_policy
+                    .handle_terminal_stop(TerminalStopContext {
+                        agent,
+                        tool_calls: &tool_calls,
+                        event_tx: &event_tx,
+                        guidance: &mut guidance,
+                    })
+                    .await
+                {
+                    StopDecision::Continue => {
+                        continue;
+                    }
+                    StopDecision::Break => break,
+                }
+            }
         }
 
         request::compact_if_needed(agent, &event_tx).await;
@@ -205,6 +249,21 @@ fn install_active_run_cancel(agent: &Agent) -> Result<CancellationToken> {
     }
     *active_run_cancel = Some(run_cancel.clone());
     Ok(run_cancel)
+}
+
+fn combined_cancellation(
+    global_cancel: CancellationToken,
+    run_cancel: CancellationToken,
+) -> CancellationToken {
+    let combined = CancellationToken::new();
+    let child = combined.clone();
+    tokio::spawn(async move {
+        tokio::select! {
+            () = global_cancel.cancelled() => child.cancel(),
+            () = run_cancel.cancelled() => child.cancel(),
+        }
+    });
+    combined
 }
 
 struct ActiveRunGuard<'a> {
@@ -377,7 +436,7 @@ async fn run_post_model_hooks(agent: &Agent, turn: u32, cumulative: &Usage) -> R
         HookAction::Block(reason) => {
             Err(CerseiError::Provider(format!("Blocked by hook: {reason}")))
         }
-        HookAction::Continue | HookAction::ModifyInput(_) | HookAction::InjectMessage(_) => Ok(()),
+        HookAction::Continue | HookAction::ModifyInput(_) => Ok(()),
     }
 }
 
@@ -430,7 +489,20 @@ mod tests {
         calls: Arc<AtomicUsize>,
     }
 
+    #[derive(Clone, Default)]
+    struct SubmitPlanOnceProvider {
+        requests: Arc<Mutex<Vec<CompletionRequest>>>,
+        calls: Arc<AtomicUsize>,
+        submit_on_call: usize,
+    }
+
     struct UnavailableReadTool;
+    struct SlowTool;
+
+    #[derive(Clone, Default)]
+    struct SlowToolOnceProvider {
+        calls: Arc<AtomicUsize>,
+    }
 
     impl CapturingProvider {
         fn new(stop_reasons: impl IntoIterator<Item = StopReason>) -> Self {
@@ -451,6 +523,22 @@ mod tests {
     impl PendingProvider {
         fn calls(&self) -> usize {
             self.calls.load(Ordering::SeqCst)
+        }
+    }
+
+    impl SubmitPlanOnceProvider {
+        fn after_end_turns(end_turns: usize) -> Self {
+            Self {
+                submit_on_call: end_turns,
+                ..Self::default()
+            }
+        }
+
+        fn requests(&self) -> Vec<CompletionRequest> {
+            self.requests
+                .lock()
+                .expect("request capture mutex should not be poisoned")
+                .clone()
         }
     }
 
@@ -482,6 +570,29 @@ mod tests {
             _ctx: &cersei_tools::ToolContext,
         ) -> cersei_tools::ToolResult {
             cersei_tools::ToolResult::success("unused")
+        }
+    }
+
+    #[async_trait]
+    impl cersei_tools::Tool for SlowTool {
+        fn name(&self) -> &str {
+            "SlowTool"
+        }
+
+        fn description(&self) -> &str {
+            "Never completes unless cancelled by the runner."
+        }
+
+        fn input_schema(&self) -> serde_json::Value {
+            serde_json::json!({ "type": "object" })
+        }
+
+        async fn execute(
+            &self,
+            _input: serde_json::Value,
+            _ctx: &cersei_tools::ToolContext,
+        ) -> cersei_tools::ToolResult {
+            pending().await
         }
     }
 
@@ -542,6 +653,69 @@ mod tests {
         }
     }
 
+    #[async_trait]
+    impl Provider for SlowToolOnceProvider {
+        fn name(&self) -> &str {
+            "slow-tool-once"
+        }
+
+        fn context_window(&self, _: &str) -> u64 {
+            4096
+        }
+
+        fn capabilities(&self, _: &str) -> ProviderCapabilities {
+            ProviderCapabilities {
+                streaming: true,
+                tool_use: true,
+                ..Default::default()
+            }
+        }
+
+        async fn complete(&self, _request: CompletionRequest) -> Result<CompletionStream> {
+            let call_index = self.calls.fetch_add(1, Ordering::SeqCst);
+            if call_index == 0 {
+                Ok(streaming_tool_call_response(
+                    "SlowTool",
+                    serde_json::json!({}),
+                ))
+            } else {
+                Ok(streaming_text_response(StopReason::EndTurn))
+            }
+        }
+    }
+
+    #[async_trait]
+    impl Provider for SubmitPlanOnceProvider {
+        fn name(&self) -> &str {
+            "submit-plan-once"
+        }
+
+        fn context_window(&self, _: &str) -> u64 {
+            4096
+        }
+
+        fn capabilities(&self, _: &str) -> ProviderCapabilities {
+            ProviderCapabilities {
+                streaming: true,
+                tool_use: true,
+                ..Default::default()
+            }
+        }
+
+        async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream> {
+            self.requests
+                .lock()
+                .expect("request capture mutex should not be poisoned")
+                .push(request);
+            let call_index = self.calls.fetch_add(1, Ordering::SeqCst);
+            if call_index == self.submit_on_call {
+                Ok(streaming_submit_plan_tool_call_response())
+            } else {
+                Ok(streaming_text_response(StopReason::EndTurn))
+            }
+        }
+    }
+
     fn streaming_text_response(stop_reason: StopReason) -> CompletionStream {
         let (tx, rx) = mpsc::channel(16);
         tokio::spawn(async move {
@@ -582,6 +756,91 @@ mod tests {
         CompletionStream::new(rx)
     }
 
+    fn streaming_submit_plan_tool_call_response() -> CompletionStream {
+        streaming_tool_call_response(
+            cersei_tools::tool_names::SUBMIT_PLAN,
+            submit_plan_arguments(),
+        )
+    }
+
+    fn streaming_tool_call_response(
+        tool_name: &str,
+        arguments: serde_json::Value,
+    ) -> CompletionStream {
+        let (tx, rx) = mpsc::channel(16);
+        let tool_name = tool_name.to_string();
+        tokio::spawn(async move {
+            let _ = tx
+                .send(StreamEvent::MessageStart {
+                    id: "message-1".to_string(),
+                    model: "capture".to_string(),
+                })
+                .await;
+            let _ = tx
+                .send(StreamEvent::ContentBlockStart {
+                    index: 0,
+                    block_type: "tool_use".to_string(),
+                    id: Some("tool-call-1".to_string()),
+                    name: Some(tool_name),
+                    provider_data: serde_json::Value::Null,
+                })
+                .await;
+            let _ = tx
+                .send(StreamEvent::InputJsonDelta {
+                    index: 0,
+                    partial_json: arguments.to_string(),
+                })
+                .await;
+            let _ = tx.send(StreamEvent::ContentBlockStop { index: 0 }).await;
+            let _ = tx
+                .send(StreamEvent::MessageDelta {
+                    stop_reason: Some(StopReason::ToolUse),
+                    usage: Some(Usage {
+                        input_tokens: 10,
+                        output_tokens: 5,
+                        ..Default::default()
+                    }),
+                })
+                .await;
+            let _ = tx.send(StreamEvent::MessageStop).await;
+        });
+        CompletionStream::new(rx)
+    }
+
+    fn submit_plan_arguments() -> serde_json::Value {
+        serde_json::json!({
+            "name": "Implement configurable formatter",
+            "proposal": [
+                {
+                    "title": "Requirements",
+                    "body": "Add a configurable output formatter while preserving the current default behavior."
+                },
+                {
+                    "title": "Technical Design",
+                    "body": "Update `crates/example/src/format.rs`, the FormatOptions dispatch, and the output rendering path."
+                },
+                {
+                    "title": "Testing",
+                    "body": "Add unit coverage for option selection, formatted output, and default behavior."
+                }
+            ],
+            "delivery_plan": [
+                {
+                    "title": "Option selection",
+                    "body": "Introduce formatter selection and keep the current formatter as the default."
+                },
+                {
+                    "title": "Formatter execution",
+                    "body": "Apply the selected formatter and normalize the output."
+                },
+                {
+                    "title": "Verification",
+                    "body": "Run focused formatter tests and cargo check."
+                }
+            ]
+        })
+    }
+
     fn empty_completion_request() -> CompletionRequest {
         CompletionRequest::new("capture")
     }
@@ -598,7 +857,7 @@ mod tests {
             .await
             .expect("agent should build");
 
-        run_agent(&agent, "analyze this repo")
+        run_agent(&agent, RunInput::new("analyze this repo"))
             .await
             .expect("agent should complete");
 
@@ -629,7 +888,7 @@ mod tests {
             .await
             .expect("agent should build");
 
-        run_agent(&agent, "write a long answer")
+        run_agent(&agent, RunInput::new("write a long answer"))
             .await
             .expect("agent should complete");
 
@@ -661,7 +920,7 @@ mod tests {
             .await
             .expect("agent should build");
 
-        run_agent(&agent, "hello")
+        run_agent(&agent, RunInput::new("hello"))
             .await
             .expect("agent should complete");
 
@@ -676,23 +935,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn plan_mode_prompt_is_request_local_system_text() {
+    async fn plan_mode_instructions_are_request_local_system_text() {
         let provider = CapturingProvider::new([StopReason::EndTurn, StopReason::EndTurn]);
         let captured = provider.clone();
         let agent = Agent::builder()
             .provider(provider)
             .system_prompt("base instructions")
-            .plan_mode_prompt("plan-only instructions")
             .auto_compact(false)
             .build()
             .await
             .expect("agent should build");
 
-        run_agent(&agent, "hello")
+        run_agent(&agent, RunInput::new("hello"))
             .await
             .expect("default-mode run should complete");
         agent.set_mode(crate::SessionMode::Plan);
-        run_agent(&agent, "plan this")
+        run_agent(&agent, RunInput::new("plan this"))
             .await
             .expect("plan-mode run should complete");
 
@@ -702,19 +960,19 @@ mod tests {
             !requests[0]
                 .system
                 .as_deref()
-                .is_some_and(|system| system.contains("plan-only instructions"))
+                .is_some_and(|system| system.contains("SDK Plan Mode"))
         );
         assert!(
             requests[1]
                 .system
                 .as_deref()
-                .is_some_and(|system| system.contains("plan-only instructions"))
+                .is_some_and(|system| system.contains("SDK Plan Mode"))
         );
         assert!(
             agent
                 .messages()
                 .iter()
-                .all(|message| { !message.get_all_text().contains("plan-only instructions") })
+                .all(|message| { !message.get_all_text().contains("SDK Plan Mode") })
         );
     }
 
@@ -732,16 +990,17 @@ mod tests {
             .tool(cersei_tools::plan_mode::ExitPlanModeTool)
             .tool(cersei_tools::todo_write::TodoWriteTool)
             .tool(cersei_tools::submit_plan::SubmitPlanTool)
+            .max_turns(2)
             .auto_compact(false)
             .build()
             .await
             .expect("agent should build");
 
-        run_agent(&agent, "default work")
+        run_agent(&agent, RunInput::new("default work"))
             .await
             .expect("default-mode run should complete");
         agent.set_mode(crate::SessionMode::Plan);
-        run_agent(&agent, "plan this")
+        run_agent(&agent, RunInput::new("plan this"))
             .await
             .expect("plan-mode run should complete");
 
@@ -758,23 +1017,218 @@ mod tests {
         assert!(default_tools.contains(&cersei_tools::tool_names::EDIT));
         assert!(default_tools.contains(&cersei_tools::tool_names::BASH));
         assert!(default_tools.contains(&cersei_tools::tool_names::TODO_WRITE));
-        assert!(default_tools.contains(&cersei_tools::tool_names::SUBMIT_PLAN));
+        assert!(!default_tools.contains(&cersei_tools::tool_names::SUBMIT_PLAN));
 
-        for request in &requests[1..] {
-            let plan_tools: Vec<_> = request
-                .tools
-                .iter()
-                .map(|tool| tool.name.as_str())
-                .collect();
-            assert!(plan_tools.contains(&cersei_tools::tool_names::READ));
-            assert!(plan_tools.contains(&cersei_tools::tool_names::ENTER_PLAN_MODE));
-            assert!(plan_tools.contains(&cersei_tools::tool_names::EXIT_PLAN_MODE));
-            assert!(plan_tools.contains(&cersei_tools::tool_names::TODO_WRITE));
-            assert!(plan_tools.contains(&cersei_tools::tool_names::SUBMIT_PLAN));
-            assert!(!plan_tools.contains(&cersei_tools::tool_names::WRITE));
-            assert!(!plan_tools.contains(&cersei_tools::tool_names::EDIT));
-            assert!(!plan_tools.contains(&cersei_tools::tool_names::BASH));
-        }
+        let plan_tools: Vec<_> = requests[1]
+            .tools
+            .iter()
+            .map(|tool| tool.name.as_str())
+            .collect();
+        assert!(plan_tools.contains(&cersei_tools::tool_names::READ));
+        assert!(plan_tools.contains(&cersei_tools::tool_names::TODO_WRITE));
+        assert!(plan_tools.contains(&cersei_tools::tool_names::SUBMIT_PLAN));
+        assert!(!plan_tools.contains(&cersei_tools::tool_names::ENTER_PLAN_MODE));
+        assert!(!plan_tools.contains(&cersei_tools::tool_names::EXIT_PLAN_MODE));
+        assert!(!plan_tools.contains(&cersei_tools::tool_names::WRITE));
+        assert!(!plan_tools.contains(&cersei_tools::tool_names::EDIT));
+        assert!(!plan_tools.contains(&cersei_tools::tool_names::BASH));
+    }
+
+    #[tokio::test]
+    async fn default_main_agent_can_exceed_ten_turns() {
+        let provider = CapturingProvider::new(
+            std::iter::repeat(StopReason::ToolUse)
+                .take(11)
+                .chain([StopReason::EndTurn]),
+        );
+        let captured = provider.clone();
+        let agent = Agent::builder()
+            .provider(provider)
+            .auto_compact(false)
+            .build()
+            .await
+            .expect("agent should build");
+
+        let output = run_agent(&agent, RunInput::new("keep using tools"))
+            .await
+            .expect("run should complete");
+
+        assert_eq!(captured.requests().len(), 12);
+        assert_eq!(output.turns, 12);
+    }
+
+    #[tokio::test]
+    async fn explicit_max_turns_caps_run() {
+        let provider = CapturingProvider::new(std::iter::repeat(StopReason::ToolUse).take(8));
+        let captured = provider.clone();
+        let agent = Agent::builder()
+            .provider(provider)
+            .max_turns(3)
+            .auto_compact(false)
+            .build()
+            .await
+            .expect("agent should build");
+
+        let output = run_agent(&agent, RunInput::new("keep using tools"))
+            .await
+            .expect("run should complete at explicit cap");
+
+        assert_eq!(captured.requests().len(), 3);
+        assert_eq!(output.turns, 3);
+    }
+
+    #[tokio::test]
+    async fn plan_mode_continues_after_model_stop_without_submit_plan() {
+        let provider = SubmitPlanOnceProvider::after_end_turns(1);
+        let captured = provider.clone();
+        let agent = Agent::builder()
+            .provider(provider)
+            .tool(cersei_tools::submit_plan::SubmitPlanTool)
+            .auto_compact(false)
+            .build()
+            .await
+            .expect("agent should build");
+        agent.set_mode(crate::SessionMode::Plan);
+
+        let output = run_agent(&agent, RunInput::new("plan configurable formatting"))
+            .await
+            .expect("plan-mode run should complete");
+
+        let requests = captured.requests();
+        assert_eq!(requests.len(), 2);
+        assert!(
+            requests[1]
+                .system
+                .as_deref()
+                .is_some_and(|system| system.contains("stopped without calling SubmitPlan"))
+        );
+        assert_eq!(output.stop_reason, StopReason::ToolUse);
+    }
+
+    #[tokio::test]
+    async fn plan_mode_stop_sequence_uses_terminal_plan_nudge() {
+        let provider = CapturingProvider::new([StopReason::StopSequence, StopReason::EndTurn]);
+        let captured = provider.clone();
+        let agent = Agent::builder()
+            .provider(provider)
+            .tool(cersei_tools::submit_plan::SubmitPlanTool)
+            .max_turns(2)
+            .auto_compact(false)
+            .build()
+            .await
+            .expect("agent should build");
+        agent.set_mode(crate::SessionMode::Plan);
+
+        run_agent(&agent, RunInput::new("implement configurable formatting"))
+            .await
+            .expect("plan-mode run should complete");
+
+        let requests = captured.requests();
+        assert!(requests.len() >= 2);
+        assert!(
+            requests[1]
+                .system
+                .as_deref()
+                .is_some_and(|system| system.contains("stopped without calling SubmitPlan"))
+        );
+    }
+
+    #[tokio::test]
+    async fn plan_mode_successful_submit_plan_stops_after_tool_result() {
+        let provider = SubmitPlanOnceProvider::default();
+        let captured = provider.clone();
+        let agent = Agent::builder()
+            .provider(provider)
+            .tool(cersei_tools::submit_plan::SubmitPlanTool)
+            .auto_compact(false)
+            .build()
+            .await
+            .expect("agent should build");
+        agent.set_mode(crate::SessionMode::Plan);
+
+        let output = run_agent(&agent, RunInput::new("plan configurable formatting"))
+            .await
+            .expect("plan-mode run should complete");
+
+        assert_eq!(captured.requests().len(), 1);
+        assert_eq!(output.stop_reason, StopReason::ToolUse);
+        assert!(output.tool_calls.iter().any(|tool_call| tool_call.name
+            == cersei_tools::tool_names::SUBMIT_PLAN
+            && !tool_call.is_error));
+    }
+
+    #[tokio::test]
+    async fn stale_default_mode_submit_plan_model_call_is_rejected() {
+        let provider = SubmitPlanOnceProvider::default();
+        let agent = Agent::builder()
+            .provider(provider)
+            .tool(cersei_tools::submit_plan::SubmitPlanTool)
+            .max_turns(2)
+            .auto_compact(false)
+            .build()
+            .await
+            .expect("agent should build");
+
+        let output = run_agent(&agent, RunInput::new("chat normally"))
+            .await
+            .expect("run should complete");
+
+        let submit_plan = output
+            .tool_calls
+            .iter()
+            .find(|tool_call| tool_call.name == cersei_tools::tool_names::SUBMIT_PLAN)
+            .expect("stale model call should be recorded");
+        assert!(submit_plan.is_error);
+        assert!(submit_plan.result.contains("not visible in Default mode"));
+    }
+
+    #[tokio::test]
+    async fn explicit_user_submit_plan_can_execute_in_default_mode() {
+        let provider = CapturingProvider::new([StopReason::EndTurn]);
+        let agent = Agent::builder()
+            .provider(provider)
+            .tool(cersei_tools::submit_plan::SubmitPlanTool)
+            .auto_compact(false)
+            .build()
+            .await
+            .expect("agent should build");
+
+        let result = agent
+            .execute_tool_once(
+                cersei_tools::tool_names::SUBMIT_PLAN,
+                submit_plan_arguments(),
+            )
+            .await
+            .expect("explicit tool execution should complete");
+
+        assert_eq!(result.name, cersei_tools::tool_names::SUBMIT_PLAN);
+        assert!(!result.is_error);
+        assert!(result.result.contains("Plan submitted"));
+    }
+
+    #[tokio::test]
+    async fn cancellation_during_slow_tool_returns_promptly() {
+        let cancel_token = tokio_util::sync::CancellationToken::new();
+        let agent = Agent::builder()
+            .provider(SlowToolOnceProvider::default())
+            .tool(SlowTool)
+            .cancel_token(cancel_token.clone())
+            .auto_compact(false)
+            .build()
+            .await
+            .expect("agent should build");
+
+        let run =
+            tokio::spawn(async move { run_agent(&agent, RunInput::new("use slow tool")).await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        cancel_token.cancel();
+
+        let joined = tokio::time::timeout(Duration::from_secs(1), run)
+            .await
+            .expect("run should return after cancellation")
+            .expect("runner task should not panic");
+
+        assert!(matches!(joined, Err(CerseiError::Cancelled)));
     }
 
     #[tokio::test]
@@ -790,7 +1244,7 @@ mod tests {
             .await
             .expect("agent should build");
 
-        run_agent(&agent, "hello")
+        run_agent(&agent, RunInput::new("hello"))
             .await
             .expect("run should complete");
 
@@ -831,7 +1285,7 @@ mod tests {
             .expect("agent should build");
 
         agent.cancel();
-        let output = run_agent(&agent, "hello")
+        let output = run_agent(&agent, RunInput::new("hello"))
             .await
             .expect("idle cancel must not poison the next run");
 
@@ -850,7 +1304,8 @@ mod tests {
                 .expect("agent should build"),
         );
         let running_agent = Arc::clone(&agent);
-        let first_run = tokio::spawn(async move { run_agent(&running_agent, "first").await });
+        let first_run =
+            tokio::spawn(async move { run_agent(&running_agent, RunInput::new("first")).await });
 
         for _ in 0..20 {
             if provider.calls() > 0 {
@@ -859,7 +1314,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
 
-        let second_run = run_agent(&agent, "second")
+        let second_run = run_agent(&agent, RunInput::new("second"))
             .await
             .expect_err("second run should fail while the first run is active");
         assert!(matches!(second_run, CerseiError::AlreadyRunning));

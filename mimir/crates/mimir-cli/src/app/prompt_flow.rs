@@ -13,12 +13,18 @@ impl App {
     }
 
     pub(super) fn start_agent_prompt(&mut self, prompt: &str) {
+        let input = self.agent_input_for_current_mode(prompt);
+        self.start_agent_input(input);
+    }
+
+    pub(super) fn start_agent_input(&mut self, input: cersei::RunInput) {
+        let prompt = input.visible_text().to_string();
         if self.state.is_plan_mode() && self.current_plan_slug.is_none() {
-            self.current_plan_slug = Some(slug_for_prompt(prompt));
+            self.current_plan_slug = Some(slug_for_prompt(&prompt));
         }
         self.structured_plan_submitted_this_turn = false;
 
-        self.state.push_user(prompt);
+        self.state.push_user(&prompt);
         if !self.session.has_agent() {
             self.state
                 .push_system("No agent is connected yet. Type / and choose /login.");
@@ -26,33 +32,30 @@ impl App {
             return;
         }
 
-        let agent_prompt = self.agent_prompt_for_current_mode(prompt);
         self.state.begin_stream();
-        if let Err(error) = self.session.start(&agent_prompt) {
+        if let Err(error) = self.session.start(input) {
             self.state.fail_stream(error.to_string());
         }
     }
 
-    fn agent_prompt_for_current_mode(&self, prompt: &str) -> String {
+    fn agent_input_for_current_mode(&self, prompt: &str) -> cersei::RunInput {
+        let input = cersei::RunInput::new(prompt);
         let Some(plan) = self.state.plan.document.as_ref() else {
-            return prompt.to_string();
+            return input;
         };
         if !self.state.is_plan_mode() {
-            return prompt.to_string();
+            return input;
         }
 
-        format!(
+        input.with_transient_guidance(format!(
             concat!(
-                "The user is giving feedback on the current saved plan. ",
+                "[system] The visible user turn is feedback on the current saved plan. ",
                 "Revise the plan in place: preserve valid decisions, apply the feedback, ",
-                "and call SubmitPlan with one complete replacement plan. ",
-                "Use <proposed_plan> tags only if SubmitPlan is unavailable.\n\n",
-                "Current saved plan:\n{plan}\n\n",
-                "User feedback:\n{prompt}"
+                "and call SubmitPlan with one complete replacement plan.\n\n",
+                "Current saved plan:\n{plan}"
             ),
-            plan = plan.markdown,
-            prompt = prompt
-        )
+            plan = plan.markdown
+        ))
     }
 
     fn handle_inline_command(&mut self, prompt: &str) -> bool {

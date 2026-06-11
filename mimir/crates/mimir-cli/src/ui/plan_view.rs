@@ -22,7 +22,14 @@ use super::{
 const HEADER_HEIGHT: u16 = 3;
 const FOOTER_HEIGHT: u16 = 1;
 
-pub(super) fn render_plan_view(app: &mut App, area: Rect, buf: &mut Buffer) {
+pub(super) struct PreparedPlanView {
+    area: Rect,
+    layout: PlanLayout,
+    body_lines: Vec<Line<'static>>,
+    scroll_offset: u16,
+}
+
+pub(super) fn prepare_plan_view(app: &mut App, area: Rect) -> PreparedPlanView {
     let layout = plan_layout(area);
     let body_lines = body_lines(app, layout.body.width);
     app.state
@@ -30,16 +37,37 @@ pub(super) fn render_plan_view(app: &mut App, area: Rect, buf: &mut Buffer) {
     let scroll_offset = app
         .state
         .plan_scroll_offset_for_dimensions(body_lines.len(), layout.body.height);
-    render_plan_view_parts(app, area, layout, &body_lines, scroll_offset, buf);
+    PreparedPlanView {
+        area,
+        layout,
+        body_lines,
+        scroll_offset,
+    }
 }
 
-pub(super) fn render_plan_view_readonly(app: &App, area: Rect, buf: &mut Buffer) {
+pub(super) fn prepare_plan_view_readonly(app: &App, area: Rect) -> PreparedPlanView {
     let layout = plan_layout(area);
     let body_lines = body_lines(app, layout.body.width);
     let scroll_offset = app
         .state
         .plan_scroll_offset_for_dimensions(body_lines.len(), layout.body.height);
-    render_plan_view_parts(app, area, layout, &body_lines, scroll_offset, buf);
+    PreparedPlanView {
+        area,
+        layout,
+        body_lines,
+        scroll_offset,
+    }
+}
+
+pub(super) fn render_plan_view(app: &App, prepared: &PreparedPlanView, buf: &mut Buffer) {
+    render_plan_view_parts(
+        app,
+        prepared.area,
+        prepared.layout,
+        &prepared.body_lines,
+        prepared.scroll_offset,
+        buf,
+    );
 }
 
 pub(crate) fn tab_at(plan: &PlanState, area: Rect, column: u16, row: u16) -> Option<usize> {
@@ -248,7 +276,8 @@ mod tests {
         let area = Rect::new(0, 0, 80, 12);
         let mut buffer = Buffer::empty(area);
 
-        render_plan_view(&mut app, area, &mut buffer);
+        let prepared = prepare_plan_view(&mut app, area);
+        render_plan_view(&app, &prepared, &mut buffer);
 
         let text = buffer
             .content

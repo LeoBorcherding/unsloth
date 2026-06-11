@@ -408,7 +408,9 @@ async fn main() -> anyhow::Result<()> {
         .await?;
 
     let output = agent
-        .run("Analyze this project's structure and give me a summary.")
+        .run(RunInput::new(
+            "Analyze this project's structure and give me a summary.",
+        ))
         .await?;
     let elapsed = start.elapsed();
 

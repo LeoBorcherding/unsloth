@@ -68,6 +68,11 @@ pub trait Tool: Send + Sync {
         PermissionLevel::None
     }
 
+    /// Returns which session modes may expose this tool to the model.
+    fn use_scope(&self) -> ToolUseScope {
+        ToolUseScope::AllModes
+    }
+
     /// Returns whether this tool can be used in the current environment.
     fn is_available(&self) -> bool {
         true
@@ -118,6 +123,18 @@ pub enum PermissionLevel {
     Execute,
     Dangerous,
     Forbidden,
+}
+
+// ─── Tool use scopes ────────────────────────────────────────────────────────
+
+/// Declares which session modes may expose a tool to the model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolUseScope {
+    /// The tool can be used in all session modes.
+    AllModes,
+    /// The tool is only visible while plan mode is active.
+    PlanOnly,
 }
 
 // ─── Tool categories ─────────────────────────────────────────────────────────
@@ -173,6 +190,7 @@ pub struct ToolContext {
     pub working_dir: PathBuf,
     pub session_id: String,
     pub permission_scope_id: String,
+    pub cancel_token: tokio_util::sync::CancellationToken,
     pub permissions: Arc<dyn permissions::PermissionPolicy>,
     pub permission_grants: permissions::PermissionGrantStore,
     pub task_store: tasks::TaskStore,

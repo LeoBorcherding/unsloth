@@ -147,6 +147,7 @@ async fn main() -> anyhow::Result<()> {
         working_dir: tmp.path().to_path_buf(),
         session_id: "bench".to_string(),
         permission_scope_id: "example-scope".into(),
+        cancel_token: tokio_util::sync::CancellationToken::new(),
         permission_grants: PermissionGrantStore::new(),
         task_store: TaskStore::new(),
         tool_runtime: cersei_tools::ToolRuntimeState::new(),

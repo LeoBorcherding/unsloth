@@ -9,7 +9,7 @@ use ratatui::DefaultTerminal;
 
 use crate::{
     app::App,
-    ui::{app_view, transcript::TranscriptRenderCache},
+    ui::{app_view, prepare_app_view, transcript::TranscriptRenderCache},
 };
 
 pub struct TerminalHost {
@@ -40,7 +40,9 @@ impl TerminalHost {
     pub fn draw(&mut self, app: &mut App) -> color_eyre::Result<()> {
         self.terminal.autoresize()?;
         self.terminal.draw(|frame| {
-            frame.render_widget(app_view(app, &mut self.transcript_cache), frame.area());
+            let area = frame.area();
+            let prepared = prepare_app_view(app, area, &mut self.transcript_cache);
+            frame.render_widget(app_view(app, prepared), area);
         })?;
         Ok(())
     }

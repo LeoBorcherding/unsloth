@@ -37,6 +37,7 @@ fn main() {
         working_dir: std::env::temp_dir(),
         session_id: "phase4".into(),
         permission_scope_id: "example-scope".into(),
+        cancel_token: tokio_util::sync::CancellationToken::new(),
         permission_grants: PermissionGrantStore::new(),
         task_store: TaskStore::new(),
         tool_runtime: cersei_tools::ToolRuntimeState::new(),

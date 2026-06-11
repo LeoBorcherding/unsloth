@@ -20,7 +20,9 @@ async fn main() -> anyhow::Result<()> {
         .max_turns(5)
         .permission_policy(AllowAll)
         .working_dir(".")
-        .run_with("List all Rust source files in the current directory and count them.")
+        .run_with(RunInput::new(
+            "List all Rust source files in the current directory and count them.",
+        ))
         .await?;
 
     println!("─── Agent Output ───");

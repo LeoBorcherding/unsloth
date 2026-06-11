@@ -8,6 +8,7 @@ use cersei_hooks::{HookAction, HookContext, HookEvent};
 use cersei_tools::{ToolContext, ToolResult, permissions::PermissionDecision};
 use cersei_types::{ContentBlock, Message, ToolResultContent};
 use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 
 use crate::{Agent, ToolCallRecord, compact, events::AgentEvent};
 
@@ -25,7 +26,7 @@ pub(super) struct ToolExecutionState {
 }
 
 impl ToolExecutionState {
-    pub(super) fn new(agent: &Agent) -> Self {
+    pub(super) fn new(agent: &Agent, cancel_token: CancellationToken) -> Self {
         Self {
             tool_ctx: ToolContext {
                 working_dir: agent.runtime.working_dir.clone(),
@@ -35,6 +36,7 @@ impl ToolExecutionState {
                     .clone()
                     .expect("agent session id is assigned during build"),
                 permission_scope_id: agent.runtime.permission_scope_id.clone(),
+                cancel_token,
                 permissions: Arc::clone(&agent.runtime.permission_policy),
                 permission_grants: agent.runtime.permission_grants.clone(),
                 task_store: agent.runtime.task_store.clone(),
@@ -167,15 +169,34 @@ fn cap_tool_result(content: &str) -> String {
     if content.len() > MAX_SINGLE_RESULT_CHARS {
         let head_chars = MAX_SINGLE_RESULT_CHARS * 70 / 100;
         let tail_chars = MAX_SINGLE_RESULT_CHARS * 20 / 100;
-        let omitted = content.len().saturating_sub(head_chars + tail_chars);
+        let head_end = char_boundary_at_or_before(content, head_chars);
+        let tail_start =
+            char_boundary_at_or_after(content, content.len().saturating_sub(tail_chars));
+        let omitted = tail_start.saturating_sub(head_end);
         return format!(
             "{}\n\n[... {omitted} chars omitted ...]\n\n{}",
-            &content[..head_chars],
-            &content[content.len().saturating_sub(tail_chars)..]
+            &content[..head_end],
+            &content[tail_start..]
         );
     }
 
     content.to_string()
+}
+
+fn char_boundary_at_or_before(content: &str, mut index: usize) -> usize {
+    index = index.min(content.len());
+    while index > 0 && !content.is_char_boundary(index) {
+        index -= 1;
+    }
+    index
+}
+
+fn char_boundary_at_or_after(content: &str, mut index: usize) -> usize {
+    index = index.min(content.len());
+    while index < content.len() && !content.is_char_boundary(index) {
+        index += 1;
+    }
+    index
 }
 
 type ToolUseBlock = (String, String, serde_json::Value);
@@ -186,7 +207,7 @@ pub(super) async fn execute_tool_once(
     tool_name: String,
     tool_input: serde_json::Value,
 ) -> ToolCallRecord {
-    let state = ToolExecutionState::new(agent);
+    let state = ToolExecutionState::new(agent, agent.runtime.cancel_token.clone());
     let blocks = vec![(
         format!("user-{}", uuid::Uuid::new_v4()),
         tool_name,
@@ -294,6 +315,28 @@ async fn run_tools_parallel(
                 let mut executed_input = tool_input.clone();
                 let result = if let Some(idx) = tool_idx {
                     let tool = &agent.tools[idx];
+                    if let Some(reason) =
+                        tool_policy::availability_denial(agent.mode(), tool.as_ref(), origin)
+                    {
+                        return (
+                            tool_id,
+                            tool_name,
+                            executed_input,
+                            ToolResult::error(reason),
+                            start.elapsed(),
+                        );
+                    }
+
+                    if tool_ctx.cancel_token.is_cancelled() {
+                        return (
+                            tool_id,
+                            tool_name,
+                            executed_input,
+                            ToolResult::error("Tool execution cancelled"),
+                            start.elapsed(),
+                        );
+                    }
+
                     let pre_hook_request = tool_policy::permission_request(
                         &tool_id,
                         tool.as_ref(),
@@ -331,9 +374,7 @@ async fn run_tools_parallel(
                         hook_action => {
                             let final_input = match hook_action {
                                 HookAction::ModifyInput(new_input) => new_input,
-                                HookAction::Continue | HookAction::InjectMessage(_) => {
-                                    tool_input.clone()
-                                }
+                                HookAction::Continue => tool_input.clone(),
                                 HookAction::Block(_) => unreachable!(),
                             };
                             executed_input = final_input.clone();
@@ -354,11 +395,11 @@ async fn run_tools_parallel(
 
                             match decision {
                                 PermissionDecision::Allow => {
-                                    tool.execute(final_input, &tool_ctx).await
+                                    execute_with_cancel(tool.as_ref(), final_input, &tool_ctx).await
                                 }
                                 PermissionDecision::AllowForSession => {
                                     permission_grants.grant(&perm_req);
-                                    tool.execute(final_input, &tool_ctx).await
+                                    execute_with_cancel(tool.as_ref(), final_input, &tool_ctx).await
                                 }
                                 PermissionDecision::Deny { reason } => {
                                     ToolResult::error(format!("Permission denied: {reason}"))
@@ -376,6 +417,17 @@ async fn run_tools_parallel(
         .collect::<Vec<_>>();
 
     futures::future::join_all(futures).await
+}
+
+async fn execute_with_cancel(
+    tool: &dyn cersei_tools::Tool,
+    input: serde_json::Value,
+    ctx: &ToolContext,
+) -> ToolResult {
+    tokio::select! {
+        result = tool.execute(input, ctx) => result,
+        () = ctx.cancel_token.cancelled() => ToolResult::error("Tool execution cancelled"),
+    }
 }
 
 fn apply_read_before_edit_guard(
@@ -527,6 +579,10 @@ mod tests {
         action: HookAction,
     }
 
+    fn tool_state(agent: &Agent) -> ToolExecutionState {
+        ToolExecutionState::new(agent, CancellationToken::new())
+    }
+
     #[async_trait]
     impl Provider for NoopProvider {
         fn name(&self) -> &str {
@@ -675,7 +731,7 @@ mod tests {
             .auto_compact(false)
             .build_sync()
             .expect("agent should build");
-        let mut state = ToolExecutionState::new(&agent);
+        let mut state = tool_state(&agent);
 
         let mut first_path = ToolResult::error("File not found: src/missing.rs");
         annotate_tool_error_counts(
@@ -707,6 +763,16 @@ mod tests {
     }
 
     #[test]
+    fn cap_tool_result_truncates_utf8_on_char_boundaries() {
+        let content = "é".repeat(12_000);
+
+        let capped = cap_tool_result(&content);
+
+        assert!(capped.contains("chars omitted"));
+        assert!(capped.is_char_boundary(capped.len()));
+    }
+
+    #[test]
     fn read_before_edit_guard_matches_absolute_and_relative_paths() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         let src = temp.path().join("src");
@@ -720,7 +786,7 @@ mod tests {
             .auto_compact(false)
             .build_sync()
             .expect("agent should build");
-        let mut state = ToolExecutionState::new(&agent);
+        let mut state = tool_state(&agent);
 
         let mut read_result = ToolResult::success("file contents");
         apply_read_before_edit_guard(
@@ -757,7 +823,7 @@ mod tests {
             .build_sync()
             .expect("agent should build");
         agent.set_mode(crate::SessionMode::Plan);
-        let state = ToolExecutionState::new(&agent);
+        let state = tool_state(&agent);
         let blocks = vec![("tool-1".to_string(), "TestWrite".to_string(), json!({}))];
 
         let results = run_tools_parallel(
@@ -774,7 +840,7 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 0);
         assert_eq!(results.len(), 1);
         assert!(results[0].3.is_error);
-        assert!(results[0].3.content.contains("Permission denied"));
+        assert!(results[0].3.content.contains("not visible in Plan mode"));
     }
 
     #[tokio::test]
@@ -792,7 +858,7 @@ mod tests {
             .build_sync()
             .expect("agent should build");
         agent.set_mode(crate::SessionMode::Plan);
-        let state = ToolExecutionState::new(&agent);
+        let state = tool_state(&agent);
         let blocks = vec![(
             "tool-1".to_string(),
             "TestRead".to_string(),
@@ -815,5 +881,45 @@ mod tests {
         assert!(!results[0].3.is_error);
         assert_eq!(results[0].2, json!({ "value": "hooked" }));
         assert_eq!(results[0].3.content, "hooked");
+    }
+
+    #[tokio::test]
+    async fn model_plan_mode_exit_plan_mode_is_denied_before_hooks() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool(cersei_tools::plan_mode::ExitPlanModeTool)
+            .hook(CountingHook {
+                calls: Arc::clone(&calls),
+                action: HookAction::Continue,
+            })
+            .session_id("plan-session")
+            .auto_compact(false)
+            .build_sync()
+            .expect("agent should build");
+        agent.set_mode(crate::SessionMode::Plan);
+        let state = tool_state(&agent);
+        let blocks = vec![(
+            "tool-1".to_string(),
+            cersei_tools::tool_names::EXIT_PLAN_MODE.to_string(),
+            json!({}),
+        )];
+
+        let results = run_tools_parallel(
+            &agent,
+            &state.tool_ctx,
+            &blocks,
+            1,
+            0.0,
+            1,
+            ToolInvocationOrigin::Model,
+        )
+        .await;
+
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(results.len(), 1);
+        assert!(results[0].3.is_error);
+        assert!(results[0].3.content.contains("not visible in Plan mode"));
+        assert_eq!(agent.mode(), crate::SessionMode::Plan);
     }
 }

@@ -24,7 +24,9 @@ use crate::app::App;
 
 use self::layout::{PROMPT_HEIGHT, STATUS_HEIGHT, inset_x};
 use self::overlays::render_overlay;
-use self::plan_view::{render_plan_view, render_plan_view_readonly};
+use self::plan_view::{
+    PreparedPlanView, prepare_plan_view, prepare_plan_view_readonly, render_plan_view,
+};
 use self::prompt::render_prompt_area;
 use self::status::render_status_area;
 use self::theme::{APP_BG, TEXT};
@@ -43,18 +45,12 @@ pub(crate) fn plan_tab_at(
 }
 
 pub(crate) struct AppView<'a> {
-    app: &'a mut App,
-    transcript_cache: &'a mut TranscriptRenderCache,
+    app: &'a App,
+    prepared: PreparedAppFrame,
 }
 
-pub(crate) fn app_view<'a>(
-    app: &'a mut App,
-    transcript_cache: &'a mut TranscriptRenderCache,
-) -> AppView<'a> {
-    AppView {
-        app,
-        transcript_cache,
-    }
+pub(crate) fn app_view(app: &App, prepared: PreparedAppFrame) -> AppView<'_> {
+    AppView { app, prepared }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -66,86 +62,100 @@ struct AppAreas {
     status: Rect,
 }
 
+pub(crate) struct PreparedAppFrame {
+    areas: AppAreas,
+    content: PreparedContent,
+}
+
+enum PreparedContent {
+    Plan(PreparedPlanView),
+    Transcript(Vec<Line<'static>>),
+}
+
 impl Widget for &App {
     fn render(self, area: Rect, buf: &mut Buffer) {
         let mut transcript_cache = TranscriptRenderCache::default();
-        render_app_readonly(self, area, buf, &mut transcript_cache);
+        let prepared = prepare_app_view_readonly(self, area, &mut transcript_cache);
+        render_app(self, &prepared, buf);
     }
 }
 
 impl Widget for AppView<'_> {
-    fn render(self, area: Rect, buf: &mut Buffer) {
-        render_app(self.app, area, buf, self.transcript_cache);
+    fn render(self, _area: Rect, buf: &mut Buffer) {
+        render_app(self.app, &self.prepared, buf);
     }
 }
 
-fn render_app(
+pub(crate) fn prepare_app_view(
     app: &mut App,
     area: Rect,
-    buf: &mut Buffer,
     transcript_cache: &mut TranscriptRenderCache,
-) {
-    buf.set_style(area, Style::default().fg(TEXT).bg(APP_BG));
-
+) -> PreparedAppFrame {
     let areas = app_areas(area, todo_height(app), plan_action_gap_height(app));
     app.state.view.messages_area = Some(areas.messages);
 
-    if app.state.plan.view_open {
-        render_plan_view(app, areas.messages, buf);
-        render_prompt_area(app, areas.input, buf);
-        render_status_area(app, areas.status, buf);
-        render_overlay(
-            &app.state.view.overlay,
-            areas.root,
-            areas.input,
-            app.state.view.cursor_visible,
-            buf,
-        );
-        return;
-    }
+    let content = if app.state.plan.view_open {
+        PreparedContent::Plan(prepare_plan_view(app, areas.messages))
+    } else {
+        let messages = transcript_lines(app, areas.messages.width, transcript_cache);
+        app.state
+            .update_transcript_scroll_dimensions(messages.len(), areas.messages.height);
+        let scroll_offset = app.state.transcript.transcript_scroll_offset();
+        PreparedContent::Transcript(visible_transcript_lines(
+            &messages,
+            scroll_offset,
+            areas.messages.height,
+        ))
+    };
 
-    let messages = transcript_lines(app, areas.messages.width, transcript_cache);
-    let content_height = messages.len();
-    app.state
-        .update_transcript_scroll_dimensions(content_height, areas.messages.height);
-    let scroll_offset = app.state.transcript.transcript_scroll_offset();
-    let visible_messages =
-        visible_transcript_lines(&messages, scroll_offset, areas.messages.height);
-    render_app_parts(app, visible_messages, areas, buf);
+    PreparedAppFrame { areas, content }
 }
 
-fn render_app_readonly(
+fn render_app(app: &App, prepared: &PreparedAppFrame, buf: &mut Buffer) {
+    buf.set_style(prepared.areas.root, Style::default().fg(TEXT).bg(APP_BG));
+
+    match &prepared.content {
+        PreparedContent::Plan(plan) => {
+            render_plan_view(app, plan, buf);
+            render_prompt_area(app, prepared.areas.input, buf);
+            render_status_area(app, prepared.areas.status, buf);
+            render_overlay(
+                &app.state.view.overlay,
+                prepared.areas.root,
+                prepared.areas.input,
+                app.state.view.cursor_visible,
+                buf,
+            );
+        }
+        PreparedContent::Transcript(messages) => {
+            render_app_parts(app, messages.clone(), prepared.areas, buf);
+        }
+    }
+}
+
+fn prepare_app_view_readonly(
     app: &App,
     area: Rect,
-    buf: &mut Buffer,
     transcript_cache: &mut TranscriptRenderCache,
-) {
-    buf.set_style(area, Style::default().fg(TEXT).bg(APP_BG));
-
+) -> PreparedAppFrame {
     let areas = app_areas(area, todo_height(app), plan_action_gap_height(app));
 
-    if app.state.plan.view_open {
-        render_plan_view_readonly(app, areas.messages, buf);
-        render_prompt_area(app, areas.input, buf);
-        render_status_area(app, areas.status, buf);
-        render_overlay(
-            &app.state.view.overlay,
-            areas.root,
-            areas.input,
-            app.state.view.cursor_visible,
-            buf,
-        );
-        return;
-    }
+    let content = if app.state.plan.view_open {
+        PreparedContent::Plan(prepare_plan_view_readonly(app, areas.messages))
+    } else {
+        let messages = transcript_lines(app, areas.messages.width, transcript_cache);
+        let scroll_offset = app
+            .state
+            .transcript
+            .transcript_scroll_offset_for_dimensions(messages.len(), areas.messages.height);
+        PreparedContent::Transcript(visible_transcript_lines(
+            &messages,
+            scroll_offset,
+            areas.messages.height,
+        ))
+    };
 
-    let messages = transcript_lines(app, areas.messages.width, transcript_cache);
-    let scroll_offset = app
-        .state
-        .transcript
-        .transcript_scroll_offset_for_dimensions(messages.len(), areas.messages.height);
-    let visible_messages =
-        visible_transcript_lines(&messages, scroll_offset, areas.messages.height);
-    render_app_parts(app, visible_messages, areas, buf);
+    PreparedAppFrame { areas, content }
 }
 
 fn render_app_parts(app: &App, messages: Vec<Line<'static>>, areas: AppAreas, buf: &mut Buffer) {
@@ -234,6 +244,16 @@ fn plan_action_gap_height(app: &App) -> u16 {
 mod tests {
     use super::*;
 
+    fn render_app_for_test(
+        app: &mut App,
+        area: Rect,
+        buf: &mut Buffer,
+        transcript_cache: &mut TranscriptRenderCache,
+    ) {
+        let prepared = prepare_app_view(app, area, transcript_cache);
+        render_app(app, &prepared, buf);
+    }
+
     #[tokio::test]
     async fn render_app_paints_every_root_cell_with_app_background() {
         let mut app = App::new();
@@ -241,7 +261,7 @@ mod tests {
         let area = Rect::new(0, 0, 40, 8);
         let mut buffer = Buffer::empty(area);
 
-        render_app(&mut app, area, &mut buffer, &mut cache);
+        render_app_for_test(&mut app, area, &mut buffer, &mut cache);
 
         assert!(
             buffer
@@ -264,7 +284,7 @@ mod tests {
         let area = Rect::new(0, 0, 80, 10);
         let mut buffer = Buffer::empty(area);
 
-        render_app(&mut app, area, &mut buffer, &mut cache);
+        render_app_for_test(&mut app, area, &mut buffer, &mut cache);
 
         let text = buffer
             .content
@@ -333,7 +353,7 @@ mod tests {
         let area = Rect::new(0, 0, 80, 10);
         let mut buffer = Buffer::empty(area);
 
-        render_app(&mut app, area, &mut buffer, &mut cache);
+        render_app_for_test(&mut app, area, &mut buffer, &mut cache);
 
         let text = buffer
             .content

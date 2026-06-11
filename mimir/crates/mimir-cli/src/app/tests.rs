@@ -323,7 +323,7 @@ fn plan_progress_update_does_not_open_actions_or_save_plan() {
 }
 
 #[test]
-fn proposed_plan_saves_and_opens_actions() {
+fn proposed_plan_text_does_not_save_or_open_actions() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
@@ -339,17 +339,11 @@ fn proposed_plan_saves_and_opens_actions() {
 
     app.handle_assistant_completion();
 
-    let document = app
-        .state
-        .plan
-        .document
-        .as_ref()
-        .expect("proposal should become saved plan");
-    assert_eq!(document.slug, "ship-feature");
-    assert_eq!(document.sections.len(), 2);
-    assert!(app.state.plan.view_open);
-    assert!(app.state.plan.action.is_some());
-    assert!(tmp.path().join(".mimir/plans/ship-feature.md").exists());
+    assert!(app.state.plan.document.is_none());
+    assert!(!app.state.plan.view_open);
+    assert!(app.state.plan.action.is_none());
+    assert_eq!(app.state.view.status, PLAN_FORMAT_STATUS);
+    assert!(!tmp.path().join(".mimir/plans/ship-feature.md").exists());
 }
 
 #[tokio::test]
@@ -374,13 +368,18 @@ async fn submit_plan_tool_end_saves_and_ctrl_p_opens_during_streaming() {
         .document
         .as_ref()
         .expect("submitted plan should save immediately");
-    assert_eq!(document.slug, "structured-plan");
+    assert_eq!(document.slug, "session-a-structured-plan");
     assert!(document.markdown.contains("# Delivery Plan"));
     assert!(app.state.plan.view_open);
     assert!(app.state.plan.action.is_some());
     assert!(app.state.view.is_streaming);
-    assert!(tmp.path().join(".mimir/plans/structured-plan.md").exists());
+    assert!(
+        tmp.path()
+            .join(".mimir/plans/session-a-structured-plan.md")
+            .exists()
+    );
 
+    app.state.plan.close_actions();
     app.state.plan.close_view();
     app.handle_key_events(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
         .await
@@ -390,7 +389,7 @@ async fn submit_plan_tool_end_saves_and_ctrl_p_opens_during_streaming() {
 }
 
 #[test]
-fn printed_submit_plan_text_saves_and_opens_actions() {
+fn printed_submit_plan_text_does_not_save_or_open_actions() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
@@ -402,31 +401,24 @@ fn printed_submit_plan_text_saves_and_opens_actions() {
 
     app.handle_assistant_completion();
 
-    let document = app
-        .state
-        .plan
-        .document
-        .as_ref()
-        .expect("printed SubmitPlan should become saved plan");
-    assert_eq!(document.slug, "printed-submit-plan");
-    assert!(document.markdown.contains("# Technical Design"));
-    assert!(document.markdown.contains("# Delivery Plan"));
-    assert!(app.state.plan.view_open);
-    assert!(app.state.plan.action.is_some());
+    assert!(app.state.plan.document.is_none());
+    assert!(!app.state.plan.view_open);
+    assert!(app.state.plan.action.is_none());
+    assert_eq!(app.state.view.status, PLAN_FORMAT_STATUS);
     assert!(
-        tmp.path()
+        !tmp.path()
             .join(".mimir/plans/printed-submit-plan.md")
             .exists()
     );
 }
 
 #[test]
-fn restore_plan_from_history_uses_latest_tagged_proposal() {
+fn restore_plan_from_history_ignores_tagged_proposals() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
     let messages = vec![
-        Message::user("Add Perplexity search"),
+        Message::user("Add configurable formatting"),
         Message::assistant("<proposed_plan>\n# Requirements\nOld plan\n</proposed_plan>"),
         Message::assistant(
             "<proposed_plan>\n# Requirements\nLatest plan\n# Testing\nRun tests\n</proposed_plan>",
@@ -435,57 +427,37 @@ fn restore_plan_from_history_uses_latest_tagged_proposal() {
 
     app.state.replace_history(&messages);
     app.restore_plan_from_messages(&messages)
-        .expect("plan should restore");
+        .expect("tagged proposal history should not fail");
 
-    let document = app
-        .state
-        .plan
-        .document
-        .as_ref()
-        .expect("latest proposal should restore");
-    assert_eq!(document.slug, "add-perplexity-search");
-    assert!(document.markdown.contains("Latest plan"));
-    assert!(!document.markdown.contains("Old plan"));
-    assert_eq!(document.sections.len(), 2);
+    assert!(app.state.plan.document.is_none());
     assert!(!app.state.plan.view_open);
     assert!(app.state.plan.action.is_none());
     assert!(
-        tmp.path()
-            .join(".mimir/plans/add-perplexity-search.md")
+        !tmp.path()
+            .join(".mimir/plans/add-configurable-formatting.md")
             .exists()
     );
 }
 
 #[test]
-fn restore_plan_from_history_uses_printed_submit_plan_fallback() {
+fn restore_plan_from_history_ignores_printed_submit_plan_text() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
     let messages = vec![
-        Message::user("Add Perplexity search"),
+        Message::user("Add configurable formatting"),
         Message::assistant(printed_submit_plan_text()),
     ];
 
     app.state.replace_history(&messages);
     app.restore_plan_from_messages(&messages)
-        .expect("printed SubmitPlan should restore");
+        .expect("printed SubmitPlan history should not fail");
 
-    let document = app
-        .state
-        .plan
-        .document
-        .as_ref()
-        .expect("printed SubmitPlan should restore");
-    assert_eq!(document.slug, "printed-submit-plan");
-    assert!(
-        document
-            .markdown
-            .contains("Update `crates/mimir-cli/src/plan.rs`")
-    );
+    assert!(app.state.plan.document.is_none());
     assert!(!app.state.plan.view_open);
     assert!(app.state.plan.action.is_none());
     assert!(
-        tmp.path()
+        !tmp.path()
             .join(".mimir/plans/printed-submit-plan.md")
             .exists()
     );
@@ -518,14 +490,14 @@ fn restore_plan_from_history_prefers_latest_structured_submit_plan() {
         .document
         .as_ref()
         .expect("structured plan should restore");
-    assert_eq!(document.slug, "structured-restored-plan");
+    assert_eq!(document.slug, "session-a-structured-restored-plan");
     assert!(document.markdown.contains("Ship the structured plan."));
     assert!(!document.markdown.contains("Tagged fallback"));
     assert!(!app.state.plan.view_open);
     assert!(app.state.plan.action.is_none());
     assert!(
         tmp.path()
-            .join(".mimir/plans/structured-restored-plan.md")
+            .join(".mimir/plans/session-a-structured-restored-plan.md")
             .exists()
     );
 }
@@ -536,7 +508,7 @@ fn restore_plan_from_history_ignores_untagged_markdown() {
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
     let messages = vec![
-        Message::user("Add Perplexity search"),
+        Message::user("Add configurable formatting"),
         Message::assistant("# Requirements\nPlain markdown plan"),
     ];
 
@@ -548,7 +520,7 @@ fn restore_plan_from_history_ignores_untagged_markdown() {
     assert!(!app.state.plan.view_open);
     assert!(
         !tmp.path()
-            .join(".mimir/plans/add-perplexity-search.md")
+            .join(".mimir/plans/add-configurable-formatting.md")
             .exists()
     );
 }
@@ -570,7 +542,7 @@ async fn plan_view_tabs_keep_focus_when_action_chooser_is_open() {
         .await
         .unwrap();
 
-    assert_eq!(app.state.plan.selected_tab, 1);
+    assert_eq!(app.state.plan.selected_tab, 0);
     assert_eq!(
         app.state
             .plan
@@ -585,7 +557,7 @@ async fn plan_view_tabs_keep_focus_when_action_chooser_is_open() {
         .await
         .unwrap();
 
-    assert_eq!(app.state.plan.selected_tab, 1);
+    assert_eq!(app.state.plan.selected_tab, 0);
     assert_eq!(
         app.state
             .plan

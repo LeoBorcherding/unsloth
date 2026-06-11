@@ -1,6 +1,6 @@
 use crate::commands::{CommandId, CommandPalette};
 use crate::session::{SessionListItem, load_sessions};
-use crate::state::{LoginOverlay, LoginStage, Overlay, SessionsOverlay};
+use crate::state::{LoginOverlay, LoginStage, Overlay, PromptMode, SessionsOverlay};
 use crate::ui::plan_tab_at;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
 
@@ -129,18 +129,18 @@ impl App {
             && matches!(key_event.code, KeyCode::Char('p' | 'P'))
         {
             self.disarm_quit();
+            if self.state.plan.action.is_some() {
+                self.state.plan.close_actions();
+                self.state.plan.close_view();
+                self.set_prompt_mode(PromptMode::Chat);
+                return Ok(true);
+            }
             self.toggle_plan_view();
             return Ok(true);
         }
 
         if self.state.view.overlay.is_open() {
             self.handle_overlay_key_events(key_event).await?;
-            return Ok(true);
-        }
-
-        if self.state.plan.view_open
-            && self.handle_plan_view_key(key_event, !self.state.view.is_streaming)
-        {
             return Ok(true);
         }
 
@@ -151,12 +151,20 @@ impl App {
             return Ok(true);
         }
 
-        if !self.state.view.is_streaming
-            && matches!(key_event.code, KeyCode::BackTab)
-            && !self.state.is_bash_mode()
+        if self.state.plan.view_open
+            && self.handle_plan_view_key(key_event, !self.state.view.is_streaming)
         {
+            return Ok(true);
+        }
+
+        if !self.state.view.is_streaming && matches!(key_event.code, KeyCode::BackTab) {
             self.disarm_quit();
-            self.toggle_plan_mode();
+            if self.state.is_bash_mode() {
+                self.set_prompt_mode(PromptMode::Chat);
+                self.state.clear_input();
+            } else {
+                self.toggle_plan_mode();
+            }
             return Ok(true);
         }
 
@@ -339,9 +347,10 @@ impl App {
         };
 
         match key_event.code {
-            KeyCode::Esc => {
+            KeyCode::Esc | KeyCode::Char('b' | 'B') => {
                 self.state.plan.close_actions();
-                self.state.set_status("Plan Mode");
+                self.state.plan.close_view();
+                self.set_prompt_mode(PromptMode::Chat);
             }
             KeyCode::Up => action.select_previous(),
             KeyCode::Down => action.select_next(),
@@ -364,7 +373,7 @@ impl App {
                 self.state.set_status("Ready");
             }
             KeyCode::Tab | KeyCode::Right => self.state.plan.select_next_tab(),
-            KeyCode::BackTab | KeyCode::Left => self.state.plan.select_previous_tab(),
+            KeyCode::Left => self.state.plan.select_previous_tab(),
             KeyCode::Up if self.state.plan.action.is_none() || !allow_actions => {
                 self.state.plan_scroll_up(1);
             }

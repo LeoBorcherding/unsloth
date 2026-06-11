@@ -143,7 +143,9 @@ async fn main() -> anyhow::Result<()> {
         .await?;
 
     let output = agent
-        .run("Look up the 'project' and 'version' keys, then count the words in the combined result.")
+        .run(RunInput::new(
+            "Look up the 'project' and 'version' keys, then count the words in the combined result.",
+        ))
         .await?;
 
     println!("─── Result ───");

@@ -69,6 +69,10 @@ impl Tool for SubmitPlanTool {
         PermissionLevel::Execute
     }
 
+    fn use_scope(&self) -> ToolUseScope {
+        ToolUseScope::PlanOnly
+    }
+
     fn input_schema(&self) -> Value {
         serde_json::json!({
             "type": "object",
@@ -80,8 +84,8 @@ impl Tool for SubmitPlanTool {
                 },
                 "proposal": {
                     "type": "array",
-                    "description": "User-facing plan tabs. Include Requirements, Technical Design, Testing, and any task-specific tabs that help clarity.",
-                    "minItems": 2,
+                    "description": "User-facing plan tabs. Must include Requirements, Technical Design, and Testing. Additional task-specific tabs are allowed.",
+                    "minItems": 3,
                     "items": {
                         "type": "object",
                         "additionalProperties": false,
@@ -152,8 +156,11 @@ fn validate_plan(plan: &SubmittedPlan) -> std::result::Result<(), String> {
     if plan.name.is_empty() {
         return Err("SubmitPlan requires a non-empty name".to_string());
     }
-    if plan.proposal.len() < 2 {
-        return Err("SubmitPlan requires at least 2 proposal tabs".to_string());
+    if plan.proposal.len() < 3 {
+        return Err(
+            "SubmitPlan requires Requirements, Technical Design, and Testing proposal tabs"
+                .to_string(),
+        );
     }
     if !(2..=5).contains(&plan.delivery_plan.len()) {
         return Err("SubmitPlan requires 2-5 delivery_plan stages".to_string());
@@ -172,12 +179,14 @@ fn validate_plan(plan: &SubmittedPlan) -> std::result::Result<(), String> {
         }
     }
 
-    let Some(technical_design) = plan
-        .proposal
-        .iter()
-        .find(|tab| tab.title.to_ascii_lowercase().contains("technical design"))
-    else {
+    let Some(_requirements) = required_tab(plan, "Requirements") else {
+        return Err("SubmitPlan requires a Requirements proposal tab".to_string());
+    };
+    let Some(technical_design) = required_tab(plan, "Technical Design") else {
         return Err("SubmitPlan requires a Technical Design proposal tab".to_string());
+    };
+    let Some(_testing) = required_tab(plan, "Testing") else {
+        return Err("SubmitPlan requires a Testing proposal tab".to_string());
     };
     if !has_concrete_reference(&technical_design.body) {
         return Err(
@@ -187,6 +196,12 @@ fn validate_plan(plan: &SubmittedPlan) -> std::result::Result<(), String> {
     }
 
     Ok(())
+}
+
+fn required_tab<'a>(plan: &'a SubmittedPlan, title: &str) -> Option<&'a PlanTab> {
+    plan.proposal
+        .iter()
+        .find(|tab| tab.title.eq_ignore_ascii_case(title))
 }
 
 fn has_concrete_reference(body: &str) -> bool {
@@ -347,10 +362,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn submit_plan_rejects_one_proposal_tab() {
+    async fn submit_plan_rejects_missing_testing_tab() {
         let tool = SubmitPlanTool;
-        let mut input = valid_plan_json("One-tab plan");
+        let mut input = valid_plan_json("Missing testing");
         input["proposal"] = serde_json::json!([
+            {
+                "title": "Requirements",
+                "body": "Ship structured plans."
+            },
             {
                 "title": "Technical Design",
                 "body": "Update crates/cersei-tools/src/submit_plan.rs."
@@ -360,7 +379,32 @@ mod tests {
         let result = tool.execute(input, &test_ctx()).await;
 
         assert!(result.is_error);
-        assert!(result.content.contains("at least 2 proposal tabs"));
+        assert!(result.content.contains("Testing"));
+    }
+
+    #[tokio::test]
+    async fn submit_plan_rejects_missing_requirements_tab() {
+        let tool = SubmitPlanTool;
+        let mut input = valid_plan_json("Missing requirements");
+        input["proposal"] = serde_json::json!([
+            {
+                "title": "Technical Design",
+                "body": "Update crates/cersei-tools/src/submit_plan.rs."
+            },
+            {
+                "title": "Testing",
+                "body": "Cover validation."
+            },
+            {
+                "title": "Risks",
+                "body": "Keep the schema strict."
+            }
+        ]);
+
+        let result = tool.execute(input, &test_ctx()).await;
+
+        assert!(result.is_error);
+        assert!(result.content.contains("Requirements"));
     }
 
     #[tokio::test]

@@ -115,7 +115,7 @@ async fn main() -> anyhow::Result<()> {
         .system_prompt("You are a test assistant.")
         .max_turns(1)
         .permission_policy(AllowAll)
-        .run_with("Hello from the custom provider example!")
+        .run_with(RunInput::new("Hello from the custom provider example!"))
         .await?;
 
     println!("{}", output.text());
@@ -139,7 +139,7 @@ async fn main() -> anyhow::Result<()> {
     // let output = Agent::builder()
     //     .provider(provider)
     //     .tools(cersei::tools::coding())
-    //     .run_with("Hello from Ollama!")
+    //     .run_with(RunInput::new("Hello from Ollama!"))
     //     .await?;
 
     println!("(Uncomment the Ollama section in the source to test with a local LLM)");

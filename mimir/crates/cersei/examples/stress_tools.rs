@@ -17,6 +17,7 @@ fn ctx(dir: &std::path::Path) -> ToolContext {
         working_dir: dir.to_path_buf(),
         session_id: "phase2-test".into(),
         permission_scope_id: "example-scope".into(),
+        cancel_token: tokio_util::sync::CancellationToken::new(),
         permission_grants: PermissionGrantStore::new(),
         task_store: TaskStore::new(),
         tool_runtime: cersei_tools::ToolRuntimeState::new(),

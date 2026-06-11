@@ -21,7 +21,7 @@ const MOUSE_SCROLL_ROWS: u16 = 6;
 // The event loop ticks at 30 FPS, so 15 ticks gives a steady 500 ms cursor blink.
 const CURSOR_BLINK_TICKS: u8 = 15;
 const QUIT_CONFIRM_STATUS: &str = "Press Ctrl-C again to quit";
-const PLAN_FORMAT_STATUS: &str = "Plan needs <proposed_plan> block";
+const PLAN_FORMAT_STATUS: &str = "Plan needs SubmitPlan";
 const CLEAR_CONTEXT_PLAN_PREFIX: &str = concat!(
     "A previous agent produced the plan below to accomplish the user's task. ",
     "Implement the plan in a fresh context. Treat the plan as the source of ",

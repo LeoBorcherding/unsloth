@@ -2,11 +2,6 @@ use std::path::{Path, PathBuf};
 
 use cersei::tools::submit_plan::{DeliveryStage, PlanTab, SubmittedPlan};
 
-const PROPOSED_PLAN_OPEN: &str = "<proposed_plan>";
-const PROPOSED_PLAN_CLOSE: &str = "</proposed_plan>";
-const PRINTED_SUBMIT_PLAN_OPEN: &str = "<SubmitPlan";
-const PRINTED_SUBMIT_PLAN_CLOSE: &str = "/>";
-
 pub const DEFAULT_PLAN_BODY: &str = r"# Requirements
 
 # Technical Design
@@ -70,11 +65,9 @@ impl PlanStore {
         session_id: &str,
         plan: &SubmittedPlan,
     ) -> color_eyre::Result<PlanDocument> {
-        self.save(
-            session_id,
-            &slug_for_prompt(&plan.name),
-            &submitted_plan_markdown(plan),
-        )
+        let plan_slug = slug_for_prompt(&plan.name);
+        let scoped_slug = submitted_plan_slug(session_id, &plan_slug);
+        self.save(session_id, &scoped_slug, &submitted_plan_markdown(plan))
     }
 }
 
@@ -98,8 +91,7 @@ impl PlanDocument {
 }
 
 pub fn normalize_markdown(session_id: &str, markdown: &str) -> String {
-    let body = extract_plan_markdown(markdown)
-        .unwrap_or_else(|| strip_frontmatter(markdown).to_string())
+    let body = strip_frontmatter(markdown)
         .trim_start()
         .trim_end()
         .to_string();
@@ -127,287 +119,6 @@ pub fn parse_sections(markdown: &str) -> Vec<PlanSection> {
             body: body.to_string(),
         }]
     }
-}
-
-pub fn extract_plan_markdown(markdown: &str) -> Option<String> {
-    let mut inside = false;
-    let mut saw_block = false;
-    let mut current = Vec::new();
-    let mut latest = None;
-
-    for line in markdown.lines() {
-        let trimmed = line.trim();
-        if trimmed == PROPOSED_PLAN_OPEN {
-            inside = true;
-            saw_block = true;
-            current.clear();
-            continue;
-        }
-
-        if trimmed == PROPOSED_PLAN_CLOSE && inside {
-            inside = false;
-            latest = Some(current.join("\n"));
-            current.clear();
-            continue;
-        }
-
-        if inside {
-            current.push(line.to_string());
-        }
-    }
-
-    if inside || (saw_block && latest.is_none()) {
-        latest = Some(current.join("\n"));
-    }
-
-    latest.filter(|plan| !plan.trim().is_empty())
-}
-
-pub fn extract_printed_submit_plan(markdown: &str) -> Option<SubmittedPlan> {
-    let mut latest = None;
-    for block in printed_submit_plan_blocks(markdown) {
-        if let Some(plan) = parse_printed_submit_plan_block(&block) {
-            latest = Some(plan);
-        }
-    }
-    latest
-}
-
-pub fn strip_printed_submit_plan_blocks(markdown: &str) -> String {
-    let mut output = Vec::new();
-    let mut current = Vec::new();
-    let mut inside = false;
-
-    for line in markdown.lines() {
-        let trimmed = line.trim();
-        if !inside && is_printed_submit_plan_open(trimmed) {
-            inside = true;
-            current.clear();
-            current.push(line.to_string());
-            if is_printed_submit_plan_close(trimmed) {
-                push_printed_submit_plan_replacement(&mut output, &current);
-                inside = false;
-                current.clear();
-            }
-            continue;
-        }
-
-        if inside {
-            current.push(line.to_string());
-            if is_printed_submit_plan_close(trimmed) {
-                push_printed_submit_plan_replacement(&mut output, &current);
-                inside = false;
-                current.clear();
-            }
-            continue;
-        }
-
-        output.push(line.to_string());
-    }
-
-    if inside {
-        push_printed_submit_plan_replacement(&mut output, &current);
-    }
-
-    output.join("\n").trim_end().to_string()
-}
-
-fn printed_submit_plan_blocks(markdown: &str) -> Vec<String> {
-    let mut blocks = Vec::new();
-    let mut current = Vec::new();
-    let mut inside = false;
-
-    for line in markdown.lines() {
-        let trimmed = line.trim();
-        if !inside && is_printed_submit_plan_open(trimmed) {
-            inside = true;
-            current.clear();
-            current.push(line.to_string());
-            if is_printed_submit_plan_close(trimmed) {
-                blocks.push(current.join("\n"));
-                inside = false;
-                current.clear();
-            }
-            continue;
-        }
-
-        if inside {
-            current.push(line.to_string());
-            if is_printed_submit_plan_close(trimmed) {
-                blocks.push(current.join("\n"));
-                inside = false;
-                current.clear();
-            }
-        }
-    }
-
-    if inside {
-        blocks.push(current.join("\n"));
-    }
-
-    blocks
-}
-
-fn is_printed_submit_plan_open(trimmed: &str) -> bool {
-    let Some(rest) = trimmed.strip_prefix(PRINTED_SUBMIT_PLAN_OPEN) else {
-        return false;
-    };
-    match rest.chars().next() {
-        None => true,
-        Some(ch) => ch.is_whitespace() || ch == '/' || ch == '>',
-    }
-}
-
-fn is_printed_submit_plan_close(trimmed: &str) -> bool {
-    trimmed == PRINTED_SUBMIT_PLAN_CLOSE || trimmed.ends_with(PRINTED_SUBMIT_PLAN_CLOSE)
-}
-
-fn push_printed_submit_plan_replacement(output: &mut Vec<String>, block_lines: &[String]) {
-    let block = block_lines.join("\n");
-    if let Some(plan) = parse_printed_submit_plan_block(&block) {
-        output.push(format!("Submitted plan: {}", plan.name));
-    } else {
-        output.push("SubmitPlan payload hidden".to_string());
-    }
-}
-
-fn parse_printed_submit_plan_block(block: &str) -> Option<SubmittedPlan> {
-    let name = parse_attribute_string(block, "name")?;
-    let proposal = parse_attribute_json(block, "proposal")?;
-    let delivery_plan = parse_attribute_json(block, "delivery_plan")?;
-    Some(normalize_submitted_plan(SubmittedPlan {
-        name,
-        proposal,
-        delivery_plan,
-    }))
-}
-
-fn parse_attribute_json<T>(block: &str, name: &str) -> Option<T>
-where
-    T: serde::de::DeserializeOwned,
-{
-    let value = parse_attribute_string(block, name)?;
-    serde_json::from_str(&value).ok()
-}
-
-fn parse_attribute_string(block: &str, name: &str) -> Option<String> {
-    let raw = attribute_value(block, name)?;
-    Some(decode_attribute_value(&raw))
-}
-
-fn attribute_value(block: &str, name: &str) -> Option<String> {
-    let bytes = block.as_bytes();
-    let mut search_from = 0;
-
-    while let Some(relative_start) = block[search_from..].find(name) {
-        let start = search_from + relative_start;
-        let end = start + name.len();
-        search_from = end;
-
-        if start > 0 && is_attribute_name_byte(bytes[start - 1]) {
-            continue;
-        }
-        if bytes
-            .get(end)
-            .is_some_and(|byte| is_attribute_name_byte(*byte))
-        {
-            continue;
-        }
-
-        let mut cursor = skip_ascii_whitespace(bytes, end);
-        if bytes.get(cursor) != Some(&b'=') {
-            continue;
-        }
-        cursor += 1;
-        cursor = skip_ascii_whitespace(bytes, cursor);
-        if bytes.get(cursor) != Some(&b'"') {
-            continue;
-        }
-        cursor += 1;
-
-        let value_start = cursor;
-        while cursor < bytes.len() {
-            if bytes[cursor] == b'"' && !is_escaped_quote(bytes, cursor) {
-                return std::str::from_utf8(&bytes[value_start..cursor])
-                    .ok()
-                    .map(str::to_string);
-            }
-            cursor += 1;
-        }
-    }
-
-    None
-}
-
-fn skip_ascii_whitespace(bytes: &[u8], mut cursor: usize) -> usize {
-    while bytes.get(cursor).is_some_and(u8::is_ascii_whitespace) {
-        cursor += 1;
-    }
-    cursor
-}
-
-fn is_attribute_name_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-'
-}
-
-fn is_escaped_quote(bytes: &[u8], quote_index: usize) -> bool {
-    let mut backslashes = 0;
-    let mut cursor = quote_index;
-    while cursor > 0 && bytes[cursor - 1] == b'\\' {
-        backslashes += 1;
-        cursor -= 1;
-    }
-    backslashes % 2 == 1
-}
-
-fn decode_attribute_value(raw: &str) -> String {
-    let mut decoded = String::with_capacity(raw.len());
-    let mut chars = raw.chars().peekable();
-
-    while let Some(ch) = chars.next() {
-        if ch != '\\' {
-            decoded.push(ch);
-            continue;
-        }
-
-        let mut backslashes = 1usize;
-        while chars.peek() == Some(&'\\') {
-            chars.next();
-            backslashes += 1;
-        }
-
-        if chars.peek() == Some(&'"') && backslashes % 2 == 1 {
-            chars.next();
-            if backslashes == 1 {
-                decoded.push('"');
-            } else {
-                for _ in 0..backslashes.saturating_sub(2) {
-                    decoded.push('\\');
-                }
-                decoded.push('"');
-            }
-            continue;
-        }
-
-        for _ in 0..backslashes {
-            decoded.push('\\');
-        }
-    }
-
-    decoded
-}
-
-fn normalize_submitted_plan(mut plan: SubmittedPlan) -> SubmittedPlan {
-    plan.name = plan.name.trim().to_string();
-    for tab in &mut plan.proposal {
-        tab.title = tab.title.trim().to_string();
-        tab.body = tab.body.trim().to_string();
-    }
-    for stage in &mut plan.delivery_plan {
-        stage.title = stage.title.trim().to_string();
-        stage.body = stage.body.trim().to_string();
-    }
-    plan
 }
 
 pub fn submitted_plan_markdown(plan: &SubmittedPlan) -> String {
@@ -491,6 +202,10 @@ pub fn slug_for_prompt(prompt: &str) -> String {
     }
 }
 
+fn submitted_plan_slug(session_id: &str, plan_slug: &str) -> String {
+    format!("{}-{plan_slug}", slug_for_prompt(session_id))
+}
+
 fn strip_frontmatter(markdown: &str) -> &str {
     let Some(rest) = markdown.strip_prefix("---\n") else {
         return markdown;
@@ -528,81 +243,16 @@ mod tests {
     }
 
     #[test]
-    fn extracts_proposed_plan_block_before_normalizing() {
+    fn normalize_keeps_proposed_plan_text_literal() {
         let normalized = normalize_markdown(
             "session-a",
             "Intro\n<proposed_plan>\n# Requirements\nShip it\n</proposed_plan>\nOutro",
         );
 
+        assert!(normalized.contains("Intro"));
+        assert!(normalized.contains("<proposed_plan>"));
         assert!(normalized.contains("# Requirements\nShip it"));
-        assert!(!normalized.contains("Intro"));
-        assert!(!normalized.contains("Outro"));
-    }
-
-    #[test]
-    fn extracts_printed_submit_plan_block() {
-        let text = r#"Intro
-<SubmitPlan
-  name=" Printed plan "
-  proposal="[
-    {
-      \"title\": \"Requirements\",
-      \"body\": \"Ship it\"
-    },
-    {
-      \"title\": \"Technical Design\",
-      \"body\": \"Update `crates/mimir-cli/src/plan.rs` and call `env::var(\\\"CERSEI_SEARCH_PROVIDER\\\")`.\"
-    }
-  ]"
-  delivery_plan="[
-    {
-      \"title\": \"Build\",
-      \"body\": \"Implement the parser\"
-    },
-    {
-      \"title\": \"Verify\",
-      \"body\": \"Run tests\"
-    }
-  ]"
-/>
-Outro"#;
-
-        let plan = extract_printed_submit_plan(text).expect("printed SubmitPlan should parse");
-
-        assert_eq!(plan.name, "Printed plan");
-        assert_eq!(plan.proposal.len(), 2);
-        assert_eq!(plan.delivery_plan.len(), 2);
-        assert_eq!(plan.proposal[1].title, "Technical Design");
-        assert!(
-            plan.proposal[1]
-                .body
-                .contains("crates/mimir-cli/src/plan.rs")
-        );
-    }
-
-    #[test]
-    fn strips_printed_submit_plan_payload_from_assistant_text() {
-        let text = r#"Before
-<SubmitPlan
-  name="Printed plan"
-  proposal="[
-    { \"title\": \"Requirements\", \"body\": \"Ship it\" },
-    { \"title\": \"Technical Design\", \"body\": \"Update `src/lib.rs`.\" }
-  ]"
-  delivery_plan="[
-    { \"title\": \"Build\", \"body\": \"Implement it\" },
-    { \"title\": \"Verify\", \"body\": \"Run tests\" }
-  ]"
-/>
-After"#;
-
-        let stripped = strip_printed_submit_plan_blocks(text);
-
-        assert!(stripped.contains("Before"));
-        assert!(stripped.contains("Submitted plan: Printed plan"));
-        assert!(stripped.contains("After"));
-        assert!(!stripped.contains("proposal="));
-        assert!(!stripped.contains("delivery_plan="));
+        assert!(normalized.contains("Outro"));
     }
 
     #[test]
@@ -610,10 +260,10 @@ After"#;
         let plan = r"• Prior answer
 
 Requirements
-• Add Perplexity search.
+• Add configurable formatting.
 
 Technical Design
-New Tool: PerplexitySearchTool
+Update FormatterOptions
 
 Integration Steps
 1. Register the tool.
@@ -629,7 +279,7 @@ Delivery Steps
         assert_eq!(sections.len(), 1);
         assert_eq!(sections[0].title, "Plan");
         assert!(sections[0].body.contains("Technical Design"));
-        assert!(sections[0].body.contains("PerplexitySearchTool"));
+        assert!(sections[0].body.contains("FormatterOptions"));
     }
 
     #[test]
@@ -663,6 +313,10 @@ Delivery Steps
                     title: "Technical Design".to_string(),
                     body: "Update `App.handle_agent_event()`.".to_string(),
                 },
+                PlanTab {
+                    title: "Testing".to_string(),
+                    body: "Run focused tests.".to_string(),
+                },
             ],
             delivery_plan: vec![
                 DeliveryStage {
@@ -680,6 +334,7 @@ Delivery Steps
 
         assert!(markdown.contains("# Requirements\n\nNeed it."));
         assert!(markdown.contains("# Technical Design\n\nUpdate"));
+        assert!(markdown.contains("# Testing\n\nRun focused tests."));
         assert!(markdown.contains("# Delivery Plan"));
         assert!(markdown.contains("1. Wire tool\nAdd the structured event path."));
         assert!(markdown.contains("2. Verify\nRun focused tests."));
@@ -704,7 +359,7 @@ Delivery Steps
     }
 
     #[test]
-    fn save_submitted_writes_under_mimir_plans() {
+    fn save_submitted_writes_session_scoped_plan_file() {
         let tempdir = tempfile::tempdir().expect("tempdir should be created");
         let store = PlanStore::for_cwd(tempdir.path());
         let plan = SubmittedPlan {
@@ -717,6 +372,10 @@ Delivery Steps
                 PlanTab {
                     title: "Technical Design".to_string(),
                     body: "Update `PlanStore::save_submitted()`.".to_string(),
+                },
+                PlanTab {
+                    title: "Testing".to_string(),
+                    body: "Run focused tests.".to_string(),
                 },
             ],
             delivery_plan: vec![
@@ -734,14 +393,25 @@ Delivery Steps
         let document = store
             .save_submitted("session-a", &plan)
             .expect("structured plan should save");
+        let other_session_document = store
+            .save_submitted("session-b", &plan)
+            .expect("second structured plan should save");
 
+        assert_eq!(document.slug, "session-a-structured-plan");
         assert!(
             document
                 .path
-                .ends_with(Path::new(".mimir/plans/structured-plan.md"))
+                .ends_with(Path::new(".mimir/plans/session-a-structured-plan.md"))
         );
+        assert!(
+            other_session_document
+                .path
+                .ends_with(Path::new(".mimir/plans/session-b-structured-plan.md"))
+        );
+        assert_ne!(document.path, other_session_document.path);
         assert!(document.markdown.contains("sessionId: session-a"));
         assert!(document.markdown.contains("# Delivery Plan"));
         assert!(document.path.exists());
+        assert!(other_session_document.path.exists());
     }
 }

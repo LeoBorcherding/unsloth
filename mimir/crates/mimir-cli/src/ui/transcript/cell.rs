@@ -1,6 +1,5 @@
 use ratatui::text::{Line, Span};
 
-use crate::plan::strip_printed_submit_plan_blocks;
 use crate::state::{BashTranscript, ToolCall};
 
 use super::super::{
@@ -100,7 +99,6 @@ fn user_message_lines(content: &str, width: u16) -> Vec<Line<'static>> {
 }
 
 fn assistant_message_lines(content: &str, width: u16, show_marker: bool) -> Vec<Line<'static>> {
-    let content = strip_printed_submit_plan_blocks(content);
     if content.is_empty() {
         return Vec::new();
     }
@@ -113,7 +111,7 @@ fn assistant_message_lines(content: &str, width: u16, show_marker: bool) -> Vec<
     };
     let mut output = Vec::new();
     for (source_index, line) in
-        markdown::render_markdown(&content, usize_to_u16_saturating(content_width))
+        markdown::render_markdown(content, usize_to_u16_saturating(content_width))
             .into_iter()
             .enumerate()
     {
@@ -415,7 +413,7 @@ mod tests {
     }
 
     #[test]
-    fn assistant_message_hides_printed_submit_plan_payload() {
+    fn assistant_message_keeps_printed_submit_plan_payload() {
         let content = r#"Before
 <SubmitPlan
   name="Printed plan"
@@ -436,14 +434,10 @@ After"#;
             .collect::<Vec<_>>();
 
         assert!(rendered.iter().any(|line| line.contains("Before")));
-        assert!(
-            rendered
-                .iter()
-                .any(|line| line.contains("Submitted plan: Printed plan"))
-        );
+        assert!(rendered.iter().any(|line| line.contains("<SubmitPlan")));
         assert!(rendered.iter().any(|line| line.contains("After")));
-        assert!(!rendered.iter().any(|line| line.contains("proposal=")));
-        assert!(!rendered.iter().any(|line| line.contains("delivery_plan=")));
+        assert!(rendered.iter().any(|line| line.contains("proposal=")));
+        assert!(rendered.iter().any(|line| line.contains("delivery_plan=")));
     }
 
     #[test]

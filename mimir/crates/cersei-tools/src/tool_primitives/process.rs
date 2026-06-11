@@ -6,8 +6,9 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 
 /// Result of executing a command.
 #[derive(Debug, Clone)]
@@ -25,6 +26,7 @@ pub struct ExecOptions {
     pub env: HashMap<String, String>,
     pub timeout: Option<Duration>,
     pub shell: Shell,
+    pub cancel_token: CancellationToken,
 }
 
 impl Default for ExecOptions {
@@ -34,6 +36,7 @@ impl Default for ExecOptions {
             env: HashMap::new(),
             timeout: Some(Duration::from_secs(120)),
             shell: Shell::Sh,
+            cancel_token: CancellationToken::new(),
         }
     }
 }
@@ -73,28 +76,58 @@ pub async fn exec(command: &str, opts: ExecOptions) -> Result<ExecOutput, std::i
         cmd.env(k, v);
     }
 
-    let child = cmd.spawn()?;
+    let mut child = cmd.spawn()?;
 
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
     let timeout = opts.timeout.unwrap_or(Duration::from_secs(120));
+    let cancel_token = opts.cancel_token.clone();
 
-    match tokio::time::timeout(timeout, child.wait_with_output()).await {
-        Ok(Ok(output)) => Ok(ExecOutput {
-            stdout: String::from_utf8_lossy(&output.stdout).to_string(),
-            stderr: String::from_utf8_lossy(&output.stderr).to_string(),
-            exit_code: output.status.code().unwrap_or(-1),
-            timed_out: false,
-        }),
-        Ok(Err(e)) => Err(e),
-        Err(_) => {
-            // Timeout — process is dropped (killed automatically)
-            Ok(ExecOutput {
-                stdout: String::new(),
-                stderr: format!("Command timed out after {}s", timeout.as_secs()),
-                exit_code: -1,
-                timed_out: true,
-            })
+    let stdout_task = tokio::spawn(async move {
+        let mut collected = Vec::new();
+        if let Some(mut stdout) = stdout {
+            let _ = stdout.read_to_end(&mut collected).await;
         }
+        collected
+    });
+    let stderr_task = tokio::spawn(async move {
+        let mut collected = Vec::new();
+        if let Some(mut stderr) = stderr {
+            let _ = stderr.read_to_end(&mut collected).await;
+        }
+        collected
+    });
+
+    let mut timed_out = false;
+    let mut cancelled = false;
+    let status = tokio::select! {
+        result = child.wait() => result,
+        () = tokio::time::sleep(timeout) => {
+            timed_out = true;
+            let _ = child.kill().await;
+            child.wait().await
+        }
+        () = cancel_token.cancelled() => {
+            cancelled = true;
+            let _ = child.kill().await;
+            child.wait().await
+        }
+    }?;
+
+    let stdout = stdout_task.await.unwrap_or_default();
+    let mut stderr = String::from_utf8_lossy(&stderr_task.await.unwrap_or_default()).to_string();
+    if timed_out && stderr.is_empty() {
+        stderr = format!("Command timed out after {}s", timeout.as_secs());
+    } else if cancelled && stderr.is_empty() {
+        stderr = "Command cancelled".to_string();
     }
+
+    Ok(ExecOutput {
+        stdout: String::from_utf8_lossy(&stdout).to_string(),
+        stderr,
+        exit_code: status.code().unwrap_or(-1),
+        timed_out,
+    })
 }
 
 /// Execute a command and stream output lines through a channel.
@@ -132,6 +165,7 @@ pub fn exec_streaming(
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     let timeout = opts.timeout.unwrap_or(Duration::from_secs(120));
+    let cancel_token = opts.cancel_token.clone();
 
     let handle = tokio::spawn(async move {
         let tx_out = tx.clone();
@@ -162,27 +196,42 @@ pub fn exec_streaming(
             collected
         });
 
-        let result = tokio::time::timeout(timeout, child.wait()).await;
+        let mut timed_out = false;
+        let mut cancelled = false;
+        let status = tokio::select! {
+            result = child.wait() => result,
+            () = tokio::time::sleep(timeout) => {
+                timed_out = true;
+                let _ = child.kill().await;
+                child.wait().await
+            }
+            () = cancel_token.cancelled() => {
+                cancelled = true;
+                let _ = child.kill().await;
+                child.wait().await
+            }
+        };
 
         let full_stdout = stdout_task.await.unwrap_or_default();
         let full_stderr = stderr_task.await.unwrap_or_default();
 
-        match result {
-            Ok(Ok(status)) => ExecOutput {
+        match status {
+            Ok(status) => ExecOutput {
+                stdout: full_stdout,
+                stderr: if cancelled && full_stderr.is_empty() {
+                    "Command cancelled".to_string()
+                } else {
+                    full_stderr
+                },
+                exit_code: status.code().unwrap_or(-1),
+                timed_out,
+            },
+            _ => ExecOutput {
                 stdout: full_stdout,
                 stderr: full_stderr,
-                exit_code: status.code().unwrap_or(-1),
-                timed_out: false,
+                exit_code: -1,
+                timed_out: true,
             },
-            _ => {
-                let _ = child.kill().await;
-                ExecOutput {
-                    stdout: full_stdout,
-                    stderr: full_stderr,
-                    exit_code: -1,
-                    timed_out: true,
-                }
-            }
         }
     });
 

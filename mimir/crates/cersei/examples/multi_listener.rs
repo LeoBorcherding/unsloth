@@ -93,7 +93,9 @@ async fn main() -> anyhow::Result<()> {
 
     // Run the agent
     let output = agent
-        .run("List files in the current directory, then read the Cargo.toml and summarize it.")
+        .run(RunInput::new(
+            "List files in the current directory, then read the Cargo.toml and summarize it.",
+        ))
         .await?;
 
     // Give listeners a moment to finish

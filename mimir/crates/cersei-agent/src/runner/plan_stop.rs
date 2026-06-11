@@ -1,157 +1,57 @@
 use tokio::sync::mpsc;
 
-use crate::{Agent, ToolCallRecord, events::AgentEvent};
+use crate::{
+    Agent, ToolCallRecord,
+    events::AgentEvent,
+    plan_mode::{PlanModeContract, PlanModeProgress, PlanModeStopAction},
+};
 
 use super::{
     guidance::GuidanceQueue,
     stop::{StopDecision, send_status},
 };
 
-const REPO_TASK_ACTION_WORDS: &[&str] = &[
-    "add",
-    "address",
-    "build",
-    "change",
-    "decompose",
-    "fix",
-    "implement",
-    "integrate",
-    "migrate",
-    "refactor",
-    "update",
-];
-
 #[derive(Debug, Default)]
 pub(super) struct PlanStopState {
-    submit_nudge_sent: bool,
-    todo_nudge_sent: bool,
-    exploration_nudge_sent: bool,
+    progress: PlanModeProgress,
 }
 
 impl PlanStopState {
     pub(super) async fn handle(
         &mut self,
         agent: &Agent,
-        prompt: &str,
         tool_calls: &[ToolCallRecord],
         event_tx: &mpsc::Sender<AgentEvent>,
         guidance: &mut GuidanceQueue,
     ) -> Option<StopDecision> {
-        if agent.mode() != crate::SessionMode::Plan {
-            return None;
+        match PlanModeContract::new().stop_action(agent, tool_calls)? {
+            PlanModeStopAction::Break => Some(StopDecision::Break),
+            PlanModeStopAction::Continue(nudge) => {
+                guidance.push_plan_nudge(nudge);
+                send_status(agent, event_tx, nudge.status()).await;
+                Some(StopDecision::Continue)
+            }
         }
-        if !agent_has_submit_plan(agent) {
-            return None;
-        }
-
-        if has_successful_submit_plan(tool_calls) {
-            return Some(StopDecision::Break);
-        }
-
-        if has_incomplete_plan_todos(agent) && !self.todo_nudge_sent {
-            self.todo_nudge_sent = true;
-            guidance.push_plan_todo();
-            send_status(
-                agent,
-                event_tx,
-                "Plan Mode: continuing incomplete planning tasks",
-            )
-            .await;
-            return Some(StopDecision::Continue);
-        }
-
-        if is_non_trivial_repo_task(agent, prompt)
-            && !has_meaningful_plan_exploration(tool_calls)
-            && !self.exploration_nudge_sent
-        {
-            self.exploration_nudge_sent = true;
-            guidance.push_plan_exploration();
-            send_status(agent, event_tx, "Plan Mode: nudging targeted investigation").await;
-            return Some(StopDecision::Continue);
-        }
-
-        if !self.submit_nudge_sent {
-            self.submit_nudge_sent = true;
-            guidance.push_plan_submit();
-            send_status(agent, event_tx, "Plan Mode: nudging SubmitPlan").await;
-            return Some(StopDecision::Continue);
-        }
-
-        Some(StopDecision::Break)
-    }
-}
-
-fn has_successful_submit_plan(tool_calls: &[ToolCallRecord]) -> bool {
-    tool_calls.iter().any(|tool_call| {
-        tool_call.name == cersei_tools::tool_names::SUBMIT_PLAN && !tool_call.is_error
-    })
-}
-
-fn agent_has_submit_plan(agent: &Agent) -> bool {
-    agent
-        .tools
-        .iter()
-        .any(|tool| tool.name() == cersei_tools::tool_names::SUBMIT_PLAN)
-}
-
-fn has_incomplete_plan_todos(agent: &Agent) -> bool {
-    let session_id = agent
-        .conversation
-        .session_id
-        .as_deref()
-        .expect("agent session id is assigned during build");
-    agent
-        .runtime
-        .tool_runtime
-        .get_todos(session_id)
-        .iter()
-        .any(|todo| todo.status != cersei_tools::todo_write::TodoStatus::Completed)
-}
-
-fn has_meaningful_plan_exploration(tool_calls: &[ToolCallRecord]) -> bool {
-    tool_calls
-        .iter()
-        .any(|tool_call| !tool_call.is_error && is_plan_exploration_tool(tool_call.name.as_str()))
-}
-
-fn is_plan_exploration_tool(name: &str) -> bool {
-    matches!(
-        name,
-        cersei_tools::tool_names::READ
-            | cersei_tools::tool_names::GREP
-            | cersei_tools::tool_names::GLOB
-            | cersei_tools::tool_names::CODE_SEARCH
-            | cersei_tools::tool_names::LSP
-            | cersei_tools::tool_names::TOOL_SEARCH
-            | cersei_tools::tool_names::SKILL
-            | cersei_tools::tool_names::WEB_FETCH
-            | cersei_tools::tool_names::WEB_SEARCH
-            | cersei_tools::tool_names::EXA_SEARCH
-    )
-}
-
-fn is_non_trivial_repo_task(agent: &Agent, prompt: &str) -> bool {
-    if !is_repo_like(agent) {
-        return false;
     }
 
-    action_tokens(prompt).any(|token| REPO_TASK_ACTION_WORDS.contains(&token.as_str()))
-}
-
-fn is_repo_like(agent: &Agent) -> bool {
-    let cwd = &agent.runtime.working_dir;
-    cwd.join(".git").exists()
-        || cwd.join("Cargo.toml").exists()
-        || cwd.join("package.json").exists()
-        || cwd.join("pyproject.toml").exists()
-        || cwd.join("go.mod").exists()
-}
-
-fn action_tokens(prompt: &str) -> impl Iterator<Item = String> + '_ {
-    prompt
-        .split(|ch: char| !ch.is_ascii_alphabetic())
-        .filter(|token| !token.is_empty())
-        .map(str::to_ascii_lowercase)
+    pub(super) fn handle_after_tool_use(
+        &mut self,
+        agent: &Agent,
+        tool_calls: &[ToolCallRecord],
+        guidance: &mut GuidanceQueue,
+    ) -> Option<StopDecision> {
+        match PlanModeContract::new().after_tool_use_action(
+            agent,
+            tool_calls,
+            &mut self.progress,
+        )? {
+            PlanModeStopAction::Break => Some(StopDecision::Break),
+            PlanModeStopAction::Continue(nudge) => {
+                guidance.push_plan_nudge(nudge);
+                Some(StopDecision::Continue)
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -213,7 +113,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn plan_mode_nudges_submit_plan_once_after_exploration() {
+    async fn plan_mode_nudges_submit_plan_on_model_stop_without_submit_plan() {
         let agent = plan_agent();
         let mut state = PlanStopState::default();
         let mut guidance = GuidanceQueue::new();
@@ -221,13 +121,7 @@ mod tests {
         let (event_tx, _event_rx) = mpsc::channel(8);
 
         let decision = state
-            .handle(
-                &agent,
-                "implement structured plans",
-                &tool_calls,
-                &event_tx,
-                &mut guidance,
-            )
+            .handle(&agent, &tool_calls, &event_tx, &mut guidance)
             .await;
 
         assert_eq!(decision, Some(StopDecision::Continue));
@@ -235,19 +129,17 @@ mod tests {
             .drain_into_system(None)
             .expect("submit nudge should be queued");
         assert!(system.contains("SubmitPlan"));
+        assert!(system.contains("stopped without"));
 
         let decision = state
-            .handle(
-                &agent,
-                "implement structured plans",
-                &tool_calls,
-                &event_tx,
-                &mut guidance,
-            )
+            .handle(&agent, &tool_calls, &event_tx, &mut guidance)
             .await;
 
-        assert_eq!(decision, Some(StopDecision::Break));
-        assert_eq!(guidance.drain_into_system(None), None);
+        assert_eq!(decision, Some(StopDecision::Continue));
+        let system = guidance
+            .drain_into_system(None)
+            .expect("second submit nudge should be queued");
+        assert!(system.contains("SubmitPlan"));
     }
 
     #[tokio::test]
@@ -259,13 +151,7 @@ mod tests {
         let (event_tx, _event_rx) = mpsc::channel(8);
 
         let decision = state
-            .handle(
-                &agent,
-                "implement structured plans",
-                &tool_calls,
-                &event_tx,
-                &mut guidance,
-            )
+            .handle(&agent, &tool_calls, &event_tx, &mut guidance)
             .await;
 
         assert_eq!(decision, Some(StopDecision::Break));
@@ -273,17 +159,47 @@ mod tests {
     }
 
     #[test]
-    fn repo_task_nudge_matches_action_word_boundaries() {
-        let tmp = tempfile::tempdir().expect("tempdir should be created");
-        std::fs::write(
-            tmp.path().join("Cargo.toml"),
-            "[package]\nname = \"demo\"\n",
-        )
-        .expect("repo marker should be written");
-        let agent = plan_agent_in(tmp.path());
+    fn plan_mode_breaks_after_successful_submit_plan_tool_use() {
+        let agent = plan_agent();
+        let mut state = PlanStopState::default();
+        let mut guidance = GuidanceQueue::new();
+        let tool_calls = vec![tool_call(cersei_tools::tool_names::SUBMIT_PLAN, false)];
 
-        assert!(is_non_trivial_repo_task(&agent, "address findings"));
-        assert!(is_non_trivial_repo_task(&agent, "add retry handling"));
-        assert!(!is_non_trivial_repo_task(&agent, "additional context"));
+        let decision = state.handle_after_tool_use(&agent, &tool_calls, &mut guidance);
+
+        assert_eq!(decision, Some(StopDecision::Break));
+    }
+
+    #[test]
+    fn plan_mode_nudges_after_activity_thresholds() {
+        let agent = plan_agent();
+        let mut state = PlanStopState::default();
+        let mut guidance = GuidanceQueue::new();
+        let mut tool_calls = (0..15)
+            .map(|_| tool_call(cersei_tools::tool_names::READ, false))
+            .collect::<Vec<_>>();
+
+        let decision = state.handle_after_tool_use(&agent, &tool_calls, &mut guidance);
+
+        assert_eq!(decision, Some(StopDecision::Continue));
+        let system = guidance
+            .drain_into_system(None)
+            .expect("activity nudge should be queued");
+        assert!(system.contains("15 non-submit"));
+
+        assert_eq!(
+            state.handle_after_tool_use(&agent, &tool_calls, &mut guidance),
+            None
+        );
+
+        tool_calls.extend((0..15).map(|_| tool_call(cersei_tools::tool_names::READ, false)));
+
+        let decision = state.handle_after_tool_use(&agent, &tool_calls, &mut guidance);
+
+        assert_eq!(decision, Some(StopDecision::Continue));
+        let system = guidance
+            .drain_into_system(None)
+            .expect("strong activity nudge should be queued");
+        assert!(system.contains("30 non-submit"));
     }
 }

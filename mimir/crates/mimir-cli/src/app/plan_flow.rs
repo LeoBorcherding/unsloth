@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
-use cersei::prelude::{Message, Role};
+use cersei::prelude::Message;
 use cersei::tools::submit_plan::{SubmittedPlan, plan_from_details};
 
 use crate::agent;
-use crate::plan::{PlanStore, extract_plan_markdown, extract_printed_submit_plan, slug_for_prompt};
+use crate::plan::PlanStore;
 use crate::session::SessionConfig;
 use crate::state::{PlanAction, PromptMode};
 
@@ -48,12 +48,16 @@ impl App {
             self.start_fresh_session().await?;
         }
 
-        let prompt = if clear_context {
-            format!("{CLEAR_CONTEXT_PLAN_PREFIX}\n\n{plan}")
+        let guidance = if clear_context {
+            format!("{CLEAR_CONTEXT_PLAN_PREFIX}\n\nAccepted plan:\n{plan}")
         } else {
-            format!("Implement the accepted plan below.\n\n{plan}")
+            format!(
+                "[system] The user accepted the saved plan. Implement it now.\n\nAccepted plan:\n{plan}"
+            )
         };
-        self.start_agent_prompt(&prompt);
+        self.start_agent_input(
+            cersei::RunInput::new("Implement accepted plan").with_transient_guidance(guidance),
+        );
         Ok(())
     }
 
@@ -97,44 +101,15 @@ impl App {
             return;
         }
 
-        let Some(plan_text) = self.latest_assistant_text() else {
-            return;
-        };
-        if let Some(plan) = extract_printed_submit_plan(&plan_text) {
-            self.save_submitted_plan(&plan);
-            return;
-        }
-        let Some(plan_markdown) = extract_plan_markdown(&plan_text) else {
-            self.state.plan.close_actions();
-            self.state.set_status(PLAN_FORMAT_STATUS);
-            return;
-        };
-        let slug = self
-            .current_plan_slug
-            .clone()
-            .unwrap_or_else(|| slug_for_prompt("plan"));
-
-        match self
-            .plan_store
-            .save(&self.session_config.id, &slug, &plan_markdown)
-        {
-            Ok(document) => {
-                let path = document.path.display().to_string();
-                self.current_plan_slug = Some(document.slug.clone());
-                self.state.plan.set_document(document);
-                self.state.plan.open_view();
-                self.state.plan.show_actions();
-                self.state.set_status(format!("Plan saved · {path}"));
-            }
-            Err(error) => {
-                self.state
-                    .push_system(format!("Error saving plan: {error}"));
-                self.state.set_status("Plan save failed");
-            }
-        }
+        self.state.plan.close_actions();
+        self.state.set_status(PLAN_FORMAT_STATUS);
     }
 
     pub(super) fn handle_submit_plan_details(&mut self, details: &serde_json::Value) {
+        if !self.state.is_plan_mode() {
+            return;
+        }
+
         let Some(plan) = plan_from_details(details) else {
             self.state
                 .push_system("SubmitPlan completed without structured plan details");
@@ -166,17 +141,6 @@ impl App {
         }
     }
 
-    fn latest_assistant_text(&self) -> Option<String> {
-        self.state
-            .transcript
-            .turns
-            .iter()
-            .rev()
-            .find(|turn| turn.role == crate::state::TurnRole::Assistant)
-            .map(crate::state::Turn::text_content)
-            .filter(|text| !text.trim().is_empty())
-    }
-
     pub(super) fn restore_plan_from_messages(
         &mut self,
         messages: &[Message],
@@ -192,30 +156,8 @@ impl App {
             return Ok(());
         }
 
-        if let Some(plan) = latest_printed_submit_plan_from_messages(messages) {
-            let document = self
-                .plan_store
-                .save_submitted(&self.session_config.id, &plan)?;
-            self.current_plan_slug = Some(document.slug.clone());
-            self.state.plan.set_document(document);
-            self.state.plan.close_view();
-            self.state.plan.close_actions();
-            return Ok(());
-        }
-
-        let Some(plan_markdown) = latest_proposed_plan_markdown(messages) else {
-            self.current_plan_slug = None;
-            self.state.plan.clear_document();
-            return Ok(());
-        };
-        let slug = slug_for_first_user_message(messages);
-        let document = self
-            .plan_store
-            .save(&self.session_config.id, &slug, &plan_markdown)?;
-        self.current_plan_slug = Some(document.slug.clone());
-        self.state.plan.set_document(document);
-        self.state.plan.close_view();
-        self.state.plan.close_actions();
+        self.current_plan_slug = None;
+        self.state.plan.clear_document();
         Ok(())
     }
 
@@ -250,29 +192,4 @@ impl App {
             }
         }
     }
-}
-
-fn latest_proposed_plan_markdown(messages: &[Message]) -> Option<String> {
-    messages
-        .iter()
-        .rev()
-        .filter(|message| message.role() == Role::Assistant)
-        .find_map(|message| extract_plan_markdown(&message.get_all_text()))
-}
-
-fn latest_printed_submit_plan_from_messages(messages: &[Message]) -> Option<SubmittedPlan> {
-    messages
-        .iter()
-        .rev()
-        .filter(|message| message.role() == Role::Assistant)
-        .find_map(|message| extract_printed_submit_plan(&message.get_all_text()))
-}
-
-fn slug_for_first_user_message(messages: &[Message]) -> String {
-    messages
-        .iter()
-        .filter(|message| message.role() == Role::User)
-        .map(Message::get_all_text)
-        .find(|text| !text.trim().is_empty())
-        .map_or_else(|| slug_for_prompt("plan"), |text| slug_for_prompt(&text))
 }

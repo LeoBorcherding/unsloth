@@ -7,6 +7,7 @@ pub mod context_analyzer;
 pub mod coordinator;
 pub mod effort;
 pub mod events;
+pub mod plan_mode;
 pub mod reporters;
 mod runner;
 pub mod session_memory;
@@ -31,7 +32,7 @@ use std::time::Duration;
 use tokio::sync::{broadcast, mpsc};
 
 // Re-exports
-pub use events::{AgentStream, CompactReason, WarningState};
+pub use events::{AgentStream, WarningState};
 pub use reporters::Reporter;
 
 // ─── Agent output ────────────────────────────────────────────────────────────
@@ -43,6 +44,46 @@ pub struct AgentOutput {
     pub stop_reason: StopReason,
     pub turns: u32,
     pub tool_calls: Vec<ToolCallRecord>,
+}
+
+/// Input for one agent run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunInput {
+    visible_text: String,
+    transient_guidance: Vec<String>,
+}
+
+impl RunInput {
+    /// Creates run input from user-visible text.
+    #[must_use]
+    pub fn new(visible_text: impl Into<String>) -> Self {
+        Self {
+            visible_text: visible_text.into(),
+            transient_guidance: Vec::new(),
+        }
+    }
+
+    /// Adds request-local model guidance without storing it in history.
+    #[must_use]
+    pub fn with_transient_guidance(mut self, guidance: impl Into<String>) -> Self {
+        let guidance = guidance.into();
+        if !guidance.trim().is_empty() {
+            self.transient_guidance.push(guidance);
+        }
+        self
+    }
+
+    /// Returns the user-visible text persisted as the user turn.
+    #[must_use]
+    pub fn visible_text(&self) -> &str {
+        &self.visible_text
+    }
+
+    /// Returns request-local model guidance.
+    #[must_use]
+    pub fn transient_guidance(&self) -> &[String] {
+        &self.transient_guidance
+    }
 }
 
 impl AgentOutput {
@@ -89,7 +130,7 @@ pub struct Agent {
 
 struct ModelSettings {
     model: Option<String>,
-    max_turns: u32,
+    max_turns: Option<u32>,
     max_tokens: u32,
     temperature: Option<f32>,
     thinking_budget: Option<u32>,
@@ -99,7 +140,6 @@ struct ModelSettings {
 struct PromptSettings {
     system_prompt: Option<String>,
     append_system_prompt: Option<String>,
-    plan_mode_prompt: Option<String>,
 }
 
 struct RuntimeSettings {
@@ -201,23 +241,22 @@ impl Agent {
     ///
     /// Returns an error when provider completion, tool execution, memory, MCP,
     /// or hook processing fails.
-    pub async fn run(&self, prompt: &str) -> cersei_types::Result<AgentOutput> {
-        runner::run_agent(self, prompt).await
+    pub async fn run(&self, input: RunInput) -> cersei_types::Result<AgentOutput> {
+        runner::run_agent(self, input).await
     }
 
     /// Run with streaming — returns a stream of `AgentEvent`s.
     /// Takes `Arc<Self>` so the agent can safely outlive the caller in the spawned task.
     #[must_use]
-    pub fn run_stream(self: &Arc<Self>, prompt: &str) -> AgentStream {
+    pub fn run_stream(self: &Arc<Self>, input: RunInput) -> AgentStream {
         let (event_tx, event_rx) = mpsc::channel(512);
         let (control_tx, control_rx) = mpsc::channel(64);
 
-        let prompt = prompt.to_string();
         let agent = Arc::clone(self);
 
         tokio::spawn(async move {
             let result =
-                runner::run_agent_streaming(&agent, &prompt, event_tx.clone(), control_rx).await;
+                runner::run_agent_streaming(&agent, input, event_tx.clone(), control_rx).await;
             match result {
                 Ok(output) => {
                     let _ = event_tx.send(AgentEvent::Complete(output)).await;
@@ -237,8 +276,8 @@ impl Agent {
     ///
     /// Returns an error when provider completion, tool execution, memory, MCP,
     /// or hook processing fails.
-    pub async fn reply(&self, message: &str) -> cersei_types::Result<AgentOutput> {
-        runner::run_agent(self, message).await
+    pub async fn reply(&self, input: RunInput) -> cersei_types::Result<AgentOutput> {
+        runner::run_agent(self, input).await
     }
 
     /// Access the conversation history.
@@ -404,7 +443,7 @@ impl Default for AgentBuilder {
             tools: Vec::new(),
             model: ModelSettings {
                 model: None,
-                max_turns: 10,
+                max_turns: None,
                 max_tokens: 16384,
                 temperature: None,
                 thinking_budget: None,
@@ -478,13 +517,6 @@ impl AgentBuilder {
         self
     }
 
-    /// Add system instructions used only while [`SessionMode::Plan`] is active.
-    #[must_use]
-    pub fn plan_mode_prompt(mut self, s: impl Into<String>) -> Self {
-        self.prompts.plan_mode_prompt = Some(s.into());
-        self
-    }
-
     #[must_use]
     pub fn model(mut self, m: impl Into<String>) -> Self {
         self.model.model = Some(m.into());
@@ -493,7 +525,7 @@ impl AgentBuilder {
 
     #[must_use]
     pub fn max_turns(mut self, n: u32) -> Self {
-        self.model.max_turns = n;
+        self.model.max_turns = Some(n);
         self
     }
 
@@ -770,8 +802,8 @@ impl AgentBuilder {
     /// # Errors
     ///
     /// Returns any build or run error produced by the configured agent.
-    pub async fn run_with(self, prompt: &str) -> cersei_types::Result<AgentOutput> {
-        self.build().await?.run(prompt).await
+    pub async fn run_with(self, input: RunInput) -> cersei_types::Result<AgentOutput> {
+        self.build().await?.run(input).await
     }
 }
 

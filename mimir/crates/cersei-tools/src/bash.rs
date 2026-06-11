@@ -176,6 +176,7 @@ impl Tool for BashTool {
             env: env_vars,
             timeout: Some(std::time::Duration::from_millis(timeout_ms)),
             shell: Shell::Sh,
+            cancel_token: ctx.cancel_token.clone(),
         };
 
         match pproc::exec(&wrapped_command, opts).await {

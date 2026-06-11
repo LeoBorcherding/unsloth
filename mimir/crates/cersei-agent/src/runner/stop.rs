@@ -33,6 +33,13 @@ pub(super) struct EndTurnContext<'a> {
     pub(super) guidance: &'a mut GuidanceQueue,
 }
 
+pub(super) struct TerminalStopContext<'a> {
+    pub(super) agent: &'a Agent,
+    pub(super) tool_calls: &'a [ToolCallRecord],
+    pub(super) event_tx: &'a mpsc::Sender<AgentEvent>,
+    pub(super) guidance: &'a mut GuidanceQueue,
+}
+
 impl StopPolicy {
     pub(super) fn new() -> Self {
         Self::default()
@@ -59,7 +66,6 @@ impl StopPolicy {
             .plan
             .handle(
                 context.agent,
-                context.prompt,
                 context.tool_calls,
                 context.event_tx,
                 context.guidance,
@@ -93,6 +99,32 @@ impl StopPolicy {
         }
 
         StopDecision::Break
+    }
+
+    pub(super) async fn handle_terminal_stop(
+        &mut self,
+        context: TerminalStopContext<'_>,
+    ) -> StopDecision {
+        self.plan
+            .handle(
+                context.agent,
+                context.tool_calls,
+                context.event_tx,
+                context.guidance,
+            )
+            .await
+            .unwrap_or(StopDecision::Break)
+    }
+
+    pub(super) fn handle_after_tool_use(
+        &mut self,
+        agent: &Agent,
+        tool_calls: &[ToolCallRecord],
+        guidance: &mut GuidanceQueue,
+    ) -> StopDecision {
+        self.plan
+            .handle_after_tool_use(agent, tool_calls, guidance)
+            .unwrap_or(StopDecision::Continue)
     }
 
     pub(super) fn handle_max_tokens(&mut self, guidance: &mut GuidanceQueue) -> StopDecision {

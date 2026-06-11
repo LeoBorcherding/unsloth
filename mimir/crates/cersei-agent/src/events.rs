@@ -1,6 +1,5 @@
 //! Agent events: the full event enum, AgentStream, and control messages.
 
-use cersei_tools::PermissionLevel;
 use cersei_types::*;
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -29,12 +28,6 @@ pub enum AgentEvent {
         details: serde_json::Value,
         duration: Duration,
     },
-    ToolPermissionCheck {
-        name: String,
-        id: String,
-        level: PermissionLevel,
-    },
-
     // Turn lifecycle
     TurnStart {
         turn: u32,
@@ -59,14 +52,6 @@ pub enum AgentEvent {
         pct_used: f64,
         state: WarningState,
     },
-    CompactStart {
-        reason: CompactReason,
-        messages_before: usize,
-    },
-    CompactEnd {
-        messages_after: usize,
-        tokens_freed: u64,
-    },
 
     // Session lifecycle
     SessionLoaded {
@@ -85,27 +70,6 @@ pub enum AgentEvent {
         output_tokens: u64,
     },
 
-    // Agent coordination (multi-agent)
-    SubAgentSpawned {
-        agent_id: String,
-        prompt: String,
-    },
-    SubAgentComplete {
-        agent_id: String,
-        result: AgentOutput,
-    },
-
-    // Hook activity
-    HookFired {
-        event: cersei_hooks::HookEvent,
-        hook_name: String,
-    },
-    HookBlocked {
-        event: cersei_hooks::HookEvent,
-        hook_name: String,
-        reason: String,
-    },
-
     // Terminal
     Status(String),
     Error(String),
@@ -117,13 +81,6 @@ pub enum WarningState {
     Normal,
     Warning,
     Critical,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub enum CompactReason {
-    ThresholdExceeded,
-    ManualTrigger,
-    ContextOverflow,
 }
 
 // ─── Agent stream ────────────────────────────────────────────────────────────

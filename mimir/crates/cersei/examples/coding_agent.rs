@@ -665,7 +665,7 @@ Then verify the Python file is valid by running `python3 -c "import ast; ast.par
         builder.provider(resolve_provider()?).build().await?
     };
 
-    let output = agent.run(prompt).await?;
+    let output = agent.run(RunInput::new(prompt)).await?;
     let elapsed = start.elapsed();
 
     // ── Verify outputs ───────────────────────────────────────────────────

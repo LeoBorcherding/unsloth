@@ -33,7 +33,9 @@ async fn main() -> anyhow::Result<()> {
         .await?;
 
     let output = agent
-        .run("My name is Alice and I'm working on project Cersei. Remember this.")
+        .run(RunInput::new(
+            "My name is Alice and I'm working on project Cersei. Remember this.",
+        ))
         .await?;
     println!("{}", output.text());
     println!("(saved {} messages)", agent.messages().len());
@@ -54,7 +56,9 @@ async fn main() -> anyhow::Result<()> {
         .await?;
 
     let output2 = agent2
-        .run("What's my name and what project am I working on?")
+        .run(RunInput::new(
+            "What's my name and what project am I working on?",
+        ))
         .await?;
     println!("{}", output2.text());
     println!(
