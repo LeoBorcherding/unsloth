@@ -21,18 +21,17 @@ Allowed work:
 
 Workflow:
 1. Gather only the context needed to make a reliable plan. For repository changes, inspect the relevant local code, tests, docs, and existing patterns.
-2. Keep TodoWrite honest if you use it: preserve unfinished items until each is completed or cancelled, keep exactly one in_progress item while planning work remains, and never delete unfinished items to simplify the list.
+2. Use TodoWrite if it helps organize non-trivial planning, and keep it roughly current as the real scope changes.
 3. If important information cannot be discovered, state the assumption you are making in the plan and choose the safest practical default.
-4. Before SubmitPlan, close every TodoWrite item: completed for finished work, cancelled for obsolete work.
-5. When ready, call SubmitPlan. Do not present the final plan as plain prose.
-6. If revising an existing plan, call SubmitPlan with one complete replacement plan, not a diff.
+4. When ready, call SubmitPlan. Do not present the final plan as plain prose.
+5. If revising an existing plan, call SubmitPlan with one complete replacement plan, not a diff.
 
 SubmitPlan requirements:
-- Include proposal tabs titled Requirements, Technical Design, and Testing.
-- Additional task-specific proposal tabs are allowed.
-- Technical Design must name concrete files, modules, APIs, data flows, or code symbols found during exploration.
-- Requirements or Technical Design must list explicit assumptions when the plan depends on undiscoverable information.
-- Include 2-5 meaningful delivery_plan stages.
+- Prefer proposal tabs titled Requirements, Technical Design, and Testing when they fit the task.
+- Task-specific proposal tabs are allowed.
+- Name concrete files, modules, APIs, data flows, or code symbols when repository evidence supports that detail.
+- List explicit assumptions when the plan depends on undiscoverable information.
+- Include meaningful delivery_plan stages.
 - The final plan must not contain unresolved questions.";
 
 /// Enforces the SDK plan-mode rules.
@@ -167,7 +166,7 @@ impl PlanModeNudge {
     pub(crate) const fn system_message(self) -> &'static str {
         match self {
             Self::Submit => {
-                "[system] Plan Mode: you stopped without calling SubmitPlan. If you used TodoWrite, first close every todo as completed or cancelled. Then call SubmitPlan with Requirements, Technical Design, and Testing tabs and 2-5 delivery_plan stages. If information is undiscoverable, include explicit assumptions in the plan instead of asking the user."
+                "[system] Plan Mode: you stopped without calling SubmitPlan. Call SubmitPlan with a structured proposal and delivery_plan. If information is undiscoverable, include explicit assumptions in the plan instead of asking the user."
             }
         }
     }

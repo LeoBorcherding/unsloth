@@ -74,15 +74,10 @@ impl Tool for TodoWriteTool {
     fn description(&self) -> &str {
         r"Create and maintain a structured task list for the current session.
 
-Use this for non-trivial, multi-step work. Keep the list current as work happens:
-- Use a complete replacement list on every call.
-- Preserve existing unfinished items until they are marked completed or cancelled.
-- Keep exactly one item in_progress while unfinished work remains.
-- Mark an item in_progress before working on it.
-- Mark completed only after the work and required verification are actually done.
-- Mark cancelled when scope changes make an unfinished item no longer needed.
-- Do not batch stale updates at the end; update statuses as progress changes.
-- Never delete an unfinished item just to simplify the list; close it explicitly first."
+Use this for non-trivial, multi-step work. Send the complete current list on each call.
+Keep statuses useful as work changes: pending for not started, in_progress for active work,
+completed for finished work, and cancelled for obsolete work. It is fine to merge, split,
+rename, or drop stale items when the real scope changes."
     }
     fn permission_level(&self) -> PermissionLevel {
         PermissionLevel::Execute
@@ -95,7 +90,7 @@ Use this for non-trivial, multi-step work. Keep the list current as work happens
             "properties": {
                 "todos": {
                     "type": "array",
-                    "description": "The complete updated todo list. Preserve prior unfinished items until each is marked completed or cancelled. If any item is pending or in_progress, exactly one item must be in_progress.",
+                    "description": "The complete current todo list. Revise the list freely when scope changes; prefer statuses that reflect the real current work.",
                     "items": {
                         "type": "object",
                         "additionalProperties": false,
@@ -104,7 +99,7 @@ Use this for non-trivial, multi-step work. Keep the list current as work happens
                             "status": {
                                 "type": "string",
                                 "enum": ["pending", "in_progress", "completed", "cancelled"],
-                                "description": "Use pending for not started, in_progress for the single active task, completed after actual completion and verification, and cancelled for unfinished work that is no longer needed."
+                                "description": "Use pending for not started, in_progress for active work, completed for finished work, and cancelled for obsolete work."
                             },
                             "activeForm": { "type": "string", "description": "Present continuous form shown while active, e.g. 'Running tests'." }
                         },
@@ -135,10 +130,6 @@ Use this for non-trivial, multi-step work. Keep the list current as work happens
         normalize_todos(&mut todos);
         let current = ctx.tool_runtime.get_todos(&ctx.session_id);
         if let Err(error) = validate_todos(&todos) {
-            return ToolResult::error(error.clone())
-                .with_metadata(todo_details(&current, Some(&error)));
-        }
-        if let Err(error) = validate_todo_continuity(&current, &todos) {
             return ToolResult::error(error.clone())
                 .with_metadata(todo_details(&current, Some(&error)));
         }
@@ -185,50 +176,7 @@ fn validate_todos(todos: &[TodoItem]) -> std::result::Result<(), String> {
         }
     }
 
-    let unfinished = todos
-        .iter()
-        .filter(|todo| !todo.status.is_terminal())
-        .count();
-    if unfinished == 0 {
-        return Ok(());
-    }
-
-    let active = todos
-        .iter()
-        .filter(|todo| todo.status == TodoStatus::InProgress)
-        .count();
-    if active != 1 {
-        return Err(
-            "TodoWrite requires exactly one in_progress item while unfinished work remains"
-                .to_string(),
-        );
-    }
-
     Ok(())
-}
-
-fn validate_todo_continuity(
-    current: &[TodoItem],
-    updated: &[TodoItem],
-) -> std::result::Result<(), String> {
-    for todo in current.iter().filter(|todo| !todo.status.is_terminal()) {
-        if updated.iter().any(|updated| same_todo(todo, updated)) {
-            continue;
-        }
-
-        return Err(format!(
-            "TodoWrite cannot remove unfinished item '{}'. Keep it in the replacement list and mark it completed or cancelled.",
-            todo.content
-        ));
-    }
-
-    Ok(())
-}
-
-fn same_todo(left: &TodoItem, right: &TodoItem) -> bool {
-    left.content
-        .split_whitespace()
-        .eq(right.content.split_whitespace())
 }
 
 fn todo_details(todos: &[TodoItem], error: Option<&str>) -> Value {
@@ -333,7 +281,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rejects_unfinished_todos_without_active_item() {
+    async fn accepts_pending_todos_without_active_item() {
         let tool = TodoWriteTool;
         let ctx = ToolContext {
             session_id: "todo-test-no-active".into(),
@@ -353,13 +301,14 @@ mod tests {
             )
             .await;
 
-        assert!(result.is_error);
-        assert!(result.content.contains("exactly one in_progress"));
-        assert!(get_todos(&ctx.tool_runtime, "todo-test-no-active").is_empty());
+        assert!(!result.is_error);
+        let todos = get_todos(&ctx.tool_runtime, "todo-test-no-active");
+        assert_eq!(todos.len(), 2);
+        assert_eq!(todos[0].status, TodoStatus::Pending);
     }
 
     #[tokio::test]
-    async fn rejects_multiple_active_todos() {
+    async fn accepts_multiple_active_todos_as_bookkeeping() {
         let tool = TodoWriteTool;
         let ctx = ToolContext {
             session_id: "todo-test-many-active".into(),
@@ -379,9 +328,14 @@ mod tests {
             )
             .await;
 
-        assert!(result.is_error);
-        assert!(result.content.contains("exactly one in_progress"));
-        assert!(get_todos(&ctx.tool_runtime, "todo-test-many-active").is_empty());
+        assert!(!result.is_error);
+        let todos = get_todos(&ctx.tool_runtime, "todo-test-many-active");
+        assert_eq!(todos.len(), 2);
+        assert!(
+            todos
+                .iter()
+                .all(|todo| todo.status == TodoStatus::InProgress)
+        );
     }
 
     #[tokio::test]
@@ -444,7 +398,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rejects_removing_unfinished_prior_todo() {
+    async fn accepts_replacing_unfinished_todos_when_scope_changes() {
         let tool = TodoWriteTool;
         let ctx = ToolContext {
             session_id: "todo-test-continuity".into(),
@@ -465,7 +419,7 @@ mod tests {
             .await;
         assert!(!initial.is_error);
 
-        let dropped = tool
+        let updated = tool
             .execute(
                 serde_json::json!({
                     "todos": [
@@ -475,21 +429,11 @@ mod tests {
                 &ctx,
             )
             .await;
-        assert!(dropped.is_error);
-        assert!(dropped.content.contains("cannot remove unfinished item"));
 
-        let closed = tool
-            .execute(
-                serde_json::json!({
-                    "todos": [
-                        {"content": "Explore codebase", "status": "completed", "activeForm": "Exploring codebase"},
-                        {"content": "Draft plan", "status": "in_progress", "activeForm": "Drafting plan"}
-                    ]
-                }),
-                &ctx,
-            )
-            .await;
-        assert!(!closed.is_error);
+        assert!(!updated.is_error);
+        let todos = get_todos(&ctx.tool_runtime, "todo-test-continuity");
+        assert_eq!(todos.len(), 1);
+        assert_eq!(todos[0].content, "Draft plan");
     }
 
     #[test]

@@ -286,7 +286,7 @@ fn system_prompt_for_turn(agent: &Agent, turn: u32) -> Option<String> {
 
     let plural = if incomplete == 1 { "" } else { "s" };
     let nudge = format!(
-        "\n\n[system reminder: You have {incomplete} incomplete task{plural} in your TodoWrite list. Keep the list current: exactly one unfinished item should be in_progress while you continue, mark finished items completed only after verification, and mark obsolete items cancelled instead of deleting them.]"
+        "\n\n[system reminder: You have {incomplete} incomplete task{plural} in your TodoWrite list. If the list is stale, revise it so it reflects the current work, but do not let bookkeeping delay progress.]"
     );
     match base_system {
         Some(system) if !system.is_empty() => Some(format!("{system}{nudge}")),

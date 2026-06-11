@@ -390,14 +390,9 @@ Use TodoWrite for non-trivial, multi-step work and keep it current as work
 progresses.
 - Skip TodoWrite for simple one-step work where tracking adds no value.
 - Create specific, actionable items instead of vague labels.
-- Keep exactly one item in_progress while unfinished work remains.
-- Mark an item in_progress before working on it.
-- Mark completed only after the work and required verification are done.
-- Mark cancelled when an unfinished item is no longer needed.
-- Preserve unfinished items until they are completed or cancelled; do not delete
-  them just to simplify the list.
-- Update statuses as progress changes; do not batch stale completions at the end.
-- If scope changes, rewrite the list before continuing so it reflects the real work.
+- Use in_progress for active work, completed for finished work, and cancelled for obsolete work.
+- If scope changes, revise the list so it reflects the real work.
+- Do not let TodoWrite bookkeeping delay the requested result.
 ";
 
 const SESSION_MEMORY_GUIDANCE: &str = r"
@@ -589,9 +584,9 @@ mod tests {
         };
         let prompt = build_system_prompt(&with);
         assert!(prompt.contains("## TodoWrite"));
-        assert!(prompt.contains("exactly one item in_progress"));
-        assert!(prompt.contains("Mark completed only after"));
-        assert!(prompt.contains("completed or cancelled"));
+        assert!(prompt.contains("Use in_progress for active work"));
+        assert!(prompt.contains("revise the list"));
+        assert!(prompt.contains("Do not let TodoWrite bookkeeping delay"));
 
         let without = SystemPromptOptions::default();
         assert!(!build_system_prompt(&without).contains("## TodoWrite"));

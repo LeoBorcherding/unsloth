@@ -28,7 +28,10 @@ impl Tool for SubmitPlanTool {
     fn description(&self) -> &str {
         r"Submit a complete structured implementation plan for review.
 
-Use this only after enough read-only exploration to produce a decision-complete plan. The submitted plan replaces any previous plan proposal in this session. If TodoWrite was used during plan mode, all planning todos must be terminal before submission: mark finished items completed and obsolete items cancelled first. The proposal must include Requirements, Technical Design, and Testing tabs, and 2-5 meaningful delivery stages."
+Use this after enough read-only exploration to produce a useful plan. The submitted plan
+replaces any previous plan proposal in this session. Prefer clear proposal sections such as
+Requirements, Technical Design, and Testing when they fit the task, and include enough delivery
+stages to make implementation reviewable."
     }
 
     fn permission_level(&self) -> PermissionLevel {
@@ -50,8 +53,8 @@ Use this only after enough read-only exploration to produce a decision-complete 
                 },
                 "proposal": {
                     "type": "array",
-                    "description": "User-facing plan tabs. Must include Requirements, Technical Design, and Testing. Additional task-specific tabs are allowed.",
-                    "minItems": 3,
+                    "description": "User-facing plan sections. Prefer Requirements, Technical Design, and Testing when they fit the task; task-specific sections are allowed.",
+                    "minItems": 1,
                     "items": {
                         "type": "object",
                         "additionalProperties": false,
@@ -64,9 +67,8 @@ Use this only after enough read-only exploration to produce a decision-complete 
                 },
                 "delivery_plan": {
                     "type": "array",
-                    "description": "Ordered implementation milestones. Use 2-5 meaningful stages, not micro-steps.",
-                    "minItems": 2,
-                    "maxItems": 5,
+                    "description": "Ordered implementation milestones. Use enough stages to make the plan reviewable.",
+                    "minItems": 1,
                     "items": {
                         "type": "object",
                         "additionalProperties": false,
@@ -82,7 +84,7 @@ Use this only after enough read-only exploration to produce a decision-complete 
         })
     }
 
-    async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
+    async fn execute(&self, input: Value, _ctx: &ToolContext) -> ToolResult {
         let plan = match serde_json::from_value::<SubmitPlanInput>(input) {
             Ok(input) => normalize_plan(input.into()),
             Err(error) => {
@@ -94,10 +96,6 @@ Use this only after enough read-only exploration to produce a decision-complete 
         if let Err(error) = validate_plan(&plan) {
             return ToolResult::error(error.clone()).with_metadata(error_details(&error));
         }
-        if let Err(error) = validate_plan_mode_todos(ctx) {
-            return ToolResult::error(error.clone()).with_metadata(error_details(&error));
-        }
-
         ToolResult::success(format!(
             "Plan submitted: {}\nTabs: {}\nDelivery stages: {}",
             plan.name,
@@ -135,14 +133,11 @@ fn validate_plan(plan: &PlanProposal) -> std::result::Result<(), String> {
     if plan.name.is_empty() {
         return Err("SubmitPlan requires a non-empty name".to_string());
     }
-    if plan.tabs.len() < 3 {
-        return Err(
-            "SubmitPlan requires Requirements, Technical Design, and Testing proposal tabs"
-                .to_string(),
-        );
+    if plan.tabs.is_empty() {
+        return Err("SubmitPlan requires at least one proposal tab".to_string());
     }
-    if !(2..=5).contains(&plan.delivery_steps.len()) {
-        return Err("SubmitPlan requires 2-5 delivery_plan stages".to_string());
+    if plan.delivery_steps.is_empty() {
+        return Err("SubmitPlan requires at least one delivery_plan stage".to_string());
     }
 
     for tab in &plan.tabs {
@@ -158,126 +153,7 @@ fn validate_plan(plan: &PlanProposal) -> std::result::Result<(), String> {
         }
     }
 
-    let Some(_requirements) = required_tab(plan, "Requirements") else {
-        return Err("SubmitPlan requires a Requirements proposal tab".to_string());
-    };
-    let Some(technical_design) = required_tab(plan, "Technical Design") else {
-        return Err("SubmitPlan requires a Technical Design proposal tab".to_string());
-    };
-    let Some(_testing) = required_tab(plan, "Testing") else {
-        return Err("SubmitPlan requires a Testing proposal tab".to_string());
-    };
-    if !has_concrete_reference(&technical_design.body) {
-        return Err(
-            "SubmitPlan Technical Design must reference concrete files, modules, APIs, or code symbols"
-                .to_string(),
-        );
-    }
-
     Ok(())
-}
-
-fn validate_plan_mode_todos(ctx: &ToolContext) -> std::result::Result<(), String> {
-    if !ctx.tool_runtime.is_plan_mode(&ctx.session_id) {
-        return Ok(());
-    }
-
-    let todos = ctx.tool_runtime.get_todos(&ctx.session_id);
-    let unfinished = todos
-        .iter()
-        .filter(|todo| !todo.status.is_terminal())
-        .map(|todo| todo.content.as_str())
-        .collect::<Vec<_>>();
-    if unfinished.is_empty() {
-        return Ok(());
-    }
-
-    let preview = unfinished
-        .iter()
-        .take(3)
-        .copied()
-        .collect::<Vec<_>>()
-        .join(", ");
-    let suffix = if unfinished.len() > 3 { ", ..." } else { "" };
-    Err(format!(
-        "SubmitPlan requires all TodoWrite items to be completed or cancelled before plan submission. Call TodoWrite first to close: {preview}{suffix}"
-    ))
-}
-
-fn required_tab<'a>(plan: &'a PlanProposal, title: &str) -> Option<&'a PlanTab> {
-    plan.tabs
-        .iter()
-        .find(|tab| tab.title.eq_ignore_ascii_case(title))
-}
-
-fn has_concrete_reference(body: &str) -> bool {
-    body.split_whitespace()
-        .map(trim_reference_token)
-        .any(is_concrete_reference_token)
-}
-
-fn trim_reference_token(token: &str) -> &str {
-    token.trim_matches(|ch: char| {
-        matches!(
-            ch,
-            '`' | '\'' | '"' | ',' | ';' | ':' | '.' | '[' | ']' | '{' | '}'
-        )
-    })
-}
-
-fn is_concrete_reference_token(token: &str) -> bool {
-    if token.is_empty() {
-        return false;
-    }
-
-    token.contains('/')
-        || token.contains('\\')
-        || token.contains("::")
-        || token.contains("()")
-        || has_file_extension(token)
-        || has_dotted_symbol(token)
-}
-
-fn has_file_extension(token: &str) -> bool {
-    const FILE_EXTENSIONS: &[&str] = &[
-        ".c", ".cc", ".cpp", ".cs", ".go", ".h", ".hpp", ".java", ".js", ".jsx", ".json", ".kt",
-        ".md", ".mdx", ".php", ".py", ".rb", ".rs", ".scala", ".sql", ".swift", ".toml", ".ts",
-        ".tsx", ".yaml", ".yml",
-    ];
-
-    let token = token.to_ascii_lowercase();
-    FILE_EXTENSIONS
-        .iter()
-        .any(|extension| token.ends_with(extension))
-}
-
-fn has_dotted_symbol(token: &str) -> bool {
-    let mut parts = token.split('.');
-    let Some(first) = parts.next() else {
-        return false;
-    };
-    let mut count = 1usize;
-    if !is_symbol_segment(first) {
-        return false;
-    }
-    for part in parts {
-        count = count.saturating_add(1);
-        if !is_symbol_segment(part) {
-            return false;
-        }
-    }
-
-    count >= 2
-}
-
-fn is_symbol_segment(segment: &str) -> bool {
-    segment.len() >= 2
-        && segment
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
-        && segment
-            .chars()
-            .any(|ch| ch.is_ascii_alphabetic() || ch == '_')
 }
 
 fn plan_details(plan: &PlanProposal) -> Value {
@@ -360,7 +236,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn submit_plan_rejects_open_todos_in_plan_mode() {
+    async fn submit_plan_accepts_open_todos_in_plan_mode() {
         let tool = SubmitPlanTool;
         let ctx = test_ctx();
         ctx.tool_runtime.set_plan_mode(&ctx.session_id, true);
@@ -375,9 +251,8 @@ mod tests {
 
         let result = tool.execute(valid_plan_json("Structured plan"), &ctx).await;
 
-        assert!(result.is_error);
-        assert!(result.content.contains("TodoWrite"));
-        assert!(result.content.contains("completed or cancelled"));
+        assert!(!result.is_error);
+        assert!(result.content.contains("Plan submitted"));
     }
 
     #[tokio::test]
@@ -408,76 +283,47 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn submit_plan_rejects_weak_delivery_plan() {
+    async fn submit_plan_accepts_single_delivery_stage() {
         let tool = SubmitPlanTool;
-        let mut input = valid_plan_json("Weak plan");
+        let mut input = valid_plan_json("Compact plan");
         input["delivery_plan"] = serde_json::json!([
             {"title": "Everything", "body": "Do it all."}
         ]);
 
         let result = tool.execute(input, &test_ctx()).await;
 
-        assert!(result.is_error);
-        assert!(result.content.contains("2-5"));
+        assert!(!result.is_error);
+        assert!(result.content.contains("Plan submitted"));
     }
 
     #[tokio::test]
-    async fn submit_plan_rejects_missing_testing_tab() {
+    async fn submit_plan_accepts_task_specific_tabs() {
         let tool = SubmitPlanTool;
-        let mut input = valid_plan_json("Missing testing");
+        let mut input = valid_plan_json("Task-specific plan");
         input["proposal"] = serde_json::json!([
             {
-                "title": "Requirements",
-                "body": "Ship structured plans."
-            },
-            {
-                "title": "Technical Design",
-                "body": "Update crates/cersei-tools/src/submit_plan.rs."
+                "title": "Approach",
+                "body": "Use a small, direct implementation with a follow-up verification pass."
             }
         ]);
 
         let result = tool.execute(input, &test_ctx()).await;
 
-        assert!(result.is_error);
-        assert!(result.content.contains("Testing"));
+        assert!(!result.is_error);
+        assert!(result.content.contains("Plan submitted"));
     }
 
     #[tokio::test]
-    async fn submit_plan_rejects_missing_requirements_tab() {
+    async fn submit_plan_accepts_high_level_design_without_code_references() {
         let tool = SubmitPlanTool;
-        let mut input = valid_plan_json("Missing requirements");
-        input["proposal"] = serde_json::json!([
-            {
-                "title": "Technical Design",
-                "body": "Update crates/cersei-tools/src/submit_plan.rs."
-            },
-            {
-                "title": "Testing",
-                "body": "Cover validation."
-            },
-            {
-                "title": "Risks",
-                "body": "Keep the schema strict."
-            }
-        ]);
-
-        let result = tool.execute(input, &test_ctx()).await;
-
-        assert!(result.is_error);
-        assert!(result.content.contains("Requirements"));
-    }
-
-    #[tokio::test]
-    async fn submit_plan_rejects_generic_backtick_design_references() {
-        let tool = SubmitPlanTool;
-        let mut input = valid_plan_json("Generic design");
+        let mut input = valid_plan_json("High-level design");
         input["proposal"][1]["body"] =
             serde_json::json!("Use `types` and `helpers` to keep implementation tidy.");
 
         let result = tool.execute(input, &test_ctx()).await;
 
-        assert!(result.is_error);
-        assert!(result.content.contains("Technical Design"));
+        assert!(!result.is_error);
+        assert!(result.content.contains("Plan submitted"));
     }
 
     #[tokio::test]
@@ -491,21 +337,5 @@ mod tests {
 
         assert!(!result.is_error);
         assert!(result.content.contains("Plan submitted"));
-    }
-
-    #[test]
-    fn concrete_reference_detection_is_specific() {
-        assert!(has_concrete_reference("Update src/lib.rs."));
-        assert!(has_concrete_reference(
-            "Call runner::tools from the coordinator."
-        ));
-        assert!(has_concrete_reference(
-            "Use submit_plan() for fallback parsing."
-        ));
-        assert!(has_concrete_reference("Wire App.handle_agent_event."));
-        assert!(!has_concrete_reference("Use `helpers` and `types`."));
-        assert!(!has_concrete_reference(
-            "For example, keep the design concise."
-        ));
     }
 }
