@@ -21,9 +21,11 @@ Allowed work:
 
 Workflow:
 1. Gather only the context needed to make a reliable plan. For repository changes, inspect the relevant local code, tests, docs, and existing patterns.
-2. If important information cannot be discovered, state the assumption you are making in the plan and choose the safest practical default.
-3. When ready, call SubmitPlan. Do not present the final plan as plain prose.
-4. If revising an existing plan, call SubmitPlan with one complete replacement plan, not a diff.
+2. Keep TodoWrite honest if you use it: preserve unfinished items until each is completed or cancelled, keep exactly one in_progress item while planning work remains, and never delete unfinished items to simplify the list.
+3. If important information cannot be discovered, state the assumption you are making in the plan and choose the safest practical default.
+4. Before SubmitPlan, close every TodoWrite item: completed for finished work, cancelled for obsolete work.
+5. When ready, call SubmitPlan. Do not present the final plan as plain prose.
+6. If revising an existing plan, call SubmitPlan with one complete replacement plan, not a diff.
 
 SubmitPlan requirements:
 - Include proposal tabs titled Requirements, Technical Design, and Testing.
@@ -59,7 +61,7 @@ impl PlanModeContract {
 
         match mode {
             SessionMode::Default => tool.use_scope() == ToolUseScope::AllModes,
-            SessionMode::Plan => self.plan_tool_visible(tool),
+            SessionMode::Plan => Self::plan_tool_visible(tool),
         }
     }
 
@@ -100,7 +102,6 @@ impl PlanModeContract {
     /// Returns the next stop action required by the plan-mode contract.
     #[must_use]
     pub(crate) fn stop_action(
-        self,
         agent: &Agent,
         tool_calls: &[ToolCallRecord],
     ) -> Option<PlanModeStopAction> {
@@ -121,7 +122,6 @@ impl PlanModeContract {
     /// Returns the action required after a model-origin tool batch.
     #[must_use]
     pub(crate) fn after_tool_use_action(
-        self,
         agent: &Agent,
         tool_calls: &[ToolCallRecord],
     ) -> Option<PlanModeStopAction> {
@@ -139,7 +139,7 @@ impl PlanModeContract {
         None
     }
 
-    fn plan_tool_visible(self, tool: &dyn Tool) -> bool {
+    fn plan_tool_visible(tool: &dyn Tool) -> bool {
         if matches!(
             tool.name(),
             cersei_tools::tool_names::ENTER_PLAN_MODE | cersei_tools::tool_names::EXIT_PLAN_MODE
@@ -167,7 +167,7 @@ impl PlanModeNudge {
     pub(crate) const fn system_message(self) -> &'static str {
         match self {
             Self::Submit => {
-                "[system] Plan Mode: you stopped without calling SubmitPlan. Call SubmitPlan with Requirements, Technical Design, and Testing tabs and 2-5 delivery_plan stages. If information is undiscoverable, include explicit assumptions in the plan instead of asking the user."
+                "[system] Plan Mode: you stopped without calling SubmitPlan. If you used TodoWrite, first close every todo as completed or cancelled. Then call SubmitPlan with Requirements, Technical Design, and Testing tabs and 2-5 delivery_plan stages. If information is undiscoverable, include explicit assumptions in the plan instead of asking the user."
             }
         }
     }
@@ -212,6 +212,8 @@ fn agent_has_submit_plan(agent: &Agent) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unnecessary_literal_bound)]
+
     use super::*;
     use async_trait::async_trait;
     use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
@@ -438,13 +440,13 @@ mod tests {
         let agent = plan_agent();
         let tool_calls = vec![tool_call(cersei_tools::tool_names::READ, false)];
 
-        let action = PlanModeContract::new().stop_action(&agent, &tool_calls);
+        let action = PlanModeContract::stop_action(&agent, &tool_calls);
         assert_eq!(
             action,
             Some(PlanModeStopAction::Continue(PlanModeNudge::Submit))
         );
 
-        let action = PlanModeContract::new().stop_action(&agent, &tool_calls);
+        let action = PlanModeContract::stop_action(&agent, &tool_calls);
         assert_eq!(
             action,
             Some(PlanModeStopAction::Continue(PlanModeNudge::Submit))
@@ -458,7 +460,7 @@ mod tests {
             .map(|_| tool_call(cersei_tools::tool_names::READ, false))
             .collect::<Vec<_>>();
 
-        let action = PlanModeContract::new().after_tool_use_action(&agent, &tool_calls);
+        let action = PlanModeContract::after_tool_use_action(&agent, &tool_calls);
         assert_eq!(action, None);
     }
 
@@ -467,7 +469,7 @@ mod tests {
         let agent = plan_agent();
         let tool_calls = vec![tool_call(cersei_tools::tool_names::SUBMIT_PLAN, false)];
 
-        let action = PlanModeContract::new().stop_action(&agent, &tool_calls);
+        let action = PlanModeContract::stop_action(&agent, &tool_calls);
 
         assert_eq!(action, Some(PlanModeStopAction::Break));
     }
@@ -477,7 +479,7 @@ mod tests {
         let agent = plan_agent();
         let tool_calls = vec![tool_call(cersei_tools::tool_names::SUBMIT_PLAN, false)];
 
-        let action = PlanModeContract::new().after_tool_use_action(&agent, &tool_calls);
+        let action = PlanModeContract::after_tool_use_action(&agent, &tool_calls);
 
         assert_eq!(action, Some(PlanModeStopAction::Break));
     }

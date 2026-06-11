@@ -82,52 +82,8 @@ async fn bench_tool(
     }
 }
 
-async fn bench_claude_cli(prompt: &str, iters: u32) -> Option<BenchResult> {
-    let claude_path = which::which("claude").ok()?;
-
-    let mut total = Duration::ZERO;
-    let mut min = Duration::MAX;
-    let mut max = Duration::ZERO;
-
-    // Warmup
-    let _ = tokio::process::Command::new(&claude_path)
-        .args(["--print", "--max-turns", "1", "-p", prompt])
-        .output()
-        .await;
-
-    for _ in 0..iters {
-        let start = Instant::now();
-        let output = tokio::process::Command::new(&claude_path)
-            .args(["--print", "--max-turns", "1", "-p", prompt])
-            .output()
-            .await;
-        let elapsed = start.elapsed();
-
-        match output {
-            Ok(o) if o.status.success() => {
-                total += elapsed;
-                min = min.min(elapsed);
-                max = max.max(elapsed);
-            }
-            _ => {
-                eprintln!("  external CLI failed, skipping...");
-                return None;
-            }
-        }
-    }
-
-    Some(BenchResult {
-        name: "claude-cli".into(),
-        total,
-        min,
-        max,
-        iters,
-    })
-}
-
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let working_dir = std::env::current_dir()?;
     let tmp = tempfile::tempdir()?;
 
     // Create a test file for read/edit benchmarks
@@ -138,8 +94,8 @@ async fn main() -> anyhow::Result<()> {
 
     // Create some .rs files for glob/grep
     for i in 0..20 {
-        let f = tmp.path().join(format!("mod_{}.rs", i));
-        std::fs::write(&f, format!("// module {}\nfn func_{}() {{}}\n", i, i))?;
+        let f = tmp.path().join(format!("mod_{i}.rs"));
+        std::fs::write(&f, format!("// module {i}\nfn func_{i}() {{}}\n"))?;
     }
 
     // Build tool context
@@ -165,14 +121,8 @@ async fn main() -> anyhow::Result<()> {
     println!("╔══════════════════════════════════════════════════════════════╗");
     println!("║           Cersei SDK — Tool I/O Benchmark                   ║");
     println!("╠══════════════════════════════════════════════════════════════╣");
-    println!(
-        "║  {} iterations per test, --release recommended              ║",
-        ITERATIONS
-    );
-    println!(
-        "║  Working dir: {}║",
-        format!("{:<42}", tmp.path().display())
-    );
+    println!("║  {ITERATIONS} iterations per test, --release recommended              ║");
+    println!("║  Working dir: {:<42}║", tmp.path().display());
     println!("╚══════════════════════════════════════════════════════════════╝\n");
 
     let mut results: Vec<BenchResult> = Vec::new();
@@ -387,13 +337,13 @@ async fn main() -> anyhow::Result<()> {
             "  std::fs::read  {:.3}ms  vs  Cersei Read  {:.3}ms  (overhead: {:.3}ms)",
             std_read.as_secs_f64() * 1000.0,
             results[0].avg().as_secs_f64() * 1000.0,
-            (results[0].avg() - std_read).as_secs_f64() * 1000.0,
+            results[0].avg().saturating_sub(std_read).as_secs_f64() * 1000.0,
         );
         println!(
             "  std::fs::write {:.3}ms  vs  Cersei Write {:.3}ms  (overhead: {:.3}ms)",
             std_write.as_secs_f64() * 1000.0,
             results[1].avg().as_secs_f64() * 1000.0,
-            (results[1].avg() - std_write).as_secs_f64() * 1000.0,
+            results[1].avg().saturating_sub(std_write).as_secs_f64() * 1000.0,
         );
     }
 

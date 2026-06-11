@@ -22,7 +22,7 @@ impl PlanStopState {
         event_tx: &mpsc::Sender<AgentEvent>,
         guidance: &mut GuidanceQueue,
     ) -> Option<StopDecision> {
-        match PlanModeContract::new().stop_action(agent, tool_calls)? {
+        match PlanModeContract::stop_action(agent, tool_calls)? {
             PlanModeStopAction::Break => Some(StopDecision::Break),
             PlanModeStopAction::Continue(nudge) => {
                 guidance.push_plan_nudge(nudge);
@@ -32,13 +32,14 @@ impl PlanStopState {
         }
     }
 
+    #[allow(clippy::unused_self)]
     pub(super) fn handle_after_tool_use(
         &mut self,
         agent: &Agent,
         tool_calls: &[ToolCallRecord],
         guidance: &mut GuidanceQueue,
     ) -> Option<StopDecision> {
-        match PlanModeContract::new().after_tool_use_action(agent, tool_calls)? {
+        match PlanModeContract::after_tool_use_action(agent, tool_calls)? {
             PlanModeStopAction::Break => Some(StopDecision::Break),
             PlanModeStopAction::Continue(nudge) => {
                 guidance.push_plan_nudge(nudge);
@@ -50,6 +51,8 @@ impl PlanStopState {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unnecessary_literal_bound)]
+
     use super::*;
     use async_trait::async_trait;
     use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
@@ -109,7 +112,7 @@ mod tests {
     #[tokio::test]
     async fn plan_mode_nudges_submit_plan_on_model_stop_without_submit_plan() {
         let agent = plan_agent();
-        let mut state = PlanStopState::default();
+        let mut state = PlanStopState;
         let mut guidance = GuidanceQueue::new();
         let tool_calls = vec![tool_call(cersei_tools::tool_names::READ, false)];
         let (event_tx, _event_rx) = mpsc::channel(8);
@@ -139,7 +142,7 @@ mod tests {
     #[tokio::test]
     async fn plan_mode_breaks_after_successful_submit_plan() {
         let agent = plan_agent();
-        let mut state = PlanStopState::default();
+        let mut state = PlanStopState;
         let mut guidance = GuidanceQueue::new();
         let tool_calls = vec![tool_call(cersei_tools::tool_names::SUBMIT_PLAN, false)];
         let (event_tx, _event_rx) = mpsc::channel(8);
@@ -155,7 +158,7 @@ mod tests {
     #[test]
     fn plan_mode_breaks_after_successful_submit_plan_tool_use() {
         let agent = plan_agent();
-        let mut state = PlanStopState::default();
+        let mut state = PlanStopState;
         let mut guidance = GuidanceQueue::new();
         let tool_calls = vec![tool_call(cersei_tools::tool_names::SUBMIT_PLAN, false)];
 
@@ -167,7 +170,7 @@ mod tests {
     #[test]
     fn plan_mode_does_not_nudge_after_tool_activity() {
         let agent = plan_agent();
-        let mut state = PlanStopState::default();
+        let mut state = PlanStopState;
         let mut guidance = GuidanceQueue::new();
         let tool_calls = (0..30)
             .map(|_| tool_call(cersei_tools::tool_names::READ, false))

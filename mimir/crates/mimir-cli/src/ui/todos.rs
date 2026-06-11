@@ -92,9 +92,10 @@ fn todo_line(connector: &str, index: usize, todo: &TodoItem) -> Line<'static> {
                 .add_modifier(Modifier::BOLD),
         ),
         TodoStatus::Pending => ("○", Style::default().fg(SUBTLE_TEXT).bg(APP_BG)),
+        TodoStatus::Cancelled => ("⊘", Style::default().fg(MUTED_TEXT).bg(APP_BG)),
     };
     let text_style = match todo.status {
-        TodoStatus::Completed => Style::default().fg(MUTED_TEXT).bg(APP_BG),
+        TodoStatus::Completed | TodoStatus::Cancelled => Style::default().fg(MUTED_TEXT).bg(APP_BG),
         TodoStatus::InProgress => Style::default().fg(TEXT).bg(APP_BG),
         TodoStatus::Pending => Style::default().fg(SUBTLE_TEXT).bg(APP_BG),
     };
@@ -139,9 +140,10 @@ fn visible_rows(items: &[TodoItem], row_capacity: usize) -> Vec<TodoRow<'_>> {
 
     let item_capacity = row_capacity.saturating_sub(1);
     let mut selected = Vec::new();
-    push_matching(items, &TodoStatus::InProgress, item_capacity, &mut selected);
-    push_matching(items, &TodoStatus::Pending, item_capacity, &mut selected);
-    push_matching(items, &TodoStatus::Completed, item_capacity, &mut selected);
+    push_matching(items, TodoStatus::InProgress, item_capacity, &mut selected);
+    push_matching(items, TodoStatus::Pending, item_capacity, &mut selected);
+    push_matching(items, TodoStatus::Completed, item_capacity, &mut selected);
+    push_matching(items, TodoStatus::Cancelled, item_capacity, &mut selected);
 
     let mut rows = selected
         .iter()
@@ -160,7 +162,7 @@ fn visible_rows(items: &[TodoItem], row_capacity: usize) -> Vec<TodoRow<'_>> {
 
 fn push_matching(
     items: &[TodoItem],
-    status: &TodoStatus,
+    status: TodoStatus,
     item_capacity: usize,
     selected: &mut Vec<usize>,
 ) {
@@ -172,7 +174,7 @@ fn push_matching(
         if selected.len() >= item_capacity {
             break;
         }
-        if todo.status == *status && !selected.contains(&index) {
+        if todo.status == status && !selected.contains(&index) {
             selected.push(index);
         }
     }

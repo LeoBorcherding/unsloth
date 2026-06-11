@@ -499,7 +499,7 @@ impl ToolRuntimeState {
 
 // ─── Built-in tool sets ──────────────────────────────────────────────────────
 
-/// All built-in tools (36 tools).
+/// All built-in tools (34 tools).
 #[must_use]
 pub fn all() -> Vec<Box<dyn Tool>> {
     let mut tools: Vec<Box<dyn Tool>> = Vec::new();

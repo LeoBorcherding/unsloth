@@ -6,6 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::convert::Infallible;
+use std::fmt::Write as _;
 use std::str::FromStr;
 
 // ─── Dynamic boundary marker ────────────────────────────────────────────────
@@ -27,6 +28,7 @@ pub enum OutputStyle {
 }
 
 impl OutputStyle {
+    #[must_use]
     pub fn prompt_suffix(self) -> Option<&'static str> {
         match self {
             Self::Explanatory => Some(
@@ -75,6 +77,7 @@ pub enum SystemPromptPrefix {
 }
 
 impl SystemPromptPrefix {
+    #[must_use]
     pub fn detect(is_non_interactive: bool, has_append_system_prompt: bool) -> Self {
         if is_non_interactive {
             if has_append_system_prompt {
@@ -85,6 +88,7 @@ impl SystemPromptPrefix {
         Self::Interactive
     }
 
+    #[must_use]
     pub fn attribution_text(self) -> &'static str {
         match self {
             Self::Interactive => "You are Mimir, a coding agent running inside a terminal UI.",
@@ -109,6 +113,7 @@ pub struct GitSnapshot {
 // ─── Build options ──────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Default)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct SystemPromptOptions {
     // ── Existing fields ──
     pub prefix: Option<SystemPromptPrefix>,
@@ -134,7 +139,7 @@ pub struct SystemPromptOptions {
     pub has_auto_compact: bool,
     /// Pre-computed git repository snapshot.
     pub git_status: Option<GitSnapshot>,
-    /// Per-MCP-server instructions: (server_name, instructions).
+    /// Per-MCP-server instructions: (`server_name`, `instructions`).
     pub mcp_instructions: Vec<(String, String)>,
     /// Preferred response language (e.g., "Japanese").
     pub language: Option<String>,
@@ -142,6 +147,7 @@ pub struct SystemPromptOptions {
 
 // ─── Main assembly ──────────────────────────────────────────────────────────
 
+#[must_use]
 pub fn build_system_prompt(opts: &SystemPromptOptions) -> String {
     if let Some(prompt) = replacement_prompt(opts) {
         return prompt;
@@ -162,7 +168,7 @@ fn replacement_prompt(opts: &SystemPromptOptions) -> Option<String> {
     if opts.replace_system_prompt {
         opts.custom_system_prompt
             .as_ref()
-            .map(|custom| format!("{}\n\n{}", custom, SYSTEM_PROMPT_DYNAMIC_BOUNDARY))
+            .map(|custom| format!("{custom}\n\n{SYSTEM_PROMPT_DYNAMIC_BOUNDARY}"))
     } else {
         None
     }
@@ -188,7 +194,7 @@ fn push_cached_sections(
         .filter(|s| !s.trim().is_empty())
         .or_else(|| opts.output_style.prompt_suffix())
     {
-        parts.push(format!("\n## Output Style\n{}", style_text));
+        parts.push(format!("\n## Output Style\n{style_text}"));
     }
 
     if opts.coordinator_mode {
@@ -207,6 +213,10 @@ fn push_cached_sections(
         parts.push(SESSION_SKILLS_GUIDANCE.to_string());
     }
 
+    if opts.tools_available.iter().any(|t| t == "TodoWrite") {
+        parts.push(TODO_WRITE_GUIDANCE.to_string());
+    }
+
     if opts.has_memory {
         parts.push(SESSION_MEMORY_GUIDANCE.to_string());
     }
@@ -223,19 +233,18 @@ fn push_cached_sections(
 
     if let Some(custom) = &opts.custom_system_prompt {
         parts.push(format!(
-            "\n<custom_instructions>\n{}\n</custom_instructions>",
-            custom
+            "\n<custom_instructions>\n{custom}\n</custom_instructions>"
         ));
     }
 
     for (tag, content) in &opts.extra_cached_sections {
-        parts.push(format!("\n<{}>\n{}\n</{}>", tag, content, tag));
+        parts.push(format!("\n<{tag}>\n{content}\n</{tag}>"));
     }
 }
 
 fn push_dynamic_sections(parts: &mut Vec<String>, opts: &SystemPromptOptions) {
     if let Some(cwd) = &opts.working_directory {
-        parts.push(format!("\n<working_directory>{}</working_directory>", cwd));
+        parts.push(format!("\n<working_directory>{cwd}</working_directory>"));
     }
 
     if let Some(git) = &opts.git_status {
@@ -249,36 +258,36 @@ fn push_dynamic_sections(parts: &mut Vec<String>, opts: &SystemPromptOptions) {
     if !opts.mcp_instructions.is_empty() {
         let mut mcp_section = String::from("\n<mcp_instructions>");
         for (name, instructions) in &opts.mcp_instructions {
-            mcp_section.push_str(&format!("\n## {}\n{}", name, instructions));
+            let _ = write!(mcp_section, "\n## {name}\n{instructions}");
         }
         mcp_section.push_str("\n</mcp_instructions>");
         parts.push(mcp_section);
     }
 
     for (tag, content) in &opts.extra_dynamic_sections {
-        parts.push(format!("\n<{}>\n{}\n</{}>", tag, content, tag));
+        parts.push(format!("\n<{tag}>\n{content}\n</{tag}>"));
     }
 
     if let Some(append) = &opts.append_system_prompt {
-        parts.push(format!("\n{}", append));
+        parts.push(format!("\n{append}"));
     }
 }
 
 fn git_status_section(git: &GitSnapshot) -> String {
     let mut git_section = format!("\n<git_status>\nBranch: {}", git.branch);
     if let Some(user) = &git.user {
-        git_section.push_str(&format!("\nUser: {}", user));
+        let _ = write!(git_section, "\nUser: {user}");
     }
     if !git.status_lines.is_empty() {
         git_section.push_str("\nStatus:");
         for line in &git.status_lines {
-            git_section.push_str(&format!("\n  {}", line));
+            let _ = write!(git_section, "\n  {line}");
         }
     }
     if !git.recent_commits.is_empty() {
         git_section.push_str("\nRecent commits:");
         for commit in &git.recent_commits {
-            git_section.push_str(&format!("\n  {}", commit));
+            let _ = write!(git_section, "\n  {commit}");
         }
     }
     git_section.push_str("\n</git_status>");
@@ -287,7 +296,7 @@ fn git_status_section(git: &GitSnapshot) -> String {
 
 // ─── Static sections ────────────────────────────────────────────────────────
 
-const CORE_CAPABILITIES: &str = r#"
+const CORE_CAPABILITIES: &str = r"
 ## Working Style
 
 You help with software engineering tasks in the user's current workspace.
@@ -296,9 +305,9 @@ You help with software engineering tasks in the user's current workspace.
 - Keep behavior, ownership boundaries, and existing style intact unless the task requires otherwise.
 - Keep going until the requested task is complete or blocked.
 - Verify with focused checks when practical.
-"#;
+";
 
-const TOOL_USE_GUIDELINES: &str = r#"
+const TOOL_USE_GUIDELINES: &str = r"
 ## Tool Use
 
 Use the available tools to inspect and change the workspace instead of guessing.
@@ -306,56 +315,56 @@ Parallelize independent inspection when useful. Avoid spending tokens describing
 tool capabilities that are already provided by tool schemas.
 When a needed next step requires a tool, call the tool in the same turn after
 any brief preamble instead of ending with an intention to do it.
-"#;
+";
 
-const ACTIONS_SECTION: &str = r#"
+const ACTIONS_SECTION: &str = r"
 ## Executing actions with care
 
 Match actions to the user's request. For hard-to-reverse, destructive, or
 externally visible actions, ask first unless the user already gave clear scope.
-"#;
+";
 
-const SAFETY_GUIDELINES: &str = r#"
+const SAFETY_GUIDELINES: &str = r"
 ## Safety guidelines
 
 - Do not delete files without explicit confirmation.
 - Do not modify shell/profile/git configuration unless directly requested.
 - Do not commit secrets, credentials, or API keys.
-"#;
+";
 
-const SECURITY_SECTION: &str = r#"
+const SECURITY_SECTION: &str = r"
 ## Security
 
 Help with defensive, educational, or explicitly authorized security work. Do not
 assist with malware, unauthorized access, denial of service, or destructive
 security activity.
-"#;
+";
 
-const OUTPUT_EFFICIENCY: &str = r#"
+const OUTPUT_EFFICIENCY: &str = r"
 ## Output efficiency
 
 Be direct. Lead with the result or action, then give only the context needed to
 make the work understandable. Keep status updates short.
-"#;
+";
 
-const SUMMARIZE_TOOL_RESULTS: &str = r#"
+const SUMMARIZE_TOOL_RESULTS: &str = r"
 ## Tool results
 
 If a tool result contains facts needed later, restate those facts briefly in your
 response so they survive context cleanup.
-"#;
+";
 
-const COORDINATOR_SECTION: &str = r#"
+const COORDINATOR_SECTION: &str = r"
 ## Coordinator Mode
 
 You are operating as an orchestrator. Spawn parallel worker agents using the Agent tool.
 Each worker prompt must be fully self-contained. Synthesize findings before delegating
 follow-up work. Use TaskCreate/TaskUpdate to track parallel work.
-"#;
+";
 
 // ─── Conditional sections ───────────────────────────────────────────────────
 
-const SESSION_AGENT_GUIDANCE: &str = r#"
+const SESSION_AGENT_GUIDANCE: &str = r"
 ## Sub-agents
 
 Use the Agent tool for complex multi-step tasks that benefit from parallel work or
@@ -364,32 +373,49 @@ deep research. Each sub-agent runs independently with its own context window.
 - Provide each agent with a complete, self-contained prompt
 - The agent's output is not visible to the user — summarize results yourself
 - Use TaskCreate/TaskUpdate to track background work
-"#;
+";
 
-const SESSION_SKILLS_GUIDANCE: &str = r#"
+const SESSION_SKILLS_GUIDANCE: &str = r"
 ## Skills
 
 /<skill-name> (e.g., /commit) invokes a skill — a reusable prompt template.
 Skills are loaded from .mimir/commands/*.md, .mimir/skills/*/SKILL.md, or bundled.
 Use the Skill tool to execute them. Only use skills that are listed as available.
-"#;
+";
 
-const SESSION_MEMORY_GUIDANCE: &str = r#"
+const TODO_WRITE_GUIDANCE: &str = r"
+## TodoWrite
+
+Use TodoWrite for non-trivial, multi-step work and keep it current as work
+progresses.
+- Skip TodoWrite for simple one-step work where tracking adds no value.
+- Create specific, actionable items instead of vague labels.
+- Keep exactly one item in_progress while unfinished work remains.
+- Mark an item in_progress before working on it.
+- Mark completed only after the work and required verification are done.
+- Mark cancelled when an unfinished item is no longer needed.
+- Preserve unfinished items until they are completed or cancelled; do not delete
+  them just to simplify the list.
+- Update statuses as progress changes; do not batch stale completions at the end.
+- If scope changes, rewrite the list before continuing so it reflects the real work.
+";
+
+const SESSION_MEMORY_GUIDANCE: &str = r"
 ## Persistent memory
 
 Persistent memory or instructions may be injected into your context. Treat them
 as useful but possibly stale; when they conflict with current workspace evidence,
 trust what you observe now.
-"#;
+";
 
-const FUNCTION_RESULT_CLEARING: &str = r#"
+const FUNCTION_RESULT_CLEARING: &str = r"
 ## Context management
 
 Old tool results will be automatically summarized to free context space when the
 conversation grows long. The most recent results are always kept. Write down any
 important information from tool results in your response text — the originals may
 be cleared in future turns.
-"#;
+";
 
 // ─── Tests ──────────────────────────────────────────────────────────────────
 
@@ -553,6 +579,22 @@ mod tests {
 
         let without = SystemPromptOptions::default();
         assert!(!build_system_prompt(&without).contains("/<skill-name>"));
+    }
+
+    #[test]
+    fn test_todowrite_guidance_conditional() {
+        let with = SystemPromptOptions {
+            tools_available: vec!["TodoWrite".into()],
+            ..Default::default()
+        };
+        let prompt = build_system_prompt(&with);
+        assert!(prompt.contains("## TodoWrite"));
+        assert!(prompt.contains("exactly one item in_progress"));
+        assert!(prompt.contains("Mark completed only after"));
+        assert!(prompt.contains("completed or cancelled"));
+
+        let without = SystemPromptOptions::default();
+        assert!(!build_system_prompt(&without).contains("## TodoWrite"));
     }
 
     #[test]

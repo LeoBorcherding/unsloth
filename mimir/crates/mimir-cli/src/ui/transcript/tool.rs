@@ -637,11 +637,14 @@ fn file_search_lead(tool: &ToolCall) -> Option<String> {
 
 fn todo_inline_summary(tool: &ToolCall) -> Option<String> {
     let todos = tool.input.todos.as_deref()?;
-    if let Some(todo) = first_todo_with_status(todos, &TodoStatus::InProgress) {
+    if let Some(todo) = first_todo_with_status(todos, TodoStatus::InProgress) {
         return Some(format!("→ {}", todo.content));
     }
-    if let Some(todo) = first_todo_with_status(todos, &TodoStatus::Pending) {
+    if let Some(todo) = first_todo_with_status(todos, TodoStatus::Pending) {
         return Some(format!("○ {}", todo.content));
+    }
+    if let Some(todo) = first_todo_with_status(todos, TodoStatus::Cancelled) {
+        return Some(format!("⊘ {}", todo.content));
     }
     todos.last().map(|todo| format!("✓ {}", todo.content))
 }
@@ -665,11 +668,17 @@ fn todo_status_text(tool: &ToolCall) -> Option<String> {
     if todos.iter().any(|todo| todo.status == TodoStatus::Pending) {
         return Some("○ pending".to_string());
     }
+    if todos
+        .iter()
+        .all(|todo| todo.status == TodoStatus::Cancelled)
+    {
+        return Some("⊘ cancelled".to_string());
+    }
     (!todos.is_empty()).then(|| "✓ completed".to_string())
 }
 
-fn first_todo_with_status<'a>(todos: &'a [TodoItem], status: &TodoStatus) -> Option<&'a TodoItem> {
-    todos.iter().find(|todo| &todo.status == status)
+fn first_todo_with_status(todos: &[TodoItem], status: TodoStatus) -> Option<&TodoItem> {
+    todos.iter().find(|todo| todo.status == status)
 }
 
 fn is_glob_tool(name: &str) -> bool {

@@ -277,7 +277,7 @@ fn system_prompt_for_turn(agent: &Agent, turn: u32) -> Option<String> {
         .tool_runtime
         .get_todos(session_id)
         .iter()
-        .filter(|todo| todo.status != cersei_tools::todo_write::TodoStatus::Completed)
+        .filter(|todo| !todo.status.is_terminal())
         .count();
 
     if incomplete == 0 {
@@ -286,7 +286,7 @@ fn system_prompt_for_turn(agent: &Agent, turn: u32) -> Option<String> {
 
     let plural = if incomplete == 1 { "" } else { "s" };
     let nudge = format!(
-        "\n\n[system reminder: You have {incomplete} incomplete task{plural} in your TodoWrite list. Make sure to complete all tasks before ending your response. Use tools to make progress on each task.]"
+        "\n\n[system reminder: You have {incomplete} incomplete task{plural} in your TodoWrite list. Keep the list current: exactly one unfinished item should be in_progress while you continue, mark finished items completed only after verification, and mark obsolete items cancelled instead of deleting them.]"
     );
     match base_system {
         Some(system) if !system.is_empty() => Some(format!("{system}{nudge}")),

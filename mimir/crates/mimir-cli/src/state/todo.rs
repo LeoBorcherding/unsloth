@@ -49,7 +49,10 @@ impl TodoState {
     }
 
     pub fn incomplete_count(&self) -> usize {
-        self.total_count().saturating_sub(self.completed_count())
+        self.items
+            .iter()
+            .filter(|todo| !todo.status.is_terminal())
+            .count()
     }
 
     pub fn visible_height(&self, max_height: u16) -> u16 {
@@ -80,9 +83,10 @@ mod tests {
             todo("A", TodoStatus::Completed),
             todo("B", TodoStatus::InProgress),
             todo("C", TodoStatus::Pending),
+            todo("D", TodoStatus::Cancelled),
         ]);
 
-        assert_eq!(state.total_count(), 3);
+        assert_eq!(state.total_count(), 4);
         assert_eq!(state.completed_count(), 1);
         assert_eq!(state.incomplete_count(), 2);
     }

@@ -18,6 +18,7 @@ pub trait Hook: Send + Sync {
     async fn on_event(&self, ctx: &HookContext) -> HookAction;
 
     /// Optional name for logging/debugging.
+    #[allow(clippy::unnecessary_literal_bound)]
     fn name(&self) -> &str {
         "unnamed-hook"
     }
@@ -56,6 +57,7 @@ pub struct HookContext {
 }
 
 impl HookContext {
+    #[must_use]
     pub fn cumulative_cost_usd(&self) -> f64 {
         self.cumulative_cost_usd
     }
@@ -67,9 +69,9 @@ impl HookContext {
 pub enum HookAction {
     /// Continue normally.
     Continue,
-    /// Block the operation (PreToolUse only). Includes reason.
+    /// Block the operation (`PreToolUse` only). Includes reason.
     Block(String),
-    /// Replace the tool input with modified data (PreToolUse only).
+    /// Replace the tool input with modified data (`PreToolUse` only).
     ModifyInput(Value),
 }
 
@@ -138,10 +140,10 @@ impl Hook for ShellHook {
 
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stdout = String::from_utf8_lossy(&output.stdout);
-        let body = if !stderr.trim().is_empty() {
-            stderr.to_string()
-        } else {
+        let body = if stderr.trim().is_empty() {
             stdout.to_string()
+        } else {
+            stderr.to_string()
         };
 
         if self.blocking {
@@ -160,9 +162,8 @@ pub async fn run_hooks(hooks: &[std::sync::Arc<dyn Hook>], ctx: &HookContext) ->
     for hook in hooks {
         if hook.events().contains(&ctx.event) {
             let action = hook.on_event(ctx).await;
-            match &action {
-                HookAction::Continue => continue,
-                _ => return action,
+            if !matches!(action, HookAction::Continue) {
+                return action;
             }
         }
     }

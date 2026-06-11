@@ -1,10 +1,12 @@
-//! SubmitPlan tool: structured implementation plan proposal.
+//! `SubmitPlan` tool: structured implementation plan proposal.
 
-use super::*;
+use crate::{PermissionLevel, Tool, ToolContext, ToolResult, ToolUseScope};
+use async_trait::async_trait;
 use cersei_types::{PlanDeliveryStage, PlanProposal, PlanTab};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
-/// Model-facing SubmitPlan input.
+/// Model-facing `SubmitPlan` input.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct SubmitPlanInput {
     pub name: String,
@@ -22,8 +24,11 @@ impl Tool for SubmitPlanTool {
         crate::tool_names::SUBMIT_PLAN
     }
 
+    #[allow(clippy::unnecessary_literal_bound)]
     fn description(&self) -> &str {
-        "Submit a complete structured implementation plan with proposal tabs and 2-5 delivery stages."
+        r"Submit a complete structured implementation plan for review.
+
+Use this only after enough read-only exploration to produce a decision-complete plan. The submitted plan replaces any previous plan proposal in this session. If TodoWrite was used during plan mode, all planning todos must be terminal before submission: mark finished items completed and obsolete items cancelled first. The proposal must include Requirements, Technical Design, and Testing tabs, and 2-5 meaningful delivery stages."
     }
 
     fn permission_level(&self) -> PermissionLevel {
@@ -77,7 +82,7 @@ impl Tool for SubmitPlanTool {
         })
     }
 
-    async fn execute(&self, input: Value, _ctx: &ToolContext) -> ToolResult {
+    async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
         let plan = match serde_json::from_value::<SubmitPlanInput>(input) {
             Ok(input) => normalize_plan(input.into()),
             Err(error) => {
@@ -87,6 +92,9 @@ impl Tool for SubmitPlanTool {
         };
 
         if let Err(error) = validate_plan(&plan) {
+            return ToolResult::error(error.clone()).with_metadata(error_details(&error));
+        }
+        if let Err(error) = validate_plan_mode_todos(ctx) {
             return ToolResult::error(error.clone()).with_metadata(error_details(&error));
         }
 
@@ -167,6 +175,33 @@ fn validate_plan(plan: &PlanProposal) -> std::result::Result<(), String> {
     }
 
     Ok(())
+}
+
+fn validate_plan_mode_todos(ctx: &ToolContext) -> std::result::Result<(), String> {
+    if !ctx.tool_runtime.is_plan_mode(&ctx.session_id) {
+        return Ok(());
+    }
+
+    let todos = ctx.tool_runtime.get_todos(&ctx.session_id);
+    let unfinished = todos
+        .iter()
+        .filter(|todo| !todo.status.is_terminal())
+        .map(|todo| todo.content.as_str())
+        .collect::<Vec<_>>();
+    if unfinished.is_empty() {
+        return Ok(());
+    }
+
+    let preview = unfinished
+        .iter()
+        .take(3)
+        .copied()
+        .collect::<Vec<_>>()
+        .join(", ");
+    let suffix = if unfinished.len() > 3 { ", ..." } else { "" };
+    Err(format!(
+        "SubmitPlan requires all TodoWrite items to be completed or cancelled before plan submission. Call TodoWrite first to close: {preview}{suffix}"
+    ))
 }
 
 fn required_tab<'a>(plan: &'a PlanProposal, title: &str) -> Option<&'a PlanTab> {
@@ -322,6 +357,54 @@ mod tests {
         assert!(metadata["plan"].get("delivery_plan").is_none());
         assert_eq!(metadata["proposal_tabs"], 3);
         assert_eq!(metadata["delivery_stages"], 2);
+    }
+
+    #[tokio::test]
+    async fn submit_plan_rejects_open_todos_in_plan_mode() {
+        let tool = SubmitPlanTool;
+        let ctx = test_ctx();
+        ctx.tool_runtime.set_plan_mode(&ctx.session_id, true);
+        ctx.tool_runtime.set_todos(
+            &ctx.session_id,
+            vec![crate::todo_write::TodoItem {
+                content: "Draft plan".to_string(),
+                status: crate::todo_write::TodoStatus::InProgress,
+                active_form: "Drafting plan".to_string(),
+            }],
+        );
+
+        let result = tool.execute(valid_plan_json("Structured plan"), &ctx).await;
+
+        assert!(result.is_error);
+        assert!(result.content.contains("TodoWrite"));
+        assert!(result.content.contains("completed or cancelled"));
+    }
+
+    #[tokio::test]
+    async fn submit_plan_accepts_terminal_todos_in_plan_mode() {
+        let tool = SubmitPlanTool;
+        let ctx = test_ctx();
+        ctx.tool_runtime.set_plan_mode(&ctx.session_id, true);
+        ctx.tool_runtime.set_todos(
+            &ctx.session_id,
+            vec![
+                crate::todo_write::TodoItem {
+                    content: "Inspect code".to_string(),
+                    status: crate::todo_write::TodoStatus::Completed,
+                    active_form: "Inspecting code".to_string(),
+                },
+                crate::todo_write::TodoItem {
+                    content: "Drop obsolete branch".to_string(),
+                    status: crate::todo_write::TodoStatus::Cancelled,
+                    active_form: "Dropping obsolete branch".to_string(),
+                },
+            ],
+        );
+
+        let result = tool.execute(valid_plan_json("Structured plan"), &ctx).await;
+
+        assert!(!result.is_error);
+        assert!(result.content.contains("Plan submitted"));
     }
 
     #[tokio::test]

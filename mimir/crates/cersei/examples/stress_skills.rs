@@ -7,6 +7,8 @@
 //! cargo run --example phase4_stress_test --release
 //! ```
 
+#![allow(clippy::wildcard_imports)]
+
 use cersei::prelude::*;
 use cersei::tools::permissions::PermissionGrantStore;
 use cersei::tools::{CostTracker, Extensions};
@@ -431,14 +433,10 @@ Build durable AI agents that survive restarts.
     // ── Summary ──────────────────────────────────────────────────────────
     println!("╔══════════════════════════════════════════════════╗");
     if failed == 0 {
-        println!(
-            "║  \x1b[32mALL {} CHECKS PASSED\x1b[0m                              ║",
-            passed
-        );
+        println!("║  \x1b[32mALL {passed} CHECKS PASSED\x1b[0m                              ║");
     } else {
         println!(
-            "║  \x1b[31m{} PASSED, {} FAILED\x1b[0m                               ║",
-            passed, failed
+            "║  \x1b[31m{passed} PASSED, {failed} FAILED\x1b[0m                               ║"
         );
     }
     println!("╚══════════════════════════════════════════════════╝\n");

@@ -7,6 +7,8 @@
 //! cargo run --example phase2_stress_test --release
 //! ```
 
+#![allow(clippy::too_many_lines)]
+
 use cersei::prelude::*;
 use cersei::tools::permissions::PermissionGrantStore;
 use cersei::tools::{CostTracker, Extensions};
@@ -70,14 +72,14 @@ async fn run() {
 
         check!(
             &format!("all() returns {} tools", all.len()),
-            all.len() >= 24
+            all.len() == 34
         );
-        check!(&format!("filesystem() = {} tools", fs.len()), fs.len() == 6);
+        check!(&format!("filesystem() = {} tools", fs.len()), fs.len() == 8);
         check!(&format!("shell() = {} tools", sh.len()), sh.len() == 2);
-        check!(&format!("web() = {} tools", web.len()), web.len() == 2);
+        check!(&format!("web() = {} tools", web.len()), web.len() == 3);
         check!(
             &format!("planning() = {} tools", plan.len()),
-            plan.len() == 3
+            plan.len() == 4
         );
         check!(
             &format!("scheduling() = {} tools", sched.len()),
@@ -85,7 +87,7 @@ async fn run() {
         );
         check!(
             &format!("orchestration() = {} tools", orch.len()),
-            orch.len() == 3
+            orch.len() == 9
         );
         check!("none() is empty", cersei::tools::none().is_empty());
 
@@ -182,8 +184,8 @@ async fn run() {
         // Glob
         for i in 0..5 {
             std::fs::write(
-                tmp.path().join(format!("mod_{}.rs", i)),
-                format!("fn f{}() {{}}", i),
+                tmp.path().join(format!("mod_{i}.rs")),
+                format!("fn f{i}() {{}}"),
             )
             .unwrap();
         }
@@ -487,9 +489,9 @@ async fn run() {
             )
             .await;
         }
-        let avg_us = start.elapsed().as_micros() / iters as u128;
+        let avg_us = start.elapsed().as_micros() / u128::from(iters);
         check!(
-            &format!("Read avg {}μs (< 500μs target)", avg_us),
+            &format!("Read avg {avg_us}μs (< 500μs target)"),
             avg_us < 500
         );
 
@@ -507,9 +509,9 @@ async fn run() {
             )
             .await;
         }
-        let avg_us = start.elapsed().as_micros() / iters as u128;
+        let avg_us = start.elapsed().as_micros() / u128::from(iters);
         check!(
-            &format!("Edit avg {}μs (< 500μs target)", avg_us),
+            &format!("Edit avg {avg_us}μs (< 500μs target)"),
             avg_us < 500
         );
 
@@ -526,9 +528,9 @@ async fn run() {
                 )
                 .await;
         }
-        let avg_us = start.elapsed().as_micros() / iters as u128;
+        let avg_us = start.elapsed().as_micros() / u128::from(iters);
         check!(
-            &format!("Glob avg {}μs (< 500μs target)", avg_us),
+            &format!("Glob avg {avg_us}μs (< 500μs target)"),
             avg_us < 500
         );
         println!();
@@ -537,14 +539,10 @@ async fn run() {
     // ── Summary ──────────────────────────────────────────────────────────
     println!("╔══════════════════════════════════════════════════╗");
     if failed == 0 {
-        println!(
-            "║  \x1b[32mALL {} CHECKS PASSED\x1b[0m                              ║",
-            passed
-        );
+        println!("║  \x1b[32mALL {passed} CHECKS PASSED\x1b[0m                              ║");
     } else {
         println!(
-            "║  \x1b[31m{} PASSED, {} FAILED\x1b[0m                               ║",
-            passed, failed
+            "║  \x1b[31m{passed} PASSED, {failed} FAILED\x1b[0m                               ║"
         );
     }
     println!("╚══════════════════════════════════════════════════╝\n");
