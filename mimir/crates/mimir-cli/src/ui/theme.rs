@@ -52,13 +52,10 @@ pub(super) const ACCENT: Color = YELLOW;
 pub(super) const ERROR: Color = RED;
 pub(super) const MODAL_BG: Color = BACKGROUND;
 pub(super) const HIGHLIGHT_BG: Color = SELECTION;
-
-pub(super) fn surface_style() -> Style {
-    Style::default().fg(TEXT).bg(APP_BG)
-}
+pub(super) const PROMPT_BG: Color = Color::Rgb(0x2B, 0x29, 0x37);
 
 pub(super) fn prompt_style() -> Style {
-    surface_style()
+    Style::default().fg(TEXT).bg(PROMPT_BG)
 }
 
 pub(super) fn prompt_marker_style() -> Style {
@@ -194,12 +191,13 @@ mod tests {
         assert_eq!(ORANGE, Color::Rgb(0xFF, 0xCA, 0x80));
         assert_eq!(PINK, MAGENTA);
         assert_eq!(PURPLE, BLUE);
+        assert_eq!(PROMPT_BG, Color::Rgb(0x2B, 0x29, 0x37));
     }
 
     #[test]
     fn role_styles_map_to_dracula_semantics() {
         assert_eq!(prompt_style().fg, Some(FOREGROUND));
-        assert_eq!(prompt_style().bg, Some(BACKGROUND));
+        assert_eq!(prompt_style().bg, Some(PROMPT_BG));
         assert_eq!(prompt_marker_style().fg, Some(YELLOW));
         assert_eq!(user_marker_style().fg, Some(GREEN));
         assert_eq!(assistant_marker_style().fg, Some(PURPLE));

@@ -22,11 +22,13 @@ pub(super) fn render_status_area(app: &App, area: Rect, buf: &mut Buffer) {
         .render(area, buf);
 }
 
-fn status_line(app: &App) -> Line<'static> {
-    if app.state.view.is_streaming {
-        return working_line(app);
-    }
+pub(super) fn render_working_status_area(app: &App, area: Rect, buf: &mut Buffer) {
+    Paragraph::new(working_line(app))
+        .style(Style::default().fg(TEXT).bg(APP_BG))
+        .render(area, buf);
+}
 
+fn status_line(app: &App) -> Line<'static> {
     Line::from(Span::styled(
         format!(
             "{} · turns {} · tools {} · in {} / out {} · ${:.4}",
@@ -90,11 +92,23 @@ mod tests {
         let mut app = App::new();
         app.state.begin_stream();
 
-        let text = line_text(&status_line(&app));
+        let text = line_text(&working_line(&app));
 
         assert!(RUNE_FRAMES.iter().any(|frame| text.starts_with(frame)));
         assert!(text.contains("Working ("));
         assert!(text.contains("esc to interrupt"));
         assert!(!text.contains("ᛗᛁᛗᛁᚱ"));
+    }
+
+    #[tokio::test]
+    async fn streaming_status_line_keeps_status_summary() {
+        let mut app = App::new();
+        app.state.begin_stream();
+
+        let text = line_text(&status_line(&app));
+
+        assert!(text.contains("Streaming"));
+        assert!(text.contains("turns 0"));
+        assert!(!text.contains("Working ("));
     }
 }

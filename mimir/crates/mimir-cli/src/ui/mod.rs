@@ -28,12 +28,14 @@ use self::plan_view::{
     PreparedPlanView, prepare_plan_view, prepare_plan_view_readonly, render_plan_view,
 };
 use self::prompt::render_prompt_area;
-use self::status::render_status_area;
+use self::status::{render_status_area, render_working_status_area};
 use self::theme::{APP_BG, TEXT};
 use self::todos::{MAX_TODO_HEIGHT, render_todo_band};
 use self::transcript::{TranscriptRenderCache, transcript_lines, visible_transcript_lines};
 
 const PLAN_ACTION_GAP_HEIGHT: u16 = 1;
+const WORKING_TOP_GAP_HEIGHT: u16 = 1;
+const WORKING_PROMPT_GAP_HEIGHT: u16 = 1;
 
 pub(crate) fn plan_tab_at(
     plan: &crate::state::PlanState,
@@ -58,6 +60,7 @@ struct AppAreas {
     root: Rect,
     messages: Rect,
     todos: Option<Rect>,
+    working_status: Option<Rect>,
     input: Rect,
     status: Rect,
 }
@@ -91,7 +94,12 @@ pub(crate) fn prepare_app_view(
     area: Rect,
     transcript_cache: &mut TranscriptRenderCache,
 ) -> PreparedAppFrame {
-    let areas = app_areas(area, todo_height(app), plan_action_gap_height(app));
+    let areas = app_areas(
+        area,
+        todo_height(app),
+        plan_action_gap_height(app),
+        app.state.view.is_streaming,
+    );
     app.state.view.messages_area = Some(areas.messages);
 
     let content = if app.state.plan.view_open {
@@ -117,6 +125,7 @@ fn render_app(app: &App, prepared: &PreparedAppFrame, buf: &mut Buffer) {
     match &prepared.content {
         PreparedContent::Plan(plan) => {
             render_plan_view(app, plan, buf);
+            render_optional_working_status(app, prepared.areas.working_status, buf);
             render_prompt_area(app, prepared.areas.input, buf);
             render_status_area(app, prepared.areas.status, buf);
             render_overlay(
@@ -138,7 +147,12 @@ fn prepare_app_view_readonly(
     area: Rect,
     transcript_cache: &mut TranscriptRenderCache,
 ) -> PreparedAppFrame {
-    let areas = app_areas(area, todo_height(app), plan_action_gap_height(app));
+    let areas = app_areas(
+        area,
+        todo_height(app),
+        plan_action_gap_height(app),
+        app.state.view.is_streaming,
+    );
 
     let content = if app.state.plan.view_open {
         PreparedContent::Plan(prepare_plan_view_readonly(app, areas.messages))
@@ -165,6 +179,7 @@ fn render_app_parts(app: &App, messages: Vec<Line<'static>>, areas: AppAreas, bu
     hyperlink::linkify_visible_urls(buf, areas.messages);
 
     render_optional_todos(app, areas.todos, buf);
+    render_optional_working_status(app, areas.working_status, buf);
     render_prompt_area(app, areas.input, buf);
     render_status_area(app, areas.status, buf);
     render_overlay(
@@ -182,6 +197,12 @@ fn render_optional_todos(app: &App, area: Option<Rect>, buf: &mut Buffer) {
     }
 }
 
+fn render_optional_working_status(app: &App, area: Option<Rect>, buf: &mut Buffer) {
+    if let Some(area) = area {
+        render_working_status_area(app, area, buf);
+    }
+}
+
 fn todo_height(app: &App) -> u16 {
     if app.state.plan.view_open {
         0
@@ -190,14 +211,29 @@ fn todo_height(app: &App) -> u16 {
     }
 }
 
-fn app_areas(area: Rect, todo_height: u16, prompt_gap_height: u16) -> AppAreas {
+fn app_areas(
+    area: Rect,
+    todo_height: u16,
+    prompt_gap_height: u16,
+    working_status_visible: bool,
+) -> AppAreas {
     let mut constraints = vec![Constraint::Min(1)];
     if todo_height > 0 {
         constraints.push(Constraint::Length(todo_height));
-        constraints.push(Constraint::Length(1));
     }
-    if prompt_gap_height > 0 {
-        constraints.push(Constraint::Length(prompt_gap_height));
+    if working_status_visible {
+        constraints.extend([
+            Constraint::Length(WORKING_TOP_GAP_HEIGHT),
+            Constraint::Length(STATUS_HEIGHT),
+            Constraint::Length(WORKING_PROMPT_GAP_HEIGHT),
+        ]);
+    } else {
+        if todo_height > 0 {
+            constraints.push(Constraint::Length(1));
+        }
+        if prompt_gap_height > 0 {
+            constraints.push(Constraint::Length(prompt_gap_height));
+        }
     }
     constraints.extend([
         Constraint::Length(PROMPT_HEIGHT),
@@ -208,14 +244,25 @@ fn app_areas(area: Rect, todo_height: u16, prompt_gap_height: u16) -> AppAreas {
     let mut index = 1;
     let todos = if todo_height > 0 {
         let area = chunks[index];
-        index += 2;
+        index += 1;
         Some(inset_x(area, 1))
     } else {
         None
     };
-    if prompt_gap_height > 0 {
+    let working_status = if working_status_visible {
         index += 1;
-    }
+        let area = chunks[index];
+        index += 2;
+        Some(inset_x(area, 1))
+    } else {
+        if todo_height > 0 {
+            index += 1;
+        }
+        if prompt_gap_height > 0 {
+            index += 1;
+        }
+        None
+    };
     let input = chunks[index];
     let status = chunks[index + 1];
 
@@ -223,6 +270,7 @@ fn app_areas(area: Rect, todo_height: u16, prompt_gap_height: u16) -> AppAreas {
         root: area,
         messages: inset_x(messages, 1),
         todos,
+        working_status,
         input: inset_x(input, 1),
         status: inset_x(status, 1),
     }
@@ -254,6 +302,16 @@ mod tests {
         render_app(app, &prepared, buf);
     }
 
+    fn row_text(buffer: &Buffer, area: Rect, row: u16) -> String {
+        (area.x..area.right())
+            .map(|column| buffer[(column, row)].symbol())
+            .collect::<String>()
+    }
+
+    fn row_is_blank(buffer: &Buffer, area: Rect, row: u16) -> bool {
+        (area.x..area.right()).all(|column| buffer[(column, row)].symbol() == " ")
+    }
+
     #[tokio::test]
     async fn render_app_paints_every_root_cell_with_app_background() {
         let mut app = App::new();
@@ -263,12 +321,9 @@ mod tests {
 
         render_app_for_test(&mut app, area, &mut buffer, &mut cache);
 
-        assert!(
-            buffer
-                .content
-                .iter()
-                .all(|cell| cell.bg == APP_BG || cell.bg == theme::ACCENT)
-        );
+        assert!(buffer.content.iter().all(|cell| cell.bg == APP_BG
+            || cell.bg == theme::PROMPT_BG
+            || cell.bg == theme::ACCENT));
     }
 
     #[tokio::test]
@@ -296,19 +351,66 @@ mod tests {
         assert!(text.contains("Type a prompt and press Enter"));
     }
 
+    #[tokio::test]
+    async fn render_app_places_working_status_above_prompt() {
+        let mut app = App::new();
+        app.state.begin_stream();
+        let mut cache = TranscriptRenderCache::default();
+        let area = Rect::new(0, 0, 80, 12);
+        let mut buffer = Buffer::empty(area);
+
+        let prepared = prepare_app_view(&mut app, area, &mut cache);
+        render_app(&app, &prepared, &mut buffer);
+
+        let working_status = prepared
+            .areas
+            .working_status
+            .expect("streaming should reserve a working status row");
+        let status_top_gap = working_status.y.saturating_sub(1);
+        let prompt_gap = working_status.y + STATUS_HEIGHT;
+        assert_eq!(
+            working_status.y,
+            prepared.areas.messages.y + prepared.areas.messages.height + 1
+        );
+        assert_eq!(prepared.areas.input.y, prompt_gap + 1);
+        assert_eq!(
+            prepared.areas.status.y,
+            prepared.areas.input.y + PROMPT_HEIGHT
+        );
+        assert!(row_is_blank(&buffer, area, status_top_gap));
+        assert!(row_is_blank(&buffer, area, prompt_gap));
+        assert!(row_text(&buffer, area, working_status.y).contains("Working"));
+        assert!(!row_text(&buffer, area, prepared.areas.status.y).contains("Working"));
+        assert!(row_text(&buffer, area, prepared.areas.status.y).contains("turns 0"));
+        assert!(
+            (prepared.areas.input.y..prepared.areas.input.bottom())
+                .any(|row| row_text(&buffer, area, row).contains("Ctrl-C to cancel"))
+        );
+    }
+
+    #[test]
+    fn app_areas_place_status_below_prompt_without_gap() {
+        let areas = app_areas(Rect::new(0, 0, 80, 12), 0, 0, false);
+
+        assert!(areas.working_status.is_none());
+        assert_eq!(areas.status.y, areas.input.y + PROMPT_HEIGHT);
+    }
+
     #[test]
     fn app_areas_leave_blank_row_between_todos_and_prompt() {
-        let areas = app_areas(Rect::new(0, 0, 80, 12), 3, 0);
+        let areas = app_areas(Rect::new(0, 0, 80, 12), 3, 0, false);
         let todos = areas.todos.expect("todos should be visible");
 
         assert_eq!(areas.input.y, todos.y + todos.height + 1);
+        assert_eq!(areas.status.y, areas.input.y + PROMPT_HEIGHT);
     }
 
     #[test]
     fn app_areas_leave_blank_row_between_plan_and_action_chooser() {
-        let areas = app_areas(Rect::new(0, 0, 80, 12), 0, PLAN_ACTION_GAP_HEIGHT);
+        let areas = app_areas(Rect::new(0, 0, 80, 12), 0, PLAN_ACTION_GAP_HEIGHT, false);
 
         assert_eq!(areas.input.y, areas.messages.y + areas.messages.height + 1);
+        assert_eq!(areas.status.y, areas.input.y + PROMPT_HEIGHT);
     }
 
     #[tokio::test]

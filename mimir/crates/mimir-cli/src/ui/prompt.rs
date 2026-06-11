@@ -19,6 +19,7 @@ use super::{
 const PROMPT_PLACEHOLDER: &str = "Type a prompt and press Enter";
 const PLAN_PLACEHOLDER: &str = "What are we planning?";
 const BASH_PLACEHOLDER: &str = "Type your command...";
+const PROMPT_LEFT_PADDING: u16 = 1;
 
 pub(super) fn render_prompt_area(app: &App, area: Rect, buf: &mut Buffer) {
     let prompt_style = prompt_style();
@@ -42,7 +43,7 @@ pub(super) fn render_prompt_area(app: &App, area: Rect, buf: &mut Buffer) {
         _ => app.state.prompt.line_count(),
     };
     let marker = prompt_marker(app.state.prompt_mode);
-    let gutter_width = marker_width(marker);
+    let gutter_width = PROMPT_LEFT_PADDING.saturating_add(marker_width(marker));
     let (marker_y, editor_area) = prompt_layout_with_gutter(area, line_count, gutter_width);
     render_prompt_marker(area, marker_y, marker, buf);
 
@@ -112,8 +113,16 @@ fn render_plan_action_chooser(action: &PlanActionChooser, area: Rect, buf: &mut 
 }
 
 fn render_prompt_marker(area: Rect, marker_y: u16, marker: &'static str, buf: &mut Buffer) {
+    let x = area.x.saturating_add(PROMPT_LEFT_PADDING);
     Paragraph::new(Span::styled(marker, prompt_marker_style())).render(
-        Rect::new(area.x, marker_y, area.width.min(marker_width(marker)), 1),
+        Rect::new(
+            x,
+            marker_y,
+            area.width
+                .saturating_sub(PROMPT_LEFT_PADDING)
+                .min(marker_width(marker)),
+            1,
+        ),
         buf,
     );
 }
@@ -216,6 +225,32 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn prompt_area_uses_prompt_background() {
+        let app = App::new();
+        let area = Rect::new(0, 0, 40, 3);
+        let mut buffer = Buffer::empty(area);
+
+        render_prompt_area(&app, area, &mut buffer);
+
+        assert!(buffer.content.iter().all(|cell| {
+            cell.bg == super::super::theme::PROMPT_BG || cell.bg == super::super::theme::ACCENT
+        }));
+    }
+
+    #[tokio::test]
+    async fn prompt_marker_has_left_padding() {
+        let app = App::new();
+        let area = Rect::new(0, 0, 40, 3);
+        let mut buffer = Buffer::empty(area);
+
+        render_prompt_area(&app, area, &mut buffer);
+
+        assert_eq!(buffer[(0, 1)].symbol(), " ");
+        assert_eq!(buffer[(1, 1)].symbol(), ">");
+        assert_eq!(buffer[(3, 1)].bg, super::super::theme::ACCENT);
+    }
+
+    #[tokio::test]
     async fn inline_command_menu_filter_renders_in_prompt_area() {
         let mut app = App::new();
         app.state.insert_str("draft");
@@ -239,7 +274,7 @@ mod tests {
         let mut app = App::new();
         app.state.insert_str("draft");
         app.state.open_latest_assistant_transcript();
-        let area = Rect::new(0, 0, 80, 4);
+        let area = Rect::new(0, 0, 80, 3);
         let mut buffer = Buffer::empty(area);
 
         render_prompt_area(&app, area, &mut buffer);
@@ -259,7 +294,7 @@ mod tests {
         let mut app = App::new();
         app.state.set_prompt_mode(crate::state::PromptMode::Plan);
         app.state.plan.show_actions();
-        let area = Rect::new(0, 0, 80, 4);
+        let area = Rect::new(0, 0, 80, 3);
         let mut buffer = Buffer::empty(area);
 
         render_prompt_area(&app, area, &mut buffer);

@@ -3,7 +3,7 @@ use ratatui::{
     layout::{Constraint, Flex, Layout, Rect},
 };
 
-pub(super) const PROMPT_HEIGHT: u16 = 4;
+pub(super) const PROMPT_HEIGHT: u16 = 3;
 pub(super) const STATUS_HEIGHT: u16 = 1;
 
 pub(super) fn centered_rect(area: Rect, width: u16, height: u16) -> Rect {
