@@ -71,11 +71,11 @@ pub async fn run_agent_streaming(
     let _active_run = ActiveRunGuard { agent };
     history::load_session_history(agent, &event_tx).await?;
 
-    agent
-        .conversation
-        .messages
-        .lock()
-        .push(Message::user(&prompt));
+    {
+        let mut messages = agent.conversation.messages.lock();
+        crate::conversation::normalize_consecutive_assistant_messages(&mut messages);
+        messages.push(Message::user(&prompt));
+    }
     let mut guidance = GuidanceQueue::new();
     for transient in input.transient_guidance() {
         guidance.push_transient(transient);
@@ -382,11 +382,10 @@ async fn record_model_response(
 
     let cumulative = agent.conversation.cumulative_usage.lock().clone();
     emit_cost_update(agent, event_tx, &response.usage, &cumulative).await;
-    agent
-        .conversation
-        .messages
-        .lock()
-        .push(response.message.clone());
+    crate::conversation::push_message(
+        &mut agent.conversation.messages.lock(),
+        response.message.clone(),
+    );
     cumulative
 }
 
@@ -474,7 +473,7 @@ mod tests {
     use cersei_provider::{
         CompletionRequest, CompletionStream, Provider, ProviderCapabilities, StreamAccumulator,
     };
-    use cersei_types::StreamEvent;
+    use cersei_types::{PlanDeliveryStage, PlanProposal, PlanTab, Role, StreamEvent};
 
     use super::*;
 
@@ -495,6 +494,9 @@ mod tests {
         calls: Arc<AtomicUsize>,
         submit_on_call: usize,
     }
+
+    #[derive(Clone, Default)]
+    struct SubmitPlanEveryProvider;
 
     struct UnavailableReadTool;
     struct SlowTool;
@@ -716,6 +718,29 @@ mod tests {
         }
     }
 
+    #[async_trait]
+    impl Provider for SubmitPlanEveryProvider {
+        fn name(&self) -> &str {
+            "submit-plan-every"
+        }
+
+        fn context_window(&self, _: &str) -> u64 {
+            4096
+        }
+
+        fn capabilities(&self, _: &str) -> ProviderCapabilities {
+            ProviderCapabilities {
+                streaming: true,
+                tool_use: true,
+                ..Default::default()
+            }
+        }
+
+        async fn complete(&self, _request: CompletionRequest) -> Result<CompletionStream> {
+            Ok(streaming_submit_plan_tool_call_response())
+        }
+    }
+
     fn streaming_text_response(stop_reason: StopReason) -> CompletionStream {
         let (tx, rx) = mpsc::channel(16);
         tokio::spawn(async move {
@@ -839,6 +864,53 @@ mod tests {
                 }
             ]
         })
+    }
+
+    fn expected_plan_proposal() -> PlanProposal {
+        PlanProposal {
+            name: "Implement configurable formatter".to_string(),
+            tabs: vec![
+                PlanTab {
+                    title: "Requirements".to_string(),
+                    body: "Add a configurable output formatter while preserving the current default behavior.".to_string(),
+                },
+                PlanTab {
+                    title: "Technical Design".to_string(),
+                    body: "Update `crates/example/src/format.rs`, the FormatOptions dispatch, and the output rendering path.".to_string(),
+                },
+                PlanTab {
+                    title: "Testing".to_string(),
+                    body: "Add unit coverage for option selection, formatted output, and default behavior.".to_string(),
+                },
+            ],
+            delivery_steps: vec![
+                PlanDeliveryStage {
+                    title: "Option selection".to_string(),
+                    body: "Introduce formatter selection and keep the current formatter as the default.".to_string(),
+                },
+                PlanDeliveryStage {
+                    title: "Formatter execution".to_string(),
+                    body: "Apply the selected formatter and normalize the output.".to_string(),
+                },
+                PlanDeliveryStage {
+                    title: "Verification".to_string(),
+                    body: "Run focused formatter tests and cargo check.".to_string(),
+                },
+            ],
+        }
+    }
+
+    async fn collect_stream_events(agent: Arc<Agent>, input: &str) -> Vec<AgentEvent> {
+        let mut stream = agent.run_stream(RunInput::new(input));
+        let mut events = Vec::new();
+        while let Some(event) = stream.next().await {
+            let done = matches!(event, AgentEvent::Complete(_) | AgentEvent::Error(_));
+            events.push(event);
+            if done {
+                break;
+            }
+        }
+        events
     }
 
     fn empty_completion_request() -> CompletionRequest {
@@ -1106,6 +1178,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn plan_mode_internal_continuation_does_not_persist_adjacent_assistants() {
+        let agent = Agent::builder()
+            .provider(SubmitPlanOnceProvider::after_end_turns(1))
+            .tool(cersei_tools::submit_plan::SubmitPlanTool)
+            .auto_compact(false)
+            .build()
+            .await
+            .expect("agent should build");
+        agent.set_mode(crate::SessionMode::Plan);
+
+        run_agent(&agent, RunInput::new("plan configurable formatting"))
+            .await
+            .expect("plan-mode run should complete");
+
+        let messages = agent.messages();
+        assert!(
+            !messages
+                .windows(2)
+                .any(|pair| pair[0].role() == Role::Assistant && pair[1].role() == Role::Assistant),
+            "history must not end up with adjacent assistant messages: {messages:#?}",
+        );
+    }
+
+    #[tokio::test]
     async fn plan_mode_stop_sequence_uses_terminal_plan_nudge() {
         let provider = CapturingProvider::new([StopReason::StopSequence, StopReason::EndTurn]);
         let captured = provider.clone();
@@ -1155,6 +1251,110 @@ mod tests {
         assert!(output.tool_calls.iter().any(|tool_call| tool_call.name
             == cersei_tools::tool_names::SUBMIT_PLAN
             && !tool_call.is_error));
+    }
+
+    #[tokio::test]
+    async fn successful_submit_plan_emits_tool_end_then_plan_submitted() {
+        let agent = Arc::new(
+            Agent::builder()
+                .provider(SubmitPlanEveryProvider)
+                .tool(cersei_tools::submit_plan::SubmitPlanTool)
+                .session_id("plan-session")
+                .auto_compact(false)
+                .build()
+                .await
+                .expect("agent should build"),
+        );
+        agent.set_mode(crate::SessionMode::Plan);
+
+        let events = collect_stream_events(Arc::clone(&agent), "plan formatting").await;
+        let tool_end_index = events
+            .iter()
+            .position(|event| {
+                matches!(
+                    event,
+                    AgentEvent::ToolEnd { name, is_error: false, .. }
+                        if name == cersei_tools::tool_names::SUBMIT_PLAN
+                )
+            })
+            .expect("SubmitPlan ToolEnd should be emitted");
+        let plan_event = events
+            .get(tool_end_index + 1)
+            .expect("plan event should follow ToolEnd");
+
+        match plan_event {
+            AgentEvent::PlanSubmitted {
+                id,
+                session_id,
+                plan,
+            } => {
+                assert_eq!(id, "tool-call-1");
+                assert_eq!(session_id, "plan-session");
+                assert_eq!(plan, &expected_plan_proposal());
+            }
+            event => panic!("expected PlanSubmitted after ToolEnd, got {event:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn second_successful_submit_plan_emits_plan_updated() {
+        let agent = Arc::new(
+            Agent::builder()
+                .provider(SubmitPlanEveryProvider)
+                .tool(cersei_tools::submit_plan::SubmitPlanTool)
+                .session_id("plan-session")
+                .auto_compact(false)
+                .build()
+                .await
+                .expect("agent should build"),
+        );
+        agent.set_mode(crate::SessionMode::Plan);
+
+        let first_events = collect_stream_events(Arc::clone(&agent), "plan formatting").await;
+        assert!(first_events.iter().any(|event| {
+            matches!(event, AgentEvent::PlanSubmitted { plan, .. } if plan == &expected_plan_proposal())
+        }));
+
+        let second_events = collect_stream_events(Arc::clone(&agent), "revise plan").await;
+
+        assert!(second_events.iter().any(|event| {
+            matches!(event, AgentEvent::PlanUpdated { plan, .. } if plan == &expected_plan_proposal())
+        }));
+        assert!(
+            !second_events
+                .iter()
+                .any(|event| { matches!(event, AgentEvent::PlanSubmitted { .. }) })
+        );
+    }
+
+    #[tokio::test]
+    async fn stale_default_mode_submit_plan_emits_no_plan_event() {
+        let agent = Arc::new(
+            Agent::builder()
+                .provider(SubmitPlanEveryProvider)
+                .tool(cersei_tools::submit_plan::SubmitPlanTool)
+                .max_turns(2)
+                .auto_compact(false)
+                .build()
+                .await
+                .expect("agent should build"),
+        );
+
+        let events = collect_stream_events(agent, "chat normally").await;
+
+        assert!(events.iter().any(|event| {
+            matches!(
+                event,
+                AgentEvent::ToolEnd { name, is_error: true, .. }
+                    if name == cersei_tools::tool_names::SUBMIT_PLAN
+            )
+        }));
+        assert!(!events.iter().any(|event| {
+            matches!(
+                event,
+                AgentEvent::PlanSubmitted { .. } | AgentEvent::PlanUpdated { .. }
+            )
+        }));
     }
 
     #[tokio::test]

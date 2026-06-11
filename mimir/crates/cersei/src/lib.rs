@@ -56,8 +56,8 @@ pub mod prelude {
 
     // Types
     pub use cersei_types::{
-        CerseiError, ContentBlock, Message, MessageContent, MessageMetadata, Result, Role,
-        StopReason, StreamEvent, ToolDefinition, Usage,
+        CerseiError, ContentBlock, Message, MessageContent, MessageMetadata, PlanDeliveryStage,
+        PlanProposal, PlanTab, Result, Role, StopReason, StreamEvent, ToolDefinition, Usage,
     };
 
     // Tools

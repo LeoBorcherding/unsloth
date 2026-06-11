@@ -3,7 +3,7 @@ use tokio::sync::mpsc;
 use crate::{
     Agent, ToolCallRecord,
     events::AgentEvent,
-    plan_mode::{PlanModeContract, PlanModeProgress, PlanModeStopAction},
+    plan_mode::{PlanModeContract, PlanModeStopAction},
 };
 
 use super::{
@@ -12,9 +12,7 @@ use super::{
 };
 
 #[derive(Debug, Default)]
-pub(super) struct PlanStopState {
-    progress: PlanModeProgress,
-}
+pub(super) struct PlanStopState;
 
 impl PlanStopState {
     pub(super) async fn handle(
@@ -40,11 +38,7 @@ impl PlanStopState {
         tool_calls: &[ToolCallRecord],
         guidance: &mut GuidanceQueue,
     ) -> Option<StopDecision> {
-        match PlanModeContract::new().after_tool_use_action(
-            agent,
-            tool_calls,
-            &mut self.progress,
-        )? {
+        match PlanModeContract::new().after_tool_use_action(agent, tool_calls)? {
             PlanModeStopAction::Break => Some(StopDecision::Break),
             PlanModeStopAction::Continue(nudge) => {
                 guidance.push_plan_nudge(nudge);
@@ -171,35 +165,17 @@ mod tests {
     }
 
     #[test]
-    fn plan_mode_nudges_after_activity_thresholds() {
+    fn plan_mode_does_not_nudge_after_tool_activity() {
         let agent = plan_agent();
         let mut state = PlanStopState::default();
         let mut guidance = GuidanceQueue::new();
-        let mut tool_calls = (0..15)
+        let tool_calls = (0..30)
             .map(|_| tool_call(cersei_tools::tool_names::READ, false))
             .collect::<Vec<_>>();
 
         let decision = state.handle_after_tool_use(&agent, &tool_calls, &mut guidance);
 
-        assert_eq!(decision, Some(StopDecision::Continue));
-        let system = guidance
-            .drain_into_system(None)
-            .expect("activity nudge should be queued");
-        assert!(system.contains("15 non-submit"));
-
-        assert_eq!(
-            state.handle_after_tool_use(&agent, &tool_calls, &mut guidance),
-            None
-        );
-
-        tool_calls.extend((0..15).map(|_| tool_call(cersei_tools::tool_names::READ, false)));
-
-        let decision = state.handle_after_tool_use(&agent, &tool_calls, &mut guidance);
-
-        assert_eq!(decision, Some(StopDecision::Continue));
-        let system = guidance
-            .drain_into_system(None)
-            .expect("strong activity nudge should be queued");
-        assert!(system.contains("30 non-submit"));
+        assert_eq!(decision, None);
+        assert_eq!(guidance.drain_into_system(None), None);
     }
 }

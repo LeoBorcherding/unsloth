@@ -7,6 +7,30 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 use std::time::Duration;
 
+// ─── Plan proposals ─────────────────────────────────────────────────────────
+
+/// A structured implementation plan proposed by an agent.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PlanProposal {
+    pub name: String,
+    pub tabs: Vec<PlanTab>,
+    pub delivery_steps: Vec<PlanDeliveryStage>,
+}
+
+/// A user-facing tab in a submitted plan proposal.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PlanTab {
+    pub title: String,
+    pub body: String,
+}
+
+/// A meaningful implementation stage in a submitted plan proposal.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PlanDeliveryStage {
+    pub title: String,
+    pub body: String,
+}
+
 // ─── Roles ───────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]

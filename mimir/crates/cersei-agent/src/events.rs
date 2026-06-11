@@ -28,6 +28,19 @@ pub enum AgentEvent {
         details: serde_json::Value,
         duration: Duration,
     },
+
+    // Plan lifecycle
+    PlanSubmitted {
+        id: String,
+        session_id: String,
+        plan: PlanProposal,
+    },
+    PlanUpdated {
+        id: String,
+        session_id: String,
+        plan: PlanProposal,
+    },
+
     // Turn lifecycle
     TurnStart {
         turn: u32,

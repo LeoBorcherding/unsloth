@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
-use cersei::tools::submit_plan::{DeliveryStage, PlanTab, SubmittedPlan};
+use cersei::types::{PlanDeliveryStage, PlanProposal, PlanTab};
 
 pub const DEFAULT_PLAN_BODY: &str = r"# Requirements
 
@@ -63,11 +64,63 @@ impl PlanStore {
     pub fn save_submitted(
         &self,
         session_id: &str,
-        plan: &SubmittedPlan,
+        plan: &PlanProposal,
     ) -> color_eyre::Result<PlanDocument> {
         let plan_slug = slug_for_prompt(&plan.name);
         let scoped_slug = submitted_plan_slug(session_id, &plan_slug);
         self.save(session_id, &scoped_slug, &submitted_plan_markdown(plan))
+    }
+
+    pub fn latest_for_session(&self, session_id: &str) -> color_eyre::Result<Option<PlanDocument>> {
+        let session_slug = slug_for_prompt(session_id);
+        let prefix = format!("{session_slug}-");
+        let mut latest: Option<(SystemTime, PathBuf, String, String)> = None;
+
+        if !self.root.exists() {
+            return Ok(None);
+        }
+
+        for entry in std::fs::read_dir(&self.root)? {
+            let entry = entry?;
+            let path = entry.path();
+            if path.extension().and_then(|extension| extension.to_str()) != Some("md") {
+                continue;
+            }
+
+            let Some(slug) = path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .map(ToString::to_string)
+            else {
+                continue;
+            };
+            if !slug.starts_with(&prefix) {
+                continue;
+            }
+
+            let markdown = std::fs::read_to_string(&path)?;
+            if frontmatter_session_id(&markdown).as_deref() != Some(session_id) {
+                continue;
+            }
+
+            let modified = entry
+                .metadata()
+                .and_then(|metadata| metadata.modified())
+                .unwrap_or(SystemTime::UNIX_EPOCH);
+            let replace = latest
+                .as_ref()
+                .is_none_or(|(latest_modified, latest_path, _, _)| {
+                    modified > *latest_modified
+                        || (modified == *latest_modified && path > *latest_path)
+                });
+            if replace {
+                latest = Some((modified, path, slug, markdown));
+            }
+        }
+
+        Ok(latest.map(|(_, path, slug, markdown)| {
+            PlanDocument::new(session_id.to_string(), slug, path, markdown)
+        }))
     }
 }
 
@@ -121,12 +174,12 @@ pub fn parse_sections(markdown: &str) -> Vec<PlanSection> {
     }
 }
 
-pub fn submitted_plan_markdown(plan: &SubmittedPlan) -> String {
+pub fn submitted_plan_markdown(plan: &PlanProposal) -> String {
     let mut sections = Vec::new();
-    for tab in &plan.proposal {
+    for tab in &plan.tabs {
         push_tab_section(&mut sections, tab);
     }
-    sections.push(delivery_plan_section(&plan.delivery_plan));
+    sections.push(delivery_plan_section(&plan.delivery_steps));
     sections.join("\n\n")
 }
 
@@ -134,7 +187,7 @@ fn push_tab_section(sections: &mut Vec<String>, tab: &PlanTab) {
     sections.push(format!("# {}\n\n{}", tab.title.trim(), tab.body.trim()));
 }
 
-fn delivery_plan_section(stages: &[DeliveryStage]) -> String {
+fn delivery_plan_section(stages: &[PlanDeliveryStage]) -> String {
     let mut lines = vec!["# Delivery Plan".to_string()];
     for (index, stage) in stages.iter().enumerate() {
         lines.push(String::new());
@@ -215,6 +268,18 @@ fn strip_frontmatter(markdown: &str) -> &str {
     };
     let after_marker = &rest[end + "\n---".len()..];
     after_marker.strip_prefix('\n').unwrap_or(after_marker)
+}
+
+fn frontmatter_session_id(markdown: &str) -> Option<String> {
+    let rest = markdown.strip_prefix("---\n")?;
+    let end = rest.find("\n---")?;
+    let frontmatter = &rest[..end];
+    frontmatter.lines().find_map(|line| {
+        line.strip_prefix("sessionId:")
+            .map(str::trim)
+            .filter(|session_id| !session_id.is_empty())
+            .map(ToString::to_string)
+    })
 }
 
 #[cfg(test)]
@@ -302,9 +367,9 @@ Delivery Steps
 
     #[test]
     fn submitted_plan_markdown_uses_tabs_and_delivery_stages() {
-        let plan = SubmittedPlan {
+        let plan = PlanProposal {
             name: "Structured plan".to_string(),
-            proposal: vec![
+            tabs: vec![
                 PlanTab {
                     title: "Requirements".to_string(),
                     body: "Need it.".to_string(),
@@ -318,12 +383,12 @@ Delivery Steps
                     body: "Run focused tests.".to_string(),
                 },
             ],
-            delivery_plan: vec![
-                DeliveryStage {
+            delivery_steps: vec![
+                PlanDeliveryStage {
                     title: "Wire tool".to_string(),
                     body: "Add the structured event path.".to_string(),
                 },
-                DeliveryStage {
+                PlanDeliveryStage {
                     title: "Verify".to_string(),
                     body: "Run focused tests.".to_string(),
                 },
@@ -362,9 +427,9 @@ Delivery Steps
     fn save_submitted_writes_session_scoped_plan_file() {
         let tempdir = tempfile::tempdir().expect("tempdir should be created");
         let store = PlanStore::for_cwd(tempdir.path());
-        let plan = SubmittedPlan {
+        let plan = PlanProposal {
             name: "Structured plan".to_string(),
-            proposal: vec![
+            tabs: vec![
                 PlanTab {
                     title: "Requirements".to_string(),
                     body: "Need it.".to_string(),
@@ -378,12 +443,12 @@ Delivery Steps
                     body: "Run focused tests.".to_string(),
                 },
             ],
-            delivery_plan: vec![
-                DeliveryStage {
+            delivery_steps: vec![
+                PlanDeliveryStage {
                     title: "Save".to_string(),
                     body: "Write the file.".to_string(),
                 },
-                DeliveryStage {
+                PlanDeliveryStage {
                     title: "Test".to_string(),
                     body: "Verify the file exists.".to_string(),
                 },
@@ -413,5 +478,36 @@ Delivery Steps
         assert!(document.markdown.contains("# Delivery Plan"));
         assert!(document.path.exists());
         assert!(other_session_document.path.exists());
+    }
+
+    #[test]
+    fn latest_for_session_restores_newest_matching_frontmatter_plan() {
+        let tempdir = tempfile::tempdir().expect("tempdir should be created");
+        let store = PlanStore::for_cwd(tempdir.path());
+
+        store
+            .save("session-a", "session-a-old-plan", "# Requirements\nOld")
+            .expect("old plan should save");
+        store
+            .save(
+                "session-b",
+                "session-a-wrong-frontmatter",
+                "# Requirements\nWrong",
+            )
+            .expect("wrong session plan should save");
+        store
+            .save("session-a", "session-a-z-new-plan", "# Requirements\nNew")
+            .expect("new plan should save");
+        store
+            .save("session-a", "unscoped-plan", "# Requirements\nUnscoped")
+            .expect("unscoped plan should save");
+
+        let document = store
+            .latest_for_session("session-a")
+            .expect("plan lookup should succeed")
+            .expect("matching plan should restore");
+
+        assert_eq!(document.slug, "session-a-z-new-plan");
+        assert!(document.markdown.contains("# Requirements\nNew"));
     }
 }

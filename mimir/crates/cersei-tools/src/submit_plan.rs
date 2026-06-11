@@ -1,56 +1,17 @@
 //! SubmitPlan tool: structured implementation plan proposal.
 
 use super::*;
-use cersei_types::Message;
+use cersei_types::{PlanDeliveryStage, PlanProposal, PlanTab};
 use serde::{Deserialize, Serialize};
 
-/// A submitted implementation plan.
+/// Model-facing SubmitPlan input.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SubmittedPlan {
+struct SubmitPlanInput {
     pub name: String,
+    #[serde(rename = "proposal")]
     pub proposal: Vec<PlanTab>,
-    pub delivery_plan: Vec<DeliveryStage>,
-}
-
-/// A top-level proposal tab in a submitted plan.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PlanTab {
-    pub title: String,
-    pub body: String,
-}
-
-/// A meaningful delivery stage for implementing a submitted plan.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DeliveryStage {
-    pub title: String,
-    pub body: String,
-}
-
-/// Rebuild the latest submitted plan from session messages.
-#[must_use]
-pub fn latest_plan_from_messages(messages: &[Message]) -> Option<SubmittedPlan> {
-    let mut latest = None;
-
-    for message in messages {
-        let Some(tool_result) = message.as_tool_result() else {
-            continue;
-        };
-        if tool_result.tool_name != crate::tool_names::SUBMIT_PLAN || tool_result.is_error {
-            continue;
-        }
-
-        if let Some(plan) = plan_from_details(&tool_result.details) {
-            latest = Some(plan);
-        }
-    }
-
-    latest
-}
-
-/// Parse a submitted plan from tool-result details.
-#[must_use]
-pub fn plan_from_details(details: &Value) -> Option<SubmittedPlan> {
-    serde_json::from_value(details.get("plan")?.clone()).ok()
+    #[serde(rename = "delivery_plan")]
+    pub delivery_plan: Vec<PlanDeliveryStage>,
 }
 
 pub struct SubmitPlanTool;
@@ -117,8 +78,8 @@ impl Tool for SubmitPlanTool {
     }
 
     async fn execute(&self, input: Value, _ctx: &ToolContext) -> ToolResult {
-        let plan: SubmittedPlan = match serde_json::from_value(input) {
-            Ok(plan) => normalize_plan(plan),
+        let plan = match serde_json::from_value::<SubmitPlanInput>(input) {
+            Ok(input) => normalize_plan(input.into()),
             Err(error) => {
                 return ToolResult::error(format!("Invalid SubmitPlan input: {error}"))
                     .with_metadata(error_details(&error.to_string()));
@@ -132,46 +93,56 @@ impl Tool for SubmitPlanTool {
         ToolResult::success(format!(
             "Plan submitted: {}\nTabs: {}\nDelivery stages: {}",
             plan.name,
-            plan.proposal.len(),
-            plan.delivery_plan.len(),
+            plan.tabs.len(),
+            plan.delivery_steps.len(),
         ))
         .with_metadata(plan_details(&plan))
     }
 }
 
-fn normalize_plan(mut plan: SubmittedPlan) -> SubmittedPlan {
+impl From<SubmitPlanInput> for PlanProposal {
+    fn from(input: SubmitPlanInput) -> Self {
+        Self {
+            name: input.name,
+            tabs: input.proposal,
+            delivery_steps: input.delivery_plan,
+        }
+    }
+}
+
+fn normalize_plan(mut plan: PlanProposal) -> PlanProposal {
     plan.name = plan.name.trim().to_string();
-    for tab in &mut plan.proposal {
+    for tab in &mut plan.tabs {
         tab.title = tab.title.trim().to_string();
         tab.body = tab.body.trim().to_string();
     }
-    for stage in &mut plan.delivery_plan {
+    for stage in &mut plan.delivery_steps {
         stage.title = stage.title.trim().to_string();
         stage.body = stage.body.trim().to_string();
     }
     plan
 }
 
-fn validate_plan(plan: &SubmittedPlan) -> std::result::Result<(), String> {
+fn validate_plan(plan: &PlanProposal) -> std::result::Result<(), String> {
     if plan.name.is_empty() {
         return Err("SubmitPlan requires a non-empty name".to_string());
     }
-    if plan.proposal.len() < 3 {
+    if plan.tabs.len() < 3 {
         return Err(
             "SubmitPlan requires Requirements, Technical Design, and Testing proposal tabs"
                 .to_string(),
         );
     }
-    if !(2..=5).contains(&plan.delivery_plan.len()) {
+    if !(2..=5).contains(&plan.delivery_steps.len()) {
         return Err("SubmitPlan requires 2-5 delivery_plan stages".to_string());
     }
 
-    for tab in &plan.proposal {
+    for tab in &plan.tabs {
         if tab.title.is_empty() || tab.body.is_empty() {
             return Err("SubmitPlan proposal tabs require non-empty title and body".to_string());
         }
     }
-    for stage in &plan.delivery_plan {
+    for stage in &plan.delivery_steps {
         if stage.title.is_empty() || stage.body.is_empty() {
             return Err(
                 "SubmitPlan delivery_plan stages require non-empty title and body".to_string(),
@@ -198,8 +169,8 @@ fn validate_plan(plan: &SubmittedPlan) -> std::result::Result<(), String> {
     Ok(())
 }
 
-fn required_tab<'a>(plan: &'a SubmittedPlan, title: &str) -> Option<&'a PlanTab> {
-    plan.proposal
+fn required_tab<'a>(plan: &'a PlanProposal, title: &str) -> Option<&'a PlanTab> {
+    plan.tabs
         .iter()
         .find(|tab| tab.title.eq_ignore_ascii_case(title))
 }
@@ -274,12 +245,12 @@ fn is_symbol_segment(segment: &str) -> bool {
             .any(|ch| ch.is_ascii_alphabetic() || ch == '_')
 }
 
-fn plan_details(plan: &SubmittedPlan) -> Value {
+fn plan_details(plan: &PlanProposal) -> Value {
     serde_json::json!({
         "tool": crate::tool_names::SUBMIT_PLAN,
         "plan": plan,
-        "proposal_tabs": plan.proposal.len(),
-        "delivery_stages": plan.delivery_plan.len(),
+        "proposal_tabs": plan.tabs.len(),
+        "delivery_stages": plan.delivery_steps.len(),
     })
 }
 
@@ -293,7 +264,6 @@ fn error_details(error: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cersei_types::{ContentBlock, ToolResultContent};
 
     fn test_ctx() -> ToolContext {
         crate::test_support::tool_context_with_session(std::env::temp_dir(), "submit-plan-test")
@@ -343,6 +313,13 @@ mod tests {
             .expect("submit plan should include metadata");
         assert_eq!(metadata["tool"], crate::tool_names::SUBMIT_PLAN);
         assert_eq!(metadata["plan"]["name"], "Structured plan");
+        assert_eq!(metadata["plan"]["tabs"][0]["title"], "Requirements");
+        assert!(metadata["plan"].get("proposal").is_none());
+        assert_eq!(
+            metadata["plan"]["delivery_steps"][0]["title"],
+            "Tool contract"
+        );
+        assert!(metadata["plan"].get("delivery_plan").is_none());
         assert_eq!(metadata["proposal_tabs"], 3);
         assert_eq!(metadata["delivery_stages"], 2);
     }
@@ -447,46 +424,5 @@ mod tests {
         assert!(!has_concrete_reference(
             "For example, keep the design concise."
         ));
-    }
-
-    #[test]
-    fn latest_plan_from_messages_uses_tool_result_details() {
-        let details =
-            plan_details(&serde_json::from_value(valid_plan_json("Latest plan")).unwrap());
-        let messages = vec![
-            Message::assistant_blocks(vec![ContentBlock::ToolCall {
-                id: "plan-1".to_string(),
-                name: crate::tool_names::SUBMIT_PLAN.to_string(),
-                arguments: valid_plan_json("Old input"),
-                provider_data: Value::Null,
-            }]),
-            Message::tool_result_with_details(
-                "plan-1",
-                crate::tool_names::SUBMIT_PLAN,
-                ToolResultContent::Text("Plan submitted".to_string()),
-                false,
-                details,
-            ),
-        ];
-
-        let plan = latest_plan_from_messages(&messages).expect("plan should restore");
-
-        assert_eq!(plan.name, "Latest plan");
-        assert_eq!(plan.delivery_plan.len(), 2);
-    }
-
-    #[test]
-    fn latest_plan_from_messages_requires_tool_result_details() {
-        let messages = vec![
-            Message::assistant_blocks(vec![ContentBlock::ToolCall {
-                id: "plan-1".to_string(),
-                name: crate::tool_names::SUBMIT_PLAN.to_string(),
-                arguments: valid_plan_json("Only input"),
-                provider_data: Value::Null,
-            }]),
-            Message::tool_result("plan-1", crate::tool_names::SUBMIT_PLAN, "ok", false),
-        ];
-
-        assert!(latest_plan_from_messages(&messages).is_none());
     }
 }

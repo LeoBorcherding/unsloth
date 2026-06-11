@@ -143,7 +143,7 @@ impl App {
         self.session_config.id = session.id;
         let messages = load_messages(&self.session_config).await?;
         self.state.replace_history(&messages);
-        self.restore_plan_from_messages(&messages)?;
+        self.restore_plan_for_session()?;
 
         let status = if let Some(provider) = &self.connected_provider {
             let agent =

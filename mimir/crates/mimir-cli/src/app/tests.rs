@@ -2,44 +2,49 @@ use super::*;
 use crate::plan::PlanDocument;
 use crate::session::load_sessions;
 use cersei::prelude::Message;
-use cersei::types::ToolResultContent;
+use cersei::types::{PlanDeliveryStage, PlanProposal, PlanTab, ToolResultContent};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
 use serde_json::json;
 use std::path::PathBuf;
 use std::time::Duration;
 
+fn submitted_plan(name: &str) -> PlanProposal {
+    PlanProposal {
+        name: name.to_string(),
+        tabs: vec![
+            PlanTab {
+                title: "Requirements".to_string(),
+                body: "Ship the structured plan.".to_string(),
+            },
+            PlanTab {
+                title: "Technical Design".to_string(),
+                body: "Wire `SubmitPlanTool` through crates/mimir-cli/src/app/mod.rs.".to_string(),
+            },
+            PlanTab {
+                title: "Testing".to_string(),
+                body: "Cover live save and resume.".to_string(),
+            },
+        ],
+        delivery_steps: vec![
+            PlanDeliveryStage {
+                title: "Tool metadata".to_string(),
+                body: "Persist the submitted plan in typed tool metadata.".to_string(),
+            },
+            PlanDeliveryStage {
+                title: "Mimir save".to_string(),
+                body: "Render and save the plan from PlanSubmitted events.".to_string(),
+            },
+        ],
+    }
+}
+
 fn submitted_plan_details(name: &str) -> serde_json::Value {
+    let plan = submitted_plan(name);
     json!({
         "tool": cersei::tools::tool_names::SUBMIT_PLAN,
-        "plan": {
-            "name": name,
-            "proposal": [
-                {
-                    "title": "Requirements",
-                    "body": "Ship the structured plan."
-                },
-                {
-                    "title": "Technical Design",
-                    "body": "Wire `SubmitPlanTool` through crates/mimir-cli/src/app/mod.rs."
-                },
-                {
-                    "title": "Testing",
-                    "body": "Cover live save and resume."
-                }
-            ],
-            "delivery_plan": [
-                {
-                    "title": "Tool metadata",
-                    "body": "Persist the submitted plan in tool-result details."
-                },
-                {
-                    "title": "Mimir save",
-                    "body": "Render and save the plan from ToolEnd details."
-                }
-            ]
-        },
-        "proposal_tabs": 3,
-        "delivery_stages": 2
+        "plan": plan,
+        "proposal_tabs": plan.tabs.len(),
+        "delivery_stages": plan.delivery_steps.len()
     })
 }
 
@@ -51,7 +56,7 @@ fn printed_submit_plan_text() -> String {
   proposal="[
     {
       \"title\": \"Requirements\",
-      \"body\": \"Recover a printed SubmitPlan payload.\"
+      \"body\": \"Ignore a printed SubmitPlan payload.\"
     },
     {
       \"title\": \"Technical Design\",
@@ -65,7 +70,7 @@ fn printed_submit_plan_text() -> String {
   delivery_plan="[
     {
       \"title\": \"Recover\",
-      \"body\": \"Parse the printed payload into a structured plan.\"
+      \"body\": \"Leave the printed payload as transcript text only.\"
     },
     {
       \"title\": \"Verify\",
@@ -347,7 +352,7 @@ fn proposed_plan_text_does_not_save_or_open_actions() {
 }
 
 #[tokio::test]
-async fn submit_plan_tool_end_saves_and_ctrl_p_opens_during_streaming() {
+async fn raw_submit_plan_tool_end_does_not_save_or_open_actions() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
@@ -360,6 +365,42 @@ async fn submit_plan_tool_end_saves_and_ctrl_p_opens_during_streaming() {
         is_error: false,
         details: submitted_plan_details("Structured plan"),
         duration: Duration::from_millis(25),
+    }));
+
+    assert!(app.state.plan.document.is_none());
+    assert!(!app.state.plan.view_open);
+    assert!(app.state.plan.action.is_none());
+    assert!(
+        !tmp.path()
+            .join(".mimir/plans/session-a-structured-plan.md")
+            .exists()
+    );
+}
+
+#[tokio::test]
+async fn plan_submitted_event_saves_and_ctrl_p_opens_during_streaming() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    app.state.set_prompt_mode(crate::state::PromptMode::Plan);
+
+    app.handle_agent_event(Some(cersei::events::AgentEvent::ToolStart {
+        name: cersei::tools::tool_names::SUBMIT_PLAN.to_string(),
+        id: "plan-1".to_string(),
+        input: json!({}),
+    }));
+    app.handle_agent_event(Some(cersei::events::AgentEvent::ToolEnd {
+        name: cersei::tools::tool_names::SUBMIT_PLAN.to_string(),
+        id: "plan-1".to_string(),
+        result: "Plan submitted".to_string(),
+        is_error: false,
+        details: submitted_plan_details("Structured plan"),
+        duration: Duration::from_millis(25),
+    }));
+    app.handle_agent_event(Some(cersei::events::AgentEvent::PlanSubmitted {
+        id: "plan-1".to_string(),
+        session_id: "session-a".to_string(),
+        plan: submitted_plan("Structured plan"),
     }));
 
     let document = app
@@ -386,6 +427,82 @@ async fn submit_plan_tool_end_saves_and_ctrl_p_opens_during_streaming() {
         .unwrap();
 
     assert!(app.state.plan.view_open);
+}
+
+#[test]
+fn plan_updated_replaces_current_plan_document() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    app.state.set_prompt_mode(crate::state::PromptMode::Plan);
+
+    app.handle_agent_event(Some(cersei::events::AgentEvent::PlanSubmitted {
+        id: "plan-1".to_string(),
+        session_id: "session-a".to_string(),
+        plan: submitted_plan("Original plan"),
+    }));
+    app.handle_agent_event(Some(cersei::events::AgentEvent::PlanUpdated {
+        id: "plan-2".to_string(),
+        session_id: "session-a".to_string(),
+        plan: submitted_plan("Replacement plan"),
+    }));
+
+    let document = app
+        .state
+        .plan
+        .document
+        .as_ref()
+        .expect("replacement plan should be current");
+
+    assert_eq!(document.slug, "session-a-replacement-plan");
+    assert!(document.markdown.contains("Ship the structured plan."));
+    assert!(
+        tmp.path()
+            .join(".mimir/plans/session-a-replacement-plan.md")
+            .exists()
+    );
+}
+
+#[test]
+fn plan_submitted_event_is_ignored_outside_plan_mode() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+
+    app.handle_agent_event(Some(cersei::events::AgentEvent::PlanSubmitted {
+        id: "plan-1".to_string(),
+        session_id: "session-a".to_string(),
+        plan: submitted_plan("Structured plan"),
+    }));
+
+    assert!(app.state.plan.document.is_none());
+    assert!(!app.state.plan.view_open);
+    assert!(
+        !tmp.path()
+            .join(".mimir/plans/session-a-structured-plan.md")
+            .exists()
+    );
+}
+
+#[test]
+fn plan_submitted_event_for_other_session_is_ignored() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    app.state.set_prompt_mode(crate::state::PromptMode::Plan);
+
+    app.handle_agent_event(Some(cersei::events::AgentEvent::PlanSubmitted {
+        id: "plan-1".to_string(),
+        session_id: "session-b".to_string(),
+        plan: submitted_plan("Structured plan"),
+    }));
+
+    assert!(app.state.plan.document.is_none());
+    assert!(
+        !tmp.path()
+            .join(".mimir/plans/session-a-structured-plan.md")
+            .exists()
+    );
 }
 
 #[test]
@@ -426,7 +543,7 @@ fn restore_plan_from_history_ignores_tagged_proposals() {
     ];
 
     app.state.replace_history(&messages);
-    app.restore_plan_from_messages(&messages)
+    app.restore_plan_for_session()
         .expect("tagged proposal history should not fail");
 
     assert!(app.state.plan.document.is_none());
@@ -450,8 +567,8 @@ fn restore_plan_from_history_ignores_printed_submit_plan_text() {
     ];
 
     app.state.replace_history(&messages);
-    app.restore_plan_from_messages(&messages)
-        .expect("printed SubmitPlan history should not fail");
+    app.restore_plan_for_session()
+        .expect("printed SubmitPlan history should be ignored");
 
     assert!(app.state.plan.document.is_none());
     assert!(!app.state.plan.view_open);
@@ -464,7 +581,7 @@ fn restore_plan_from_history_ignores_printed_submit_plan_text() {
 }
 
 #[test]
-fn restore_plan_from_history_prefers_latest_structured_submit_plan() {
+fn restore_plan_for_session_ignores_structured_submit_plan_history() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
@@ -481,25 +598,49 @@ fn restore_plan_from_history_prefers_latest_structured_submit_plan() {
     ];
 
     app.state.replace_history(&messages);
-    app.restore_plan_from_messages(&messages)
-        .expect("structured plan should restore");
+    app.restore_plan_for_session()
+        .expect("structured tool-result history should be ignored");
+
+    assert!(app.state.plan.document.is_none());
+    assert!(!app.state.plan.view_open);
+    assert!(app.state.plan.action.is_none());
+    assert!(
+        !tmp.path()
+            .join(".mimir/plans/session-a-structured-restored-plan.md")
+            .exists()
+    );
+}
+
+#[test]
+fn restore_plan_for_session_uses_latest_saved_plan() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+
+    app.plan_store
+        .save("session-a", "session-a-old-plan", "# Requirements\nOld")
+        .expect("old plan should save");
+    app.plan_store
+        .save(
+            "session-a",
+            "session-a-z-restored-plan",
+            "# Requirements\nSaved\n# Testing\nRun tests.",
+        )
+        .expect("saved plan should save");
+
+    app.restore_plan_for_session()
+        .expect("saved plan should restore");
 
     let document = app
         .state
         .plan
         .document
         .as_ref()
-        .expect("structured plan should restore");
-    assert_eq!(document.slug, "session-a-structured-restored-plan");
-    assert!(document.markdown.contains("Ship the structured plan."));
-    assert!(!document.markdown.contains("Tagged fallback"));
+        .expect("saved plan should restore");
+    assert_eq!(document.slug, "session-a-z-restored-plan");
+    assert!(document.markdown.contains("# Requirements\nSaved"));
     assert!(!app.state.plan.view_open);
     assert!(app.state.plan.action.is_none());
-    assert!(
-        tmp.path()
-            .join(".mimir/plans/session-a-structured-restored-plan.md")
-            .exists()
-    );
 }
 
 #[test]
@@ -513,7 +654,7 @@ fn restore_plan_from_history_ignores_untagged_markdown() {
     ];
 
     app.state.replace_history(&messages);
-    app.restore_plan_from_messages(&messages)
+    app.restore_plan_for_session()
         .expect("untagged history should not fail");
 
     assert!(app.state.plan.document.is_none());

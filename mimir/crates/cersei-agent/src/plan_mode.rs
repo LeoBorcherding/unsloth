@@ -9,11 +9,6 @@ use cersei_tools::{PermissionLevel, Tool, ToolContext, ToolUseScope};
 
 use crate::{Agent, SessionMode, ToolCallRecord};
 
-/// First non-submit activity count where plan mode asks the model to wrap up.
-const PLAN_ACTIVITY_NUDGE_TOOL_CALLS: usize = 15;
-/// Second non-submit activity count where plan mode asks for a final decision.
-const PLAN_ACTIVITY_STRONG_NUDGE_TOOL_CALLS: usize = 30;
-
 const PLAN_MODE_SYSTEM_INSTRUCTIONS: &str = r"You are in SDK Plan Mode.
 
 Goal: produce a decision-complete implementation plan before changing files.
@@ -21,15 +16,18 @@ Goal: produce a decision-complete implementation plan before changing files.
 Allowed work:
 - Use visible read/search/docs/skills tools when they are needed to ground the plan.
 - Use TodoWrite to track non-trivial planning work when useful.
-- Do not edit files, run shell commands, mutate state, or start implementation.
+- Do not edit project files, run mutating shell commands, start services, or start implementation.
+- TodoWrite and SubmitPlan are the only allowed planning-state mutations.
 
 Workflow:
 1. Gather only the context needed to make a reliable plan. For repository changes, inspect the relevant local code, tests, docs, and existing patterns.
 2. If important information cannot be discovered, state the assumption you are making in the plan and choose the safest practical default.
 3. When ready, call SubmitPlan. Do not present the final plan as plain prose.
+4. If revising an existing plan, call SubmitPlan with one complete replacement plan, not a diff.
 
 SubmitPlan requirements:
 - Include proposal tabs titled Requirements, Technical Design, and Testing.
+- Additional task-specific proposal tabs are allowed.
 - Technical Design must name concrete files, modules, APIs, data flows, or code symbols found during exploration.
 - Requirements or Technical Design must list explicit assumptions when the plan depends on undiscoverable information.
 - Include 2-5 meaningful delivery_plan stages.
@@ -126,7 +124,6 @@ impl PlanModeContract {
         self,
         agent: &Agent,
         tool_calls: &[ToolCallRecord],
-        progress: &mut PlanModeProgress,
     ) -> Option<PlanModeStopAction> {
         if agent.mode() != SessionMode::Plan {
             return None;
@@ -139,9 +136,7 @@ impl PlanModeContract {
             return Some(PlanModeStopAction::Break);
         }
 
-        progress
-            .activity_nudge(non_submit_plan_tool_call_count(tool_calls))
-            .map(PlanModeStopAction::Continue)
+        None
     }
 
     fn plan_tool_visible(self, tool: &dyn Tool) -> bool {
@@ -160,38 +155,10 @@ impl PlanModeContract {
     }
 }
 
-/// Tracks which plan-mode nudges have already been sent.
-#[derive(Debug, Default)]
-pub(crate) struct PlanModeProgress {
-    activity_nudge_sent: bool,
-    strong_activity_nudge_sent: bool,
-}
-
-impl PlanModeProgress {
-    fn activity_nudge(&mut self, non_submit_tool_calls: usize) -> Option<PlanModeNudge> {
-        if non_submit_tool_calls >= PLAN_ACTIVITY_STRONG_NUDGE_TOOL_CALLS
-            && !self.strong_activity_nudge_sent
-        {
-            self.activity_nudge_sent = true;
-            self.strong_activity_nudge_sent = true;
-            return Some(PlanModeNudge::ActivityStrong);
-        }
-
-        if non_submit_tool_calls >= PLAN_ACTIVITY_NUDGE_TOOL_CALLS && !self.activity_nudge_sent {
-            self.activity_nudge_sent = true;
-            return Some(PlanModeNudge::Activity);
-        }
-
-        None
-    }
-}
-
 /// A retry nudge required by the plan-mode contract.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PlanModeNudge {
     Submit,
-    Activity,
-    ActivityStrong,
 }
 
 impl PlanModeNudge {
@@ -202,12 +169,6 @@ impl PlanModeNudge {
             Self::Submit => {
                 "[system] Plan Mode: you stopped without calling SubmitPlan. Call SubmitPlan with Requirements, Technical Design, and Testing tabs and 2-5 delivery_plan stages. If information is undiscoverable, include explicit assumptions in the plan instead of asking the user."
             }
-            Self::Activity => {
-                "[system] Plan Mode: you have made 15 non-submit planning tool calls. If you have enough evidence, wrap up with SubmitPlan; otherwise do only the targeted read/search needed to finish."
-            }
-            Self::ActivityStrong => {
-                "[system] Plan Mode: you have made 30 non-submit planning tool calls. Call SubmitPlan now with explicit assumptions for any undiscoverable information."
-            }
         }
     }
 
@@ -216,8 +177,6 @@ impl PlanModeNudge {
     pub(crate) const fn status(self) -> &'static str {
         match self {
             Self::Submit => "Plan Mode: nudging SubmitPlan",
-            Self::Activity => "Plan Mode: nudging plan wrap-up",
-            Self::ActivityStrong => "Plan Mode: strongly nudging plan submission",
         }
     }
 }
@@ -249,13 +208,6 @@ fn agent_has_submit_plan(agent: &Agent) -> bool {
         .tools
         .iter()
         .any(|tool| tool.name() == cersei_tools::tool_names::SUBMIT_PLAN)
-}
-
-fn non_submit_plan_tool_call_count(tool_calls: &[ToolCallRecord]) -> usize {
-    tool_calls
-        .iter()
-        .filter(|tool_call| tool_call.name != cersei_tools::tool_names::SUBMIT_PLAN)
-        .count()
 }
 
 #[cfg(test)]
@@ -500,35 +452,14 @@ mod tests {
     }
 
     #[test]
-    fn plan_contract_nudges_after_activity_thresholds() {
+    fn plan_contract_does_not_nudge_after_tool_activity() {
         let agent = plan_agent();
-        let mut progress = PlanModeProgress::default();
-        let mut tool_calls = (0..PLAN_ACTIVITY_NUDGE_TOOL_CALLS)
+        let tool_calls = (0..30)
             .map(|_| tool_call(cersei_tools::tool_names::READ, false))
             .collect::<Vec<_>>();
 
-        let action =
-            PlanModeContract::new().after_tool_use_action(&agent, &tool_calls, &mut progress);
-        assert_eq!(
-            action,
-            Some(PlanModeStopAction::Continue(PlanModeNudge::Activity))
-        );
-
-        let action =
-            PlanModeContract::new().after_tool_use_action(&agent, &tool_calls, &mut progress);
+        let action = PlanModeContract::new().after_tool_use_action(&agent, &tool_calls);
         assert_eq!(action, None);
-
-        tool_calls.extend(
-            (0..(PLAN_ACTIVITY_STRONG_NUDGE_TOOL_CALLS - PLAN_ACTIVITY_NUDGE_TOOL_CALLS))
-                .map(|_| tool_call(cersei_tools::tool_names::READ, false)),
-        );
-
-        let action =
-            PlanModeContract::new().after_tool_use_action(&agent, &tool_calls, &mut progress);
-        assert_eq!(
-            action,
-            Some(PlanModeStopAction::Continue(PlanModeNudge::ActivityStrong))
-        );
     }
 
     #[test]
@@ -544,11 +475,9 @@ mod tests {
     #[test]
     fn plan_contract_breaks_after_successful_submit_plan_tool_use() {
         let agent = plan_agent();
-        let mut progress = PlanModeProgress::default();
         let tool_calls = vec![tool_call(cersei_tools::tool_names::SUBMIT_PLAN, false)];
 
-        let action =
-            PlanModeContract::new().after_tool_use_action(&agent, &tool_calls, &mut progress);
+        let action = PlanModeContract::new().after_tool_use_action(&agent, &tool_calls);
 
         assert_eq!(action, Some(PlanModeStopAction::Break));
     }

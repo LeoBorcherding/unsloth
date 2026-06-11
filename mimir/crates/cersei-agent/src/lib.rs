@@ -4,6 +4,7 @@
 pub mod auto_dream;
 pub mod compact;
 pub mod context_analyzer;
+mod conversation;
 pub mod coordinator;
 pub mod effort;
 pub mod events;
@@ -303,6 +304,8 @@ impl Agent {
             {
                 let history = memory.load(session_id).await?;
                 if !history.is_empty() {
+                    let mut history = history;
+                    conversation::normalize_consecutive_assistant_messages(&mut history);
                     self.restore_todo_state(&history);
                     self.conversation.messages.lock().extend(history);
                 }
@@ -311,7 +314,7 @@ impl Agent {
 
         let messages = {
             let mut messages = self.conversation.messages.lock();
-            messages.push(message);
+            conversation::push_message(&mut messages, message);
             messages.clone()
         };
 

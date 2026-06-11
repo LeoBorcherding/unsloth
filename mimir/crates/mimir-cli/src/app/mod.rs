@@ -210,19 +210,17 @@ impl App {
                     if name == cersei::tools::tool_names::TODO_WRITE
             );
             let submitted_plan = match &event {
-                cersei::events::AgentEvent::ToolEnd {
-                    name,
-                    is_error,
-                    details,
-                    ..
-                } if name == cersei::tools::tool_names::SUBMIT_PLAN && !*is_error => {
-                    Some(details.clone())
+                cersei::events::AgentEvent::PlanSubmitted {
+                    session_id, plan, ..
                 }
+                | cersei::events::AgentEvent::PlanUpdated {
+                    session_id, plan, ..
+                } => Some((session_id.clone(), plan.clone())),
                 _ => None,
             };
             self.state.apply_agent_event(event);
-            if let Some(details) = submitted_plan {
-                self.handle_submit_plan_details(&details);
+            if let Some((session_id, plan)) = submitted_plan {
+                self.handle_plan_proposal(&session_id, &plan);
             }
             if todo_updated {
                 self.refresh_todos_from_session();

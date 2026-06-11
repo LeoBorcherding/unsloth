@@ -6,11 +6,11 @@ use std::{
 
 use cersei_hooks::{HookAction, HookContext, HookEvent};
 use cersei_tools::{ToolContext, ToolResult, permissions::PermissionDecision};
-use cersei_types::{ContentBlock, Message, ToolResultContent};
+use cersei_types::{ContentBlock, Message, PlanProposal, ToolResultContent};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::{Agent, ToolCallRecord, compact, events::AgentEvent};
+use crate::{Agent, SessionMode, ToolCallRecord, compact, events::AgentEvent};
 
 use super::tool_policy::{self, ToolInvocationOrigin};
 
@@ -23,10 +23,12 @@ pub(super) struct ToolExecutionState {
     tool_ctx: ToolContext,
     files_read: HashSet<String>,
     tool_error_counts: HashMap<String, u32>,
+    plan_submitted: bool,
 }
 
 impl ToolExecutionState {
     pub(super) fn new(agent: &Agent, cancel_token: CancellationToken) -> Self {
+        let plan_submitted = has_prior_plan_submission(&agent.conversation.messages.lock());
         Self {
             tool_ctx: ToolContext {
                 working_dir: agent.runtime.working_dir.clone(),
@@ -47,6 +49,7 @@ impl ToolExecutionState {
             },
             files_read: HashSet::new(),
             tool_error_counts: HashMap::new(),
+            plan_submitted,
         }
     }
 }
@@ -111,7 +114,10 @@ pub(super) async fn execute_tool_calls(
     for (tool_id, tool_name, tool_input, mut result, duration) in results {
         apply_read_before_edit_guard(state, &tool_name, &tool_input, &mut result);
         annotate_tool_error_counts(state, &tool_name, &tool_input, &mut result);
-        emit_tool_end(agent, event_tx, &tool_name, &tool_id, &result, duration).await;
+        emit_tool_end(
+            agent, event_tx, state, &tool_name, &tool_id, &result, duration,
+        )
+        .await;
 
         let capped_content = capped_tool_result(agent, &tool_name, &tool_input, &result);
         let details = result.metadata.clone().unwrap_or(serde_json::Value::Null);
@@ -284,8 +290,7 @@ async fn emit_tool_starts(
             id: tool_id.clone(),
             input: tool_input.clone(),
         };
-        let _ = event_tx.send(event.clone()).await;
-        agent.emit(&event);
+        emit_agent_event(agent, event_tx, event).await;
     }
 }
 
@@ -522,6 +527,7 @@ fn tool_path_key(path: &str, working_dir: &std::path::Path) -> String {
 async fn emit_tool_end(
     agent: &Agent,
     event_tx: &mpsc::Sender<AgentEvent>,
+    state: &mut ToolExecutionState,
     tool_name: &str,
     tool_id: &str,
     result: &ToolResult,
@@ -535,8 +541,65 @@ async fn emit_tool_end(
         details: result.metadata.clone().unwrap_or(serde_json::Value::Null),
         duration,
     };
+    emit_agent_event(agent, event_tx, event).await;
+
+    if let Some(event) = plan_event_after_tool_end(agent, state, tool_name, tool_id, result) {
+        emit_agent_event(agent, event_tx, event).await;
+    }
+}
+
+async fn emit_agent_event(agent: &Agent, event_tx: &mpsc::Sender<AgentEvent>, event: AgentEvent) {
     let _ = event_tx.send(event.clone()).await;
     agent.emit(&event);
+}
+
+fn plan_event_after_tool_end(
+    agent: &Agent,
+    state: &mut ToolExecutionState,
+    tool_name: &str,
+    tool_id: &str,
+    result: &ToolResult,
+) -> Option<AgentEvent> {
+    if tool_name != cersei_tools::tool_names::SUBMIT_PLAN
+        || result.is_error
+        || agent.mode() != SessionMode::Plan
+    {
+        return None;
+    }
+
+    let plan = plan_from_tool_metadata(result.metadata.as_ref()?)?;
+    let id = tool_id.to_string();
+    let session_id = state.tool_ctx.session_id.clone();
+    let event = if state.plan_submitted {
+        AgentEvent::PlanUpdated {
+            id,
+            session_id,
+            plan,
+        }
+    } else {
+        state.plan_submitted = true;
+        AgentEvent::PlanSubmitted {
+            id,
+            session_id,
+            plan,
+        }
+    };
+    Some(event)
+}
+
+fn plan_from_tool_metadata(metadata: &serde_json::Value) -> Option<PlanProposal> {
+    serde_json::from_value(metadata.get("plan")?.clone()).ok()
+}
+
+fn has_prior_plan_submission(messages: &[Message]) -> bool {
+    messages
+        .iter()
+        .filter_map(Message::as_tool_result)
+        .any(|result| {
+            result.tool_name == cersei_tools::tool_names::SUBMIT_PLAN
+                && !result.is_error
+                && plan_from_tool_metadata(&result.details).is_some()
+        })
 }
 
 fn capped_tool_result(
@@ -921,5 +984,63 @@ mod tests {
         assert!(results[0].3.is_error);
         assert!(results[0].3.content.contains("not visible in Plan mode"));
         assert_eq!(agent.mode(), crate::SessionMode::Plan);
+    }
+
+    #[test]
+    fn malformed_submit_plan_metadata_emits_no_plan_event() {
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .session_id("plan-session")
+            .auto_compact(false)
+            .build_sync()
+            .expect("agent should build");
+        agent.set_mode(crate::SessionMode::Plan);
+        let mut state = tool_state(&agent);
+        let result = ToolResult::success("Plan submitted").with_metadata(json!({
+            "tool": cersei_tools::tool_names::SUBMIT_PLAN,
+            "plan": {
+                "name": "Missing typed fields"
+            }
+        }));
+
+        let event = plan_event_after_tool_end(
+            &agent,
+            &mut state,
+            cersei_tools::tool_names::SUBMIT_PLAN,
+            "plan-1",
+            &result,
+        );
+
+        assert!(event.is_none());
+    }
+
+    #[test]
+    fn submit_plan_tool_error_emits_no_plan_event() {
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .session_id("plan-session")
+            .auto_compact(false)
+            .build_sync()
+            .expect("agent should build");
+        agent.set_mode(crate::SessionMode::Plan);
+        let mut state = tool_state(&agent);
+        let result = ToolResult::error("invalid plan").with_metadata(json!({
+            "tool": cersei_tools::tool_names::SUBMIT_PLAN,
+            "plan": {
+                "name": "Ignored",
+                "tabs": [],
+                "delivery_steps": []
+            }
+        }));
+
+        let event = plan_event_after_tool_end(
+            &agent,
+            &mut state,
+            cersei_tools::tool_names::SUBMIT_PLAN,
+            "plan-1",
+            &result,
+        );
+
+        assert!(event.is_none());
     }
 }

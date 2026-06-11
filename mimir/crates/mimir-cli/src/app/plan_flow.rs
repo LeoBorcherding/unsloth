@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
-use cersei::prelude::Message;
-use cersei::tools::submit_plan::{SubmittedPlan, plan_from_details};
+use cersei::types::PlanProposal;
 
 use crate::agent;
 use crate::plan::PlanStore;
@@ -105,21 +104,15 @@ impl App {
         self.state.set_status(PLAN_FORMAT_STATUS);
     }
 
-    pub(super) fn handle_submit_plan_details(&mut self, details: &serde_json::Value) {
-        if !self.state.is_plan_mode() {
+    pub(super) fn handle_plan_proposal(&mut self, session_id: &str, plan: &PlanProposal) {
+        if !self.state.is_plan_mode() || session_id != self.session_config.id {
             return;
         }
 
-        let Some(plan) = plan_from_details(details) else {
-            self.state
-                .push_system("SubmitPlan completed without structured plan details");
-            self.state.set_status("Plan save failed");
-            return;
-        };
-        self.save_submitted_plan(&plan);
+        self.save_submitted_plan(plan);
     }
 
-    fn save_submitted_plan(&mut self, plan: &SubmittedPlan) {
+    fn save_submitted_plan(&mut self, plan: &PlanProposal) {
         match self
             .plan_store
             .save_submitted(&self.session_config.id, plan)
@@ -141,14 +134,11 @@ impl App {
         }
     }
 
-    pub(super) fn restore_plan_from_messages(
-        &mut self,
-        messages: &[Message],
-    ) -> color_eyre::Result<()> {
-        if let Some(plan) = cersei::tools::submit_plan::latest_plan_from_messages(messages) {
-            let document = self
-                .plan_store
-                .save_submitted(&self.session_config.id, &plan)?;
+    pub(super) fn restore_plan_for_session(&mut self) -> color_eyre::Result<()> {
+        if let Some(document) = self
+            .plan_store
+            .latest_for_session(&self.session_config.id)?
+        {
             self.current_plan_slug = Some(document.slug.clone());
             self.state.plan.set_document(document);
             self.state.plan.close_view();
