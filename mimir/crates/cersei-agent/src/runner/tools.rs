@@ -306,122 +306,162 @@ async fn run_tools_parallel(
     let futures = tool_use_blocks
         .iter()
         .map(|(tool_id, tool_name, tool_input)| {
-            let tool_name = tool_name.clone();
-            let tool_id = tool_id.clone();
-            let tool_input = tool_input.clone();
-            let tool_ctx = tool_ctx.clone();
-            let permission_policy = Arc::clone(&agent.runtime.permission_policy);
-            let permission_grants = agent.runtime.permission_grants.clone();
-            let hooks = agent.integrations.hooks.clone();
-            let tool_idx = agent.tools.iter().position(|tool| tool.name() == tool_name);
+            let request = ToolRunRequest {
+                tool_id: tool_id.clone(),
+                tool_name: tool_name.clone(),
+                tool_input: tool_input.clone(),
+                tool_ctx: tool_ctx.clone(),
+                turn,
+                cumulative_cost_usd,
+                message_count,
+                origin,
+            };
 
-            async move {
-                let start = Instant::now();
-                let mut executed_input = tool_input.clone();
-                let result = if let Some(idx) = tool_idx {
-                    let tool = &agent.tools[idx];
-                    if let Some(reason) =
-                        tool_policy::availability_denial(agent.mode(), tool.as_ref(), origin)
-                    {
-                        return (
-                            tool_id,
-                            tool_name,
-                            executed_input,
-                            ToolResult::error(reason),
-                            start.elapsed(),
-                        );
-                    }
-
-                    if tool_ctx.cancel_token.is_cancelled() {
-                        return (
-                            tool_id,
-                            tool_name,
-                            executed_input,
-                            ToolResult::error("Tool execution cancelled"),
-                            start.elapsed(),
-                        );
-                    }
-
-                    let pre_hook_request = tool_policy::permission_request(
-                        &tool_id,
-                        tool.as_ref(),
-                        &tool_name,
-                        tool_input.clone(),
-                        &tool_ctx,
-                    );
-                    if let Some(reason) =
-                        tool_policy::model_plan_mode_denial(origin, &tool_ctx, &pre_hook_request)
-                    {
-                        return (
-                            tool_id,
-                            tool_name,
-                            executed_input,
-                            ToolResult::error(format!("Permission denied: {reason}")),
-                            start.elapsed(),
-                        );
-                    }
-
-                    let hook_ctx = HookContext {
-                        event: HookEvent::PreToolUse,
-                        tool_name: Some(tool_name.clone()),
-                        tool_input: Some(tool_input.clone()),
-                        tool_result: None,
-                        tool_is_error: None,
-                        turn,
-                        cumulative_cost_usd,
-                        message_count,
-                    };
-
-                    match cersei_hooks::run_hooks(&hooks, &hook_ctx).await {
-                        HookAction::Block(reason) => {
-                            ToolResult::error(format!("Blocked by hook: {reason}"))
-                        }
-                        hook_action => {
-                            let final_input = match hook_action {
-                                HookAction::ModifyInput(new_input) => new_input,
-                                HookAction::Continue => tool_input.clone(),
-                                HookAction::Block(_) => unreachable!(),
-                            };
-                            executed_input = final_input.clone();
-                            let perm_req = tool_policy::permission_request(
-                                &tool_id,
-                                tool.as_ref(),
-                                &tool_name,
-                                final_input.clone(),
-                                &tool_ctx,
-                            );
-
-                            let decision = tool_policy::permission_decision(
-                                &perm_req,
-                                &permission_grants,
-                                &permission_policy,
-                            )
-                            .await;
-
-                            match decision {
-                                PermissionDecision::Allow => {
-                                    execute_with_cancel(tool.as_ref(), final_input, &tool_ctx).await
-                                }
-                                PermissionDecision::AllowForSession => {
-                                    permission_grants.grant(&perm_req);
-                                    execute_with_cancel(tool.as_ref(), final_input, &tool_ctx).await
-                                }
-                                PermissionDecision::Deny { reason } => {
-                                    ToolResult::error(format!("Permission denied: {reason}"))
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    ToolResult::error(format!("Unknown tool: {tool_name}"))
-                };
-
-                (tool_id, tool_name, executed_input, result, start.elapsed())
-            }
+            async move { run_single_tool(agent, request).await }
         })
         .collect::<Vec<_>>();
 
     futures::future::join_all(futures).await
+}
+
+struct ToolRunRequest {
+    tool_id: String,
+    tool_name: String,
+    tool_input: serde_json::Value,
+    tool_ctx: ToolContext,
+    turn: u32,
+    cumulative_cost_usd: f64,
+    message_count: usize,
+    origin: ToolInvocationOrigin,
+}
+
+async fn run_single_tool(agent: &Agent, request: ToolRunRequest) -> ToolExecutionResult {
+    let start = Instant::now();
+    let mut executed_input = request.tool_input.clone();
+    let Some(tool) = lookup_tool(agent, &request.tool_name) else {
+        let reason = format!("Unknown tool: {}", request.tool_name);
+        return finish_tool_execution(request, executed_input, ToolResult::error(reason), start);
+    };
+
+    if let Some(reason) = tool_policy::availability_denial(agent.mode(), tool, request.origin) {
+        return finish_tool_execution(request, executed_input, ToolResult::error(reason), start);
+    }
+
+    if request.tool_ctx.cancel_token.is_cancelled() {
+        return finish_tool_execution(
+            request,
+            executed_input,
+            ToolResult::error("Tool execution cancelled"),
+            start,
+        );
+    }
+
+    let pre_hook_request = tool_policy::permission_request(
+        &request.tool_id,
+        tool,
+        &request.tool_name,
+        request.tool_input.clone(),
+        &request.tool_ctx,
+    );
+    if let Some(reason) =
+        tool_policy::model_plan_mode_denial(request.origin, &request.tool_ctx, &pre_hook_request)
+    {
+        return finish_tool_execution(
+            request,
+            executed_input,
+            ToolResult::error(format!("Permission denied: {reason}")),
+            start,
+        );
+    }
+
+    let final_input = match run_pre_tool_hooks(agent, &request).await {
+        Ok(final_input) => final_input,
+        Err(result) => return finish_tool_execution(request, executed_input, result, start),
+    };
+    executed_input = final_input.clone();
+
+    let result = invoke_permitted_tool(agent, &request, tool, final_input).await;
+    finish_tool_execution(request, executed_input, result, start)
+}
+
+fn lookup_tool<'a>(agent: &'a Agent, tool_name: &str) -> Option<&'a dyn cersei_tools::Tool> {
+    agent
+        .tools
+        .iter()
+        .find(|tool| tool.name() == tool_name)
+        .map(std::convert::AsRef::as_ref)
+}
+
+async fn run_pre_tool_hooks(
+    agent: &Agent,
+    request: &ToolRunRequest,
+) -> std::result::Result<serde_json::Value, ToolResult> {
+    let hook_ctx = HookContext {
+        event: HookEvent::PreToolUse,
+        tool_name: Some(request.tool_name.clone()),
+        tool_input: Some(request.tool_input.clone()),
+        tool_result: None,
+        tool_is_error: None,
+        turn: request.turn,
+        cumulative_cost_usd: request.cumulative_cost_usd,
+        message_count: request.message_count,
+    };
+
+    match cersei_hooks::run_hooks(&agent.integrations.hooks, &hook_ctx).await {
+        HookAction::Block(reason) => Err(ToolResult::error(format!("Blocked by hook: {reason}"))),
+        HookAction::ModifyInput(new_input) => Ok(new_input),
+        HookAction::Continue => Ok(request.tool_input.clone()),
+    }
+}
+
+async fn invoke_permitted_tool(
+    agent: &Agent,
+    request: &ToolRunRequest,
+    tool: &dyn cersei_tools::Tool,
+    final_input: serde_json::Value,
+) -> ToolResult {
+    let perm_req = tool_policy::permission_request(
+        &request.tool_id,
+        tool,
+        &request.tool_name,
+        final_input.clone(),
+        &request.tool_ctx,
+    );
+
+    let decision = tool_policy::permission_decision(
+        &perm_req,
+        &agent.runtime.permission_grants,
+        &agent.runtime.permission_policy,
+    )
+    .await;
+
+    match decision {
+        PermissionDecision::Allow => {
+            execute_with_cancel(tool, final_input, &request.tool_ctx).await
+        }
+        PermissionDecision::AllowForSession => {
+            agent.runtime.permission_grants.grant(&perm_req);
+            execute_with_cancel(tool, final_input, &request.tool_ctx).await
+        }
+        PermissionDecision::Deny { reason } => {
+            ToolResult::error(format!("Permission denied: {reason}"))
+        }
+    }
+}
+
+fn finish_tool_execution(
+    request: ToolRunRequest,
+    executed_input: serde_json::Value,
+    result: ToolResult,
+    start: Instant,
+) -> ToolExecutionResult {
+    (
+        request.tool_id,
+        request.tool_name,
+        executed_input,
+        result,
+        start.elapsed(),
+    )
 }
 
 async fn execute_with_cancel(
@@ -648,7 +688,7 @@ mod tests {
 
     #[async_trait]
     impl Provider for NoopProvider {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "noop"
         }
 
@@ -669,11 +709,11 @@ mod tests {
 
     #[async_trait]
     impl Tool for TestWriteTool {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "TestWrite"
         }
 
-        fn description(&self) -> &str {
+        fn description(&self) -> &'static str {
             "Write test tool"
         }
 
@@ -692,11 +732,11 @@ mod tests {
 
     #[async_trait]
     impl Tool for TestReadTool {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "TestRead"
         }
 
-        fn description(&self) -> &str {
+        fn description(&self) -> &'static str {
             "Read test tool"
         }
 
@@ -729,7 +769,7 @@ mod tests {
             self.action.clone()
         }
 
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "counting-hook"
         }
     }

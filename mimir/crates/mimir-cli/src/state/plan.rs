@@ -3,7 +3,7 @@ use crate::plan::PlanDocument;
 use super::scroll::TranscriptScroll;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum PromptMode {
+pub enum InputMode {
     #[default]
     Chat,
     Plan,

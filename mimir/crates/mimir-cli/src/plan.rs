@@ -18,6 +18,7 @@ pub struct PlanDocument {
     pub slug: String,
     pub path: PathBuf,
     pub markdown: String,
+    pub proposal: Option<PlanProposal>,
     pub sections: Vec<PlanSection>,
 }
 
@@ -68,7 +69,17 @@ impl PlanStore {
     ) -> color_eyre::Result<PlanDocument> {
         let plan_slug = slug_for_prompt(&plan.name);
         let scoped_slug = submitted_plan_slug(session_id, &plan_slug);
-        self.save(session_id, &scoped_slug, &submitted_plan_markdown(plan))
+        std::fs::create_dir_all(&self.root)?;
+        let markdown = normalize_markdown(session_id, &submitted_plan_markdown(plan));
+        let path = self.path_for_slug(&scoped_slug);
+        std::fs::write(&path, &markdown)?;
+        Ok(PlanDocument::from_proposal(
+            session_id.to_string(),
+            scoped_slug,
+            path,
+            markdown,
+            plan.clone(),
+        ))
     }
 
     pub fn latest_for_session(&self, session_id: &str) -> color_eyre::Result<Option<PlanDocument>> {
@@ -132,6 +143,25 @@ impl PlanDocument {
             slug,
             path,
             markdown,
+            proposal: None,
+            sections,
+        }
+    }
+
+    pub fn from_proposal(
+        session_id: String,
+        slug: String,
+        path: PathBuf,
+        markdown: String,
+        proposal: PlanProposal,
+    ) -> Self {
+        let sections = sections_from_proposal(&proposal);
+        Self {
+            session_id,
+            slug,
+            path,
+            markdown,
+            proposal: Some(proposal),
             sections,
         }
     }
@@ -183,14 +213,41 @@ pub fn submitted_plan_markdown(plan: &PlanProposal) -> String {
     sections.join("\n\n")
 }
 
+fn sections_from_proposal(plan: &PlanProposal) -> Vec<PlanSection> {
+    let mut sections = plan
+        .tabs
+        .iter()
+        .map(|tab| PlanSection {
+            title: tab.title.trim().to_string(),
+            body: tab.body.trim().to_string(),
+        })
+        .collect::<Vec<_>>();
+    sections.push(PlanSection {
+        title: "Delivery Plan".to_string(),
+        body: delivery_plan_body(&plan.delivery_steps),
+    });
+    sections
+}
+
 fn push_tab_section(sections: &mut Vec<String>, tab: &PlanTab) {
     sections.push(format!("# {}\n\n{}", tab.title.trim(), tab.body.trim()));
 }
 
 fn delivery_plan_section(stages: &[PlanDeliveryStage]) -> String {
     let mut lines = vec!["# Delivery Plan".to_string()];
+    let body = delivery_plan_body(stages);
+    if !body.is_empty() {
+        lines.push(body);
+    }
+    lines.join("\n")
+}
+
+fn delivery_plan_body(stages: &[PlanDeliveryStage]) -> String {
+    let mut lines = Vec::new();
     for (index, stage) in stages.iter().enumerate() {
-        lines.push(String::new());
+        if !lines.is_empty() {
+            lines.push(String::new());
+        }
         lines.push(format!("{}. {}", index + 1, stage.title.trim()));
         let body = stage.body.trim();
         if !body.is_empty() {
@@ -476,6 +533,10 @@ Delivery Steps
         assert_ne!(document.path, other_session_document.path);
         assert!(document.markdown.contains("sessionId: session-a"));
         assert!(document.markdown.contains("# Delivery Plan"));
+        assert_eq!(document.proposal.as_ref(), Some(&plan));
+        assert_eq!(document.sections[0].title, "Requirements");
+        assert_eq!(document.sections[3].title, "Delivery Plan");
+        assert!(document.sections[3].body.contains("1. Save"));
         assert!(document.path.exists());
         assert!(other_session_document.path.exists());
     }
@@ -509,5 +570,6 @@ Delivery Steps
 
         assert_eq!(document.slug, "session-a-z-new-plan");
         assert!(document.markdown.contains("# Requirements\nNew"));
+        assert!(document.proposal.is_none());
     }
 }

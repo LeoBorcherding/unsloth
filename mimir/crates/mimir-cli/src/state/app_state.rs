@@ -7,7 +7,7 @@ use ratatui::layout::Rect;
 use serde_json::Value;
 
 use super::{
-    BashTranscript, PlanState, PromptMode, ToolCall, ToolStatus, Turn, TurnPart, TurnRole,
+    BashTranscript, InputMode, PlanState, ToolCall, ToolStatus, Turn, TurnPart, TurnRole,
     conversation::{find_tool_mut, push_text_part, push_thinking_part, turns_from_messages},
     overlay::Overlay,
     prompt::PromptEditor,
@@ -19,8 +19,8 @@ use super::{
 pub struct AppState {
     pub transcript: TranscriptState,
     pub prompt: PromptEditor,
-    pub prompt_mode: PromptMode,
-    bash_return_mode: Option<PromptMode>,
+    pub input_mode: InputMode,
+    bash_return_input_mode: Option<InputMode>,
     pub plan: PlanState,
     pub todos: TodoState,
     pub stats: StatsState,
@@ -167,8 +167,8 @@ impl AppState {
                 streaming_generation: 0,
             },
             prompt: PromptEditor::new(),
-            prompt_mode: PromptMode::Chat,
-            bash_return_mode: None,
+            input_mode: InputMode::Chat,
+            bash_return_input_mode: None,
             plan: PlanState::new(),
             todos: TodoState::new(),
             stats: StatsState {
@@ -439,46 +439,49 @@ impl AppState {
     }
 
     pub const fn is_bash_mode(&self) -> bool {
-        matches!(self.prompt_mode, PromptMode::Bash)
+        matches!(self.input_mode, InputMode::Bash)
     }
 
     pub const fn is_plan_mode(&self) -> bool {
-        matches!(self.prompt_mode, PromptMode::Plan)
+        matches!(self.input_mode, InputMode::Plan)
     }
 
-    pub fn set_prompt_mode(&mut self, mode: PromptMode) {
-        self.prompt_mode = mode;
-        if !matches!(mode, PromptMode::Bash) {
-            self.bash_return_mode = None;
+    pub fn set_input_mode(&mut self, mode: InputMode) {
+        self.input_mode = mode;
+        if !matches!(mode, InputMode::Bash) {
+            self.bash_return_input_mode = None;
         }
         self.view.dirty = true;
     }
 
-    pub fn toggle_plan_mode(&mut self) -> PromptMode {
+    pub fn toggle_plan_mode(&mut self) -> InputMode {
         let mode = if self.is_plan_mode() {
-            PromptMode::Chat
+            InputMode::Chat
         } else {
-            PromptMode::Plan
+            InputMode::Plan
         };
-        self.set_prompt_mode(mode);
+        self.set_input_mode(mode);
         mode
     }
 
     pub fn enter_bash_mode(&mut self) {
-        if matches!(self.prompt_mode, PromptMode::Bash) {
+        if matches!(self.input_mode, InputMode::Bash) {
             return;
         }
-        self.bash_return_mode = Some(self.prompt_mode);
-        self.prompt_mode = PromptMode::Bash;
+        self.bash_return_input_mode = Some(self.input_mode);
+        self.input_mode = InputMode::Bash;
         self.clear_input();
         self.view.dirty = true;
     }
 
     pub fn exit_bash_mode(&mut self) {
-        if !matches!(self.prompt_mode, PromptMode::Bash) {
+        if !matches!(self.input_mode, InputMode::Bash) {
             return;
         }
-        self.prompt_mode = self.bash_return_mode.take().unwrap_or(PromptMode::Chat);
+        self.input_mode = self
+            .bash_return_input_mode
+            .take()
+            .unwrap_or(InputMode::Chat);
         self.clear_input();
         self.view.dirty = true;
     }

@@ -107,9 +107,9 @@ pub struct ToolCallRecord {
 /// Agent session access mode.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum SessionMode {
-    /// Normal operation with the configured permission policy.
+    /// Build operation with the configured permission policy.
     #[default]
-    Default,
+    Build,
     /// Read-only planning mode.
     Plan,
 }
@@ -196,7 +196,7 @@ impl Agent {
         if self.runtime.tool_runtime.is_plan_mode(self.session_id()) {
             SessionMode::Plan
         } else {
-            SessionMode::Default
+            SessionMode::Build
         }
     }
 
@@ -207,13 +207,13 @@ impl Agent {
             .set_plan_mode(self.session_id(), matches!(mode, SessionMode::Plan));
     }
 
-    /// Return the current TodoWrite snapshot for this session.
+    /// Return the current `TodoWrite` snapshot for this session.
     #[must_use]
     pub fn todos(&self) -> Vec<TodoItem> {
         self.runtime.tool_runtime.get_todos(self.session_id())
     }
 
-    /// Restore TodoWrite state from persisted session messages.
+    /// Restore `TodoWrite` state from persisted session messages.
     pub fn restore_todo_state(&self, messages: &[Message]) {
         let todos = cersei_tools::todo_write::latest_todos_from_messages(messages);
         if todos.is_empty() {
@@ -229,8 +229,8 @@ impl Agent {
     #[must_use]
     pub fn toggle_plan_mode(&self) -> SessionMode {
         let mode = match self.mode() {
-            SessionMode::Default => SessionMode::Plan,
-            SessionMode::Plan => SessionMode::Default,
+            SessionMode::Build => SessionMode::Plan,
+            SessionMode::Plan => SessionMode::Build,
         };
         self.set_mode(mode);
         mode
@@ -899,12 +899,12 @@ mod tests {
             .build_sync()
             .expect("second agent should build");
 
-        assert_eq!(first.mode(), SessionMode::Default);
+        assert_eq!(first.mode(), SessionMode::Build);
         assert_eq!(first.toggle_plan_mode(), SessionMode::Plan);
         assert_eq!(first.mode(), SessionMode::Plan);
-        assert_eq!(second.mode(), SessionMode::Default);
+        assert_eq!(second.mode(), SessionMode::Build);
 
-        first.set_mode(SessionMode::Default);
-        assert_eq!(first.mode(), SessionMode::Default);
+        first.set_mode(SessionMode::Build);
+        assert_eq!(first.mode(), SessionMode::Build);
     }
 }

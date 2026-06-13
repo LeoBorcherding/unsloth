@@ -1,6 +1,6 @@
 use crate::commands::{CommandId, CommandPalette};
 use crate::session::{SessionListItem, load_sessions};
-use crate::state::{LoginOverlay, LoginStage, Overlay, PromptMode, SessionsOverlay};
+use crate::state::{InputMode, LoginOverlay, LoginStage, Overlay, SessionsOverlay};
 use crate::ui::plan_tab_at;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
 
@@ -132,7 +132,7 @@ impl App {
             if self.state.plan.action.is_some() {
                 self.state.plan.close_actions();
                 self.state.plan.close_view();
-                self.set_prompt_mode(PromptMode::Chat);
+                self.set_input_mode(InputMode::Chat);
                 return Ok(true);
             }
             self.toggle_plan_view();
@@ -160,7 +160,7 @@ impl App {
         if !self.state.view.is_streaming && matches!(key_event.code, KeyCode::BackTab) {
             self.disarm_quit();
             if self.state.is_bash_mode() {
-                self.set_prompt_mode(PromptMode::Chat);
+                self.set_input_mode(InputMode::Chat);
                 self.state.clear_input();
             } else {
                 self.toggle_plan_mode();
@@ -350,7 +350,7 @@ impl App {
             KeyCode::Esc | KeyCode::Char('b' | 'B') => {
                 self.state.plan.close_actions();
                 self.state.plan.close_view();
-                self.set_prompt_mode(PromptMode::Chat);
+                self.set_input_mode(InputMode::Chat);
             }
             KeyCode::Up => action.select_previous(),
             KeyCode::Down => action.select_next(),

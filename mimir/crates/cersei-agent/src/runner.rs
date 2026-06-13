@@ -55,10 +55,6 @@ pub async fn run_agent(agent: &Agent, input: RunInput) -> Result<AgentOutput> {
 }
 
 /// Core agentic loop with streaming events.
-#[expect(
-    clippy::too_many_lines,
-    reason = "public runner loop intentionally stays as orchestration over focused helpers"
-)]
 pub async fn run_agent_streaming(
     agent: &Agent,
     input: RunInput,
@@ -69,176 +65,271 @@ pub async fn run_agent_streaming(
     let run_cancel = install_active_run_cancel(agent)?;
     let tool_cancel = combined_cancellation(agent.runtime.cancel_token.clone(), run_cancel.clone());
     let _active_run = ActiveRunGuard { agent };
-    history::load_session_history(agent, &event_tx).await?;
-
-    {
-        let mut messages = agent.conversation.messages.lock();
-        crate::conversation::normalize_consecutive_assistant_messages(&mut messages);
-        messages.push(Message::user(&prompt));
-    }
-    let mut guidance = GuidanceQueue::new();
-    for transient in input.transient_guidance() {
-        guidance.push_transient(transient);
-    }
-    if guidance::is_analysis_prompt(&prompt) {
-        guidance.push_analysis_hint();
-    }
-
-    let mut tool_calls = Vec::new();
-    let mut tool_state = ToolExecutionState::new(agent, tool_cancel);
-    let mut stop_policy = StopPolicy::new();
-    let mut had_tool_use = false;
-    let mut last_stop_reason = StopReason::EndTurn;
-    let mut turn = 0u32;
+    load_context_for_run(agent, &event_tx, &prompt).await?;
+    let mut state = StreamingRunState::new(agent, &input, prompt, tool_cancel);
 
     loop {
-        if agent
-            .model
-            .max_turns
-            .is_some_and(|max_turns| turn >= max_turns)
-        {
+        let Some(turn) =
+            prepare_next_turn(agent, &event_tx, &mut control_rx, &run_cancel, &mut state).await?
+        else {
             break;
-        }
+        };
 
-        turn = turn.saturating_add(1);
-        handle_control_messages(&mut control_rx, &run_cancel)?;
-        if agent.runtime.cancel_token.is_cancelled() || run_cancel.is_cancelled() {
-            return Err(CerseiError::Cancelled);
-        }
-
-        emit_turn_start(agent, &event_tx, turn).await;
-        {
-            let mut messages = agent.conversation.messages.lock();
-            apply_tool_result_budget(&mut messages, agent.runtime.tool_result_budget);
-        }
-
-        let request_bundle = request::build_completion_request(
+        let response = stream_model_turn(
             agent,
-            turn,
-            agent.conversation.messages.lock().clone(),
-            &mut guidance,
-        );
-        emit_model_request_start(agent, &event_tx, turn, request_bundle.message_count).await;
-
-        let (rx, accumulator) = request::open_stream_with_retry(
-            agent,
-            request_bundle.request,
             &event_tx,
             &mut control_rx,
             &run_cancel,
-        )
-        .await?;
-        emit_model_response_start(agent, &event_tx, turn, &request_bundle.model).await;
-
-        let response = request::collect_stream_response(
-            agent,
-            rx,
-            accumulator,
-            &event_tx,
-            &mut control_rx,
-            &run_cancel,
-        )
-        .await?;
-        last_stop_reason = response.stop_reason.clone();
-
-        let cumulative =
-            record_model_response(agent, &event_tx, &request_bundle.model, &response).await;
-
-        run_post_model_hooks(agent, turn, &cumulative).await?;
-        run_turns_elapsed_hooks(agent, turn, &cumulative).await;
-        emit_turn_complete(
-            agent,
-            &event_tx,
             turn,
-            &response.stop_reason,
-            &response.usage,
+            &mut state.guidance,
         )
-        .await;
+        .await?;
+        let cumulative = record_completed_model_turn(agent, &event_tx, turn, &response).await?;
 
-        match response.stop_reason {
-            StopReason::EndTurn => {
-                match stop_policy
-                    .handle_end_turn(EndTurnContext {
-                        agent,
-                        prompt: &prompt,
-                        tool_calls: &tool_calls,
-                        had_tool_use,
-                        turn,
-                        event_tx: &event_tx,
-                        guidance: &mut guidance,
-                    })
-                    .await
-                {
-                    StopDecision::Continue => {
-                        continue;
-                    }
-                    StopDecision::Break => break,
-                }
-            }
-            StopReason::ToolUse => {
-                stop_policy.reset_max_tokens();
-                had_tool_use = true;
-                tools::execute_tool_calls(
-                    agent,
-                    &mut tool_state,
-                    &response.message,
-                    turn,
-                    cumulative.cost_usd.unwrap_or(0.0),
-                    &event_tx,
-                    &mut tool_calls,
-                )
-                .await;
-                if stop_policy.handle_after_tool_use(agent, &tool_calls, &mut guidance)
-                    == StopDecision::Break
-                {
-                    break;
-                }
-                if stop_policy.detect_doom_loop(&tool_calls) {
-                    guidance.push_doom_loop();
-                    emit_status(agent, &event_tx, "Repeated failing tool pattern detected").await;
-                }
-            }
-            StopReason::MaxTokens => {
-                if stop_policy.handle_max_tokens(&mut guidance) == StopDecision::Break {
-                    match stop_policy
-                        .handle_terminal_stop(TerminalStopContext {
-                            agent,
-                            tool_calls: &tool_calls,
-                            event_tx: &event_tx,
-                            guidance: &mut guidance,
-                        })
-                        .await
-                    {
-                        StopDecision::Continue => {
-                            continue;
-                        }
-                        StopDecision::Break => break,
-                    }
-                }
-            }
-            StopReason::StopSequence | StopReason::ContentFilter => {
-                match stop_policy
-                    .handle_terminal_stop(TerminalStopContext {
-                        agent,
-                        tool_calls: &tool_calls,
-                        event_tx: &event_tx,
-                        guidance: &mut guidance,
-                    })
-                    .await
-                {
-                    StopDecision::Continue => {
-                        continue;
-                    }
-                    StopDecision::Break => break,
-                }
-            }
+        match handle_stop_reason(agent, &event_tx, &mut state, turn, &response, &cumulative).await {
+            TurnAction::ContinueImmediately => continue,
+            TurnAction::ContinueAfterCompact => {}
+            TurnAction::Break => break,
         }
 
         request::compact_if_needed(agent, &event_tx).await;
     }
 
     history::persist_session_history(agent, &event_tx).await?;
-    Ok(build_output_and_report(agent, last_stop_reason, turn, tool_calls).await)
+    Ok(build_output_and_report(agent, state.last_stop_reason, state.turn, state.tool_calls).await)
+}
+
+struct StreamingRunState {
+    prompt: String,
+    guidance: GuidanceQueue,
+    tool_state: ToolExecutionState,
+    stop_policy: StopPolicy,
+    tool_calls: Vec<ToolCallRecord>,
+    had_tool_use: bool,
+    last_stop_reason: StopReason,
+    turn: u32,
+}
+
+impl StreamingRunState {
+    fn new(
+        agent: &Agent,
+        input: &RunInput,
+        prompt: String,
+        tool_cancel: CancellationToken,
+    ) -> Self {
+        let mut guidance = GuidanceQueue::new();
+        for transient in input.transient_guidance() {
+            guidance.push_transient(transient);
+        }
+        if guidance::is_analysis_prompt(&prompt) {
+            guidance.push_analysis_hint();
+        }
+
+        Self {
+            prompt,
+            guidance,
+            tool_state: ToolExecutionState::new(agent, tool_cancel),
+            stop_policy: StopPolicy::new(),
+            tool_calls: Vec::new(),
+            had_tool_use: false,
+            last_stop_reason: StopReason::EndTurn,
+            turn: 0,
+        }
+    }
+
+    fn next_turn(&mut self) -> u32 {
+        self.turn = self.turn.saturating_add(1);
+        self.turn
+    }
+
+    fn reached_max_turns(&self, agent: &Agent) -> bool {
+        agent
+            .model
+            .max_turns
+            .is_some_and(|max_turns| self.turn >= max_turns)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TurnAction {
+    ContinueImmediately,
+    ContinueAfterCompact,
+    Break,
+}
+
+async fn load_context_for_run(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<AgentEvent>,
+    prompt: &str,
+) -> Result<()> {
+    history::load_session_history(agent, event_tx).await?;
+    let mut messages = agent.conversation.messages.lock();
+    crate::conversation::normalize_consecutive_assistant_messages(&mut messages);
+    messages.push(Message::user(prompt));
+    Ok(())
+}
+
+async fn prepare_next_turn(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<AgentEvent>,
+    control_rx: &mut mpsc::Receiver<AgentControl>,
+    run_cancel: &CancellationToken,
+    state: &mut StreamingRunState,
+) -> Result<Option<u32>> {
+    if state.reached_max_turns(agent) {
+        return Ok(None);
+    }
+
+    let turn = state.next_turn();
+    handle_control_messages(control_rx, run_cancel)?;
+    if agent.runtime.cancel_token.is_cancelled() || run_cancel.is_cancelled() {
+        return Err(CerseiError::Cancelled);
+    }
+
+    emit_turn_start(agent, event_tx, turn).await;
+    {
+        let mut messages = agent.conversation.messages.lock();
+        apply_tool_result_budget(&mut messages, agent.runtime.tool_result_budget);
+    }
+    Ok(Some(turn))
+}
+
+async fn stream_model_turn(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<AgentEvent>,
+    control_rx: &mut mpsc::Receiver<AgentControl>,
+    run_cancel: &CancellationToken,
+    turn: u32,
+    guidance: &mut GuidanceQueue,
+) -> Result<CompletionResponse> {
+    let request_bundle = request::build_completion_request(
+        agent,
+        turn,
+        agent.conversation.messages.lock().clone(),
+        guidance,
+    );
+    emit_model_request_start(agent, event_tx, turn, request_bundle.message_count).await;
+
+    let (rx, accumulator) = request::open_stream_with_retry(
+        agent,
+        request_bundle.request,
+        event_tx,
+        control_rx,
+        run_cancel,
+    )
+    .await?;
+    emit_model_response_start(agent, event_tx, turn, &request_bundle.model).await;
+
+    request::collect_stream_response(agent, rx, accumulator, event_tx, control_rx, run_cancel).await
+}
+
+async fn record_completed_model_turn(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<AgentEvent>,
+    turn: u32,
+    response: &CompletionResponse,
+) -> Result<Usage> {
+    let model = agent.model.model.as_deref().unwrap_or("claude-sonnet-4-6");
+    let cumulative = record_model_response(agent, event_tx, model, response).await;
+    run_post_model_hooks(agent, turn, &cumulative).await?;
+    run_turns_elapsed_hooks(agent, turn, &cumulative).await;
+    emit_turn_complete(
+        agent,
+        event_tx,
+        turn,
+        &response.stop_reason,
+        &response.usage,
+    )
+    .await;
+    Ok(cumulative)
+}
+
+async fn handle_stop_reason(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<AgentEvent>,
+    state: &mut StreamingRunState,
+    turn: u32,
+    response: &CompletionResponse,
+    cumulative: &Usage,
+) -> TurnAction {
+    state.last_stop_reason = response.stop_reason.clone();
+
+    match response.stop_reason {
+        StopReason::EndTurn => {
+            match state
+                .stop_policy
+                .handle_end_turn(EndTurnContext {
+                    agent,
+                    prompt: &state.prompt,
+                    tool_calls: &state.tool_calls,
+                    had_tool_use: state.had_tool_use,
+                    turn,
+                    event_tx,
+                    guidance: &mut state.guidance,
+                })
+                .await
+            {
+                StopDecision::Continue => TurnAction::ContinueImmediately,
+                StopDecision::Break => TurnAction::Break,
+            }
+        }
+        StopReason::ToolUse => {
+            state.stop_policy.reset_max_tokens();
+            state.had_tool_use = true;
+            tools::execute_tool_calls(
+                agent,
+                &mut state.tool_state,
+                &response.message,
+                turn,
+                cumulative.cost_usd.unwrap_or(0.0),
+                event_tx,
+                &mut state.tool_calls,
+            )
+            .await;
+            if state.stop_policy.handle_after_tool_use(
+                agent,
+                &state.tool_calls,
+                &mut state.guidance,
+            ) == StopDecision::Break
+            {
+                return TurnAction::Break;
+            }
+            if state.stop_policy.detect_doom_loop(&state.tool_calls) {
+                state.guidance.push_doom_loop();
+                emit_status(agent, event_tx, "Repeated failing tool pattern detected").await;
+            }
+            TurnAction::ContinueAfterCompact
+        }
+        StopReason::MaxTokens => {
+            if state.stop_policy.handle_max_tokens(&mut state.guidance) == StopDecision::Break {
+                return handle_terminal_stop(agent, event_tx, state).await;
+            }
+            TurnAction::ContinueAfterCompact
+        }
+        StopReason::StopSequence | StopReason::ContentFilter => {
+            handle_terminal_stop(agent, event_tx, state).await
+        }
+    }
+}
+
+async fn handle_terminal_stop(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<AgentEvent>,
+    state: &mut StreamingRunState,
+) -> TurnAction {
+    match state
+        .stop_policy
+        .handle_terminal_stop(TerminalStopContext {
+            agent,
+            tool_calls: &state.tool_calls,
+            event_tx,
+            guidance: &mut state.guidance,
+        })
+        .await
+    {
+        StopDecision::Continue => TurnAction::ContinueImmediately,
+        StopDecision::Break => TurnAction::Break,
+    }
 }
 
 fn install_active_run_cancel(agent: &Agent) -> Result<CancellationToken> {
@@ -546,11 +637,11 @@ mod tests {
 
     #[async_trait]
     impl cersei_tools::Tool for UnavailableReadTool {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "UnavailableRead"
         }
 
-        fn description(&self) -> &str {
+        fn description(&self) -> &'static str {
             "Read-only test tool that is not configured."
         }
 
@@ -577,11 +668,11 @@ mod tests {
 
     #[async_trait]
     impl cersei_tools::Tool for SlowTool {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "SlowTool"
         }
 
-        fn description(&self) -> &str {
+        fn description(&self) -> &'static str {
             "Never completes unless cancelled by the runner."
         }
 
@@ -600,7 +691,7 @@ mod tests {
 
     #[async_trait]
     impl Provider for CapturingProvider {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "capture"
         }
 
@@ -633,7 +724,7 @@ mod tests {
 
     #[async_trait]
     impl Provider for PendingProvider {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "pending"
         }
 
@@ -657,7 +748,7 @@ mod tests {
 
     #[async_trait]
     impl Provider for SlowToolOnceProvider {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "slow-tool-once"
         }
 
@@ -688,7 +779,7 @@ mod tests {
 
     #[async_trait]
     impl Provider for SubmitPlanOnceProvider {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "submit-plan-once"
         }
 
@@ -720,7 +811,7 @@ mod tests {
 
     #[async_trait]
     impl Provider for SubmitPlanEveryProvider {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "submit-plan-every"
         }
 
@@ -1109,9 +1200,7 @@ mod tests {
     #[tokio::test]
     async fn default_main_agent_can_exceed_ten_turns() {
         let provider = CapturingProvider::new(
-            std::iter::repeat(StopReason::ToolUse)
-                .take(11)
-                .chain([StopReason::EndTurn]),
+            std::iter::repeat_n(StopReason::ToolUse, 11).chain([StopReason::EndTurn]),
         );
         let captured = provider.clone();
         let agent = Agent::builder()
@@ -1131,7 +1220,7 @@ mod tests {
 
     #[tokio::test]
     async fn explicit_max_turns_caps_run() {
-        let provider = CapturingProvider::new(std::iter::repeat(StopReason::ToolUse).take(8));
+        let provider = CapturingProvider::new(std::iter::repeat_n(StopReason::ToolUse, 8));
         let captured = provider.clone();
         let agent = Agent::builder()
             .provider(provider)
@@ -1328,7 +1417,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stale_default_mode_submit_plan_emits_no_plan_event() {
+    async fn stale_build_mode_submit_plan_emits_no_plan_event() {
         let agent = Arc::new(
             Agent::builder()
                 .provider(SubmitPlanEveryProvider)
@@ -1358,7 +1447,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stale_default_mode_submit_plan_model_call_is_rejected() {
+    async fn stale_build_mode_submit_plan_model_call_is_rejected() {
         let provider = SubmitPlanOnceProvider::default();
         let agent = Agent::builder()
             .provider(provider)
@@ -1379,11 +1468,11 @@ mod tests {
             .find(|tool_call| tool_call.name == cersei_tools::tool_names::SUBMIT_PLAN)
             .expect("stale model call should be recorded");
         assert!(submit_plan.is_error);
-        assert!(submit_plan.result.contains("not visible in Default mode"));
+        assert!(submit_plan.result.contains("not visible in Build mode"));
     }
 
     #[tokio::test]
-    async fn explicit_user_submit_plan_can_execute_in_default_mode() {
+    async fn explicit_user_submit_plan_can_execute_in_build_mode() {
         let provider = CapturingProvider::new([StopReason::EndTurn]);
         let agent = Agent::builder()
             .provider(provider)
@@ -1466,9 +1555,8 @@ mod tests {
             .provider(provider)
             .mcp_server(cersei_mcp::McpServerConfig::stdio("docs", "node", &[]))
             .build_sync();
-        let error = match result {
-            Ok(_) => panic!("sync build should reject MCP config"),
-            Err(error) => error,
+        let Err(error) = result else {
+            panic!("sync build should reject MCP config");
         };
 
         assert!(error.to_string().contains("build().await"));

@@ -7,7 +7,7 @@ use ratatui::{
 };
 
 use crate::app::App;
-use crate::state::{Overlay, PlanActionChooser, PromptEditor, PromptMode, TranscriptExpansion};
+use crate::state::{InputMode, Overlay, PlanActionChooser, PromptEditor, TranscriptExpansion};
 
 use super::{
     layout::{pad_to_width, prompt_layout_with_gutter},
@@ -42,7 +42,7 @@ pub(super) fn render_prompt_area(app: &App, area: Rect, buf: &mut Buffer) {
         Overlay::CommandMenu(commands) => commands.filter.line_count(),
         _ => app.state.prompt.line_count(),
     };
-    let marker = prompt_marker(app.state.prompt_mode);
+    let marker = prompt_marker(app.state.input_mode);
     let gutter_width = PROMPT_LEFT_PADDING.saturating_add(marker_width(marker));
     let (marker_y, editor_area) = prompt_layout_with_gutter(area, line_count, gutter_width);
     render_prompt_marker(area, marker_y, marker, buf);
@@ -67,7 +67,7 @@ pub(super) fn render_prompt_area(app: &App, area: Rect, buf: &mut Buffer) {
         render_empty_prompt(
             editor_area,
             cursor_visible,
-            prompt_placeholder(app.state.prompt_mode),
+            prompt_placeholder(app.state.input_mode),
             buf,
         );
         return;
@@ -157,19 +157,19 @@ fn render_empty_prompt(
     );
 }
 
-const fn prompt_marker(mode: PromptMode) -> &'static str {
+const fn prompt_marker(mode: InputMode) -> &'static str {
     match mode {
-        PromptMode::Chat => "> ",
-        PromptMode::Plan => "Plan >   ",
-        PromptMode::Bash => "Bash !   ",
+        InputMode::Chat => "> ",
+        InputMode::Plan => "Plan >   ",
+        InputMode::Bash => "Bash !   ",
     }
 }
 
-const fn prompt_placeholder(mode: PromptMode) -> &'static str {
+const fn prompt_placeholder(mode: InputMode) -> &'static str {
     match mode {
-        PromptMode::Chat => PROMPT_PLACEHOLDER,
-        PromptMode::Plan => PLAN_PLACEHOLDER,
-        PromptMode::Bash => BASH_PLACEHOLDER,
+        InputMode::Chat => PROMPT_PLACEHOLDER,
+        InputMode::Plan => PLAN_PLACEHOLDER,
+        InputMode::Bash => BASH_PLACEHOLDER,
     }
 }
 
@@ -292,7 +292,7 @@ mod tests {
     #[tokio::test]
     async fn plan_action_chooser_replaces_prompt_editor() {
         let mut app = App::new();
-        app.state.set_prompt_mode(crate::state::PromptMode::Plan);
+        app.state.set_input_mode(crate::state::InputMode::Plan);
         app.state.plan.show_actions();
         let area = Rect::new(0, 0, 80, 3);
         let mut buffer = Buffer::empty(area);

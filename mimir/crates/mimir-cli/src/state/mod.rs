@@ -11,6 +11,6 @@ pub(crate) mod selection;
 pub use app_state::{AppState, TranscriptExpansion};
 pub use conversation::{BashTranscript, ToolCall, ToolStatus, Turn, TurnPart, TurnRole};
 pub use overlay::{LoginField, LoginOverlay, LoginStage, Overlay, SessionsOverlay};
-pub use plan::{PlanAction, PlanActionChooser, PlanState, PromptMode};
+pub use plan::{InputMode, PlanAction, PlanActionChooser, PlanState};
 pub use prompt::PromptEditor;
 pub use todo::TodoState;

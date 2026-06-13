@@ -1,5 +1,5 @@
 use crate::plan::slug_for_prompt;
-use crate::state::PromptMode;
+use crate::state::InputMode;
 
 use super::App;
 
@@ -71,7 +71,7 @@ impl App {
         if plan_prompt.is_empty() {
             self.toggle_plan_mode();
         } else {
-            self.set_prompt_mode(PromptMode::Plan);
+            self.set_input_mode(InputMode::Plan);
             self.current_plan_slug = Some(slug_for_prompt(plan_prompt));
             self.start_agent_prompt(plan_prompt);
         }
@@ -83,21 +83,21 @@ impl App {
         self.state.plan.close_view();
         self.sync_agent_mode();
         match mode {
-            PromptMode::Plan => self.state.set_status("Plan Mode"),
-            PromptMode::Chat | PromptMode::Bash => {
+            InputMode::Plan => self.state.set_status("Plan Mode"),
+            InputMode::Chat | InputMode::Bash => {
                 self.state.plan.close_actions();
                 self.state.set_status("Chat Mode");
             }
         }
     }
 
-    pub(super) fn set_prompt_mode(&mut self, mode: PromptMode) {
-        self.state.set_prompt_mode(mode);
+    pub(super) fn set_input_mode(&mut self, mode: InputMode) {
+        self.state.set_input_mode(mode);
         self.sync_agent_mode();
         match mode {
-            PromptMode::Chat => self.state.set_status("Chat Mode"),
-            PromptMode::Plan => self.state.set_status("Plan Mode"),
-            PromptMode::Bash => self.state.set_status("Bash Mode"),
+            InputMode::Chat => self.state.set_status("Chat Mode"),
+            InputMode::Plan => self.state.set_status("Plan Mode"),
+            InputMode::Bash => self.state.set_status("Bash Mode"),
         }
     }
 
@@ -105,7 +105,7 @@ impl App {
         let mode = if self.state.is_plan_mode() {
             cersei::SessionMode::Plan
         } else {
-            cersei::SessionMode::Default
+            cersei::SessionMode::Build
         };
         self.session.set_mode(mode);
     }

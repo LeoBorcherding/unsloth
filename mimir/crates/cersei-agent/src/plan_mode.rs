@@ -59,7 +59,7 @@ impl PlanModeContract {
         }
 
         match mode {
-            SessionMode::Default => tool.use_scope() == ToolUseScope::AllModes,
+            SessionMode::Build => tool.use_scope() == ToolUseScope::AllModes,
             SessionMode::Plan => Self::plan_tool_visible(tool),
         }
     }
@@ -388,8 +388,8 @@ mod tests {
         let enter_plan_mode = cersei_tools::plan_mode::EnterPlanModeTool;
         let exit_plan_mode = cersei_tools::plan_mode::ExitPlanModeTool;
 
-        assert!(contract.tool_visible(SessionMode::Default, &TestReadTool));
-        assert!(!contract.tool_visible(SessionMode::Default, &TestPlanOnlyTool));
+        assert!(contract.tool_visible(SessionMode::Build, &TestReadTool));
+        assert!(!contract.tool_visible(SessionMode::Build, &TestPlanOnlyTool));
         assert!(contract.tool_visible(SessionMode::Plan, &TestReadTool));
         assert!(contract.tool_visible(SessionMode::Plan, &TestPlanOnlyTool));
         assert!(!contract.tool_visible(SessionMode::Plan, &TestWriteTool));

@@ -5,7 +5,7 @@ use cersei::types::PlanProposal;
 use crate::agent;
 use crate::plan::PlanStore;
 use crate::session::SessionConfig;
-use crate::state::{PlanAction, PromptMode};
+use crate::state::{InputMode, PlanAction};
 
 use super::{App, CLEAR_CONTEXT_PLAN_PREFIX, PLAN_FORMAT_STATUS};
 
@@ -20,7 +20,7 @@ impl App {
             PlanAction::StayInPlan => {
                 self.state.plan.close_actions();
                 self.state.plan.close_view();
-                self.set_prompt_mode(PromptMode::Plan);
+                self.set_input_mode(InputMode::Plan);
                 self.state.set_status("Plan Mode");
                 Ok(())
             }
@@ -41,7 +41,7 @@ impl App {
 
         self.state.plan.close_actions();
         self.state.plan.close_view();
-        self.set_prompt_mode(PromptMode::Chat);
+        self.set_input_mode(InputMode::Chat);
 
         if clear_context {
             self.start_fresh_session().await?;

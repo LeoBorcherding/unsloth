@@ -282,14 +282,14 @@ async fn shift_tab_toggles_chat_and_plan_modes() {
         .await
         .unwrap();
 
-    assert_eq!(app.state.prompt_mode, crate::state::PromptMode::Plan);
+    assert_eq!(app.state.input_mode, crate::state::InputMode::Plan);
     assert!(!app.state.plan.view_open);
 
     app.handle_key_events(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT))
         .await
         .unwrap();
 
-    assert_eq!(app.state.prompt_mode, crate::state::PromptMode::Chat);
+    assert_eq!(app.state.input_mode, crate::state::InputMode::Chat);
     assert!(app.state.plan.action.is_none());
 }
 
@@ -299,7 +299,7 @@ fn slash_plan_toggles_plan_mode() {
 
     app.submit_prompt("/plan");
 
-    assert_eq!(app.state.prompt_mode, crate::state::PromptMode::Plan);
+    assert_eq!(app.state.input_mode, crate::state::InputMode::Plan);
     assert!(!app.state.plan.view_open);
     assert_eq!(app.state.view.status, "Plan Mode");
 }
@@ -309,7 +309,7 @@ fn plan_progress_update_does_not_open_actions_or_save_plan() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
-    app.state.set_prompt_mode(crate::state::PromptMode::Plan);
+    app.state.set_input_mode(crate::state::InputMode::Plan);
     app.current_plan_slug = Some("progress".to_string());
     app.state.transcript.turns.push(crate::state::Turn {
         role: crate::state::TurnRole::Assistant,
@@ -332,7 +332,7 @@ fn proposed_plan_text_does_not_save_or_open_actions() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
-    app.state.set_prompt_mode(crate::state::PromptMode::Plan);
+    app.state.set_input_mode(crate::state::InputMode::Plan);
     app.current_plan_slug = Some("ship-feature".to_string());
     app.state.transcript.turns.push(crate::state::Turn {
         role: crate::state::TurnRole::Assistant,
@@ -356,7 +356,7 @@ async fn raw_submit_plan_tool_end_does_not_save_or_open_actions() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
-    app.state.set_prompt_mode(crate::state::PromptMode::Plan);
+    app.state.set_input_mode(crate::state::InputMode::Plan);
 
     app.handle_agent_event(Some(cersei::events::AgentEvent::ToolEnd {
         name: cersei::tools::tool_names::SUBMIT_PLAN.to_string(),
@@ -382,7 +382,7 @@ async fn plan_submitted_event_saves_and_ctrl_p_opens_during_streaming() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
-    app.state.set_prompt_mode(crate::state::PromptMode::Plan);
+    app.state.set_input_mode(crate::state::InputMode::Plan);
 
     app.handle_agent_event(Some(cersei::events::AgentEvent::ToolStart {
         name: cersei::tools::tool_names::SUBMIT_PLAN.to_string(),
@@ -410,6 +410,12 @@ async fn plan_submitted_event_saves_and_ctrl_p_opens_during_streaming() {
         .as_ref()
         .expect("submitted plan should save immediately");
     assert_eq!(document.slug, "session-a-structured-plan");
+    assert_eq!(
+        document.proposal.as_ref(),
+        Some(&submitted_plan("Structured plan"))
+    );
+    assert_eq!(document.sections[3].title, "Delivery Plan");
+    assert!(document.sections[3].body.contains("1. Tool metadata"));
     assert!(document.markdown.contains("# Delivery Plan"));
     assert!(app.state.plan.view_open);
     assert!(app.state.plan.action.is_some());
@@ -434,7 +440,7 @@ fn plan_updated_replaces_current_plan_document() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
-    app.state.set_prompt_mode(crate::state::PromptMode::Plan);
+    app.state.set_input_mode(crate::state::InputMode::Plan);
 
     app.handle_agent_event(Some(cersei::events::AgentEvent::PlanSubmitted {
         id: "plan-1".to_string(),
@@ -489,7 +495,7 @@ fn plan_submitted_event_for_other_session_is_ignored() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
-    app.state.set_prompt_mode(crate::state::PromptMode::Plan);
+    app.state.set_input_mode(crate::state::InputMode::Plan);
 
     app.handle_agent_event(Some(cersei::events::AgentEvent::PlanSubmitted {
         id: "plan-1".to_string(),
@@ -510,7 +516,7 @@ fn printed_submit_plan_text_does_not_save_or_open_actions() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
-    app.state.set_prompt_mode(crate::state::PromptMode::Plan);
+    app.state.set_input_mode(crate::state::InputMode::Plan);
     app.state.transcript.turns.push(crate::state::Turn {
         role: crate::state::TurnRole::Assistant,
         parts: vec![crate::state::TurnPart::Text(printed_submit_plan_text())],
@@ -669,7 +675,7 @@ fn restore_plan_from_history_ignores_untagged_markdown() {
 #[tokio::test]
 async fn plan_view_tabs_keep_focus_when_action_chooser_is_open() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
-    app.state.set_prompt_mode(crate::state::PromptMode::Plan);
+    app.state.set_input_mode(crate::state::InputMode::Plan);
     app.state.plan.set_document(PlanDocument::new(
         "session-a".to_string(),
         "ship-feature".to_string(),
@@ -713,7 +719,7 @@ async fn plan_view_tabs_keep_focus_when_action_chooser_is_open() {
 #[tokio::test]
 async fn streaming_plan_view_keeps_tab_navigation_enabled() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
-    app.state.set_prompt_mode(crate::state::PromptMode::Plan);
+    app.state.set_input_mode(crate::state::InputMode::Plan);
     app.state.plan.set_document(PlanDocument::new(
         "session-a".to_string(),
         "ship-feature".to_string(),
@@ -776,7 +782,7 @@ async fn plan_action_chooser_blocks_prompt_editing() {
 #[tokio::test]
 async fn declining_plan_stays_in_plan_mode_and_closes_plan_view() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
-    app.set_prompt_mode(crate::state::PromptMode::Plan);
+    app.set_input_mode(crate::state::InputMode::Plan);
     app.state.plan.set_document(PlanDocument::new(
         "session-a".to_string(),
         "ship-feature".to_string(),
@@ -796,7 +802,7 @@ async fn declining_plan_stays_in_plan_mode_and_closes_plan_view() {
         .await
         .unwrap();
 
-    assert_eq!(app.state.prompt_mode, crate::state::PromptMode::Plan);
+    assert_eq!(app.state.input_mode, crate::state::InputMode::Plan);
     assert!(!app.state.plan.view_open);
     assert!(app.state.plan.action.is_none());
     assert_eq!(app.state.view.status, "Plan Mode");
@@ -830,7 +836,7 @@ fn slash_plan_with_prompt_enters_plan_mode_and_submits_seed() {
 
     app.submit_prompt("/plan add shell context");
 
-    assert_eq!(app.state.prompt_mode, crate::state::PromptMode::Plan);
+    assert_eq!(app.state.input_mode, crate::state::InputMode::Plan);
     assert_eq!(app.current_plan_slug.as_deref(), Some("add-shell-context"));
     assert_eq!(
         app.state
@@ -852,13 +858,13 @@ async fn empty_bang_enters_bash_and_empty_enter_returns_to_chat() {
         .await
         .unwrap();
 
-    assert_eq!(app.state.prompt_mode, crate::state::PromptMode::Bash);
+    assert_eq!(app.state.input_mode, crate::state::InputMode::Bash);
 
     app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
         .await
         .unwrap();
 
-    assert_eq!(app.state.prompt_mode, crate::state::PromptMode::Chat);
+    assert_eq!(app.state.input_mode, crate::state::InputMode::Chat);
     assert_eq!(app.state.view.status, "Ready");
 }
 
@@ -873,13 +879,13 @@ async fn bash_mode_returns_to_previous_plan_mode() {
         .await
         .unwrap();
 
-    assert_eq!(app.state.prompt_mode, crate::state::PromptMode::Bash);
+    assert_eq!(app.state.input_mode, crate::state::InputMode::Bash);
 
     app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
         .await
         .unwrap();
 
-    assert_eq!(app.state.prompt_mode, crate::state::PromptMode::Plan);
+    assert_eq!(app.state.input_mode, crate::state::InputMode::Plan);
 }
 
 #[tokio::test]
