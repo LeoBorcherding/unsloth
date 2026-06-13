@@ -5,6 +5,7 @@ use cersei::provider::{
     registry::{self, ApiFormat},
     router::{self, RegistryAuth},
 };
+use cersei::types::CerseiError;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConnectionDraft {
@@ -120,11 +121,20 @@ async fn fetch_registry_models(
     if entry.api_format == ApiFormat::OpenAiCompatible {
         let provider = router::build_registry_provider(entry, entry.default_model, &auth)
             .map_err(|error| error.to_string())?;
-        if let Ok(models) = provider.list_models().await {
-            let models = normalize_models(models);
-            if !models.is_empty() {
-                return Ok(models);
+        match provider.list_models().await {
+            Ok(models) => {
+                let models = normalize_models(models);
+                if !models.is_empty() {
+                    return Ok(models);
+                }
             }
+            Err(error) if blocks_registry_model_fallback(entry, &auth, &error) => {
+                return Err(format!(
+                    "Could not authenticate with {} while fetching models: {error}",
+                    entry.name
+                ));
+            }
+            Err(_) => {}
         }
     }
 
@@ -146,6 +156,27 @@ fn registry_models(entry: &registry::ProviderEntry) -> Vec<String> {
         models.insert(0, entry.default_model.to_string());
     }
     normalize_models(models)
+}
+
+fn blocks_registry_model_fallback(
+    entry: &registry::ProviderEntry,
+    auth: &RegistryAuth,
+    error: &CerseiError,
+) -> bool {
+    entry.requires_key()
+        && matches!(auth, RegistryAuth::ApiKey(_) | RegistryAuth::Environment)
+        && is_auth_error(error)
+}
+
+fn is_auth_error(error: &CerseiError) -> bool {
+    matches!(
+        error,
+        CerseiError::Auth(_)
+            | CerseiError::ProviderStatus {
+                status: 401 | 403,
+                ..
+            }
+    )
 }
 
 fn normalize_models(mut models: Vec<String>) -> Vec<String> {
@@ -184,5 +215,29 @@ mod tests {
         let entry = registry::lookup("openrouter").unwrap();
 
         assert_eq!(registry_models(entry), vec!["openrouter/auto".to_string()]);
+    }
+
+    #[test]
+    fn keyed_registry_auth_errors_block_model_fallback() {
+        let entry = registry::lookup("openrouter").unwrap();
+        let auth = RegistryAuth::ApiKey("key".to_string());
+        let error = CerseiError::ProviderStatus {
+            status: 401,
+            message: "missing auth".to_string(),
+        };
+
+        assert!(blocks_registry_model_fallback(entry, &auth, &error));
+    }
+
+    #[test]
+    fn keyed_registry_non_auth_errors_allow_model_fallback() {
+        let entry = registry::lookup("openrouter").unwrap();
+        let auth = RegistryAuth::ApiKey("key".to_string());
+        let error = CerseiError::ProviderStatus {
+            status: 503,
+            message: "try later".to_string(),
+        };
+
+        assert!(!blocks_registry_model_fallback(entry, &auth, &error));
     }
 }

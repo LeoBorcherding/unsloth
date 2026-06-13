@@ -349,3 +349,98 @@ fn rand_jitter() -> u64 {
     let seed = u64::from(seed);
     seed ^ (seed >> 16) ^ (seed << 7)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_trait::async_trait;
+    use cersei_provider::{CompletionStream, Provider, ProviderCapabilities};
+    use serde_json::json;
+
+    struct NoopProvider;
+
+    #[async_trait]
+    impl Provider for NoopProvider {
+        fn name(&self) -> &str {
+            "noop"
+        }
+
+        fn context_window(&self, _: &str) -> u64 {
+            4096
+        }
+
+        fn capabilities(&self, _: &str) -> ProviderCapabilities {
+            ProviderCapabilities::default()
+        }
+
+        async fn complete(&self, _: CompletionRequest) -> cersei_types::Result<CompletionStream> {
+            Err(cersei_types::CerseiError::Provider(
+                "noop provider should not run".to_string(),
+            ))
+        }
+    }
+
+    fn planning_agent() -> Agent {
+        Agent::builder()
+            .provider(NoopProvider)
+            .tools(cersei_tools::planning())
+            .auto_compact(false)
+            .build_sync()
+            .expect("planning agent should build")
+    }
+
+    fn request_for(agent: &Agent) -> CompletionRequest {
+        let mut guidance = GuidanceQueue::new();
+        build_completion_request(agent, 0, Vec::new(), &mut guidance).request
+    }
+
+    fn has_tool(request: &CompletionRequest, name: &str) -> bool {
+        request.tools.iter().any(|tool| tool.name == name)
+    }
+
+    #[test]
+    fn build_mode_request_excludes_submit_plan_and_plan_instructions() {
+        let agent = planning_agent();
+
+        let request = request_for(&agent);
+        let system = request.system.as_deref().unwrap_or_default();
+
+        assert!(!has_tool(&request, cersei_tools::tool_names::SUBMIT_PLAN));
+        assert!(has_tool(
+            &request,
+            cersei_tools::tool_names::ENTER_PLAN_MODE
+        ));
+        assert!(!system.contains("<plan_mode_instructions>"));
+        assert!(!system.contains("call SubmitPlan"));
+    }
+
+    #[tokio::test]
+    async fn entered_plan_mode_request_includes_submit_plan_and_plan_instructions() {
+        let agent = planning_agent();
+        let result = agent
+            .execute_tool_once(cersei_tools::tool_names::ENTER_PLAN_MODE, json!({}))
+            .await
+            .expect("EnterPlanMode should execute");
+        assert!(!result.is_error);
+
+        let request = request_for(&agent);
+        let system = request
+            .system
+            .as_deref()
+            .expect("plan mode should add system instructions");
+
+        assert!(has_tool(&request, cersei_tools::tool_names::SUBMIT_PLAN));
+        assert!(has_tool(&request, cersei_tools::tool_names::TODO_WRITE));
+        assert!(!has_tool(
+            &request,
+            cersei_tools::tool_names::ENTER_PLAN_MODE
+        ));
+        assert!(!has_tool(
+            &request,
+            cersei_tools::tool_names::EXIT_PLAN_MODE
+        ));
+        assert!(system.contains("<plan_mode_instructions>"));
+        assert!(system.contains("call SubmitPlan"));
+        assert!(system.contains("SubmitPlan requirements"));
+    }
+}

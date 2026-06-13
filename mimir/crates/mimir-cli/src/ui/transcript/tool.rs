@@ -467,7 +467,11 @@ fn tool_presentation(tool: &ToolCall, kind: ToolKind) -> ToolPresentation {
         },
         ToolKind::Plan => ToolPresentation {
             heading: ToolHeading {
-                title: "Submitted plan".to_string(),
+                title: if tool.status == ToolStatus::Error {
+                    tool.name.clone()
+                } else {
+                    "Submitted plan".to_string()
+                },
                 inline_summary: tool
                     .input
                     .plan_name
@@ -848,6 +852,33 @@ mod tests {
         assert_eq!(rendered, vec!["● Submitted plan:  Structured plan"]);
         assert!(!rendered.iter().any(|line| line.contains("Plan submitted")));
         assert!(!rendered.iter().any(|line| line.contains("requirements")));
+    }
+
+    #[test]
+    fn failed_submit_plan_keeps_tool_name_and_error_output() {
+        let mut tool = tool_with_input(
+            "SubmitPlan",
+            json!({
+                "name": "Structured plan",
+                "proposal": [{"body": "Missing a title"}],
+                "delivery_plan": [{"title": "Verify", "body": "Run tests"}]
+            }),
+            Some("Invalid SubmitPlan input: missing field `title`"),
+        );
+        tool.status = ToolStatus::Error;
+
+        let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+            .iter()
+            .map(line_text)
+            .collect::<Vec<_>>();
+
+        assert_eq!(rendered[0], "● SubmitPlan:  Structured plan");
+        assert!(
+            rendered
+                .iter()
+                .any(|line| line.contains("Invalid SubmitPlan input"))
+        );
+        assert!(!rendered.iter().any(|line| line.contains("Submitted plan")));
     }
 
     #[test]
