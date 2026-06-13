@@ -6,6 +6,13 @@ use super::{guidance::GuidanceQueue, plan_stop::PlanStopState};
 
 const MAX_TOKENS_RETRY_LIMIT: u32 = 3;
 const BENCHMARK_MAX_RETRIES: u32 = 4;
+const DOOM_LOOP_WINDOW: usize = 6;
+const DOOM_LOOP_IDENTICAL_FAILURES: usize = 3;
+// Tool inputs can contain long commands or generated JSON. Keep signatures bounded so
+// loop detection remains cheap while still distinguishing meaningful argument changes.
+const MAX_SIGNATURE_STRING_CHARS: usize = 256;
+const MAX_SIGNATURE_ARRAY_ITEMS: usize = 16;
+const MAX_SIGNATURE_OBJECT_FIELDS: usize = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum StopDecision {
@@ -126,34 +133,26 @@ impl StopPolicy {
     }
 
     pub(super) fn detect_doom_loop(&mut self, tool_calls: &[ToolCallRecord]) -> bool {
-        if self.doom_loop_warned || tool_calls.len() < 6 {
+        if self.doom_loop_warned || tool_calls.len() < DOOM_LOOP_IDENTICAL_FAILURES {
             return false;
         }
 
-        let names: Vec<&str> = tool_calls
+        let recent: Vec<Option<String>> = tool_calls
             .iter()
             .rev()
-            .take(6)
-            .map(|tool_call| tool_call.name.as_str())
-            .collect();
-        let errors: Vec<bool> = tool_calls
-            .iter()
-            .rev()
-            .take(6)
-            .map(|tool_call| tool_call.is_error)
+            .take(DOOM_LOOP_WINDOW)
+            .map(failed_invocation_key)
             .collect();
 
-        let is_three_identical = names.len() >= 3
-            && names[0] == names[1]
-            && names[1] == names[2]
-            && errors[0]
-            && errors[1]
-            && errors[2];
-        let is_two_call_pattern = names.len() >= 6
-            && names[0] == names[2]
-            && names[2] == names[4]
-            && names[1] == names[3]
-            && names[3] == names[5];
+        let is_three_identical = recent.len() >= DOOM_LOOP_IDENTICAL_FAILURES
+            && same_failed_key(&recent, 0, 1)
+            && same_failed_key(&recent, 1, 2);
+        let is_two_call_pattern = recent.len() >= DOOM_LOOP_WINDOW
+            && recent.iter().take(DOOM_LOOP_WINDOW).all(Option::is_some)
+            && same_failed_key(&recent, 0, 2)
+            && same_failed_key(&recent, 2, 4)
+            && same_failed_key(&recent, 1, 3)
+            && same_failed_key(&recent, 3, 5);
 
         if is_three_identical || is_two_call_pattern {
             self.doom_loop_warned = true;
@@ -232,6 +231,88 @@ impl StopPolicy {
             BenchmarkVerification::Passed => Some(StopDecision::Break),
         }
     }
+}
+
+fn failed_invocation_key(tool_call: &ToolCallRecord) -> Option<String> {
+    if !tool_call.is_error {
+        return None;
+    }
+
+    let mut key = String::with_capacity(tool_call.name.len() + 64);
+    key.push_str(&tool_call.name);
+    key.push('\n');
+    append_canonical_json(&tool_call.input, &mut key);
+    Some(key)
+}
+
+fn same_failed_key(keys: &[Option<String>], left: usize, right: usize) -> bool {
+    matches!(
+        (keys.get(left), keys.get(right)),
+        (Some(Some(left)), Some(Some(right))) if left == right
+    )
+}
+
+fn append_canonical_json(value: &serde_json::Value, out: &mut String) {
+    match value {
+        serde_json::Value::Null => out.push_str("null"),
+        serde_json::Value::Bool(value) => out.push_str(if *value { "true" } else { "false" }),
+        serde_json::Value::Number(value) => out.push_str(&value.to_string()),
+        serde_json::Value::String(value) => append_canonical_string(value, out),
+        serde_json::Value::Array(values) => append_canonical_array(values, out),
+        serde_json::Value::Object(map) => append_canonical_object(map, out),
+    }
+}
+
+fn append_canonical_string(value: &str, out: &mut String) {
+    out.push('"');
+    let mut chars = value.chars();
+    for ch in chars.by_ref().take(MAX_SIGNATURE_STRING_CHARS) {
+        for escaped in ch.escape_default() {
+            out.push(escaped);
+        }
+    }
+    if chars.next().is_some() {
+        out.push_str("...");
+    }
+    out.push('"');
+}
+
+fn append_canonical_array(values: &[serde_json::Value], out: &mut String) {
+    out.push('[');
+    for (index, value) in values.iter().take(MAX_SIGNATURE_ARRAY_ITEMS).enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        append_canonical_json(value, out);
+    }
+    if values.len() > MAX_SIGNATURE_ARRAY_ITEMS {
+        if !values.is_empty() {
+            out.push(',');
+        }
+        out.push_str("...");
+    }
+    out.push(']');
+}
+
+fn append_canonical_object(map: &serde_json::Map<String, serde_json::Value>, out: &mut String) {
+    out.push('{');
+    let mut entries = map.iter().collect::<Vec<_>>();
+    entries.sort_by(|(left, _), (right, _)| left.cmp(right));
+    for (index, (key, value)) in entries.iter().take(MAX_SIGNATURE_OBJECT_FIELDS).enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        append_canonical_string(key, out);
+        out.push(':');
+        append_canonical_json(value, out);
+    }
+    if entries.len() > MAX_SIGNATURE_OBJECT_FIELDS {
+        if !entries.is_empty() {
+            out.push(',');
+        }
+        out.push_str("...");
+    }
+    out.push('}');
 }
 
 #[derive(Debug)]
@@ -355,15 +436,21 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    fn bash_call(command: &str, result: &str, is_error: bool) -> ToolCallRecord {
+    fn tool_call(name: &str, input: serde_json::Value, is_error: bool) -> ToolCallRecord {
         ToolCallRecord {
-            name: "Bash".to_string(),
+            name: name.to_string(),
             id: "tool-1".to_string(),
-            input: serde_json::json!({ "command": command }),
-            result: result.to_string(),
+            input,
+            result: if is_error { "error" } else { "ok" }.to_string(),
             is_error,
             duration: Duration::ZERO,
         }
+    }
+
+    fn bash_call(command: &str, result: &str, is_error: bool) -> ToolCallRecord {
+        let mut call = tool_call("Bash", serde_json::json!({ "command": command }), is_error);
+        call.result = result.to_string();
+        call
     }
 
     #[test]
@@ -393,5 +480,147 @@ mod tests {
             .expect("continuation should be sent as system guidance");
 
         assert!(system.contains("Continue from exactly where you stopped."));
+    }
+
+    #[test]
+    fn doom_loop_ignores_successful_repeated_tool_patterns() {
+        let mut policy = StopPolicy::new();
+        let calls = vec![
+            tool_call(
+                "CodebaseSearch",
+                serde_json::json!({ "query": "provider" }),
+                false,
+            ),
+            tool_call(
+                "CodebaseOpen",
+                serde_json::json!({ "handle": "project.Provider" }),
+                false,
+            ),
+            tool_call(
+                "CodebaseSearch",
+                serde_json::json!({ "query": "provider" }),
+                false,
+            ),
+            tool_call(
+                "CodebaseOpen",
+                serde_json::json!({ "handle": "project.Provider" }),
+                false,
+            ),
+            tool_call(
+                "CodebaseSearch",
+                serde_json::json!({ "query": "provider" }),
+                false,
+            ),
+            tool_call(
+                "CodebaseOpen",
+                serde_json::json!({ "handle": "project.Provider" }),
+                false,
+            ),
+        ];
+
+        assert!(!policy.detect_doom_loop(&calls));
+    }
+
+    #[test]
+    fn doom_loop_distinguishes_failed_invocation_arguments() {
+        let mut policy = StopPolicy::new();
+        let calls = vec![
+            tool_call(
+                "CodebaseSearch",
+                serde_json::json!({ "query": "provider" }),
+                true,
+            ),
+            tool_call(
+                "CodebaseSearch",
+                serde_json::json!({ "query": "provider enum" }),
+                true,
+            ),
+            tool_call(
+                "CodebaseSearch",
+                serde_json::json!({ "query": "provider trait" }),
+                true,
+            ),
+        ];
+
+        assert!(!policy.detect_doom_loop(&calls));
+    }
+
+    #[test]
+    fn doom_loop_detects_repeated_failed_invocation() {
+        let mut policy = StopPolicy::new();
+        let calls = vec![
+            tool_call(
+                "Read",
+                serde_json::json!({ "file_path": "missing.rs" }),
+                true,
+            ),
+            tool_call(
+                "Read",
+                serde_json::json!({ "file_path": "missing.rs" }),
+                true,
+            ),
+            tool_call(
+                "Read",
+                serde_json::json!({ "file_path": "missing.rs" }),
+                true,
+            ),
+        ];
+
+        assert!(policy.detect_doom_loop(&calls));
+    }
+
+    #[test]
+    fn doom_loop_detects_repeated_failed_two_call_pattern() {
+        let mut policy = StopPolicy::new();
+        let calls = vec![
+            tool_call(
+                "Read",
+                serde_json::json!({ "file_path": "missing.rs" }),
+                true,
+            ),
+            tool_call(
+                "Bash",
+                serde_json::json!({ "command": "cat missing.rs" }),
+                true,
+            ),
+            tool_call(
+                "Read",
+                serde_json::json!({ "file_path": "missing.rs" }),
+                true,
+            ),
+            tool_call(
+                "Bash",
+                serde_json::json!({ "command": "cat missing.rs" }),
+                true,
+            ),
+            tool_call(
+                "Read",
+                serde_json::json!({ "file_path": "missing.rs" }),
+                true,
+            ),
+            tool_call(
+                "Bash",
+                serde_json::json!({ "command": "cat missing.rs" }),
+                true,
+            ),
+        ];
+
+        assert!(policy.detect_doom_loop(&calls));
+    }
+
+    #[test]
+    fn doom_loop_canonicalizes_failed_argument_order() {
+        let mut policy = StopPolicy::new();
+        let first = serde_json::json!({ "file_path": "missing.rs", "limit": 20 });
+        let mut second = serde_json::Map::new();
+        second.insert("limit".to_string(), serde_json::json!(20));
+        second.insert("file_path".to_string(), serde_json::json!("missing.rs"));
+        let calls = vec![
+            tool_call("Read", first.clone(), true),
+            tool_call("Read", serde_json::Value::Object(second), true),
+            tool_call("Read", first, true),
+        ];
+
+        assert!(policy.detect_doom_loop(&calls));
     }
 }
