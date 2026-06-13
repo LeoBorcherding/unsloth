@@ -949,6 +949,7 @@ async fn inline_sessions_command_opens_sessions_overlay() {
         id: "fresh-session".to_string(),
         dir: tempdir.path().to_path_buf(),
         cwd: PathBuf::from("/workspace/app"),
+        codebase: crate::codebase::CodebaseSettings::default(),
     };
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
 
@@ -965,6 +966,46 @@ async fn inline_sessions_command_opens_sessions_overlay() {
         .unwrap();
 
     assert!(matches!(app.state.view.overlay, Overlay::Sessions(_)));
+}
+
+#[tokio::test]
+async fn inline_codebase_command_opens_codebase_overlay() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let session_config = SessionConfig::with_id(tempdir.path(), "fresh-session");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+    for character in ['c', 'o', 'd', 'e'] {
+        app.handle_key_events(KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE))
+            .await
+            .unwrap();
+    }
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert!(matches!(app.state.view.overlay, Overlay::Codebase(_)));
+}
+
+#[tokio::test]
+async fn codebase_overlay_toggles_mode_without_connected_agent() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let session_config = SessionConfig::with_id(tempdir.path(), "fresh-session");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+
+    app.open_codebase_settings();
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert!(app.session_config.codebase.enabled);
+    let Overlay::Codebase(codebase) = &app.state.view.overlay else {
+        panic!("expected codebase overlay");
+    };
+    assert!(codebase.settings.enabled);
+    assert_eq!(codebase.status.index, "not a git repo");
 }
 
 #[tokio::test]
@@ -1151,6 +1192,7 @@ async fn enter_on_session_resumes_full_transcript() {
         id: "fresh-session".to_string(),
         dir: tempdir.path().to_path_buf(),
         cwd: PathBuf::from("/workspace/app"),
+        codebase: crate::codebase::CodebaseSettings::default(),
     };
     let content = [
         json!({

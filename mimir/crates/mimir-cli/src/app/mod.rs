@@ -1,6 +1,7 @@
 // Mimir adapted part of the plan handoff text under Apache-2.0. See crates/mimir-cli/NOTICE.
 
 mod bash_flow;
+mod codebase_flow;
 pub mod events;
 mod input;
 mod plan_flow;
@@ -10,6 +11,7 @@ mod session_flow;
 mod tests;
 
 use crate::app::events::{AppEvent, Event, EventHandler};
+use crate::codebase::CodebaseStatus;
 use crate::llm::connection::Connection;
 use crate::plan::PlanStore;
 use crate::session::{CerseiSession, SessionConfig};
@@ -40,6 +42,7 @@ pub struct App {
     structured_plan_submitted_this_turn: bool,
     connected_provider: Option<Connection>,
     provider_api_keys: HashMap<String, String>,
+    codebase_status: CodebaseStatus,
     pub events: EventHandler,
     next_login_request_id: u64,
     cursor_blink_ticks: u8,
@@ -58,6 +61,7 @@ impl App {
             structured_plan_submitted_this_turn: false,
             connected_provider: None,
             provider_api_keys: HashMap::new(),
+            codebase_status: CodebaseStatus::default(),
             events: EventHandler::new(),
             next_login_request_id: 1,
             cursor_blink_ticks: 0,
@@ -77,6 +81,7 @@ impl App {
             structured_plan_submitted_this_turn: false,
             connected_provider: None,
             provider_api_keys: HashMap::new(),
+            codebase_status: CodebaseStatus::default(),
             events,
             next_login_request_id: 1,
             cursor_blink_ticks: 0,
@@ -95,6 +100,7 @@ impl App {
             structured_plan_submitted_this_turn: false,
             connected_provider: None,
             provider_api_keys: HashMap::new(),
+            codebase_status: CodebaseStatus::default(),
             events,
             next_login_request_id: 1,
             cursor_blink_ticks: 0,

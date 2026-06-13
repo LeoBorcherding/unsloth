@@ -426,6 +426,7 @@ struct BuilderRuntimeSettings {
 struct BuilderIntegrations {
     memory: Option<Arc<dyn Memory>>,
     hooks: Vec<Arc<dyn Hook>>,
+    mcp_manager: Option<Arc<cersei_mcp::McpManager>>,
     mcp_servers: Vec<McpServerConfig>,
     event_handler: Option<AgentEventHandler>,
     broadcast_capacity: Option<usize>,
@@ -469,6 +470,7 @@ impl Default for AgentBuilder {
             integrations: BuilderIntegrations {
                 memory: None,
                 hooks: Vec::new(),
+                mcp_manager: None,
                 mcp_servers: Vec::new(),
                 event_handler: None,
                 broadcast_capacity: None,
@@ -616,6 +618,13 @@ impl AgentBuilder {
         self
     }
 
+    /// Attach an MCP manager without exposing raw MCP tools.
+    #[must_use]
+    pub fn mcp_manager(mut self, manager: Arc<cersei_mcp::McpManager>) -> Self {
+        self.integrations.mcp_manager = Some(manager);
+        self
+    }
+
     #[must_use]
     pub fn on_event(mut self, f: impl Fn(&AgentEvent) + Send + Sync + 'static) -> Self {
         self.integrations.event_handler = Some(Box::new(f));
@@ -694,8 +703,13 @@ impl AgentBuilder {
     /// setup fails.
     pub async fn build(mut self) -> cersei_types::Result<Agent> {
         let mcp_manager = if self.integrations.mcp_servers.is_empty() {
-            None
+            self.integrations.mcp_manager.take()
         } else {
+            if self.integrations.mcp_manager.is_some() {
+                return Err(CerseiError::Config(
+                    "configure either MCP servers or an MCP manager, not both".to_string(),
+                ));
+            }
             let manager =
                 Arc::new(cersei_mcp::McpManager::connect(&self.integrations.mcp_servers).await?);
             for definition in manager.tool_definitions().await {
@@ -716,14 +730,15 @@ impl AgentBuilder {
     ///
     /// Returns an error when no provider is configured or when MCP servers are
     /// configured for this synchronous path.
-    pub fn build_sync(self) -> cersei_types::Result<Agent> {
+    pub fn build_sync(mut self) -> cersei_types::Result<Agent> {
         if !self.integrations.mcp_servers.is_empty() {
             return Err(CerseiError::Config(
                 "MCP servers require AgentBuilder::build().await".to_string(),
             ));
         }
 
-        self.build_with_mcp(None)
+        let mcp_manager = self.integrations.mcp_manager.take();
+        self.build_with_mcp(mcp_manager)
     }
 
     fn build_with_mcp(
@@ -906,5 +921,49 @@ mod tests {
 
         first.set_mode(SessionMode::Build);
         assert_eq!(first.mode(), SessionMode::Build);
+    }
+
+    #[tokio::test]
+    async fn attached_mcp_manager_does_not_add_raw_mcp_tools() {
+        let manager = Arc::new(
+            cersei_mcp::McpManager::connect(&[])
+                .await
+                .expect("empty MCP manager should connect"),
+        );
+
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .mcp_manager(Arc::clone(&manager))
+            .build()
+            .await
+            .expect("agent should build with attached MCP manager");
+
+        assert!(agent.integrations.mcp_manager.is_some());
+        assert!(agent.tools.is_empty());
+    }
+
+    #[tokio::test]
+    async fn attached_mcp_manager_rejects_mcp_servers() {
+        let manager = Arc::new(
+            cersei_mcp::McpManager::connect(&[])
+                .await
+                .expect("empty MCP manager should connect"),
+        );
+
+        let result = Agent::builder()
+            .provider(NoopProvider)
+            .mcp_manager(manager)
+            .mcp_server(McpServerConfig::stdio("raw", "missing-command", &[]))
+            .build()
+            .await;
+        let Err(error) = result else {
+            panic!("builder should reject both MCP paths");
+        };
+
+        assert!(
+            error
+                .to_string()
+                .contains("either MCP servers or an MCP manager")
+        );
     }
 }

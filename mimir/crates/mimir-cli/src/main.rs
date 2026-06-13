@@ -13,6 +13,7 @@ use crate::ui::terminal::TerminalHost;
 
 pub mod agent;
 pub mod app;
+pub mod codebase;
 pub mod commands;
 pub mod llm;
 pub mod plan;

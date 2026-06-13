@@ -1,11 +1,14 @@
 use std::path::PathBuf;
 
+use crate::codebase::CodebaseSettings;
+
 /// Session storage settings for a Mimir launch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionConfig {
     pub id: String,
     pub dir: PathBuf,
     pub cwd: PathBuf,
+    pub codebase: CodebaseSettings,
 }
 
 impl SessionConfig {
@@ -28,6 +31,7 @@ impl SessionConfig {
             id: id.into(),
             dir,
             cwd,
+            codebase: CodebaseSettings::default(),
         }
     }
 
@@ -53,6 +57,7 @@ mod tests {
         let config = SessionConfig::with_id(Path::new("/home/alice/code/unsloth"), "session-a");
 
         assert_eq!(config.id, "session-a");
+        assert_eq!(config.codebase, CodebaseSettings::default());
         assert!(config.dir.ends_with(Path::new(
             ".mimir/agent/sessions/--home-alice-code-unsloth--"
         )));

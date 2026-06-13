@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use crate::agent;
 use crate::llm::connection::{self, ConnectionDraft};
 use crate::session::{SessionListItem, load_messages};
 use crate::state::{LoginOverlay, Overlay, SessionsOverlay};
@@ -37,7 +36,7 @@ impl App {
 
     pub(super) fn show_help(&mut self) {
         self.state.view.overlay = Overlay::None;
-        self.state.push_system("Shortcuts: / command menu · /plan plan mode · Shift-Tab toggle Chat/Plan · ! bash mode · Ctrl-P plan view · Ctrl-T full tool output · Enter submit · Alt/Shift+Enter newline · Ctrl-U clear prompt · Esc/Ctrl-C cancel stream · Ctrl-C twice quit.");
+        self.state.push_system("Shortcuts: / command menu · /codebase Codebase Mode · /plan plan mode · Shift-Tab toggle Chat/Plan · ! bash mode · Ctrl-P plan view · Ctrl-T full tool output · Enter submit · Alt/Shift+Enter newline · Ctrl-U clear prompt · Esc/Ctrl-C cancel stream · Ctrl-C twice quit.");
         self.state.set_status("Help");
     }
 
@@ -171,7 +170,7 @@ impl App {
             _ => return Ok(()),
         };
 
-        let agent = agent::build_agent(&connection, &self.session_config).await?;
+        let agent = self.build_agent_for_connection(&connection).await?;
 
         self.session.attach_agent(Arc::new(agent));
         self.sync_agent_mode();
@@ -197,7 +196,8 @@ impl App {
         self.restore_plan_for_session()?;
 
         let status = if let Some(provider) = &self.connected_provider {
-            let agent = agent::build_agent(provider, &self.session_config).await?;
+            let provider = provider.clone();
+            let agent = self.build_agent_for_connection(&provider).await?;
             agent.restore_todo_state(&messages);
             self.session.attach_agent(Arc::new(agent));
             self.sync_agent_mode();

@@ -1,8 +1,8 @@
 use crate::commands::{CommandId, CommandPalette};
 use crate::session::{SessionListItem, load_sessions};
 use crate::state::{
-    InputMode, LoginConnectionOption, LoginOverlay, LoginStage, Overlay, SessionsOverlay,
-    prompt::normalize_paste_newlines,
+    CodebaseOverlay, CodebaseOverlayItem, InputMode, LoginConnectionOption, LoginOverlay,
+    LoginStage, Overlay, SessionsOverlay, prompt::normalize_paste_newlines,
 };
 use crate::ui::plan_tab_at;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
@@ -219,6 +219,7 @@ impl App {
                 commands.filter.insert_str(text);
                 commands.clamp_selection();
             }
+            Overlay::Codebase(_) => {}
             Overlay::Login(login) => match login.stage {
                 LoginStage::ProviderApiKey => {
                     login.api_key.insert_str(text);
@@ -250,6 +251,7 @@ impl App {
             Overlay::None => OverlayAction::None,
             Overlay::CommandMenu(commands) => handle_command_menu_key(commands, key_event),
             Overlay::Commands(commands) => handle_command_key(commands, key_event),
+            Overlay::Codebase(codebase) => handle_codebase_key(codebase, key_event),
             Overlay::Login(login) => handle_login_key(login, key_event),
             Overlay::Sessions(sessions) => handle_sessions_key(sessions, key_event),
         };
@@ -263,6 +265,9 @@ impl App {
                 let sessions = load_sessions(&self.session_config.dir).await;
                 self.open_sessions(sessions);
             }
+            OverlayAction::ShowCodebase => self.open_codebase_settings(),
+            OverlayAction::ToggleCodebaseMode => self.toggle_codebase_mode().await,
+            OverlayAction::ToggleCodebaseAutoIndex => self.toggle_codebase_auto_index().await,
             OverlayAction::SubmitPlanPrompt(prompt) => {
                 self.state.view.overlay = Overlay::None;
                 self.submit_prompt(&format!("/plan {prompt}"));
@@ -412,6 +417,9 @@ enum OverlayAction {
     OpenCommands,
     OpenLogin,
     OpenSessions,
+    ShowCodebase,
+    ToggleCodebaseMode,
+    ToggleCodebaseAutoIndex,
     SubmitPlanPrompt(String),
     TogglePlanMode,
     ShowHelp,
@@ -482,9 +490,29 @@ const fn dispatch_command(command: Option<CommandId>) -> OverlayAction {
     match command {
         Some(CommandId::Login) => OverlayAction::OpenLogin,
         Some(CommandId::Sessions) => OverlayAction::OpenSessions,
+        Some(CommandId::Codebase) => OverlayAction::ShowCodebase,
         Some(CommandId::Plan) => OverlayAction::TogglePlanMode,
         Some(CommandId::Help) => OverlayAction::ShowHelp,
         None => OverlayAction::None,
+    }
+}
+
+fn handle_codebase_key(codebase: &mut CodebaseOverlay, key_event: KeyEvent) -> OverlayAction {
+    match key_event.code {
+        KeyCode::Esc => OverlayAction::OpenCommands,
+        KeyCode::Up | KeyCode::BackTab => {
+            codebase.select_previous();
+            OverlayAction::None
+        }
+        KeyCode::Down | KeyCode::Tab => {
+            codebase.select_next();
+            OverlayAction::None
+        }
+        KeyCode::Enter | KeyCode::Char(' ') => match codebase.selected_item() {
+            CodebaseOverlayItem::Enabled => OverlayAction::ToggleCodebaseMode,
+            CodebaseOverlayItem::AutoIndex => OverlayAction::ToggleCodebaseAutoIndex,
+        },
+        _ => OverlayAction::None,
     }
 }
 

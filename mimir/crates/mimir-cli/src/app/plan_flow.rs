@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use cersei::types::PlanProposal;
 
-use crate::agent;
 use crate::plan::PlanStore;
 use crate::session::SessionConfig;
 use crate::state::{InputMode, PlanAction};
@@ -62,12 +61,14 @@ impl App {
 
     async fn start_fresh_session(&mut self) -> color_eyre::Result<()> {
         self.session.cancel();
+        let codebase = self.session_config.codebase.clone();
         self.session_config = SessionConfig::for_cwd(self.session_config.cwd.clone());
+        self.session_config.codebase = codebase;
         self.plan_store = PlanStore::for_cwd(&self.session_config.cwd);
         self.state.replace_history(&[]);
 
-        if let Some(provider) = &self.connected_provider {
-            let agent = agent::build_agent(provider, &self.session_config).await?;
+        if let Some(provider) = self.connected_provider.clone() {
+            let agent = self.build_agent_for_connection(&provider).await?;
             self.session.attach_agent(Arc::new(agent));
         } else {
             self.session.detach_agent();

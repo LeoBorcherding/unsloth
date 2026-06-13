@@ -3,10 +3,12 @@ use crate::session::SessionConfig;
 
 use cersei::system_prompt::{GitSnapshot, SystemPromptOptions, SystemPromptPrefix};
 use cersei::tools::tool_primitives::git;
+use std::sync::Arc;
 
 pub async fn build_agent(
     connection: &Connection,
     session: &SessionConfig,
+    codebase_mcp_manager: Option<Arc<cersei::mcp::McpManager>>,
 ) -> color_eyre::Result<cersei::Agent> {
     let provider = connection.build_provider()?;
     let model = connection.model();
@@ -14,7 +16,7 @@ pub async fn build_agent(
     let tools = mimir_tools(session);
     let system_prompt = build_system_prompt(model, session, &tools).await;
 
-    Ok(cersei::Agent::builder()
+    let mut builder = cersei::Agent::builder()
         .provider_boxed(provider)
         .model(model)
         .tools(tools)
@@ -22,18 +24,44 @@ pub async fn build_agent(
         .permission_policy(mimir_permission_policy())
         .working_dir(session.cwd.clone())
         .memory(memory)
-        .session_id(session.id.clone())
-        .build()
-        .await?)
+        .session_id(session.id.clone());
+
+    if let Some(manager) = codebase_mcp_manager {
+        builder = builder.mcp_manager(manager);
+    }
+
+    Ok(builder.build().await?)
 }
 
 fn mimir_tools(session: &SessionConfig) -> Vec<Box<dyn cersei::tools::Tool>> {
-    let mut tools = cersei::tools::coding();
+    let mut tools = if session.codebase.enabled {
+        codebase_mode_tools()
+    } else {
+        cersei::tools::coding()
+    };
     tools.push(Box::new(cersei::tools::todo_write::TodoWriteTool));
     tools.push(Box::new(cersei::tools::submit_plan::SubmitPlanTool));
     tools.push(Box::new(
         cersei::tools::skill_tool::SkillTool::new().with_project_root(session.cwd.clone()),
     ));
+    tools
+}
+
+fn codebase_mode_tools() -> Vec<Box<dyn cersei::tools::Tool>> {
+    let mut tools = cersei::tools::coding()
+        .into_iter()
+        .filter(|tool| {
+            !matches!(
+                tool.name(),
+                cersei::tools::tool_names::GLOB
+                    | cersei::tools::tool_names::GREP
+                    | cersei::tools::tool_names::CODE_SEARCH
+            )
+        })
+        .collect::<Vec<_>>();
+    tools.push(Box::new(cersei::tools::codebase_memory::CodebaseSearchTool));
+    tools.push(Box::new(cersei::tools::codebase_memory::CodebaseTraceTool));
+    tools.push(Box::new(cersei::tools::codebase_memory::CodebaseOpenTool));
     tools
 }
 
@@ -54,6 +82,11 @@ async fn build_system_prompt(
     let git_status = git_snapshot(&session.cwd).await;
     let has_memory = !memory_content.trim().is_empty();
 
+    let mut extra_dynamic_sections = vec![("environment".into(), environment_section(model))];
+    if session.codebase.enabled {
+        extra_dynamic_sections.push(("codebase mode".into(), codebase_mode_section()));
+    }
+
     cersei::system_prompt::build_system_prompt(&SystemPromptOptions {
         prefix: Some(SystemPromptPrefix::Interactive),
         working_directory: Some(session.cwd.display().to_string()),
@@ -62,7 +95,7 @@ async fn build_system_prompt(
         has_auto_compact: true,
         tools_available,
         git_status,
-        extra_dynamic_sections: vec![("environment".into(), environment_section(model))],
+        extra_dynamic_sections,
         ..Default::default()
     })
 }
@@ -103,6 +136,15 @@ fn environment_section(model: &str) -> String {
     )
 }
 
+fn codebase_mode_section() -> String {
+    concat!(
+        "Codebase Mode is enabled. Use CodebaseSearch first for code discovery, ",
+        "CodebaseTrace for callers and callees, and CodebaseOpen for indexed symbol source. ",
+        "Use Read before editing exact file contents. Grep, Glob, and CodeSearch are unavailable."
+    )
+    .into()
+}
+
 const fn mimir_permission_policy() -> cersei::tools::permissions::AllowAll {
     cersei::tools::permissions::AllowAll
 }
@@ -140,6 +182,80 @@ mod tests {
     }
 
     #[test]
+    fn normal_mode_keeps_legacy_code_discovery_tools() {
+        let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
+        let tools = mimir_tools(&session);
+
+        assert!(tools.iter().any(|tool| tool.name() == "Grep"));
+        assert!(tools.iter().any(|tool| tool.name() == "Glob"));
+        assert!(
+            tools
+                .iter()
+                .any(|tool| tool.name() == cersei::tools::tool_names::CODE_SEARCH)
+        );
+    }
+
+    #[test]
+    fn codebase_mode_replaces_overlapping_discovery_tools() {
+        let mut session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
+        session.codebase.enabled = true;
+
+        let tools = mimir_tools(&session);
+
+        assert!(!tools.iter().any(|tool| tool.name() == "Grep"));
+        assert!(!tools.iter().any(|tool| tool.name() == "Glob"));
+        assert!(
+            !tools
+                .iter()
+                .any(|tool| tool.name() == cersei::tools::tool_names::CODE_SEARCH)
+        );
+        assert!(
+            tools
+                .iter()
+                .any(|tool| tool.name() == cersei::tools::tool_names::CODEBASE_SEARCH)
+        );
+        assert!(
+            tools
+                .iter()
+                .any(|tool| tool.name() == cersei::tools::tool_names::CODEBASE_TRACE)
+        );
+        assert!(
+            tools
+                .iter()
+                .any(|tool| tool.name() == cersei::tools::tool_names::CODEBASE_OPEN)
+        );
+    }
+
+    #[test]
+    fn codebase_mode_keeps_exact_file_and_edit_tools() {
+        let mut session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
+        session.codebase.enabled = true;
+
+        let tools = mimir_tools(&session);
+
+        assert!(
+            tools
+                .iter()
+                .any(|tool| tool.name() == cersei::tools::tool_names::READ)
+        );
+        assert!(
+            tools
+                .iter()
+                .any(|tool| tool.name() == cersei::tools::tool_names::EDIT)
+        );
+        assert!(
+            tools
+                .iter()
+                .any(|tool| tool.name() == cersei::tools::tool_names::APPLY_PATCH)
+        );
+        assert!(
+            tools
+                .iter()
+                .any(|tool| tool.name() == cersei::tools::tool_names::BASH)
+        );
+    }
+
+    #[test]
     fn plan_delegate_is_not_in_mimir_toolset() {
         let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
         let tools = mimir_tools(&session);
@@ -169,5 +285,25 @@ mod tests {
         assert!(prompt.contains("/<skill-name>"));
         assert!(!prompt.contains("GUIDES.md"));
         assert!(!prompt.contains(".other"));
+        assert!(!prompt.contains("Codebase Mode is enabled"));
+    }
+
+    #[tokio::test]
+    async fn system_prompt_includes_codebase_guidance_only_when_enabled() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut session = SessionConfig::with_id(tmp.path(), "session-a");
+        let normal_tools = mimir_tools(&session);
+
+        let normal_prompt = build_system_prompt("llama3.1", &session, &normal_tools).await;
+
+        assert!(!normal_prompt.contains("Codebase Mode is enabled"));
+
+        session.codebase.enabled = true;
+        let codebase_tools = mimir_tools(&session);
+        let codebase_prompt = build_system_prompt("llama3.1", &session, &codebase_tools).await;
+
+        assert!(codebase_prompt.contains("Codebase Mode is enabled"));
+        assert!(codebase_prompt.contains("CodebaseSearch"));
+        assert!(codebase_prompt.contains("Grep, Glob, and CodeSearch are unavailable"));
     }
 }

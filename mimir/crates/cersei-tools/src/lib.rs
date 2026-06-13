@@ -5,6 +5,7 @@ pub mod ask_user;
 pub mod bash;
 pub mod bash_classifier;
 pub mod code_search;
+pub mod codebase_memory;
 pub mod config_tool;
 pub mod cron;
 pub mod exa_search;
@@ -209,6 +210,9 @@ pub mod tool_names {
     pub const GLOB: &str = "Glob";
     pub const GREP: &str = "Grep";
     pub const CODE_SEARCH: &str = "CodeSearch";
+    pub const CODEBASE_SEARCH: &str = "CodebaseSearch";
+    pub const CODEBASE_TRACE: &str = "CodebaseTrace";
+    pub const CODEBASE_OPEN: &str = "CodebaseOpen";
     pub const LSP: &str = "LSP";
     pub const TOOL_SEARCH: &str = "ToolSearch";
     pub const SKILL: &str = "Skill";

@@ -1,0 +1,386 @@
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use color_eyre::eyre::{Result, eyre};
+use serde_json::{Value, json};
+
+use cersei::tools::tool_primitives::git;
+
+const SIDECAR_NAME: &str = "codebase-memory";
+const SIDECAR_ENV: &str = "MIMIR_CODEBASE_MEMORY_MCP";
+const CBM_CACHE_ENV: &str = "CBM_CACHE_DIR";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodebaseSettings {
+    pub enabled: bool,
+    pub auto_index: bool,
+}
+
+impl Default for CodebaseSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            auto_index: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodebaseStatus {
+    pub sidecar: String,
+    pub index: String,
+    pub project: Option<String>,
+    pub repo_root: Option<PathBuf>,
+    pub error: Option<String>,
+}
+
+impl CodebaseStatus {
+    pub fn disabled() -> Self {
+        Self {
+            sidecar: "disabled".into(),
+            index: "not checked".into(),
+            project: None,
+            repo_root: None,
+            error: None,
+        }
+    }
+
+    pub fn enabled() -> Self {
+        Self {
+            sidecar: "starts with model".into(),
+            index: "not checked".into(),
+            project: None,
+            repo_root: None,
+            error: None,
+        }
+    }
+
+    pub fn has_error(&self) -> bool {
+        self.error.is_some()
+    }
+}
+
+impl Default for CodebaseStatus {
+    fn default() -> Self {
+        Self::disabled()
+    }
+}
+
+pub async fn prepare(settings: &CodebaseSettings, cwd: &Path) -> CodebaseStatus {
+    if !settings.enabled {
+        return CodebaseStatus::disabled();
+    }
+
+    let mut status = CodebaseStatus::enabled();
+    let Some(repo_root) = git::repo_root(cwd).await else {
+        status.index = "not a git repo".into();
+        return status;
+    };
+
+    let project = cersei::tools::codebase_memory::project_name_for_path(&repo_root);
+    status.project = Some(project.clone());
+    status.repo_root = Some(repo_root.clone());
+
+    if !settings.auto_index {
+        status.index = "auto-index off".into();
+        return status;
+    }
+
+    let cache_dir = default_cache_dir();
+    if let Err(error) = tokio::fs::create_dir_all(&cache_dir).await {
+        status.index = "error".into();
+        status.error = Some(format!("Failed to create codebase cache: {error}"));
+        return status;
+    }
+
+    let binary = sidecar_binary();
+    if !sidecar_exists(&binary).await {
+        status.sidecar = "missing".into();
+        status.index = "not checked".into();
+        status.error = Some(missing_sidecar_message(&binary));
+        return status;
+    }
+    status.sidecar = "available".into();
+
+    match cli_index_status(&binary, &cache_dir, &project).await {
+        Ok(CliIndexStatus::Ready) => {
+            status.index = "ready".into();
+        }
+        Ok(CliIndexStatus::Missing) => {
+            status.index = "indexing".into();
+            match cli_index_repository(&binary, &cache_dir, &repo_root).await {
+                Ok(()) => status.index = "ready".into(),
+                Err(error) => {
+                    status.index = "error".into();
+                    status.error = Some(error.to_string());
+                }
+            }
+        }
+        Err(error) => {
+            status.index = "error".into();
+            status.error = Some(error.to_string());
+        }
+    }
+
+    status
+}
+
+pub async fn connect_sidecar() -> Result<Arc<cersei::mcp::McpManager>> {
+    let cache_dir = default_cache_dir();
+    tokio::fs::create_dir_all(&cache_dir).await?;
+    let binary = sidecar_binary();
+    if !sidecar_exists(&binary).await {
+        return Err(eyre!(missing_sidecar_message(&binary)));
+    }
+    let config = sidecar_server_config(&binary, &cache_dir);
+    let manager = Arc::new(cersei::mcp::McpManager::connect(&[config]).await?);
+    let statuses = manager.server_statuses().await;
+    if !statuses.contains_key(SIDECAR_NAME) {
+        return Err(eyre!("codebase sidecar did not connect"));
+    }
+    Ok(manager)
+}
+
+pub(crate) fn sidecar_binary() -> PathBuf {
+    let current_exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("mimir"));
+    resolve_sidecar_binary(&current_exe, std::env::var_os(SIDECAR_ENV))
+}
+
+pub(crate) fn resolve_sidecar_binary(
+    current_exe: &Path,
+    env_override: Option<OsString>,
+) -> PathBuf {
+    if let Some(path) = env_override.filter(|value| !value.is_empty()) {
+        return PathBuf::from(path);
+    }
+
+    current_exe
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(platform_sidecar_name())
+}
+
+pub(crate) fn default_cache_dir() -> PathBuf {
+    home_dir()
+        .join(".mimir")
+        .join("codebase-memory")
+        .join("cache")
+}
+
+pub(crate) fn cache_dir_for_home(home: &Path) -> PathBuf {
+    home.join(".mimir").join("codebase-memory").join("cache")
+}
+
+pub(crate) fn sidecar_server_config(
+    binary: &Path,
+    cache_dir: &Path,
+) -> cersei::mcp::McpServerConfig {
+    let mut config =
+        cersei::mcp::McpServerConfig::stdio(SIDECAR_NAME, binary.display().to_string(), &[]);
+    config
+        .env
+        .insert(CBM_CACHE_ENV.to_string(), cache_dir.display().to_string());
+    config
+}
+
+pub(crate) fn index_status_request(project: &str) -> Value {
+    json!({ "project": project })
+}
+
+pub(crate) fn index_repository_request(repo_root: &Path) -> Value {
+    json!({
+        "repo_path": repo_root.display().to_string(),
+        "mode": "fast",
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CliIndexStatus {
+    Ready,
+    Missing,
+}
+
+async fn cli_index_status(
+    binary: &Path,
+    cache_dir: &Path,
+    project: &str,
+) -> Result<CliIndexStatus> {
+    let output = run_cli_tool(
+        binary,
+        cache_dir,
+        "index_status",
+        index_status_request(project),
+    )
+    .await;
+    match output {
+        Ok(value) if value.get("status").and_then(Value::as_str) == Some("ready") => {
+            Ok(CliIndexStatus::Ready)
+        }
+        Ok(_) => Ok(CliIndexStatus::Missing),
+        Err(error) if error.to_string().contains("not found or not indexed") => {
+            Ok(CliIndexStatus::Missing)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+async fn cli_index_repository(binary: &Path, cache_dir: &Path, repo_root: &Path) -> Result<()> {
+    run_cli_tool(
+        binary,
+        cache_dir,
+        "index_repository",
+        index_repository_request(repo_root),
+    )
+    .await
+    .map(|_| ())
+}
+
+async fn run_cli_tool(
+    binary: &Path,
+    cache_dir: &Path,
+    tool_name: &str,
+    request: Value,
+) -> Result<Value> {
+    let request = serde_json::to_string(&request)?;
+    let output = tokio::process::Command::new(binary)
+        .arg("cli")
+        .arg(tool_name)
+        .arg(request)
+        .env(CBM_CACHE_ENV, cache_dir)
+        .output()
+        .await?;
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let combined = format!("{stdout}\n{stderr}");
+    let parsed = parse_last_json_line(&combined);
+
+    if output.status.success() {
+        return parsed.ok_or_else(|| eyre!("codebase-memory CLI returned no JSON"));
+    }
+
+    let message = parsed
+        .as_ref()
+        .and_then(|value| value.get("error"))
+        .and_then(Value::as_str)
+        .map_or_else(|| combined.trim().to_string(), ToString::to_string);
+    Err(eyre!("codebase-memory CLI {tool_name} failed: {message}"))
+}
+
+fn parse_last_json_line(output: &str) -> Option<Value> {
+    output
+        .lines()
+        .rev()
+        .find_map(|line| serde_json::from_str(line.trim()).ok())
+}
+
+async fn sidecar_exists(binary: &Path) -> bool {
+    tokio::fs::metadata(binary)
+        .await
+        .map(|metadata| metadata.is_file())
+        .unwrap_or(false)
+}
+
+fn missing_sidecar_message(binary: &Path) -> String {
+    format!(
+        "Codebase sidecar not found at {}. Place codebase-memory-mcp beside mimir or set {SIDECAR_ENV}.",
+        binary.display()
+    )
+}
+
+fn home_dir() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+const fn platform_sidecar_name() -> &'static str {
+    if cfg!(windows) {
+        "codebase-memory-mcp.exe"
+    } else {
+        "codebase-memory-mcp"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_env_override_before_packaged_binary() {
+        let binary = resolve_sidecar_binary(
+            Path::new("/opt/mimir/mimir"),
+            Some(OsString::from("/tmp/cbm")),
+        );
+
+        assert_eq!(binary, PathBuf::from("/tmp/cbm"));
+    }
+
+    #[test]
+    fn resolves_packaged_binary_beside_mimir() {
+        let binary = resolve_sidecar_binary(Path::new("/opt/mimir/mimir"), None);
+
+        assert_eq!(binary, PathBuf::from("/opt/mimir/codebase-memory-mcp"));
+    }
+
+    #[test]
+    fn cache_dir_lives_under_mimir_home() {
+        assert_eq!(
+            cache_dir_for_home(Path::new("/home/wasim")),
+            PathBuf::from("/home/alice/.mimir/codebase-memory/cache")
+        );
+    }
+
+    #[test]
+    fn sidecar_config_sets_cache_env() {
+        let config = sidecar_server_config(
+            Path::new("/opt/mimir/codebase-memory-mcp"),
+            Path::new("/home/alice/.mimir/codebase-memory/cache"),
+        );
+
+        assert_eq!(config.name, SIDECAR_NAME);
+        assert_eq!(
+            config.command.as_deref(),
+            Some("/opt/mimir/codebase-memory-mcp")
+        );
+        assert_eq!(
+            config.env.get(CBM_CACHE_ENV).map(String::as_str),
+            Some("/home/alice/.mimir/codebase-memory/cache")
+        );
+    }
+
+    #[test]
+    fn missing_sidecar_message_names_packaged_path_and_override() {
+        let message = missing_sidecar_message(Path::new("/opt/mimir/codebase-memory-mcp"));
+
+        assert!(message.contains("/opt/mimir/codebase-memory-mcp"));
+        assert!(message.contains(SIDECAR_ENV));
+        assert!(message.contains("beside mimir"));
+    }
+
+    #[test]
+    fn auto_index_requests_use_current_repo() {
+        assert_eq!(
+            index_status_request("home-alice-code-cersei"),
+            json!({ "project": "home-alice-code-cersei" })
+        );
+        assert_eq!(
+            index_repository_request(Path::new("/home/alice/code/cersei")),
+            json!({
+                "repo_path": "/home/alice/code/cersei",
+                "mode": "fast",
+            })
+        );
+    }
+
+    #[test]
+    fn parses_last_json_line_after_logs() {
+        let parsed = parse_last_json_line(
+            "level=info msg=mem.init\n{\"project\":\"home-alice-code-cersei\",\"status\":\"ready\"}",
+        )
+        .expect("json line should parse");
+
+        assert_eq!(parsed["status"], "ready");
+    }
+}
