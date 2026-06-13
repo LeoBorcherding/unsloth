@@ -2,7 +2,7 @@ use std::io;
 
 use crossterm::{
     cursor::Show,
-    event::{DisableMouseCapture, EnableMouseCapture},
+    event::{DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture},
     execute,
 };
 use ratatui::DefaultTerminal;
@@ -21,12 +21,9 @@ pub struct TerminalHost {
 impl TerminalHost {
     pub fn start() -> io::Result<Self> {
         let terminal = ratatui::try_init()?;
-        if let Err(error) = execute!(std::io::stdout(), EnableMouseCapture) {
-            let _ = execute!(
-                std::io::stdout(),
-                DisableMouseCapture,
-                Show
-            );
+        let mut stdout = std::io::stdout();
+        if let Err(error) = enable_terminal_modes(&mut stdout) {
+            let _ = disable_terminal_modes(&mut stdout);
             ratatui::restore();
             return Err(error);
         }
@@ -52,11 +49,8 @@ impl TerminalHost {
             return Ok(());
         }
 
-        let mode_result = execute!(
-            std::io::stdout(),
-            DisableMouseCapture,
-            Show
-        );
+        let mut stdout = std::io::stdout();
+        let mode_result = disable_terminal_modes(&mut stdout);
         let terminal_result = ratatui::try_restore();
 
         self.restored = true;
@@ -69,5 +63,47 @@ impl TerminalHost {
 impl Drop for TerminalHost {
     fn drop(&mut self) {
         let _ = self.restore();
+    }
+}
+
+fn enable_terminal_modes(writer: &mut impl io::Write) -> io::Result<()> {
+    execute!(
+        writer,
+        EnableBracketedPaste,
+        EnableMouseCapture,
+    )
+}
+
+fn disable_terminal_modes(writer: &mut impl io::Write) -> io::Result<()> {
+    execute!(
+        writer,
+        DisableBracketedPaste,
+        DisableMouseCapture,
+        Show
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terminal_modes_enable_bracketed_paste() {
+        let mut output = Vec::new();
+
+        enable_terminal_modes(&mut output).expect("mode commands should write to buffer");
+
+        let output = String::from_utf8(output).expect("crossterm commands should be UTF-8");
+        assert!(output.contains("\x1b[?2004h"));
+    }
+
+    #[test]
+    fn terminal_modes_disable_bracketed_paste() {
+        let mut output = Vec::new();
+
+        disable_terminal_modes(&mut output).expect("mode commands should write to buffer");
+
+        let output = String::from_utf8(output).expect("crossterm commands should be UTF-8");
+        assert!(output.contains("\x1b[?2004l"));
     }
 }

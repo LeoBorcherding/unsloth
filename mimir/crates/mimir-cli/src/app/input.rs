@@ -2,6 +2,7 @@ use crate::commands::{CommandId, CommandPalette};
 use crate::session::{SessionListItem, load_sessions};
 use crate::state::{
     InputMode, LoginConnectionOption, LoginOverlay, LoginStage, Overlay, SessionsOverlay,
+    prompt::normalize_paste_newlines,
 };
 use crate::ui::plan_tab_at;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
@@ -211,6 +212,8 @@ impl App {
         if self.state.transcript.transcript_expansion_is_open() {
             return;
         }
+        let text = normalize_paste_newlines(text);
+        let text = text.as_ref();
         match &mut self.state.view.overlay {
             Overlay::CommandMenu(commands) | Overlay::Commands(commands) => {
                 commands.filter.insert_str(text);
@@ -233,7 +236,7 @@ impl App {
                 sessions.filter.insert_str(text);
                 sessions.clamp_selection();
             }
-            Overlay::None => self.state.insert_str(text),
+            Overlay::None => self.state.insert_paste(text),
         }
         self.state.view.dirty = true;
     }

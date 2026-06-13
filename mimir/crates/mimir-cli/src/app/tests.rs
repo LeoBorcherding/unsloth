@@ -1108,6 +1108,43 @@ async fn paste_inserts_multiline_prompt_text() {
 }
 
 #[tokio::test]
+async fn paste_normalizes_carriage_return_newlines() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.handle_event(Event::Crossterm(crossterm::event::Event::Paste(
+        "first\rsecond\r\nthird".to_string(),
+    )))
+    .await
+    .unwrap();
+
+    assert_eq!(app.state.prompt.text(), "first\nsecond\nthird");
+}
+
+#[tokio::test]
+async fn large_paste_displays_placeholder_and_submits_full_text() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let large = "x".repeat(crate::state::prompt::LARGE_PASTE_CHAR_THRESHOLD + 10);
+    let placeholder = format!("[Pasted Content {} chars]", large.chars().count());
+
+    app.handle_event(Event::Crossterm(crossterm::event::Event::Paste(
+        large.clone(),
+    )))
+    .await
+    .unwrap();
+
+    assert_eq!(app.state.prompt.text(), placeholder);
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    match app.events.next().await.unwrap() {
+        Event::App(AppEvent::SubmitInput(prompt)) => assert_eq!(prompt, large),
+        event => panic!("expected submit app event, got {event:?}"),
+    }
+}
+
+#[tokio::test]
 async fn enter_on_session_resumes_full_transcript() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let session_config = SessionConfig {

@@ -540,6 +540,11 @@ impl AppState {
         self.view.dirty = true;
     }
 
+    pub fn insert_paste(&mut self, text: &str) {
+        self.prompt.insert_paste(text);
+        self.view.dirty = true;
+    }
+
     pub fn clear_input(&mut self) {
         self.prompt.clear();
         self.view.dirty = true;
