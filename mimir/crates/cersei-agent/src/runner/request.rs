@@ -86,35 +86,17 @@ pub(super) async fn open_stream_with_retry(
 
         match complete_result {
             Ok(stream) => return Ok((stream.into_receiver(), StreamAccumulator::new())),
-            Err(error) if error.is_retryable() && retry_count < PROVIDER_MAX_RETRIES => {
+            Err(error) if error.is_retryable() && can_retry_provider(retry_count) => {
                 retry_count = retry_count.saturating_add(1);
-                let delay = provider_retry_delay(retry_count);
-                tracing::warn!(
-                    "Provider error (retryable, attempt {retry_count}/{PROVIDER_MAX_RETRIES}): {error}. Retrying in {}ms...",
-                    delay.as_millis()
-                );
-                send_status(
+                wait_before_provider_retry(
                     agent,
                     event_tx,
-                    format!(
-                        "Rate limited. Retrying in {:.1}s... ({retry_count}/{PROVIDER_MAX_RETRIES})",
-                        delay.as_secs_f64()
-                    ),
+                    control_rx,
+                    run_cancel,
+                    retry_count,
+                    &error,
                 )
-                .await;
-                agent.emit(&AgentEvent::Status(format!(
-                    "Retrying in {:.1}s ({retry_count}/{PROVIDER_MAX_RETRIES})",
-                    delay.as_secs_f64()
-                )));
-                tokio::select! {
-                    () = tokio::time::sleep(delay) => {}
-                    () = agent.runtime.cancel_token.cancelled() => return Err(CerseiError::Cancelled),
-                    () = run_cancel.cancelled() => return Err(CerseiError::Cancelled),
-                    _control = control_rx.recv() => {
-                        run_cancel.cancel();
-                        return Err(CerseiError::Cancelled);
-                    }
-                }
+                .await?;
             }
             Err(error) => return Err(error),
         }
@@ -333,6 +315,50 @@ async fn send_status(agent: &Agent, event_tx: &mpsc::Sender<AgentEvent>, status:
     let event = AgentEvent::Status(status);
     let _ = event_tx.send(event.clone()).await;
     agent.emit(&event);
+}
+
+pub(super) fn can_retry_provider(retry_count: u32) -> bool {
+    retry_count < PROVIDER_MAX_RETRIES
+}
+
+pub(super) async fn wait_before_provider_retry(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<AgentEvent>,
+    control_rx: &mut mpsc::Receiver<AgentControl>,
+    run_cancel: &CancellationToken,
+    retry_count: u32,
+    error: &CerseiError,
+) -> Result<()> {
+    let delay = provider_retry_delay(retry_count);
+    tracing::warn!(
+        error = %error,
+        retry_count,
+        max_retries = PROVIDER_MAX_RETRIES,
+        retry_delay_ms = delay.as_millis(),
+        "provider request failed with retryable error; retrying"
+    );
+    send_status(
+        agent,
+        event_tx,
+        format!(
+            "Provider error. Retrying in {:.1}s... ({retry_count}/{PROVIDER_MAX_RETRIES})",
+            delay.as_secs_f64()
+        ),
+    )
+    .await;
+    agent.emit(&AgentEvent::Status(format!(
+        "Retrying in {:.1}s ({retry_count}/{PROVIDER_MAX_RETRIES})",
+        delay.as_secs_f64()
+    )));
+    tokio::select! {
+        () = tokio::time::sleep(delay) => Ok(()),
+        () = agent.runtime.cancel_token.cancelled() => Err(CerseiError::Cancelled),
+        () = run_cancel.cancelled() => Err(CerseiError::Cancelled),
+        _control = control_rx.recv() => {
+            run_cancel.cancel();
+            Err(CerseiError::Cancelled)
+        }
+    }
 }
 
 fn provider_retry_delay(retry_count: u32) -> Duration {

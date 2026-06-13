@@ -61,6 +61,11 @@ pub async fn grep(
 
     let mut args = Vec::new();
     args.push("-n".to_string()); // line numbers
+    if use_rg {
+        args.push("--with-filename".to_string());
+    } else {
+        args.push("-H".to_string());
+    }
 
     if opts.case_insensitive {
         args.push("-i".to_string());
@@ -186,5 +191,19 @@ mod tests {
         let m = parse_grep_line("file.rs:10:let x = \"a:b:c\";").unwrap();
         assert_eq!(m.line_number, 10);
         assert_eq!(m.line_content, "let x = \"a:b:c\";");
+    }
+
+    #[tokio::test]
+    async fn grep_single_file_returns_filename_matches() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("lib.rs");
+        std::fs::write(&file, "pub struct Usage;\nfn internal() {}\n").unwrap();
+
+        let matches = grep("^pub", &file, GrepOptions::default()).await.unwrap();
+
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].file, file);
+        assert_eq!(matches[0].line_number, 1);
+        assert_eq!(matches[0].line_content, "pub struct Usage;");
     }
 }

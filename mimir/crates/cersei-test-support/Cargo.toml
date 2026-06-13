@@ -1,0 +1,28 @@
+[package]
+name = "cersei-test-support"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Test-only helpers (fake providers, fake tools, agent builders) shared across Cersei SDK and mimir-cli."
+publish = false
+
+[features]
+default = []
+test-support = ["dep:cersei-provider", "dep:cersei-tools", "dep:cersei-agent", "dep:cersei-hooks", "dep:cersei-mcp"]
+
+[dependencies]
+cersei-types = { workspace = true }
+async-trait = { workspace = true }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+parking_lot = { workspace = true }
+tempfile = { workspace = true }
+tokio-util = { workspace = true }
+
+cersei-provider = { workspace = true, optional = true }
+cersei-tools = { workspace = true, optional = true }
+cersei-agent = { workspace = true, optional = true }
+cersei-hooks = { workspace = true, optional = true }
+cersei-mcp = { workspace = true, optional = true }

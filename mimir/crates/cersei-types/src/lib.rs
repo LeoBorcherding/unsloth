@@ -713,15 +713,30 @@ pub enum CerseiError {
     Other(#[from] anyhow::Error),
 }
 
+// Includes 520 because OpenRouter and Cloudflare-style gateways use it for transient upstream failures.
+const RETRYABLE_PROVIDER_STATUSES: [u16; 7] = [429, 500, 502, 503, 504, 520, 529];
+
+fn is_retryable_provider_status(status: u16) -> bool {
+    RETRYABLE_PROVIDER_STATUSES.contains(&status)
+}
+
+fn provider_message_status(message: &str) -> Option<u16> {
+    let status = message.strip_prefix("HTTP ")?;
+    let status = status.split_once(':').map_or(status, |(status, _)| status);
+    status.trim().parse().ok()
+}
+
 impl CerseiError {
     #[must_use]
     pub fn is_retryable(&self) -> bool {
-        matches!(
-            self,
-            CerseiError::RateLimit { .. }
-                | CerseiError::ProviderStatus { status: 429, .. }
-                | CerseiError::ProviderStatus { status: 529, .. }
-        )
+        matches!(self, CerseiError::RateLimit { .. })
+            || match self {
+                CerseiError::ProviderStatus { status, .. } => is_retryable_provider_status(*status),
+                CerseiError::Provider(message) => {
+                    provider_message_status(message).is_some_and(is_retryable_provider_status)
+                }
+                _ => false,
+            }
     }
 
     #[must_use]
@@ -811,5 +826,46 @@ mod tests {
 
         let block: ContentBlock = serde_json::from_value(raw.clone()).unwrap();
         assert_eq!(serde_json::to_value(block).unwrap(), raw);
+    }
+
+    #[test]
+    fn retryable_errors_include_transient_provider_statuses() {
+        for status in RETRYABLE_PROVIDER_STATUSES {
+            assert!(
+                CerseiError::ProviderStatus {
+                    status,
+                    message: "provider returned error".to_string()
+                }
+                .is_retryable(),
+                "{status} should be retryable"
+            );
+            assert!(
+                CerseiError::Provider(format!("HTTP {status}: provider returned error"))
+                    .is_retryable(),
+                "HTTP {status} stream errors should be retryable"
+            );
+        }
+
+        assert!(CerseiError::RateLimit { retry_after: None }.is_retryable());
+    }
+
+    #[test]
+    fn retryable_errors_exclude_auth_and_context_failures() {
+        assert!(!CerseiError::Auth("missing key".to_string()).is_retryable());
+        assert!(
+            !CerseiError::ProviderStatus {
+                status: 401,
+                message: "missing auth".to_string()
+            }
+            .is_retryable()
+        );
+        assert!(!CerseiError::Provider("HTTP 401: missing auth".to_string()).is_retryable());
+        assert!(
+            !CerseiError::ContextOverflow {
+                used: 200_000,
+                limit: 128_000
+            }
+            .is_retryable()
+        );
     }
 }

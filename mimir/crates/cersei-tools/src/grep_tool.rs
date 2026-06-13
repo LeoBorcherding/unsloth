@@ -139,4 +139,25 @@ mod tests {
         );
         assert!(result.content.contains("Search path:"));
     }
+
+    #[tokio::test]
+    async fn single_file_search_reports_matches() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        std::fs::write(
+            temp.path().join("lib.rs"),
+            "pub struct Usage;\nfn main() {}\n",
+        )
+        .expect("fixture should be written");
+
+        let result = GrepTool
+            .execute(
+                serde_json::json!({ "pattern": "^pub", "path": "lib.rs" }),
+                &crate::test_support::tool_context(temp.path().to_path_buf()),
+            )
+            .await;
+
+        assert!(!result.is_error);
+        assert!(result.content.contains("lib.rs:1:pub struct Usage;"));
+        assert!(!result.content.contains("No matches found"));
+    }
 }

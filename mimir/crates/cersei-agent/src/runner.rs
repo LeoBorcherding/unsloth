@@ -210,17 +210,46 @@ async fn stream_model_turn(
     );
     emit_model_request_start(agent, event_tx, turn, request_bundle.message_count).await;
 
-    let (rx, accumulator) = request::open_stream_with_retry(
-        agent,
-        request_bundle.request,
-        event_tx,
-        control_rx,
-        run_cancel,
-    )
-    .await?;
-    emit_model_response_start(agent, event_tx, turn, &request_bundle.model).await;
+    let mut stream_retry_count = 0u32;
+    loop {
+        let (rx, accumulator) = request::open_stream_with_retry(
+            agent,
+            request_bundle.request.clone(),
+            event_tx,
+            control_rx,
+            run_cancel,
+        )
+        .await?;
+        emit_model_response_start(agent, event_tx, turn, &request_bundle.model).await;
 
-    request::collect_stream_response(agent, rx, accumulator, event_tx, control_rx, run_cancel).await
+        match request::collect_stream_response(
+            agent,
+            rx,
+            accumulator,
+            event_tx,
+            control_rx,
+            run_cancel,
+        )
+        .await
+        {
+            Ok(response) => return Ok(response),
+            Err(error)
+                if error.is_retryable() && request::can_retry_provider(stream_retry_count) =>
+            {
+                stream_retry_count = stream_retry_count.saturating_add(1);
+                request::wait_before_provider_retry(
+                    agent,
+                    event_tx,
+                    control_rx,
+                    run_cancel,
+                    stream_retry_count,
+                    &error,
+                )
+                .await?;
+            }
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 async fn record_completed_model_turn(
@@ -589,6 +618,12 @@ mod tests {
     #[derive(Clone, Default)]
     struct SubmitPlanEveryProvider;
 
+    #[derive(Clone, Default)]
+    struct RetryableStreamErrorProvider {
+        requests: Arc<Mutex<Vec<CompletionRequest>>>,
+        calls: Arc<AtomicUsize>,
+    }
+
     struct UnavailableReadTool;
     struct SlowTool;
 
@@ -627,6 +662,15 @@ mod tests {
             }
         }
 
+        fn requests(&self) -> Vec<CompletionRequest> {
+            self.requests
+                .lock()
+                .expect("request capture mutex should not be poisoned")
+                .clone()
+        }
+    }
+
+    impl RetryableStreamErrorProvider {
         fn requests(&self) -> Vec<CompletionRequest> {
             self.requests
                 .lock()
@@ -832,6 +876,40 @@ mod tests {
         }
     }
 
+    #[async_trait]
+    impl Provider for RetryableStreamErrorProvider {
+        fn name(&self) -> &'static str {
+            "retryable-stream-error"
+        }
+
+        fn context_window(&self, _: &str) -> u64 {
+            4096
+        }
+
+        fn capabilities(&self, _: &str) -> ProviderCapabilities {
+            ProviderCapabilities {
+                streaming: true,
+                tool_use: true,
+                ..Default::default()
+            }
+        }
+
+        async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream> {
+            self.requests
+                .lock()
+                .expect("request capture mutex should not be poisoned")
+                .push(request);
+            let call_index = self.calls.fetch_add(1, Ordering::SeqCst);
+            if call_index == 0 {
+                Ok(streaming_error_response(
+                    "HTTP 520: {\"error\":{\"message\":\"Provider returned error\"}}",
+                ))
+            } else {
+                Ok(streaming_text_response(StopReason::EndTurn))
+            }
+        }
+    }
+
     fn streaming_text_response(stop_reason: StopReason) -> CompletionStream {
         let (tx, rx) = mpsc::channel(16);
         tokio::spawn(async move {
@@ -868,6 +946,18 @@ mod tests {
                 })
                 .await;
             let _ = tx.send(StreamEvent::MessageStop).await;
+        });
+        CompletionStream::new(rx)
+    }
+
+    fn streaming_error_response(message: &'static str) -> CompletionStream {
+        let (tx, rx) = mpsc::channel(16);
+        tokio::spawn(async move {
+            let _ = tx
+                .send(StreamEvent::Error {
+                    message: message.to_string(),
+                })
+                .await;
         });
         CompletionStream::new(rx)
     }
@@ -1095,6 +1185,39 @@ mod tests {
 
         assert!(system.contains("base instructions"));
         assert!(system.contains("appended instructions"));
+    }
+
+    #[tokio::test]
+    async fn retryable_stream_http_error_retries_model_turn() {
+        let provider = RetryableStreamErrorProvider::default();
+        let captured = provider.clone();
+        let agent = Arc::new(
+            Agent::builder()
+                .provider(provider)
+                .auto_compact(false)
+                .build()
+                .await
+                .expect("agent should build"),
+        );
+
+        let events = collect_stream_events(agent, "hello").await;
+
+        assert_eq!(captured.requests().len(), 2);
+        assert!(events.iter().any(|event| {
+            matches!(
+                event,
+                AgentEvent::Status(status)
+                    if status.starts_with("Provider error. Retrying in ")
+            )
+        }));
+        assert!(events.iter().any(|event| {
+            matches!(event, AgentEvent::Complete(output) if output.stop_reason == StopReason::EndTurn)
+        }));
+        assert!(
+            !events
+                .iter()
+                .any(|event| { matches!(event, AgentEvent::Error(_)) })
+        );
     }
 
     #[tokio::test]
