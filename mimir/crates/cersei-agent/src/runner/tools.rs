@@ -1190,7 +1190,7 @@ mod tests {
     #[test]
     fn cap_tool_result_compacts_large_codebase_open_to_recovery_anchors() {
         let content = format!(
-            "CodebaseOpen: Provider [Struct] crates/provider.rs:10-80\nread: crates/provider.rs:10\nopen: project.provider.Provider\n\n```rust\n{}\n```",
+            "CodebaseOpen: Provider [Struct] crates/provider.rs:10-80\nread: crates/provider.rs:10-80\nopen: project.provider.Provider\n\n```rust\n{}\n```",
             "pub fn provider() {}\n".repeat(2_000)
         );
         let profile = ToolOutputProfile::CodebaseRetrieval(CodebaseRetrievalProfile {
@@ -1210,9 +1210,9 @@ mod tests {
         let capped = cap_tool_result(cersei_tools::tool_names::CODEBASE_OPEN, &profile, &content);
 
         assert!(capped.contains("CodebaseOpen compacted"));
-        assert!(capped.contains("CodebaseOpen: Provider [Struct] crates/provider.rs:10-80"));
-        assert!(capped.contains("read: crates/provider.rs:10"));
-        assert!(capped.contains("open: project.provider.Provider"));
+        assert!(capped.contains(
+            "Provider [Struct] crates/provider.rs:10-80; read: crates/provider.rs:10-80; open: project.provider.Provider"
+        ));
         assert!(capped.contains("Recovery: use Read"));
         assert!(!capped.contains("pub fn provider"));
     }

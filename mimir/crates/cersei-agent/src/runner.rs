@@ -105,7 +105,6 @@ struct StreamingRunState {
     tool_state: ToolExecutionState,
     stop_policy: StopPolicy,
     tool_calls: Vec<ToolCallRecord>,
-    had_tool_use: bool,
     last_stop_reason: StopReason,
     turn: u32,
 }
@@ -121,9 +120,6 @@ impl StreamingRunState {
         for transient in input.transient_guidance() {
             guidance.push_transient(transient);
         }
-        if guidance::is_analysis_prompt(&prompt) {
-            guidance.push_analysis_hint();
-        }
 
         Self {
             prompt,
@@ -131,7 +127,6 @@ impl StreamingRunState {
             tool_state: ToolExecutionState::new(agent, tool_cancel),
             stop_policy: StopPolicy::new(),
             tool_calls: Vec::new(),
-            had_tool_use: false,
             last_stop_reason: StopReason::EndTurn,
             turn: 0,
         }
@@ -311,7 +306,6 @@ async fn handle_stop_reason(
                     agent,
                     prompt: &state.prompt,
                     tool_calls: &state.tool_calls,
-                    had_tool_use: state.had_tool_use,
                     turn,
                     event_tx,
                     guidance: &mut state.guidance,
@@ -324,7 +318,6 @@ async fn handle_stop_reason(
         }
         StopReason::ToolUse => {
             state.stop_policy.reset_max_tokens();
-            state.had_tool_use = true;
             tools::execute_tool_calls(
                 agent,
                 &mut state.tool_state,
@@ -1236,7 +1229,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn analysis_guidance_is_request_local_system_text() {
+    async fn transient_guidance_is_request_local_system_text() {
         let provider = CapturingProvider::new([StopReason::EndTurn]);
         let captured = provider.clone();
         let agent = Agent::builder()
@@ -1247,23 +1240,46 @@ mod tests {
             .await
             .expect("agent should build");
 
-        run_agent(&agent, RunInput::new("analyze this repo"))
-            .await
-            .expect("agent should complete");
+        run_agent(
+            &agent,
+            RunInput::new("analyze this repo").with_transient_guidance("inspect source evidence"),
+        )
+        .await
+        .expect("agent should complete");
 
         let requests = captured.requests();
         let system = requests[0]
             .system
             .as_deref()
-            .expect("analysis guidance should be system text");
+            .expect("transient guidance should be system text");
         assert!(system.contains("base"));
-        assert!(system.contains("repository-analysis"));
+        assert!(system.contains("inspect source evidence"));
         assert!(
             agent
                 .messages()
                 .iter()
-                .all(|message| !message.get_all_text().contains("repository-analysis"))
+                .all(|message| !message.get_all_text().contains("inspect source evidence"))
         );
+    }
+
+    #[tokio::test]
+    async fn end_turn_after_tool_use_does_not_force_depth_retry() {
+        let provider = CapturingProvider::new([StopReason::ToolUse, StopReason::EndTurn]);
+        let captured = provider.clone();
+        let agent = Agent::builder()
+            .provider(provider)
+            .auto_compact(false)
+            .build()
+            .await
+            .expect("agent should build");
+
+        let output = run_agent(&agent, RunInput::new("what is auto dream feature for?"))
+            .await
+            .expect("agent should complete");
+
+        assert_eq!(captured.requests().len(), 2);
+        assert_eq!(output.turns, 2);
+        assert_eq!(output.stop_reason, StopReason::EndTurn);
     }
 
     #[tokio::test]

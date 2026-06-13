@@ -16,7 +16,6 @@ pub(super) enum StopDecision {
 #[derive(Debug, Default)]
 pub(super) struct StopPolicy {
     max_tokens_retries: u32,
-    depth_nudge_sent: bool,
     plan: PlanStopState,
     benchmark_retries: u32,
     doom_loop_warned: bool,
@@ -27,7 +26,6 @@ pub(super) struct EndTurnContext<'a> {
     pub(super) agent: &'a Agent,
     pub(super) prompt: &'a str,
     pub(super) tool_calls: &'a [ToolCallRecord],
-    pub(super) had_tool_use: bool,
     pub(super) turn: u32,
     pub(super) event_tx: &'a mpsc::Sender<AgentEvent>,
     pub(super) guidance: &'a mut GuidanceQueue,
@@ -86,16 +84,6 @@ impl StopPolicy {
             .await
         {
             return decision;
-        }
-
-        if context.agent.mode() != crate::SessionMode::Plan
-            && context.had_tool_use
-            && context.turn <= 4
-            && !self.depth_nudge_sent
-        {
-            self.depth_nudge_sent = true;
-            context.guidance.push_depth();
-            return StopDecision::Continue;
         }
 
         StopDecision::Break
