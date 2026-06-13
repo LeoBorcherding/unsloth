@@ -950,6 +950,7 @@ async fn inline_sessions_command_opens_sessions_overlay() {
         dir: tempdir.path().to_path_buf(),
         cwd: PathBuf::from("/workspace/app"),
         codebase: crate::codebase::CodebaseSettings::default(),
+        trace: crate::observability::AgentTraceSettings::disabled(),
     };
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
 
@@ -1193,6 +1194,7 @@ async fn enter_on_session_resumes_full_transcript() {
         dir: tempdir.path().to_path_buf(),
         cwd: PathBuf::from("/workspace/app"),
         codebase: crate::codebase::CodebaseSettings::default(),
+        trace: crate::observability::AgentTraceSettings::disabled(),
     };
     let content = [
         json!({

@@ -16,6 +16,7 @@ pub mod app;
 pub mod codebase;
 pub mod commands;
 pub mod llm;
+pub mod observability;
 pub mod plan;
 pub mod session;
 pub mod state;

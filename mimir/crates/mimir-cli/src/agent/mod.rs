@@ -1,4 +1,5 @@
 use crate::llm::connection::Connection;
+use crate::observability::AgentTraceRecorder;
 use crate::session::SessionConfig;
 
 use cersei::system_prompt::{GitSnapshot, SystemPromptOptions, SystemPromptPrefix};
@@ -28,6 +29,10 @@ pub async fn build_agent(
 
     if let Some(manager) = codebase_mcp_manager {
         builder = builder.mcp_manager(manager);
+    }
+
+    if let Some(trace) = AgentTraceRecorder::start(session)? {
+        builder = builder.on_event(move |event| trace.record(event));
     }
 
     Ok(builder.build().await?)

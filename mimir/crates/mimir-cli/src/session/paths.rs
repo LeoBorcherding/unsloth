@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use crate::codebase::CodebaseSettings;
+use crate::observability::AgentTraceSettings;
 
 /// Session storage settings for a Mimir launch.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -9,6 +10,7 @@ pub struct SessionConfig {
     pub dir: PathBuf,
     pub cwd: PathBuf,
     pub codebase: CodebaseSettings,
+    pub trace: AgentTraceSettings,
 }
 
 impl SessionConfig {
@@ -32,12 +34,18 @@ impl SessionConfig {
             dir,
             cwd,
             codebase: CodebaseSettings::default(),
+            trace: AgentTraceSettings::from_env(),
         }
     }
 
     /// Returns the full JSONL path for this session.
     pub fn file_path(&self) -> PathBuf {
         self.dir.join(format!("{}.jsonl", self.id))
+    }
+
+    /// Returns the JSONL diagnostics path for this session when tracing is enabled.
+    pub fn trace_path(&self) -> PathBuf {
+        self.dir.join(format!("{}.trace.jsonl", self.id))
     }
 }
 
@@ -63,6 +71,9 @@ mod tests {
         )));
         assert!(config.file_path().ends_with(Path::new(
             ".mimir/agent/sessions/--home-alice-code-unsloth--/session-a.jsonl"
+        )));
+        assert!(config.trace_path().ends_with(Path::new(
+            ".mimir/agent/sessions/--home-alice-code-unsloth--/session-a.trace.jsonl"
         )));
     }
 }
