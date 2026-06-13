@@ -10,12 +10,20 @@ impl Credentials {
     pub fn new(base_url: impl Into<String>, api_key: impl Into<String>) -> Result<Self, String> {
         let base_url = cersei::OpenAi::normalize_openai_compatible_base_url(&base_url.into())
             .map_err(|error| error.to_string())?;
-        let api_key = api_key.into().trim().to_string();
-        if api_key.is_empty() {
-            return Err("API key is required".to_string());
-        }
+        let api_key = match api_key.into().trim() {
+            "" => "no-key".to_string(),
+            key => key.to_string(),
+        };
 
         Ok(Self { base_url, api_key })
+    }
+
+    pub fn build_provider(&self, model: &str) -> cersei::types::Result<cersei::OpenAi> {
+        cersei::OpenAi::builder()
+            .base_url(&self.base_url)
+            .api_key(self.api_key.clone())
+            .model(model)
+            .build()
     }
 }
 
@@ -24,11 +32,8 @@ pub const fn default_base_url() -> &'static str {
 }
 
 pub async fn fetch_models(credentials: Credentials) -> Result<Vec<String>, String> {
-    let provider = cersei::OpenAi::builder()
-        .openai_compatible_base_url(&credentials.base_url)
-        .map_err(|error| error.to_string())?
-        .api_key(credentials.api_key)
-        .build()
+    let provider = credentials
+        .build_provider("")
         .map_err(|error| error.to_string())?;
     let models = provider
         .list_models()
@@ -66,5 +71,15 @@ mod tests {
         let error = Credentials::new("   ", "key").unwrap_err();
 
         assert!(error.contains("Base URL"));
+    }
+
+    #[test]
+    fn blank_api_key_uses_no_key_sentinel() {
+        assert_eq!(
+            Credentials::new("http://localhost:11434", "")
+                .unwrap()
+                .api_key,
+            "no-key"
+        );
     }
 }

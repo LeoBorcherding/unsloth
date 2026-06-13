@@ -1,19 +1,22 @@
 use std::sync::Arc;
 
 use crate::agent;
-use crate::llm::openai_compatible;
+use crate::llm::connection::{self, ConnectionDraft};
 use crate::session::{SessionListItem, load_messages};
 use crate::state::{LoginOverlay, Overlay, SessionsOverlay};
 
 use super::{
-    App, ConnectedProvider, QUIT_CONFIRM_STATUS,
+    App, QUIT_CONFIRM_STATUS,
     events::{AppEvent, Event},
 };
 
 impl App {
     pub(super) fn open_login(&mut self) {
         let request_id = self.allocate_login_request_id();
-        self.state.view.overlay = Overlay::Login(Box::new(LoginOverlay::new(request_id)));
+        self.state.view.overlay = Overlay::Login(Box::new(LoginOverlay::with_provider_api_keys(
+            request_id,
+            self.provider_api_keys.clone(),
+        )));
         self.state.set_status("Login");
     }
 
@@ -58,29 +61,80 @@ impl App {
     }
 
     pub(super) fn submit_login(&mut self) {
-        let credentials = match &self.state.view.overlay {
-            Overlay::Login(login) => match login.credentials() {
-                Ok(credentials) => credentials,
-                Err(error) => {
-                    if let Overlay::Login(login) = &mut self.state.view.overlay {
-                        login.show_error(error);
+        let draft = match &mut self.state.view.overlay {
+            Overlay::Login(login) => match login.stage {
+                crate::state::LoginStage::ProviderApiKey => {
+                    match login.entered_provider_api_key() {
+                        Ok((provider_id, api_key)) => {
+                            self.provider_api_keys
+                                .insert(provider_id.clone(), api_key.clone());
+                            login.remember_provider_api_key(provider_id.clone(), api_key.clone());
+                            ConnectionDraft::Registry {
+                                provider_id,
+                                auth: cersei::provider::router::RegistryAuth::ApiKey(api_key),
+                            }
+                        }
+                        Err(error) => {
+                            login.error = Some(error);
+                            self.state.set_status("Login error");
+                            return;
+                        }
                     }
-                    self.state.set_status("Login error");
-                    return;
                 }
+                crate::state::LoginStage::CustomCredentials => match login.custom_credentials() {
+                    Ok(credentials) => ConnectionDraft::CustomOpenAi { credentials },
+                    Err(error) => {
+                        login.error = Some(error);
+                        self.state.set_status("Login error");
+                        return;
+                    }
+                },
+                _ => return,
             },
             _ => return,
         };
 
+        self.start_model_fetch(draft);
+    }
+
+    pub(super) fn fetch_provider_models(&mut self, provider_id: &str) {
+        let draft = match &self.state.view.overlay {
+            Overlay::Login(login) => login.selected_provider_connection_draft(),
+            _ => return,
+        };
+        let draft = match draft {
+            Ok(draft) => draft,
+            Err(error) => {
+                if let Overlay::Login(login) = &mut self.state.view.overlay {
+                    login.show_error(error);
+                }
+                self.state.set_status("Login error");
+                return;
+            }
+        };
+
+        if let ConnectionDraft::Registry {
+            provider_id: selected,
+            ..
+        } = &draft
+            && selected != provider_id
+        {
+            return;
+        }
+
+        self.start_model_fetch(draft);
+    }
+
+    fn start_model_fetch(&mut self, draft: ConnectionDraft) {
         let request_id = self.allocate_login_request_id();
         if let Overlay::Login(login) = &mut self.state.view.overlay {
-            login.begin_validating(request_id);
+            login.begin_validating(request_id, draft.clone());
         }
-        self.state.set_status("Validating provider");
+        self.state.set_status("Fetching models");
 
         let sender = self.events.sender();
         tokio::spawn(async move {
-            let result = openai_compatible::fetch_models(credentials).await;
+            let result = connection::fetch_models(draft).await;
             let _ = sender.send(Event::App(AppEvent::ModelsFetched { request_id, result }));
         });
     }
@@ -110,24 +164,21 @@ impl App {
     }
 
     pub(super) async fn connect_model(&mut self, model: &str) -> color_eyre::Result<()> {
-        let credentials = match &self.state.view.overlay {
+        let connection = match &self.state.view.overlay {
             Overlay::Login(login) => login
-                .credentials()
+                .connection_for_model(model)
                 .map_err(|error| color_eyre::eyre::eyre!(error))?,
             _ => return Ok(()),
         };
 
-        let agent = agent::build_agent(&credentials, model, &self.session_config).await?;
+        let agent = agent::build_agent(&connection, &self.session_config).await?;
 
         self.session.attach_agent(Arc::new(agent));
         self.sync_agent_mode();
-        self.connected_provider = Some(ConnectedProvider {
-            credentials,
-            model: model.to_string(),
-        });
+        self.connected_provider = Some(connection.clone());
         self.state.view.overlay = Overlay::None;
         self.state
-            .set_status(format!("Connected · openai-compatible/{model}"));
+            .set_status(format!("Connected · {}", connection.display_label()));
         Ok(())
     }
 
@@ -146,9 +197,7 @@ impl App {
         self.restore_plan_for_session()?;
 
         let status = if let Some(provider) = &self.connected_provider {
-            let agent =
-                agent::build_agent(&provider.credentials, &provider.model, &self.session_config)
-                    .await?;
+            let agent = agent::build_agent(provider, &self.session_config).await?;
             agent.restore_todo_state(&messages);
             self.session.attach_agent(Arc::new(agent));
             self.sync_agent_mode();

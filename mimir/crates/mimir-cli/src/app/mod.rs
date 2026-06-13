@@ -10,11 +10,12 @@ mod session_flow;
 mod tests;
 
 use crate::app::events::{AppEvent, Event, EventHandler};
-use crate::llm::openai_compatible;
+use crate::llm::connection::Connection;
 use crate::plan::PlanStore;
 use crate::session::{CerseiSession, SessionConfig};
 use crate::state::{AppState, Overlay};
 use crate::ui::terminal::TerminalHost;
+use std::collections::HashMap;
 
 // Mouse wheels tend to emit many events; six rows keeps scrolling responsive without jumping.
 const MOUSE_SCROLL_ROWS: u16 = 6;
@@ -37,17 +38,12 @@ pub struct App {
     plan_store: PlanStore,
     current_plan_slug: Option<String>,
     structured_plan_submitted_this_turn: bool,
-    connected_provider: Option<ConnectedProvider>,
+    connected_provider: Option<Connection>,
+    provider_api_keys: HashMap<String, String>,
     pub events: EventHandler,
     next_login_request_id: u64,
     cursor_blink_ticks: u8,
     quit_armed: bool,
-}
-
-#[derive(Debug, Clone)]
-struct ConnectedProvider {
-    credentials: openai_compatible::Credentials,
-    model: String,
 }
 
 impl App {
@@ -61,6 +57,7 @@ impl App {
             current_plan_slug: None,
             structured_plan_submitted_this_turn: false,
             connected_provider: None,
+            provider_api_keys: HashMap::new(),
             events: EventHandler::new(),
             next_login_request_id: 1,
             cursor_blink_ticks: 0,
@@ -79,6 +76,7 @@ impl App {
             current_plan_slug: None,
             structured_plan_submitted_this_turn: false,
             connected_provider: None,
+            provider_api_keys: HashMap::new(),
             events,
             next_login_request_id: 1,
             cursor_blink_ticks: 0,
@@ -96,6 +94,7 @@ impl App {
             current_plan_slug: None,
             structured_plan_submitted_this_turn: false,
             connected_provider: None,
+            provider_api_keys: HashMap::new(),
             events,
             next_login_request_id: 1,
             cursor_blink_ticks: 0,

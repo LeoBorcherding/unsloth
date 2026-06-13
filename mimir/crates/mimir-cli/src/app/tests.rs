@@ -1,7 +1,9 @@
 use super::*;
+use crate::llm::connection::ConnectionDraft;
 use crate::plan::PlanDocument;
 use crate::session::load_sessions;
 use cersei::prelude::Message;
+use cersei::provider::router::RegistryAuth;
 use cersei::types::{PlanDeliveryStage, PlanProposal, PlanTab, ToolResultContent};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
 use serde_json::json;
@@ -214,6 +216,35 @@ async fn enter_submits_buffered_input() {
         Event::App(AppEvent::SubmitInput(prompt)) => assert_eq!(prompt, "hello agent"),
         event => panic!("expected submit app event, got {event:?}"),
     }
+}
+
+#[tokio::test]
+async fn openrouter_connection_preserves_raw_selected_model() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let mut login = crate::state::LoginOverlay::new(1);
+    login.begin_validating(
+        2,
+        ConnectionDraft::Registry {
+            provider_id: "openrouter".to_string(),
+            auth: RegistryAuth::ApiKey("key".to_string()),
+        },
+    );
+    login.show_models(vec!["anthropic/claude-sonnet-4.5".to_string()]);
+    app.state.view.overlay = Overlay::Login(Box::new(login));
+
+    app.connect_model("anthropic/claude-sonnet-4.5")
+        .await
+        .unwrap();
+
+    let connection = app
+        .connected_provider
+        .as_ref()
+        .expect("connection should be retained");
+    assert_eq!(connection.model(), "anthropic/claude-sonnet-4.5");
+    assert_eq!(
+        app.state.view.status,
+        "Connected · openrouter/anthropic/claude-sonnet-4.5"
+    );
 }
 
 #[tokio::test]

@@ -1,25 +1,22 @@
-use crate::llm::openai_compatible;
+use crate::llm::connection::Connection;
 use crate::session::SessionConfig;
 
 use cersei::system_prompt::{GitSnapshot, SystemPromptOptions, SystemPromptPrefix};
 use cersei::tools::tool_primitives::git;
 
 pub async fn build_agent(
-    credentials: &openai_compatible::Credentials,
-    model: &str,
+    connection: &Connection,
     session: &SessionConfig,
 ) -> color_eyre::Result<cersei::Agent> {
-    let provider = cersei::OpenAi::builder()
-        .openai_compatible_base_url(&credentials.base_url)?
-        .api_key(credentials.api_key.clone())
-        .model(model)
-        .build()?;
+    let provider = connection.build_provider()?;
+    let model = connection.model();
     let memory = cersei::memory::JsonlMemory::with_cwd(session.dir.clone(), &session.cwd);
     let tools = mimir_tools(session);
     let system_prompt = build_system_prompt(model, session, &tools).await;
 
     Ok(cersei::Agent::builder()
-        .provider(provider)
+        .provider_boxed(provider)
+        .model(model)
         .tools(tools)
         .system_prompt(system_prompt)
         .permission_policy(mimir_permission_policy())

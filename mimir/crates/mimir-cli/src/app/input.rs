@@ -1,6 +1,8 @@
 use crate::commands::{CommandId, CommandPalette};
 use crate::session::{SessionListItem, load_sessions};
-use crate::state::{InputMode, LoginOverlay, LoginStage, Overlay, SessionsOverlay};
+use crate::state::{
+    InputMode, LoginConnectionOption, LoginOverlay, LoginStage, Overlay, SessionsOverlay,
+};
 use crate::ui::plan_tab_at;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
 
@@ -215,12 +217,17 @@ impl App {
                 commands.clamp_selection();
             }
             Overlay::Login(login) => match login.stage {
-                LoginStage::Credentials => login.active_editor_mut().insert_str(text),
+                LoginStage::ProviderApiKey => {
+                    login.api_key.insert_str(text);
+                }
+                LoginStage::CustomCredentials => {
+                    login.active_editor_mut().insert_str(text);
+                }
                 LoginStage::ModelPicker => {
                     login.model_filter.insert_str(text);
                     login.clamp_model_selection();
                 }
-                LoginStage::Validating => {}
+                LoginStage::ConnectionMenu | LoginStage::ProviderList | LoginStage::Validating => {}
             },
             Overlay::Sessions(sessions) => {
                 sessions.filter.insert_str(text);
@@ -263,6 +270,9 @@ impl App {
             }
             OverlayAction::ShowHelp => self.show_help(),
             OverlayAction::SubmitLogin => self.submit_login(),
+            OverlayAction::FetchProviderModels(provider_id) => {
+                self.fetch_provider_models(&provider_id);
+            }
             OverlayAction::ConnectModel(model) => self.connect_model(&model).await?,
             OverlayAction::ResumeSession(session) => self.resume_session(session).await?,
         }
@@ -403,6 +413,7 @@ enum OverlayAction {
     TogglePlanMode,
     ShowHelp,
     SubmitLogin,
+    FetchProviderModels(String),
     ConnectModel(String),
     ResumeSession(SessionListItem),
 }
@@ -498,8 +509,74 @@ fn handle_sessions_key(sessions: &mut SessionsOverlay, key_event: KeyEvent) -> O
 
 fn handle_login_key(login: &mut LoginOverlay, key_event: KeyEvent) -> OverlayAction {
     match login.stage {
-        LoginStage::Credentials => match key_event.code {
+        LoginStage::ConnectionMenu => match key_event.code {
             KeyCode::Esc => OverlayAction::OpenCommands,
+            KeyCode::Up | KeyCode::BackTab => {
+                login.select_previous_connection_option();
+                OverlayAction::None
+            }
+            KeyCode::Down | KeyCode::Tab => {
+                login.select_next_connection_option();
+                OverlayAction::None
+            }
+            KeyCode::Enter => match login.selected_connection_option() {
+                LoginConnectionOption::Subscription => {
+                    login.show_subscription_placeholder();
+                    OverlayAction::None
+                }
+                LoginConnectionOption::ApiKey => {
+                    login.open_provider_list();
+                    OverlayAction::None
+                }
+                LoginConnectionOption::Custom => {
+                    login.open_custom_connection();
+                    OverlayAction::None
+                }
+            },
+            _ => OverlayAction::None,
+        },
+        LoginStage::ProviderList => match key_event.code {
+            KeyCode::Esc => {
+                login.return_to_connection_menu();
+                OverlayAction::None
+            }
+            KeyCode::Up | KeyCode::BackTab => {
+                login.select_previous_provider();
+                OverlayAction::None
+            }
+            KeyCode::Down | KeyCode::Tab => {
+                login.select_next_provider();
+                OverlayAction::None
+            }
+            KeyCode::Enter => {
+                let Some(entry) = login.selected_provider_entry() else {
+                    return OverlayAction::None;
+                };
+                if entry.requires_key() && !login.provider_configured(entry) {
+                    login.open_provider_api_key();
+                    OverlayAction::None
+                } else {
+                    OverlayAction::FetchProviderModels(entry.id.to_string())
+                }
+            }
+            _ => OverlayAction::None,
+        },
+        LoginStage::ProviderApiKey => match key_event.code {
+            KeyCode::Esc => {
+                login.open_provider_list();
+                OverlayAction::None
+            }
+            KeyCode::Enter => OverlayAction::SubmitLogin,
+            _ => {
+                login.api_key.handle_key(key_event);
+                OverlayAction::None
+            }
+        },
+        LoginStage::CustomCredentials => match key_event.code {
+            KeyCode::Esc => {
+                login.return_to_connection_menu();
+                OverlayAction::None
+            }
             KeyCode::Tab | KeyCode::BackTab => {
                 login.next_field();
                 OverlayAction::None
@@ -516,7 +593,7 @@ fn handle_login_key(login: &mut LoginOverlay, key_event: KeyEvent) -> OverlayAct
         },
         LoginStage::ModelPicker => match key_event.code {
             KeyCode::Esc => {
-                login.stage = LoginStage::Credentials;
+                login.return_from_model_picker();
                 OverlayAction::None
             }
             KeyCode::Up => {

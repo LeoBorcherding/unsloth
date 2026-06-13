@@ -41,10 +41,10 @@ impl ProviderEntry {
     /// Try to read an API key from the environment using this provider's env key list.
     pub fn api_key_from_env(&self) -> Option<String> {
         for key in self.env_keys {
-            if let Ok(val) = std::env::var(key) {
-                if !val.is_empty() {
-                    return Some(val);
-                }
+            if let Ok(val) = std::env::var(key)
+                && !val.is_empty()
+            {
+                return Some(val);
             }
         }
         None
@@ -392,7 +392,7 @@ pub static REGISTRY: &[ProviderEntry] = &[
         api_base: "https://openrouter.ai/api/v1",
         env_keys: &["OPENROUTER_API_KEY"],
         api_format: ApiFormat::OpenAiCompatible,
-        default_model: "anthropic/claude-3.5-sonnet",
+        default_model: "openrouter/auto",
         models: &[],
     },
     ProviderEntry {

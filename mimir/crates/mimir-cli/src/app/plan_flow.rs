@@ -67,9 +67,7 @@ impl App {
         self.state.replace_history(&[]);
 
         if let Some(provider) = &self.connected_provider {
-            let agent =
-                agent::build_agent(&provider.credentials, &provider.model, &self.session_config)
-                    .await?;
+            let agent = agent::build_agent(provider, &self.session_config).await?;
             self.session.attach_agent(Arc::new(agent));
         } else {
             self.session.detach_agent();

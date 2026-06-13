@@ -191,10 +191,10 @@ impl Provider for Anthropic {
                                     let event_str = buffer[..pos].to_string();
                                     buffer = buffer[pos + 2..].to_string();
 
-                                    if let Some(event) = parse_sse_event(&event_str) {
-                                        if tx.send(event).await.is_err() {
-                                            return;
-                                        }
+                                    if let Some(event) = parse_sse_event(&event_str)
+                                        && tx.send(event).await.is_err()
+                                    {
+                                        return;
                                     }
                                 }
                             }
