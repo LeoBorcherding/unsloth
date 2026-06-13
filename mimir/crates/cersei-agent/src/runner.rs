@@ -9,14 +9,14 @@ mod tool_policy;
 mod tools;
 
 use cersei_hooks::{HookAction, HookContext, HookEvent};
-use cersei_provider::CompletionResponse;
-use cersei_types::{CerseiError, Message, Result, Role, StopReason, Usage};
+use cersei_provider::{CompletionRequest, CompletionResponse};
+use cersei_types::{CerseiError, Message, Result, Role, StopReason, ToolResultContent, Usage};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     Agent, AgentOutput, RunInput, ToolCallRecord,
-    events::{AgentControl, AgentEvent},
+    events::{AgentControl, AgentEvent, ContextSnapshot, ToolResultStats},
 };
 
 use self::{
@@ -92,7 +92,7 @@ pub async fn run_agent_streaming(
             TurnAction::Break => break,
         }
 
-        request::compact_if_needed(agent, &event_tx).await;
+        request::compact_if_needed(agent, &event_tx, turn).await;
     }
 
     history::persist_session_history(agent, &event_tx).await?;
@@ -187,10 +187,14 @@ async fn prepare_next_turn(
     }
 
     emit_turn_start(agent, event_tx, turn).await;
-    {
+    let compactions = {
         let mut messages = agent.conversation.messages.lock();
-        apply_tool_result_budget(&mut messages, agent.runtime.tool_result_budget);
+        tools::apply_tool_result_budget_with_report(&mut messages, agent.runtime.tool_result_budget)
+    };
+    for compaction in compactions {
+        emit_tool_result_compacted(agent, event_tx, compaction).await;
     }
+    run_pre_model_hooks(agent, turn).await?;
     Ok(Some(turn))
 }
 
@@ -208,7 +212,23 @@ async fn stream_model_turn(
         agent.conversation.messages.lock().clone(),
         guidance,
     );
-    emit_model_request_start(agent, event_tx, turn, request_bundle.message_count).await;
+    let token_estimate = request_token_estimate(&request_bundle.request);
+    emit_context_snapshot(
+        agent,
+        event_tx,
+        turn,
+        &request_bundle.request.messages,
+        token_estimate,
+    )
+    .await;
+    emit_model_request_start(
+        agent,
+        event_tx,
+        turn,
+        request_bundle.message_count,
+        token_estimate,
+    )
+    .await;
 
     let mut stream_retry_count = 0u32;
     loop {
@@ -422,14 +442,104 @@ async fn emit_model_request_start(
     event_tx: &mpsc::Sender<AgentEvent>,
     turn: u32,
     message_count: usize,
+    token_estimate: u64,
 ) {
     let event = AgentEvent::ModelRequestStart {
         turn,
         message_count,
-        token_estimate: 0,
+        token_estimate,
     };
     let _ = event_tx.send(event.clone()).await;
     agent.emit(&event);
+}
+
+async fn emit_tool_result_compacted(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<AgentEvent>,
+    compaction: tools::ToolResultCompaction,
+) {
+    let event = AgentEvent::ToolResultCompacted {
+        name: compaction.tool_name,
+        original_len: compaction.original_len,
+        compacted_len: compaction.compacted_len,
+        strategy: compaction.strategy.to_string(),
+        profile_kind: compaction.profile_kind.to_string(),
+    };
+    let _ = event_tx.send(event.clone()).await;
+    agent.emit(&event);
+}
+
+async fn emit_context_snapshot(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<AgentEvent>,
+    turn: u32,
+    messages: &[Message],
+    token_estimate: u64,
+) {
+    let (tool_result_chars, tool_results_by_tool) = tool_result_stats(messages);
+    let event = AgentEvent::ContextSnapshot(ContextSnapshot {
+        turn,
+        message_count: messages.len(),
+        token_estimate,
+        tool_result_chars,
+        tool_result_budget: agent.runtime.tool_result_budget,
+        compression_level: "off".to_string(),
+        tool_results_by_tool,
+    });
+    let _ = event_tx.send(event.clone()).await;
+    agent.emit(&event);
+}
+
+fn request_token_estimate(request: &CompletionRequest) -> u64 {
+    let tool_defs = serde_json::to_string(&request.tools).ok();
+    crate::context_analyzer::analyze_context(
+        request.system.as_deref(),
+        tool_defs.as_deref(),
+        &request.messages,
+    )
+    .total_tokens
+}
+
+fn tool_result_stats(messages: &[Message]) -> (usize, Vec<ToolResultStats>) {
+    let mut total = 0usize;
+    let mut by_tool = std::collections::BTreeMap::<String, ToolResultStats>::new();
+
+    for message in messages {
+        let Message::ToolResult(result) = message else {
+            continue;
+        };
+        let chars = tool_result_chars(&result.content);
+        total = total.saturating_add(chars);
+        let stats = by_tool
+            .entry(result.tool_name.clone())
+            .or_insert_with(|| ToolResultStats {
+                tool_name: result.tool_name.clone(),
+                count: 0,
+                chars: 0,
+            });
+        stats.count = stats.count.saturating_add(1);
+        stats.chars = stats.chars.saturating_add(chars);
+    }
+
+    (total, by_tool.into_values().collect())
+}
+
+fn tool_result_chars(content: &ToolResultContent) -> usize {
+    match content {
+        ToolResultContent::Text(text) => text.len(),
+        ToolResultContent::Blocks(blocks) => blocks
+            .iter()
+            .map(|block| match block {
+                cersei_types::ContentBlock::Text { text } => text.len(),
+                cersei_types::ContentBlock::Image { .. }
+                | cersei_types::ContentBlock::ToolCall { .. }
+                | cersei_types::ContentBlock::Thinking { .. }
+                | cersei_types::ContentBlock::RedactedThinking { .. }
+                | cersei_types::ContentBlock::Document { .. }
+                | cersei_types::ContentBlock::Unknown { .. } => 0,
+            })
+            .sum(),
+    }
 }
 
 async fn emit_model_response_start(
@@ -540,6 +650,31 @@ async fn build_output_and_report(
     output
 }
 
+async fn run_pre_model_hooks(agent: &Agent, turn: u32) -> Result<()> {
+    let hook_ctx = HookContext {
+        event: HookEvent::PreModelTurn,
+        tool_name: None,
+        tool_input: None,
+        tool_result: None,
+        tool_is_error: None,
+        tool_batch: Vec::new(),
+        turn,
+        cumulative_cost_usd: agent
+            .conversation
+            .cumulative_usage
+            .lock()
+            .cost_usd
+            .unwrap_or(0.0),
+        message_count: agent.conversation.messages.lock().len(),
+    };
+    match cersei_hooks::run_hooks(&agent.integrations.hooks, &hook_ctx).await {
+        HookAction::Block(reason) => {
+            Err(CerseiError::Provider(format!("Blocked by hook: {reason}")))
+        }
+        HookAction::Continue | HookAction::ModifyInput(_) => Ok(()),
+    }
+}
+
 async fn run_post_model_hooks(agent: &Agent, turn: u32, cumulative: &Usage) -> Result<()> {
     let hook_ctx = HookContext {
         event: HookEvent::PostModelTurn,
@@ -547,6 +682,7 @@ async fn run_post_model_hooks(agent: &Agent, turn: u32, cumulative: &Usage) -> R
         tool_input: None,
         tool_result: None,
         tool_is_error: None,
+        tool_batch: Vec::new(),
         turn,
         cumulative_cost_usd: cumulative.cost_usd.unwrap_or(0.0),
         message_count: agent.conversation.messages.lock().len(),
@@ -570,6 +706,7 @@ async fn run_turns_elapsed_hooks(agent: &Agent, turn: u32, cumulative: &Usage) {
         tool_input: None,
         tool_result: None,
         tool_is_error: None,
+        tool_batch: Vec::new(),
         turn,
         cumulative_cost_usd: cumulative.cost_usd.unwrap_or(0.0),
         message_count: agent.conversation.messages.lock().len(),
@@ -1185,6 +1322,39 @@ mod tests {
 
         assert!(system.contains("base instructions"));
         assert!(system.contains("appended instructions"));
+    }
+
+    #[tokio::test]
+    async fn model_request_events_include_context_snapshot_and_token_estimate() {
+        let provider = CapturingProvider::new([StopReason::EndTurn]);
+        let agent = Arc::new(
+            Agent::builder()
+                .provider(provider)
+                .auto_compact(false)
+                .build()
+                .await
+                .expect("agent should build"),
+        );
+
+        let events = collect_stream_events(agent, "hello").await;
+
+        assert!(events.iter().any(|event| {
+            matches!(
+                event,
+                AgentEvent::ContextSnapshot(snapshot)
+                    if snapshot.token_estimate > 0 && snapshot.message_count > 0
+            )
+        }));
+        assert!(events.iter().any(|event| {
+            matches!(
+                event,
+                AgentEvent::ModelRequestStart {
+                    token_estimate,
+                    message_count,
+                    ..
+                } if *token_estimate > 0 && *message_count > 0
+            )
+        }));
     }
 
     #[tokio::test]

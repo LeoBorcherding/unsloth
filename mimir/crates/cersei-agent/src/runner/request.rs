@@ -1,5 +1,6 @@
 use std::time::{Duration, SystemTime};
 
+use cersei_hooks::{HookAction, HookContext, HookEvent};
 use cersei_provider::{CompletionRequest, CompletionResponse, ProviderOptions, StreamAccumulator};
 use cersei_types::{CerseiError, Message, Result, StreamEvent, ToolDefinition};
 use tokio::sync::mpsc;
@@ -159,7 +160,11 @@ pub(super) async fn collect_stream_response(
     accumulator.into_response()
 }
 
-pub(super) async fn compact_if_needed(agent: &Agent, event_tx: &mpsc::Sender<AgentEvent>) {
+pub(super) async fn compact_if_needed(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<AgentEvent>,
+    turn: u32,
+) {
     if !agent.runtime.auto_compact {
         return;
     }
@@ -192,6 +197,10 @@ pub(super) async fn compact_if_needed(agent: &Agent, event_tx: &mpsc::Sender<Age
     }
 
     if !should_compact_at_threshold(tokens_used, context_window, agent.runtime.compact_threshold) {
+        return;
+    }
+    if !run_compact_hook(agent, HookEvent::PreCompact, turn).await {
+        tracing::warn!("PreCompact hook blocked context compaction");
         return;
     }
 
@@ -238,6 +247,30 @@ pub(super) async fn compact_if_needed(agent: &Agent, event_tx: &mpsc::Sender<Age
             );
         }
     }
+    let _ = run_compact_hook(agent, HookEvent::PostCompact, turn).await;
+}
+
+async fn run_compact_hook(agent: &Agent, event: HookEvent, turn: u32) -> bool {
+    let hook_ctx = HookContext {
+        event,
+        tool_name: None,
+        tool_input: None,
+        tool_result: None,
+        tool_is_error: None,
+        tool_batch: Vec::new(),
+        turn,
+        cumulative_cost_usd: agent
+            .conversation
+            .cumulative_usage
+            .lock()
+            .cost_usd
+            .unwrap_or(0.0),
+        message_count: agent.conversation.messages.lock().len(),
+    };
+    !matches!(
+        cersei_hooks::run_hooks(&agent.integrations.hooks, &hook_ctx).await,
+        HookAction::Block(_)
+    )
 }
 
 fn system_prompt_for_turn(agent: &Agent, turn: u32) -> Option<String> {

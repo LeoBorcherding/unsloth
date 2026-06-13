@@ -4,8 +4,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cersei_hooks::{HookAction, HookContext, HookEvent};
-use cersei_tools::{ToolContext, ToolResult, permissions::PermissionDecision};
+use cersei_hooks::{HookAction, HookContext, HookEvent, HookToolResult};
+use cersei_tools::{ToolContext, ToolOutputProfile, ToolResult, permissions::PermissionDecision};
 use cersei_types::{ContentBlock, Message, PlanProposal, ToolResultContent};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -18,6 +18,17 @@ const MAX_TOOL_ERRORS_PER_TOOL: u32 = 3;
 const MAX_HEAD_LINES: usize = 80;
 const MAX_TAIL_LINES: usize = 80;
 const MAX_SINGLE_RESULT_CHARS: usize = 20_000;
+const STRUCTURED_BUDGET_ANCHORS: usize = 6;
+const STRUCTURED_CAP_ANCHORS: usize = 8;
+
+#[derive(Debug, Clone)]
+pub(super) struct ToolResultCompaction {
+    pub(super) tool_name: String,
+    pub(super) original_len: usize,
+    pub(super) compacted_len: usize,
+    pub(super) strategy: &'static str,
+    pub(super) profile_kind: &'static str,
+}
 
 pub(super) struct ToolExecutionState {
     tool_ctx: ToolContext,
@@ -55,6 +66,13 @@ impl ToolExecutionState {
 }
 
 pub fn apply_tool_result_budget(messages: &mut [Message], budget_chars: usize) {
+    let _ = apply_tool_result_budget_with_report(messages, budget_chars);
+}
+
+pub(super) fn apply_tool_result_budget_with_report(
+    messages: &mut [Message],
+    budget_chars: usize,
+) -> Vec<ToolResultCompaction> {
     let total: usize = messages
         .iter()
         .map(|message| match message {
@@ -64,12 +82,13 @@ pub fn apply_tool_result_budget(messages: &mut [Message], budget_chars: usize) {
         .sum();
 
     if total <= budget_chars {
-        return;
+        return Vec::new();
     }
 
     let truncatable_end = compact::recent_messages_start(messages, 6);
     let mut freed = 0usize;
     let target_free = total - budget_chars;
+    let mut compacted_results = Vec::new();
 
     for message in &mut messages[..truncatable_end] {
         if freed >= target_free {
@@ -78,12 +97,42 @@ pub fn apply_tool_result_budget(messages: &mut [Message], budget_chars: usize) {
         if let Message::ToolResult(tool_result) = message {
             let size = tool_result_content_len(&tool_result.content);
             if size > 200 {
-                freed = freed.saturating_add(size);
-                tool_result.content =
-                    ToolResultContent::Text("[truncated — re-read file if needed]".to_string());
+                let profile = tool_output_profile(&tool_result.details);
+                let profile_kind = profile.diagnostic_kind();
+                let (replacement, strategy) = profile
+                    .compact_replacement(&tool_result.tool_name, STRUCTURED_BUDGET_ANCHORS)
+                    .filter(|replacement| replacement.len() < size)
+                    .map_or_else(
+                        || {
+                            (
+                                "[truncated — re-read file if needed]".to_string(),
+                                "generic-marker",
+                            )
+                        },
+                        |replacement| (replacement, "structured-budget-profile"),
+                    );
+                let replacement_len = replacement.len();
+                freed = freed.saturating_add(size.saturating_sub(replacement_len));
+                log_tool_result_compaction(
+                    &tool_result.tool_name,
+                    size,
+                    replacement_len,
+                    strategy,
+                    profile_kind,
+                );
+                compacted_results.push(ToolResultCompaction {
+                    tool_name: tool_result.tool_name.clone(),
+                    original_len: size,
+                    compacted_len: replacement_len,
+                    strategy,
+                    profile_kind,
+                });
+                tool_result.content = ToolResultContent::Text(replacement);
             }
         }
     }
+
+    compacted_results
 }
 
 pub(super) async fn execute_tool_calls(
@@ -109,6 +158,7 @@ pub(super) async fn execute_tool_calls(
         ToolInvocationOrigin::Model,
     )
     .await;
+    run_post_tool_batch_hooks(agent, &results, turn, cumulative_cost_usd, msg_count).await;
 
     let mut result_blocks = Vec::new();
     for (tool_id, tool_name, tool_input, mut result, duration) in results {
@@ -120,7 +170,7 @@ pub(super) async fn execute_tool_calls(
         .await;
 
         let capped_content = capped_tool_result(agent, &tool_name, &tool_input, &result);
-        let details = result.metadata.clone().unwrap_or(serde_json::Value::Null);
+        let details = result.details();
         tool_calls.push(ToolCallRecord {
             name: tool_name.clone(),
             id: tool_id.clone(),
@@ -159,34 +209,114 @@ fn tool_result_content_len(content: &ToolResultContent) -> usize {
     }
 }
 
-fn cap_tool_result(content: &str) -> String {
+#[cfg(test)]
+fn tool_result_content_text(content: &ToolResultContent) -> String {
+    match content {
+        ToolResultContent::Text(text) => text.clone(),
+        ToolResultContent::Blocks(blocks) => blocks
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::Text { text } => Some(text.as_str()),
+                ContentBlock::Image { .. }
+                | ContentBlock::ToolCall { .. }
+                | ContentBlock::Thinking { .. }
+                | ContentBlock::RedactedThinking { .. }
+                | ContentBlock::Document { .. }
+                | ContentBlock::Unknown { .. } => None,
+            })
+            .collect::<Vec<_>>()
+            .join(""),
+    }
+}
+
+fn cap_tool_result(tool_name: &str, profile: &ToolOutputProfile, content: &str) -> String {
     let lines: Vec<&str> = content.lines().collect();
     let total_lines = lines.len();
 
     if total_lines > MAX_HEAD_LINES + MAX_TAIL_LINES + 5 {
+        if let Some(compacted) = profile.compact_replacement(tool_name, STRUCTURED_CAP_ANCHORS) {
+            log_tool_result_compaction(
+                tool_name,
+                content.len(),
+                compacted.len(),
+                "structured-cap-profile",
+                profile.diagnostic_kind(),
+            );
+            return compacted;
+        }
+
         let head = lines[..MAX_HEAD_LINES].join("\n");
         let tail = lines[total_lines.saturating_sub(MAX_TAIL_LINES)..].join("\n");
         let omitted = total_lines - MAX_HEAD_LINES - MAX_TAIL_LINES;
-        return format!(
+        let capped = format!(
             "{head}\n\n[... {omitted} lines omitted ({total_lines} total). Pipe through `head` or `tail` for specific sections ...]\n\n{tail}"
         );
+        log_tool_result_compaction(
+            tool_name,
+            content.len(),
+            capped.len(),
+            "generic-line-cap",
+            profile.diagnostic_kind(),
+        );
+        return capped;
     }
 
     if content.len() > MAX_SINGLE_RESULT_CHARS {
+        if let Some(compacted) = profile.compact_replacement(tool_name, STRUCTURED_CAP_ANCHORS) {
+            log_tool_result_compaction(
+                tool_name,
+                content.len(),
+                compacted.len(),
+                "structured-cap-profile",
+                profile.diagnostic_kind(),
+            );
+            return compacted;
+        }
+
         let head_chars = MAX_SINGLE_RESULT_CHARS * 70 / 100;
         let tail_chars = MAX_SINGLE_RESULT_CHARS * 20 / 100;
         let head_end = char_boundary_at_or_before(content, head_chars);
         let tail_start =
             char_boundary_at_or_after(content, content.len().saturating_sub(tail_chars));
         let omitted = tail_start.saturating_sub(head_end);
-        return format!(
+        let capped = format!(
             "{}\n\n[... {omitted} chars omitted ...]\n\n{}",
             &content[..head_end],
             &content[tail_start..]
         );
+        log_tool_result_compaction(
+            tool_name,
+            content.len(),
+            capped.len(),
+            "generic-char-cap",
+            profile.diagnostic_kind(),
+        );
+        return capped;
     }
 
     content.to_string()
+}
+
+fn tool_output_profile(details: &serde_json::Value) -> ToolOutputProfile {
+    ToolOutputProfile::from_details(details).unwrap_or_default()
+}
+
+fn log_tool_result_compaction(
+    tool_name: &str,
+    original_len: usize,
+    compacted_len: usize,
+    strategy: &'static str,
+    profile_kind: &'static str,
+) {
+    tracing::debug!(
+        target: "cersei_agent",
+        tool = tool_name,
+        original_len,
+        compacted_len,
+        strategy,
+        profile_kind,
+        "tool result compacted"
+    );
 }
 
 fn char_boundary_at_or_before(content: &str, mut index: usize) -> usize {
@@ -381,6 +511,7 @@ async fn run_single_tool(agent: &Agent, request: ToolRunRequest) -> ToolExecutio
     executed_input = final_input.clone();
 
     let result = invoke_permitted_tool(agent, &request, tool, final_input).await;
+    run_post_tool_hooks(agent, &request, &executed_input, &result).await;
     finish_tool_execution(request, executed_input, result, start)
 }
 
@@ -402,6 +533,7 @@ async fn run_pre_tool_hooks(
         tool_input: Some(request.tool_input.clone()),
         tool_result: None,
         tool_is_error: None,
+        tool_batch: Vec::new(),
         turn: request.turn,
         cumulative_cost_usd: request.cumulative_cost_usd,
         message_count: request.message_count,
@@ -411,6 +543,72 @@ async fn run_pre_tool_hooks(
         HookAction::Block(reason) => Err(ToolResult::error(format!("Blocked by hook: {reason}"))),
         HookAction::ModifyInput(new_input) => Ok(new_input),
         HookAction::Continue => Ok(request.tool_input.clone()),
+    }
+}
+
+async fn run_post_tool_hooks(
+    agent: &Agent,
+    request: &ToolRunRequest,
+    executed_input: &serde_json::Value,
+    result: &ToolResult,
+) {
+    let hook_ctx = HookContext {
+        event: HookEvent::PostToolUse,
+        tool_name: Some(request.tool_name.clone()),
+        tool_input: Some(executed_input.clone()),
+        tool_result: Some(result.content.clone()),
+        tool_is_error: Some(result.is_error),
+        tool_batch: Vec::new(),
+        turn: request.turn,
+        cumulative_cost_usd: request.cumulative_cost_usd,
+        message_count: request.message_count,
+    };
+
+    if let HookAction::Block(reason) =
+        cersei_hooks::run_hooks(&agent.integrations.hooks, &hook_ctx).await
+    {
+        tracing::warn!(
+            reason,
+            "PostToolUse hook block ignored after tool execution"
+        );
+    }
+}
+
+async fn run_post_tool_batch_hooks(
+    agent: &Agent,
+    results: &[ToolExecutionResult],
+    turn: u32,
+    cumulative_cost_usd: f64,
+    message_count: usize,
+) {
+    if results.is_empty() {
+        return;
+    }
+
+    let hook_ctx = HookContext {
+        event: HookEvent::PostToolBatch,
+        tool_name: None,
+        tool_input: None,
+        tool_result: None,
+        tool_is_error: None,
+        tool_batch: results
+            .iter()
+            .map(|(_, tool_name, tool_input, result, _)| HookToolResult {
+                tool_name: tool_name.clone(),
+                tool_input: tool_input.clone(),
+                tool_result: result.content.clone(),
+                tool_is_error: result.is_error,
+            })
+            .collect(),
+        turn,
+        cumulative_cost_usd,
+        message_count,
+    };
+
+    if let HookAction::Block(reason) =
+        cersei_hooks::run_hooks(&agent.integrations.hooks, &hook_ctx).await
+    {
+        tracing::warn!(reason, "PostToolBatch hook block ignored after tool batch");
     }
 }
 
@@ -578,7 +776,7 @@ async fn emit_tool_end(
         id: tool_id.to_string(),
         result: result.content.clone(),
         is_error: result.is_error,
-        details: result.metadata.clone().unwrap_or(serde_json::Value::Null),
+        details: result.details(),
         duration,
     };
     emit_agent_event(agent, event_tx, event).await;
@@ -644,7 +842,7 @@ fn has_prior_plan_submission(messages: &[Message]) -> bool {
 
 fn capped_tool_result(
     _agent: &Agent,
-    _tool_name: &str,
+    tool_name: &str,
     _tool_input: &serde_json::Value,
     result: &ToolResult,
 ) -> String {
@@ -652,7 +850,7 @@ fn capped_tool_result(
         return result.content.clone();
     }
 
-    cap_tool_result(&result.content)
+    cap_tool_result(tool_name, &result.output_profile, &result.content)
 }
 
 #[cfg(test)]
@@ -661,7 +859,10 @@ mod tests {
     use async_trait::async_trait;
     use cersei_hooks::{Hook, HookAction, HookContext, HookEvent};
     use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
-    use cersei_tools::{PermissionLevel, Tool, ToolContext};
+    use cersei_tools::{
+        CodebaseRetrievalKind, CodebaseRetrievalProfile, PermissionLevel, RetrievalAnchor, Tool,
+        ToolContext, ToolOutputProfile,
+    };
     use serde_json::json;
     use std::sync::{
         Arc,
@@ -680,6 +881,13 @@ mod tests {
     struct CountingHook {
         calls: Arc<AtomicUsize>,
         action: HookAction,
+    }
+
+    #[derive(Clone)]
+    struct RecordingHook {
+        events: Vec<HookEvent>,
+        calls: Arc<AtomicUsize>,
+        batch_items: Arc<AtomicUsize>,
     }
 
     fn tool_state(agent: &Agent) -> ToolExecutionState {
@@ -774,6 +982,24 @@ mod tests {
         }
     }
 
+    #[async_trait]
+    impl Hook for RecordingHook {
+        fn events(&self) -> &[HookEvent] {
+            &self.events
+        }
+
+        async fn on_event(&self, ctx: &HookContext) -> HookAction {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.batch_items
+                .fetch_add(ctx.tool_batch.len(), Ordering::SeqCst);
+            HookAction::Continue
+        }
+
+        fn name(&self) -> &'static str {
+            "recording-hook"
+        }
+    }
+
     #[test]
     fn tool_result_budget_preserves_trailing_tool_batch() {
         let mut messages = vec![Message::user("old results")];
@@ -828,6 +1054,92 @@ mod tests {
     }
 
     #[test]
+    fn tool_result_budget_compacts_old_codebase_results_to_anchors() {
+        let mut messages = vec![Message::user("old codebase results")];
+        let codebase_output = format!(
+            "CodebaseSearch: query=\"provider\"; 30 total bm25 results; showing 10.\n{}\n{}",
+            (1..=10)
+                .map(|i| format!(
+                    "{i}. Provider{i} [Struct] crates/provider/{i}.rs:{i}; read: crates/provider/{i}.rs:{i}; open: project.provider.Provider{i}"
+                ))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            "source line\n".repeat(2_000)
+        );
+        let mut codebase_details = json!({
+            "source": "codebase_memory",
+            "format": "codebase_search",
+            "arguments": {"query": "provider"},
+            "total": 30,
+            "shown": 10
+        });
+        ToolOutputProfile::CodebaseRetrieval(CodebaseRetrievalProfile {
+            kind: CodebaseRetrievalKind::Search,
+            subject: "query=\"provider\"".to_string(),
+            total: Some(30),
+            shown: Some(10),
+            anchors: (1..=10)
+                .map(|i| RetrievalAnchor {
+                    label: Some(format!("Provider{i} [Struct] crates/provider/{i}.rs:{i}")),
+                    read_path: Some(format!("crates/provider/{i}.rs")),
+                    start_line: Some(i),
+                    end_line: None,
+                    open_handle: Some(format!("project.provider.Provider{i}")),
+                })
+                .collect(),
+        })
+        .write_to_details(&mut codebase_details);
+        messages.push(Message::tool_result_with_details(
+            "old_codebase",
+            cersei_tools::tool_names::CODEBASE_SEARCH,
+            ToolResultContent::Text(codebase_output),
+            false,
+            codebase_details,
+        ));
+        let mut read_details = serde_json::Value::Null;
+        ToolOutputProfile::FileRead {
+            path: "crates/read.rs".to_string(),
+            start_line: Some(10),
+            end_line: Some(20),
+        }
+        .write_to_details(&mut read_details);
+        messages.push(Message::tool_result_with_details(
+            "old_read",
+            "Read",
+            ToolResultContent::Text("old result ".repeat(400)),
+            false,
+            read_details,
+        ));
+        for i in 0..7 {
+            messages.push(Message::assistant(format!("recent message {i}")));
+        }
+
+        apply_tool_result_budget(&mut messages, 1_000);
+
+        let codebase = messages
+            .iter()
+            .filter_map(Message::as_tool_result)
+            .find(|result| result.tool_call_id == "old_codebase")
+            .expect("codebase result should exist");
+        let codebase_text = tool_result_content_text(&codebase.content);
+        assert!(codebase_text.contains("CodebaseSearch compacted"));
+        assert!(codebase_text.contains("query=\"provider\""));
+        assert!(codebase_text.contains("read: crates/provider/1.rs:1"));
+        assert!(codebase_text.contains("open: project.provider.Provider1"));
+        assert!(codebase_text.contains("Recovery: use Read"));
+        assert!(!codebase_text.contains("[truncated"));
+
+        let read = messages
+            .iter()
+            .filter_map(Message::as_tool_result)
+            .find(|result| result.tool_call_id == "old_read")
+            .expect("read result should exist");
+        let read_text = tool_result_content_text(&read.content);
+        assert!(read_text.contains("Read compacted: crates/read.rs:10-20"));
+        assert!(read_text.contains("Recovery: use Read"));
+    }
+
+    #[test]
     fn tool_error_counts_are_scoped_to_input_path() {
         let agent = Agent::builder()
             .provider(NoopProvider)
@@ -869,10 +1181,40 @@ mod tests {
     fn cap_tool_result_truncates_utf8_on_char_boundaries() {
         let content = "é".repeat(12_000);
 
-        let capped = cap_tool_result(&content);
+        let capped = cap_tool_result("Read", &ToolOutputProfile::Generic, &content);
 
         assert!(capped.contains("chars omitted"));
         assert!(capped.is_char_boundary(capped.len()));
+    }
+
+    #[test]
+    fn cap_tool_result_compacts_large_codebase_open_to_recovery_anchors() {
+        let content = format!(
+            "CodebaseOpen: Provider [Struct] crates/provider.rs:10-80\nread: crates/provider.rs:10\nopen: project.provider.Provider\n\n```rust\n{}\n```",
+            "pub fn provider() {}\n".repeat(2_000)
+        );
+        let profile = ToolOutputProfile::CodebaseRetrieval(CodebaseRetrievalProfile {
+            kind: CodebaseRetrievalKind::Open,
+            subject: "project.provider.Provider".to_string(),
+            total: Some(1),
+            shown: Some(1),
+            anchors: vec![RetrievalAnchor {
+                label: Some("Provider [Struct] crates/provider.rs:10-80".to_string()),
+                read_path: Some("crates/provider.rs".to_string()),
+                start_line: Some(10),
+                end_line: Some(80),
+                open_handle: Some("project.provider.Provider".to_string()),
+            }],
+        });
+
+        let capped = cap_tool_result(cersei_tools::tool_names::CODEBASE_OPEN, &profile, &content);
+
+        assert!(capped.contains("CodebaseOpen compacted"));
+        assert!(capped.contains("CodebaseOpen: Provider [Struct] crates/provider.rs:10-80"));
+        assert!(capped.contains("read: crates/provider.rs:10"));
+        assert!(capped.contains("open: project.provider.Provider"));
+        assert!(capped.contains("Recovery: use Read"));
+        assert!(!capped.contains("pub fn provider"));
     }
 
     #[test]
@@ -984,6 +1326,59 @@ mod tests {
         assert!(!results[0].3.is_error);
         assert_eq!(results[0].2, json!({ "value": "hooked" }));
         assert_eq!(results[0].3.content, "hooked");
+    }
+
+    #[tokio::test]
+    async fn post_tool_hooks_fire_for_each_result_and_batch() {
+        let post_calls = Arc::new(AtomicUsize::new(0));
+        let batch_calls = Arc::new(AtomicUsize::new(0));
+        let batch_items = Arc::new(AtomicUsize::new(0));
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool(TestReadTool)
+            .hook(RecordingHook {
+                events: vec![HookEvent::PostToolUse],
+                calls: Arc::clone(&post_calls),
+                batch_items: Arc::new(AtomicUsize::new(0)),
+            })
+            .hook(RecordingHook {
+                events: vec![HookEvent::PostToolBatch],
+                calls: Arc::clone(&batch_calls),
+                batch_items: Arc::clone(&batch_items),
+            })
+            .session_id("post-tool-session")
+            .auto_compact(false)
+            .build_sync()
+            .expect("agent should build");
+        let state = tool_state(&agent);
+        let blocks = vec![
+            (
+                "tool-1".to_string(),
+                "TestRead".to_string(),
+                json!({ "value": "one" }),
+            ),
+            (
+                "tool-2".to_string(),
+                "TestRead".to_string(),
+                json!({ "value": "two" }),
+            ),
+        ];
+
+        let results = run_tools_parallel(
+            &agent,
+            &state.tool_ctx,
+            &blocks,
+            1,
+            0.0,
+            1,
+            ToolInvocationOrigin::Model,
+        )
+        .await;
+        run_post_tool_batch_hooks(&agent, &results, 1, 0.0, 1).await;
+
+        assert_eq!(post_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(batch_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(batch_items.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]

@@ -1,8 +1,10 @@
 //! File read tool.
 
-use super::*;
 use crate::tool_primitives::fs as pfs;
+use crate::{PermissionLevel, Tool, ToolCategory, ToolContext, ToolOutputProfile, ToolResult};
+use async_trait::async_trait;
 use serde::Deserialize;
+use serde_json::Value;
 
 pub struct FileReadTool;
 
@@ -11,6 +13,10 @@ impl Tool for FileReadTool {
     fn name(&self) -> &str {
         crate::tool_names::READ
     }
+    #[expect(
+        clippy::unnecessary_literal_bound,
+        reason = "Tool trait requires borrowed string descriptions"
+    )]
     fn description(&self) -> &str {
         "Read a file from the filesystem. Prefer workspace-relative file_path values; absolute paths are also accepted."
     }
@@ -82,7 +88,18 @@ impl Tool for FileReadTool {
         let limit = input.limit.unwrap_or(2000);
 
         match pfs::read_file(&path, offset, limit).await {
-            Ok(fc) => ToolResult::success(fc.content),
+            Ok(fc) => {
+                let start_line = (fc.lines_returned > 0)
+                    .then(|| u64::try_from(fc.offset.saturating_add(1)).unwrap_or(u64::MAX));
+                let end_line = (fc.lines_returned > 0).then(|| {
+                    u64::try_from(fc.offset.saturating_add(fc.lines_returned)).unwrap_or(u64::MAX)
+                });
+                ToolResult::success(fc.content).with_output_profile(ToolOutputProfile::FileRead {
+                    path: fc.path,
+                    start_line,
+                    end_line,
+                })
+            }
             Err(e) => ToolResult::error(crate::path_guidance::path_io_error(
                 "Failed to read file",
                 &e,

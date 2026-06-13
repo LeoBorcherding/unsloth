@@ -46,6 +46,7 @@ use async_trait::async_trait;
 use cersei_mcp::McpManager;
 use cersei_types::*;
 use permissions::PermissionTarget;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -154,11 +155,230 @@ pub enum ToolCategory {
 
 // ─── Tool result ─────────────────────────────────────────────────────────────
 
+/// Recoverable anchors preserved when tool output is compacted.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RetrievalAnchor {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub read_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_line: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_line: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open_handle: Option<String>,
+}
+
+impl RetrievalAnchor {
+    /// Returns a compact model-facing anchor line.
+    #[must_use]
+    pub fn compact_line(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        if let Some(label) = self.label.as_deref().filter(|label| !label.is_empty()) {
+            parts.push(label.to_string());
+        }
+        if let Some(read_path) = self.read_hint() {
+            parts.push(format!("read: {read_path}"));
+        }
+        if let Some(open_handle) = self
+            .open_handle
+            .as_deref()
+            .filter(|handle| !handle.is_empty())
+        {
+            parts.push(format!("open: {open_handle}"));
+        }
+
+        (!parts.is_empty()).then(|| parts.join("; "))
+    }
+
+    /// Returns the `Read` hint for this anchor.
+    #[must_use]
+    pub fn read_hint(&self) -> Option<String> {
+        let path = self.read_path.as_deref().filter(|path| !path.is_empty())?;
+        Some(match (self.start_line, self.end_line) {
+            (Some(start), Some(end)) if start != end => format!("{path}:{start}-{end}"),
+            (Some(line), _) | (_, Some(line)) => format!("{path}:{line}"),
+            (None, None) => path.to_string(),
+        })
+    }
+}
+
+/// Kind of structured codebase-memory retrieval result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CodebaseRetrievalKind {
+    Search,
+    Trace,
+    Open,
+}
+
+impl CodebaseRetrievalKind {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Search => "CodebaseSearch",
+            Self::Trace => "CodebaseTrace",
+            Self::Open => "CodebaseOpen",
+        }
+    }
+}
+
+/// Structured summary of a codebase-memory retrieval result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodebaseRetrievalProfile {
+    pub kind: CodebaseRetrievalKind,
+    pub subject: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shown: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub anchors: Vec<RetrievalAnchor>,
+}
+
+/// Typed compaction profile for a tool result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(tag = "profile", rename_all = "snake_case")]
+pub enum ToolOutputProfile {
+    #[default]
+    Generic,
+    FileRead {
+        path: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        start_line: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        end_line: Option<u64>,
+    },
+    CodebaseRetrieval(CodebaseRetrievalProfile),
+}
+
+impl ToolOutputProfile {
+    pub const DETAILS_KEY: &'static str = "output_profile";
+
+    /// Returns true when this profile carries no structured compaction data.
+    #[must_use]
+    pub const fn is_generic(&self) -> bool {
+        matches!(self, Self::Generic)
+    }
+
+    /// Reads a profile previously stored in tool-result details.
+    #[must_use]
+    pub fn from_details(details: &Value) -> Option<Self> {
+        serde_json::from_value(details.get(Self::DETAILS_KEY)?.clone()).ok()
+    }
+
+    /// Writes this profile into a details object.
+    pub fn write_to_details(&self, details: &mut Value) {
+        if self.is_generic() {
+            return;
+        }
+        if !details.is_object() {
+            *details = serde_json::json!({});
+        }
+        if let Some(map) = details.as_object_mut()
+            && let Ok(profile) = serde_json::to_value(self)
+        {
+            map.insert(Self::DETAILS_KEY.to_string(), profile);
+        }
+    }
+
+    /// Returns a compact replacement preserving recovery instructions.
+    #[must_use]
+    pub fn compact_replacement(&self, tool_name: &str, max_anchors: usize) -> Option<String> {
+        match self {
+            Self::Generic => None,
+            Self::FileRead {
+                path,
+                start_line,
+                end_line,
+            } => Some(compact_file_read(path, *start_line, *end_line)),
+            Self::CodebaseRetrieval(profile) => {
+                Some(compact_codebase_retrieval(tool_name, profile, max_anchors))
+            }
+        }
+    }
+
+    /// Stable label for diagnostics.
+    #[must_use]
+    pub const fn diagnostic_kind(&self) -> &'static str {
+        match self {
+            Self::Generic => "generic",
+            Self::FileRead { .. } => "file_read",
+            Self::CodebaseRetrieval(_) => "codebase_retrieval",
+        }
+    }
+}
+
+fn compact_file_read(path: &str, start_line: Option<u64>, end_line: Option<u64>) -> String {
+    let anchor = RetrievalAnchor {
+        label: None,
+        read_path: Some(path.to_string()),
+        start_line,
+        end_line,
+        open_handle: None,
+    }
+    .read_hint()
+    .unwrap_or_else(|| path.to_string());
+    format!(
+        "Read compacted: {anchor}.\nRecovery: use Read with this file path/range if the contents are needed again."
+    )
+}
+
+fn compact_codebase_retrieval(
+    tool_name: &str,
+    profile: &CodebaseRetrievalProfile,
+    max_anchors: usize,
+) -> String {
+    let label = profile.kind.label();
+    let subject = profile.subject.trim();
+    let counts = match (profile.total, profile.shown) {
+        (Some(total), Some(shown)) => format!(" total={total}; shown={shown}"),
+        (Some(total), None) => format!(" total={total}"),
+        (None, Some(shown)) => format!(" shown={shown}"),
+        (None, None) => String::new(),
+    };
+    let mut summary_parts = Vec::new();
+    if !subject.is_empty() {
+        summary_parts.push(subject.to_string());
+    }
+    if !counts.trim().is_empty() {
+        summary_parts.push(counts.trim().to_string());
+    }
+    let mut lines = if summary_parts.is_empty() {
+        vec![format!("{label} compacted.")]
+    } else {
+        vec![format!("{label} compacted: {}.", summary_parts.join("; "))]
+    };
+
+    for anchor in profile
+        .anchors
+        .iter()
+        .filter_map(RetrievalAnchor::compact_line)
+        .take(max_anchors)
+    {
+        if !lines.iter().any(|line| line == &anchor) {
+            lines.push(anchor);
+        }
+    }
+
+    let retry = if matches!(profile.kind, CodebaseRetrievalKind::Search) {
+        format!("rerun {tool_name} with a narrower query")
+    } else {
+        "run CodebaseSearch with a narrower query".to_string()
+    };
+    lines.push(format!(
+        "Recovery: use Read with a `read:` path, CodebaseOpen with an `open:` handle, or {retry}."
+    ));
+    lines.join("\n")
+}
+
 #[derive(Debug, Clone)]
 pub struct ToolResult {
     pub content: String,
     pub is_error: bool,
     pub metadata: Option<Value>,
+    pub output_profile: ToolOutputProfile,
 }
 
 impl ToolResult {
@@ -167,6 +387,7 @@ impl ToolResult {
             content: content.into(),
             is_error: false,
             metadata: None,
+            output_profile: ToolOutputProfile::Generic,
         }
     }
 
@@ -175,12 +396,27 @@ impl ToolResult {
             content: content.into(),
             is_error: true,
             metadata: None,
+            output_profile: ToolOutputProfile::Generic,
         }
     }
 
+    #[must_use]
     pub fn with_metadata(mut self, meta: Value) -> Self {
         self.metadata = Some(meta);
         self
+    }
+
+    #[must_use]
+    pub fn with_output_profile(mut self, profile: ToolOutputProfile) -> Self {
+        self.output_profile = profile;
+        self
+    }
+
+    #[must_use]
+    pub fn details(&self) -> Value {
+        let mut details = self.metadata.clone().unwrap_or(Value::Null);
+        self.output_profile.write_to_details(&mut details);
+        details
     }
 }
 

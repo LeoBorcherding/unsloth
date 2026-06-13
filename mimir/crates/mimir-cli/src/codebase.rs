@@ -168,6 +168,7 @@ pub(crate) fn default_cache_dir() -> PathBuf {
         .join("cache")
 }
 
+#[cfg(test)]
 pub(crate) fn cache_dir_for_home(home: &Path) -> PathBuf {
     home.join(".mimir").join("codebase-memory").join("cache")
 }
@@ -254,7 +255,7 @@ async fn run_cli_tool(
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     let combined = format!("{stdout}\n{stderr}");
-    let parsed = parse_last_json_line(&combined);
+    let parsed = cersei::tools::codebase_memory::parse_last_json_line(&combined);
 
     if output.status.success() {
         return parsed.ok_or_else(|| eyre!("codebase-memory CLI returned no JSON"));
@@ -268,18 +269,10 @@ async fn run_cli_tool(
     Err(eyre!("codebase-memory CLI {tool_name} failed: {message}"))
 }
 
-fn parse_last_json_line(output: &str) -> Option<Value> {
-    output
-        .lines()
-        .rev()
-        .find_map(|line| serde_json::from_str(line.trim()).ok())
-}
-
 async fn sidecar_exists(binary: &Path) -> bool {
     tokio::fs::metadata(binary)
         .await
-        .map(|metadata| metadata.is_file())
-        .unwrap_or(false)
+        .is_ok_and(|metadata| metadata.is_file())
 }
 
 fn missing_sidecar_message(binary: &Path) -> String {
@@ -290,9 +283,7 @@ fn missing_sidecar_message(binary: &Path) -> String {
 }
 
 fn home_dir() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."))
+    std::env::var_os("HOME").map_or_else(|| PathBuf::from("."), PathBuf::from)
 }
 
 const fn platform_sidecar_name() -> &'static str {
@@ -376,7 +367,7 @@ mod tests {
 
     #[test]
     fn parses_last_json_line_after_logs() {
-        let parsed = parse_last_json_line(
+        let parsed = cersei::tools::codebase_memory::parse_last_json_line(
             "level=info msg=mem.init\n{\"project\":\"home-alice-code-cersei\",\"status\":\"ready\"}",
         )
         .expect("json line should parse");

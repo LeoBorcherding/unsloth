@@ -31,8 +31,11 @@ pub trait Hook: Send + Sync {
 pub enum HookEvent {
     PreToolUse,
     PostToolUse,
+    PostToolBatch,
     PreModelTurn,
     PostModelTurn,
+    PreCompact,
+    PostCompact,
     Stop,
     Error,
     /// Fires every N turns (agent-configured cadence, default 10). Used by
@@ -40,6 +43,15 @@ pub enum HookEvent {
     /// without blocking the agent loop. `HookContext::turn` carries the
     /// current turn counter.
     TurnsElapsed,
+}
+
+/// One completed tool result included in a batch hook.
+#[derive(Debug, Clone)]
+pub struct HookToolResult {
+    pub tool_name: String,
+    pub tool_input: Value,
+    pub tool_result: String,
+    pub tool_is_error: bool,
 }
 
 // ─── Hook context ────────────────────────────────────────────────────────────
@@ -51,6 +63,7 @@ pub struct HookContext {
     pub tool_input: Option<Value>,
     pub tool_result: Option<String>,
     pub tool_is_error: Option<bool>,
+    pub tool_batch: Vec<HookToolResult>,
     pub turn: u32,
     pub cumulative_cost_usd: f64,
     pub message_count: usize,

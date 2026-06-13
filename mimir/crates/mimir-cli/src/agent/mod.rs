@@ -50,14 +50,7 @@ fn mimir_tools(session: &SessionConfig) -> Vec<Box<dyn cersei::tools::Tool>> {
 fn codebase_mode_tools() -> Vec<Box<dyn cersei::tools::Tool>> {
     let mut tools = cersei::tools::coding()
         .into_iter()
-        .filter(|tool| {
-            !matches!(
-                tool.name(),
-                cersei::tools::tool_names::GLOB
-                    | cersei::tools::tool_names::GREP
-                    | cersei::tools::tool_names::CODE_SEARCH
-            )
-        })
+        .filter(|tool| tool.name() != cersei::tools::tool_names::CODE_SEARCH)
         .collect::<Vec<_>>();
     tools.push(Box::new(cersei::tools::codebase_memory::CodebaseSearchTool));
     tools.push(Box::new(cersei::tools::codebase_memory::CodebaseTraceTool));
@@ -138,9 +131,14 @@ fn environment_section(model: &str) -> String {
 
 fn codebase_mode_section() -> String {
     concat!(
-        "Codebase Mode is enabled. Use CodebaseSearch first for code discovery, ",
-        "CodebaseTrace for callers and callees, and CodebaseOpen for indexed symbol source. ",
-        "Use Read before editing exact file contents. Grep, Glob, and CodeSearch are unavailable."
+        "Codebase Mode is enabled. Use CodebaseSearch for structural discovery of symbols and concepts. ",
+        "If the exact file or symbol is already known, skip broad discovery. ",
+        "Copy returned `open:` or `read:` hints exactly; do not invent file paths or qualified names. ",
+        "Use CodebaseOpen with a specific `open:` handle from CodebaseSearch when indexed source is needed. ",
+        "Use CodebaseTrace for callers and callees of a known symbol. ",
+        "Use Grep or Glob for exact literals, config values, error text, punctuation-heavy patterns, non-code files, and path discovery. ",
+        "Open or Read a returned anchor before issuing more broad searches. ",
+        "Always use Read before editing or when broader exact file context is required."
     )
     .into()
 }
@@ -196,14 +194,14 @@ mod tests {
     }
 
     #[test]
-    fn codebase_mode_replaces_overlapping_discovery_tools() {
+    fn codebase_mode_keeps_exact_search_and_adds_graph_tools() {
         let mut session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
         session.codebase.enabled = true;
 
         let tools = mimir_tools(&session);
 
-        assert!(!tools.iter().any(|tool| tool.name() == "Grep"));
-        assert!(!tools.iter().any(|tool| tool.name() == "Glob"));
+        assert!(tools.iter().any(|tool| tool.name() == "Grep"));
+        assert!(tools.iter().any(|tool| tool.name() == "Glob"));
         assert!(
             !tools
                 .iter()
@@ -304,6 +302,12 @@ mod tests {
 
         assert!(codebase_prompt.contains("Codebase Mode is enabled"));
         assert!(codebase_prompt.contains("CodebaseSearch"));
-        assert!(codebase_prompt.contains("Grep, Glob, and CodeSearch are unavailable"));
+        assert!(codebase_prompt.contains("structural discovery of symbols and concepts"));
+        assert!(codebase_prompt.contains("do not invent file paths or qualified names"));
+        assert!(codebase_prompt.contains("If the exact file or symbol is already known"));
+        assert!(codebase_prompt.contains("`open:` or `read:`"));
+        assert!(codebase_prompt.contains("Use Grep or Glob for exact literals"));
+        assert!(codebase_prompt.contains("Always use Read before editing"));
+        assert!(!codebase_prompt.contains("Grep, Glob, and CodeSearch are unavailable"));
     }
 }

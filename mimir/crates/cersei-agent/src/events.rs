@@ -28,6 +28,13 @@ pub enum AgentEvent {
         details: serde_json::Value,
         duration: Duration,
     },
+    ToolResultCompacted {
+        name: String,
+        original_len: usize,
+        compacted_len: usize,
+        strategy: String,
+        profile_kind: String,
+    },
 
     // Plan lifecycle
     PlanSubmitted {
@@ -61,6 +68,7 @@ pub enum AgentEvent {
     },
 
     // Context management
+    ContextSnapshot(ContextSnapshot),
     TokenWarning {
         pct_used: f64,
         state: WarningState,
@@ -87,6 +95,24 @@ pub enum AgentEvent {
     Status(String),
     Error(String),
     Complete(AgentOutput),
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ContextSnapshot {
+    pub turn: u32,
+    pub message_count: usize,
+    pub token_estimate: u64,
+    pub tool_result_chars: usize,
+    pub tool_result_budget: usize,
+    pub compression_level: String,
+    pub tool_results_by_tool: Vec<ToolResultStats>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ToolResultStats {
+    pub tool_name: String,
+    pub count: usize,
+    pub chars: usize,
 }
 
 #[derive(Debug, Clone, Copy)]
