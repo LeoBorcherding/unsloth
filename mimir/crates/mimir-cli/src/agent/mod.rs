@@ -53,14 +53,28 @@ fn mimir_tools(session: &SessionConfig) -> Vec<Box<dyn cersei::tools::Tool>> {
 }
 
 fn codebase_mode_tools() -> Vec<Box<dyn cersei::tools::Tool>> {
-    let mut tools = cersei::tools::coding()
-        .into_iter()
-        .filter(|tool| tool.name() != cersei::tools::tool_names::CODE_SEARCH)
-        .collect::<Vec<_>>();
-    tools.push(Box::new(cersei::tools::codebase_memory::CodebaseSearchTool));
-    tools.push(Box::new(cersei::tools::codebase_memory::CodebaseTraceTool));
-    tools.push(Box::new(cersei::tools::codebase_memory::CodebaseOpenTool));
+    let mut tools: Vec<Box<dyn cersei::tools::Tool>> = vec![
+        Box::new(cersei::tools::codebase_memory::CodebaseSearchTool),
+        Box::new(cersei::tools::codebase_memory::CodebaseTraceTool),
+        Box::new(cersei::tools::codebase_memory::CodebaseOpenTool),
+    ];
+    tools.extend(
+        cersei::tools::filesystem()
+            .into_iter()
+            .filter(|tool| !is_broad_code_discovery_tool(tool.name())),
+    );
+    tools.extend(cersei::tools::shell());
+    tools.extend(cersei::tools::web());
     tools
+}
+
+fn is_broad_code_discovery_tool(name: &str) -> bool {
+    matches!(
+        name,
+        cersei::tools::tool_names::GREP
+            | cersei::tools::tool_names::GLOB
+            | cersei::tools::tool_names::CODE_SEARCH
+    )
 }
 
 async fn build_system_prompt(
@@ -136,13 +150,14 @@ fn environment_section(model: &str) -> String {
 
 fn codebase_mode_section() -> String {
     concat!(
-        "Codebase Mode is enabled. Use CodebaseSearch for structural discovery of symbols and concepts. ",
+        "Codebase Mode is enabled. Use CodebaseSearch first for repository discovery, symbols, concepts, files, and feature flows. ",
         "If the exact file or symbol is already known, skip broad discovery. ",
         "Copy returned `open:` or `read:` hints exactly; do not invent file paths or qualified names. ",
         "Use CodebaseOpen with a specific `open:` handle from CodebaseSearch when indexed source is needed. ",
         "Use CodebaseTrace for callers and callees of a known symbol. ",
-        "Use Grep or Glob for exact literals, config values, error text, punctuation-heavy patterns, non-code files, and path discovery. ",
-        "Open or Read a returned anchor before issuing more broad searches. ",
+        "Grep, Glob, and CodeSearch are unavailable in this mode; use CodebaseSearch or CodebaseOpen instead. ",
+        "Bash remains available for project commands, verification, and runtime work; Codebase Mode only replaces source discovery tools. ",
+        "Open or Read a returned anchor before issuing broader searches. ",
         "Always use Read before editing or when broader exact file context is required."
     )
     .into()
@@ -185,7 +200,7 @@ mod tests {
     }
 
     #[test]
-    fn normal_mode_keeps_legacy_code_discovery_tools() {
+    fn normal_mode_keeps_broad_code_discovery_tools() {
         let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
         let tools = mimir_tools(&session);
 
@@ -199,14 +214,22 @@ mod tests {
     }
 
     #[test]
-    fn codebase_mode_keeps_exact_search_and_adds_graph_tools() {
+    fn codebase_mode_uses_graph_tools_for_discovery() {
         let mut session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
         session.codebase.enabled = true;
 
         let tools = mimir_tools(&session);
 
-        assert!(tools.iter().any(|tool| tool.name() == "Grep"));
-        assert!(tools.iter().any(|tool| tool.name() == "Glob"));
+        assert!(
+            !tools
+                .iter()
+                .any(|tool| tool.name() == cersei::tools::tool_names::GREP)
+        );
+        assert!(
+            !tools
+                .iter()
+                .any(|tool| tool.name() == cersei::tools::tool_names::GLOB)
+        );
         assert!(
             !tools
                 .iter()
@@ -227,6 +250,7 @@ mod tests {
                 .iter()
                 .any(|tool| tool.name() == cersei::tools::tool_names::CODEBASE_OPEN)
         );
+        assert_eq!(tools[0].name(), cersei::tools::tool_names::CODEBASE_SEARCH);
     }
 
     #[test]
@@ -307,12 +331,12 @@ mod tests {
 
         assert!(codebase_prompt.contains("Codebase Mode is enabled"));
         assert!(codebase_prompt.contains("CodebaseSearch"));
-        assert!(codebase_prompt.contains("structural discovery of symbols and concepts"));
+        assert!(codebase_prompt.contains("repository discovery, symbols, concepts"));
         assert!(codebase_prompt.contains("do not invent file paths or qualified names"));
         assert!(codebase_prompt.contains("If the exact file or symbol is already known"));
         assert!(codebase_prompt.contains("`open:` or `read:`"));
-        assert!(codebase_prompt.contains("Use Grep or Glob for exact literals"));
+        assert!(codebase_prompt.contains("Grep, Glob, and CodeSearch are unavailable"));
+        assert!(codebase_prompt.contains("Bash remains available for project commands"));
         assert!(codebase_prompt.contains("Always use Read before editing"));
-        assert!(!codebase_prompt.contains("Grep, Glob, and CodeSearch are unavailable"));
     }
 }
