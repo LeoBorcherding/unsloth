@@ -1,5 +1,5 @@
 use std::ffi::OsString;
-use std::fmt::{Display, Formatter};
+use std::fmt::{self, Display, Formatter};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -351,34 +351,147 @@ async fn cli_index_status(
     cache_dir: &Path,
     project: &str,
 ) -> Result<CliIndexStatus> {
+    if !cli_project_exists(binary, cache_dir, project).await? {
+        return Ok(CliIndexStatus::Missing);
+    }
+
     let output = run_cli_tool(
         binary,
         cache_dir,
         "index_status",
         index_status_request(project),
     )
-    .await;
+    .await?;
     match output {
-        Ok(value) if value.get("status").and_then(Value::as_str) == Some("ready") => {
-            Ok(CliIndexStatus::Ready)
-        }
-        Ok(_) => Ok(CliIndexStatus::Missing),
-        Err(error) if error.to_string().contains("not found or not indexed") => {
+        Ok(value) => decode_cli_index_status(&value),
+        Err(failure) if failure.code == Some(SidecarErrorCode::ProjectNotIndexed) => {
             Ok(CliIndexStatus::Missing)
         }
-        Err(error) => Err(error),
+        Err(failure) => Err(eyre!(failure)),
     }
 }
 
 async fn cli_index_repository(binary: &Path, cache_dir: &Path, repo_root: &Path) -> Result<()> {
-    run_cli_tool(
+    let output = run_cli_tool(
         binary,
         cache_dir,
         "index_repository",
         index_repository_request(repo_root),
     )
-    .await
-    .map(|_| ())
+    .await?;
+
+    match output {
+        Ok(_) => Ok(()),
+        Err(failure) => Err(eyre!(failure)),
+    }
+}
+
+async fn cli_project_exists(binary: &Path, cache_dir: &Path, project: &str) -> Result<bool> {
+    let output = run_cli_tool(binary, cache_dir, "list_projects", json!({})).await?;
+    let output = output.map_err(|failure| eyre!(failure))?;
+    project_list_contains(&output, project)
+}
+
+fn decode_cli_index_status(value: &Value) -> Result<CliIndexStatus> {
+    match value.get("status").and_then(Value::as_str) {
+        Some("ready") => Ok(CliIndexStatus::Ready),
+        Some("missing" | "not_indexed" | "indexing") => Ok(CliIndexStatus::Missing),
+        Some(status) => Err(eyre!(
+            "codebase-memory CLI index_status returned unsupported status {status:?}"
+        )),
+        None => Err(eyre!(
+            "codebase-memory CLI index_status response missing status"
+        )),
+    }
+}
+
+fn project_list_contains(value: &Value, project: &str) -> Result<bool> {
+    let projects = value
+        .get("projects")
+        .and_then(Value::as_array)
+        .ok_or_else(|| eyre!("codebase-memory CLI list_projects response missing projects"))?;
+
+    Ok(projects
+        .iter()
+        .filter_map(|project| project.get("name").and_then(Value::as_str))
+        .any(|name| name == project))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SidecarErrorCode {
+    ProjectNotIndexed,
+}
+
+impl SidecarErrorCode {
+    const PROJECT_NOT_INDEXED: &'static str = "PROJECT_NOT_INDEXED";
+
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::ProjectNotIndexed => Self::PROJECT_NOT_INDEXED,
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            Self::PROJECT_NOT_INDEXED => Some(Self::ProjectNotIndexed),
+            _ => None,
+        }
+    }
+}
+
+impl Display for SidecarErrorCode {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SidecarFailure {
+    tool_name: String,
+    code: Option<SidecarErrorCode>,
+    message: String,
+}
+
+impl SidecarFailure {
+    fn from_cli_output(tool_name: &str, parsed: Option<&Value>, fallback: &str) -> Self {
+        Self {
+            tool_name: tool_name.to_string(),
+            code: sidecar_error_code(parsed),
+            message: sidecar_error_message(parsed, fallback),
+        }
+    }
+}
+
+impl Display for SidecarFailure {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        write!(formatter, "codebase-memory CLI {} failed", self.tool_name)?;
+        if let Some(code) = self.code {
+            write!(formatter, " [{code}]")?;
+        }
+        write!(formatter, ": {}", self.message)
+    }
+}
+
+fn sidecar_error_code(parsed: Option<&Value>) -> Option<SidecarErrorCode> {
+    parsed
+        .and_then(|value| value.get("code"))
+        .and_then(Value::as_str)
+        .and_then(SidecarErrorCode::parse)
+}
+
+fn sidecar_error_message(parsed: Option<&Value>, fallback: &str) -> String {
+    let message = parsed
+        .and_then(|value| value.get("message").or_else(|| value.get("error")))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|message| !message.is_empty())
+        .map_or_else(|| fallback.trim().to_string(), ToString::to_string);
+
+    if message.is_empty() {
+        "no diagnostic output".to_string()
+    } else {
+        message
+    }
 }
 
 async fn run_cli_tool(
@@ -386,7 +499,7 @@ async fn run_cli_tool(
     cache_dir: &Path,
     tool_name: &str,
     request: Value,
-) -> Result<Value> {
+) -> Result<std::result::Result<Value, SidecarFailure>> {
     let request = serde_json::to_string(&request)?;
     let output = tokio::process::Command::new(binary)
         .arg("cli")
@@ -402,15 +515,16 @@ async fn run_cli_tool(
     let parsed = cersei::tools::codebase_memory::parse_last_json_line(&combined);
 
     if output.status.success() {
-        return parsed.ok_or_else(|| eyre!("codebase-memory CLI returned no JSON"));
+        let value =
+            parsed.ok_or_else(|| eyre!("codebase-memory CLI {tool_name} returned no JSON"))?;
+        return Ok(Ok(value));
     }
 
-    let message = parsed
-        .as_ref()
-        .and_then(|value| value.get("error"))
-        .and_then(Value::as_str)
-        .map_or_else(|| combined.trim().to_string(), ToString::to_string);
-    Err(eyre!("codebase-memory CLI {tool_name} failed: {message}"))
+    Ok(Err(SidecarFailure::from_cli_output(
+        tool_name,
+        parsed.as_ref(),
+        &combined,
+    )))
 }
 
 async fn sidecar_exists(binary: &Path) -> bool {
@@ -507,6 +621,91 @@ mod tests {
                 "mode": "fast",
             })
         );
+    }
+
+    #[test]
+    fn project_list_contains_uses_project_names() {
+        let output = json!({
+            "projects": [
+                {
+                    "name": "home-alice-code-cersei",
+                    "root_path": "/home/alice/code/cersei",
+                    "nodes": 9922,
+                    "edges": 33398
+                }
+            ]
+        });
+
+        assert!(
+            project_list_contains(&output, "home-alice-code-cersei")
+                .expect("projects response should decode")
+        );
+        assert!(
+            !project_list_contains(&output, "other-project")
+                .expect("projects response should decode")
+        );
+    }
+
+    #[test]
+    fn project_list_requires_structured_projects() {
+        let output = json!({
+            "error": "project not found or not indexed"
+        });
+
+        let error = project_list_contains(&output, "home-alice-code-cersei")
+            .expect_err("error output is not a project list");
+
+        assert_eq!(
+            error.to_string(),
+            "codebase-memory CLI list_projects response missing projects"
+        );
+    }
+
+    #[test]
+    fn index_status_decodes_known_statuses() {
+        assert_eq!(
+            decode_cli_index_status(&json!({ "status": "ready" }))
+                .expect("ready status should decode"),
+            CliIndexStatus::Ready
+        );
+        assert_eq!(
+            decode_cli_index_status(&json!({ "status": "not_indexed" }))
+                .expect("missing status should decode"),
+            CliIndexStatus::Missing
+        );
+    }
+
+    #[test]
+    fn index_status_rejects_untyped_status_response() {
+        let error = decode_cli_index_status(&json!({ "project": "home-alice-code-cersei" }))
+            .expect_err("status is required");
+
+        assert_eq!(
+            error.to_string(),
+            "codebase-memory CLI index_status response missing status"
+        );
+    }
+
+    #[test]
+    fn sidecar_error_code_comes_from_code_field_only() {
+        let coded = json!({
+            "code": "PROJECT_NOT_INDEXED",
+            "error": "the wording can change"
+        });
+        let coded_failure = SidecarFailure::from_cli_output("index_status", Some(&coded), "");
+
+        assert_eq!(
+            coded_failure.code,
+            Some(SidecarErrorCode::ProjectNotIndexed)
+        );
+
+        let uncoded = json!({
+            "error": "project not found or not indexed"
+        });
+        let uncoded_failure = SidecarFailure::from_cli_output("index_status", Some(&uncoded), "");
+
+        assert_eq!(uncoded_failure.code, None);
+        assert_eq!(uncoded_failure.message, "project not found or not indexed");
     }
 
     #[test]
