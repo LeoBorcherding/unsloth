@@ -6,7 +6,8 @@ use cersei::tools::ToolPresentation;
 use serde_json::Value;
 
 use super::{
-    InputMode, PlanState, StatsState, TranscriptExpansion, TranscriptState, ViewState,
+    InputMode, InputSurface, PlanState, StatsState, TranscriptExpansion, TranscriptState,
+    ViewState,
     input_mode::InputModeState,
     prompt::{PromptEditor, TextEdit},
     todo::TodoState,
@@ -253,6 +254,10 @@ impl AppState {
 
     pub const fn input_mode(&self) -> InputMode {
         self.input.mode()
+    }
+
+    pub(crate) fn input_surface(&self) -> InputSurface {
+        self.view.input_surface(&self.plan, &self.transcript)
     }
 
     pub const fn is_bash_mode(&self) -> bool {

@@ -3,11 +3,11 @@ mod plan;
 mod prompt;
 mod transcript;
 
-use crate::state::{LoginStage, Overlay, prompt::normalize_paste_newlines};
+use crate::state::{InputSurface, LoginStage, Overlay, prompt::normalize_paste_newlines};
 use crate::ui::plan_tab_at;
 use crossterm::event::{KeyEvent, MouseEvent, MouseEventKind};
 
-use super::ui_action::{UiAction, UiSurface};
+use super::ui_action::UiAction;
 use super::{App, MOUSE_SCROLL_ROWS};
 
 impl App {
@@ -16,7 +16,7 @@ impl App {
         reason = "keyboard handling owns non-Send TUI state on the main task"
     )]
     pub async fn handle_key_events(&mut self, key_event: KeyEvent) -> color_eyre::Result<()> {
-        let surface = self.input_surface();
+        let surface = self.state.input_surface();
         let action = UiAction::from_key(surface, key_event);
 
         if self.handle_global_action(action) {
@@ -29,24 +29,6 @@ impl App {
 
         self.handle_prompt_action(action).await;
         Ok(())
-    }
-
-    fn input_surface(&self) -> UiSurface {
-        if self.state.view.overlay.is_open() {
-            return UiSurface::Overlay;
-        }
-        if !self.state.view.is_streaming && self.state.plan.review_is_pending() {
-            return UiSurface::PlanReview;
-        }
-        if self.state.plan.is_view_open() {
-            return UiSurface::PlanView {
-                allow_actions: !self.state.view.is_streaming,
-            };
-        }
-        if self.state.transcript.transcript_expansion_is_open() {
-            return UiSurface::TranscriptExpansion;
-        }
-        UiSurface::Prompt
     }
 
     fn handle_global_action(&mut self, action: UiAction) -> bool {
@@ -63,20 +45,22 @@ impl App {
     )]
     async fn handle_surface_action(
         &mut self,
-        surface: UiSurface,
+        surface: InputSurface,
         action: UiAction,
     ) -> color_eyre::Result<bool> {
         match surface {
-            UiSurface::Overlay => {
+            InputSurface::Overlay => {
                 self.handle_overlay_key_events(action).await?;
                 Ok(true)
             }
-            UiSurface::PlanReview => self.handle_plan_review_action(action).await,
-            UiSurface::PlanView { allow_actions } => {
+            InputSurface::PlanReview => self.handle_plan_review_action(action).await,
+            InputSurface::PlanView { allow_actions } => {
                 Ok(self.handle_plan_view_action(action, allow_actions))
             }
-            UiSurface::TranscriptExpansion => Ok(self.handle_transcript_expansion_action(action)),
-            UiSurface::Prompt => Ok(false),
+            InputSurface::TranscriptExpansion => {
+                Ok(self.handle_transcript_expansion_action(action))
+            }
+            InputSurface::Prompt => Ok(false),
         }
     }
 

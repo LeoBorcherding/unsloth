@@ -25,4 +25,5 @@ pub use prompt::PromptEditor;
 pub use stats_state::StatsState;
 pub use todo::TodoState;
 pub use transcript_state::{TranscriptExpansion, TranscriptState};
+pub(crate) use view_state::InputSurface;
 pub use view_state::ViewState;

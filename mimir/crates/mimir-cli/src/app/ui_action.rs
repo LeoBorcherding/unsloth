@@ -1,14 +1,8 @@
-use crate::state::prompt::{TextEdit, TextEditKey, TextEditModifiers};
+use crate::state::{
+    InputSurface,
+    prompt::{TextEdit, TextEditKey, TextEditModifiers},
+};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum UiSurface {
-    Overlay,
-    PlanReview,
-    PlanView { allow_actions: bool },
-    TranscriptExpansion,
-    Prompt,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum UiAction {
@@ -39,7 +33,7 @@ pub(crate) enum UiAction {
 }
 
 impl UiAction {
-    pub(crate) fn from_key(surface: UiSurface, key_event: KeyEvent) -> Self {
+    pub(crate) fn from_key(surface: InputSurface, key_event: KeyEvent) -> Self {
         if key_event.modifiers.contains(KeyModifiers::CONTROL)
             && matches!(key_event.code, KeyCode::Char('p' | 'P'))
         {
@@ -47,11 +41,11 @@ impl UiAction {
         }
 
         match surface {
-            UiSurface::Overlay => overlay_action(key_event),
-            UiSurface::PlanReview => plan_review_action(key_event),
-            UiSurface::PlanView { allow_actions } => plan_view_action(key_event, allow_actions),
-            UiSurface::TranscriptExpansion => transcript_expansion_action(key_event),
-            UiSurface::Prompt => prompt_action(key_event),
+            InputSurface::Overlay => overlay_action(key_event),
+            InputSurface::PlanReview => plan_review_action(key_event),
+            InputSurface::PlanView { allow_actions } => plan_view_action(key_event, allow_actions),
+            InputSurface::TranscriptExpansion => transcript_expansion_action(key_event),
+            InputSurface::Prompt => prompt_action(key_event),
         }
     }
 }
@@ -204,7 +198,7 @@ mod tests {
     #[test]
     fn ctrl_p_is_global_plan_view_action() {
         let action = UiAction::from_key(
-            UiSurface::Prompt,
+            InputSurface::Prompt,
             modified_key(KeyCode::Char('p'), KeyModifiers::CONTROL),
         );
 
@@ -213,7 +207,7 @@ mod tests {
 
     #[test]
     fn plan_view_distinguishes_tab_navigation_from_scroll() {
-        let surface = UiSurface::PlanView {
+        let surface = InputSurface::PlanView {
             allow_actions: true,
         };
 
@@ -231,13 +225,13 @@ mod tests {
     fn transcript_expansion_keeps_interrupt_and_backtab_semantic() {
         assert_eq!(
             UiAction::from_key(
-                UiSurface::TranscriptExpansion,
+                InputSurface::TranscriptExpansion,
                 modified_key(KeyCode::Char('c'), KeyModifiers::CONTROL),
             ),
             UiAction::Interrupt
         );
         assert_eq!(
-            UiAction::from_key(UiSurface::TranscriptExpansion, key(KeyCode::BackTab)),
+            UiAction::from_key(InputSurface::TranscriptExpansion, key(KeyCode::BackTab)),
             UiAction::BackTab
         );
     }
@@ -245,7 +239,7 @@ mod tests {
     #[test]
     fn overlay_backspace_is_text_edit() {
         assert_eq!(
-            UiAction::from_key(UiSurface::Overlay, key(KeyCode::Backspace)),
+            UiAction::from_key(InputSurface::Overlay, key(KeyCode::Backspace)),
             UiAction::EditText(TextEdit::new(
                 TextEditKey::Backspace,
                 TextEditModifiers::new(false, false, false),
@@ -256,7 +250,7 @@ mod tests {
     #[test]
     fn overlay_space_stays_text_edit_for_filter_overlays() {
         assert_eq!(
-            UiAction::from_key(UiSurface::Overlay, key(KeyCode::Char(' '))),
+            UiAction::from_key(InputSurface::Overlay, key(KeyCode::Char(' '))),
             UiAction::EditText(TextEdit::plain_char(' '))
         );
     }
