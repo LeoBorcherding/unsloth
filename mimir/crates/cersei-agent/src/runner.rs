@@ -40,7 +40,7 @@ use self::{
     tool_state::ToolExecutionState,
 };
 
-pub use tool_output::apply_tool_result_budget;
+pub use tool_output::budget::apply_tool_result_budget;
 
 pub(crate) async fn execute_tool_once(
     agent: &Agent,
@@ -192,7 +192,10 @@ async fn prepare_next_turn(
     emit_turn_start(agent, event_tx, turn).await;
     let compactions = {
         let mut messages = agent.conversation.messages.lock();
-        tool_output::apply_tool_result_budget(&mut messages, agent.runtime.tool_result_budget)
+        tool_output::budget::apply_tool_result_budget(
+            &mut messages,
+            agent.runtime.tool_result_budget,
+        )
     };
     for compaction in compactions {
         emit_agent_event(

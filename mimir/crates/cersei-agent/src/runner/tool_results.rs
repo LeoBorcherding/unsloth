@@ -25,7 +25,7 @@ pub(super) async fn record_tool_results(
         apply_read_before_edit_guard(state, &tool_name, &tool_input, &mut result);
         annotate_tool_error_counts(state, &tool_name, &tool_input, &mut result);
         let capped =
-            tool_output::cap_tool_result(agent, &tool_id, &tool_name, &tool_input, &result);
+            tool_output::cap::cap_tool_result(agent, &tool_id, &tool_name, &tool_input, &result);
         if let Some(compaction) = capped.compaction.clone() {
             emit_agent_event(
                 agent,
