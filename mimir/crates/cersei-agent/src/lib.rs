@@ -1,5 +1,3 @@
-// Mimir adapted part of the plan handoff text under Apache-2.0. See crates/mimir-cli/NOTICE.
-
 //! cersei-agent: The high-level Agent API with builder pattern, agentic loop,
 //! realtime event streaming, broadcast channels, and reporters.
 
@@ -12,11 +10,13 @@ pub mod effort;
 pub mod events;
 pub mod plan_mode;
 pub mod reporters;
+mod run_input;
 mod runner;
 pub mod session_memory;
 pub mod system_prompt;
 
 // Re-export runner utilities
+pub use run_input::{AcceptedPlanContext, PlanRunIntent, RunInput};
 pub use runner::apply_tool_result_budget;
 
 use async_trait::async_trait;
@@ -49,94 +49,6 @@ pub struct AgentOutput {
     pub stop_reason: StopReason,
     pub turns: u32,
     pub tool_calls: Vec<ToolCallRecord>,
-}
-
-/// Input for one agent run.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RunInput {
-    visible_text: String,
-    transient_guidance: Vec<String>,
-}
-
-/// Context for an accepted plan implementation run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AcceptedPlanContext {
-    /// Implement the accepted plan in the current conversation.
-    CurrentSession,
-    /// Implement the accepted plan after the caller has reset conversation context.
-    FreshSession,
-}
-
-const IMPLEMENT_ACCEPTED_PLAN_PROMPT: &str = "Implement accepted plan";
-const CURRENT_SESSION_ACCEPTED_PLAN_PREFIX: &str =
-    "[system] The user accepted the saved plan. Implement it now.";
-const FRESH_SESSION_ACCEPTED_PLAN_PREFIX: &str = concat!(
-    "A previous agent produced the plan below to accomplish the user's task. ",
-    "Implement the plan in a fresh context. Treat the plan as the source of ",
-    "user intent, re-read files as needed, and carry the work through ",
-    "implementation and verification."
-);
-const PLAN_REFINEMENT_PREFIX: &str = concat!(
-    "[system] The visible user turn is feedback on the current saved plan. ",
-    "Revise the plan in place: preserve valid decisions, apply the feedback, ",
-    "and call SubmitPlan with one complete replacement plan."
-);
-
-impl RunInput {
-    /// Creates run input from user-visible text.
-    #[must_use]
-    pub fn new(visible_text: impl Into<String>) -> Self {
-        Self {
-            visible_text: visible_text.into(),
-            transient_guidance: Vec::new(),
-        }
-    }
-
-    /// Adds request-local model guidance without storing it in history.
-    #[must_use]
-    pub fn with_transient_guidance(mut self, guidance: impl Into<String>) -> Self {
-        let guidance = guidance.into();
-        if !guidance.trim().is_empty() {
-            self.transient_guidance.push(guidance);
-        }
-        self
-    }
-
-    /// Creates run input for implementing an accepted plan.
-    #[must_use]
-    pub fn accepted_plan(plan_markdown: impl Into<String>, context: AcceptedPlanContext) -> Self {
-        let prefix = match context {
-            AcceptedPlanContext::CurrentSession => CURRENT_SESSION_ACCEPTED_PLAN_PREFIX,
-            AcceptedPlanContext::FreshSession => FRESH_SESSION_ACCEPTED_PLAN_PREFIX,
-        };
-        let plan_markdown = plan_markdown.into();
-        Self::new(IMPLEMENT_ACCEPTED_PLAN_PROMPT)
-            .with_transient_guidance(format!("{prefix}\n\nAccepted plan:\n{plan_markdown}"))
-    }
-
-    /// Creates run input for refining the current saved plan from user-visible feedback.
-    #[must_use]
-    pub fn plan_refinement(
-        visible_text: impl Into<String>,
-        current_plan_markdown: impl Into<String>,
-    ) -> Self {
-        let current_plan_markdown = current_plan_markdown.into();
-        Self::new(visible_text).with_transient_guidance(format!(
-            "{PLAN_REFINEMENT_PREFIX}\n\nCurrent saved plan:\n{current_plan_markdown}"
-        ))
-    }
-
-    /// Returns the user-visible text persisted as the user turn.
-    #[must_use]
-    pub fn visible_text(&self) -> &str {
-        &self.visible_text
-    }
-
-    /// Returns request-local model guidance.
-    #[must_use]
-    pub fn transient_guidance(&self) -> &[String] {
-        &self.transient_guidance
-    }
 }
 
 impl AgentOutput {
@@ -1022,36 +934,5 @@ mod tests {
                 .to_string()
                 .contains("either MCP servers or an MCP manager")
         );
-    }
-
-    #[test]
-    fn accepted_plan_input_keeps_plan_in_transient_guidance() {
-        let input = RunInput::accepted_plan(
-            "# Requirements\nShip the state machine",
-            AcceptedPlanContext::CurrentSession,
-        );
-
-        assert_eq!(input.visible_text(), "Implement accepted plan");
-        assert_eq!(input.transient_guidance().len(), 1);
-        assert!(input.transient_guidance()[0].contains("The user accepted the saved plan"));
-        assert!(input.transient_guidance()[0].contains("# Requirements\nShip the state machine"));
-    }
-
-    #[test]
-    fn accepted_plan_input_can_describe_fresh_context() {
-        let input = RunInput::accepted_plan("Plan body", AcceptedPlanContext::FreshSession);
-
-        assert_eq!(input.visible_text(), "Implement accepted plan");
-        assert!(input.transient_guidance()[0].contains("Implement the plan in a fresh context"));
-    }
-
-    #[test]
-    fn plan_refinement_input_keeps_feedback_visible_and_plan_transient() {
-        let input = RunInput::plan_refinement("tighten the tests", "# Testing\nRun cargo test");
-
-        assert_eq!(input.visible_text(), "tighten the tests");
-        assert_eq!(input.transient_guidance().len(), 1);
-        assert!(input.transient_guidance()[0].contains("feedback on the current saved plan"));
-        assert!(input.transient_guidance()[0].contains("# Testing\nRun cargo test"));
     }
 }

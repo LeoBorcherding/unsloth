@@ -117,8 +117,8 @@ impl StreamingRunState {
         tool_cancel: CancellationToken,
     ) -> Self {
         let mut guidance = GuidanceQueue::new();
-        for transient in input.transient_guidance() {
-            guidance.push_transient(transient);
+        if let Some(plan_intent) = input.plan_intent() {
+            guidance.push_plan_intent(plan_intent);
         }
 
         Self {
@@ -1223,7 +1223,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn transient_guidance_is_request_local_system_text() {
+    async fn accepted_plan_intent_is_request_local_system_text() {
         let provider = CapturingProvider::new([StopReason::EndTurn]);
         let captured = provider.clone();
         let agent = Agent::builder()
@@ -1236,7 +1236,10 @@ mod tests {
 
         run_agent(
             &agent,
-            RunInput::new("analyze this repo").with_transient_guidance("inspect source evidence"),
+            RunInput::accepted_plan(
+                "# Plan\nShip the typed plan protocol",
+                crate::AcceptedPlanContext::CurrentSession,
+            ),
         )
         .await
         .expect("agent should complete");
@@ -1245,15 +1248,15 @@ mod tests {
         let system = requests[0]
             .system
             .as_deref()
-            .expect("transient guidance should be system text");
+            .expect("accepted plan intent should be system text");
         assert!(system.contains("base"));
-        assert!(system.contains("inspect source evidence"));
-        assert!(
-            agent
-                .messages()
-                .iter()
-                .all(|message| !message.get_all_text().contains("inspect source evidence"))
-        );
+        assert!(system.contains("The user accepted the saved plan"));
+        assert!(system.contains("# Plan\nShip the typed plan protocol"));
+        assert!(agent.messages().iter().all(|message| {
+            !message
+                .get_all_text()
+                .contains("# Plan\nShip the typed plan protocol")
+        }));
     }
 
     #[tokio::test]

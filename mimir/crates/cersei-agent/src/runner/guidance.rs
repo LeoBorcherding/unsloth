@@ -1,4 +1,4 @@
-use crate::plan_mode::PlanModeNudge;
+use crate::{PlanRunIntent, plan_mode::PlanModeNudge};
 
 const COMPLETION_VERIFY_NUDGE: &str = "[system] Before finishing, verify your solution is correct:\n\
                              1. Check that all expected output files exist and have correct content\n\
@@ -48,7 +48,11 @@ impl GuidanceQueue {
         self.push(nudge.system_message());
     }
 
-    pub(super) fn push_transient(&mut self, text: impl Into<String>) {
+    pub(super) fn push_plan_intent(&mut self, intent: &PlanRunIntent) {
+        self.push_request_local(intent.system_guidance());
+    }
+
+    pub(super) fn push_request_local(&mut self, text: impl Into<String>) {
         let text = text.into();
         if !text.trim().is_empty() {
             self.pending.push(text);
@@ -79,7 +83,7 @@ mod tests {
     #[test]
     fn drains_guidance_into_system_text() {
         let mut queue = GuidanceQueue::new();
-        queue.push_transient("explicit guidance");
+        queue.push_request_local("explicit guidance");
 
         let system = queue
             .drain_into_system(Some("base".to_string()))
