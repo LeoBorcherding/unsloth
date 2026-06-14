@@ -438,6 +438,14 @@ impl RunStats {
                 self.max_token_estimate = self.max_token_estimate.max(snapshot.token_estimate);
                 self.record_turn(Some(snapshot.turn));
             }
+            AgentEvent::ContextCompactionStarted(start) => {
+                self.max_token_estimate = self.max_token_estimate.max(start.tokens_before);
+                self.record_turn(Some(start.turn));
+            }
+            AgentEvent::ContextCompactionFinished(result) => {
+                self.max_token_estimate = self.max_token_estimate.max(result.tokens_before);
+                self.record_turn(Some(result.turn));
+            }
             AgentEvent::Complete(output) => {
                 self.final_output_length = output.text().len();
                 self.record_turn(Some(output.turns));
@@ -761,6 +769,22 @@ fn event_record(event: &AgentEvent, state: &RunState) -> Value {
             "tool_result_budget": snapshot.tool_result_budget,
             "compression_level": snapshot.compression_level,
         }),
+        AgentEvent::ContextCompactionStarted(start) => json!({
+            "event": "context_compaction_started",
+            "turn": start.turn,
+            "tokens_before": start.tokens_before,
+            "messages_before": start.messages_before,
+        }),
+        AgentEvent::ContextCompactionFinished(result) => json!({
+            "event": "context_compaction_finished",
+            "turn": result.turn,
+            "tokens_before": result.tokens_before,
+            "tokens_after": result.tokens_after,
+            "messages_before": result.messages_before,
+            "messages_after": result.messages_after,
+            "strategy": result.strategy.as_str(),
+            "summary_preview": preview(&result.summary),
+        }),
         AgentEvent::Status(status) => json!({
             "event": "status",
             "status": status,
@@ -906,6 +930,8 @@ fn event_turn(event: &AgentEvent) -> Option<u32> {
         | AgentEvent::ModelRequestStart { turn, .. }
         | AgentEvent::ModelResponseStart { turn, .. } => Some(*turn),
         AgentEvent::ContextSnapshot(snapshot) => Some(snapshot.turn),
+        AgentEvent::ContextCompactionStarted(start) => Some(start.turn),
+        AgentEvent::ContextCompactionFinished(result) => Some(result.turn),
         AgentEvent::Complete(output) => Some(output.turns),
         AgentEvent::TextDelta(_)
         | AgentEvent::ThinkingDelta(_)

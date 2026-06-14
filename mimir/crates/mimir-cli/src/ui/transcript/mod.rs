@@ -7,6 +7,8 @@ use std::sync::Arc;
 use ratatui::layout::Alignment;
 use ratatui::text::{Line, Span};
 
+use cersei::events::{ContextCompactionResult, ContextCompactionStrategy};
+
 use crate::{
     app::App,
     state::{TranscriptExpansion, Turn, TurnPart, TurnRole},
@@ -233,10 +235,7 @@ fn turn_lines_with_mode(
         TurnRole::Assistant => {
             render_parts(&turn.parts, width, output_mode, ThinkingState::Complete)
         }
-        TurnRole::System => TranscriptCell::System {
-            content: &turn.text_content(),
-        }
-        .display_lines(width),
+        TurnRole::System => system_turn_lines(turn, width, output_mode),
     }
 }
 
@@ -250,10 +249,29 @@ fn user_turn_lines(turn: &Turn, width: u16) -> Vec<Line<'static>> {
             TurnPart::Bash(transcript) => {
                 lines.extend(TranscriptCell::Bash { transcript }.display_lines(width));
             }
-            TurnPart::Thinking(_) | TurnPart::Tool(_) => {}
+            TurnPart::Thinking(_) | TurnPart::Tool(_) | TurnPart::Compaction(_) => {}
         }
         if index + 1 < turn.parts.len() {
             lines.push(Line::default());
+        }
+    }
+    lines
+}
+
+fn system_turn_lines(turn: &Turn, width: u16, output_mode: ToolOutputMode) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    for (index, part) in turn.parts.iter().enumerate() {
+        match part {
+            TurnPart::Text(content) => {
+                lines.extend(TranscriptCell::System { content }.display_lines(width));
+            }
+            TurnPart::Compaction(result) => {
+                lines.extend(compaction_lines(result, width, output_mode));
+            }
+            TurnPart::Thinking(_) | TurnPart::Tool(_) | TurnPart::Bash(_) => {}
+        }
+        if index + 1 < turn.parts.len() {
+            push_blank_if_needed(&mut lines);
         }
     }
     lines
@@ -282,6 +300,10 @@ fn latest_assistant_transcript_lines(app: &App, width: u16) -> Vec<Line<'static>
             theme::muted_style(),
         )));
     }
+    if let Some(compaction) = latest_compaction_result(app) {
+        lines.push(Line::default());
+        lines.extend(compaction_lines(compaction, width, ToolOutputMode::Full));
+    }
     lines
 }
 
@@ -302,6 +324,10 @@ fn latest_assistant_streaming_lines(
             .iter()
             .cloned(),
     );
+    if let Some(compaction) = latest_compaction_result(app) {
+        lines.push(Line::default());
+        lines.extend(compaction_lines(compaction, width, ToolOutputMode::Full));
+    }
     lines
 }
 
@@ -331,6 +357,100 @@ fn full_session_transcript_lines(
 
 fn shared_lines(lines: Vec<Line<'static>>) -> Arc<[Line<'static>]> {
     Arc::from(lines.into_boxed_slice())
+}
+
+fn latest_compaction_result(app: &App) -> Option<&ContextCompactionResult> {
+    app.state
+        .transcript
+        .turns
+        .iter()
+        .rev()
+        .flat_map(|turn| turn.parts.iter().rev())
+        .find_map(|part| match part {
+            TurnPart::Compaction(result) => Some(result),
+            TurnPart::Text(_) | TurnPart::Thinking(_) | TurnPart::Tool(_) | TurnPart::Bash(_) => {
+                None
+            }
+        })
+}
+
+fn compaction_lines(
+    result: &ContextCompactionResult,
+    width: u16,
+    output_mode: ToolOutputMode,
+) -> Vec<Line<'static>> {
+    if output_mode == ToolOutputMode::Preview {
+        return vec![Line::from(Span::styled(
+            format!(
+                "[compaction] Compacted from {} tokens (Ctrl+T to see the full transcript)",
+                comma_count(result.tokens_before)
+            ),
+            theme::muted_style(),
+        ))];
+    }
+
+    let mut lines = vec![
+        Line::from(Span::styled(
+            "[compaction] Compacted context",
+            theme::system_marker_style(),
+        )),
+        Line::from(Span::styled(
+            format!(
+                "  tokens: {} -> {}",
+                comma_count(result.tokens_before),
+                comma_count(result.tokens_after)
+            ),
+            theme::body_style(),
+        )),
+        Line::from(Span::styled(
+            format!(
+                "  messages: {} -> {}",
+                comma_count(result.messages_before),
+                comma_count(result.messages_after)
+            ),
+            theme::body_style(),
+        )),
+        Line::from(Span::styled(
+            format!("  strategy: {}", strategy_label(result.strategy)),
+            theme::body_style(),
+        )),
+    ];
+
+    let summary = result.summary.trim();
+    if !summary.is_empty() {
+        lines.push(Line::from(Span::styled("  summary:", theme::muted_style())));
+        for line in markdown_summary_lines(summary, width) {
+            let mut spans = vec![Span::raw("  ")];
+            spans.extend(line.spans);
+            lines.push(Line::from(spans).style(theme::body_style()));
+        }
+    }
+    lines
+}
+
+fn markdown_summary_lines(summary: &str, width: u16) -> Vec<Line<'static>> {
+    let content_width = width.saturating_sub(2).max(1);
+    super::markdown::render_markdown(summary, content_width)
+}
+
+fn strategy_label(strategy: ContextCompactionStrategy) -> &'static str {
+    match strategy {
+        ContextCompactionStrategy::LlmSummary => "llm_summary",
+        ContextCompactionStrategy::FallbackSnip => "fallback_snip",
+    }
+}
+
+fn comma_count(value: impl TryInto<u64>) -> String {
+    let value = value.try_into().unwrap_or(u64::MAX);
+    let raw = value.to_string();
+    let mut output = String::with_capacity(raw.len() + raw.len() / 3);
+    for (index, ch) in raw.chars().rev().enumerate() {
+        if index > 0 && index.is_multiple_of(3) {
+            output.push(',');
+        }
+        output.push(ch);
+    }
+    output.chars().rev().collect()
 }
 
 fn transcript_mode_header(title: &str, subtitle: &str, width: u16) -> Vec<Line<'static>> {
@@ -382,7 +502,7 @@ fn render_parts(
                 push_blank_if_needed(&mut lines);
                 lines.extend(TranscriptCell::Tool { tool, output_mode }.display_lines(width));
             }
-            TurnPart::Bash(_) => {}
+            TurnPart::Bash(_) | TurnPart::Compaction(_) => {}
         }
         let trailing_streaming_thinking = matches!(thinking_state, ThinkingState::Streaming)
             && matches!(part, TurnPart::Thinking(_));
@@ -417,6 +537,7 @@ const fn transcript_lines_key(
 mod tests {
     use super::*;
     use crate::state::{ToolCall, ToolStatus, TurnRole};
+    use cersei::events::ContextCompactionStrategy;
 
     fn rendered_text(lines: &[Line<'_>]) -> String {
         lines
@@ -441,6 +562,18 @@ mod tests {
         let mut tool = ToolCall::running(id, name, &input);
         tool.finish(ToolStatus::Done, output, None);
         tool
+    }
+
+    fn compaction_result() -> ContextCompactionResult {
+        ContextCompactionResult {
+            turn: 2,
+            tokens_before: 233_509,
+            tokens_after: 21_004,
+            messages_before: 44,
+            messages_after: 11,
+            strategy: ContextCompactionStrategy::LlmSummary,
+            summary: "- Preserved repository findings.".to_string(),
+        }
     }
 
     #[tokio::test]
@@ -725,6 +858,47 @@ mod tests {
                 .any(|line| line.contains("Transcript for the latest response"))
         );
         assert!(expanded.iter().any(|line| line.contains("line-59")));
+    }
+
+    #[tokio::test]
+    async fn ctrl_t_transcript_expands_latest_compaction_notice() {
+        let mut app = App::new();
+        let mut cache = TranscriptRenderCache::default();
+        app.state.transcript.turns.push(Turn {
+            role: TurnRole::Assistant,
+            parts: vec![TurnPart::Text("answer".to_string())],
+        });
+        app.state.transcript.turns.push(Turn {
+            role: TurnRole::System,
+            parts: vec![TurnPart::Compaction(compaction_result())],
+        });
+
+        let normal = transcript_lines(&app, 100, &mut cache)
+            .iter()
+            .map(line_text)
+            .collect::<Vec<_>>();
+
+        assert!(normal.iter().any(|line| line.contains(
+            "[compaction] Compacted from 233,509 tokens (Ctrl+T to see the full transcript)"
+        )));
+        assert!(!normal.iter().any(|line| line.contains("strategy:")));
+
+        app.state.open_latest_assistant_transcript();
+        let expanded = transcript_lines(&app, 100, &mut cache)
+            .iter()
+            .map(line_text)
+            .collect::<Vec<_>>();
+
+        assert!(
+            expanded
+                .iter()
+                .any(|line| line.contains("strategy: llm_summary"))
+        );
+        assert!(
+            expanded
+                .iter()
+                .any(|line| line.contains("Preserved repository findings"))
+        );
     }
 
     #[tokio::test]

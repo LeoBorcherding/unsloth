@@ -8,7 +8,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     Agent, compact,
-    events::{AgentControl, AgentEvent, WarningState},
+    events::{
+        AgentControl, AgentEvent, ContextCompactionResult, ContextCompactionStart,
+        ContextCompactionStrategy, WarningState,
+    },
     plan_mode::PlanModeContract,
 };
 
@@ -170,8 +173,11 @@ pub(super) async fn compact_if_needed(
     }
 
     let model_name = agent.model.model.as_deref().unwrap_or("claude-sonnet-4-6");
-    let tokens_used = compact::estimate_messages_tokens(&agent.conversation.messages.lock());
-    let context_window = compact::context_window_for_model(model_name);
+    let (tokens_used, messages_before) = {
+        let messages = agent.conversation.messages.lock();
+        (compact::estimate_messages_tokens(&messages), messages.len())
+    };
+    let context_window = agent.provider.context_window(model_name);
     #[expect(
         clippy::cast_precision_loss,
         reason = "context windows are small estimates displayed as percentages"
@@ -188,12 +194,15 @@ pub(super) async fn compact_if_needed(
         } else {
             WarningState::Warning
         };
-        let event = AgentEvent::TokenWarning {
-            pct_used: pct,
-            state,
-        };
-        let _ = event_tx.send(event.clone()).await;
-        agent.emit(&event);
+        send_agent_event(
+            agent,
+            event_tx,
+            AgentEvent::TokenWarning {
+                pct_used: pct,
+                state,
+            },
+        )
+        .await;
     }
 
     if !should_compact_at_threshold(tokens_used, context_window, agent.runtime.compact_threshold) {
@@ -204,9 +213,20 @@ pub(super) async fn compact_if_needed(
         return;
     }
 
+    send_agent_event(
+        agent,
+        event_tx,
+        AgentEvent::ContextCompactionStarted(ContextCompactionStart {
+            turn,
+            tokens_before: tokens_used,
+            messages_before,
+        }),
+    )
+    .await;
+
     let msgs_snapshot = agent.conversation.messages.lock().clone();
     let model_name_owned = model_name.to_string();
-    match compact::compact_conversation(
+    let result = match compact::compact_conversation(
         agent.provider.as_ref(),
         &msgs_snapshot,
         &model_name_owned,
@@ -216,7 +236,7 @@ pub(super) async fn compact_if_needed(
     .await
     {
         Ok(result) if !result.summary.is_empty() => {
-            let (before, after) = {
+            let (before, after, tokens_after) = {
                 let mut msgs = agent.conversation.messages.lock();
                 let before = msgs.len();
                 let split_idx =
@@ -224,15 +244,23 @@ pub(super) async fn compact_if_needed(
                 let recent = msgs[split_idx..].to_vec();
                 *msgs = vec![Message::user(&result.summary)];
                 msgs.extend(recent);
-                (before, msgs.len())
+                let tokens_after = compact::estimate_messages_tokens(&msgs);
+                (before, msgs.len(), tokens_after)
             };
-            tracing::info!(
-                "LLM compact: {before} → {after} messages, freed ~{} tokens",
-                result.tokens_freed_estimate
-            );
+            let saved = result.tokens_before.saturating_sub(tokens_after);
+            tracing::info!("LLM compact: {before} → {after} messages, freed ~{saved} tokens",);
+            ContextCompactionResult {
+                turn,
+                tokens_before: result.tokens_before,
+                tokens_after,
+                messages_before: before,
+                messages_after: after,
+                strategy: result.strategy,
+                summary: result.summary,
+            }
         }
         Ok(_) | Err(_) => {
-            let (before, after, freed) = {
+            let (before, after, tokens_after, freed) = {
                 let mut msgs = agent.conversation.messages.lock();
                 let before = msgs.len();
                 let (compacted, freed) = compact::snip_compact(
@@ -240,13 +268,29 @@ pub(super) async fn compact_if_needed(
                     compact::KEEP_RECENT_MESSAGES,
                 );
                 *msgs = compacted;
-                (before, msgs.len(), freed)
+                let tokens_after = compact::estimate_messages_tokens(&msgs);
+                (before, msgs.len(), tokens_after, freed)
             };
             tracing::info!(
                 "Snip compact (fallback): {before} → {after} messages, freed ~{freed} tokens"
             );
+            ContextCompactionResult {
+                turn,
+                tokens_before: tokens_used,
+                tokens_after,
+                messages_before: before,
+                messages_after: after,
+                strategy: ContextCompactionStrategy::FallbackSnip,
+                summary: fallback_snip_summary(),
+            }
         }
-    }
+    };
+    send_agent_event(
+        agent,
+        event_tx,
+        AgentEvent::ContextCompactionFinished(result),
+    )
+    .await;
     let _ = run_compact_hook(agent, HookEvent::PostCompact, turn).await;
 }
 
@@ -345,9 +389,17 @@ fn should_compact_at_threshold(tokens_used: u64, context_limit: u64, threshold: 
 }
 
 async fn send_status(agent: &Agent, event_tx: &mpsc::Sender<AgentEvent>, status: String) {
-    let event = AgentEvent::Status(status);
+    send_agent_event(agent, event_tx, AgentEvent::Status(status)).await;
+}
+
+async fn send_agent_event(agent: &Agent, event_tx: &mpsc::Sender<AgentEvent>, event: AgentEvent) {
     let _ = event_tx.send(event.clone()).await;
     agent.emit(&event);
+}
+
+fn fallback_snip_summary() -> String {
+    "Fallback snip kept the most recent messages after summary compaction was unavailable."
+        .to_string()
 }
 
 pub(super) fn can_retry_provider(retry_count: u32) -> bool {
@@ -414,9 +466,51 @@ mod tests {
     use super::*;
     use async_trait::async_trait;
     use cersei_provider::{CompletionStream, Provider, ProviderCapabilities};
+    use cersei_types::{StopReason, StreamEvent, Usage};
     use serde_json::json;
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
 
     struct NoopProvider;
+
+    #[derive(Clone)]
+    struct CompactingProvider {
+        context_window: u64,
+        fail_summary: bool,
+        summary_calls: Arc<AtomicUsize>,
+        context_models: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl CompactingProvider {
+        fn summary(context_window: u64) -> Self {
+            Self {
+                context_window,
+                fail_summary: false,
+                summary_calls: Arc::new(AtomicUsize::new(0)),
+                context_models: Arc::new(Mutex::new(Vec::new())),
+            }
+        }
+
+        fn failing(context_window: u64) -> Self {
+            Self {
+                fail_summary: true,
+                ..Self::summary(context_window)
+            }
+        }
+
+        fn summary_calls(&self) -> usize {
+            self.summary_calls.load(Ordering::SeqCst)
+        }
+
+        fn context_models(&self) -> Vec<String> {
+            self.context_models
+                .lock()
+                .expect("context model capture mutex should not be poisoned")
+                .clone()
+        }
+    }
 
     #[async_trait]
     impl Provider for NoopProvider {
@@ -439,6 +533,35 @@ mod tests {
         }
     }
 
+    #[async_trait]
+    impl Provider for CompactingProvider {
+        fn name(&self) -> &str {
+            "compacting"
+        }
+
+        fn context_window(&self, model: &str) -> u64 {
+            self.context_models
+                .lock()
+                .expect("context model capture mutex should not be poisoned")
+                .push(model.to_string());
+            self.context_window
+        }
+
+        fn capabilities(&self, _: &str) -> ProviderCapabilities {
+            ProviderCapabilities::default()
+        }
+
+        async fn complete(&self, _: CompletionRequest) -> cersei_types::Result<CompletionStream> {
+            self.summary_calls.fetch_add(1, Ordering::SeqCst);
+            if self.fail_summary {
+                return Err(cersei_types::CerseiError::Provider(
+                    "summary unavailable".to_string(),
+                ));
+            }
+            Ok(summary_stream("Summary from the compaction model."))
+        }
+    }
+
     fn planning_agent() -> Agent {
         Agent::builder()
             .provider(NoopProvider)
@@ -455,6 +578,75 @@ mod tests {
 
     fn has_tool(request: &CompletionRequest, name: &str) -> bool {
         request.tools.iter().any(|tool| tool.name == name)
+    }
+
+    fn compactable_messages(count: usize) -> Vec<Message> {
+        (0..count)
+            .map(|index| {
+                Message::user(format!(
+                    "message {index}: {}",
+                    "large context payload ".repeat(20)
+                ))
+            })
+            .collect()
+    }
+
+    fn summary_stream(summary: &'static str) -> CompletionStream {
+        let (tx, rx) = tokio::sync::mpsc::channel(16);
+        tokio::spawn(async move {
+            let _ = tx
+                .send(StreamEvent::MessageStart {
+                    id: "summary-message".to_string(),
+                    model: "compacting".to_string(),
+                })
+                .await;
+            let _ = tx
+                .send(StreamEvent::ContentBlockStart {
+                    index: 0,
+                    block_type: "text".to_string(),
+                    id: None,
+                    name: None,
+                    provider_data: serde_json::Value::Null,
+                })
+                .await;
+            let _ = tx
+                .send(StreamEvent::TextDelta {
+                    index: 0,
+                    text: summary.to_string(),
+                })
+                .await;
+            let _ = tx.send(StreamEvent::ContentBlockStop { index: 0 }).await;
+            let _ = tx
+                .send(StreamEvent::MessageDelta {
+                    stop_reason: Some(StopReason::EndTurn),
+                    usage: Some(Usage::default()),
+                })
+                .await;
+            let _ = tx.send(StreamEvent::MessageStop).await;
+        });
+        CompletionStream::new(rx)
+    }
+
+    async fn compact_events(agent: &Agent) -> Vec<AgentEvent> {
+        let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(16);
+        compact_if_needed(agent, &event_tx, 2).await;
+        drop(event_tx);
+
+        let mut events = Vec::new();
+        while let Some(event) = event_rx.recv().await {
+            events.push(event);
+        }
+        events
+    }
+
+    fn finished_compaction(events: &[AgentEvent]) -> &ContextCompactionResult {
+        events
+            .iter()
+            .find_map(|event| match event {
+                AgentEvent::ContextCompactionFinished(result) => Some(result),
+                _ => None,
+            })
+            .expect("compaction should finish")
     }
 
     #[test]
@@ -501,5 +693,83 @@ mod tests {
         assert!(system.contains("<plan_mode_instructions>"));
         assert!(system.contains("call SubmitPlan"));
         assert!(system.contains("SubmitPlan requirements"));
+    }
+
+    #[tokio::test]
+    async fn compact_if_needed_emits_llm_summary_events() {
+        let provider = CompactingProvider::summary(100);
+        let captured = provider.clone();
+        let agent = Agent::builder()
+            .provider(provider)
+            .model("custom/tiny-context")
+            .compact_threshold(0.1)
+            .with_messages(compactable_messages(20))
+            .build_sync()
+            .expect("agent should build");
+
+        let events = compact_events(&agent).await;
+        let finished = finished_compaction(&events);
+
+        assert_eq!(captured.summary_calls(), 1);
+        assert_eq!(captured.context_models(), ["custom/tiny-context"]);
+        assert!(events.iter().any(|event| {
+            matches!(
+                event,
+                AgentEvent::ContextCompactionStarted(start)
+                    if start.turn == 2 && start.tokens_before > 0 && start.messages_before == 20
+            )
+        }));
+        assert_eq!(finished.strategy, ContextCompactionStrategy::LlmSummary);
+        assert!(finished.summary.contains("<context_summary>"));
+        assert!(
+            finished
+                .summary
+                .contains("Summary from the compaction model.")
+        );
+        assert!(finished.tokens_after < finished.tokens_before);
+        assert_eq!(agent.messages().len(), finished.messages_after);
+    }
+
+    #[tokio::test]
+    async fn compact_if_needed_emits_fallback_snip_events() {
+        let provider = CompactingProvider::failing(100);
+        let captured = provider.clone();
+        let agent = Agent::builder()
+            .provider(provider)
+            .model("custom/tiny-context")
+            .compact_threshold(0.1)
+            .with_messages(compactable_messages(20))
+            .build_sync()
+            .expect("agent should build");
+
+        let events = compact_events(&agent).await;
+        let finished = finished_compaction(&events);
+
+        assert_eq!(captured.summary_calls(), 1);
+        assert_eq!(finished.strategy, ContextCompactionStrategy::FallbackSnip);
+        assert_eq!(finished.messages_after, compact::KEEP_RECENT_MESSAGES);
+        assert!(finished.summary.contains("Fallback snip kept"));
+    }
+
+    #[tokio::test]
+    async fn compact_if_needed_uses_provider_context_window() {
+        let provider = CompactingProvider::summary(u64::MAX);
+        let captured = provider.clone();
+        let agent = Agent::builder()
+            .provider(provider)
+            .model("custom/huge-context")
+            .compact_threshold(0.1)
+            .with_messages(compactable_messages(20))
+            .build_sync()
+            .expect("agent should build");
+
+        let events = compact_events(&agent).await;
+
+        assert_eq!(captured.context_models(), ["custom/huge-context"]);
+        assert_eq!(captured.summary_calls(), 0);
+        assert!(!events.iter().any(|event| matches!(
+            event,
+            AgentEvent::ContextCompactionStarted(_) | AgentEvent::ContextCompactionFinished(_)
+        )));
     }
 }

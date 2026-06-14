@@ -179,6 +179,8 @@ fn event_payload(event: &AgentEvent) -> (&'static str, Value) {
         | AgentEvent::ModelRequestStart { .. }
         | AgentEvent::ModelResponseStart { .. }
         | AgentEvent::ContextSnapshot(_)
+        | AgentEvent::ContextCompactionStarted(_)
+        | AgentEvent::ContextCompactionFinished(_)
         | AgentEvent::TokenWarning { .. } => turn_event_payload(event),
         AgentEvent::SessionLoaded { .. }
         | AgentEvent::SessionSaved { .. }
@@ -318,6 +320,26 @@ fn turn_event_payload(event: &AgentEvent) -> (&'static str, Value) {
             }),
         ),
         AgentEvent::ContextSnapshot(snapshot) => ("context_snapshot", context_snapshot(snapshot)),
+        AgentEvent::ContextCompactionStarted(start) => (
+            "context_compaction_started",
+            json!({
+                "turn": start.turn,
+                "tokens_before": start.tokens_before,
+                "messages_before": start.messages_before,
+            }),
+        ),
+        AgentEvent::ContextCompactionFinished(result) => (
+            "context_compaction_finished",
+            json!({
+                "turn": result.turn,
+                "tokens_before": result.tokens_before,
+                "tokens_after": result.tokens_after,
+                "messages_before": result.messages_before,
+                "messages_after": result.messages_after,
+                "strategy": result.strategy.as_str(),
+                "summary": text_capture(&result.summary),
+            }),
+        ),
         AgentEvent::TokenWarning { pct_used, state } => (
             "token_warning",
             json!({

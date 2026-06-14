@@ -8,6 +8,8 @@ use cersei_types::*;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
+use crate::events::ContextCompactionStrategy;
+
 // ─── Constants ───────────────────────────────────────────────────────────────
 
 /// Fraction of context window that triggers auto-compact.
@@ -69,7 +71,9 @@ pub struct MessageGroup {
 pub struct CompactResult {
     pub messages_before: usize,
     pub messages_after: usize,
-    pub tokens_freed_estimate: u64,
+    pub tokens_before: u64,
+    pub tokens_after: u64,
+    pub strategy: ContextCompactionStrategy,
     pub summary: String,
 }
 
@@ -94,24 +98,6 @@ pub fn estimate_messages_tokens(messages: &[Message]) -> u64 {
         .iter()
         .map(|m| estimate_tokens(&m.get_all_text()))
         .sum()
-}
-
-/// Get context window size for a model.
-pub fn context_window_for_model(model: &str) -> u64 {
-    match model {
-        m if m.contains("gpt-5") => 1_000_000,
-        m if m.contains("gemini") => 1_000_000,
-        m if m.starts_with("o1") || m.starts_with("o3") => 200_000,
-        m if m.contains("opus") => 200_000,
-        m if m.contains("sonnet") => 200_000,
-        m if m.contains("haiku") => 200_000,
-        m if m.contains("gpt-4o") => 128_000,
-        m if m.contains("gpt-4-turbo") => 128_000,
-        m if m.contains("gpt-4") => 8_192,
-        m if m.contains("gpt-3.5") => 16_385,
-        m if m.contains("llama") => 8_192,
-        _ => 200_000, // default to large
-    }
 }
 
 // ─── Warning state ───────────────────────────────────────────────────────────
@@ -373,12 +359,15 @@ pub async fn compact_conversation(
     custom_instructions: Option<&str>,
 ) -> Result<CompactResult> {
     let messages_before = messages.len();
+    let tokens_before = estimate_messages_tokens(messages);
 
     if messages.len() <= keep_recent {
         return Ok(CompactResult {
             messages_before,
             messages_after: messages_before,
-            tokens_freed_estimate: 0,
+            tokens_before,
+            tokens_after: tokens_before,
+            strategy: ContextCompactionStrategy::LlmSummary,
             summary: String::new(),
         });
     }
@@ -388,7 +377,9 @@ pub async fn compact_conversation(
         return Ok(CompactResult {
             messages_before,
             messages_after: messages_before,
-            tokens_freed_estimate: 0,
+            tokens_before,
+            tokens_after: tokens_before,
+            strategy: ContextCompactionStrategy::LlmSummary,
             summary: String::new(),
         });
     }
@@ -438,15 +429,17 @@ pub async fn compact_conversation(
     let summary_text = response.message.get_all_text();
     let formatted_summary = format_compact_summary(&summary_text);
 
-    let tokens_freed = estimate_messages_tokens(old_messages);
-
     // Build compacted messages: summary + recent
     let messages_after = 1 + recent_messages.len(); // summary message + recent
+    let tokens_after = estimate_tokens(&formatted_summary)
+        .saturating_add(estimate_messages_tokens(recent_messages));
 
     Ok(CompactResult {
         messages_before,
         messages_after,
-        tokens_freed_estimate: tokens_freed,
+        tokens_before,
+        tokens_after,
+        strategy: ContextCompactionStrategy::LlmSummary,
         summary: formatted_summary,
     })
 }
@@ -459,7 +452,7 @@ pub async fn auto_compact_if_needed(
     tokens_used: u64,
     state: &mut AutoCompactState,
 ) -> Option<CompactResult> {
-    let context_limit = context_window_for_model(model);
+    let context_limit = provider.context_window(model);
     if !should_auto_compact(tokens_used, context_limit, state) {
         return None;
     }
@@ -612,13 +605,6 @@ mod tests {
         assert_eq!(estimate_tokens("hello world"), 2); // 11 chars / 4
         assert_eq!(estimate_tokens(""), 0);
         assert!(estimate_tokens(&"x".repeat(1000)) > 200);
-    }
-
-    #[test]
-    fn test_context_window_for_model() {
-        assert_eq!(context_window_for_model("claude-sonnet-4-6"), 200_000);
-        assert_eq!(context_window_for_model("gpt-4o"), 128_000);
-        assert_eq!(context_window_for_model("gpt-4"), 8_192);
     }
 
     #[test]

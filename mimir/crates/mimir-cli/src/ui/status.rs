@@ -1,4 +1,5 @@
 use std::time::Duration;
+use std::{env, path::Path};
 
 use ratatui::{
     buffer::Buffer,
@@ -9,15 +10,15 @@ use ratatui::{
 };
 use tui_shimmer::shimmer_spans_with_style;
 
-use crate::app::App;
+use crate::app::{App, CodebaseFooterState};
 
-use super::theme::{ACCENT, APP_BG, MUTED_TEXT, TEXT};
+use super::theme::{ACCENT, APP_BG, GREEN, MUTED_TEXT, RED, TEXT};
 
 const RUNE_FRAMES: [&str; 6] = ["ᚠ ᚱ ᛟ", "ᛉ ᚨ ᚢ", "ᚦ ᛜ ᚲ", "ᛏ ᚹ ᛇ", "ᚺ ᛒ ᛞ", "ᚾ ᛟ ᛋ"];
 const RUNE_FRAME_MS: u128 = 140;
 
 pub(super) fn render_status_area(app: &App, area: Rect, buf: &mut Buffer) {
-    Paragraph::new(status_line(app))
+    Paragraph::new(footer_line(app, area.width))
         .style(Style::default().fg(TEXT).bg(APP_BG))
         .render(area, buf);
 }
@@ -28,34 +29,31 @@ pub(super) fn render_working_status_area(app: &App, area: Rect, buf: &mut Buffer
         .render(area, buf);
 }
 
-fn status_line(app: &App) -> Line<'static> {
-    let stats = &app.state.stats;
-    let session_tokens = stats
-        .cumulative_input_tokens
-        .saturating_add(stats.cumulative_output_tokens);
-    let last_turn_tokens = stats
-        .last_input_tokens
-        .saturating_add(stats.last_output_tokens);
-    Line::from(Span::styled(
-        format!(
-            "{} · session {} (in{}/out{}) · ctx {} · tool {}/{} · comp:{} · last {} (in{}/out{})",
-            app.state.view.status,
-            compact_count(session_tokens),
-            compact_count(stats.cumulative_input_tokens),
-            compact_count(stats.cumulative_output_tokens),
-            compact_count(stats.context_token_estimate),
-            compact_count(stats.tool_result_chars),
-            compact_count(stats.tool_result_budget),
-            compression_label(&stats.compression_level),
-            compact_count(last_turn_tokens),
-            compact_count(stats.last_input_tokens),
-            compact_count(stats.last_output_tokens),
-        ),
-        Style::default().fg(MUTED_TEXT),
-    ))
+fn footer_line(app: &App, width: u16) -> Line<'static> {
+    let chip = codebase_chip(app.codebase_footer_state());
+    let chip_width = text_width(&chip.text);
+    let available_left = usize::from(width)
+        .saturating_sub(chip_width)
+        .saturating_sub(2);
+    let left = truncate_start(&footer_left(app), available_left);
+    let left_width = text_width(&left);
+    let gap = usize::from(width).saturating_sub(left_width.saturating_add(chip_width));
+
+    Line::from(vec![
+        Span::styled(left, Style::default().fg(MUTED_TEXT)),
+        Span::raw(" ".repeat(gap)),
+        Span::styled(chip.text, chip.style),
+    ])
 }
 
 fn working_line(app: &App) -> Line<'static> {
+    if app.state.view.compacting_context {
+        return Line::from(shimmer_spans_with_style(
+            "Compacting context... (Esc to cancel)",
+            Style::default().fg(TEXT),
+        ));
+    }
+
     let elapsed = app.state.stream_elapsed().unwrap_or_default();
     let seconds = elapsed.as_secs().max(1);
     let mut spans = vec![
@@ -78,38 +76,73 @@ fn rune_frame(elapsed: Duration) -> &'static str {
     RUNE_FRAMES[index]
 }
 
-fn compact_count(value: impl TryInto<u64>) -> String {
-    let value = value.try_into().unwrap_or(u64::MAX);
-    if value < 1_000 {
-        return value.to_string();
-    }
-
-    let mut whole = value / 1_000;
-    let remainder = value % 1_000;
-    let rendered = if whole < 100 && remainder != 0 {
-        let mut decimal = (remainder + 50) / 100;
-        if decimal == 10 {
-            whole = whole.saturating_add(1);
-            decimal = 0;
-        }
-        if decimal == 0 {
-            whole.to_string()
-        } else {
-            format!("{whole}.{decimal}")
-        }
-    } else {
-        whole.to_string()
-    };
-    format!("{rendered}k")
+fn footer_left(app: &App) -> String {
+    let cwd = shorten_cwd(app.footer_cwd());
+    let model_label = app.footer_model_label();
+    let model = model_label.as_deref().map(model_tail).unwrap_or("no model");
+    format!("{cwd}  {model}")
 }
 
-fn compression_label(level: &str) -> &str {
-    match level {
-        "minimal" => "min",
-        "aggressive" => "aggr",
-        "off" => "off",
-        other => other,
+fn shorten_cwd(path: &Path) -> String {
+    let Some(home) = env::var_os("HOME").map(std::path::PathBuf::from) else {
+        return path.display().to_string();
+    };
+    if path == home {
+        return "~".to_string();
     }
+    path.strip_prefix(&home).map_or_else(
+        |_| path.display().to_string(),
+        |relative| format!("~/{}", relative.display()),
+    )
+}
+
+fn model_tail(label: &str) -> &str {
+    label.rsplit('/').next().unwrap_or(label)
+}
+
+struct Chip {
+    text: String,
+    style: Style,
+}
+
+fn codebase_chip(state: CodebaseFooterState) -> Chip {
+    match state {
+        CodebaseFooterState::On => Chip {
+            text: "[Codebase: On]".to_string(),
+            style: Style::default().fg(GREEN).add_modifier(Modifier::BOLD),
+        },
+        CodebaseFooterState::Off => Chip {
+            text: "[Codebase: Off]".to_string(),
+            style: Style::default().fg(MUTED_TEXT),
+        },
+        CodebaseFooterState::Error => Chip {
+            text: "[Codebase: Error]".to_string(),
+            style: Style::default().fg(RED).add_modifier(Modifier::BOLD),
+        },
+    }
+}
+
+fn text_width(text: &str) -> usize {
+    text.chars().count()
+}
+
+fn truncate_start(text: &str, max_chars: usize) -> String {
+    if text_width(text) <= max_chars {
+        return text.to_string();
+    }
+    if max_chars <= 3 {
+        return ".".repeat(max_chars);
+    }
+    let keep = max_chars.saturating_sub(3);
+    let suffix = text
+        .chars()
+        .rev()
+        .take(keep)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect::<String>();
+    format!("...{suffix}")
 }
 
 #[cfg(test)]
@@ -124,15 +157,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn idle_status_line_uses_status_summary() {
+    async fn footer_line_renders_cwd_model_and_codebase_chip() {
         let app = App::new();
 
-        let text = line_text(&status_line(&app));
+        let text = line_text(&footer_line(&app, 120));
 
-        assert!(text.contains("Ready"));
-        assert!(text.contains("ctx 0"));
-        assert!(text.contains("tool 0/0"));
-        assert!(text.contains("session 0 (in0/out0)"));
+        assert!(text.contains("no model"));
+        assert!(text.contains("[Codebase: Off]"));
+        assert!(!text.contains("ctx 0"));
+        assert!(!text.contains("session 0"));
     }
 
     #[tokio::test]
@@ -149,36 +182,43 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn streaming_status_line_keeps_status_summary() {
+    async fn compacting_status_line_uses_compaction_copy() {
         let mut app = App::new();
-        app.state.begin_stream();
+        app.state
+            .begin_context_compaction(cersei::events::ContextCompactionStart {
+                turn: 1,
+                tokens_before: 100,
+                messages_before: 10,
+            });
 
-        let text = line_text(&status_line(&app));
+        let text = line_text(&working_line(&app));
 
-        assert!(text.contains("Streaming"));
-        assert!(text.contains("ctx 0"));
-        assert!(!text.contains("Working ("));
+        assert_eq!(text, "Compacting context... (Esc to cancel)");
     }
 
-    #[tokio::test]
-    async fn status_line_renders_context_and_usage_summary() {
-        let mut app = App::new();
-        app.state.stats.context_token_estimate = 15_700;
-        app.state.stats.tool_result_chars = 49_800;
-        app.state.stats.tool_result_budget = 50_000;
-        app.state.stats.compression_level = "off".to_string();
-        app.state.stats.cumulative_input_tokens = 104_000;
-        app.state.stats.cumulative_output_tokens = 3_300;
-        app.state.stats.last_input_tokens = 15_700;
-        app.state.stats.last_output_tokens = 1_800;
-
-        let text = line_text(&status_line(&app));
-
-        assert!(text.contains("session 107k (in104k/out3.3k)"));
-        assert!(text.contains("ctx 15.7k"));
-        assert!(text.contains("tool 49.8k/50k"));
-        assert!(text.contains("comp:off"));
-        assert!(text.contains("last 17.5k (in15.7k/out1.8k)"));
-        assert!(!text.contains('%'));
+    #[test]
+    fn footer_helpers_shorten_cwd_and_model_tail() {
+        if let Some(home) = std::env::var_os("HOME") {
+            let cwd = Path::new(&home).join("code/cersei");
+            assert_eq!(shorten_cwd(&cwd), "~/code/cersei");
+        } else {
+            assert_eq!(shorten_cwd(Path::new("/tmp/cersei")), "/tmp/cersei");
+        }
+        assert_eq!(
+            model_tail("openrouter/anthropic/claude-sonnet-4.5"),
+            "claude-sonnet-4.5"
+        );
+        assert_eq!(
+            codebase_chip(CodebaseFooterState::On).text,
+            "[Codebase: On]"
+        );
+        assert_eq!(
+            codebase_chip(CodebaseFooterState::Off).text,
+            "[Codebase: Off]"
+        );
+        assert_eq!(
+            codebase_chip(CodebaseFooterState::Error).text,
+            "[Codebase: Error]"
+        );
     }
 }

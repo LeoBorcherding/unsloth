@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use cersei::events::ContextCompactionResult;
 use cersei::prelude::{ContentBlock, Message, Role};
 use cersei::tools::todo_write::TodoItem;
 use serde_json::Value;
@@ -22,6 +23,7 @@ pub enum TurnPart {
     Thinking(String),
     Tool(ToolCall),
     Bash(BashTranscript),
+    Compaction(ContextCompactionResult),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,7 +81,10 @@ impl Turn {
             .iter()
             .filter_map(|part| match part {
                 TurnPart::Text(text) => Some(text.as_str()),
-                TurnPart::Thinking(_) | TurnPart::Tool(_) | TurnPart::Bash(_) => None,
+                TurnPart::Thinking(_)
+                | TurnPart::Tool(_)
+                | TurnPart::Bash(_)
+                | TurnPart::Compaction(_) => None,
             })
             .collect::<Vec<_>>()
             .join("")
@@ -150,6 +155,9 @@ impl ToolInput {
                     "path",
                     "pattern",
                     "query",
+                    "qualified_name",
+                    "function_name",
+                    "name_pattern",
                     "url",
                     "glob",
                     "name",
@@ -218,7 +226,10 @@ pub(crate) fn push_text_part(parts: &mut Vec<TurnPart>, text: &str) {
 
     match parts.last_mut() {
         Some(TurnPart::Text(existing)) => existing.push_str(text),
-        Some(TurnPart::Thinking(_) | TurnPart::Tool(_) | TurnPart::Bash(_)) | None => {
+        Some(
+            TurnPart::Thinking(_) | TurnPart::Tool(_) | TurnPart::Bash(_) | TurnPart::Compaction(_),
+        )
+        | None => {
             parts.push(TurnPart::Text(text.to_string()));
         }
     }
@@ -231,7 +242,10 @@ pub(crate) fn push_thinking_part(parts: &mut Vec<TurnPart>, text: &str) {
 
     match parts.last_mut() {
         Some(TurnPart::Thinking(existing)) => existing.push_str(text),
-        Some(TurnPart::Text(_) | TurnPart::Tool(_) | TurnPart::Bash(_)) | None => {
+        Some(
+            TurnPart::Text(_) | TurnPart::Tool(_) | TurnPart::Bash(_) | TurnPart::Compaction(_),
+        )
+        | None => {
             parts.push(TurnPart::Thinking(text.to_string()));
         }
     }
@@ -246,7 +260,11 @@ pub(crate) fn find_tool_mut<'a>(
         TurnPart::Tool(tool) if tool.id == id || (tool.id.is_empty() && tool.name == name) => {
             Some(tool)
         }
-        TurnPart::Text(_) | TurnPart::Thinking(_) | TurnPart::Tool(_) | TurnPart::Bash(_) => None,
+        TurnPart::Text(_)
+        | TurnPart::Thinking(_)
+        | TurnPart::Tool(_)
+        | TurnPart::Bash(_)
+        | TurnPart::Compaction(_) => None,
     })
 }
 
@@ -381,7 +399,10 @@ mod tests {
     fn tool_part(part: &TurnPart) -> &ToolCall {
         match part {
             TurnPart::Tool(tool) => tool,
-            TurnPart::Text(_) | TurnPart::Thinking(_) | TurnPart::Bash(_) => {
+            TurnPart::Text(_)
+            | TurnPart::Thinking(_)
+            | TurnPart::Bash(_)
+            | TurnPart::Compaction(_) => {
                 panic!("expected tool part");
             }
         }

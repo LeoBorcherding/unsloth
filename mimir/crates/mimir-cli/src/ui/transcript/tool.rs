@@ -54,6 +54,7 @@ enum ToolKind {
     Todo,
     Plan,
     Web,
+    Codebase,
     Generic,
 }
 
@@ -382,7 +383,7 @@ fn prefixed_line(prefix: Span<'static>, mut line: Line<'static>) -> Line<'static
 }
 
 fn tool_truncation_line() -> Line<'static> {
-    tool_footer_line("full output available in expanded transcript")
+    tool_footer_line("Ctrl+T to see the full transcript")
 }
 
 fn tool_clipped_line() -> Line<'static> {
@@ -405,6 +406,7 @@ fn classify_tool_kind(name: &str) -> ToolKind {
         "todowrite" => ToolKind::Todo,
         "submitplan" => ToolKind::Plan,
         "websearch" | "webfetch" | "exasearch" => ToolKind::Web,
+        "find_code" | "search_text" | "open_symbol" | "trace_symbol" => ToolKind::Codebase,
         _ => ToolKind::Generic,
     }
 }
@@ -436,6 +438,10 @@ fn tool_presentation(tool: &ToolCall, kind: ToolKind) -> ToolPresentation {
         ToolKind::Web => ToolPresentation {
             heading: web_heading(tool),
             lead: None,
+        },
+        ToolKind::Codebase => ToolPresentation {
+            heading: codebase_heading(tool),
+            lead: codebase_lead(tool),
         },
         ToolKind::FileOpen => ToolPresentation {
             heading: ToolHeading {
@@ -481,6 +487,31 @@ fn tool_presentation(tool: &ToolCall, kind: ToolKind) -> ToolPresentation {
             lead: None,
         },
     }
+}
+
+fn codebase_heading(tool: &ToolCall) -> ToolHeading {
+    ToolHeading {
+        title: codebase_title(tool).to_string(),
+        inline_summary: non_empty_summary(tool),
+    }
+}
+
+fn codebase_title(tool: &ToolCall) -> &'static str {
+    match tool.name.to_ascii_lowercase().as_str() {
+        "find_code" if tool.status == ToolStatus::Running => "Searching code graph",
+        "find_code" => "Searched code graph",
+        "search_text" if tool.status == ToolStatus::Running => "Searching text",
+        "search_text" => "Searched text",
+        "open_symbol" if tool.status == ToolStatus::Running => "Opening symbol",
+        "open_symbol" => "Opened symbol",
+        "trace_symbol" if tool.status == ToolStatus::Running => "Tracing symbol",
+        "trace_symbol" => "Traced symbol",
+        _ => "Codebase tool",
+    }
+}
+
+fn codebase_lead(tool: &ToolCall) -> Option<String> {
+    (tool.status == ToolStatus::Error).then(|| tool.name.clone())
 }
 
 fn non_empty_summary(tool: &ToolCall) -> Option<String> {
@@ -1062,7 +1093,7 @@ mod tests {
         assert!(
             rendered
                 .iter()
-                .any(|line| line.contains("full output available in expanded transcript"))
+                .any(|line| line.contains("Ctrl+T to see the full transcript"))
         );
     }
 
@@ -1177,6 +1208,55 @@ mod tests {
     }
 
     #[test]
+    fn codebase_tools_get_specific_titles() {
+        let find = tool_with_input(
+            "find_code",
+            json!({ "query": "provider routing" }),
+            Some("find_code: query=\"provider routing\""),
+        );
+        let open = tool_with_input(
+            "open_symbol",
+            json!({ "qualified_name": "crate::provider::Router" }),
+            Some("open_symbol: Router [Struct] src/provider.rs:10-20"),
+        );
+        let trace = tool_with_input(
+            "trace_symbol",
+            json!({ "function_name": "build_agent" }),
+            Some("trace_symbol: build_agent (calls, both)."),
+        );
+        let search = tool_with_input(
+            "search_text",
+            json!({ "pattern": "connection refused" }),
+            Some("search_text: pattern=\"connection refused\""),
+        );
+
+        let find_rendered = tool_lines(&find, 80, ToolOutputMode::Preview)
+            .iter()
+            .map(line_text)
+            .collect::<Vec<_>>();
+        let open_rendered = tool_lines(&open, 80, ToolOutputMode::Preview)
+            .iter()
+            .map(line_text)
+            .collect::<Vec<_>>();
+        let trace_rendered = tool_lines(&trace, 80, ToolOutputMode::Preview)
+            .iter()
+            .map(line_text)
+            .collect::<Vec<_>>();
+        let search_rendered = tool_lines(&search, 80, ToolOutputMode::Preview)
+            .iter()
+            .map(line_text)
+            .collect::<Vec<_>>();
+
+        assert_eq!(find_rendered[0], "● Searched code graph:  provider routing");
+        assert_eq!(
+            open_rendered[0],
+            "● Opened symbol:  crate::provider::Router"
+        );
+        assert_eq!(trace_rendered[0], "● Traced symbol:  build_agent");
+        assert_eq!(search_rendered[0], "● Searched text:  connection refused");
+    }
+
+    #[test]
     fn truncated_tool_preview_gets_footer_line() {
         let tool = tool("Bash", "", Some(&"x".repeat(PREVIEW_MAX_CHARS + 1)));
 
@@ -1188,7 +1268,7 @@ mod tests {
         assert!(
             rendered
                 .iter()
-                .any(|line| line.contains("full output available in expanded transcript"))
+                .any(|line| line.contains("Ctrl+T to see the full transcript"))
         );
     }
 

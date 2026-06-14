@@ -33,7 +33,10 @@ use std::time::Duration;
 use tokio::sync::{broadcast, mpsc};
 
 // Re-exports
-pub use events::{AgentStream, WarningState};
+pub use events::{
+    AgentStream, ContextCompactionResult, ContextCompactionStart, ContextCompactionStrategy,
+    WarningState,
+};
 pub use reporters::Reporter;
 
 // ─── Agent output ────────────────────────────────────────────────────────────

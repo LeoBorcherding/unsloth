@@ -1,6 +1,6 @@
-//! Agent events: the full event enum, AgentStream, and control messages.
+//! Agent events: the full event enum, `AgentStream`, and control messages.
 
-use cersei_types::*;
+use cersei_types::{CerseiError, PlanProposal, StopReason, Usage};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
@@ -63,6 +63,8 @@ pub enum AgentEvent {
 
     // Context management
     ContextSnapshot(ContextSnapshot),
+    ContextCompactionStarted(ContextCompactionStart),
+    ContextCompactionFinished(ContextCompactionResult),
     TokenWarning {
         pct_used: f64,
         state: WarningState,
@@ -180,6 +182,43 @@ pub struct ContextSnapshot {
     pub tool_results_by_tool: Vec<ToolResultStats>,
 }
 
+/// Describes a context compaction beginning.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ContextCompactionStart {
+    pub turn: u32,
+    pub tokens_before: u64,
+    pub messages_before: usize,
+}
+
+/// Describes a completed context compaction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContextCompactionResult {
+    pub turn: u32,
+    pub tokens_before: u64,
+    pub tokens_after: u64,
+    pub messages_before: usize,
+    pub messages_after: usize,
+    pub strategy: ContextCompactionStrategy,
+    pub summary: String,
+}
+
+/// Identifies how context was compacted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContextCompactionStrategy {
+    LlmSummary,
+    FallbackSnip,
+}
+
+impl ContextCompactionStrategy {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::LlmSummary => "llm_summary",
+            Self::FallbackSnip => "fallback_snip",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ToolResultStats {
     pub tool_name: String,
@@ -221,18 +260,27 @@ impl AgentStream {
     }
 
     /// Collect all events and return the final output.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the stream emits an error event or ends before a
+    /// completion event arrives.
     pub async fn collect(mut self) -> cersei_types::Result<AgentOutput> {
         while let Some(event) = self.rx.recv().await {
             match event {
                 AgentEvent::Complete(output) => return Ok(output),
                 AgentEvent::Error(e) => return Err(CerseiError::Other(anyhow::anyhow!(e))),
-                _ => continue,
+                _ => {}
             }
         }
         Err(CerseiError::Cancelled)
     }
 
     /// Collect only text deltas into a single string.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the stream emits an error event.
     pub async fn collect_text(mut self) -> cersei_types::Result<String> {
         let mut text = String::new();
         while let Some(event) = self.rx.recv().await {
@@ -240,7 +288,7 @@ impl AgentStream {
                 AgentEvent::TextDelta(t) => text.push_str(&t),
                 AgentEvent::Complete(_) => return Ok(text),
                 AgentEvent::Error(e) => return Err(CerseiError::Other(anyhow::anyhow!(e))),
-                _ => continue,
+                _ => {}
             }
         }
         Ok(text)

@@ -19,6 +19,7 @@ use crate::session::{CerseiSession, SessionConfig};
 use crate::state::{AppState, Overlay};
 use crate::ui::terminal::TerminalHost;
 use std::collections::HashMap;
+use std::path::Path;
 
 // Mouse wheels tend to emit many events; six rows keeps scrolling responsive without jumping.
 const MOUSE_SCROLL_ROWS: u16 = 6;
@@ -110,6 +111,38 @@ impl App {
             next_login_request_id: 1,
             cursor_blink_ticks: 0,
             quit_armed: false,
+        }
+    }
+
+    pub(super) fn refresh_plan_status(&mut self) {
+        if self.state.plan.action.is_some() {
+            self.state.set_status("Plan review");
+        } else if self.state.plan.view_open {
+            self.state.set_status("Plan view");
+        } else if self.state.is_plan_mode() {
+            self.state.set_status("Plan Mode");
+        } else {
+            self.state.set_status("Ready");
+        }
+    }
+
+    pub(crate) fn footer_cwd(&self) -> &Path {
+        &self.session_config.cwd
+    }
+
+    pub(crate) fn footer_model_label(&self) -> Option<String> {
+        self.connected_provider
+            .as_ref()
+            .map(Connection::display_label)
+    }
+
+    pub(crate) fn codebase_footer_state(&self) -> CodebaseFooterState {
+        if self.codebase_status.has_error() {
+            CodebaseFooterState::Error
+        } else if self.session_config.codebase.enabled {
+            CodebaseFooterState::On
+        } else {
+            CodebaseFooterState::Off
         }
     }
 
@@ -263,6 +296,13 @@ impl App {
             self.state.toggle_cursor();
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CodebaseFooterState {
+    On,
+    Off,
+    Error,
 }
 
 impl Default for App {

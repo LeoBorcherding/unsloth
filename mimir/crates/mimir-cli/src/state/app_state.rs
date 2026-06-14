@@ -1,6 +1,8 @@
 use std::time::{Duration, Instant};
 
-use cersei::events::{AgentEvent, ContextSnapshot};
+use cersei::events::{
+    AgentEvent, ContextCompactionResult, ContextCompactionStart, ContextSnapshot,
+};
 use cersei::prelude::Message;
 use crossterm::event::KeyEvent;
 use ratatui::layout::Rect;
@@ -68,6 +70,7 @@ pub struct ViewState {
     pub should_quit: bool,
     pub dirty: bool,
     pub messages_area: Option<Rect>,
+    pub compacting_context: bool,
     stream_started_at: Option<Instant>,
 }
 
@@ -199,6 +202,7 @@ impl AppState {
                 should_quit: false,
                 dirty: true,
                 messages_area: None,
+                compacting_context: false,
                 stream_started_at: None,
             },
         }
@@ -235,6 +239,10 @@ impl AppState {
                 self.update_last_turn_usage(usage.input_tokens, usage.output_tokens);
             }
             AgentEvent::ContextSnapshot(snapshot) => self.update_context_snapshot(&snapshot),
+            AgentEvent::ContextCompactionStarted(start) => self.begin_context_compaction(start),
+            AgentEvent::ContextCompactionFinished(result) => {
+                self.finish_context_compaction(result);
+            }
             AgentEvent::Error(message) => self.fail_stream(message),
             AgentEvent::Complete(_) => self.commit_assistant(),
             _ => {}
@@ -282,6 +290,7 @@ impl AppState {
 
     pub fn begin_stream(&mut self) {
         self.view.is_streaming = true;
+        self.view.compacting_context = false;
         self.view.stream_started_at = Some(Instant::now());
         self.view.status = "Streaming".to_string();
         self.scroll_to_bottom();
@@ -387,9 +396,39 @@ impl AppState {
         self.view.dirty = true;
     }
 
+    pub fn begin_context_compaction(&mut self, _start: ContextCompactionStart) {
+        self.view.is_streaming = true;
+        self.view.compacting_context = true;
+        if self.view.stream_started_at.is_none() {
+            self.view.stream_started_at = Some(Instant::now());
+        }
+        self.view.status = "Compacting context".to_string();
+        self.scroll_to_bottom();
+        self.view.dirty = true;
+    }
+
+    pub fn finish_context_compaction(&mut self, result: ContextCompactionResult) {
+        let stream_started_at = self.view.stream_started_at;
+        if !self.transcript.streaming_parts.is_empty() {
+            self.commit_assistant();
+        }
+        self.transcript.turns.push(Turn {
+            role: TurnRole::System,
+            parts: vec![TurnPart::Compaction(result)],
+        });
+        self.mark_transcript_changed();
+        self.view.is_streaming = true;
+        self.view.compacting_context = false;
+        self.view.stream_started_at = stream_started_at.or_else(|| Some(Instant::now()));
+        self.view.status = "Streaming".to_string();
+        self.scroll_to_bottom();
+        self.view.dirty = true;
+    }
+
     pub fn commit_assistant(&mut self) {
         if self.transcript.streaming_parts.is_empty() {
             self.view.is_streaming = false;
+            self.view.compacting_context = false;
             self.view.stream_started_at = None;
             self.view.status = "Ready".to_string();
             self.view.dirty = true;
@@ -402,6 +441,7 @@ impl AppState {
         });
         self.stats.turn_count = self.stats.turn_count.saturating_add(1);
         self.view.is_streaming = false;
+        self.view.compacting_context = false;
         self.view.stream_started_at = None;
         self.view.status = "Ready".to_string();
         self.mark_transcript_changed();
@@ -414,6 +454,7 @@ impl AppState {
         self.push_system(format!("Error: {}", message.into()));
         self.view.status = "Error".to_string();
         self.view.is_streaming = false;
+        self.view.compacting_context = false;
         self.view.dirty = true;
     }
 
@@ -426,6 +467,7 @@ impl AppState {
             self.view.status = "Ready".to_string();
         }
         self.view.is_streaming = false;
+        self.view.compacting_context = false;
         self.view.stream_started_at = None;
         self.view.dirty = true;
     }
@@ -437,6 +479,7 @@ impl AppState {
         self.transcript.streaming_parts.clear();
         self.mark_streaming_changed();
         self.view.is_streaming = false;
+        self.view.compacting_context = false;
         self.view.stream_started_at = None;
         self.transcript.transcript_expansion = TranscriptExpansion::None;
         self.transcript.transcript_scroll.scroll_to_bottom();
@@ -736,7 +779,10 @@ mod tests {
     fn tool_part(part: &TurnPart) -> &ToolCall {
         match part {
             TurnPart::Tool(tool) => tool,
-            TurnPart::Text(_) | TurnPart::Thinking(_) | TurnPart::Bash(_) => {
+            TurnPart::Text(_)
+            | TurnPart::Thinking(_)
+            | TurnPart::Bash(_)
+            | TurnPart::Compaction(_) => {
                 panic!("expected tool part");
             }
         }
@@ -817,6 +863,45 @@ mod tests {
         assert_eq!(state.stats.tool_result_chars, 49_800);
         assert_eq!(state.stats.tool_result_budget, 50_000);
         assert_eq!(state.stats.compression_level, "off");
+    }
+
+    #[test]
+    fn compaction_events_show_activity_and_insert_notice() {
+        let mut state = AppState::new();
+
+        state.push_text_delta("answer before compaction");
+        state.apply_agent_event(AgentEvent::ContextCompactionStarted(
+            ContextCompactionStart {
+                turn: 2,
+                tokens_before: 233_509,
+                messages_before: 44,
+            },
+        ));
+
+        assert!(state.view.is_streaming);
+        assert!(state.view.compacting_context);
+        assert_eq!(state.view.status, "Compacting context");
+
+        state.apply_agent_event(AgentEvent::ContextCompactionFinished(
+            ContextCompactionResult {
+                turn: 2,
+                tokens_before: 233_509,
+                tokens_after: 21_004,
+                messages_before: 44,
+                messages_after: 11,
+                strategy: cersei::events::ContextCompactionStrategy::LlmSummary,
+                summary: "Kept the important context.".to_string(),
+            },
+        ));
+
+        assert!(state.view.is_streaming);
+        assert!(!state.view.compacting_context);
+        assert_eq!(state.transcript.turns.len(), 2);
+        assert_eq!(state.transcript.turns[0].role, TurnRole::Assistant);
+        assert!(matches!(
+            state.transcript.turns[1].parts[0],
+            TurnPart::Compaction(_)
+        ));
     }
 
     #[test]
