@@ -76,7 +76,9 @@ fn permission_level_for_invocation(
             .get("command")
             .and_then(serde_json::Value::as_str)
     {
-        return cersei_tools::bash_classifier::classify_bash_command(command).to_permission_level();
+        return cersei_tools::tool_primitives::bash_safety::analyze_command(command)
+            .risk
+            .permission_level();
     }
 
     tool.permission_level()

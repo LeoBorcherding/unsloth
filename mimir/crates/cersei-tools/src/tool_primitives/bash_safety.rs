@@ -19,6 +19,19 @@ pub enum BashRiskLevel {
     Forbidden,
 }
 
+impl BashRiskLevel {
+    /// Returns the permission level required for this command risk.
+    #[must_use]
+    pub const fn permission_level(self) -> crate::PermissionLevel {
+        match self {
+            Self::Safe => crate::PermissionLevel::ReadOnly,
+            Self::Moderate => crate::PermissionLevel::Execute,
+            Self::High => crate::PermissionLevel::Dangerous,
+            Self::Forbidden => crate::PermissionLevel::Forbidden,
+        }
+    }
+}
+
 /// Result of analyzing a bash command.
 #[derive(Debug, Clone)]
 pub struct BashAnalysis {
