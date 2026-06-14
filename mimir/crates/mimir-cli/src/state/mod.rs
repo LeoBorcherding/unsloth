@@ -2,14 +2,17 @@ mod app_state;
 mod conversation;
 mod plan;
 mod session_event;
+mod stats_state;
 mod todo;
+mod transcript_state;
+mod view_state;
 
 pub mod overlay;
 pub mod prompt;
 pub(crate) mod scroll;
 pub(crate) mod selection;
 
-pub use app_state::{AppState, TranscriptExpansion};
+pub use app_state::AppState;
 pub use conversation::{BashTranscript, ToolCall, ToolStatus, Turn, TurnPart, TurnRole};
 pub use overlay::{
     CodebaseOverlay, CodebaseOverlayItem, LoginConnectionOption, LoginField, LoginOverlay,
@@ -17,4 +20,7 @@ pub use overlay::{
 };
 pub use plan::{InputMode, PlanAction, PlanActionChooser, PlanLiveState, PlanState};
 pub use prompt::PromptEditor;
+pub use stats_state::StatsState;
 pub use todo::TodoState;
+pub use transcript_state::{TranscriptExpansion, TranscriptState};
+pub use view_state::ViewState;

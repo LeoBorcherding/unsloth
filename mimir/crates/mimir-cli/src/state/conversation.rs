@@ -277,10 +277,24 @@ pub(crate) fn find_tool_mut<'a>(
     id: &str,
     name: &str,
 ) -> Option<&'a mut ToolCall> {
+    find_tool_matching_mut(parts, |tool| {
+        tool.id == id || (tool.id.is_empty() && tool.name == name)
+    })
+}
+
+pub(crate) fn find_tool_by_id_mut<'a>(
+    parts: &'a mut [TurnPart],
+    id: &str,
+) -> Option<&'a mut ToolCall> {
+    find_tool_matching_mut(parts, |tool| tool.id == id)
+}
+
+fn find_tool_matching_mut(
+    parts: &mut [TurnPart],
+    matches_tool: impl Fn(&ToolCall) -> bool,
+) -> Option<&mut ToolCall> {
     parts.iter_mut().rev().find_map(|part| match part {
-        TurnPart::Tool(tool) if tool.id == id || (tool.id.is_empty() && tool.name == name) => {
-            Some(tool)
-        }
+        TurnPart::Tool(tool) if matches_tool(tool) => Some(tool),
         TurnPart::Text(_)
         | TurnPart::Thinking(_)
         | TurnPart::Tool(_)
