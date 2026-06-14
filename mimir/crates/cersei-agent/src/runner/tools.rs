@@ -1135,46 +1135,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn model_plan_mode_exit_plan_mode_is_denied_before_hooks() {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let agent = Agent::builder()
-            .provider(NoopProvider)
-            .tool(cersei_tools::plan_mode::ExitPlanModeTool)
-            .hook(CountingHook {
-                calls: Arc::clone(&calls),
-                action: HookAction::Continue,
-            })
-            .session_id("plan-session")
-            .auto_compact(false)
-            .build_sync()
-            .expect("agent should build");
-        agent.set_mode(crate::SessionMode::Plan);
-        let state = tool_state(&agent);
-        let blocks = vec![(
-            "tool-1".to_string(),
-            cersei_tools::tool_names::EXIT_PLAN_MODE.to_string(),
-            json!({}),
-        )];
-
-        let results = run_tools_parallel(
-            &agent,
-            &state.tool_ctx,
-            &blocks,
-            1,
-            0.0,
-            1,
-            ToolInvocationOrigin::Model,
-        )
-        .await;
-
-        assert_eq!(calls.load(Ordering::SeqCst), 0);
-        assert_eq!(results.len(), 1);
-        assert!(results[0].3.is_error);
-        assert!(results[0].3.content.contains("not visible in Plan mode"));
-        assert_eq!(agent.mode(), crate::SessionMode::Plan);
-    }
-
-    #[tokio::test]
     async fn model_codebase_mode_rechecks_bash_after_hook_input_modification() {
         let calls = Arc::new(AtomicUsize::new(0));
         let tool_runtime = cersei_tools::ToolRuntimeState::new();

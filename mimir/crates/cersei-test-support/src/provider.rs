@@ -22,22 +22,17 @@
 //!
 //! ```no_run
 //! use cersei_test_support::provider::{ScriptedProvider, ScriptedTurn};
-//! use cersei_test_support::build_plan_agent;
-//! use std::sync::Arc;
 //!
 //! # async fn run() {
 //! let provider = ScriptedProvider::new("scripted", vec![
-//!     ScriptedTurn::todo_write("Plan it out"),
+//!     ScriptedTurn::todo_write("Plan it out").finish(),
 //!     ScriptedTurn::submit_plan_json(serde_json::json!({
 //!         "name": "Demo plan",
 //!         "proposal": [{ "title": "Requirements", "body": "..." }],
 //!         "delivery_plan": [{ "title": "Step 1", "body": "..." }],
-//!     })),
+//!     })).finish(),
 //! ]);
-//!
-//! let agent = build_plan_agent(Arc::new(provider.clone()));
-//! let _events = agent.run("plan it").await;
-//! assert_eq!(provider.requests().len(), 2);
+//! assert!(provider.requests().is_empty());
 //! # }
 //! ```
 
@@ -47,12 +42,9 @@ use async_trait::async_trait;
 use parking_lot::Mutex;
 use serde_json::Value;
 use tokio::sync::mpsc;
-use tokio_stream::StreamExt;
 
-use cersei_provider::{
-    CompletionRequest, CompletionStream, Provider, ProviderCapabilities, Result,
-};
-use cersei_types::{StopReason, StreamEvent, ToolDefinition, Usage};
+use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
+use cersei_types::{Result, StopReason, StreamEvent, ToolDefinition, Usage};
 
 /// A snapshot of a `CompletionRequest` recorded by the scripted provider.
 #[derive(Debug, Clone)]
@@ -75,7 +67,11 @@ impl RecordedRequest {
     /// request.
     #[must_use]
     pub fn tool_names(&self) -> Vec<&str> {
-        self.request.tools.iter().map(ToolDefinition::name_str).collect()
+        self.request
+            .tools
+            .iter()
+            .map(ToolDefinition::name_str)
+            .collect()
     }
 
     /// Returns the messages in the request, in order.
@@ -95,9 +91,10 @@ impl ToolDefinitionExt for ToolDefinition {
 }
 
 /// The stop reason emitted by a `ScriptedTurn`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ScriptedTurnStop {
     /// End of assistant turn (no tool use).
+    #[default]
     EndTurn,
     /// Max tokens reached.
     MaxTokens,
@@ -120,12 +117,6 @@ impl ScriptedTurnStop {
             Self::StopSequence => StopReason::StopSequence,
             Self::ContentFilter => StopReason::ContentFilter,
         }
-    }
-}
-
-impl Default for ScriptedTurnStop {
-    fn default() -> Self {
-        Self::EndTurn
     }
 }
 
@@ -187,6 +178,7 @@ impl ScriptedTurn {
     /// Build a turn that emits a `TodoWrite` tool call.
     #[must_use]
     pub fn todo_write(content: impl Into<String>) -> ScriptedTurnBuilder {
+        let content = content.into();
         Self::tool_use(
             cersei_tools::tool_names::TODO_WRITE,
             serde_json::json!({ "todos": [{ "content": content, "activeForm": content, "status": "in_progress" }] }),
@@ -205,7 +197,7 @@ impl ScriptedTurn {
     /// `PlanProposal`.
     #[must_use]
     pub fn submit_plan(proposal: cersei_types::PlanProposal) -> ScriptedTurnBuilder {
-        match serde_json::to_value(&proposal) {
+        match serde_json::to_value(proposal) {
             Ok(v) => Self::submit_plan_json(v),
             Err(_) => Self::submit_plan_json(serde_json::json!({})),
         }
@@ -237,24 +229,6 @@ impl ScriptedTurn {
         Self::tool_use(
             cersei_tools::tool_names::BASH,
             serde_json::json!({ "command": command.into() }),
-        )
-    }
-
-    /// Build a turn that emits an `EnterPlanMode` tool call.
-    #[must_use]
-    pub fn enter_plan_mode() -> ScriptedTurnBuilder {
-        Self::tool_use(
-            cersei_tools::tool_names::ENTER_PLAN_MODE,
-            serde_json::json!({}),
-        )
-    }
-
-    /// Build a turn that emits an `ExitPlanMode` tool call.
-    #[must_use]
-    pub fn exit_plan_mode(plan_markdown: impl Into<String>) -> ScriptedTurnBuilder {
-        Self::tool_use(
-            cersei_tools::tool_names::EXIT_PLAN_MODE,
-            serde_json::json!({ "plan": plan_markdown.into() }),
         )
     }
 
@@ -432,22 +406,16 @@ impl Provider for ScriptedProvider {
             }
         };
 
-        let (kind, stop) = match turn {
-            Some(ScriptedTurn(ScriptedTurnInner { kind, stop })) => (kind, stop),
-            None => {
-                *self.fallback_used.lock() = true;
-                (
-                    ScriptedTurnKind::Text {
-                        content: "stop".to_string(),
-                    },
-                    ScriptedTurnStop::EndTurn,
-                )
-            }
+        let Some(ScriptedTurn(ScriptedTurnInner { kind, stop })) = turn else {
+            *self.fallback_used.lock() = true;
+            return Ok(text_stream(&self.model, "stop", ScriptedTurnStop::EndTurn));
         };
 
         Ok(match kind {
             ScriptedTurnKind::Text { content } => text_stream(&self.model, &content, stop),
-            ScriptedTurnKind::ToolUse { name, input } => tool_use_stream(&self.model, &name, &input, stop),
+            ScriptedTurnKind::ToolUse { name, input } => {
+                tool_use_stream(&self.model, &name, &input, stop)
+            }
         })
     }
 }
@@ -567,9 +535,10 @@ pub async fn wait_for_idle(provider: Arc<ScriptedProvider>, max_extra_requests: 
 }
 
 /// Convenience: drain a `CompletionStream` into a `Vec<StreamEvent>`.
-pub async fn collect_stream(mut stream: CompletionStream) -> Vec<StreamEvent> {
+pub async fn collect_stream(stream: CompletionStream) -> Vec<StreamEvent> {
     let mut events = Vec::new();
-    while let Some(event) = stream.next().await {
+    let mut rx = stream.into_receiver();
+    while let Some(event) = rx.recv().await {
         events.push(event);
     }
     events

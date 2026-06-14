@@ -1457,8 +1457,6 @@ mod tests {
             .tool(cersei_tools::file_write::FileWriteTool)
             .tool(cersei_tools::file_edit::FileEditTool)
             .tool(cersei_tools::bash::BashTool)
-            .tool(cersei_tools::plan_mode::EnterPlanModeTool)
-            .tool(cersei_tools::plan_mode::ExitPlanModeTool)
             .tool(cersei_tools::todo_write::TodoWriteTool)
             .tool(cersei_tools::submit_plan::SubmitPlanTool)
             .max_turns(2)
@@ -1499,8 +1497,6 @@ mod tests {
         assert!(plan_tools.contains(&cersei_tools::tool_names::BASH));
         assert!(plan_tools.contains(&cersei_tools::tool_names::TODO_WRITE));
         assert!(plan_tools.contains(&cersei_tools::tool_names::SUBMIT_PLAN));
-        assert!(!plan_tools.contains(&cersei_tools::tool_names::ENTER_PLAN_MODE));
-        assert!(!plan_tools.contains(&cersei_tools::tool_names::EXIT_PLAN_MODE));
         assert!(!plan_tools.contains(&cersei_tools::tool_names::WRITE));
         assert!(!plan_tools.contains(&cersei_tools::tool_names::EDIT));
     }

@@ -109,9 +109,7 @@ impl ToolDisplayKind {
             | crate::tool_names::CODE_SEARCH
             | crate::tool_names::TOOL_SEARCH => Self::FileSearch,
             crate::tool_names::TODO_WRITE => Self::Todo,
-            crate::tool_names::SUBMIT_PLAN
-            | crate::tool_names::ENTER_PLAN_MODE
-            | crate::tool_names::EXIT_PLAN_MODE => Self::Plan,
+            crate::tool_names::SUBMIT_PLAN => Self::Plan,
             crate::tool_names::WEB_SEARCH
             | crate::tool_names::WEB_FETCH
             | crate::tool_names::EXA_SEARCH => Self::Web,

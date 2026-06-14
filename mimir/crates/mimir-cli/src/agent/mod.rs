@@ -328,7 +328,7 @@ mod tests {
     }
 
     #[test]
-    fn tools_include_skill_todo_submit_plan_without_plan_delegate() {
+    fn tools_include_skill_todo_and_submit_plan() {
         let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
         let tools = mimir_tools(&session);
 
@@ -342,16 +342,6 @@ mod tests {
             tools
                 .iter()
                 .any(|tool| tool.name() == cersei::tools::tool_names::SUBMIT_PLAN)
-        );
-        assert!(
-            !tools
-                .iter()
-                .any(|tool| tool.name() == cersei::tools::tool_names::ENTER_PLAN_MODE)
-        );
-        assert!(
-            !tools
-                .iter()
-                .any(|tool| tool.name() == cersei::tools::tool_names::EXIT_PLAN_MODE)
         );
     }
 

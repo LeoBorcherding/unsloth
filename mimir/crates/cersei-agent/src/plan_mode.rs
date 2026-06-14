@@ -79,13 +79,6 @@ impl PlanModeContract {
             return None;
         }
 
-        if request.tool_name == cersei_tools::tool_names::EXIT_PLAN_MODE {
-            return Some(
-                "ExitPlanMode cannot be used by the model while plan mode is active; submit a best-effort plan with explicit assumptions"
-                    .to_string(),
-            );
-        }
-
         if is_plan_execute_exception(request.tool_name.as_str()) {
             return None;
         }
@@ -143,12 +136,6 @@ impl PlanModeContract {
     }
 
     fn plan_tool_visible(tool: &dyn Tool) -> bool {
-        if matches!(
-            tool.name(),
-            cersei_tools::tool_names::ENTER_PLAN_MODE | cersei_tools::tool_names::EXIT_PLAN_MODE
-        ) {
-            return false;
-        }
         if tool.name() == cersei_tools::tool_names::BASH {
             return true;
         }
@@ -197,9 +184,7 @@ pub(crate) enum PlanModeStopAction {
 fn is_plan_execute_exception(name: &str) -> bool {
     matches!(
         name,
-        cersei_tools::tool_names::ENTER_PLAN_MODE
-            | cersei_tools::tool_names::TODO_WRITE
-            | cersei_tools::tool_names::SUBMIT_PLAN
+        cersei_tools::tool_names::TODO_WRITE | cersei_tools::tool_names::SUBMIT_PLAN
     )
 }
 
@@ -396,8 +381,6 @@ mod tests {
     #[test]
     fn plan_contract_filters_visible_tools_by_mode() {
         let contract = PlanModeContract::new();
-        let enter_plan_mode = cersei_tools::plan_mode::EnterPlanModeTool;
-        let exit_plan_mode = cersei_tools::plan_mode::ExitPlanModeTool;
         let bash = cersei_tools::bash::BashTool;
 
         assert!(contract.tool_visible(SessionMode::Build, &TestReadTool));
@@ -406,12 +389,10 @@ mod tests {
         assert!(contract.tool_visible(SessionMode::Plan, &TestPlanOnlyTool));
         assert!(contract.tool_visible(SessionMode::Plan, &bash));
         assert!(!contract.tool_visible(SessionMode::Plan, &TestWriteTool));
-        assert!(!contract.tool_visible(SessionMode::Plan, &enter_plan_mode));
-        assert!(!contract.tool_visible(SessionMode::Plan, &exit_plan_mode));
     }
 
     #[test]
-    fn plan_contract_denies_model_write_and_exit_but_allows_plan_submit() {
+    fn plan_contract_denies_model_write_but_allows_plan_submit() {
         let ctx = plan_mode_ctx();
         let contract = PlanModeContract::new();
 
@@ -431,17 +412,6 @@ mod tests {
                 .model_tool_denial(
                     &ctx,
                     &permission_request_for("TestWrite", PermissionLevel::Write),
-                )
-                .is_some()
-        );
-        assert!(
-            contract
-                .model_tool_denial(
-                    &ctx,
-                    &permission_request_for(
-                        cersei_tools::tool_names::EXIT_PLAN_MODE,
-                        PermissionLevel::None,
-                    ),
                 )
                 .is_some()
         );

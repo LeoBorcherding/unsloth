@@ -72,14 +72,14 @@ async fn run() {
 
         check!(
             &format!("all() returns {} tools", all.len()),
-            all.len() == 34
+            all.len() == 32
         );
         check!(&format!("filesystem() = {} tools", fs.len()), fs.len() == 8);
         check!(&format!("shell() = {} tools", sh.len()), sh.len() == 2);
         check!(&format!("web() = {} tools", web.len()), web.len() == 3);
         check!(
             &format!("planning() = {} tools", plan.len()),
-            plan.len() == 4
+            plan.len() == 2
         );
         check!(
             &format!("scheduling() = {} tools", sched.len()),
@@ -258,17 +258,15 @@ async fn run() {
     println!("  ─────────────────");
     {
         cersei_tools::plan_mode::set_plan_mode(&ctx.tool_runtime, &ctx.session_id, false);
-        let enter = cersei_tools::plan_mode::EnterPlanModeTool;
-        enter.execute(serde_json::json!({}), &ctx).await;
+        cersei_tools::plan_mode::set_plan_mode(&ctx.tool_runtime, &ctx.session_id, true);
         check!(
-            "EnterPlanMode sets flag",
+            "plan mode helper sets flag",
             cersei_tools::plan_mode::is_plan_mode(&ctx.tool_runtime, &ctx.session_id)
         );
 
-        let exit = cersei_tools::plan_mode::ExitPlanModeTool;
-        exit.execute(serde_json::json!({}), &ctx).await;
+        cersei_tools::plan_mode::set_plan_mode(&ctx.tool_runtime, &ctx.session_id, false);
         check!(
-            "ExitPlanMode clears flag",
+            "plan mode helper clears flag",
             !cersei_tools::plan_mode::is_plan_mode(&ctx.tool_runtime, &ctx.session_id)
         );
 

@@ -45,10 +45,14 @@ pub fn tool_context_with_session(
 /// Build a `ToolContext` whose working directory is a freshly created
 /// temporary directory. The directory is deleted when the returned
 /// `TempDir` is dropped.
+///
+/// # Panics
+///
+/// Panics if the temporary directory cannot be created.
 #[must_use]
 pub fn tool_context_temp() -> (ToolContext, tempfile::TempDir) {
     let dir = tempfile::tempdir().expect("failed to create tempdir");
-    let ctx = tool_context(dir.path().to_path_buf());
+    let ctx = tool_context(dir.path());
     (ctx, dir)
 }
 

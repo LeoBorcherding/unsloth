@@ -471,7 +471,6 @@ mod tests {
     use async_trait::async_trait;
     use cersei_provider::{CompletionStream, Provider, ProviderCapabilities};
     use cersei_types::{StopReason, StreamEvent, Usage};
-    use serde_json::json;
     use std::sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -518,7 +517,7 @@ mod tests {
 
     #[async_trait]
     impl Provider for NoopProvider {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "noop"
         }
 
@@ -539,7 +538,7 @@ mod tests {
 
     #[async_trait]
     impl Provider for CompactingProvider {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "compacting"
         }
 
@@ -661,22 +660,14 @@ mod tests {
         let system = request.system.as_deref().unwrap_or_default();
 
         assert!(!has_tool(&request, cersei_tools::tool_names::SUBMIT_PLAN));
-        assert!(has_tool(
-            &request,
-            cersei_tools::tool_names::ENTER_PLAN_MODE
-        ));
         assert!(!system.contains("<plan_mode_instructions>"));
         assert!(!system.contains("call SubmitPlan"));
     }
 
-    #[tokio::test]
-    async fn entered_plan_mode_request_includes_submit_plan_and_plan_instructions() {
+    #[test]
+    fn plan_session_request_includes_submit_plan_and_plan_instructions() {
         let agent = planning_agent();
-        let result = agent
-            .execute_tool_once(cersei_tools::tool_names::ENTER_PLAN_MODE, json!({}))
-            .await
-            .expect("EnterPlanMode should execute");
-        assert!(!result.is_error);
+        agent.set_mode(crate::SessionMode::Plan);
 
         let request = request_for(&agent);
         let system = request
@@ -686,14 +677,6 @@ mod tests {
 
         assert!(has_tool(&request, cersei_tools::tool_names::SUBMIT_PLAN));
         assert!(has_tool(&request, cersei_tools::tool_names::TODO_WRITE));
-        assert!(!has_tool(
-            &request,
-            cersei_tools::tool_names::ENTER_PLAN_MODE
-        ));
-        assert!(!has_tool(
-            &request,
-            cersei_tools::tool_names::EXIT_PLAN_MODE
-        ));
         assert!(system.contains("<plan_mode_instructions>"));
         assert!(system.contains("call SubmitPlan"));
         assert!(system.contains("SubmitPlan requirements"));
