@@ -1,5 +1,6 @@
 //! Agent runner: the core agentic loop.
 
+mod benchmark;
 mod guidance;
 mod history;
 mod request;
