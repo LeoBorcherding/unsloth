@@ -1,22 +1,27 @@
-use cersei::events::ToolResultCompaction;
-use cersei::tools::{ToolDisplayKind, ToolOutputProfile};
 use ratatui::text::Line;
 
-use crate::state::{ToolCall, ToolStatus};
+use crate::state::ToolCall;
+
+#[cfg(test)]
+use crate::state::ToolStatus;
 
 #[cfg(test)]
 use super::super::theme;
 
+mod metadata;
 mod output;
 mod presentation;
 mod render;
+mod visibility;
 
+use metadata::tool_display_kind;
 use output::display_text;
 use presentation::tool_presentation;
 use render::{
     tool_clipped_line, tool_footer_line, tool_header_lines, tool_lead_lines, tool_output_lines,
     tool_truncation_line,
 };
+use visibility::model_visibility_notes;
 
 #[cfg(test)]
 use output::{FULL_MAX_CHARS, PREVIEW_MAX_CHARS};
@@ -25,15 +30,6 @@ use output::{FULL_MAX_CHARS, PREVIEW_MAX_CHARS};
 pub(super) enum ToolOutputMode {
     Preview,
     Full,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct FileReadView<'a> {
-    path: &'a str,
-    start_line: Option<u64>,
-    end_line: Option<u64>,
-    total_lines: Option<u64>,
-    requested_limit: Option<u64>,
 }
 
 pub(super) fn tool_lines(
@@ -69,131 +65,12 @@ pub(super) fn tool_lines(
     lines
 }
 
-fn model_visibility_notes(tool: &ToolCall, kind: ToolDisplayKind) -> Vec<String> {
-    let mut notes = Vec::new();
-    if kind == ToolDisplayKind::FileOpen && tool.status != ToolStatus::Error {
-        notes.extend(file_read_visibility_notes(tool));
-    }
-    notes.extend(tool.model_compactions.iter().map(compaction_note));
-    notes
-}
-
-fn file_read_visibility_notes(tool: &ToolCall) -> Vec<String> {
-    let Some(view) = file_read_view(tool) else {
-        return Vec::new();
-    };
-    let Some(start) = view.start_line else {
-        return Vec::new();
-    };
-    let Some(end) = view.end_line else {
-        return Vec::new();
-    };
-
-    let mut notes = vec![match view.total_lines {
-        Some(total) => format!(
-            "read returned: lines {}-{} of {}",
-            format_count(start),
-            format_count(end),
-            format_count(total)
-        ),
-        None => format!(
-            "read returned: lines {}-{}",
-            format_count(start),
-            format_count(end)
-        ),
-    }];
-
-    if view.requested_limit != Some(0)
-        && let Some(total) = view.total_lines
-        && end < total
-    {
-        notes.push(format!("read more: use offset={end} to continue"));
-    }
-    notes
-}
-
-fn compaction_note(compaction: &ToolResultCompaction) -> String {
-    format!(
-        "sent compacted: {} -> {} before model",
-        compact_bytes(compaction.original_bytes),
-        compact_bytes(compaction.compacted_bytes)
-    )
-}
-
-fn compact_bytes(bytes: u64) -> String {
-    if bytes >= 1_000_000 {
-        return compact_decimal(bytes, 1_000_000, "MB");
-    }
-    if bytes >= 1_000 {
-        return compact_decimal(bytes, 1_000, "KB");
-    }
-    format!("{bytes}B")
-}
-
-fn compact_decimal(value: u64, unit: u64, suffix: &str) -> String {
-    let whole = value / unit;
-    let tenth = (value % unit) / (unit / 10);
-    if tenth == 0 {
-        format!("{whole}{suffix}")
-    } else {
-        format!("{whole}.{tenth}{suffix}")
-    }
-}
-
-fn format_count(value: u64) -> String {
-    let digits = value.to_string();
-    let mut formatted = String::new();
-    for (index, ch) in digits.chars().rev().enumerate() {
-        if index > 0 && index % 3 == 0 {
-            formatted.push(',');
-        }
-        formatted.push(ch);
-    }
-    formatted.chars().rev().collect()
-}
-
-fn tool_display_kind(tool: &ToolCall) -> ToolDisplayKind {
-    tool.presentation.display_kind
-}
-
-fn file_read_view(tool: &ToolCall) -> Option<FileReadView<'_>> {
-    match tool.output_profile.as_ref()? {
-        ToolOutputProfile::FileRead {
-            path,
-            start_line,
-            end_line,
-            total_lines,
-            requested_limit,
-            ..
-        } => Some(FileReadView {
-            path,
-            start_line: *start_line,
-            end_line: *end_line,
-            total_lines: *total_lines,
-            requested_limit: *requested_limit,
-        }),
-        ToolOutputProfile::Generic | ToolOutputProfile::Retrieval(_) => None,
-    }
-}
-
-fn is_apply_patch_tool(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "applypatch" | "apply_patch"
-    )
-}
-
-fn tool_path(tool: &ToolCall) -> Option<&str> {
-    tool.input
-        .path
-        .as_deref()
-        .or_else(|| (!tool.input.summary.is_empty()).then_some(tool.input.summary.as_str()))
-}
-
 #[cfg(test)]
 mod tests {
-    use cersei::events::ToolResultCompactionStage;
-    use cersei::tools::{ToolDisplayKind, ToolPresentation as SdkToolPresentation};
+    use cersei::events::{ToolResultCompaction, ToolResultCompactionStage};
+    use cersei::tools::{
+        ToolDisplayKind, ToolOutputProfile, ToolPresentation as SdkToolPresentation,
+    };
     use serde_json::json;
 
     use super::*;

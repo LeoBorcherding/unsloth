@@ -5,7 +5,7 @@ use cersei::tools::todo_write::{TodoItem, TodoStatus};
 use crate::state::{ToolCall, ToolStatus};
 
 use super::super::formatting::{normalize_tool_output_line, parse_numbered_line};
-use super::{file_read_view, format_count, is_apply_patch_tool, tool_path};
+use super::metadata::{file_read_view, format_count, is_apply_patch_tool, tool_path};
 
 pub(super) struct ToolHeading {
     pub(super) title: String,

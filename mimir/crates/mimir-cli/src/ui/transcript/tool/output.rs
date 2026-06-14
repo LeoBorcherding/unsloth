@@ -3,7 +3,8 @@ use cersei::tools::todo_write::TodoStatus;
 
 use crate::state::{ToolCall, ToolStatus};
 
-use super::{ToolOutputMode, is_apply_patch_tool};
+use super::ToolOutputMode;
+use super::metadata::is_apply_patch_tool;
 
 // The normal transcript must stay compact; full transcript mode can be large,
 // but still needs a hard cap so pathological tool output does not stall draws.

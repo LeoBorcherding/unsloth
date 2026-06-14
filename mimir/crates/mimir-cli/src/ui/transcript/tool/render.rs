@@ -21,8 +21,8 @@ use super::super::formatting::{
     looks_like_unified_diff, normalize_tool_output_line, parse_numbered_line,
     tool_body_continuation_indent,
 };
+use super::metadata::tool_path;
 use super::presentation::ToolHeading;
-use super::tool_path;
 
 const ASSISTANT_CONTINUATION_MARKER: &str = "  ";
 const TOOL_HEADER_PREFIX: &str = "● ";
