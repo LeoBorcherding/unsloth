@@ -1,6 +1,7 @@
 mod app_state;
 mod conversation;
 mod plan;
+mod session_event;
 mod todo;
 
 pub mod overlay;

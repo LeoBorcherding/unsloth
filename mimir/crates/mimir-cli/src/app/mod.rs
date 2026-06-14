@@ -233,19 +233,14 @@ impl App {
 
     fn handle_agent_event(&mut self, event: Option<SessionEvent>) {
         if let Some(event) = event {
-            let completed = event.is_complete();
-            let todo_updated = event.updates_todos();
-            let submitted_plan = event
-                .plan_proposal()
-                .map(|(session_id, plan)| (session_id.to_string(), plan.clone()));
-            self.state.apply_session_event(event);
-            if let Some((session_id, plan)) = submitted_plan {
-                self.handle_plan_proposal(&session_id, &plan);
+            let applied = self.state.apply_session_event(event);
+            if let Some(plan_proposal) = applied.plan_proposal {
+                self.handle_plan_proposal(&plan_proposal.session_id, &plan_proposal.plan);
             }
-            if todo_updated {
+            if applied.todos_changed {
                 self.refresh_todos_from_session();
             }
-            if completed {
+            if applied.completed {
                 self.handle_assistant_completion();
             }
         } else if self.state.view.is_streaming {

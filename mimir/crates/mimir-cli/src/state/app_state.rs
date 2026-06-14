@@ -1,8 +1,6 @@
 use std::time::{Duration, Instant};
 
-use cersei::events::{
-    ContextCompactionResult, ContextSnapshot, SessionEvent, ToolResultCompaction,
-};
+use cersei::events::{ContextCompactionResult, ContextSnapshot, ToolResultCompaction};
 use cersei::prelude::Message;
 use cersei::tools::ToolPresentation;
 use ratatui::layout::Rect;
@@ -213,67 +211,6 @@ impl AppState {
     pub fn set_todos(&mut self, todos: Vec<cersei::tools::todo_write::TodoItem>) {
         self.todos.set_items(todos);
         self.view.dirty = true;
-    }
-
-    pub(crate) fn apply_session_event(&mut self, event: SessionEvent) {
-        match event {
-            SessionEvent::TextDelta(text) => self.push_text_delta(&text),
-            SessionEvent::ThinkingDelta(text) => self.push_thinking_delta(&text),
-            SessionEvent::ToolStarted {
-                name,
-                id,
-                input,
-                presentation,
-            } => {
-                self.start_tool(id, name, &input, presentation);
-            }
-            SessionEvent::ToolFinished {
-                name,
-                id,
-                result,
-                is_error,
-                details,
-                presentation,
-                duration,
-            } => self.finish_tool(
-                &id,
-                &name,
-                &result,
-                is_error,
-                &details,
-                presentation,
-                Some(duration),
-            ),
-            SessionEvent::ToolResultCompacted(compaction) => {
-                self.apply_tool_result_compaction(compaction);
-            }
-            SessionEvent::Status(status) => self.set_status(status),
-            SessionEvent::CumulativeUsage {
-                cumulative_cost,
-                input_tokens,
-                output_tokens,
-                ..
-            } => self.update_cumulative_usage(input_tokens, output_tokens, cumulative_cost),
-            SessionEvent::TurnComplete { usage, .. } => {
-                self.update_last_turn_usage(usage.input_tokens, usage.output_tokens);
-            }
-            SessionEvent::ContextSnapshot(snapshot) => self.update_context_snapshot(&snapshot),
-            SessionEvent::ContextCompactionStarted(_) => self.begin_context_compaction(),
-            SessionEvent::ContextCompactionFinished(result) => {
-                self.finish_context_compaction(result);
-            }
-            SessionEvent::Error(message) => self.fail_stream(message),
-            SessionEvent::Complete(_) => self.commit_assistant(),
-            SessionEvent::PlanSubmitted { .. }
-            | SessionEvent::PlanUpdated { .. }
-            | SessionEvent::PlanModeNudged(_)
-            | SessionEvent::TurnStart { .. }
-            | SessionEvent::ModelRequestStart { .. }
-            | SessionEvent::ModelResponseStart { .. }
-            | SessionEvent::TokenWarning { .. }
-            | SessionEvent::SessionLoaded { .. }
-            | SessionEvent::SessionSaved { .. } => {}
-        }
     }
 
     pub fn push_user(&mut self, content: impl Into<String>) {
@@ -850,9 +787,8 @@ fn bounded_count(count: usize) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cersei::events::ContextCompactionStart;
     use cersei::prelude::ContentBlock;
-    use cersei::types::{StopReason, ToolResultContent, Usage};
+    use cersei::types::ToolResultContent;
 
     fn tool_part(part: &TurnPart) -> &ToolCall {
         match part {
@@ -877,111 +813,6 @@ mod tests {
         assert_eq!(state.transcript.turns.len(), 1);
         assert_eq!(state.transcript.turns[0].role, TurnRole::User);
         assert_eq!(state.transcript.turns[0].text_content(), "hello");
-    }
-
-    #[test]
-    fn agent_text_delta_starts_streaming() {
-        let mut state = AppState::new();
-
-        state.apply_session_event(SessionEvent::TextDelta("hello".to_string()));
-
-        assert!(state.view.is_streaming);
-        assert_eq!(
-            state.transcript.streaming_parts,
-            vec![TurnPart::Text("hello".to_string())]
-        );
-        assert_eq!(state.view.status, "Streaming");
-    }
-
-    #[test]
-    fn usage_events_keep_cumulative_and_last_turn_separate() {
-        let mut state = AppState::new();
-
-        state.apply_session_event(SessionEvent::CumulativeUsage {
-            turn_cost: 0.4,
-            cumulative_cost: 1.2,
-            input_tokens: 104_000,
-            output_tokens: 3_300,
-        });
-        state.apply_session_event(SessionEvent::TurnComplete {
-            turn: 3,
-            stop_reason: StopReason::EndTurn,
-            usage: Usage {
-                input_tokens: 15_700,
-                output_tokens: 1_800,
-                total_tokens: 17_500,
-                cost_usd: None,
-                provider_usage: serde_json::Value::Null,
-            },
-        });
-
-        assert_eq!(state.stats.cumulative_input_tokens, 104_000);
-        assert_eq!(state.stats.cumulative_output_tokens, 3_300);
-        assert_eq!(state.stats.last_input_tokens, 15_700);
-        assert_eq!(state.stats.last_output_tokens, 1_800);
-        assert!((state.stats.cost_usd - 1.2).abs() < f64::EPSILON);
-    }
-
-    #[test]
-    fn context_snapshot_updates_footer_stats() {
-        let mut state = AppState::new();
-
-        state.apply_session_event(SessionEvent::ContextSnapshot(ContextSnapshot {
-            turn: 2,
-            message_count: 11,
-            token_estimate: 15_700,
-            context_window: 200_000,
-            tool_result_chars: 49_800,
-            tool_result_budget: 50_000,
-            compression_level: "off".to_string(),
-            tool_results_by_tool: Vec::new(),
-        }));
-
-        assert_eq!(state.stats.context_token_estimate, 15_700);
-        assert_eq!(state.stats.context_message_count, 11);
-        assert_eq!(state.stats.context_window, 200_000);
-        assert_eq!(state.stats.tool_result_chars, 49_800);
-        assert_eq!(state.stats.tool_result_budget, 50_000);
-        assert_eq!(state.stats.compression_level, "off");
-    }
-
-    #[test]
-    fn compaction_events_show_activity_and_insert_notice() {
-        let mut state = AppState::new();
-
-        state.push_text_delta("answer before compaction");
-        state.apply_session_event(SessionEvent::ContextCompactionStarted(
-            ContextCompactionStart {
-                turn: 2,
-                tokens_before: 233_509,
-                messages_before: 44,
-            },
-        ));
-
-        assert!(state.view.is_streaming);
-        assert!(state.view.compacting_context);
-        assert_eq!(state.view.status, "Compacting context");
-
-        state.apply_session_event(SessionEvent::ContextCompactionFinished(
-            ContextCompactionResult {
-                turn: 2,
-                tokens_before: 233_509,
-                tokens_after: 21_004,
-                messages_before: 44,
-                messages_after: 11,
-                strategy: cersei::events::ContextCompactionStrategy::LlmSummary,
-                summary: "Kept the important context.".to_string(),
-            },
-        ));
-
-        assert!(state.view.is_streaming);
-        assert!(!state.view.compacting_context);
-        assert_eq!(state.transcript.turns.len(), 2);
-        assert_eq!(state.transcript.turns[0].role, TurnRole::Assistant);
-        assert!(matches!(
-            state.transcript.turns[1].parts[0],
-            TurnPart::Compaction(_)
-        ));
     }
 
     #[test]
@@ -1030,76 +861,6 @@ mod tests {
         assert_eq!(tool.status, ToolStatus::Done);
         assert_eq!(tool.duration_ms, Some(12));
         assert_eq!(tool.output_full(), Some("done"));
-    }
-
-    #[test]
-    fn tool_result_compaction_attaches_to_streaming_tool_by_id() {
-        let mut state = AppState::new();
-        state.start_tool(
-            "tool-1",
-            "Read",
-            &serde_json::json!({ "file_path": "src/main.rs" }),
-            ToolPresentation::default(),
-        );
-
-        state.apply_session_event(SessionEvent::ToolResultCompacted(
-            ToolResultCompaction::new(
-                cersei::events::ToolResultCompactionStage::PreContextCap,
-                "Read",
-                12_000,
-                1_200,
-                "generic-line-cap",
-                "file_read",
-            )
-            .with_tool_call_id("tool-1"),
-        ));
-
-        let tool = tool_part(&state.transcript.streaming_parts[0]);
-        assert_eq!(tool.model_compactions.len(), 1);
-        assert_eq!(
-            tool.model_compactions[0].tool_call_id.as_deref(),
-            Some("tool-1")
-        );
-    }
-
-    #[test]
-    fn tool_result_compaction_attaches_to_committed_tool_by_id() {
-        let mut state = AppState::new();
-        state.start_tool(
-            "tool-1",
-            "Read",
-            &serde_json::json!({ "file_path": "src/main.rs" }),
-            ToolPresentation::default(),
-        );
-        state.finish_tool(
-            "tool-1",
-            "Read",
-            "1  fn main() {}",
-            false,
-            &serde_json::Value::Null,
-            ToolPresentation::default(),
-            None,
-        );
-        state.commit_assistant();
-
-        state.apply_session_event(SessionEvent::ToolResultCompacted(
-            ToolResultCompaction::new(
-                cersei::events::ToolResultCompactionStage::Budget,
-                "Read",
-                12_000,
-                1_200,
-                "structured-budget-profile",
-                "file_read",
-            )
-            .with_tool_call_id("tool-1"),
-        ));
-
-        let tool = tool_part(&state.transcript.turns[0].parts[0]);
-        assert_eq!(tool.model_compactions.len(), 1);
-        assert_eq!(
-            tool.model_compactions[0].stage,
-            cersei::events::ToolResultCompactionStage::Budget
-        );
     }
 
     #[test]
