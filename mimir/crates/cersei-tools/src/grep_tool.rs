@@ -83,7 +83,19 @@ impl Tool for GrepTool {
                             format!("{}:{}:{}", m.file.display(), m.line_number, m.line_content)
                         })
                         .collect();
-                    ToolResult::success(output.join("\n"))
+                    let summary = format!(
+                        "Grep: pattern=\"{}\"; {} matches; search path: {}",
+                        input.pattern,
+                        matches.len(),
+                        search_path.display()
+                    );
+                    ToolResult::success(format!("{summary}\n{}", output.join("\n")))
+                        .with_output_profile(grep_output_profile(
+                            &input.pattern,
+                            requested_path,
+                            &ctx.working_dir,
+                            &matches,
+                        ))
                 }
             }
             Err(e) => ToolResult::error(format!(
@@ -93,6 +105,46 @@ impl Tool for GrepTool {
             )),
         }
     }
+}
+
+fn grep_output_profile(
+    pattern: &str,
+    requested_path: &str,
+    working_dir: &std::path::Path,
+    matches: &[psearch::SearchMatch],
+) -> ToolOutputProfile {
+    let anchors = matches
+        .iter()
+        .map(|search_match| {
+            let line = u64::try_from(search_match.line_number).ok();
+            RetrievalAnchor {
+                label: Some(format!(
+                    "{}:{}",
+                    display_path_hint(&search_match.file, working_dir),
+                    search_match.line_number
+                )),
+                read_path: Some(display_path_hint(&search_match.file, working_dir)),
+                start_line: line,
+                end_line: line,
+                open_handle: None,
+            }
+        })
+        .collect();
+
+    ToolOutputProfile::Retrieval(RetrievalProfile {
+        kind: RetrievalKind::Search,
+        subject: format!("pattern=\"{pattern}\"; path=\"{requested_path}\""),
+        total: Some(matches.len() as u64),
+        shown: Some(matches.len() as u64),
+        anchors,
+    })
+}
+
+fn display_path_hint(path: &std::path::Path, working_dir: &std::path::Path) -> String {
+    path.strip_prefix(working_dir)
+        .unwrap_or(path)
+        .display()
+        .to_string()
 }
 
 #[cfg(test)]
@@ -157,7 +209,17 @@ mod tests {
             .await;
 
         assert!(!result.is_error);
+        assert!(result.content.contains("Grep: pattern=\"^pub\""));
         assert!(result.content.contains("lib.rs:1:pub struct Usage;"));
         assert!(!result.content.contains("No matches found"));
+        assert!(
+            result.details()["output_profile"]["anchors"][0]["read_path"]
+                .as_str()
+                .is_some_and(|path| path.ends_with("lib.rs"))
+        );
+        assert_eq!(
+            result.details()["output_profile"]["anchors"][0]["start_line"],
+            1
+        );
     }
 }

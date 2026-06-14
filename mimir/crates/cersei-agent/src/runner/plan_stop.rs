@@ -2,7 +2,7 @@ use tokio::sync::mpsc;
 
 use crate::{
     Agent, ToolCallRecord,
-    events::AgentEvent,
+    events::{AgentEvent, PlanModeNudgeEvent, PlanModeNudgeKind},
     plan_mode::{PlanModeContract, PlanModeStopAction},
 };
 
@@ -11,8 +11,14 @@ use super::{
     stop::{StopDecision, send_status},
 };
 
+// Counts repeated attempts to finish without SubmitPlan, not investigation/tool-use turns.
+// This prevents silent prose loops while leaving hard plans free to inspect more context.
+const MAX_PLAN_SUBMIT_NUDGES: u32 = 2;
+
 #[derive(Debug, Default)]
-pub(super) struct PlanStopState;
+pub(super) struct PlanStopState {
+    submit_nudges: u32,
+}
 
 impl PlanStopState {
     pub(super) async fn handle(
@@ -25,14 +31,19 @@ impl PlanStopState {
         match PlanModeContract::stop_action(agent, tool_calls)? {
             PlanModeStopAction::Break => Some(StopDecision::Break),
             PlanModeStopAction::Continue(nudge) => {
+                if self.submit_nudges >= MAX_PLAN_SUBMIT_NUDGES {
+                    send_plan_error(agent, event_tx, self.terminal_error()).await;
+                    return Some(StopDecision::Break);
+                }
+                self.submit_nudges = self.submit_nudges.saturating_add(1);
                 guidance.push_plan_nudge(nudge);
+                send_plan_nudge(agent, event_tx, self.submit_nudges).await;
                 send_status(agent, event_tx, nudge.status()).await;
                 Some(StopDecision::Continue)
             }
         }
     }
 
-    #[allow(clippy::unused_self)]
     pub(super) fn handle_after_tool_use(
         &mut self,
         agent: &Agent,
@@ -47,6 +58,31 @@ impl PlanStopState {
             }
         }
     }
+
+    fn terminal_error(&self) -> String {
+        format!(
+            "Plan Mode stopped without SubmitPlan after {} submit-plan nudges",
+            self.submit_nudges
+        )
+    }
+}
+
+async fn send_plan_nudge(agent: &Agent, event_tx: &mpsc::Sender<AgentEvent>, count: u32) {
+    let event = AgentEvent::PlanModeNudged(PlanModeNudgeEvent {
+        kind: PlanModeNudgeKind::SubmitPlan,
+        count,
+        max: MAX_PLAN_SUBMIT_NUDGES,
+    });
+    send_event(agent, event_tx, event).await;
+}
+
+async fn send_plan_error(agent: &Agent, event_tx: &mpsc::Sender<AgentEvent>, message: String) {
+    send_event(agent, event_tx, AgentEvent::Error(message)).await;
+}
+
+async fn send_event(agent: &Agent, event_tx: &mpsc::Sender<AgentEvent>, event: AgentEvent) {
+    let _ = event_tx.send(event.clone()).await;
+    agent.emit(&event);
 }
 
 #[cfg(test)]
@@ -112,7 +148,7 @@ mod tests {
     #[tokio::test]
     async fn plan_mode_nudges_submit_plan_on_model_stop_without_submit_plan() {
         let agent = plan_agent();
-        let mut state = PlanStopState;
+        let mut state = PlanStopState::default();
         let mut guidance = GuidanceQueue::new();
         let tool_calls = vec![tool_call(cersei_tools::tool_names::READ, false)];
         let (event_tx, _event_rx) = mpsc::channel(8);
@@ -126,7 +162,8 @@ mod tests {
             .drain_into_system(None)
             .expect("submit nudge should be queued");
         assert!(system.contains("SubmitPlan"));
-        assert!(system.contains("stopped without"));
+        assert!(system.contains("call SubmitPlan now"));
+        assert!(system.contains("Do not answer in prose"));
 
         let decision = state
             .handle(&agent, &tool_calls, &event_tx, &mut guidance)
@@ -142,7 +179,7 @@ mod tests {
     #[tokio::test]
     async fn plan_mode_breaks_after_successful_submit_plan() {
         let agent = plan_agent();
-        let mut state = PlanStopState;
+        let mut state = PlanStopState::default();
         let mut guidance = GuidanceQueue::new();
         let tool_calls = vec![tool_call(cersei_tools::tool_names::SUBMIT_PLAN, false)];
         let (event_tx, _event_rx) = mpsc::channel(8);
@@ -158,7 +195,7 @@ mod tests {
     #[test]
     fn plan_mode_breaks_after_successful_submit_plan_tool_use() {
         let agent = plan_agent();
-        let mut state = PlanStopState;
+        let mut state = PlanStopState::default();
         let mut guidance = GuidanceQueue::new();
         let tool_calls = vec![tool_call(cersei_tools::tool_names::SUBMIT_PLAN, false)];
 
@@ -170,7 +207,7 @@ mod tests {
     #[test]
     fn plan_mode_does_not_nudge_after_tool_activity() {
         let agent = plan_agent();
-        let mut state = PlanStopState;
+        let mut state = PlanStopState::default();
         let mut guidance = GuidanceQueue::new();
         let tool_calls = (0..30)
             .map(|_| tool_call(cersei_tools::tool_names::READ, false))

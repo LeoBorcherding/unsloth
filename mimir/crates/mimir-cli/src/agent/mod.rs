@@ -15,6 +15,8 @@ pub async fn build_agent(
     let provider = connection.build_provider()?;
     let model = connection.model();
     let memory = cersei::memory::JsonlMemory::with_cwd(session.dir.clone(), &session.cwd);
+    let tool_runtime = cersei::tools::ToolRuntimeState::new();
+    tool_runtime.set_codebase_mode(&session.id, session.codebase.enabled);
     let tools = mimir_tools(session);
     let system_prompt = build_system_prompt(model, session, &tools).await;
     let runtime_options = mimir_runtime_options(session);
@@ -28,6 +30,7 @@ pub async fn build_agent(
         .permission_policy(mimir_permission_policy())
         .working_dir(session.cwd.clone())
         .memory(memory)
+        .inherited_tool_runtime(tool_runtime)
         .session_id(session.id.clone());
 
     builder = runtime_options.apply_to(builder);
@@ -207,16 +210,18 @@ fn environment_section(model: &str) -> String {
 
 fn codebase_mode_section() -> String {
     concat!(
-        "Codebase Mode is enabled. Tool choice: concepts, symbols, routes, and feature flows -> CodebaseGraphSearch. ",
-        "Exact strings, config values, errors, and path-scoped text -> CodebaseTextSearch. ",
-        "Known source handle -> CodebaseOpen. Callers, callees, and data flow -> CodebaseTrace. Repository-wide map only -> CodebaseOverview; for focused feature/debug/planning tasks, start with search. ",
-        "If the exact file or symbol is already known, skip broad discovery. ",
+        "Codebase Mode is enabled. Start unfamiliar repository tracing with CodebaseGraphSearch for concepts, symbols, routes, and feature flows. ",
+        "Use CodebaseTextSearch for exact strings, config values, errors, and path-scoped text. ",
+        "Use CodebaseOpen with exact `open:` handles. Use CodebaseTrace only after search/open gives an exact qualified name or open handle. Use CodebaseOverview only for repository-wide orientation. ",
+        "If CodebaseTrace says a function is not found, run CodebaseGraphSearch with the recovery name_pattern and retry with a returned exact qualified name/open handle. ",
+        "After broad graph/text search, open or read a high-confidence anchor before broadening again when practical. ",
         "Copy returned `open:` or `read:` hints exactly; do not invent file paths or qualified names. ",
         "Grep, Glob, and CodeSearch are unavailable in this mode. ",
-        "In Plan mode, Bash is available only for read-only file/path inspection commands. ",
-        "Open or Read a returned anchor before issuing broader searches. ",
-        "After two broad searches, open or read one high-confidence result instead of broadening again. ",
-        "Always use Read before editing or when broader exact file context is required."
+        "Bash fallback is only for exact path-scoped inspection, bounded output, or verification commands; unscoped shell discovery is blocked. ",
+        "In Plan Mode, Bash is available only for read-only file/path inspection commands. ",
+        "Always use Read before editing or when broader exact file context is required. ",
+        "Final answers and plans must be grounded in observed code evidence; cite file paths, symbols, or source excerpts from tool output and mark uncertainty instead of inferring unobserved signatures. ",
+        "Answer directly; do not narrate that you are about to use tools or submit a plan."
     )
     .into()
 }
@@ -429,13 +434,17 @@ mod tests {
         assert!(codebase_prompt.contains("CodebaseGraphSearch"));
         assert!(codebase_prompt.contains("CodebaseTextSearch"));
         assert!(codebase_prompt.contains("concepts, symbols, routes"));
-        assert!(codebase_prompt.contains("Exact strings, config values, errors"));
+        assert!(codebase_prompt.contains("exact strings, config values, errors"));
         assert!(codebase_prompt.contains("do not invent file paths or qualified names"));
-        assert!(codebase_prompt.contains("If the exact file or symbol is already known"));
         assert!(codebase_prompt.contains("`open:` or `read:`"));
         assert!(codebase_prompt.contains("Grep, Glob, and CodeSearch are unavailable"));
+        assert!(codebase_prompt.contains("CodebaseTrace only after search/open"));
+        assert!(codebase_prompt.contains("recovery name_pattern"));
+        assert!(codebase_prompt.contains("observed code evidence"));
+        assert!(codebase_prompt.contains("Bash fallback is only for exact path-scoped inspection"));
+        assert!(codebase_prompt.contains("unscoped shell discovery is blocked"));
         assert!(codebase_prompt.contains("Bash is available only for read-only"));
-        assert!(codebase_prompt.contains("After two broad searches"));
         assert!(codebase_prompt.contains("Always use Read before editing"));
+        assert!(codebase_prompt.contains("Answer directly"));
     }
 }

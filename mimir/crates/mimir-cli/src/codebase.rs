@@ -126,6 +126,32 @@ pub async fn prepare(settings: &CodebaseSettings, cwd: &Path) -> CodebaseStatus 
     status
 }
 
+pub async fn prepare_mcp_manager(
+    settings: &CodebaseSettings,
+    cwd: &Path,
+) -> (CodebaseStatus, Result<Option<Arc<cersei::mcp::McpManager>>>) {
+    let mut status = prepare(settings, cwd).await;
+    if !settings.enabled {
+        return (status, Ok(None));
+    }
+
+    if let Some(error) = status.error.clone() {
+        return (status, Err(eyre!(error)));
+    }
+
+    match connect_sidecar().await {
+        Ok(manager) => {
+            status.sidecar = "connected".into();
+            (status, Ok(Some(manager)))
+        }
+        Err(error) => {
+            status.sidecar = "error".into();
+            status.error = Some(error.to_string());
+            (status, Err(error))
+        }
+    }
+}
+
 pub async fn connect_sidecar() -> Result<Arc<cersei::mcp::McpManager>> {
     let cache_dir = default_cache_dir();
     tokio::fs::create_dir_all(&cache_dir).await?;

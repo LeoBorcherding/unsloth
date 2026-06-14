@@ -20,10 +20,13 @@ const TRACE_SCHEMA: &str = "mimir.agent_trace.v1";
 const TEXT_PREVIEW_BYTES: usize = 4 * 1024;
 const TOOL_INPUT_PREVIEW_BYTES: usize = 4 * 1024;
 const TOOL_INPUT_FIELD_PREVIEW_BYTES: usize = 512;
+const TOOL_DETAILS_PREVIEW_BYTES: usize = 4 * 1024;
+const TOOL_DETAILS_ANCHOR_LIMIT: usize = 8;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentTraceSettings {
     pub enabled: bool,
+    pub dir: Option<PathBuf>,
 }
 
 impl AgentTraceSettings {
@@ -32,11 +35,15 @@ impl AgentTraceSettings {
             enabled: std::env::var(TRACE_ENV)
                 .ok()
                 .is_some_and(|value| trace_enabled_value(&value)),
+            dir: None,
         }
     }
 
     pub const fn disabled() -> Self {
-        Self { enabled: false }
+        Self {
+            enabled: false,
+            dir: None,
+        }
     }
 }
 
@@ -113,6 +120,10 @@ impl AgentTraceRecorder {
         self.record_internal("agent_rebuilt", &payload);
     }
 
+    pub fn record_run_complete(&self, payload: &Value) {
+        self.record_internal("run_complete", payload);
+    }
+
     fn record_internal(&self, event_name: &str, payload: &Value) {
         if let Ok(mut writer) = self.inner.lock() {
             let _ = writer.write_record(event_name, payload);
@@ -159,10 +170,10 @@ fn event_payload(event: &AgentEvent) -> (&'static str, Value) {
         AgentEvent::TextDelta(_) | AgentEvent::ThinkingDelta(_) => stream_event_payload(event),
         AgentEvent::ToolStart { .. }
         | AgentEvent::ToolEnd { .. }
-        | AgentEvent::ToolResultCompacted { .. } => tool_event_payload(event),
-        AgentEvent::PlanSubmitted { .. } | AgentEvent::PlanUpdated { .. } => {
-            plan_event_payload(event)
-        }
+        | AgentEvent::ToolResultCompacted(_) => tool_event_payload(event),
+        AgentEvent::PlanSubmitted { .. }
+        | AgentEvent::PlanUpdated { .. }
+        | AgentEvent::PlanModeNudged(_) => plan_event_payload(event),
         AgentEvent::TurnStart { .. }
         | AgentEvent::TurnComplete { .. }
         | AgentEvent::ModelRequestStart { .. }
@@ -212,24 +223,20 @@ fn tool_event_payload(event: &AgentEvent) -> (&'static str, Value) {
                 "is_error": is_error,
                 "duration_ms": duration.as_millis(),
                 "result": text_capture(result),
-                "details": details,
+                "details": tool_details_capture(details),
                 "otel_operation": "execute_tool",
             }),
         ),
-        AgentEvent::ToolResultCompacted {
-            name,
-            original_len,
-            compacted_len,
-            strategy,
-            profile_kind,
-        } => (
+        AgentEvent::ToolResultCompacted(compaction) => (
             "tool_result_compacted",
             json!({
-                "name": name,
-                "original_len": original_len,
-                "compacted_len": compacted_len,
-                "strategy": strategy,
-                "profile_kind": profile_kind,
+                "stage": compaction.stage.as_str(),
+                "tool_name": &compaction.tool_name,
+                "original_bytes": compaction.original_bytes,
+                "compacted_bytes": compaction.compacted_bytes,
+                "saved_bytes": compaction.original_bytes.saturating_sub(compaction.compacted_bytes),
+                "strategy": &compaction.strategy,
+                "profile_kind": &compaction.profile_kind,
             }),
         ),
         _ => ("unknown", Value::Null),
@@ -260,6 +267,14 @@ fn plan_event_payload(event: &AgentEvent) -> (&'static str, Value) {
                 "id": id,
                 "session_id": session_id,
                 "plan": plan,
+            }),
+        ),
+        AgentEvent::PlanModeNudged(nudge) => (
+            "plan_mode_nudged",
+            json!({
+                "kind": nudge.kind.as_str(),
+                "count": nudge.count,
+                "max": nudge.max,
             }),
         ),
         _ => ("unknown", Value::Null),
@@ -410,6 +425,115 @@ fn tool_input_capture(input: &Value) -> Value {
     })
 }
 
+fn tool_details_capture(details: &Value) -> Value {
+    let redacted = redact_value(details);
+    let rendered = serde_json::to_string(&redacted).unwrap_or_else(|_| "null".to_string());
+    let preview = text_preview(&rendered, TOOL_DETAILS_PREVIEW_BYTES);
+    let mut capture = Map::new();
+    capture.insert("bytes".to_string(), Value::from(rendered.len()));
+    capture.insert("preview".to_string(), Value::String(preview.clone()));
+    capture.insert(
+        "truncated".to_string(),
+        Value::Bool(preview.len() < rendered.len()),
+    );
+
+    if let Some(object) = redacted.as_object() {
+        copy_detail_fields(object, &mut capture);
+    }
+
+    Value::Object(capture)
+}
+
+fn copy_detail_fields(details: &Map<String, Value>, capture: &mut Map<String, Value>) {
+    const DETAIL_FIELDS: [&str; 15] = [
+        "source",
+        "mcp_tool",
+        "tool",
+        "format",
+        "project",
+        "total",
+        "shown",
+        "has_more",
+        "zero_result",
+        "anchor_count",
+        "path_filter",
+        "retry_policy",
+        "profile_kind",
+        "start_line",
+        "end_line",
+    ];
+
+    for field in DETAIL_FIELDS {
+        if let Some(value) = details.get(field) {
+            capture.insert(field.to_string(), value.clone());
+        }
+    }
+
+    if let Some(arguments) = details.get("arguments") {
+        capture.insert("arguments".to_string(), common_tool_input_fields(arguments));
+    }
+
+    if let Some(profile) = details.get("output_profile") {
+        capture.insert(
+            "output_profile".to_string(),
+            output_profile_capture(profile),
+        );
+    }
+}
+
+fn output_profile_capture(profile: &Value) -> Value {
+    let Some(object) = profile.as_object() else {
+        return profile.clone();
+    };
+
+    let mut capture = Map::new();
+    for field in ["kind", "profile", "shown", "subject", "total"] {
+        if let Some(value) = object.get(field) {
+            capture.insert(field.to_string(), value.clone());
+        }
+    }
+
+    if let Some(anchors) = object.get("anchors").and_then(Value::as_array) {
+        capture.insert("anchor_count".to_string(), Value::from(anchors.len()));
+        capture.insert(
+            "anchors".to_string(),
+            Value::Array(
+                anchors
+                    .iter()
+                    .take(TOOL_DETAILS_ANCHOR_LIMIT)
+                    .map(anchor_capture)
+                    .collect(),
+            ),
+        );
+        capture.insert(
+            "anchors_truncated".to_string(),
+            Value::Bool(anchors.len() > TOOL_DETAILS_ANCHOR_LIMIT),
+        );
+    }
+
+    Value::Object(capture)
+}
+
+fn anchor_capture(anchor: &Value) -> Value {
+    let Some(object) = anchor.as_object() else {
+        return anchor.clone();
+    };
+
+    let mut capture = Map::new();
+    for field in [
+        "label",
+        "read_path",
+        "open_handle",
+        "start_line",
+        "end_line",
+    ] {
+        if let Some(value) = object.get(field) {
+            capture.insert(field.to_string(), value.clone());
+        }
+    }
+    Value::Object(capture)
+}
+
 fn common_tool_input_fields(input: &Value) -> Value {
     const COMMON_FIELDS: [&str; 11] = [
         "command",
@@ -536,7 +660,10 @@ fn trace_enabled_value(value: &str) -> bool {
 mod tests {
     use std::time::Duration;
 
-    use cersei::events::ToolResultStats;
+    use cersei::events::{
+        PlanModeNudgeEvent, PlanModeNudgeKind, ToolResultCompaction, ToolResultCompactionStage,
+        ToolResultStats,
+    };
 
     use super::*;
 
@@ -584,6 +711,19 @@ mod tests {
         );
         record_read_tool_fixture(recorder);
         record_codebase_tool_fixture(recorder);
+        recorder.record(&AgentEvent::ToolResultCompacted(ToolResultCompaction::new(
+            ToolResultCompactionStage::PreContextCap,
+            "CodebaseTextSearch",
+            12_000,
+            1_200,
+            "structured-cap-profile",
+            "retrieval:search",
+        )));
+        recorder.record(&AgentEvent::PlanModeNudged(PlanModeNudgeEvent {
+            kind: PlanModeNudgeKind::SubmitPlan,
+            count: 1,
+            max: 2,
+        }));
         recorder.record(&AgentEvent::ContextSnapshot(ContextSnapshot {
             turn: 1,
             message_count: 4,
@@ -655,7 +795,7 @@ mod tests {
     }
 
     fn assert_trace_records(records: &[Value]) {
-        assert_eq!(records.len(), 7);
+        assert_eq!(records.len(), 9);
         assert_eq!(records[0]["event"], "trace_start");
         assert!(records[0]["payload"].get("codebase_enabled").is_none());
         assert_eq!(
@@ -708,8 +848,17 @@ mod tests {
         assert_eq!(records[5]["payload"]["details"]["mcp_tool"], "search_code");
         assert_eq!(records[5]["payload"]["details"]["zero_result"], true);
         assert_eq!(records[5]["payload"]["details"]["anchor_count"], 0);
+        assert_eq!(records[6]["event"], "tool_result_compacted");
+        assert_eq!(records[6]["payload"]["stage"], "pre_context_cap");
+        assert_eq!(records[6]["payload"]["tool_name"], "CodebaseTextSearch");
+        assert_eq!(records[6]["payload"]["original_bytes"], 12_000);
+        assert_eq!(records[6]["payload"]["compacted_bytes"], 1_200);
+        assert_eq!(records[6]["payload"]["saved_bytes"], 10_800);
+        assert_eq!(records[7]["event"], "plan_mode_nudged");
+        assert_eq!(records[7]["payload"]["kind"], "submit_plan");
+        assert_eq!(records[7]["payload"]["count"], 1);
         assert_eq!(
-            records[6]["payload"]["tool_results_by_tool"][0]["tool_name"],
+            records[8]["payload"]["tool_results_by_tool"][0]["tool_name"],
             "Read"
         );
     }
@@ -736,5 +885,74 @@ mod tests {
         assert!(preview.contains("[redacted]"));
         assert!(!preview.contains("sk-secret"));
         assert!(!preview.contains("secret-token"));
+    }
+
+    #[test]
+    fn tool_details_capture_preserves_metadata_without_dumping_full_profiles() {
+        let anchors = (0..12)
+            .map(|index| {
+                json!({
+                    "label": format!("symbol-{index}"),
+                    "read_path": format!("src/file_{index}.rs"),
+                    "open_handle": format!("crate::symbol_{index}"),
+                    "start_line": index + 1,
+                    "end_line": index + 3,
+                    "ignored": "large field"
+                })
+            })
+            .collect::<Vec<_>>();
+        let capture = tool_details_capture(&json!({
+            "source": "codebase_memory",
+            "mcp_tool": "search_graph",
+            "project": "home-alice-code-cersei",
+            "total": 12,
+            "shown": 12,
+            "has_more": false,
+            "arguments": {
+                "query": "tool output",
+                "api_key": "sk-secret"
+            },
+            "output_profile": {
+                "kind": "retrieval",
+                "profile": "search",
+                "shown": 12,
+                "total": 12,
+                "anchors": anchors,
+                "raw": "x".repeat(10_000)
+            }
+        }));
+
+        assert_eq!(capture["source"], "codebase_memory");
+        assert_eq!(capture["mcp_tool"], "search_graph");
+        assert_eq!(capture["project"], "home-alice-code-cersei");
+        assert_eq!(capture["total"], 12);
+        assert_eq!(capture["arguments"]["query"], "tool output");
+        assert!(capture["arguments"].get("api_key").is_none());
+
+        let profile = &capture["output_profile"];
+        assert_eq!(profile["kind"], "retrieval");
+        assert_eq!(profile["anchor_count"], 12);
+        assert_eq!(profile["anchors_truncated"], true);
+        assert_eq!(
+            profile["anchors"]
+                .as_array()
+                .expect("anchors should be captured")
+                .len(),
+            8
+        );
+        assert_eq!(profile["anchors"][0]["label"], "symbol-0");
+        assert!(profile["anchors"][0].get("ignored").is_none());
+        assert!(
+            capture["preview"]
+                .as_str()
+                .expect("preview should be text")
+                .contains("[redacted]")
+        );
+        assert!(
+            !capture["preview"]
+                .as_str()
+                .expect("preview should be text")
+                .contains("sk-secret")
+        );
     }
 }

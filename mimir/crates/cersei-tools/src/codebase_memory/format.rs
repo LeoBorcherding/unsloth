@@ -2,7 +2,9 @@ use super::{
     GET_ARCHITECTURE_TOOL, GET_CODE_SNIPPET_TOOL, SEARCH_CODE_TOOL, SEARCH_GRAPH_TOOL,
     TRACE_PATH_TOOL,
 };
-use crate::{RetrievalAnchor, RetrievalKind, RetrievalProfile, ToolOutputProfile, ToolResult};
+use crate::{
+    RetrievalAnchor, RetrievalKind, RetrievalProfile, ToolOutputProfile, ToolResult, tool_names,
+};
 use serde_json::{Map, Value, json};
 use std::path::Path;
 
@@ -36,8 +38,9 @@ pub(super) fn tool_result_from_output(
         return ToolResult::success(output).with_metadata(metadata);
     };
 
-    if let Some(message) = codebase_error_message(mcp_tool, &parsed) {
+    if let Some(message) = codebase_error_message(mcp_tool, &parsed, args) {
         set_metadata_field(&mut metadata, "format", json!("error"));
+        append_codebase_error_metadata(&mut metadata, mcp_tool, args);
         return ToolResult::error(message).with_metadata(metadata);
     }
 
@@ -65,28 +68,90 @@ pub fn parse_last_json_line(output: &str) -> Option<Value> {
 
 pub(super) fn codebase_tool_error(tool_name: &str, error: impl std::fmt::Display) -> String {
     let mut message = format!("Codebase tool failed: {error}");
-    append_codebase_open_hint(tool_name, &mut message);
+    append_codebase_recovery_hint(tool_name, None, &mut message);
     message
 }
 
-fn codebase_error_message(tool_name: &str, value: &Value) -> Option<String> {
+fn codebase_error_message(tool_name: &str, value: &Value, args: &Value) -> Option<String> {
     let error = value.get("error").and_then(Value::as_str)?;
     let mut message = format!("Codebase tool failed: {error}");
     if let Some(hint) = value.get("hint").and_then(Value::as_str) {
         message.push_str("\nHint: ");
         message.push_str(hint);
     }
-    append_codebase_open_hint(tool_name, &mut message);
+    append_codebase_recovery_hint(tool_name, Some(args), &mut message);
     Some(message)
 }
 
-fn append_codebase_open_hint(tool_name: &str, message: &mut String) {
+fn append_codebase_recovery_hint(tool_name: &str, args: Option<&Value>, message: &mut String) {
     if tool_name == GET_CODE_SNIPPET_TOOL {
         message.push_str(
             "\nHint: copy an exact `open:` handle from CodebaseGraphSearch or CodebaseTextSearch. \
 Do not construct qualified names. Use Read for file/module paths.",
         );
     }
+    if tool_name == TRACE_PATH_TOOL {
+        message.push_str("\nRecovery: run CodebaseGraphSearch");
+        if let Some(pattern) = args.and_then(trace_recovery_name_pattern) {
+            message.push_str(" with name_pattern=");
+            message.push_str(&serde_json::to_string(&pattern).unwrap_or_else(|_| pattern.clone()));
+        }
+        message.push_str(
+            ", then retry CodebaseTrace with the returned exact qualified_name/open handle. Do not guess handles.",
+        );
+    }
+}
+
+fn append_codebase_error_metadata(metadata: &mut Value, tool_name: &str, args: &Value) {
+    if tool_name != TRACE_PATH_TOOL {
+        return;
+    }
+
+    set_metadata_field(
+        metadata,
+        "recovery_tool",
+        json!(tool_names::CODEBASE_GRAPH_SEARCH),
+    );
+    if let Some(pattern) = trace_recovery_name_pattern(args) {
+        set_metadata_field(metadata, "recovery_name_pattern", json!(pattern));
+    }
+    set_metadata_field(
+        metadata,
+        "recovery_action",
+        json!(
+            "Search exact symbol candidates, then retry CodebaseTrace with a returned qualified_name/open handle."
+        ),
+    );
+}
+
+fn trace_recovery_name_pattern(args: &Value) -> Option<String> {
+    let function_name = args.get("function_name").and_then(Value::as_str)?;
+    let parts = function_name
+        .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(regex_escape)
+        .collect::<Vec<_>>();
+
+    if parts.is_empty() {
+        Some(format!(".*{}.*", regex_escape(function_name)))
+    } else {
+        Some(format!(".*{}.*", parts.join(".*")))
+    }
+}
+
+fn regex_escape(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for ch in value.chars() {
+        if matches!(
+            ch,
+            '\\' | '^' | '$' | '.' | '|' | '?' | '*' | '+' | '(' | ')' | '[' | ']' | '{' | '}'
+        ) {
+            escaped.push('\\');
+        }
+        escaped.push(ch);
+    }
+    escaped
 }
 
 fn format_codebase_output(
@@ -321,6 +386,8 @@ fn format_code_snippet(public_tool: &str, value: &Value) -> Option<FormattedOutp
     let span = node_file_span(value);
     let fence = code_fence_for(source);
     let language = language_for_path(file_path);
+    let numbered_source =
+        line_numbered_source(source, value.get("start_line").and_then(Value::as_u64));
 
     let mut content = format!("{public_tool}: {name} [{label}] {span}\n");
     if let Some(read_hint) = read_hint_from_node(value) {
@@ -337,8 +404,8 @@ fn format_code_snippet(public_tool: &str, value: &Value) -> Option<FormattedOutp
     content.push_str(fence);
     content.push_str(language);
     content.push('\n');
-    content.push_str(source);
-    if !source.ends_with('\n') {
+    content.push_str(&numbered_source);
+    if !numbered_source.ends_with('\n') {
         content.push('\n');
     }
     content.push_str(fence);
@@ -366,6 +433,22 @@ fn format_code_snippet(public_tool: &str, value: &Value) -> Option<FormattedOutp
             anchors: vec![anchor_from_node(value, name, label, &span)],
         })),
     })
+}
+
+fn line_numbered_source(source: &str, start_line: Option<u64>) -> String {
+    let Some(start_line) = start_line else {
+        return source.to_string();
+    };
+
+    source
+        .lines()
+        .enumerate()
+        .map(|(index, line)| {
+            let offset = u64::try_from(index).unwrap_or(u64::MAX);
+            format!("{:>4} | {line}", start_line.saturating_add(offset))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn format_trace_path(public_tool: &str, value: &Value) -> Option<FormattedOutput> {

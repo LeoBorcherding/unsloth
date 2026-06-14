@@ -146,7 +146,10 @@ struct TraceInput {
 
 #[derive(Debug, Deserialize)]
 struct OpenInput {
-    qualified_name: String,
+    #[serde(default)]
+    qualified_name: Option<String>,
+    #[serde(default)]
+    file_path: Option<String>,
     #[serde(default)]
     include_neighbors: Option<bool>,
 }
@@ -164,7 +167,7 @@ impl Tool for CodebaseGraphSearchTool {
     }
 
     fn description(&self) -> &str {
-        "Search indexed symbols, concepts, routes, and graph metadata through codebase-memory search_graph. Requires query, name_pattern, qn_pattern, or semantic_query."
+        "First-choice Codebase Mode discovery for symbols, concepts, routes, and feature flows through codebase-memory search_graph. Use before shell/file fallback. For trace recovery, pass the returned recovery name_pattern, then copy the exact qualified_name/open handle."
     }
 
     fn input_schema(&self) -> Value {
@@ -250,7 +253,7 @@ impl Tool for CodebaseTextSearchTool {
     }
 
     fn description(&self) -> &str {
-        "Search exact strings, errors, config values, and path-scoped indexed text through codebase-memory search_code."
+        "Codebase Mode exact-text search for strings, errors, config values, and path-scoped text through codebase-memory search_code. Prefer over Bash/Grep for repository text discovery. Open/read returned anchors before broadening again."
     }
 
     fn input_schema(&self) -> Value {
@@ -265,12 +268,12 @@ impl Tool for CodebaseTextSearchTool {
                 "path": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "Workspace-relative file/folder path converted to an anchored path_filter regex"
+                    "description": "Preferred workspace-relative file/folder path; converted to an anchored path_filter regex"
                 },
                 "path_filter": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "Explicit regex for workspace-relative file paths, passed through unchanged"
+                    "description": "Advanced explicit regex for workspace-relative file paths; if both path and path_filter are provided, path_filter wins"
                 },
                 "regex": { "type": "boolean" },
                 "mode": {
@@ -285,8 +288,7 @@ impl Tool for CodebaseTextSearchTool {
                 "context": { "type": "integer", "minimum": 0 },
                 "limit": { "type": "integer", "minimum": 1 }
             },
-            "required": ["pattern"],
-            "not": { "required": ["path", "path_filter"] }
+            "required": ["pattern"]
         })
     }
 
@@ -323,7 +325,7 @@ impl Tool for CodebaseTraceTool {
     }
 
     fn description(&self) -> &str {
-        "Trace callers, callees, data flow, or cross-service paths for a known function through codebase-memory trace_path."
+        "Trace callers, callees, data flow, or cross-service paths through codebase-memory trace_path. Use only after search/open identifies an exact qualified_name/open handle. If not found, run CodebaseGraphSearch with the recovery name_pattern and retry with the returned exact handle."
     }
 
     fn input_schema(&self) -> Value {
@@ -385,7 +387,7 @@ impl Tool for CodebaseOpenTool {
     }
 
     fn description(&self) -> &str {
-        "Open indexed source using an exact open handle from CodebaseGraphSearch or CodebaseTextSearch."
+        "Open indexed source using an exact open handle from CodebaseGraphSearch or CodebaseTextSearch. Do not construct handles. Use opened source as evidence for final answers and plans."
     }
 
     fn input_schema(&self) -> Value {
@@ -439,7 +441,7 @@ impl Tool for CodebaseOverviewTool {
     }
 
     fn description(&self) -> &str {
-        "Get a compact repository-wide architecture overview from codebase-memory get_architecture. Use focused search tools for feature/debug/planning tasks."
+        "Get a compact repository-wide architecture overview from codebase-memory get_architecture. Do not use as a substitute for focused search on feature/debug/planning tasks."
     }
 
     fn input_schema(&self) -> Value {
@@ -487,7 +489,9 @@ fn graph_args(project: &str, input: &GraphInput) -> Result<Value, String> {
     insert_optional_string(&mut args, "qn_pattern", input.qn_pattern.as_deref());
     insert_optional_string(&mut args, "label", input.label.as_deref());
     insert_optional_string(&mut args, "file_pattern", input.file_pattern.as_deref());
-    insert_optional_string(&mut args, "relationship", input.relationship.as_deref());
+    if let Some(relationship) = normalized_graph_relationship(input.relationship.as_deref()) {
+        args.insert("relationship".to_string(), Value::String(relationship));
+    }
     insert_optional_u64(&mut args, "limit", input.limit);
     insert_optional_u64(&mut args, "offset", input.offset);
     insert_optional_u64(&mut args, "min_degree", input.min_degree);
@@ -528,25 +532,13 @@ fn text_args(project: &str, root: &Path, input: &TextInput) -> Result<Value, Str
     if pattern.is_empty() {
         return Err("pattern is required".to_string());
     }
-    if input.path.is_some() && input.path_filter.is_some() {
-        return Err("use either path or path_filter, not both".to_string());
-    }
-    if let Some(mode) = input
-        .mode
-        .as_deref()
-        .map(str::trim)
-        .filter(|mode| !mode.is_empty())
-    {
-        if !matches!(mode, "compact" | "full" | "files") {
-            return Err("mode must be compact, full, or files".to_string());
-        }
-    }
+    let mode = normalized_text_mode(input.mode.as_deref())?;
 
     let mut args = Map::new();
     args.insert("project".to_string(), Value::String(project.to_string()));
     args.insert("pattern".to_string(), Value::String(pattern.to_string()));
     insert_optional_bool(&mut args, "regex", input.regex);
-    insert_optional_string(&mut args, "mode", input.mode.as_deref());
+    insert_optional_string(&mut args, "mode", mode.as_deref());
     insert_optional_string(&mut args, "file_pattern", input.file_pattern.as_deref());
     insert_optional_u64(&mut args, "context", input.context);
     insert_optional_u64(&mut args, "limit", input.limit);
@@ -581,26 +573,33 @@ fn trace_args(project: &str, input: &TraceInput) -> Result<Value, String> {
     if function_name.is_empty() {
         return Err("function_name is required".to_string());
     }
-    if let Some(direction) = input
-        .direction
-        .as_deref()
-        .map(str::trim)
-        .filter(|direction| !direction.is_empty())
-    {
-        if !matches!(direction, "inbound" | "outbound" | "both") {
-            return Err("direction must be inbound, outbound, or both".to_string());
+    let direction = if let Some(direction) = input.direction.as_deref() {
+        if direction.trim().is_empty() {
+            None
+        } else {
+            match normalized_trace_direction(direction) {
+                Some(direction) => Some(direction),
+                None => {
+                    return Err("direction must be inbound, outbound, or both".to_string());
+                }
+            }
         }
-    }
-    if let Some(mode) = input
-        .mode
-        .as_deref()
-        .map(str::trim)
-        .filter(|mode| !mode.is_empty())
-    {
-        if !matches!(mode, "calls" | "data_flow" | "cross_service") {
+    } else {
+        None
+    };
+
+    let mode = if let Some(mode) = input.mode.as_deref() {
+        let mode = mode.trim();
+        if mode.is_empty() {
+            None
+        } else if matches!(mode, "calls" | "data_flow" | "cross_service") {
+            Some(mode)
+        } else {
             return Err("mode must be calls, data_flow, or cross_service".to_string());
         }
-    }
+    } else {
+        None
+    };
 
     let mut args = Map::new();
     args.insert("project".to_string(), Value::String(project.to_string()));
@@ -608,8 +607,8 @@ fn trace_args(project: &str, input: &TraceInput) -> Result<Value, String> {
         "function_name".to_string(),
         Value::String(function_name.to_string()),
     );
-    insert_optional_string(&mut args, "mode", input.mode.as_deref());
-    insert_optional_string(&mut args, "direction", input.direction.as_deref());
+    insert_optional_string(&mut args, "mode", mode);
+    insert_optional_string(&mut args, "direction", direction.as_deref());
     insert_optional_u64(&mut args, "depth", input.depth);
     insert_optional_string(&mut args, "parameter_name", input.parameter_name.as_deref());
     insert_optional_bool(&mut args, "include_tests", input.include_tests);
@@ -617,11 +616,40 @@ fn trace_args(project: &str, input: &TraceInput) -> Result<Value, String> {
     Ok(Value::Object(args))
 }
 
-fn open_args(project: &str, input: &OpenInput) -> Result<Value, String> {
-    let qualified_name = input.qualified_name.trim();
-    if qualified_name.is_empty() {
-        return Err("qualified_name is required".to_string());
+fn normalized_graph_relationship(relationship: Option<&str>) -> Option<String> {
+    let relationship = relationship?.trim();
+    (!relationship.is_empty()).then(|| relationship.to_ascii_uppercase())
+}
+
+fn normalized_trace_direction(direction: &str) -> Option<String> {
+    let direction = direction.trim().to_ascii_lowercase();
+    match direction.as_str() {
+        "" => None,
+        "inbound" | "outbound" | "both" => Some(direction),
+        "caller" | "callers" => Some("inbound".to_string()),
+        "callee" | "callees" => Some("outbound".to_string()),
+        _ => None,
     }
+}
+
+fn normalized_text_mode(mode: Option<&str>) -> Result<Option<String>, String> {
+    let Some(mode) = mode.map(str::trim).filter(|mode| !mode.is_empty()) else {
+        return Ok(None);
+    };
+    match mode {
+        "compact" | "full" | "files" => Ok(Some(mode.to_string())),
+        "content" | "text" => Ok(Some("compact".to_string())),
+        _ => Err("mode must be compact, full, or files".to_string()),
+    }
+}
+
+fn open_args(project: &str, input: &OpenInput) -> Result<Value, String> {
+    let qualified_name = input
+        .qualified_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|qualified_name| !qualified_name.is_empty())
+        .ok_or_else(|| open_handle_required_error(input.file_path.as_deref()))?;
 
     let mut args = Map::new();
     args.insert("project".to_string(), Value::String(project.to_string()));
@@ -631,6 +659,15 @@ fn open_args(project: &str, input: &OpenInput) -> Result<Value, String> {
     );
     insert_optional_bool(&mut args, "include_neighbors", input.include_neighbors);
     Ok(Value::Object(args))
+}
+
+fn open_handle_required_error(file_path: Option<&str>) -> String {
+    if let Some(file_path) = file_path.map(str::trim).filter(|path| !path.is_empty()) {
+        return format!(
+            "qualified_name is required; got file_path={file_path}. Use Read for file paths or copy an exact `open:` handle from CodebaseGraphSearch/CodebaseTextSearch."
+        );
+    }
+    "qualified_name is required; copy an exact `open:` handle from CodebaseGraphSearch or CodebaseTextSearch.".to_string()
 }
 
 fn overview_args(project: &str, input: &OverviewInput) -> Value {
@@ -792,15 +829,15 @@ mod tests {
 
         let text_schema = CodebaseTextSearchTool.input_schema();
         assert_eq!(text_schema["required"], json!(["pattern"]));
-        assert_eq!(
-            text_schema["not"]["required"],
-            json!(["path", "path_filter"])
-        );
+        assert!(text_schema.get("not").is_none());
         assert_eq!(text_schema["properties"]["pattern"]["minLength"], 1);
 
         let overview_description = CodebaseOverviewTool.description();
         assert!(overview_description.contains("repository-wide"));
         assert!(overview_description.contains("focused search"));
+        let trace_description = CodebaseTraceTool.description();
+        assert!(trace_description.contains("exact qualified_name"));
+        assert!(trace_description.contains("recovery name_pattern"));
         assert_eq!(
             CodebaseOverviewTool.input_schema()["properties"]["aspects"]["items"]["minLength"],
             1
@@ -837,6 +874,31 @@ mod tests {
         assert_eq!(args["offset"], 10);
         assert_eq!(args["exclude_entry_points"], true);
         assert!(args.get("pattern").is_none());
+    }
+
+    #[test]
+    fn graph_search_normalizes_relationship_case() {
+        let args = graph_args(
+            "home-alice-code-cersei",
+            &GraphInput {
+                query: None,
+                name_pattern: Some("ExportPage".into()),
+                qn_pattern: None,
+                semantic_query: None,
+                label: None,
+                file_pattern: None,
+                relationship: Some(" calls ".into()),
+                limit: None,
+                offset: None,
+                min_degree: None,
+                max_degree: None,
+                exclude_entry_points: None,
+                include_connected: None,
+            },
+        )
+        .expect("relationship should normalize");
+
+        assert_eq!(args["relationship"], "CALLS");
     }
 
     #[test]
@@ -891,6 +953,31 @@ mod tests {
         assert_eq!(args["context"], 2);
         assert_eq!(args["limit"], 30);
         assert!(args.get("query").is_none());
+    }
+
+    #[test]
+    fn text_search_normalizes_content_mode_to_compact() {
+        let args = text_args(
+            "home-alice-code-cersei",
+            Path::new("/home/alice/code/cersei"),
+            &TextInput {
+                pattern: "defaultSaveDirectory".into(),
+                path: Some("studio/frontend/src/features/export/export-page.tsx".into()),
+                path_filter: None,
+                regex: None,
+                mode: Some("content".into()),
+                file_pattern: None,
+                context: Some(2),
+                limit: None,
+            },
+        )
+        .expect("content mode should normalize");
+
+        assert_eq!(args["mode"], "compact");
+        assert_eq!(
+            args["path_filter"],
+            "^studio/frontend/src/features/export/export-page\\.tsx$"
+        );
     }
 
     #[test]
@@ -967,8 +1054,8 @@ mod tests {
     }
 
     #[test]
-    fn text_search_rejects_path_and_path_filter_together() {
-        let error = text_args(
+    fn text_search_path_filter_wins_when_path_is_also_present() {
+        let args = text_args(
             "project",
             Path::new("/repo"),
             &TextInput {
@@ -982,9 +1069,9 @@ mod tests {
                 limit: None,
             },
         )
-        .expect_err("mixed path filters should be rejected");
+        .expect("mixed path filters should normalize");
 
-        assert!(error.contains("use either path or path_filter"));
+        assert_eq!(args["path_filter"], "^src/");
     }
 
     #[test]
@@ -1186,7 +1273,11 @@ mod tests {
         );
         assert!(result.content.contains("read: /repo/src/widget.rs:10"));
         assert!(result.content.contains("open: project.src.widget.Widget"));
-        assert!(result.content.contains("```rust\npub struct Widget;\n```"));
+        assert!(
+            result
+                .content
+                .contains("```rust\n  10 | pub struct Widget;\n```")
+        );
         assert!(matches!(
             result.output_profile,
             ToolOutputProfile::Retrieval(RetrievalProfile {
@@ -1263,10 +1354,18 @@ mod tests {
                 .contains("Codebase tool failed: function not found")
         );
         assert!(result.content.contains("Hint: Use search_graph first."));
+        assert!(result.content.contains("Recovery: run CodebaseGraphSearch"));
+        assert!(result.content.contains("name_pattern=\".*missing.*\""));
         assert_eq!(
-            result.metadata.expect("metadata should be present")["format"],
+            result
+                .metadata
+                .as_ref()
+                .expect("metadata should be present")["format"],
             "error"
         );
+        let metadata = result.metadata.expect("metadata should be present");
+        assert_eq!(metadata["recovery_tool"], tool_names::CODEBASE_GRAPH_SEARCH);
+        assert_eq!(metadata["recovery_name_pattern"], ".*missing.*");
     }
 
     #[test]
@@ -1364,12 +1463,40 @@ mod tests {
     }
 
     #[test]
+    fn trace_normalizes_direction_case_and_aliases() {
+        for (input, expected) in [
+            (" OUTBOUND ", "outbound"),
+            ("INBOUND", "inbound"),
+            ("callers", "inbound"),
+            ("callees", "outbound"),
+        ] {
+            let args = trace_args(
+                "home-alice-code-cersei",
+                &TraceInput {
+                    function_name: "exportGGUF".into(),
+                    mode: Some("calls".into()),
+                    direction: Some(input.into()),
+                    depth: None,
+                    parameter_name: None,
+                    include_tests: None,
+                    risk_labels: None,
+                },
+            )
+            .expect("direction should normalize");
+
+            assert_eq!(args["direction"], expected);
+        }
+    }
+
+    #[test]
     fn open_maps_to_get_code_snippet_arguments() {
         let args = open_args(
             "home-alice-code-cersei",
             &OpenInput {
-                qualified_name: "home-alice-code-cersei.crates.mimir-cli.src.agent.mod.build_agent"
-                    .into(),
+                qualified_name: Some(
+                    "home-alice-code-cersei.crates.mimir-cli.src.agent.mod.build_agent".into(),
+                ),
+                file_path: None,
                 include_neighbors: Some(true),
             },
         )
@@ -1381,5 +1508,24 @@ mod tests {
             "home-alice-code-cersei.crates.mimir-cli.src.agent.mod.build_agent"
         );
         assert_eq!(args["include_neighbors"], true);
+    }
+
+    #[test]
+    fn open_rejects_file_path_with_actionable_error() {
+        let error = open_args(
+            "home-alice-code-cersei",
+            &OpenInput {
+                qualified_name: None,
+                file_path: Some("studio/frontend/src/features/export/export-page.tsx".into()),
+                include_neighbors: None,
+            },
+        )
+        .expect_err("file path is not an open handle");
+
+        assert!(
+            error.contains("got file_path=studio/frontend/src/features/export/export-page.tsx")
+        );
+        assert!(error.contains("Use Read for file paths"));
+        assert!(error.contains("open:"));
     }
 }

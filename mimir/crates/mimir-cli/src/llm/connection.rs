@@ -7,6 +7,12 @@ use cersei::provider::{
 };
 use cersei::types::CerseiError;
 
+/// Headless OpenRouter default requested for Mimir script runs.
+///
+/// OpenRouter's registry default is `openrouter/auto`, but headless runs need a
+/// stable model for repeatable script output and cost comparisons.
+const HEADLESS_OPENROUTER_MODEL: &str = "minimax/minimax-m3";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConnectionDraft {
     Registry {
@@ -50,8 +56,7 @@ impl ConnectionDraft {
     pub fn status_label(&self) -> String {
         match self {
             Self::Registry { provider_id, .. } => registry::lookup(provider_id)
-                .map(|entry| entry.name.to_string())
-                .unwrap_or_else(|| provider_id.clone()),
+                .map_or_else(|| provider_id.clone(), |entry| entry.name.to_string()),
             Self::CustomOpenAi { .. } => "Custom".to_string(),
         }
     }
@@ -99,6 +104,47 @@ impl Connection {
             }
         }
     }
+}
+
+pub fn environment_default_connection() -> Result<Connection, String> {
+    let available = registry::available();
+    let entry = available
+        .iter()
+        .copied()
+        .find(|entry| entry.requires_key())
+        .or_else(|| available.first().copied())
+        .ok_or_else(no_environment_default_message)?;
+    let auth = if entry.requires_key() {
+        RegistryAuth::Environment
+    } else {
+        RegistryAuth::NoAuth
+    };
+
+    Ok(Connection::Registry {
+        provider_id: entry.id.to_string(),
+        auth,
+        model: environment_default_model(entry).to_string(),
+    })
+}
+
+fn environment_default_model(entry: &registry::ProviderEntry) -> &'static str {
+    if entry.id == "openrouter" {
+        HEADLESS_OPENROUTER_MODEL
+    } else {
+        entry.default_model
+    }
+}
+
+fn no_environment_default_message() -> String {
+    let env_keys = registry::all()
+        .iter()
+        .flat_map(|entry| entry.env_keys.iter().copied())
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    format!(
+        "No provider is configured. Set one of: {env_keys}. Local providers must be running before Mimir can auto-select them."
+    )
 }
 
 pub async fn fetch_models(draft: ConnectionDraft) -> Result<Vec<String>, String> {
@@ -215,6 +261,13 @@ mod tests {
         let entry = registry::lookup("openrouter").unwrap();
 
         assert_eq!(registry_models(entry), vec!["openrouter/auto".to_string()]);
+    }
+
+    #[test]
+    fn environment_default_model_uses_minimax_for_openrouter() {
+        let entry = registry::lookup("openrouter").unwrap();
+
+        assert_eq!(environment_default_model(entry), "minimax/minimax-m3");
     }
 
     #[test]

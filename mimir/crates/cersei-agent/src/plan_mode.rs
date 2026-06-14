@@ -9,7 +9,7 @@ use cersei_tools::{PermissionLevel, Tool, ToolContext, ToolUseScope};
 
 use crate::{Agent, SessionMode, ToolCallRecord};
 
-const PLAN_MODE_SYSTEM_INSTRUCTIONS: &str = r"You are in SDK Plan Mode.
+const PLAN_MODE_SYSTEM_INSTRUCTIONS: &str = r#"You are in SDK Plan Mode.
 
 Goal: produce a decision-complete implementation plan before changing files.
 
@@ -18,12 +18,13 @@ Allowed work:
 - Use TodoWrite to track non-trivial planning work when useful.
 - Do not edit project files, run mutating shell commands, start services, or start implementation.
 - TodoWrite and SubmitPlan are the only allowed planning-state mutations.
+- If the user says "no edits", produce and submit the plan; do not refuse SubmitPlan.
 
 Workflow:
 1. Gather only the context needed to make a reliable plan. For repository changes, inspect the relevant local code, tests, docs, and existing patterns.
 2. Use TodoWrite if it helps organize non-trivial planning, and keep it roughly current as the real scope changes.
 3. If important information cannot be discovered, state the assumption you are making in the plan and choose the safest practical default.
-4. When ready, call SubmitPlan. Do not present the final plan as plain prose.
+4. When ready, call SubmitPlan immediately. Do not first say "I have enough", "Let me submit", or present the plan as plain prose.
 5. If revising an existing plan, call SubmitPlan with one complete replacement plan, not a diff.
 
 SubmitPlan requirements:
@@ -32,7 +33,7 @@ SubmitPlan requirements:
 - Name concrete files, modules, APIs, data flows, or code symbols when repository evidence supports that detail.
 - List explicit assumptions when the plan depends on undiscoverable information.
 - Include meaningful delivery_plan stages.
-- The final plan must not contain unresolved questions.";
+- The final plan must not contain unresolved questions."#;
 
 /// Enforces the SDK plan-mode rules.
 #[derive(Debug, Default, Clone, Copy)]
@@ -169,7 +170,7 @@ impl PlanModeNudge {
     pub(crate) const fn system_message(self) -> &'static str {
         match self {
             Self::Submit => {
-                "[system] Plan Mode: you stopped without calling SubmitPlan. Call SubmitPlan with a structured proposal and delivery_plan. If information is undiscoverable, include explicit assumptions in the plan instead of asking the user."
+                "[system] Plan Mode: call SubmitPlan now with a structured proposal and delivery_plan. Do not answer in prose, ask to proceed, or say you cannot edit. If information is undiscoverable, include explicit assumptions in the plan."
             }
         }
     }

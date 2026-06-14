@@ -93,6 +93,19 @@ pub(super) fn model_plan_mode_denial(
     plan_mode_denial(ctx, request)
 }
 
+pub(super) fn model_codebase_mode_denial(
+    origin: ToolInvocationOrigin,
+    ctx: &ToolContext,
+    request: &PermissionRequest,
+) -> Option<String> {
+    if origin != ToolInvocationOrigin::Model || !ctx.tool_runtime.is_codebase_mode(&ctx.session_id)
+    {
+        return None;
+    }
+
+    codebase_mode_denial(request)
+}
+
 pub(super) async fn permission_decision(
     request: &PermissionRequest,
     permission_grants: &PermissionGrantStore,
@@ -107,6 +120,72 @@ pub(super) async fn permission_decision(
 
 fn plan_mode_denial(ctx: &ToolContext, request: &PermissionRequest) -> Option<String> {
     PlanModeContract::new().model_tool_denial(ctx, request)
+}
+
+fn codebase_mode_denial(request: &PermissionRequest) -> Option<String> {
+    if request.tool_name != cersei_tools::tool_names::BASH {
+        return None;
+    }
+
+    let command = request
+        .tool_input
+        .get("command")
+        .and_then(serde_json::Value::as_str)?;
+
+    if !is_broad_shell_discovery(command) {
+        return None;
+    }
+
+    Some(
+        "Codebase Mode blocks unbounded shell discovery. Use CodebaseGraphSearch for symbols/flows, CodebaseTextSearch for exact strings, CodebaseTrace for callers/callees, or make the shell fallback both path-scoped and output-bounded."
+            .to_string(),
+    )
+}
+
+fn is_broad_shell_discovery(command: &str) -> bool {
+    let command = command.to_ascii_lowercase();
+    has_any(
+        &command,
+        &["rg ", "grep ", "git grep", "find ", "fd ", "ls ", "tree "],
+    ) && !(is_path_scoped(&command) && is_output_bounded(&command))
+}
+
+fn is_path_scoped(command: &str) -> bool {
+    command.contains('/')
+        || has_any(
+            command,
+            &[
+                " src",
+                " tests",
+                " crates",
+                " studio",
+                " frontend",
+                " backend",
+            ],
+        )
+        || has_any(
+            command,
+            &[".rs", ".py", ".ts", ".tsx", ".js", ".toml", ".json", ".md"],
+        )
+}
+
+fn is_output_bounded(command: &str) -> bool {
+    has_any(
+        command,
+        &[
+            "| head",
+            "| tail",
+            "--max-count",
+            "--count",
+            " -m ",
+            " --files-with-matches",
+            " -l ",
+        ],
+    )
+}
+
+fn has_any(text: &str, needles: &[&str]) -> bool {
+    needles.iter().any(|needle| text.contains(needle))
 }
 
 #[cfg(test)]
@@ -136,6 +215,24 @@ mod tests {
         }
     }
 
+    fn codebase_mode_ctx() -> ToolContext {
+        let tool_runtime = cersei_tools::ToolRuntimeState::new();
+        tool_runtime.set_codebase_mode("codebase-session", true);
+        ToolContext {
+            working_dir: std::env::temp_dir(),
+            session_id: "codebase-session".into(),
+            permission_scope_id: "codebase-scope".into(),
+            cancel_token: tokio_util::sync::CancellationToken::new(),
+            permissions: Arc::new(AllowAll),
+            permission_grants: PermissionGrantStore::new(),
+            task_store: cersei_tools::tasks::TaskStore::new(),
+            tool_runtime,
+            cost_tracker: Arc::new(CostTracker::new()),
+            mcp_manager: None,
+            extensions: Extensions::default(),
+        }
+    }
+
     fn permission_request_for(tool_name: &str, level: PermissionLevel) -> PermissionRequest {
         PermissionRequest {
             id: format!("req-{tool_name}"),
@@ -151,32 +248,23 @@ mod tests {
         }
     }
 
+    fn bash_request(ctx: &ToolContext, id: &str, command: &str) -> PermissionRequest {
+        let bash = cersei_tools::bash::BashTool;
+        permission_request(
+            id,
+            &bash,
+            cersei_tools::tool_names::BASH,
+            serde_json::json!({ "command": command }),
+            ctx,
+        )
+    }
+
     #[test]
     fn bash_permission_request_uses_command_risk() {
         let ctx = plan_mode_ctx();
-        let bash = cersei_tools::bash::BashTool;
-
-        let safe = permission_request(
-            "safe",
-            &bash,
-            cersei_tools::tool_names::BASH,
-            serde_json::json!({ "command": "pwd" }),
-            &ctx,
-        );
-        let high = permission_request(
-            "high",
-            &bash,
-            cersei_tools::tool_names::BASH,
-            serde_json::json!({ "command": "git reset --hard HEAD~1" }),
-            &ctx,
-        );
-        let critical = permission_request(
-            "critical",
-            &bash,
-            cersei_tools::tool_names::BASH,
-            serde_json::json!({ "command": "rm -rf /" }),
-            &ctx,
-        );
+        let safe = bash_request(&ctx, "safe", "pwd");
+        let high = bash_request(&ctx, "high", "git reset --hard HEAD~1");
+        let critical = bash_request(&ctx, "critical", "rm -rf /");
 
         assert_eq!(safe.permission_level, PermissionLevel::ReadOnly);
         assert_eq!(high.permission_level, PermissionLevel::Dangerous);
@@ -222,24 +310,44 @@ mod tests {
     #[test]
     fn plan_mode_allows_read_only_bash_but_blocks_mutating_bash() {
         let ctx = plan_mode_ctx();
-        let bash = cersei_tools::bash::BashTool;
-
-        let read_only = permission_request(
-            "pwd",
-            &bash,
-            cersei_tools::tool_names::BASH,
-            serde_json::json!({ "command": "pwd" }),
-            &ctx,
-        );
-        let mutating = permission_request(
-            "test",
-            &bash,
-            cersei_tools::tool_names::BASH,
-            serde_json::json!({ "command": "cargo test" }),
-            &ctx,
-        );
+        let read_only = bash_request(&ctx, "pwd", "pwd");
+        let mutating = bash_request(&ctx, "test", "cargo test");
 
         assert!(plan_mode_denial(&ctx, &read_only).is_none());
         assert!(plan_mode_denial(&ctx, &mutating).is_some());
+    }
+
+    #[test]
+    fn codebase_mode_blocks_unscoped_shell_discovery() {
+        let ctx = codebase_mode_ctx();
+        let broad = bash_request(&ctx, "rg", "rg \"save_directory\"");
+
+        assert!(model_codebase_mode_denial(ToolInvocationOrigin::Model, &ctx, &broad).is_some());
+        assert!(model_codebase_mode_denial(ToolInvocationOrigin::User, &ctx, &broad).is_none());
+    }
+
+    #[test]
+    fn codebase_mode_requires_bounded_and_path_scoped_shell_discovery() {
+        let ctx = codebase_mode_ctx();
+        for (command, denied) in [
+            (
+                "grep -n \"save_directory\" studio/backend/routes/export.py | head -40",
+                false,
+            ),
+            ("grep -rn \"save_directory\" studio/backend", true),
+            ("grep -rn \"save_directory\" . | head -40", true),
+            (
+                "ls /home/alice/code/unsloth/studio/backend/core/training/",
+                true,
+            ),
+            ("sed -n '260,320p' studio/backend/routes/export.py", false),
+        ] {
+            let request = bash_request(&ctx, "bash", command);
+            assert_eq!(
+                model_codebase_mode_denial(ToolInvocationOrigin::Model, &ctx, &request).is_some(),
+                denied,
+                "{command}"
+            );
+        }
     }
 }

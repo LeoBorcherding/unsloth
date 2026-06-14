@@ -5,6 +5,7 @@ mod history;
 mod plan_stop;
 mod request;
 mod stop;
+mod tool_output;
 mod tool_policy;
 mod tools;
 
@@ -25,7 +26,7 @@ use self::{
     tools::ToolExecutionState,
 };
 
-pub use tools::apply_tool_result_budget;
+pub use tool_output::apply_tool_result_budget;
 
 pub(crate) async fn execute_tool_once(
     agent: &Agent,
@@ -184,10 +185,10 @@ async fn prepare_next_turn(
     emit_turn_start(agent, event_tx, turn).await;
     let compactions = {
         let mut messages = agent.conversation.messages.lock();
-        tools::apply_tool_result_budget_with_report(&mut messages, agent.runtime.tool_result_budget)
+        tool_output::apply_tool_result_budget(&mut messages, agent.runtime.tool_result_budget)
     };
     for compaction in compactions {
-        emit_tool_result_compacted(agent, event_tx, compaction).await;
+        emit_agent_event(agent, event_tx, AgentEvent::ToolResultCompacted(compaction)).await;
     }
     run_pre_model_hooks(agent, turn).await?;
     Ok(Some(turn))
@@ -426,8 +427,7 @@ fn handle_control_messages(
 
 async fn emit_turn_start(agent: &Agent, event_tx: &mpsc::Sender<AgentEvent>, turn: u32) {
     let event = AgentEvent::TurnStart { turn };
-    let _ = event_tx.send(event.clone()).await;
-    agent.emit(&event);
+    emit_agent_event(agent, event_tx, event).await;
 }
 
 async fn emit_model_request_start(
@@ -442,24 +442,7 @@ async fn emit_model_request_start(
         message_count,
         token_estimate,
     };
-    let _ = event_tx.send(event.clone()).await;
-    agent.emit(&event);
-}
-
-async fn emit_tool_result_compacted(
-    agent: &Agent,
-    event_tx: &mpsc::Sender<AgentEvent>,
-    compaction: tools::ToolResultCompaction,
-) {
-    let event = AgentEvent::ToolResultCompacted {
-        name: compaction.tool_name,
-        original_len: compaction.original_len,
-        compacted_len: compaction.compacted_len,
-        strategy: compaction.strategy.to_string(),
-        profile_kind: compaction.profile_kind.to_string(),
-    };
-    let _ = event_tx.send(event.clone()).await;
-    agent.emit(&event);
+    emit_agent_event(agent, event_tx, event).await;
 }
 
 async fn emit_context_snapshot(
@@ -479,8 +462,7 @@ async fn emit_context_snapshot(
         compression_level: "off".to_string(),
         tool_results_by_tool,
     });
-    let _ = event_tx.send(event.clone()).await;
-    agent.emit(&event);
+    emit_agent_event(agent, event_tx, event).await;
 }
 
 fn request_token_estimate(request: &CompletionRequest) -> u64 {
@@ -545,8 +527,7 @@ async fn emit_model_response_start(
         turn,
         model: model.to_string(),
     };
-    let _ = event_tx.send(event.clone()).await;
-    agent.emit(&event);
+    emit_agent_event(agent, event_tx, event).await;
 }
 
 async fn emit_cost_update(
@@ -561,8 +542,7 @@ async fn emit_cost_update(
         input_tokens: cumulative.input_tokens,
         output_tokens: cumulative.output_tokens,
     };
-    let _ = event_tx.send(event.clone()).await;
-    agent.emit(&event);
+    emit_agent_event(agent, event_tx, event).await;
 }
 
 async fn emit_turn_complete(
@@ -577,12 +557,15 @@ async fn emit_turn_complete(
         stop_reason: stop_reason.clone(),
         usage: usage.clone(),
     };
-    let _ = event_tx.send(event.clone()).await;
-    agent.emit(&event);
+    emit_agent_event(agent, event_tx, event).await;
 }
 
 async fn emit_status(agent: &Agent, event_tx: &mpsc::Sender<AgentEvent>, status: &str) {
     let event = AgentEvent::Status(status.to_string());
+    emit_agent_event(agent, event_tx, event).await;
+}
+
+async fn emit_agent_event(agent: &Agent, event_tx: &mpsc::Sender<AgentEvent>, event: AgentEvent) {
     let _ = event_tx.send(event.clone()).await;
     agent.emit(&event);
 }
@@ -1570,7 +1553,7 @@ mod tests {
             requests[1]
                 .system
                 .as_deref()
-                .is_some_and(|system| system.contains("stopped without calling SubmitPlan"))
+                .is_some_and(|system| system.contains("call SubmitPlan now"))
         );
         assert_eq!(output.stop_reason, StopReason::ToolUse);
     }
@@ -1623,7 +1606,7 @@ mod tests {
             requests[1]
                 .system
                 .as_deref()
-                .is_some_and(|system| system.contains("stopped without calling SubmitPlan"))
+                .is_some_and(|system| system.contains("call SubmitPlan now"))
         );
     }
 

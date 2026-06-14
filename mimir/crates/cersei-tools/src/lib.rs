@@ -627,6 +627,7 @@ pub struct ShellState {
 /// Owned state shared by tools in one agent runtime.
 #[derive(Clone, Default)]
 pub struct ToolRuntimeState {
+    codebase_modes: Arc<dashmap::DashMap<String, bool>>,
     planning: PlanningRuntimeState,
     inboxes: Arc<dashmap::DashMap<String, Vec<send_message::InboxMessage>>>,
     triggers: Arc<dashmap::DashMap<String, Vec<remote_trigger::TriggerEvent>>>,
@@ -647,6 +648,23 @@ impl ToolRuntimeState {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Sets Codebase Mode state for a session.
+    pub fn set_codebase_mode(&self, session_id: &str, active: bool) {
+        if active {
+            self.codebase_modes.insert(session_id.to_string(), true);
+        } else {
+            self.codebase_modes.remove(session_id);
+        }
+    }
+
+    /// Returns whether Codebase Mode is active for a session.
+    #[must_use]
+    pub fn is_codebase_mode(&self, session_id: &str) -> bool {
+        self.codebase_modes
+            .get(session_id)
+            .is_some_and(|active| *active)
     }
 
     /// Replaces the todo list for a session.

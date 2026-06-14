@@ -45,7 +45,11 @@ impl SessionConfig {
 
     /// Returns the JSONL diagnostics path for this session when tracing is enabled.
     pub fn trace_path(&self) -> PathBuf {
-        self.dir.join(format!("{}.trace.jsonl", self.id))
+        self.trace
+            .dir
+            .as_deref()
+            .unwrap_or(&self.dir)
+            .join(format!("{}.trace.jsonl", self.id))
     }
 }
 
@@ -75,5 +79,16 @@ mod tests {
         assert!(config.trace_path().ends_with(Path::new(
             ".mimir/agent/sessions/--home-alice-code-unsloth--/session-a.trace.jsonl"
         )));
+    }
+
+    #[test]
+    fn trace_path_uses_explicit_trace_dir() {
+        let mut config = SessionConfig::with_id(Path::new("/home/alice/code/unsloth"), "session-a");
+        config.trace.dir = Some(PathBuf::from("/tmp/mimir-traces"));
+
+        assert_eq!(
+            config.trace_path(),
+            PathBuf::from("/tmp/mimir-traces/session-a.trace.jsonl")
+        );
     }
 }

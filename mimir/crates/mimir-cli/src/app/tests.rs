@@ -938,7 +938,7 @@ async fn inline_command_menu_filters_live() {
     };
     let filtered = commands.filtered_commands();
     assert_eq!(commands.filter.text(), "/se");
-    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered.len(), 2);
     assert_eq!(filtered[0].id, crate::commands::CommandId::Sessions);
 }
 

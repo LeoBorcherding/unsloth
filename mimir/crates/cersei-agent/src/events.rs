@@ -28,14 +28,7 @@ pub enum AgentEvent {
         details: serde_json::Value,
         duration: Duration,
     },
-    ToolResultCompacted {
-        name: String,
-        original_len: usize,
-        compacted_len: usize,
-        strategy: String,
-        profile_kind: String,
-    },
-
+    ToolResultCompacted(ToolResultCompaction),
     // Plan lifecycle
     PlanSubmitted {
         id: String,
@@ -47,6 +40,7 @@ pub enum AgentEvent {
         session_id: String,
         plan: PlanProposal,
     },
+    PlanModeNudged(PlanModeNudgeEvent),
 
     // Turn lifecycle
     TurnStart {
@@ -95,6 +89,84 @@ pub enum AgentEvent {
     Status(String),
     Error(String),
     Complete(AgentOutput),
+}
+
+#[derive(Debug, Clone)]
+pub struct ToolResultCompaction {
+    pub stage: ToolResultCompactionStage,
+    pub tool_name: String,
+    pub original_bytes: u64,
+    pub compacted_bytes: u64,
+    pub strategy: String,
+    pub profile_kind: String,
+}
+
+impl ToolResultCompaction {
+    #[must_use]
+    pub fn new(
+        stage: ToolResultCompactionStage,
+        tool_name: &str,
+        original_bytes: usize,
+        compacted_bytes: usize,
+        strategy: &str,
+        profile_kind: &str,
+    ) -> Self {
+        Self {
+            stage,
+            tool_name: tool_name.to_string(),
+            original_bytes: usize_to_u64(original_bytes),
+            compacted_bytes: usize_to_u64(compacted_bytes),
+            strategy: strategy.to_string(),
+            profile_kind: profile_kind.to_string(),
+        }
+    }
+
+    #[must_use]
+    pub fn saved_bytes(&self) -> usize {
+        let saved = self.original_bytes.saturating_sub(self.compacted_bytes);
+        usize::try_from(saved).unwrap_or(usize::MAX)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolResultCompactionStage {
+    PreContextCap,
+    Budget,
+}
+
+impl ToolResultCompactionStage {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::PreContextCap => "pre_context_cap",
+            Self::Budget => "budget",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlanModeNudgeEvent {
+    pub kind: PlanModeNudgeKind,
+    pub count: u32,
+    pub max: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlanModeNudgeKind {
+    SubmitPlan,
+}
+
+impl PlanModeNudgeKind {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::SubmitPlan => "submit_plan",
+        }
+    }
+}
+
+fn usize_to_u64(value: usize) -> u64 {
+    u64::try_from(value).unwrap_or(u64::MAX)
 }
 
 #[derive(Debug, Clone, Default)]

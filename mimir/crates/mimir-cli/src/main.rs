@@ -15,6 +15,7 @@ pub mod agent;
 pub mod app;
 pub mod codebase;
 pub mod commands;
+pub mod headless;
 pub mod llm;
 pub mod observability;
 pub mod plan;
@@ -24,7 +25,20 @@ pub mod ui;
 
 #[tokio::main]
 async fn main() -> color_eyre::Result<()> {
-    color_eyre::install()?;
+    match headless::parse_env()? {
+        headless::Command::Tui => {
+            color_eyre::install()?;
+            run_tui().await
+        }
+        headless::Command::Help => {
+            print!("{}", headless::usage());
+            Ok(())
+        }
+        headless::Command::Run(args) => headless::run(args).await,
+    }
+}
+
+async fn run_tui() -> color_eyre::Result<()> {
     let mut terminal = TerminalHost::start()?;
 
     let result = App::new().run(&mut terminal).await;

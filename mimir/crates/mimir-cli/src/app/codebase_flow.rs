@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use color_eyre::eyre::{Result, eyre};
+use color_eyre::eyre::Result;
 
 use crate::agent;
 use crate::llm::connection::Connection;
@@ -75,26 +75,13 @@ impl App {
     pub(super) async fn prepare_codebase_mode(
         &mut self,
     ) -> Result<Option<Arc<cersei::mcp::McpManager>>> {
-        self.codebase_status =
-            crate::codebase::prepare(&self.session_config.codebase, &self.session_config.cwd).await;
-        if !self.session_config.codebase.enabled {
-            return Ok(None);
-        }
-        if let Some(error) = &self.codebase_status.error {
-            return Err(eyre!(error.clone()));
-        }
-
-        match crate::codebase::connect_sidecar().await {
-            Ok(manager) => {
-                self.codebase_status.sidecar = "connected".into();
-                Ok(Some(manager))
-            }
-            Err(error) => {
-                self.codebase_status.sidecar = "error".into();
-                self.codebase_status.error = Some(error.to_string());
-                Err(error)
-            }
-        }
+        let (status, manager) = crate::codebase::prepare_mcp_manager(
+            &self.session_config.codebase,
+            &self.session_config.cwd,
+        )
+        .await;
+        self.codebase_status = status;
+        manager
     }
 
     fn sync_codebase_overlay(&mut self) {
