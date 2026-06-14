@@ -596,6 +596,10 @@ fn tool_path_key(path: &str, working_dir: &std::path::Path) -> String {
     canonical.to_string_lossy().replace('\\', "/")
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "event emission keeps the tool execution fields explicit at the call site"
+)]
 async fn emit_tool_end(
     agent: &Agent,
     event_tx: &mpsc::Sender<AgentEvent>,
@@ -871,7 +875,7 @@ mod tests {
             .with_retry_policy(ToolRetryPolicy::ContractRejected);
         annotate_tool_error_counts(
             &mut state,
-            cersei_tools::tool_names::CODEBASE_GRAPH_SEARCH,
+            cersei_tools::tool_names::CODEBASE_FIND_CODE,
             &json!({ "query": "x", "path": [] }),
             &mut contract_error,
         );
@@ -897,7 +901,7 @@ mod tests {
         let mut retryable = ToolResult::error("temporary failure");
         annotate_tool_error_counts(
             &mut state,
-            cersei_tools::tool_names::CODEBASE_GRAPH_SEARCH,
+            cersei_tools::tool_names::CODEBASE_FIND_CODE,
             &json!({ "query": "x", "path": [] }),
             &mut retryable,
         );

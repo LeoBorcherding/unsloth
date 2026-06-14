@@ -18,37 +18,31 @@ const SEARCH_GRAPH_TOOL: &str = "search_graph";
 const SEARCH_CODE_TOOL: &str = "search_code";
 const TRACE_PATH_TOOL: &str = "trace_path";
 const GET_CODE_SNIPPET_TOOL: &str = "get_code_snippet";
-const GET_ARCHITECTURE_TOOL: &str = "get_architecture";
 
-/// Searches indexed symbols, concepts, routes, and graph metadata.
+/// Finds indexed symbols, concepts, routes, and feature flows.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct CodebaseGraphSearchTool;
+pub struct FindCodeTool;
 
 /// Searches exact text and path-scoped indexed file contents.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct CodebaseTextSearchTool;
+pub struct SearchTextTool;
 
 /// Traces callers, callees, data flow, and cross-service paths.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct CodebaseTraceTool;
+pub struct TraceSymbolTool;
 
 /// Opens indexed source for a known qualified symbol.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct CodebaseOpenTool;
-
-/// Returns a high-level indexed architecture overview.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct CodebaseOverviewTool;
+pub struct OpenSymbolTool;
 
 /// Returns the complete Codebase Mode toolset.
 #[must_use]
 pub fn tools() -> Vec<Box<dyn Tool>> {
     vec![
-        Box::new(CodebaseGraphSearchTool),
-        Box::new(CodebaseTextSearchTool),
-        Box::new(CodebaseOpenTool),
-        Box::new(CodebaseTraceTool),
-        Box::new(CodebaseOverviewTool),
+        Box::new(FindCodeTool),
+        Box::new(TraceSymbolTool),
+        Box::new(OpenSymbolTool),
+        Box::new(SearchTextTool),
     ]
 }
 
@@ -172,65 +166,57 @@ struct OpenInput {
     include_neighbors: Option<bool>,
 }
 
-#[derive(Debug, Deserialize)]
-struct OverviewInput {
-    #[serde(default)]
-    aspects: Option<Vec<String>>,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CodebaseToolKind {
-    GraphSearch,
-    TextSearch,
-    Open,
-    Trace,
-    Overview,
+    FindCode,
+    SearchText,
+    OpenSymbol,
+    TraceSymbol,
 }
 
 impl CodebaseToolKind {
     const fn name(self) -> &'static str {
         match self {
-            Self::GraphSearch => tool_names::CODEBASE_GRAPH_SEARCH,
-            Self::TextSearch => tool_names::CODEBASE_TEXT_SEARCH,
-            Self::Open => tool_names::CODEBASE_OPEN,
-            Self::Trace => tool_names::CODEBASE_TRACE,
-            Self::Overview => tool_names::CODEBASE_OVERVIEW,
+            Self::FindCode => tool_names::CODEBASE_FIND_CODE,
+            Self::SearchText => tool_names::CODEBASE_SEARCH_TEXT,
+            Self::OpenSymbol => tool_names::CODEBASE_OPEN_SYMBOL,
+            Self::TraceSymbol => tool_names::CODEBASE_TRACE_SYMBOL,
         }
     }
 
     const fn mcp_name(self) -> &'static str {
         match self {
-            Self::GraphSearch => SEARCH_GRAPH_TOOL,
-            Self::TextSearch => SEARCH_CODE_TOOL,
-            Self::Open => GET_CODE_SNIPPET_TOOL,
-            Self::Trace => TRACE_PATH_TOOL,
-            Self::Overview => GET_ARCHITECTURE_TOOL,
+            Self::FindCode => SEARCH_GRAPH_TOOL,
+            Self::SearchText => SEARCH_CODE_TOOL,
+            Self::OpenSymbol => GET_CODE_SNIPPET_TOOL,
+            Self::TraceSymbol => TRACE_PATH_TOOL,
         }
     }
 
     const fn description(self) -> &'static str {
         match self {
-            Self::GraphSearch => {
-                "First-choice Codebase Mode discovery for symbols, concepts, routes, and feature flows through codebase-memory search_graph. Use before shell/file fallback. For trace recovery, pass the returned recovery name_pattern, then copy the exact qualified_name/open handle."
+            Self::FindCode => {
+                "First-choice Codebase Mode discovery for functions, methods, classes, routes, variables, concepts, and feature flows. Use before shell/file fallback. For trace recovery, pass the returned recovery name_pattern, then copy the exact qualified_name/open handle."
             }
-            Self::TextSearch => {
-                "Codebase Mode exact-text search for strings, errors, config values, and path-scoped text through codebase-memory search_code. Prefer over Bash/Grep for repository text discovery. Open/read returned anchors before broadening again."
+            Self::SearchText => {
+                "Codebase Mode exact-text search for strings, errors, config values, docs, and path-scoped text. Prefer over Bash/Grep for repository text discovery. Open/read returned anchors before broadening again."
             }
-            Self::Open => {
-                "Open indexed source using an exact open handle from CodebaseGraphSearch or CodebaseTextSearch. Do not construct handles. Use opened source as evidence for final answers and plans."
+            Self::OpenSymbol => {
+                "Open indexed source using an exact open handle from find_code or search_text. Do not construct handles. Use opened source as evidence for final answers and plans."
             }
-            Self::Trace => {
-                "Trace callers, callees, data flow, or cross-service paths through codebase-memory trace_path. Use only after search/open identifies an exact qualified_name/open handle. If not found, run CodebaseGraphSearch with the recovery name_pattern and retry with the returned exact handle."
-            }
-            Self::Overview => {
-                "Get a compact repository-wide architecture overview from codebase-memory get_architecture. Do not use as a substitute for focused search on feature/debug/planning tasks."
+            Self::TraceSymbol => {
+                "Trace callers, callees, data flow, or cross-service paths. Use only after search/open identifies an exact qualified_name/open handle. If not found, run find_code with the recovery name_pattern and retry with the returned exact handle."
             }
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "tool schemas are literal provider contracts kept beside dispatch metadata"
+    )]
     fn input_schema(self) -> Value {
         match self {
-            Self::GraphSearch => json!({
+            Self::FindCode => json!({
                 "type": "object",
                 "properties": {
                     "query": {
@@ -256,11 +242,11 @@ impl CodebaseToolKind {
                     },
                     "label": {
                         "type": "string",
-                        "description": "Optional graph node label such as Function, Method, Class, Route"
+                        "description": "Optional indexed item label such as Function, Method, Class, Route"
                     },
                     "file_pattern": {
                         "type": "string",
-                        "description": "Optional file path regex/pattern understood by search_graph"
+                        "description": "Optional file path regex/pattern for indexed code"
                     },
                     "relationship": { "type": "string" },
                     "limit": { "type": "integer", "minimum": 1 },
@@ -277,7 +263,7 @@ impl CodebaseToolKind {
                     { "required": ["semantic_query"] }
                 ]
             }),
-            Self::TextSearch => json!({
+            Self::SearchText => json!({
                 "type": "object",
                 "properties": {
                     "pattern": {
@@ -299,7 +285,7 @@ impl CodebaseToolKind {
                     "mode": {
                         "type": "string",
                         "enum": ["compact", "full", "files"],
-                        "description": "search_code output mode"
+                        "description": "Output detail level"
                     },
                     "file_pattern": {
                         "type": "string",
@@ -310,7 +296,7 @@ impl CodebaseToolKind {
                 },
                 "required": ["pattern"]
             }),
-            Self::Open => json!({
+            Self::OpenSymbol => json!({
                 "type": "object",
                 "properties": {
                     "qualified_name": {
@@ -325,7 +311,7 @@ impl CodebaseToolKind {
                 },
                 "required": ["qualified_name"]
             }),
-            Self::Trace => json!({
+            Self::TraceSymbol => json!({
                 "type": "object",
                 "properties": {
                     "function_name": {
@@ -348,27 +334,15 @@ impl CodebaseToolKind {
                 },
                 "required": ["function_name"]
             }),
-            Self::Overview => json!({
-                "type": "object",
-                "properties": {
-                    "aspects": {
-                        "type": "array",
-                        "items": { "type": "string", "minLength": 1 },
-                        "minItems": 1,
-                        "description": "Optional architecture aspects to include"
-                    }
-                }
-            }),
         }
     }
 
     fn build_args(self, client: &CodebaseMemoryClient<'_>, input: Value) -> Result<Value, String> {
         match self {
-            Self::GraphSearch => graph_args(&client.project, &decode_input(input)?),
-            Self::TextSearch => text_args(&client.project, &client.root, &decode_input(input)?),
-            Self::Open => open_args(&client.project, &decode_input(input)?),
-            Self::Trace => trace_args(&client.project, &decode_input(input)?),
-            Self::Overview => Ok(overview_args(&client.project, &decode_input(input)?)),
+            Self::FindCode => graph_args(&client.project, &decode_input(input)?),
+            Self::SearchText => text_args(&client.project, &client.root, &decode_input(input)?),
+            Self::OpenSymbol => open_args(&client.project, &decode_input(input)?),
+            Self::TraceSymbol => trace_args(&client.project, &decode_input(input)?),
         }
     }
 }
@@ -425,11 +399,10 @@ macro_rules! impl_codebase_tool {
     };
 }
 
-impl_codebase_tool!(CodebaseGraphSearchTool, CodebaseToolKind::GraphSearch);
-impl_codebase_tool!(CodebaseTextSearchTool, CodebaseToolKind::TextSearch);
-impl_codebase_tool!(CodebaseOpenTool, CodebaseToolKind::Open);
-impl_codebase_tool!(CodebaseTraceTool, CodebaseToolKind::Trace);
-impl_codebase_tool!(CodebaseOverviewTool, CodebaseToolKind::Overview);
+impl_codebase_tool!(FindCodeTool, CodebaseToolKind::FindCode);
+impl_codebase_tool!(SearchTextTool, CodebaseToolKind::SearchText);
+impl_codebase_tool!(OpenSymbolTool, CodebaseToolKind::OpenSymbol);
+impl_codebase_tool!(TraceSymbolTool, CodebaseToolKind::TraceSymbol);
 
 struct McpArgs {
     inner: Map<String, Value>,
@@ -684,16 +657,11 @@ fn open_args(project: &str, input: &OpenInput) -> Result<Value, String> {
 fn open_handle_required_error(file_path: Option<&str>) -> String {
     if let Some(file_path) = file_path.map(str::trim).filter(|path| !path.is_empty()) {
         return format!(
-            "qualified_name is required; got file_path={file_path}. Use Read for file paths or copy an exact `open:` handle from CodebaseGraphSearch/CodebaseTextSearch."
+            "qualified_name is required; got file_path={file_path}. Use Read for file paths or copy an exact `open:` handle from find_code/search_text."
         );
     }
-    "qualified_name is required; copy an exact `open:` handle from CodebaseGraphSearch or CodebaseTextSearch.".to_string()
-}
-
-fn overview_args(project: &str, input: &OverviewInput) -> Value {
-    let mut args = McpArgs::new(project);
-    args.optional_strings("aspects", input.aspects.as_deref());
-    args.finish()
+    "qualified_name is required; copy an exact `open:` handle from find_code or search_text."
+        .to_string()
 }
 
 fn codebase_contract_error(message: impl Into<String>) -> ToolResult {
@@ -774,18 +742,16 @@ mod tests {
     #[test]
     fn curated_tools_use_distinct_names_and_read_only_permissions() {
         let tools: Vec<Box<dyn Tool>> = vec![
-            Box::new(CodebaseGraphSearchTool),
-            Box::new(CodebaseTextSearchTool),
-            Box::new(CodebaseTraceTool),
-            Box::new(CodebaseOpenTool),
-            Box::new(CodebaseOverviewTool),
+            Box::new(FindCodeTool),
+            Box::new(TraceSymbolTool),
+            Box::new(OpenSymbolTool),
+            Box::new(SearchTextTool),
         ];
 
-        assert_eq!(tools[0].name(), tool_names::CODEBASE_GRAPH_SEARCH);
-        assert_eq!(tools[1].name(), tool_names::CODEBASE_TEXT_SEARCH);
-        assert_eq!(tools[2].name(), tool_names::CODEBASE_TRACE);
-        assert_eq!(tools[3].name(), tool_names::CODEBASE_OPEN);
-        assert_eq!(tools[4].name(), tool_names::CODEBASE_OVERVIEW);
+        assert_eq!(tools[0].name(), tool_names::CODEBASE_FIND_CODE);
+        assert_eq!(tools[1].name(), tool_names::CODEBASE_TRACE_SYMBOL);
+        assert_eq!(tools[2].name(), tool_names::CODEBASE_OPEN_SYMBOL);
+        assert_eq!(tools[3].name(), tool_names::CODEBASE_SEARCH_TEXT);
         assert!(
             tools
                 .iter()
@@ -795,7 +761,7 @@ mod tests {
 
     #[test]
     fn tool_schemas_express_mode_contract_constraints() {
-        let graph_schema = CodebaseGraphSearchTool.input_schema();
+        let graph_schema = FindCodeTool.input_schema();
         let graph_any_of = graph_schema["anyOf"]
             .as_array()
             .expect("graph search schema should expose alternatives");
@@ -817,21 +783,14 @@ mod tests {
             1
         );
 
-        let text_schema = CodebaseTextSearchTool.input_schema();
+        let text_schema = SearchTextTool.input_schema();
         assert_eq!(text_schema["required"], json!(["pattern"]));
         assert!(text_schema.get("not").is_none());
         assert_eq!(text_schema["properties"]["pattern"]["minLength"], 1);
 
-        let overview_description = CodebaseOverviewTool.description();
-        assert!(overview_description.contains("repository-wide"));
-        assert!(overview_description.contains("focused search"));
-        let trace_description = CodebaseTraceTool.description();
+        let trace_description = TraceSymbolTool.description();
         assert!(trace_description.contains("exact qualified_name"));
         assert!(trace_description.contains("recovery name_pattern"));
-        assert_eq!(
-            CodebaseOverviewTool.input_schema()["properties"]["aspects"]["items"]["minLength"],
-            1
-        );
     }
 
     #[test]
@@ -1002,7 +961,7 @@ mod tests {
             "home-alice-code-cersei",
             root,
             &TextInput {
-                pattern: "CodebaseTextSearch".into(),
+                pattern: "search_text".into(),
                 path: Some(
                     "/home/alice/code/cersei/crates/cersei-tools/src/codebase_memory.rs".into(),
                 ),
@@ -1105,7 +1064,7 @@ mod tests {
         .expect("fixture should serialize");
 
         let result = tool_result_from_output(
-            tool_names::CODEBASE_GRAPH_SEARCH,
+            tool_names::CODEBASE_FIND_CODE,
             SEARCH_GRAPH_TOOL,
             "home-alice-code-cersei",
             &json!({"query": "search provider"}),
@@ -1113,9 +1072,11 @@ mod tests {
         );
 
         assert!(!result.is_error);
-        assert!(result.content.contains(
-            "CodebaseGraphSearch: query=\"search provider\"; 2 total bm25 results; showing 1."
-        ));
+        assert!(
+            result
+                .content
+                .contains("find_code: query=\"search provider\"; 2 total bm25 results; showing 1.")
+        );
         assert!(
             result
                 .content
@@ -1153,7 +1114,7 @@ mod tests {
         .expect("fixture should serialize");
 
         let result = tool_result_from_output(
-            tool_names::CODEBASE_GRAPH_SEARCH,
+            tool_names::CODEBASE_FIND_CODE,
             SEARCH_GRAPH_TOOL,
             "home-alice-code-cersei",
             &json!({"semantic_query": ["formatter anchors"]}),
@@ -1197,7 +1158,7 @@ mod tests {
         .expect("fixture should serialize");
 
         let result = tool_result_from_output(
-            tool_names::CODEBASE_TEXT_SEARCH,
+            tool_names::CODEBASE_SEARCH_TEXT,
             SEARCH_CODE_TOOL,
             "home-alice-code-cersei",
             &json!({
@@ -1214,7 +1175,7 @@ mod tests {
         assert!(
             result
                 .content
-                .contains("CodebaseTextSearch: pattern=\"anchored path filter\"")
+                .contains("search_text: pattern=\"anchored path filter\"")
         );
         assert!(result.content.contains("1. search_request [Function] crates/cersei-tools/src/codebase_memory.rs:846-879; read: crates/cersei-tools/src/codebase_memory.rs:859; open: home-alice-code-cersei."));
         let metadata = result.metadata.expect("metadata should be present");
@@ -1248,7 +1209,7 @@ mod tests {
         .expect("fixture should serialize");
 
         let result = tool_result_from_output(
-            tool_names::CODEBASE_OPEN,
+            tool_names::CODEBASE_OPEN_SYMBOL,
             GET_CODE_SNIPPET_TOOL,
             "project",
             &json!({"qualified_name": "project.src.widget.Widget"}),
@@ -1259,7 +1220,7 @@ mod tests {
         assert!(
             result
                 .content
-                .contains("CodebaseOpen: Widget [Class] /repo/src/widget.rs:10-12")
+                .contains("open_symbol: Widget [Class] /repo/src/widget.rs:10-12")
         );
         assert!(result.content.contains("read: /repo/src/widget.rs:10"));
         assert!(result.content.contains("open: project.src.widget.Widget"));
@@ -1293,7 +1254,7 @@ mod tests {
         .expect("fixture should serialize");
 
         let result = tool_result_from_output(
-            tool_names::CODEBASE_TRACE,
+            tool_names::CODEBASE_TRACE_SYMBOL,
             TRACE_PATH_TOOL,
             "project",
             &json!({"function_name": "build_agent"}),
@@ -1304,7 +1265,7 @@ mod tests {
         assert!(
             result
                 .content
-                .contains("CodebaseTrace: build_agent (calls, both).")
+                .contains("trace_symbol: build_agent (calls, both).")
         );
         assert!(result.content.contains("Callers:\n1. main (hop 1)"));
         assert!(result.content.contains("open: project.src.main"));
@@ -1330,7 +1291,7 @@ mod tests {
         .expect("fixture should serialize");
 
         let result = tool_result_from_output(
-            tool_names::CODEBASE_TRACE,
+            tool_names::CODEBASE_TRACE_SYMBOL,
             TRACE_PATH_TOOL,
             "project",
             &json!({"function_name": "missing"}),
@@ -1344,7 +1305,7 @@ mod tests {
                 .contains("Codebase tool failed: function not found")
         );
         assert!(result.content.contains("Hint: Use search_graph first."));
-        assert!(result.content.contains("Recovery: run CodebaseGraphSearch"));
+        assert!(result.content.contains("Recovery: run find_code"));
         assert!(result.content.contains("name_pattern=\".*missing.*\""));
         assert_eq!(
             result
@@ -1354,39 +1315,8 @@ mod tests {
             "error"
         );
         let metadata = result.metadata.expect("metadata should be present");
-        assert_eq!(metadata["recovery_tool"], tool_names::CODEBASE_GRAPH_SEARCH);
+        assert_eq!(metadata["recovery_tool"], tool_names::CODEBASE_FIND_CODE);
         assert_eq!(metadata["recovery_name_pattern"], ".*missing.*");
-    }
-
-    #[test]
-    fn formats_architecture_as_counts_not_raw_graph_json() {
-        let output = serde_json::to_string(&json!({
-            "packages": [{}, {}, {}, {}],
-            "boundaries": [{}, {}],
-            "clusters": [{}],
-            "huge": "x".repeat(10_000)
-        }))
-        .expect("fixture should serialize");
-
-        let result = tool_result_from_output(
-            tool_names::CODEBASE_OVERVIEW,
-            GET_ARCHITECTURE_TOOL,
-            "project",
-            &json!({}),
-            &output,
-        );
-
-        assert!(!result.is_error);
-        assert!(
-            result
-                .content
-                .contains("CodebaseOverview: architecture overview.")
-        );
-        assert!(result.content.contains("packages: 4"));
-        assert!(result.content.contains("boundaries: 2"));
-        assert!(result.content.contains("clusters: 1"));
-        assert!(!result.content.contains("\"huge\""));
-        assert!(result.content.len() < 256);
     }
 
     #[test]
@@ -1397,7 +1327,7 @@ mod tests {
         .expect("fixture should serialize");
 
         let result = tool_result_from_output(
-            tool_names::CODEBASE_OPEN,
+            tool_names::CODEBASE_OPEN_SYMBOL,
             GET_CODE_SNIPPET_TOOL,
             "project",
             &json!({"qualified_name": "project.src.made_up"}),
@@ -1412,7 +1342,7 @@ mod tests {
     #[test]
     fn raw_output_falls_back_when_unparsed() {
         let result = tool_result_from_output(
-            tool_names::CODEBASE_GRAPH_SEARCH,
+            tool_names::CODEBASE_FIND_CODE,
             SEARCH_GRAPH_TOOL,
             "project",
             &json!({"query": "provider"}),

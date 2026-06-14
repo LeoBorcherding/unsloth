@@ -1,7 +1,4 @@
-use super::{
-    GET_ARCHITECTURE_TOOL, GET_CODE_SNIPPET_TOOL, SEARCH_CODE_TOOL, SEARCH_GRAPH_TOOL,
-    TRACE_PATH_TOOL,
-};
+use super::{GET_CODE_SNIPPET_TOOL, SEARCH_CODE_TOOL, SEARCH_GRAPH_TOOL, TRACE_PATH_TOOL};
 use crate::{
     RetrievalAnchor, RetrievalKind, RetrievalProfile, ToolOutputProfile, ToolResult, tool_names,
 };
@@ -86,18 +83,18 @@ fn codebase_error_message(tool_name: &str, value: &Value, args: &Value) -> Optio
 fn append_codebase_recovery_hint(tool_name: &str, args: Option<&Value>, message: &mut String) {
     if tool_name == GET_CODE_SNIPPET_TOOL {
         message.push_str(
-            "\nHint: copy an exact `open:` handle from CodebaseGraphSearch or CodebaseTextSearch. \
+            "\nHint: copy an exact `open:` handle from find_code or search_text. \
 Do not construct qualified names. Use Read for file/module paths.",
         );
     }
     if tool_name == TRACE_PATH_TOOL {
-        message.push_str("\nRecovery: run CodebaseGraphSearch");
+        message.push_str("\nRecovery: run find_code");
         if let Some(pattern) = args.and_then(trace_recovery_name_pattern) {
             message.push_str(" with name_pattern=");
             message.push_str(&serde_json::to_string(&pattern).unwrap_or_else(|_| pattern.clone()));
         }
         message.push_str(
-            ", then retry CodebaseTrace with the returned exact qualified_name/open handle. Do not guess handles.",
+            ", then retry trace_symbol with the returned exact qualified_name/open handle. Do not guess handles.",
         );
     }
 }
@@ -110,7 +107,7 @@ fn append_codebase_error_metadata(metadata: &mut Value, tool_name: &str, args: &
     set_metadata_field(
         metadata,
         "recovery_tool",
-        json!(tool_names::CODEBASE_GRAPH_SEARCH),
+        json!(tool_names::CODEBASE_FIND_CODE),
     );
     if let Some(pattern) = trace_recovery_name_pattern(args) {
         set_metadata_field(metadata, "recovery_name_pattern", json!(pattern));
@@ -119,7 +116,7 @@ fn append_codebase_error_metadata(metadata: &mut Value, tool_name: &str, args: &
         metadata,
         "recovery_action",
         json!(
-            "Search exact symbol candidates, then retry CodebaseTrace with a returned qualified_name/open handle."
+            "Search exact symbol candidates, then retry trace_symbol with a returned qualified_name/open handle."
         ),
     );
 }
@@ -162,10 +159,9 @@ fn format_codebase_output(
 ) -> Option<FormattedOutput> {
     match mcp_tool {
         SEARCH_GRAPH_TOOL => format_search_graph(public_tool, value, args),
-        SEARCH_CODE_TOOL => format_search_code(public_tool, value, args),
+        SEARCH_CODE_TOOL => Some(format_search_code(public_tool, value, args)),
         TRACE_PATH_TOOL => format_trace_path(public_tool, value),
         GET_CODE_SNIPPET_TOOL => format_code_snippet(public_tool, value),
-        GET_ARCHITECTURE_TOOL => Some(format_architecture(public_tool, value, args)),
         _ => None,
     }
 }
@@ -205,7 +201,7 @@ fn format_search_graph(public_tool: &str, value: &Value, args: &Value) -> Option
 
     if results.is_empty() {
         lines.push(
-            "No indexed symbols matched. For exact strings or path-scoped text, use CodebaseTextSearch."
+            "No indexed symbols matched. For exact strings or path-scoped text, use search_text."
                 .into(),
         );
     }
@@ -246,22 +242,23 @@ fn format_search_graph(public_tool: &str, value: &Value, args: &Value) -> Option
     })
 }
 
-fn format_search_code(public_tool: &str, value: &Value, args: &Value) -> Option<FormattedOutput> {
+#[expect(
+    clippy::too_many_lines,
+    reason = "text search formatting keeps sidecar variants and metadata in one place"
+)]
+fn format_search_code(public_tool: &str, value: &Value, args: &Value) -> FormattedOutput {
     let results = value
         .get("results")
         .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
+        .map_or(&[] as &[Value], Vec::as_slice);
     let raw_matches = value
         .get("raw_matches")
         .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
+        .map_or(&[] as &[Value], Vec::as_slice);
     let files = value
         .get("files")
         .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
+        .map_or(&[] as &[Value], Vec::as_slice);
     let total_results = value
         .get("total_results")
         .and_then(Value::as_u64)
@@ -285,7 +282,7 @@ fn format_search_code(public_tool: &str, value: &Value, args: &Value) -> Option<
 
     if results.is_empty() && raw_matches.is_empty() && files.is_empty() {
         lines.push(
-            "No exact text matches found. For symbols, concepts, routes, or call flow, use CodebaseGraphSearch."
+            "No exact text matches found. For symbols, concepts, routes, or call flow, use find_code."
                 .into(),
         );
     }
@@ -346,7 +343,7 @@ fn format_search_code(public_tool: &str, value: &Value, args: &Value) -> Option<
     ]);
     copy_arg_field(args, &mut extra, "path_filter");
 
-    Some(FormattedOutput {
+    FormattedOutput {
         content: lines.join("\n"),
         metadata: codebase_result_metadata(
             "codebase_text_search",
@@ -364,7 +361,7 @@ fn format_search_code(public_tool: &str, value: &Value, args: &Value) -> Option<
             shown: Some(shown),
             anchors,
         })),
-    })
+    }
 }
 
 fn format_code_snippet(public_tool: &str, value: &Value) -> Option<FormattedOutput> {
@@ -505,58 +502,6 @@ fn format_trace_path(public_tool: &str, value: &Value) -> Option<FormattedOutput
             anchors,
         })),
     })
-}
-
-fn format_architecture(public_tool: &str, value: &Value, args: &Value) -> FormattedOutput {
-    let subject = search_subject_label(args);
-    let mut lines = vec![if subject.is_empty() {
-        format!("{public_tool}: architecture overview.")
-    } else {
-        format!("{public_tool}: architecture overview; {subject}.")
-    }];
-
-    for (key, label) in [
-        ("languages", "languages"),
-        ("packages", "packages"),
-        ("services", "services"),
-        ("routes", "routes"),
-        ("entry_points", "entry points"),
-        ("hotspots", "hotspots"),
-        ("boundaries", "boundaries"),
-        ("layers", "layers"),
-        ("dependencies", "dependencies"),
-        ("clusters", "clusters"),
-    ] {
-        append_count_line(&mut lines, value, key, label);
-    }
-
-    if lines.len() == 1 {
-        lines.push(compact_raw_json_capped(value));
-    }
-
-    FormattedOutput {
-        content: lines.join("\n"),
-        metadata: json!({
-            "format": "codebase_overview",
-            "total": 1,
-            "shown": 1,
-            "zero_result": false,
-            "anchor_count": 0,
-        }),
-        profile: Some(ToolOutputProfile::Retrieval(RetrievalProfile {
-            kind: RetrievalKind::Overview,
-            subject,
-            total: Some(1),
-            shown: Some(1),
-            anchors: Vec::new(),
-        })),
-    }
-}
-
-fn append_count_line(lines: &mut Vec<String>, value: &Value, key: &str, label: &str) {
-    if let Some(items) = value.get(key).and_then(Value::as_array) {
-        lines.push(format!("{label}: {}", items.len()));
-    }
 }
 
 fn codebase_result_metadata(

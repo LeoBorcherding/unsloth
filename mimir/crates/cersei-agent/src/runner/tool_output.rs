@@ -486,7 +486,7 @@ mod tests {
     fn tool_result_budget_compacts_old_codebase_results_to_anchors() {
         let mut messages = vec![Message::user("old codebase results")];
         let codebase_output = format!(
-            "CodebaseGraphSearch: query=\"provider\"; 30 total bm25 results; showing 10.\n{}\n{}",
+            "find_code: query=\"provider\"; 30 total bm25 results; showing 10.\n{}\n{}",
             (1..=10)
                 .map(|i| format!(
                     "{i}. Provider{i} [Struct] crates/provider/{i}.rs:{i}; read: crates/provider/{i}.rs:{i}; open: project.provider.Provider{i}"
@@ -512,7 +512,7 @@ mod tests {
         .write_to_details(&mut codebase_details);
         messages.push(Message::tool_result_with_details(
             "old_codebase",
-            cersei_tools::tool_names::CODEBASE_GRAPH_SEARCH,
+            cersei_tools::tool_names::CODEBASE_FIND_CODE,
             ToolResultContent::Text(codebase_output),
             false,
             codebase_details,
@@ -539,7 +539,7 @@ mod tests {
 
         let codebase = find_tool_result(&messages, "old_codebase");
         let codebase_text = tool_result_content_text(&codebase.content);
-        assert!(codebase_text.contains("CodebaseGraphSearch compacted"));
+        assert!(codebase_text.contains("find_code compacted"));
         assert!(codebase_text.contains("query=\"provider\""));
         assert!(codebase_text.contains("read: crates/provider/1.rs:1"));
         assert!(codebase_text.contains("open: project.provider.Provider1"));
@@ -572,9 +572,9 @@ mod tests {
         .write_to_details(&mut search_details);
         messages.push(Message::tool_result_with_details(
             "old_search",
-            cersei_tools::tool_names::CODEBASE_GRAPH_SEARCH,
+            cersei_tools::tool_names::CODEBASE_FIND_CODE,
             ToolResultContent::Text(format!(
-                "CodebaseGraphSearch: query=\"provider\"\n{}",
+                "find_code: query=\"provider\"\n{}",
                 "search result\n".repeat(2_000)
             )),
             false,
@@ -604,7 +604,7 @@ mod tests {
 
         let search = find_tool_result(&messages, "old_search");
         let search_text = tool_result_content_text(&search.content);
-        assert!(search_text.contains("CodebaseGraphSearch compacted"));
+        assert!(search_text.contains("find_code compacted"));
         assert!(search_text.contains("Provider6"));
         assert!(!search_text.contains("Provider7"));
 
@@ -622,7 +622,7 @@ mod tests {
             anchors: provider_anchors(10),
         });
         let compacted = profile
-            .compact_replacement(cersei_tools::tool_names::CODEBASE_GRAPH_SEARCH, 6)
+            .compact_replacement(cersei_tools::tool_names::CODEBASE_FIND_CODE, 6)
             .expect("codebase profile should compact");
         assert!(compacted.len() > 200);
 
@@ -635,7 +635,7 @@ mod tests {
             Message::user("old codebase results"),
             Message::tool_result_with_details(
                 "old_codebase",
-                cersei_tools::tool_names::CODEBASE_GRAPH_SEARCH,
+                cersei_tools::tool_names::CODEBASE_FIND_CODE,
                 ToolResultContent::Text(compacted.clone()),
                 false,
                 details,
@@ -676,7 +676,7 @@ mod tests {
     #[test]
     fn cap_tool_result_keeps_large_codebase_open_source_excerpt() {
         let content = format!(
-            "CodebaseOpen: Provider [Struct] crates/provider.rs:10-80\nread: crates/provider.rs:10-80\nopen: project.provider.Provider\n\n```rust\n{}\n```",
+            "open_symbol: Provider [Struct] crates/provider.rs:10-80\nread: crates/provider.rs:10-80\nopen: project.provider.Provider\n\n```rust\n{}\n```",
             "pub fn provider() {}\n".repeat(2_000)
         );
         let profile = ToolOutputProfile::Retrieval(RetrievalProfile {
@@ -693,12 +693,16 @@ mod tests {
             }],
         });
 
-        let capped = cap_profiled_text(cersei_tools::tool_names::CODEBASE_OPEN, &profile, &content);
+        let capped = cap_profiled_text(
+            cersei_tools::tool_names::CODEBASE_OPEN_SYMBOL,
+            &profile,
+            &content,
+        );
 
         assert!(
             capped
                 .content
-                .contains("CodebaseOpen: Provider [Struct] crates/provider.rs:10-80")
+                .contains("open_symbol: Provider [Struct] crates/provider.rs:10-80")
         );
         assert!(capped.content.contains("read: crates/provider.rs:10-80"));
         assert!(capped.content.contains("open: project.provider.Provider"));
@@ -709,7 +713,7 @@ mod tests {
                 .contains("Use Read with a narrower line range")
         );
         assert!(capped.content.contains("pub fn provider"));
-        assert!(!capped.content.contains("CodebaseOpen compacted"));
+        assert!(!capped.content.contains("open_symbol compacted"));
         assert_eq!(
             capped.compaction.as_ref().map(|event| event.stage),
             Some(ToolResultCompactionStage::PreContextCap)

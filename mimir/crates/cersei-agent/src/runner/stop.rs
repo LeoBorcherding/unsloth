@@ -111,14 +111,17 @@ impl StopPolicy {
             .unwrap_or(StopDecision::Break)
     }
 
+    #[expect(
+        clippy::unused_self,
+        reason = "stop-policy methods keep a uniform mutable receiver API"
+    )]
     pub(super) fn handle_after_tool_use(
         &mut self,
         agent: &Agent,
         tool_calls: &[ToolCallRecord],
         guidance: &mut GuidanceQueue,
     ) -> StopDecision {
-        self.plan
-            .handle_after_tool_use(agent, tool_calls, guidance)
+        PlanStopState::handle_after_tool_use(agent, tool_calls, guidance)
             .unwrap_or(StopDecision::Continue)
     }
 
@@ -297,7 +300,7 @@ fn append_canonical_array(values: &[serde_json::Value], out: &mut String) {
 fn append_canonical_object(map: &serde_json::Map<String, serde_json::Value>, out: &mut String) {
     out.push('{');
     let mut entries = map.iter().collect::<Vec<_>>();
-    entries.sort_by(|(left, _), (right, _)| left.cmp(right));
+    entries.sort_by_key(|(left, _)| *left);
     for (index, (key, value)) in entries.iter().take(MAX_SIGNATURE_OBJECT_FIELDS).enumerate() {
         if index > 0 {
             out.push(',');
@@ -487,32 +490,32 @@ mod tests {
         let mut policy = StopPolicy::new();
         let calls = vec![
             tool_call(
-                "CodebaseGraphSearch",
+                "find_code",
                 serde_json::json!({ "query": "provider" }),
                 false,
             ),
             tool_call(
-                "CodebaseOpen",
+                "open_symbol",
                 serde_json::json!({ "handle": "project.Provider" }),
                 false,
             ),
             tool_call(
-                "CodebaseGraphSearch",
+                "find_code",
                 serde_json::json!({ "query": "provider" }),
                 false,
             ),
             tool_call(
-                "CodebaseOpen",
+                "open_symbol",
                 serde_json::json!({ "handle": "project.Provider" }),
                 false,
             ),
             tool_call(
-                "CodebaseGraphSearch",
+                "find_code",
                 serde_json::json!({ "query": "provider" }),
                 false,
             ),
             tool_call(
-                "CodebaseOpen",
+                "open_symbol",
                 serde_json::json!({ "handle": "project.Provider" }),
                 false,
             ),
@@ -526,17 +529,17 @@ mod tests {
         let mut policy = StopPolicy::new();
         let calls = vec![
             tool_call(
-                "CodebaseGraphSearch",
+                "find_code",
                 serde_json::json!({ "query": "provider" }),
                 true,
             ),
             tool_call(
-                "CodebaseGraphSearch",
+                "find_code",
                 serde_json::json!({ "query": "provider enum" }),
                 true,
             ),
             tool_call(
-                "CodebaseGraphSearch",
+                "find_code",
                 serde_json::json!({ "query": "provider trait" }),
                 true,
             ),

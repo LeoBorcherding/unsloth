@@ -704,8 +704,8 @@ mod tests {
             50_000,
             "off",
             &[
-                "CodebaseGraphSearch".to_string(),
-                "CodebaseTextSearch".to_string(),
+                "find_code".to_string(),
+                "search_text".to_string(),
                 "Bash".to_string(),
             ],
         );
@@ -713,7 +713,7 @@ mod tests {
         record_codebase_tool_fixture(recorder);
         recorder.record(&AgentEvent::ToolResultCompacted(ToolResultCompaction::new(
             ToolResultCompactionStage::PreContextCap,
-            "CodebaseTextSearch",
+            "search_text",
             12_000,
             1_200,
             "structured-cap-profile",
@@ -757,7 +757,7 @@ mod tests {
 
     fn record_codebase_tool_fixture(recorder: &AgentTraceRecorder) {
         recorder.record(&AgentEvent::ToolStart {
-            name: "CodebaseTextSearch".to_string(),
+            name: "search_text".to_string(),
             id: "tool-2".to_string(),
             input: json!({
                 "pattern": "reconnect",
@@ -767,9 +767,9 @@ mod tests {
             }),
         });
         recorder.record(&AgentEvent::ToolEnd {
-            name: "CodebaseTextSearch".to_string(),
+            name: "search_text".to_string(),
             id: "tool-2".to_string(),
-            result: "CodebaseTextSearch: pattern=\"reconnect\"; 0 total text results; showing 0."
+            result: "search_text: pattern=\"reconnect\"; 0 total text results; showing 0."
                 .to_string(),
             is_error: false,
             details: json!({
@@ -817,7 +817,7 @@ mod tests {
                 .as_array()
                 .expect("available tools should be an array")
                 .iter()
-                .any(|tool| tool == "CodebaseTextSearch")
+                .any(|tool| tool == "search_text")
         );
         assert_eq!(records[2]["event"], "tool_start");
         assert_eq!(
@@ -850,7 +850,7 @@ mod tests {
         assert_eq!(records[5]["payload"]["details"]["anchor_count"], 0);
         assert_eq!(records[6]["event"], "tool_result_compacted");
         assert_eq!(records[6]["payload"]["stage"], "pre_context_cap");
-        assert_eq!(records[6]["payload"]["tool_name"], "CodebaseTextSearch");
+        assert_eq!(records[6]["payload"]["tool_name"], "search_text");
         assert_eq!(records[6]["payload"]["original_bytes"], 12_000);
         assert_eq!(records[6]["payload"]["compacted_bytes"], 1_200);
         assert_eq!(records[6]["payload"]["saved_bytes"], 10_800);

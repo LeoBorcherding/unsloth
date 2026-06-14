@@ -195,16 +195,29 @@ fn environment_section(model: &str) -> String {
 
 fn codebase_mode_section() -> String {
     concat!(
-        "Codebase Mode is enabled. Start unfamiliar repository tracing with CodebaseGraphSearch for concepts, symbols, routes, and feature flows. ",
-        "Use CodebaseTextSearch for exact strings, config values, errors, and path-scoped text. ",
-        "Use CodebaseOpen with exact `open:` handles. Use CodebaseTrace only after search/open gives an exact qualified name or open handle. Use CodebaseOverview only for repository-wide orientation. ",
-        "If CodebaseTrace says a function is not found, run CodebaseGraphSearch with the recovery name_pattern and retry with a returned exact qualified name/open handle. ",
-        "After broad graph/text search, open or read a high-confidence anchor before broadening again when practical. ",
-        "Copy returned `open:` or `read:` hints exactly; do not invent file paths or qualified names. ",
-        "Grep, Glob, and CodeSearch are unavailable in this mode. ",
-        "Bash fallback is only for exact path-scoped inspection, bounded output, or verification commands; unscoped shell discovery is blocked. ",
-        "In Plan Mode, Bash is available only for read-only file/path inspection commands. ",
-        "Always use Read before editing or when broader exact file context is required. ",
+        "# Codebase Knowledge Graph (codebase-memory-mcp)\n\n",
+        "Codebase Mode is enabled. This project uses codebase-memory-mcp to maintain an indexed code graph. ",
+        "Always prefer Codebase Mode tools over grep/glob/file-search for code discovery.\n\n",
+        "## Priority Order\n",
+        "1. `find_code` - find functions, classes, methods, routes, variables, symbols, concepts, and feature flows.\n",
+        "2. `trace_symbol` - trace callers, callees, data flow, and cross-service paths after search/open gives an exact qualified name or open handle.\n",
+        "3. `open_symbol` - read source for an exact `open:` handle or qualified symbol returned by search/trace.\n",
+        "4. `search_text` - search exact strings, error messages, config values, docs, and path-scoped text when symbol search is insufficient.\n\n",
+        "## When To Fall Back\n",
+        "- Use `search_text` instead of Bash for string literals, error messages, config values, docs, and path-scoped text.\n",
+        "- Use `Read` for exact file/module paths, before editing, or when broader exact file context is required.\n",
+        "- Grep, Glob, and CodeSearch are unavailable in this mode.\n",
+        "- Use Bash only for exact path-scoped inspection, bounded output, or verification commands; unscoped shell discovery is blocked.\n",
+        "- In Plan Mode, Bash is available only for read-only file/path inspection commands.\n\n",
+        "## Recovery Rules\n",
+        "- If `trace_symbol` says a function is not found, run `find_code` with the recovery `name_pattern`, then retry with a returned exact qualified name/open handle.\n",
+        "- After broad indexed or text search, open or read a high-confidence anchor before broadening again when practical.\n",
+        "- Copy returned `open:` or `read:` hints exactly; do not invent file paths or qualified names.\n\n",
+        "## Examples\n",
+        "- Find a handler: `find_code(name_pattern=\".*OrderHandler.*\")`\n",
+        "- Who calls it: `trace_symbol(function_name=\"OrderHandler\", direction=\"inbound\")`\n",
+        "- Read source: `open_symbol(qualified_name=\"pkg.orders.OrderHandler\")`\n",
+        "- Search exact text: `search_text(pattern=\"connection refused\", path=\"crates/mimir-cli\")`\n\n",
         "Final answers and plans must be grounded in observed code evidence; cite file paths, symbols, or source excerpts from tool output and mark uncertainty instead of inferring unobserved signatures. ",
         "Answer directly; do not narrate that you are about to use tools or submit a plan."
     )
@@ -286,35 +299,37 @@ mod tests {
         assert!(
             tools
                 .iter()
-                .any(|tool| tool.name() == cersei::tools::tool_names::CODEBASE_GRAPH_SEARCH)
+                .any(|tool| tool.name() == cersei::tools::tool_names::CODEBASE_FIND_CODE)
         );
         assert!(
             tools
                 .iter()
-                .any(|tool| tool.name() == cersei::tools::tool_names::CODEBASE_TEXT_SEARCH)
+                .any(|tool| tool.name() == cersei::tools::tool_names::CODEBASE_SEARCH_TEXT)
         );
         assert!(
             tools
                 .iter()
-                .any(|tool| tool.name() == cersei::tools::tool_names::CODEBASE_TRACE)
+                .any(|tool| tool.name() == cersei::tools::tool_names::CODEBASE_TRACE_SYMBOL)
         );
         assert!(
             tools
                 .iter()
-                .any(|tool| tool.name() == cersei::tools::tool_names::CODEBASE_OPEN)
+                .any(|tool| tool.name() == cersei::tools::tool_names::CODEBASE_OPEN_SYMBOL)
         );
-        assert!(
+        assert_eq!(
             tools
                 .iter()
-                .any(|tool| tool.name() == cersei::tools::tool_names::CODEBASE_OVERVIEW)
+                .filter(|tool| cersei::tools::tool_names::is_codebase_tool(tool.name()))
+                .count(),
+            4
         );
         assert_eq!(
             tools[0].name(),
-            cersei::tools::tool_names::CODEBASE_GRAPH_SEARCH
+            cersei::tools::tool_names::CODEBASE_FIND_CODE
         );
         assert_eq!(
             tools[1].name(),
-            cersei::tools::tool_names::CODEBASE_TEXT_SEARCH
+            cersei::tools::tool_names::CODEBASE_TRACE_SYMBOL
         );
     }
 
@@ -416,20 +431,34 @@ mod tests {
         let codebase_prompt = build_system_prompt("llama3.1", &session, &codebase_tools).await;
 
         assert!(codebase_prompt.contains("Codebase Mode is enabled"));
-        assert!(codebase_prompt.contains("CodebaseGraphSearch"));
-        assert!(codebase_prompt.contains("CodebaseTextSearch"));
-        assert!(codebase_prompt.contains("concepts, symbols, routes"));
-        assert!(codebase_prompt.contains("exact strings, config values, errors"));
+        assert!(codebase_prompt.contains("# Codebase Knowledge Graph (codebase-memory-mcp)"));
+        assert!(codebase_prompt.contains("## Priority Order"));
+        assert!(codebase_prompt.contains("find_code"));
+        assert!(codebase_prompt.contains("trace_symbol"));
+        assert!(codebase_prompt.contains("open_symbol"));
+        assert!(codebase_prompt.contains("search_text"));
+        assert!(codebase_prompt.contains("functions, classes, methods, routes"));
+        assert!(codebase_prompt.contains("error messages, config values"));
         assert!(codebase_prompt.contains("do not invent file paths or qualified names"));
         assert!(codebase_prompt.contains("`open:` or `read:`"));
         assert!(codebase_prompt.contains("Grep, Glob, and CodeSearch are unavailable"));
-        assert!(codebase_prompt.contains("CodebaseTrace only after search/open"));
-        assert!(codebase_prompt.contains("recovery name_pattern"));
+        assert!(codebase_prompt.contains("trace callers, callees"));
+        assert!(codebase_prompt.contains("recovery `name_pattern`"));
         assert!(codebase_prompt.contains("observed code evidence"));
-        assert!(codebase_prompt.contains("Bash fallback is only for exact path-scoped inspection"));
+        assert!(codebase_prompt.contains("Use Bash only for exact path-scoped inspection"));
         assert!(codebase_prompt.contains("unscoped shell discovery is blocked"));
         assert!(codebase_prompt.contains("Bash is available only for read-only"));
-        assert!(codebase_prompt.contains("Always use Read before editing"));
+        assert!(codebase_prompt.contains("Use `Read` for exact file/module paths"));
+        assert!(codebase_prompt.contains("find_code(name_pattern=\".*OrderHandler.*\")"));
+        assert!(
+            codebase_prompt
+                .contains("trace_symbol(function_name=\"OrderHandler\", direction=\"inbound\")")
+        );
+        assert!(
+            codebase_prompt.contains("open_symbol(qualified_name=\"pkg.orders.OrderHandler\")")
+        );
+        assert!(!codebase_prompt.contains("Cypher"));
+        assert!(!codebase_prompt.contains("architecture overview"));
         assert!(codebase_prompt.contains("Answer directly"));
     }
 }

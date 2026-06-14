@@ -44,7 +44,7 @@ pub mod worktree;
 
 use async_trait::async_trait;
 use cersei_mcp::McpManager;
-use cersei_types::*;
+use cersei_types::{ToolDefinition, Usage};
 use permissions::PermissionTarget;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -96,7 +96,7 @@ pub trait Tool: Send + Sync {
     /// Execute the tool with the given JSON input.
     async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult;
 
-    /// Convert to a ToolDefinition for the provider.
+    /// Convert to a `ToolDefinition` for the provider.
     fn to_definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: self.name().to_string(),
@@ -495,11 +495,10 @@ pub mod tool_names {
     pub const GLOB: &str = "Glob";
     pub const GREP: &str = "Grep";
     pub const CODE_SEARCH: &str = "CodeSearch";
-    pub const CODEBASE_GRAPH_SEARCH: &str = "CodebaseGraphSearch";
-    pub const CODEBASE_TEXT_SEARCH: &str = "CodebaseTextSearch";
-    pub const CODEBASE_TRACE: &str = "CodebaseTrace";
-    pub const CODEBASE_OPEN: &str = "CodebaseOpen";
-    pub const CODEBASE_OVERVIEW: &str = "CodebaseOverview";
+    pub const CODEBASE_FIND_CODE: &str = "find_code";
+    pub const CODEBASE_SEARCH_TEXT: &str = "search_text";
+    pub const CODEBASE_TRACE_SYMBOL: &str = "trace_symbol";
+    pub const CODEBASE_OPEN_SYMBOL: &str = "open_symbol";
     pub const LSP: &str = "LSP";
     pub const TOOL_SEARCH: &str = "ToolSearch";
     pub const SKILL: &str = "Skill";
@@ -539,11 +538,10 @@ pub mod tool_names {
     pub const DIRECT_USER_MESSAGE_TOOLS: &[&str] = &[SEND_MESSAGE, ASK_USER, SYNTHETIC_OUTPUT];
     pub const BROAD_CODE_DISCOVERY_TOOLS: &[&str] = &[GREP, GLOB, CODE_SEARCH];
     pub const CODEBASE_TOOLS: &[&str] = &[
-        CODEBASE_GRAPH_SEARCH,
-        CODEBASE_TEXT_SEARCH,
-        CODEBASE_OPEN,
-        CODEBASE_TRACE,
-        CODEBASE_OVERVIEW,
+        CODEBASE_FIND_CODE,
+        CODEBASE_TRACE_SYMBOL,
+        CODEBASE_OPEN_SYMBOL,
+        CODEBASE_SEARCH_TEXT,
     ];
     pub const CLASSIC_CODEBASE_FALLBACK_TOOLS: &[&str] =
         &[BASH, POWERSHELL, READ, GREP, GLOB, CODE_SEARCH];
@@ -575,6 +573,7 @@ impl Extensions {
         self.data.insert(std::any::TypeId::of::<T>(), Arc::new(val));
     }
 
+    #[must_use]
     pub fn get<T: Send + Sync + 'static>(&self) -> Option<Arc<T>> {
         self.data
             .get(&std::any::TypeId::of::<T>())
@@ -588,6 +587,7 @@ pub struct CostTracker {
 }
 
 impl CostTracker {
+    #[must_use]
     pub fn new() -> Self {
         Self {
             usage: parking_lot::Mutex::new(Usage::default()),
@@ -619,6 +619,11 @@ impl Default for CostTracker {
 }
 
 /// Estimate USD cost from token counts based on model pricing (per 1M tokens).
+#[must_use]
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "cost estimates are approximate telemetry derived from token counts"
+)]
 pub fn estimate_cost(model: &str, input_tokens: u64, output_tokens: u64) -> f64 {
     let (input_per_m, output_per_m) = match model {
         m if m.contains("gpt-5.3") => (2.0, 10.0),

@@ -1020,14 +1020,14 @@ mod tests {
             }),
             AgentEvent::ToolResultCompacted(cersei::events::ToolResultCompaction::new(
                 ToolResultCompactionStage::PreContextCap,
-                "CodebaseGraphSearch",
+                "find_code",
                 1_000,
                 100,
                 "structured-cap-profile",
                 "retrieval:search",
             )),
             AgentEvent::ToolEnd {
-                name: "CodebaseGraphSearch".to_string(),
+                name: "find_code".to_string(),
                 id: "tool-a".to_string(),
                 result: "a".repeat(100),
                 is_error: false,
@@ -1044,7 +1044,7 @@ mod tests {
             },
             AgentEvent::ToolResultCompacted(cersei::events::ToolResultCompaction::new(
                 ToolResultCompactionStage::Budget,
-                "CodebaseGraphSearch",
+                "find_code",
                 100,
                 30,
                 "structured-budget-profile",
@@ -1109,10 +1109,7 @@ mod tests {
         assert_eq!(summary["codebase_tool_usage_count"], 1);
         assert_eq!(summary["fallback_classic_tool_usage_count"], 1);
         assert_eq!(summary["evidence_anchor_count"], 3);
-        assert_eq!(
-            summary["largest_tool_result"]["name"],
-            "CodebaseGraphSearch"
-        );
+        assert_eq!(summary["largest_tool_result"]["name"], "find_code");
         assert_eq!(summary["largest_tool_result"]["bytes"], 100);
         assert_eq!(summary["final_output_length"], 5);
         assert_eq!(summary["codebase"]["enabled"], true);

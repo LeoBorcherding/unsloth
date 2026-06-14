@@ -146,7 +146,7 @@ impl ShellFallbackDecision {
         match self {
             Self::Allow => None,
             Self::DenyUnboundedDiscovery => Some(
-                "Codebase Mode blocks unbounded shell discovery. Use CodebaseGraphSearch for symbols/flows, CodebaseTextSearch for exact strings, CodebaseTrace for callers/callees, or make the shell fallback both path-scoped and output-bounded."
+                "Codebase Mode blocks unbounded shell discovery. Use find_code for symbols/flows, search_text for exact strings, trace_symbol for callers/callees, or make the shell fallback both path-scoped and output-bounded."
                     .to_string(),
             ),
         }
