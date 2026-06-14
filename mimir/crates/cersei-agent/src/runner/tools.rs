@@ -1,63 +1,24 @@
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-    time::Duration,
-};
+use std::time::Duration;
 
-use cersei_tools::{ToolContext, ToolDisplayKind, ToolPresentation};
-use cersei_types::{ContentBlock, Message};
+use cersei_tools::{ToolDisplayKind, ToolPresentation};
+use cersei_types::Message;
 use tokio::sync::mpsc;
-use tokio_util::sync::CancellationToken;
 
 use crate::{Agent, ToolCallRecord, events::SessionEvent};
 
 use super::{
-    emit_agent_event,
+    tool_events::{emit_tool_starts, tool_use_blocks},
     tool_hooks::run_post_tool_batch_hooks,
-    tool_invocation::{ToolUseBlock, run_tools_parallel, tool_display_kind},
+    tool_invocation::run_tools_parallel,
     tool_policy::ToolInvocationOrigin,
-    tool_results::{has_prior_plan_submission, record_tool_results},
+    tool_results::record_tool_results,
+    tool_state::ToolExecutionState,
 };
 
 #[cfg(test)]
 use super::tool_results::{
     annotate_tool_error_counts, apply_read_before_edit_guard, plan_event_after_tool_end,
 };
-
-pub(super) struct ToolExecutionState {
-    pub(super) tool_ctx: ToolContext,
-    pub(super) files_read: HashSet<String>,
-    pub(super) tool_error_counts: HashMap<String, u32>,
-    pub(super) plan_submitted: bool,
-}
-
-impl ToolExecutionState {
-    pub(super) fn new(agent: &Agent, cancel_token: CancellationToken) -> Self {
-        let plan_submitted = has_prior_plan_submission(&agent.conversation.messages.lock());
-        Self {
-            tool_ctx: ToolContext {
-                working_dir: agent.runtime.working_dir.clone(),
-                session_id: agent
-                    .conversation
-                    .session_id
-                    .clone()
-                    .expect("agent session id is assigned during build"),
-                permission_scope_id: agent.runtime.permission_scope_id.clone(),
-                cancel_token,
-                permissions: Arc::clone(&agent.runtime.permission_policy),
-                permission_grants: agent.runtime.permission_grants.clone(),
-                task_store: agent.runtime.task_store.clone(),
-                tool_runtime: agent.runtime.tool_runtime.clone(),
-                cost_tracker: Arc::clone(&agent.runtime.cost_tracker),
-                mcp_manager: agent.integrations.mcp_manager.clone(),
-                extensions: cersei_tools::Extensions::default(),
-            },
-            files_read: HashSet::new(),
-            tool_error_counts: HashMap::new(),
-            plan_submitted,
-        }
-    }
-}
 
 pub(super) async fn execute_tool_calls(
     agent: &Agent,
@@ -142,43 +103,6 @@ pub(super) async fn execute_tool_once(
     }
 }
 
-fn tool_use_blocks(message: &Message) -> Vec<ToolUseBlock> {
-    message
-        .content_blocks()
-        .into_iter()
-        .filter_map(|block| match block {
-            ContentBlock::ToolCall {
-                id,
-                name,
-                arguments,
-                ..
-            } => Some((id, name, arguments)),
-            ContentBlock::Text { .. }
-            | ContentBlock::Image { .. }
-            | ContentBlock::Thinking { .. }
-            | ContentBlock::RedactedThinking { .. }
-            | ContentBlock::Document { .. }
-            | ContentBlock::Unknown { .. } => None,
-        })
-        .collect()
-}
-
-async fn emit_tool_starts(
-    agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
-    tool_use_blocks: &[ToolUseBlock],
-) {
-    for (tool_id, tool_name, tool_input) in tool_use_blocks {
-        let event = SessionEvent::ToolStarted {
-            name: tool_name.clone(),
-            id: tool_id.clone(),
-            input: tool_input.clone(),
-            presentation: ToolPresentation::new(tool_display_kind(agent, tool_name)),
-        };
-        emit_agent_event(agent, event_tx, event).await;
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -192,6 +116,7 @@ mod tests {
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
+    use tokio_util::sync::CancellationToken;
 
     const PRE_TOOL_EVENTS: &[HookEvent] = &[HookEvent::PreToolUse];
 

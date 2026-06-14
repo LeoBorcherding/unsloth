@@ -8,11 +8,13 @@ mod model_hooks;
 mod output;
 mod request;
 mod stop;
+mod tool_events;
 mod tool_hooks;
 mod tool_invocation;
 mod tool_output;
 mod tool_policy;
 mod tool_results;
+mod tool_state;
 mod tools;
 
 use cersei_provider::CompletionResponse;
@@ -35,7 +37,7 @@ use self::{
     model_hooks::{run_post_model_hooks, run_pre_model_hooks, run_turns_elapsed_hooks},
     output::build_output_and_report,
     stop::{EndTurnContext, StopDecision, StopPolicy, TerminalStopContext},
-    tools::ToolExecutionState,
+    tool_state::ToolExecutionState,
 };
 
 pub use tool_output::apply_tool_result_budget;

@@ -1,13 +1,14 @@
 use std::{path::Path, time::Duration};
 
 use cersei_tools::{ToolDisplayKind, ToolResult, ToolRetryPolicy};
-use cersei_types::{Message, PlanProposal, ToolResultContent};
+use cersei_types::{Message, ToolResultContent};
 use tokio::sync::mpsc;
 
 use crate::{Agent, SessionMode, ToolCallRecord, events::SessionEvent};
 
 use super::{
-    emit_agent_event, tool_invocation::ToolExecutionResult, tool_output, tools::ToolExecutionState,
+    emit_agent_event, tool_invocation::ToolExecutionResult, tool_output,
+    tool_state::ToolExecutionState,
 };
 
 const MAX_TOOL_ERRORS_PER_TOOL: u32 = 3;
@@ -236,22 +237,4 @@ pub(super) fn plan_event_after_tool_end(
         }
     };
     Some(event)
-}
-
-fn plan_from_tool_details(details: &serde_json::Value) -> Option<PlanProposal> {
-    let plan = serde_json::from_value::<PlanProposal>(details.get("plan")?.clone())
-        .ok()?
-        .normalized();
-    plan.is_reviewable().then_some(plan)
-}
-
-pub(super) fn has_prior_plan_submission(messages: &[Message]) -> bool {
-    messages
-        .iter()
-        .filter_map(Message::as_tool_result)
-        .any(|result| {
-            result.tool_name == cersei_tools::tool_names::SUBMIT_PLAN
-                && !result.is_error
-                && plan_from_tool_details(&result.details).is_some()
-        })
 }
