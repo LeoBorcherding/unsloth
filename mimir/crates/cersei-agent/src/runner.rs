@@ -7,6 +7,7 @@ mod stop;
 mod tool_hooks;
 mod tool_output;
 mod tool_policy;
+mod tool_results;
 mod tools;
 
 use cersei_hooks::{HookAction, HookContext, HookEvent};
