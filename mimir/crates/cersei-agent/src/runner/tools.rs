@@ -5,7 +5,10 @@ use std::{
 };
 
 use cersei_hooks::{HookAction, HookContext, HookEvent, HookToolResult};
-use cersei_tools::{ToolContext, ToolOutputProfile, ToolResult, permissions::PermissionDecision};
+use cersei_tools::{
+    RetrievalKind, ToolContext, ToolOutputProfile, ToolResult, ToolRetryPolicy,
+    permissions::PermissionDecision,
+};
 use cersei_types::{ContentBlock, Message, PlanProposal, ToolResultContent};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -20,6 +23,16 @@ const MAX_TAIL_LINES: usize = 80;
 const MAX_SINGLE_RESULT_CHARS: usize = 20_000;
 const STRUCTURED_BUDGET_ANCHORS: usize = 6;
 const STRUCTURED_CAP_ANCHORS: usize = 8;
+const RECENT_SOURCE_RESULT_KEEP: usize = 4;
+const MIN_BUDGET_COMPACTION_CHARS: usize = 200;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BudgetCompactionTier {
+    Generic,
+    Retrieval,
+    SourceUnprotected,
+    SourceProtected,
+}
 
 #[derive(Debug, Clone)]
 pub(super) struct ToolResultCompaction {
@@ -86,53 +99,135 @@ pub(super) fn apply_tool_result_budget_with_report(
     }
 
     let truncatable_end = compact::recent_messages_start(messages, 6);
+    let protected_source_results = protected_source_result_indices(messages, truncatable_end);
     let mut freed = 0usize;
     let target_free = total - budget_chars;
     let mut compacted_results = Vec::new();
 
-    for message in &mut messages[..truncatable_end] {
+    for tier in [
+        BudgetCompactionTier::Generic,
+        BudgetCompactionTier::Retrieval,
+        BudgetCompactionTier::SourceUnprotected,
+        BudgetCompactionTier::SourceProtected,
+    ] {
+        for (index, message) in messages[..truncatable_end].iter_mut().enumerate() {
+            if freed >= target_free {
+                break;
+            }
+            if let Message::ToolResult(tool_result) = message {
+                let protected = protected_source_results.contains(&index);
+                if let Some(compaction) =
+                    compact_tool_result_for_budget(tool_result, tier, protected)
+                {
+                    freed = freed.saturating_add(
+                        compaction
+                            .original_len
+                            .saturating_sub(compaction.compacted_len),
+                    );
+                    compacted_results.push(compaction);
+                }
+            }
+        }
         if freed >= target_free {
             break;
-        }
-        if let Message::ToolResult(tool_result) = message {
-            let size = tool_result_content_len(&tool_result.content);
-            if size > 200 {
-                let profile = tool_output_profile(&tool_result.details);
-                let profile_kind = profile.diagnostic_kind();
-                let (replacement, strategy) = profile
-                    .compact_replacement(&tool_result.tool_name, STRUCTURED_BUDGET_ANCHORS)
-                    .filter(|replacement| replacement.len() < size)
-                    .map_or_else(
-                        || {
-                            (
-                                "[truncated — re-read file if needed]".to_string(),
-                                "generic-marker",
-                            )
-                        },
-                        |replacement| (replacement, "structured-budget-profile"),
-                    );
-                let replacement_len = replacement.len();
-                freed = freed.saturating_add(size.saturating_sub(replacement_len));
-                log_tool_result_compaction(
-                    &tool_result.tool_name,
-                    size,
-                    replacement_len,
-                    strategy,
-                    profile_kind,
-                );
-                compacted_results.push(ToolResultCompaction {
-                    tool_name: tool_result.tool_name.clone(),
-                    original_len: size,
-                    compacted_len: replacement_len,
-                    strategy,
-                    profile_kind,
-                });
-                tool_result.content = ToolResultContent::Text(replacement);
-            }
         }
     }
 
     compacted_results
+}
+
+fn protected_source_result_indices(messages: &[Message], truncatable_end: usize) -> HashSet<usize> {
+    messages[..truncatable_end]
+        .iter()
+        .enumerate()
+        .rev()
+        .filter_map(|(index, message)| match message {
+            Message::ToolResult(tool_result) => {
+                let profile = tool_output_profile(&tool_result.details);
+                is_source_bearing_profile(&profile).then_some(index)
+            }
+            Message::User(_) | Message::Assistant(_) | Message::System(_) => None,
+        })
+        .take(RECENT_SOURCE_RESULT_KEEP)
+        .collect()
+}
+
+fn compact_tool_result_for_budget(
+    tool_result: &mut cersei_types::ToolResultMessage,
+    tier: BudgetCompactionTier,
+    protected_source: bool,
+) -> Option<ToolResultCompaction> {
+    let size = tool_result_content_len(&tool_result.content);
+    if size <= MIN_BUDGET_COMPACTION_CHARS {
+        return None;
+    }
+
+    let profile = tool_output_profile(&tool_result.details);
+    if !budget_tier_matches(tier, &profile, protected_source) {
+        return None;
+    }
+
+    let profile_kind = profile.diagnostic_kind();
+    let (replacement, strategy) = if let Some(replacement) =
+        profile.compact_replacement(&tool_result.tool_name, STRUCTURED_BUDGET_ANCHORS)
+    {
+        if replacement.len() >= size {
+            return None;
+        }
+        (replacement, "structured-budget-profile")
+    } else {
+        (
+            "[truncated — re-read file if needed]".to_string(),
+            "generic-marker",
+        )
+    };
+    let replacement_len = replacement.len();
+    log_tool_result_compaction(
+        &tool_result.tool_name,
+        size,
+        replacement_len,
+        strategy,
+        profile_kind,
+    );
+    let compaction = ToolResultCompaction {
+        tool_name: tool_result.tool_name.clone(),
+        original_len: size,
+        compacted_len: replacement_len,
+        strategy,
+        profile_kind,
+    };
+    tool_result.content = ToolResultContent::Text(replacement);
+    Some(compaction)
+}
+
+fn budget_tier_matches(
+    tier: BudgetCompactionTier,
+    profile: &ToolOutputProfile,
+    protected_source: bool,
+) -> bool {
+    match tier {
+        BudgetCompactionTier::Generic => profile.is_generic(),
+        BudgetCompactionTier::Retrieval => is_retrieval_profile(profile),
+        BudgetCompactionTier::SourceUnprotected => {
+            is_source_bearing_profile(profile) && !protected_source
+        }
+        BudgetCompactionTier::SourceProtected => is_source_bearing_profile(profile),
+    }
+}
+
+fn is_retrieval_profile(profile: &ToolOutputProfile) -> bool {
+    matches!(profile, ToolOutputProfile::Retrieval(_))
+}
+
+fn is_source_bearing_profile(profile: &ToolOutputProfile) -> bool {
+    matches!(
+        profile,
+        ToolOutputProfile::FileRead { .. }
+            | ToolOutputProfile::Retrieval(cersei_tools::RetrievalProfile {
+                kind: RetrievalKind::Source,
+                ..
+            })
+    )
 }
 
 pub(super) async fn execute_tool_calls(
@@ -235,14 +330,19 @@ fn cap_tool_result(tool_name: &str, profile: &ToolOutputProfile, content: &str) 
 
     if total_lines > MAX_HEAD_LINES + MAX_TAIL_LINES + 5 {
         if let Some(compacted) = profile.compact_replacement(tool_name, STRUCTURED_CAP_ANCHORS) {
-            log_tool_result_compaction(
-                tool_name,
-                content.len(),
-                compacted.len(),
-                "structured-cap-profile",
-                profile.diagnostic_kind(),
-            );
-            return compacted;
+            if compacted.len() < content.len() {
+                log_tool_result_compaction(
+                    tool_name,
+                    content.len(),
+                    compacted.len(),
+                    "structured-cap-profile",
+                    profile.diagnostic_kind(),
+                );
+                return compacted;
+            }
+            if !profile.is_generic() {
+                return content.to_string();
+            }
         }
 
         let head = lines[..MAX_HEAD_LINES].join("\n");
@@ -263,14 +363,19 @@ fn cap_tool_result(tool_name: &str, profile: &ToolOutputProfile, content: &str) 
 
     if content.len() > MAX_SINGLE_RESULT_CHARS {
         if let Some(compacted) = profile.compact_replacement(tool_name, STRUCTURED_CAP_ANCHORS) {
-            log_tool_result_compaction(
-                tool_name,
-                content.len(),
-                compacted.len(),
-                "structured-cap-profile",
-                profile.diagnostic_kind(),
-            );
-            return compacted;
+            if compacted.len() < content.len() {
+                log_tool_result_compaction(
+                    tool_name,
+                    content.len(),
+                    compacted.len(),
+                    "structured-cap-profile",
+                    profile.diagnostic_kind(),
+                );
+                return compacted;
+            }
+            if !profile.is_generic() {
+                return content.to_string();
+            }
         }
 
         let head_chars = MAX_SINGLE_RESULT_CHARS * 70 / 100;
@@ -470,11 +575,21 @@ async fn run_single_tool(agent: &Agent, request: ToolRunRequest) -> ToolExecutio
     let mut executed_input = request.tool_input.clone();
     let Some(tool) = lookup_tool(agent, &request.tool_name) else {
         let reason = format!("Unknown tool: {}", request.tool_name);
-        return finish_tool_execution(request, executed_input, ToolResult::error(reason), start);
+        return finish_tool_execution(
+            request,
+            executed_input,
+            ToolResult::error(reason).with_retry_policy(ToolRetryPolicy::ContractRejected),
+            start,
+        );
     };
 
     if let Some(reason) = tool_policy::availability_denial(agent.mode(), tool, request.origin) {
-        return finish_tool_execution(request, executed_input, ToolResult::error(reason), start);
+        return finish_tool_execution(
+            request,
+            executed_input,
+            ToolResult::error(reason).with_retry_policy(ToolRetryPolicy::PolicyDenied),
+            start,
+        );
     }
 
     if request.tool_ctx.cancel_token.is_cancelled() {
@@ -499,7 +614,8 @@ async fn run_single_tool(agent: &Agent, request: ToolRunRequest) -> ToolExecutio
         return finish_tool_execution(
             request,
             executed_input,
-            ToolResult::error(format!("Permission denied: {reason}")),
+            ToolResult::error(format!("Permission denied: {reason}"))
+                .with_retry_policy(ToolRetryPolicy::PolicyDenied),
             start,
         );
     }
@@ -726,16 +842,35 @@ fn annotate_tool_error_counts(
     result: &mut ToolResult,
 ) {
     let key = tool_error_count_key(tool_name, tool_input, &state.tool_ctx.working_dir);
-    if result.is_error {
-        let count = state.tool_error_counts.entry(key).or_insert(0);
-        *count = count.saturating_add(1);
-        let remaining = MAX_TOOL_ERRORS_PER_TOOL.saturating_sub(*count);
-        result.content = format!(
-            "{}\n\n[Tool '{}' failed {} time(s). {} attempts remaining. Analyze the error and try a different approach.]",
-            result.content, tool_name, count, remaining
-        );
-    } else {
+    if !result.is_error {
         state.tool_error_counts.remove(&key);
+        return;
+    }
+
+    match result.retry_policy {
+        ToolRetryPolicy::Retryable => {
+            let count = state.tool_error_counts.entry(key).or_insert(0);
+            *count = count.saturating_add(1);
+            let remaining = MAX_TOOL_ERRORS_PER_TOOL.saturating_sub(*count);
+            result.content = format!(
+                "{}\n\n[Tool '{}' failed {} time(s). {} attempts remaining. Analyze the error and try a different approach.]",
+                result.content, tool_name, count, remaining
+            );
+        }
+        ToolRetryPolicy::ContractRejected => {
+            state.tool_error_counts.remove(&key);
+            result.content = format!(
+                "{}\n\n[Tool '{}' rejected the arguments. Change the input; do not retry the same call.]",
+                result.content, tool_name
+            );
+        }
+        ToolRetryPolicy::PolicyDenied => {
+            state.tool_error_counts.remove(&key);
+            result.content = format!(
+                "{}\n\n[Tool '{}' is unavailable in the current mode or policy. Use a visible allowed tool instead.]",
+                result.content, tool_name
+            );
+        }
     }
 }
 
@@ -860,8 +995,8 @@ mod tests {
     use cersei_hooks::{Hook, HookAction, HookContext, HookEvent};
     use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
     use cersei_tools::{
-        CodebaseRetrievalKind, CodebaseRetrievalProfile, PermissionLevel, RetrievalAnchor, Tool,
-        ToolContext, ToolOutputProfile,
+        PermissionLevel, RetrievalAnchor, RetrievalKind, RetrievalProfile, Tool, ToolContext,
+        ToolOutputProfile, ToolRetryPolicy,
     };
     use serde_json::json;
     use std::sync::{
@@ -1057,7 +1192,7 @@ mod tests {
     fn tool_result_budget_compacts_old_codebase_results_to_anchors() {
         let mut messages = vec![Message::user("old codebase results")];
         let codebase_output = format!(
-            "CodebaseSearch: query=\"provider\"; 30 total bm25 results; showing 10.\n{}\n{}",
+            "CodebaseGraphSearch: query=\"provider\"; 30 total bm25 results; showing 10.\n{}\n{}",
             (1..=10)
                 .map(|i| format!(
                     "{i}. Provider{i} [Struct] crates/provider/{i}.rs:{i}; read: crates/provider/{i}.rs:{i}; open: project.provider.Provider{i}"
@@ -1068,13 +1203,13 @@ mod tests {
         );
         let mut codebase_details = json!({
             "source": "codebase_memory",
-            "format": "codebase_search",
+            "format": "codebase_graph_search",
             "arguments": {"query": "provider"},
             "total": 30,
             "shown": 10
         });
-        ToolOutputProfile::CodebaseRetrieval(CodebaseRetrievalProfile {
-            kind: CodebaseRetrievalKind::Search,
+        ToolOutputProfile::Retrieval(RetrievalProfile {
+            kind: RetrievalKind::Search,
             subject: "query=\"provider\"".to_string(),
             total: Some(30),
             shown: Some(10),
@@ -1091,7 +1226,7 @@ mod tests {
         .write_to_details(&mut codebase_details);
         messages.push(Message::tool_result_with_details(
             "old_codebase",
-            cersei_tools::tool_names::CODEBASE_SEARCH,
+            cersei_tools::tool_names::CODEBASE_GRAPH_SEARCH,
             ToolResultContent::Text(codebase_output),
             false,
             codebase_details,
@@ -1122,7 +1257,7 @@ mod tests {
             .find(|result| result.tool_call_id == "old_codebase")
             .expect("codebase result should exist");
         let codebase_text = tool_result_content_text(&codebase.content);
-        assert!(codebase_text.contains("CodebaseSearch compacted"));
+        assert!(codebase_text.contains("CodebaseGraphSearch compacted"));
         assert!(codebase_text.contains("query=\"provider\""));
         assert!(codebase_text.contains("read: crates/provider/1.rs:1"));
         assert!(codebase_text.contains("open: project.provider.Provider1"));
@@ -1137,6 +1272,145 @@ mod tests {
         let read_text = tool_result_content_text(&read.content);
         assert!(read_text.contains("Read compacted: crates/read.rs:10-20"));
         assert!(read_text.contains("Recovery: use Read"));
+    }
+
+    #[test]
+    fn tool_result_budget_compacts_search_before_recent_source_read() {
+        let mut messages = vec![Message::user("old retrieval results")];
+        let mut search_details = json!({
+            "source": "codebase_memory",
+            "format": "codebase_graph_search",
+            "arguments": {"query": "provider"},
+            "total": 20,
+            "shown": 10
+        });
+        ToolOutputProfile::Retrieval(RetrievalProfile {
+            kind: RetrievalKind::Search,
+            subject: "query=\"provider\"".to_string(),
+            total: Some(20),
+            shown: Some(10),
+            anchors: (1..=10)
+                .map(|i| RetrievalAnchor {
+                    label: Some(format!("Provider{i} [Struct] crates/provider/{i}.rs:{i}")),
+                    read_path: Some(format!("crates/provider/{i}.rs")),
+                    start_line: Some(i),
+                    end_line: None,
+                    open_handle: Some(format!("project.provider.Provider{i}")),
+                })
+                .collect(),
+        })
+        .write_to_details(&mut search_details);
+        messages.push(Message::tool_result_with_details(
+            "old_search",
+            cersei_tools::tool_names::CODEBASE_GRAPH_SEARCH,
+            ToolResultContent::Text(format!(
+                "CodebaseGraphSearch: query=\"provider\"\n{}",
+                "search result\n".repeat(2_000)
+            )),
+            false,
+            search_details,
+        ));
+
+        let mut read_details = serde_json::Value::Null;
+        ToolOutputProfile::FileRead {
+            path: "crates/read.rs".to_string(),
+            start_line: Some(1),
+            end_line: Some(80),
+        }
+        .write_to_details(&mut read_details);
+        let original_read = "exact source line\n".repeat(200);
+        messages.push(Message::tool_result_with_details(
+            "recent_read",
+            "Read",
+            ToolResultContent::Text(original_read.clone()),
+            false,
+            read_details,
+        ));
+        for i in 0..7 {
+            messages.push(Message::assistant(format!("recent message {i}")));
+        }
+
+        apply_tool_result_budget(&mut messages, 7_000);
+
+        let search = messages
+            .iter()
+            .filter_map(Message::as_tool_result)
+            .find(|result| result.tool_call_id == "old_search")
+            .expect("search result should exist");
+        let search_text = tool_result_content_text(&search.content);
+        assert!(search_text.contains("CodebaseGraphSearch compacted"));
+        assert!(search_text.contains("Provider6"));
+        assert!(!search_text.contains("Provider7"));
+
+        let read = messages
+            .iter()
+            .filter_map(Message::as_tool_result)
+            .find(|result| result.tool_call_id == "recent_read")
+            .expect("read result should exist");
+        assert_eq!(tool_result_content_text(&read.content), original_read);
+    }
+
+    #[test]
+    fn tool_result_budget_does_not_degrade_structured_summaries_on_repeat_cleanup() {
+        let profile = ToolOutputProfile::Retrieval(RetrievalProfile {
+            kind: RetrievalKind::Search,
+            subject: "query=\"provider\"".to_string(),
+            total: Some(50),
+            shown: Some(10),
+            anchors: (1..=10)
+                .map(|i| RetrievalAnchor {
+                    label: Some(format!("Provider{i} [Struct] crates/provider/{i}.rs:{i}")),
+                    read_path: Some(format!("crates/provider/{i}.rs")),
+                    start_line: Some(i),
+                    end_line: None,
+                    open_handle: Some(format!("project.provider.Provider{i}")),
+                })
+                .collect(),
+        });
+        let compacted = profile
+            .compact_replacement(cersei_tools::tool_names::CODEBASE_GRAPH_SEARCH, 6)
+            .expect("codebase profile should compact");
+        assert!(compacted.len() > 200);
+
+        let mut details = json!({
+            "source": "codebase_memory",
+            "format": "codebase_graph_search",
+        });
+        profile.write_to_details(&mut details);
+        let mut messages = vec![
+            Message::user("old codebase results"),
+            Message::tool_result_with_details(
+                "old_codebase",
+                cersei_tools::tool_names::CODEBASE_GRAPH_SEARCH,
+                ToolResultContent::Text(compacted.clone()),
+                false,
+                details,
+            ),
+            Message::tool_result("old_generic", "Bash", "generic output ".repeat(500), false),
+        ];
+        for i in 0..7 {
+            messages.push(Message::assistant(format!("recent message {i}")));
+        }
+
+        apply_tool_result_budget(&mut messages, 1_000);
+        apply_tool_result_budget(&mut messages, 1_000);
+
+        let codebase = messages
+            .iter()
+            .filter_map(Message::as_tool_result)
+            .find(|result| result.tool_call_id == "old_codebase")
+            .expect("codebase result should exist");
+        assert_eq!(tool_result_content_text(&codebase.content), compacted);
+
+        let generic = messages
+            .iter()
+            .filter_map(Message::as_tool_result)
+            .find(|result| result.tool_call_id == "old_generic")
+            .expect("generic result should exist");
+        assert_eq!(
+            generic.content,
+            ToolResultContent::Text("[truncated — re-read file if needed]".to_string())
+        );
     }
 
     #[test]
@@ -1178,6 +1452,52 @@ mod tests {
     }
 
     #[test]
+    fn tool_error_contract_and_policy_errors_do_not_get_retry_counters() {
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .auto_compact(false)
+            .build_sync()
+            .expect("agent should build");
+        let mut state = tool_state(&agent);
+
+        let mut contract_error = ToolResult::error("path is invalid")
+            .with_retry_policy(ToolRetryPolicy::ContractRejected);
+        annotate_tool_error_counts(
+            &mut state,
+            cersei_tools::tool_names::CODEBASE_GRAPH_SEARCH,
+            &json!({ "query": "x", "path": [] }),
+            &mut contract_error,
+        );
+
+        let mut policy_error = ToolResult::error("Tool 'Bash' is not visible in Plan mode")
+            .with_retry_policy(ToolRetryPolicy::PolicyDenied);
+        annotate_tool_error_counts(
+            &mut state,
+            cersei_tools::tool_names::BASH,
+            &json!({ "command": "cat src/lib.rs" }),
+            &mut policy_error,
+        );
+
+        assert!(contract_error.content.contains("rejected the arguments"));
+        assert!(!contract_error.content.contains("failed 1 time(s)"));
+        assert!(
+            policy_error
+                .content
+                .contains("unavailable in the current mode")
+        );
+        assert!(!policy_error.content.contains("attempts remaining"));
+
+        let mut retryable = ToolResult::error("temporary failure");
+        annotate_tool_error_counts(
+            &mut state,
+            cersei_tools::tool_names::CODEBASE_GRAPH_SEARCH,
+            &json!({ "query": "x", "path": [] }),
+            &mut retryable,
+        );
+        assert!(retryable.content.contains("failed 1 time(s)"));
+    }
+
+    #[test]
     fn cap_tool_result_truncates_utf8_on_char_boundaries() {
         let content = "é".repeat(12_000);
 
@@ -1193,8 +1513,8 @@ mod tests {
             "CodebaseOpen: Provider [Struct] crates/provider.rs:10-80\nread: crates/provider.rs:10-80\nopen: project.provider.Provider\n\n```rust\n{}\n```",
             "pub fn provider() {}\n".repeat(2_000)
         );
-        let profile = ToolOutputProfile::CodebaseRetrieval(CodebaseRetrievalProfile {
-            kind: CodebaseRetrievalKind::Open,
+        let profile = ToolOutputProfile::Retrieval(RetrievalProfile {
+            kind: RetrievalKind::Source,
             subject: "project.provider.Provider".to_string(),
             total: Some(1),
             shown: Some(1),

@@ -29,15 +29,27 @@ pub(super) fn render_working_status_area(app: &App, area: Rect, buf: &mut Buffer
 }
 
 fn status_line(app: &App) -> Line<'static> {
+    let stats = &app.state.stats;
+    let session_tokens = stats
+        .cumulative_input_tokens
+        .saturating_add(stats.cumulative_output_tokens);
+    let last_turn_tokens = stats
+        .last_input_tokens
+        .saturating_add(stats.last_output_tokens);
     Line::from(Span::styled(
         format!(
-            "{} · turns {} · tools {} · in {} / out {} · ${:.4}",
+            "{} · session {} (in{}/out{}) · ctx {} · tool {}/{} · comp:{} · last {} (in{}/out{})",
             app.state.view.status,
-            app.state.stats.turn_count,
-            app.state.stats.tool_count,
-            app.state.stats.input_tokens,
-            app.state.stats.output_tokens,
-            app.state.stats.cost_usd,
+            compact_count(session_tokens),
+            compact_count(stats.cumulative_input_tokens),
+            compact_count(stats.cumulative_output_tokens),
+            compact_count(stats.context_token_estimate),
+            compact_count(stats.tool_result_chars),
+            compact_count(stats.tool_result_budget),
+            compression_label(&stats.compression_level),
+            compact_count(last_turn_tokens),
+            compact_count(stats.last_input_tokens),
+            compact_count(stats.last_output_tokens),
         ),
         Style::default().fg(MUTED_TEXT),
     ))
@@ -66,6 +78,40 @@ fn rune_frame(elapsed: Duration) -> &'static str {
     RUNE_FRAMES[index]
 }
 
+fn compact_count(value: impl TryInto<u64>) -> String {
+    let value = value.try_into().unwrap_or(u64::MAX);
+    if value < 1_000 {
+        return value.to_string();
+    }
+
+    let mut whole = value / 1_000;
+    let remainder = value % 1_000;
+    let rendered = if whole < 100 && remainder != 0 {
+        let mut decimal = (remainder + 50) / 100;
+        if decimal == 10 {
+            whole = whole.saturating_add(1);
+            decimal = 0;
+        }
+        if decimal == 0 {
+            whole.to_string()
+        } else {
+            format!("{whole}.{decimal}")
+        }
+    } else {
+        whole.to_string()
+    };
+    format!("{rendered}k")
+}
+
+fn compression_label(level: &str) -> &str {
+    match level {
+        "minimal" => "min",
+        "aggressive" => "aggr",
+        "off" => "off",
+        other => other,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -84,7 +130,9 @@ mod tests {
         let text = line_text(&status_line(&app));
 
         assert!(text.contains("Ready"));
-        assert!(text.contains("turns 0"));
+        assert!(text.contains("ctx 0"));
+        assert!(text.contains("tool 0/0"));
+        assert!(text.contains("session 0 (in0/out0)"));
     }
 
     #[tokio::test]
@@ -108,7 +156,29 @@ mod tests {
         let text = line_text(&status_line(&app));
 
         assert!(text.contains("Streaming"));
-        assert!(text.contains("turns 0"));
+        assert!(text.contains("ctx 0"));
         assert!(!text.contains("Working ("));
+    }
+
+    #[tokio::test]
+    async fn status_line_renders_context_and_usage_summary() {
+        let mut app = App::new();
+        app.state.stats.context_token_estimate = 15_700;
+        app.state.stats.tool_result_chars = 49_800;
+        app.state.stats.tool_result_budget = 50_000;
+        app.state.stats.compression_level = "off".to_string();
+        app.state.stats.cumulative_input_tokens = 104_000;
+        app.state.stats.cumulative_output_tokens = 3_300;
+        app.state.stats.last_input_tokens = 15_700;
+        app.state.stats.last_output_tokens = 1_800;
+
+        let text = line_text(&status_line(&app));
+
+        assert!(text.contains("session 107k (in104k/out3.3k)"));
+        assert!(text.contains("ctx 15.7k"));
+        assert!(text.contains("tool 49.8k/50k"));
+        assert!(text.contains("comp:off"));
+        assert!(text.contains("last 17.5k (in15.7k/out1.8k)"));
+        assert!(!text.contains('%'));
     }
 }

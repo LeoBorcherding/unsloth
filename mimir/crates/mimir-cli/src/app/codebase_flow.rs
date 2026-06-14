@@ -4,6 +4,7 @@ use color_eyre::eyre::{Result, eyre};
 
 use crate::agent;
 use crate::llm::connection::Connection;
+use crate::observability::AgentTraceRecorder;
 use crate::state::{CodebaseOverlay, Overlay};
 
 use super::App;
@@ -50,7 +51,14 @@ impl App {
         connection: &Connection,
     ) -> Result<cersei::Agent> {
         let codebase_mcp_manager = self.prepare_codebase_mode().await?;
-        agent::build_agent(connection, &self.session_config, codebase_mcp_manager).await
+        let trace_recorder = self.trace_recorder_for_current_session()?;
+        agent::build_agent(
+            connection,
+            &self.session_config,
+            codebase_mcp_manager,
+            trace_recorder,
+        )
+        .await
     }
 
     pub(super) async fn rebuild_connected_agent(&mut self) -> Result<()> {
@@ -94,5 +102,27 @@ impl App {
             overlay.settings = self.session_config.codebase.clone();
             overlay.status = self.codebase_status.clone();
         }
+    }
+
+    fn trace_recorder_for_current_session(&mut self) -> Result<Option<AgentTraceRecorder>> {
+        if !self.session_config.trace.enabled {
+            self.trace_recorder = None;
+            return Ok(None);
+        }
+
+        let session_id = self.session_config.id.as_str();
+        if self
+            .trace_recorder
+            .as_ref()
+            .is_some_and(|recorder| recorder.session_id() != session_id)
+        {
+            self.trace_recorder = None;
+        }
+
+        if self.trace_recorder.is_none() {
+            self.trace_recorder = AgentTraceRecorder::start(&self.session_config)?;
+        }
+
+        Ok(self.trace_recorder.clone())
     }
 }

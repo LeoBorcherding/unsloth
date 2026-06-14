@@ -204,30 +204,37 @@ impl RetrievalAnchor {
     }
 }
 
-/// Kind of structured codebase-memory retrieval result.
+/// Kind of structured retrieval result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum CodebaseRetrievalKind {
+pub enum RetrievalKind {
     Search,
     Trace,
-    Open,
+    Source,
+    Overview,
 }
 
-impl CodebaseRetrievalKind {
+impl RetrievalKind {
     #[must_use]
-    pub const fn label(self) -> &'static str {
+    pub const fn is_source_bearing(self) -> bool {
+        matches!(self, Self::Source)
+    }
+
+    #[must_use]
+    pub const fn default_label(self) -> &'static str {
         match self {
-            Self::Search => "CodebaseSearch",
-            Self::Trace => "CodebaseTrace",
-            Self::Open => "CodebaseOpen",
+            Self::Search => "RetrievalSearch",
+            Self::Trace => "RetrievalTrace",
+            Self::Source => "RetrievalSource",
+            Self::Overview => "RetrievalOverview",
         }
     }
 }
 
-/// Structured summary of a codebase-memory retrieval result.
+/// Structured summary of a retrieval result.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CodebaseRetrievalProfile {
-    pub kind: CodebaseRetrievalKind,
+pub struct RetrievalProfile {
+    pub kind: RetrievalKind,
     pub subject: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub total: Option<u64>,
@@ -250,7 +257,7 @@ pub enum ToolOutputProfile {
         #[serde(skip_serializing_if = "Option::is_none")]
         end_line: Option<u64>,
     },
-    CodebaseRetrieval(CodebaseRetrievalProfile),
+    Retrieval(RetrievalProfile),
 }
 
 impl ToolOutputProfile {
@@ -293,9 +300,7 @@ impl ToolOutputProfile {
                 start_line,
                 end_line,
             } => Some(compact_file_read(path, *start_line, *end_line)),
-            Self::CodebaseRetrieval(profile) => {
-                Some(compact_codebase_retrieval(tool_name, profile, max_anchors))
-            }
+            Self::Retrieval(profile) => Some(compact_retrieval(tool_name, profile, max_anchors)),
         }
     }
 
@@ -305,7 +310,7 @@ impl ToolOutputProfile {
         match self {
             Self::Generic => "generic",
             Self::FileRead { .. } => "file_read",
-            Self::CodebaseRetrieval(_) => "codebase_retrieval",
+            Self::Retrieval(_) => "retrieval",
         }
     }
 }
@@ -325,12 +330,12 @@ fn compact_file_read(path: &str, start_line: Option<u64>, end_line: Option<u64>)
     )
 }
 
-fn compact_codebase_retrieval(
-    tool_name: &str,
-    profile: &CodebaseRetrievalProfile,
-    max_anchors: usize,
-) -> String {
-    let label = profile.kind.label();
+fn compact_retrieval(tool_name: &str, profile: &RetrievalProfile, max_anchors: usize) -> String {
+    let label = if tool_name.trim().is_empty() {
+        profile.kind.default_label()
+    } else {
+        tool_name.trim()
+    };
     let subject = profile.subject.trim();
     let counts = match (profile.total, profile.shown) {
         (Some(total), Some(shown)) => format!(" total={total}; shown={shown}"),
@@ -362,13 +367,13 @@ fn compact_codebase_retrieval(
         }
     }
 
-    let retry = if matches!(profile.kind, CodebaseRetrievalKind::Search) {
+    let retry = if matches!(profile.kind, RetrievalKind::Search) {
         format!("rerun {tool_name} with a narrower query")
     } else {
-        "run CodebaseSearch with a narrower query".to_string()
+        format!("rerun {tool_name} with narrower input")
     };
     lines.push(format!(
-        "Recovery: use Read with a `read:` path, CodebaseOpen with an `open:` handle, or {retry}."
+        "Recovery: use Read with a `read:` path, an open-capable retrieval tool with an `open:` handle, or {retry}."
     ));
     lines.join("\n")
 }
@@ -379,6 +384,31 @@ pub struct ToolResult {
     pub is_error: bool,
     pub metadata: Option<Value>,
     pub output_profile: ToolOutputProfile,
+    pub retry_policy: ToolRetryPolicy,
+}
+
+/// How the agent should treat a failed tool invocation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolRetryPolicy {
+    /// Runtime failure where retrying with adjusted context may help.
+    Retryable,
+    /// Tool arguments violated the contract; do not repeat the same call.
+    ContractRejected,
+    /// Tool is unavailable or hidden in the current mode.
+    PolicyDenied,
+}
+
+impl ToolRetryPolicy {
+    /// Stable label for traces and tool result details.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Retryable => "retryable",
+            Self::ContractRejected => "contract_rejected",
+            Self::PolicyDenied => "policy_denied",
+        }
+    }
 }
 
 impl ToolResult {
@@ -388,6 +418,7 @@ impl ToolResult {
             is_error: false,
             metadata: None,
             output_profile: ToolOutputProfile::Generic,
+            retry_policy: ToolRetryPolicy::Retryable,
         }
     }
 
@@ -397,6 +428,7 @@ impl ToolResult {
             is_error: true,
             metadata: None,
             output_profile: ToolOutputProfile::Generic,
+            retry_policy: ToolRetryPolicy::Retryable,
         }
     }
 
@@ -413,9 +445,26 @@ impl ToolResult {
     }
 
     #[must_use]
+    pub fn with_retry_policy(mut self, retry_policy: ToolRetryPolicy) -> Self {
+        self.retry_policy = retry_policy;
+        self
+    }
+
+    #[must_use]
     pub fn details(&self) -> Value {
         let mut details = self.metadata.clone().unwrap_or(Value::Null);
         self.output_profile.write_to_details(&mut details);
+        if self.is_error && self.retry_policy != ToolRetryPolicy::Retryable {
+            if !details.is_object() {
+                details = serde_json::json!({});
+            }
+            if let Some(map) = details.as_object_mut() {
+                map.insert(
+                    "retry_policy".to_string(),
+                    Value::String(self.retry_policy.as_str().to_string()),
+                );
+            }
+        }
         details
     }
 }
@@ -446,9 +495,11 @@ pub mod tool_names {
     pub const GLOB: &str = "Glob";
     pub const GREP: &str = "Grep";
     pub const CODE_SEARCH: &str = "CodeSearch";
-    pub const CODEBASE_SEARCH: &str = "CodebaseSearch";
+    pub const CODEBASE_GRAPH_SEARCH: &str = "CodebaseGraphSearch";
+    pub const CODEBASE_TEXT_SEARCH: &str = "CodebaseTextSearch";
     pub const CODEBASE_TRACE: &str = "CodebaseTrace";
     pub const CODEBASE_OPEN: &str = "CodebaseOpen";
+    pub const CODEBASE_OVERVIEW: &str = "CodebaseOverview";
     pub const LSP: &str = "LSP";
     pub const TOOL_SEARCH: &str = "ToolSearch";
     pub const SKILL: &str = "Skill";

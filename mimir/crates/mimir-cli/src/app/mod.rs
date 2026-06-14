@@ -13,6 +13,7 @@ mod tests;
 use crate::app::events::{AppEvent, Event, EventHandler};
 use crate::codebase::CodebaseStatus;
 use crate::llm::connection::Connection;
+use crate::observability::AgentTraceRecorder;
 use crate::plan::PlanStore;
 use crate::session::{CerseiSession, SessionConfig};
 use crate::state::{AppState, Overlay};
@@ -43,6 +44,7 @@ pub struct App {
     connected_provider: Option<Connection>,
     provider_api_keys: HashMap<String, String>,
     codebase_status: CodebaseStatus,
+    trace_recorder: Option<AgentTraceRecorder>,
     pub events: EventHandler,
     next_login_request_id: u64,
     cursor_blink_ticks: u8,
@@ -62,6 +64,7 @@ impl App {
             connected_provider: None,
             provider_api_keys: HashMap::new(),
             codebase_status: CodebaseStatus::default(),
+            trace_recorder: None,
             events: EventHandler::new(),
             next_login_request_id: 1,
             cursor_blink_ticks: 0,
@@ -82,6 +85,7 @@ impl App {
             connected_provider: None,
             provider_api_keys: HashMap::new(),
             codebase_status: CodebaseStatus::default(),
+            trace_recorder: None,
             events,
             next_login_request_id: 1,
             cursor_blink_ticks: 0,
@@ -101,6 +105,7 @@ impl App {
             connected_provider: None,
             provider_api_keys: HashMap::new(),
             codebase_status: CodebaseStatus::default(),
+            trace_recorder: None,
             events,
             next_login_request_id: 1,
             cursor_blink_ticks: 0,

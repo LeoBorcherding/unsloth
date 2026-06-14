@@ -145,6 +145,9 @@ impl PlanModeContract {
         ) {
             return false;
         }
+        if tool.name() == cersei_tools::tool_names::BASH {
+            return true;
+        }
 
         is_plan_execute_exception(tool.name())
             || matches!(
@@ -387,11 +390,13 @@ mod tests {
         let contract = PlanModeContract::new();
         let enter_plan_mode = cersei_tools::plan_mode::EnterPlanModeTool;
         let exit_plan_mode = cersei_tools::plan_mode::ExitPlanModeTool;
+        let bash = cersei_tools::bash::BashTool;
 
         assert!(contract.tool_visible(SessionMode::Build, &TestReadTool));
         assert!(!contract.tool_visible(SessionMode::Build, &TestPlanOnlyTool));
         assert!(contract.tool_visible(SessionMode::Plan, &TestReadTool));
         assert!(contract.tool_visible(SessionMode::Plan, &TestPlanOnlyTool));
+        assert!(contract.tool_visible(SessionMode::Plan, &bash));
         assert!(!contract.tool_visible(SessionMode::Plan, &TestWriteTool));
         assert!(!contract.tool_visible(SessionMode::Plan, &enter_plan_mode));
         assert!(!contract.tool_visible(SessionMode::Plan, &exit_plan_mode));

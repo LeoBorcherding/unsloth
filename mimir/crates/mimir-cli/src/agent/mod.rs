@@ -10,12 +10,15 @@ pub async fn build_agent(
     connection: &Connection,
     session: &SessionConfig,
     codebase_mcp_manager: Option<Arc<cersei::mcp::McpManager>>,
+    trace_recorder: Option<AgentTraceRecorder>,
 ) -> color_eyre::Result<cersei::Agent> {
     let provider = connection.build_provider()?;
     let model = connection.model();
     let memory = cersei::memory::JsonlMemory::with_cwd(session.dir.clone(), &session.cwd);
     let tools = mimir_tools(session);
     let system_prompt = build_system_prompt(model, session, &tools).await;
+    let runtime_options = mimir_runtime_options(session);
+    let available_tools = available_tool_names(&tools);
 
     let mut builder = cersei::Agent::builder()
         .provider_boxed(provider)
@@ -27,15 +30,59 @@ pub async fn build_agent(
         .memory(memory)
         .session_id(session.id.clone());
 
+    builder = runtime_options.apply_to(builder);
+
     if let Some(manager) = codebase_mcp_manager {
         builder = builder.mcp_manager(manager);
     }
 
-    if let Some(trace) = AgentTraceRecorder::start(session)? {
+    if let Some(trace) = &trace_recorder {
+        let compression_level = "off".to_string();
+        trace.record_agent_rebuilt(
+            session.codebase.enabled,
+            runtime_options.effective_tool_result_budget(),
+            &compression_level,
+            &available_tools,
+        );
+    }
+
+    if let Some(trace) = trace_recorder {
         builder = builder.on_event(move |event| trace.record(event));
     }
 
     Ok(builder.build().await?)
+}
+
+const SDK_DEFAULT_TOOL_RESULT_BUDGET: usize = 50_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct MimirRuntimeOptions {
+    tool_result_budget: Option<usize>,
+}
+
+impl MimirRuntimeOptions {
+    fn for_session(_session: &SessionConfig) -> Self {
+        Self {
+            tool_result_budget: None,
+        }
+    }
+
+    fn apply_to(self, mut builder: cersei::AgentBuilder) -> cersei::AgentBuilder {
+        if let Some(tool_result_budget) = self.tool_result_budget {
+            builder = builder.tool_result_budget(tool_result_budget);
+        }
+        builder
+    }
+
+    pub(crate) fn effective_tool_result_budget(self) -> usize {
+        self.tool_result_budget
+            .unwrap_or(SDK_DEFAULT_TOOL_RESULT_BUDGET)
+    }
+
+}
+
+pub(crate) fn mimir_runtime_options(session: &SessionConfig) -> MimirRuntimeOptions {
+    MimirRuntimeOptions::for_session(session)
 }
 
 fn mimir_tools(session: &SessionConfig) -> Vec<Box<dyn cersei::tools::Tool>> {
@@ -52,11 +99,21 @@ fn mimir_tools(session: &SessionConfig) -> Vec<Box<dyn cersei::tools::Tool>> {
     tools
 }
 
+fn available_tool_names(tools: &[Box<dyn cersei::tools::Tool>]) -> Vec<String> {
+    tools
+        .iter()
+        .filter(|tool| tool.is_available())
+        .map(|tool| tool.name().to_string())
+        .collect()
+}
+
 fn codebase_mode_tools() -> Vec<Box<dyn cersei::tools::Tool>> {
     let mut tools: Vec<Box<dyn cersei::tools::Tool>> = vec![
-        Box::new(cersei::tools::codebase_memory::CodebaseSearchTool),
-        Box::new(cersei::tools::codebase_memory::CodebaseTraceTool),
+        Box::new(cersei::tools::codebase_memory::CodebaseGraphSearchTool),
+        Box::new(cersei::tools::codebase_memory::CodebaseTextSearchTool),
         Box::new(cersei::tools::codebase_memory::CodebaseOpenTool),
+        Box::new(cersei::tools::codebase_memory::CodebaseTraceTool),
+        Box::new(cersei::tools::codebase_memory::CodebaseOverviewTool),
     ];
     tools.extend(
         cersei::tools::filesystem()
@@ -150,14 +207,15 @@ fn environment_section(model: &str) -> String {
 
 fn codebase_mode_section() -> String {
     concat!(
-        "Codebase Mode is enabled. Use CodebaseSearch first for repository discovery, symbols, concepts, files, and feature flows. ",
+        "Codebase Mode is enabled. Tool choice: concepts, symbols, routes, and feature flows -> CodebaseGraphSearch. ",
+        "Exact strings, config values, errors, and path-scoped text -> CodebaseTextSearch. ",
+        "Known source handle -> CodebaseOpen. Callers, callees, and data flow -> CodebaseTrace. Repository-wide map only -> CodebaseOverview; for focused feature/debug/planning tasks, start with search. ",
         "If the exact file or symbol is already known, skip broad discovery. ",
         "Copy returned `open:` or `read:` hints exactly; do not invent file paths or qualified names. ",
-        "Use CodebaseOpen with a specific `open:` handle from CodebaseSearch when indexed source is needed. ",
-        "Use CodebaseTrace for callers and callees of a known symbol. ",
-        "Grep, Glob, and CodeSearch are unavailable in this mode; use CodebaseSearch or CodebaseOpen instead. ",
-        "Bash remains available for project commands, verification, and runtime work; Codebase Mode only replaces source discovery tools. ",
+        "Grep, Glob, and CodeSearch are unavailable in this mode. ",
+        "In Plan mode, Bash is available only for read-only file/path inspection commands. ",
         "Open or Read a returned anchor before issuing broader searches. ",
+        "After two broad searches, open or read one high-confidence result instead of broadening again. ",
         "Always use Read before editing or when broader exact file context is required."
     )
     .into()
@@ -238,7 +296,12 @@ mod tests {
         assert!(
             tools
                 .iter()
-                .any(|tool| tool.name() == cersei::tools::tool_names::CODEBASE_SEARCH)
+                .any(|tool| tool.name() == cersei::tools::tool_names::CODEBASE_GRAPH_SEARCH)
+        );
+        assert!(
+            tools
+                .iter()
+                .any(|tool| tool.name() == cersei::tools::tool_names::CODEBASE_TEXT_SEARCH)
         );
         assert!(
             tools
@@ -250,7 +313,19 @@ mod tests {
                 .iter()
                 .any(|tool| tool.name() == cersei::tools::tool_names::CODEBASE_OPEN)
         );
-        assert_eq!(tools[0].name(), cersei::tools::tool_names::CODEBASE_SEARCH);
+        assert!(
+            tools
+                .iter()
+                .any(|tool| tool.name() == cersei::tools::tool_names::CODEBASE_OVERVIEW)
+        );
+        assert_eq!(
+            tools[0].name(),
+            cersei::tools::tool_names::CODEBASE_GRAPH_SEARCH
+        );
+        assert_eq!(
+            tools[1].name(),
+            cersei::tools::tool_names::CODEBASE_TEXT_SEARCH
+        );
     }
 
     #[test]
@@ -280,6 +355,27 @@ mod tests {
                 .iter()
                 .any(|tool| tool.name() == cersei::tools::tool_names::BASH)
         );
+    }
+
+    #[test]
+    fn normal_mode_uses_sdk_runtime_defaults() {
+        let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
+
+        let options = mimir_runtime_options(&session);
+
+        assert_eq!(options.tool_result_budget, None);
+        assert_eq!(options.effective_tool_result_budget(), 50_000);
+    }
+
+    #[test]
+    fn codebase_mode_uses_sdk_runtime_defaults() {
+        let mut session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
+        session.codebase.enabled = true;
+
+        let options = mimir_runtime_options(&session);
+
+        assert_eq!(options.tool_result_budget, None);
+        assert_eq!(options.effective_tool_result_budget(), 50_000);
     }
 
     #[test]
@@ -330,13 +426,16 @@ mod tests {
         let codebase_prompt = build_system_prompt("llama3.1", &session, &codebase_tools).await;
 
         assert!(codebase_prompt.contains("Codebase Mode is enabled"));
-        assert!(codebase_prompt.contains("CodebaseSearch"));
-        assert!(codebase_prompt.contains("repository discovery, symbols, concepts"));
+        assert!(codebase_prompt.contains("CodebaseGraphSearch"));
+        assert!(codebase_prompt.contains("CodebaseTextSearch"));
+        assert!(codebase_prompt.contains("concepts, symbols, routes"));
+        assert!(codebase_prompt.contains("Exact strings, config values, errors"));
         assert!(codebase_prompt.contains("do not invent file paths or qualified names"));
         assert!(codebase_prompt.contains("If the exact file or symbol is already known"));
         assert!(codebase_prompt.contains("`open:` or `read:`"));
         assert!(codebase_prompt.contains("Grep, Glob, and CodeSearch are unavailable"));
-        assert!(codebase_prompt.contains("Bash remains available for project commands"));
+        assert!(codebase_prompt.contains("Bash is available only for read-only"));
+        assert!(codebase_prompt.contains("After two broad searches"));
         assert!(codebase_prompt.contains("Always use Read before editing"));
     }
 }

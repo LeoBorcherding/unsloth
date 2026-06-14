@@ -1497,13 +1497,13 @@ mod tests {
             .map(|tool| tool.name.as_str())
             .collect();
         assert!(plan_tools.contains(&cersei_tools::tool_names::READ));
+        assert!(plan_tools.contains(&cersei_tools::tool_names::BASH));
         assert!(plan_tools.contains(&cersei_tools::tool_names::TODO_WRITE));
         assert!(plan_tools.contains(&cersei_tools::tool_names::SUBMIT_PLAN));
         assert!(!plan_tools.contains(&cersei_tools::tool_names::ENTER_PLAN_MODE));
         assert!(!plan_tools.contains(&cersei_tools::tool_names::EXIT_PLAN_MODE));
         assert!(!plan_tools.contains(&cersei_tools::tool_names::WRITE));
         assert!(!plan_tools.contains(&cersei_tools::tool_names::EDIT));
-        assert!(!plan_tools.contains(&cersei_tools::tool_names::BASH));
     }
 
     #[tokio::test]

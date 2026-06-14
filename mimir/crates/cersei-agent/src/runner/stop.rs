@@ -487,7 +487,7 @@ mod tests {
         let mut policy = StopPolicy::new();
         let calls = vec![
             tool_call(
-                "CodebaseSearch",
+                "CodebaseGraphSearch",
                 serde_json::json!({ "query": "provider" }),
                 false,
             ),
@@ -497,7 +497,7 @@ mod tests {
                 false,
             ),
             tool_call(
-                "CodebaseSearch",
+                "CodebaseGraphSearch",
                 serde_json::json!({ "query": "provider" }),
                 false,
             ),
@@ -507,7 +507,7 @@ mod tests {
                 false,
             ),
             tool_call(
-                "CodebaseSearch",
+                "CodebaseGraphSearch",
                 serde_json::json!({ "query": "provider" }),
                 false,
             ),
@@ -526,17 +526,17 @@ mod tests {
         let mut policy = StopPolicy::new();
         let calls = vec![
             tool_call(
-                "CodebaseSearch",
+                "CodebaseGraphSearch",
                 serde_json::json!({ "query": "provider" }),
                 true,
             ),
             tool_call(
-                "CodebaseSearch",
+                "CodebaseGraphSearch",
                 serde_json::json!({ "query": "provider enum" }),
                 true,
             ),
             tool_call(
-                "CodebaseSearch",
+                "CodebaseGraphSearch",
                 serde_json::json!({ "query": "provider trait" }),
                 true,
             ),

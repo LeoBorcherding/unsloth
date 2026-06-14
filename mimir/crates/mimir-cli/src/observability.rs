@@ -11,13 +11,15 @@ use cersei::{
     events::{AgentEvent, ContextSnapshot, ToolResultStats, WarningState},
 };
 use color_eyre::eyre::{Context, Result};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::session::SessionConfig;
 
 const TRACE_ENV: &str = "MIMIR_AGENT_TRACE";
 const TRACE_SCHEMA: &str = "mimir.agent_trace.v1";
 const TEXT_PREVIEW_BYTES: usize = 4 * 1024;
+const TOOL_INPUT_PREVIEW_BYTES: usize = 4 * 1024;
+const TOOL_INPUT_FIELD_PREVIEW_BYTES: usize = 512;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentTraceSettings {
@@ -44,8 +46,9 @@ impl Default for AgentTraceSettings {
     }
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct AgentTraceRecorder {
+    session_id: String,
     inner: Arc<Mutex<TraceWriter>>,
 }
 
@@ -72,7 +75,6 @@ impl AgentTraceRecorder {
         let trace_path = writer.path.display().to_string();
         let payload = json!({
             "cwd": session.cwd.display().to_string(),
-            "codebase_enabled": session.codebase.enabled,
             "trace_env": TRACE_ENV,
             "trace_path": trace_path,
         });
@@ -81,18 +83,44 @@ impl AgentTraceRecorder {
             .wrap_err("failed to write trace_start record")?;
 
         Ok(Some(Self {
+            session_id: session.id.clone(),
             inner: Arc::new(Mutex::new(writer)),
         }))
     }
 
+    pub fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
     pub fn record(&self, event: &AgentEvent) {
         let (event_name, payload) = event_payload(event);
+        self.record_internal(event_name, &payload);
+    }
+
+    pub fn record_agent_rebuilt(
+        &self,
+        codebase_enabled: bool,
+        tool_result_budget: usize,
+        compression_level: &str,
+        available_tools: &[String],
+    ) {
+        let payload = json!({
+            "codebase_enabled": codebase_enabled,
+            "tool_result_budget": tool_result_budget,
+            "compression_level": compression_level,
+            "available_tools": available_tools,
+        });
+        self.record_internal("agent_rebuilt", &payload);
+    }
+
+    fn record_internal(&self, event_name: &str, payload: &Value) {
         if let Ok(mut writer) = self.inner.lock() {
-            let _ = writer.write_record(event_name, &payload);
+            let _ = writer.write_record(event_name, payload);
         }
     }
 }
 
+#[derive(Debug)]
 struct TraceWriter {
     file: File,
     path: PathBuf,
@@ -165,7 +193,7 @@ fn tool_event_payload(event: &AgentEvent) -> (&'static str, Value) {
             json!({
                 "name": name,
                 "id": id,
-                "input": input,
+                "input": tool_input_capture(input),
                 "otel_operation": "execute_tool",
             }),
         ),
@@ -370,6 +398,103 @@ fn text_capture(text: &str) -> Value {
     })
 }
 
+fn tool_input_capture(input: &Value) -> Value {
+    let redacted = redact_value(input);
+    let rendered = serde_json::to_string(&redacted).unwrap_or_else(|_| "null".to_string());
+    let preview = text_preview(&rendered, TOOL_INPUT_PREVIEW_BYTES);
+    json!({
+        "bytes": rendered.len(),
+        "preview": preview,
+        "truncated": preview.len() < rendered.len(),
+        "fields": common_tool_input_fields(input),
+    })
+}
+
+fn common_tool_input_fields(input: &Value) -> Value {
+    const COMMON_FIELDS: [&str; 11] = [
+        "command",
+        "file_path",
+        "path",
+        "path_filter",
+        "query",
+        "pattern",
+        "name",
+        "qualified_name",
+        "function_name",
+        "mode",
+        "limit",
+    ];
+
+    let Some(object) = input.as_object() else {
+        return Value::Object(Map::new());
+    };
+
+    let fields = COMMON_FIELDS
+        .into_iter()
+        .filter_map(|field| {
+            object
+                .get(field)
+                .map(|value| (field.to_string(), redact_common_field(field, value)))
+        })
+        .collect();
+
+    Value::Object(fields)
+}
+
+fn redact_common_field(field: &str, value: &Value) -> Value {
+    if is_sensitive_key(field) {
+        return Value::String("[redacted]".to_string());
+    }
+
+    match redact_value(value) {
+        Value::String(text) => Value::String(text_preview(&text, TOOL_INPUT_FIELD_PREVIEW_BYTES)),
+        redacted => redacted,
+    }
+}
+
+fn redact_value(value: &Value) -> Value {
+    match value {
+        Value::Object(object) => Value::Object(
+            object
+                .iter()
+                .map(|(key, value)| {
+                    let value = if is_sensitive_key(key) {
+                        Value::String("[redacted]".to_string())
+                    } else {
+                        redact_value(value)
+                    };
+                    (key.clone(), value)
+                })
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.iter().map(redact_value).collect()),
+        Value::String(text) if looks_secret_like(text) => Value::String("[redacted]".to_string()),
+        other => other.clone(),
+    }
+}
+
+fn is_sensitive_key(key: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    key.contains("api_key")
+        || key.contains("apikey")
+        || key.contains("authorization")
+        || key.contains("credential")
+        || key.contains("password")
+        || key.contains("secret")
+        || key.contains("token")
+}
+
+fn looks_secret_like(text: &str) -> bool {
+    let lowered = text.to_ascii_lowercase();
+    lowered.starts_with("sk-")
+        || lowered.contains("api_key=")
+        || lowered.contains("apikey=")
+        || lowered.contains("authorization:")
+        || lowered.contains("bearer ")
+        || lowered.contains("password=")
+        || lowered.contains("token=")
+}
+
 fn text_preview(text: &str, max_bytes: usize) -> String {
     if text.len() <= max_bytes {
         return text.to_string();
@@ -440,6 +565,41 @@ mod tests {
         let recorder = AgentTraceRecorder::start(&session)
             .expect("trace should start")
             .expect("trace should be enabled");
+        record_trace_fixture(&recorder);
+
+        let records = trace_records(&session);
+        assert_trace_records(&records);
+    }
+
+    fn record_trace_fixture(recorder: &AgentTraceRecorder) {
+        recorder.record_agent_rebuilt(
+            true,
+            50_000,
+            "off",
+            &[
+                "CodebaseGraphSearch".to_string(),
+                "CodebaseTextSearch".to_string(),
+                "Bash".to_string(),
+            ],
+        );
+        record_read_tool_fixture(recorder);
+        record_codebase_tool_fixture(recorder);
+        recorder.record(&AgentEvent::ContextSnapshot(ContextSnapshot {
+            turn: 1,
+            message_count: 4,
+            token_estimate: 120,
+            tool_result_chars: 32,
+            tool_result_budget: 50_000,
+            compression_level: "off".to_string(),
+            tool_results_by_tool: vec![ToolResultStats {
+                tool_name: "Read".to_string(),
+                count: 1,
+                chars: 32,
+            }],
+        }));
+    }
+
+    fn record_read_tool_fixture(recorder: &AgentTraceRecorder) {
         recorder.record(&AgentEvent::ToolStart {
             name: "Read".to_string(),
             id: "tool-1".to_string(),
@@ -453,35 +613,128 @@ mod tests {
             details: json!({ "duration_ms": 12 }),
             duration: Duration::from_millis(12),
         });
-        recorder.record(&AgentEvent::ContextSnapshot(ContextSnapshot {
-            turn: 1,
-            message_count: 4,
-            token_estimate: 120,
-            tool_result_chars: 32,
-            tool_result_budget: 10_000,
-            compression_level: "minimal".to_string(),
-            tool_results_by_tool: vec![ToolResultStats {
-                tool_name: "Read".to_string(),
-                count: 1,
-                chars: 32,
-            }],
-        }));
+    }
 
+    fn record_codebase_tool_fixture(recorder: &AgentTraceRecorder) {
+        recorder.record(&AgentEvent::ToolStart {
+            name: "CodebaseTextSearch".to_string(),
+            id: "tool-2".to_string(),
+            input: json!({
+                "pattern": "reconnect",
+                "path": "studio/frontend",
+                "path_filter": "^studio/frontend(/|$)",
+                "limit": 10
+            }),
+        });
+        recorder.record(&AgentEvent::ToolEnd {
+            name: "CodebaseTextSearch".to_string(),
+            id: "tool-2".to_string(),
+            result: "CodebaseTextSearch: pattern=\"reconnect\"; 0 total text results; showing 0."
+                .to_string(),
+            is_error: false,
+            details: json!({
+                "source": "codebase_memory",
+                "mcp_tool": "search_code",
+                "total": 0,
+                "shown": 0,
+                "zero_result": true,
+                "path_filter": "^studio/frontend(/|$)",
+                "anchor_count": 0
+            }),
+            duration: Duration::from_millis(8),
+        });
+    }
+
+    fn trace_records(session: &SessionConfig) -> Vec<Value> {
         let contents =
             std::fs::read_to_string(session.trace_path()).expect("trace file should be readable");
-        let records = contents
+        contents
             .lines()
             .map(|line| serde_json::from_str::<Value>(line).expect("trace line should be JSON"))
-            .collect::<Vec<_>>();
+            .collect()
+    }
 
-        assert_eq!(records.len(), 4);
+    fn assert_trace_records(records: &[Value]) {
+        assert_eq!(records.len(), 7);
         assert_eq!(records[0]["event"], "trace_start");
-        assert_eq!(records[1]["sequence"], 2);
-        assert_eq!(records[1]["event"], "tool_start");
-        assert_eq!(records[2]["payload"]["result"]["preview"], "hello");
+        assert!(records[0]["payload"].get("codebase_enabled").is_none());
         assert_eq!(
-            records[3]["payload"]["tool_results_by_tool"][0]["tool_name"],
+            records
+                .iter()
+                .filter(|record| record["event"] == "trace_start")
+                .count(),
+            1
+        );
+        for (index, record) in records.iter().enumerate() {
+            assert_eq!(record["sequence"], u64::try_from(index + 1).unwrap());
+        }
+        assert_eq!(records[1]["event"], "agent_rebuilt");
+        assert_eq!(records[1]["payload"]["codebase_enabled"], true);
+        assert_eq!(records[1]["payload"]["tool_result_budget"], 50_000);
+        assert_eq!(records[1]["payload"]["compression_level"], "off");
+        assert!(
+            records[1]["payload"]["available_tools"]
+                .as_array()
+                .expect("available tools should be an array")
+                .iter()
+                .any(|tool| tool == "CodebaseTextSearch")
+        );
+        assert_eq!(records[2]["event"], "tool_start");
+        assert_eq!(
+            records[2]["payload"]["input"]["fields"]["file_path"],
+            "src/lib.rs"
+        );
+        assert!(
+            records[2]["payload"]["input"]["preview"]
+                .as_str()
+                .unwrap()
+                .contains("src/lib.rs")
+        );
+        assert_eq!(records[3]["payload"]["result"]["preview"], "hello");
+        assert_eq!(records[4]["event"], "tool_start");
+        assert_eq!(
+            records[4]["payload"]["input"]["fields"]["pattern"],
+            "reconnect"
+        );
+        assert_eq!(
+            records[4]["payload"]["input"]["fields"]["path"],
+            "studio/frontend"
+        );
+        assert_eq!(
+            records[4]["payload"]["input"]["fields"]["path_filter"],
+            "^studio/frontend(/|$)"
+        );
+        assert_eq!(records[5]["event"], "tool_end");
+        assert_eq!(records[5]["payload"]["details"]["mcp_tool"], "search_code");
+        assert_eq!(records[5]["payload"]["details"]["zero_result"], true);
+        assert_eq!(records[5]["payload"]["details"]["anchor_count"], 0);
+        assert_eq!(
+            records[6]["payload"]["tool_results_by_tool"][0]["tool_name"],
             "Read"
         );
+    }
+
+    #[test]
+    fn tool_input_capture_redacts_sensitive_fields_and_preserves_common_fields() {
+        let capture = tool_input_capture(&json!({
+            "command": "curl -H 'Authorization: Bearer secret-token' https://example.test",
+            "file_path": "src/lib.rs",
+            "pattern": "reconnect",
+            "qualified_name": "project.src.Symbol",
+            "api_key": "sk-secret",
+            "nested": {
+                "password": "secret"
+            }
+        }));
+
+        assert_eq!(capture["fields"]["file_path"], "src/lib.rs");
+        assert_eq!(capture["fields"]["pattern"], "reconnect");
+        assert_eq!(capture["fields"]["qualified_name"], "project.src.Symbol");
+        assert_eq!(capture["fields"]["command"], "[redacted]");
+        let preview = capture["preview"].as_str().expect("preview should be text");
+        assert!(preview.contains("src/lib.rs"));
+        assert!(preview.contains("[redacted]"));
+        assert!(!preview.contains("sk-secret"));
+        assert!(!preview.contains("secret-token"));
     }
 }

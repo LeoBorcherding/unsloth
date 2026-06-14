@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use cersei::events::AgentEvent;
+use cersei::events::{AgentEvent, ContextSnapshot};
 use cersei::prelude::Message;
 use crossterm::event::KeyEvent;
 use ratatui::layout::Rect;
@@ -41,10 +41,16 @@ pub struct TranscriptState {
 
 #[derive(Debug, Clone)]
 pub struct StatsState {
-    pub input_tokens: u64,
-    pub output_tokens: u64,
+    pub cumulative_input_tokens: u64,
+    pub cumulative_output_tokens: u64,
+    pub last_input_tokens: u64,
+    pub last_output_tokens: u64,
     pub cost_usd: f64,
-    pub context_pct: f64,
+    pub context_token_estimate: u64,
+    pub context_message_count: usize,
+    pub tool_result_chars: usize,
+    pub tool_result_budget: usize,
+    pub compression_level: String,
     pub turn_count: u32,
     pub tool_count: u32,
 }
@@ -172,10 +178,16 @@ impl AppState {
             plan: PlanState::new(),
             todos: TodoState::new(),
             stats: StatsState {
-                input_tokens: 0,
-                output_tokens: 0,
+                cumulative_input_tokens: 0,
+                cumulative_output_tokens: 0,
+                last_input_tokens: 0,
+                last_output_tokens: 0,
                 cost_usd: 0.0,
-                context_pct: 0.0,
+                context_token_estimate: 0,
+                context_message_count: 0,
+                tool_result_chars: 0,
+                tool_result_budget: 0,
+                compression_level: "off".to_string(),
                 turn_count: 0,
                 tool_count: 0,
             },
@@ -218,11 +230,11 @@ impl AppState {
                 input_tokens,
                 output_tokens,
                 ..
-            } => self.update_usage(input_tokens, output_tokens, Some(cumulative_cost)),
+            } => self.update_cumulative_usage(input_tokens, output_tokens, cumulative_cost),
             AgentEvent::TurnComplete { usage, .. } => {
-                self.update_usage(usage.input_tokens, usage.output_tokens, usage.cost_usd);
+                self.update_last_turn_usage(usage.input_tokens, usage.output_tokens);
             }
-            AgentEvent::TokenWarning { pct_used, .. } => self.update_context(pct_used),
+            AgentEvent::ContextSnapshot(snapshot) => self.update_context_snapshot(&snapshot),
             AgentEvent::Error(message) => self.fail_stream(message),
             AgentEvent::Complete(_) => self.commit_assistant(),
             _ => {}
@@ -346,22 +358,32 @@ impl AppState {
         self.view.dirty = true;
     }
 
-    pub const fn update_usage(
+    pub const fn update_cumulative_usage(
         &mut self,
         input_tokens: u64,
         output_tokens: u64,
-        cost_usd: Option<f64>,
+        cost_usd: f64,
     ) {
-        self.stats.input_tokens = input_tokens;
-        self.stats.output_tokens = output_tokens;
-        if let Some(cost_usd) = cost_usd {
-            self.stats.cost_usd = cost_usd;
-        }
+        self.stats.cumulative_input_tokens = input_tokens;
+        self.stats.cumulative_output_tokens = output_tokens;
+        self.stats.cost_usd = cost_usd;
         self.view.dirty = true;
     }
 
-    pub const fn update_context(&mut self, context_pct: f64) {
-        self.stats.context_pct = context_pct.clamp(0.0, 1.0);
+    pub const fn update_last_turn_usage(&mut self, input_tokens: u64, output_tokens: u64) {
+        self.stats.last_input_tokens = input_tokens;
+        self.stats.last_output_tokens = output_tokens;
+        self.view.dirty = true;
+    }
+
+    pub fn update_context_snapshot(&mut self, snapshot: &ContextSnapshot) {
+        self.stats.context_token_estimate = snapshot.token_estimate;
+        self.stats.context_message_count = snapshot.message_count;
+        self.stats.tool_result_chars = snapshot.tool_result_chars;
+        self.stats.tool_result_budget = snapshot.tool_result_budget;
+        self.stats
+            .compression_level
+            .clone_from(&snapshot.compression_level);
         self.view.dirty = true;
     }
 
@@ -709,6 +731,7 @@ mod tests {
     use super::*;
     use cersei::prelude::ContentBlock;
     use cersei::types::ToolResultContent;
+    use cersei::types::{StopReason, Usage};
 
     fn tool_part(part: &TurnPart) -> &ToolCall {
         match part {
@@ -744,6 +767,56 @@ mod tests {
             vec![TurnPart::Text("hello".to_string())]
         );
         assert_eq!(state.view.status, "Streaming");
+    }
+
+    #[test]
+    fn usage_events_keep_cumulative_and_last_turn_separate() {
+        let mut state = AppState::new();
+
+        state.apply_agent_event(AgentEvent::CostUpdate {
+            turn_cost: 0.1,
+            cumulative_cost: 1.2,
+            input_tokens: 104_000,
+            output_tokens: 3_300,
+        });
+        state.apply_agent_event(AgentEvent::TurnComplete {
+            turn: 3,
+            stop_reason: StopReason::EndTurn,
+            usage: Usage {
+                input_tokens: 15_700,
+                output_tokens: 1_800,
+                total_tokens: 17_500,
+                cost_usd: Some(0.1),
+                provider_usage: serde_json::Value::Null,
+            },
+        });
+
+        assert_eq!(state.stats.cumulative_input_tokens, 104_000);
+        assert_eq!(state.stats.cumulative_output_tokens, 3_300);
+        assert_eq!(state.stats.last_input_tokens, 15_700);
+        assert_eq!(state.stats.last_output_tokens, 1_800);
+        assert!((state.stats.cost_usd - 1.2).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn context_snapshot_updates_footer_stats() {
+        let mut state = AppState::new();
+
+        state.apply_agent_event(AgentEvent::ContextSnapshot(ContextSnapshot {
+            turn: 2,
+            message_count: 11,
+            token_estimate: 15_700,
+            tool_result_chars: 49_800,
+            tool_result_budget: 50_000,
+            compression_level: "off".to_string(),
+            tool_results_by_tool: Vec::new(),
+        }));
+
+        assert_eq!(state.stats.context_token_estimate, 15_700);
+        assert_eq!(state.stats.context_message_count, 11);
+        assert_eq!(state.stats.tool_result_chars, 49_800);
+        assert_eq!(state.stats.tool_result_budget, 50_000);
+        assert_eq!(state.stats.compression_level, "off");
     }
 
     #[test]

@@ -71,14 +71,12 @@ fn permission_level_for_invocation(
     tool_name: &str,
     tool_input: &serde_json::Value,
 ) -> cersei_tools::PermissionLevel {
-    if tool_name == cersei_tools::tool_names::BASH {
-        if let Some(command) = tool_input
+    if tool_name == cersei_tools::tool_names::BASH
+        && let Some(command) = tool_input
             .get("command")
             .and_then(serde_json::Value::as_str)
-        {
-            return cersei_tools::bash_classifier::classify_bash_command(command)
-                .to_permission_level();
-        }
+    {
+        return cersei_tools::bash_classifier::classify_bash_command(command).to_permission_level();
     }
 
     tool.permission_level()
@@ -219,5 +217,29 @@ mod tests {
             )
             .is_some()
         );
+    }
+
+    #[test]
+    fn plan_mode_allows_read_only_bash_but_blocks_mutating_bash() {
+        let ctx = plan_mode_ctx();
+        let bash = cersei_tools::bash::BashTool;
+
+        let read_only = permission_request(
+            "pwd",
+            &bash,
+            cersei_tools::tool_names::BASH,
+            serde_json::json!({ "command": "pwd" }),
+            &ctx,
+        );
+        let mutating = permission_request(
+            "test",
+            &bash,
+            cersei_tools::tool_names::BASH,
+            serde_json::json!({ "command": "cargo test" }),
+            &ctx,
+        );
+
+        assert!(plan_mode_denial(&ctx, &read_only).is_none());
+        assert!(plan_mode_denial(&ctx, &mutating).is_some());
     }
 }
