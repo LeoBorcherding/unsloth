@@ -111,30 +111,15 @@ fn available_tool_names(tools: &[Box<dyn cersei::tools::Tool>]) -> Vec<String> {
 }
 
 fn codebase_mode_tools() -> Vec<Box<dyn cersei::tools::Tool>> {
-    let mut tools: Vec<Box<dyn cersei::tools::Tool>> = vec![
-        Box::new(cersei::tools::codebase_memory::CodebaseGraphSearchTool),
-        Box::new(cersei::tools::codebase_memory::CodebaseTextSearchTool),
-        Box::new(cersei::tools::codebase_memory::CodebaseOpenTool),
-        Box::new(cersei::tools::codebase_memory::CodebaseTraceTool),
-        Box::new(cersei::tools::codebase_memory::CodebaseOverviewTool),
-    ];
+    let mut tools = cersei::tools::codebase_memory::tools();
     tools.extend(
         cersei::tools::filesystem()
             .into_iter()
-            .filter(|tool| !is_broad_code_discovery_tool(tool.name())),
+            .filter(|tool| !cersei::tools::tool_names::is_broad_code_discovery_tool(tool.name())),
     );
     tools.extend(cersei::tools::shell());
     tools.extend(cersei::tools::web());
     tools
-}
-
-fn is_broad_code_discovery_tool(name: &str) -> bool {
-    matches!(
-        name,
-        cersei::tools::tool_names::GREP
-            | cersei::tools::tool_names::GLOB
-            | cersei::tools::tool_names::CODE_SEARCH
-    )
 }
 
 async fn build_system_prompt(

@@ -1006,7 +1006,7 @@ async fn codebase_overlay_toggles_mode_without_connected_agent() {
         panic!("expected codebase overlay");
     };
     assert!(codebase.settings.enabled);
-    assert_eq!(codebase.status.index, "not a git repo");
+    assert_eq!(codebase.status.index.to_string(), "not a git repo");
 }
 
 #[tokio::test]

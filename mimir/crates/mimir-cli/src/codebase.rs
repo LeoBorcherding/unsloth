@@ -1,4 +1,5 @@
 use std::ffi::OsString;
+use std::fmt::{Display, Formatter};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -26,10 +27,58 @@ impl Default for CodebaseSettings {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SidecarState {
+    Disabled,
+    StartsWithModel,
+    Missing,
+    Available,
+    Connected,
+    Error,
+}
+
+impl Display for SidecarState {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
+        let value = match self {
+            Self::Disabled => "disabled",
+            Self::StartsWithModel => "starts with model",
+            Self::Missing => "missing",
+            Self::Available => "available",
+            Self::Connected => "connected",
+            Self::Error => "error",
+        };
+        formatter.write_str(value)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IndexState {
+    NotChecked,
+    NotGitRepo,
+    AutoIndexOff,
+    Indexing,
+    Ready,
+    Error,
+}
+
+impl Display for IndexState {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
+        let value = match self {
+            Self::NotChecked => "not checked",
+            Self::NotGitRepo => "not a git repo",
+            Self::AutoIndexOff => "auto-index off",
+            Self::Indexing => "indexing",
+            Self::Ready => "ready",
+            Self::Error => "error",
+        };
+        formatter.write_str(value)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodebaseStatus {
-    pub sidecar: String,
-    pub index: String,
+    pub sidecar: SidecarState,
+    pub index: IndexState,
     pub project: Option<String>,
     pub repo_root: Option<PathBuf>,
     pub error: Option<String>,
@@ -38,8 +87,8 @@ pub struct CodebaseStatus {
 impl CodebaseStatus {
     pub fn disabled() -> Self {
         Self {
-            sidecar: "disabled".into(),
-            index: "not checked".into(),
+            sidecar: SidecarState::Disabled,
+            index: IndexState::NotChecked,
             project: None,
             repo_root: None,
             error: None,
@@ -48,8 +97,8 @@ impl CodebaseStatus {
 
     pub fn enabled() -> Self {
         Self {
-            sidecar: "starts with model".into(),
-            index: "not checked".into(),
+            sidecar: SidecarState::StartsWithModel,
+            index: IndexState::NotChecked,
             project: None,
             repo_root: None,
             error: None,
@@ -67,70 +116,147 @@ impl Default for CodebaseStatus {
     }
 }
 
-pub async fn prepare(settings: &CodebaseSettings, cwd: &Path) -> CodebaseStatus {
-    if !settings.enabled {
-        return CodebaseStatus::disabled();
+#[derive(Debug, Clone)]
+struct SidecarRuntime {
+    binary: PathBuf,
+    cache_dir: PathBuf,
+}
+
+impl SidecarRuntime {
+    fn current() -> Self {
+        Self {
+            binary: sidecar_binary(),
+            cache_dir: default_cache_dir(),
+        }
     }
 
+    async fn ensure_cache_dir(&self) -> Result<()> {
+        tokio::fs::create_dir_all(&self.cache_dir).await?;
+        Ok(())
+    }
+
+    async fn exists(&self) -> bool {
+        sidecar_exists(&self.binary).await
+    }
+
+    async fn connect(&self) -> Result<Arc<cersei::mcp::McpManager>> {
+        self.ensure_cache_dir().await?;
+        if !self.exists().await {
+            return Err(eyre!(missing_sidecar_message(&self.binary)));
+        }
+        let config = sidecar_server_config(&self.binary, &self.cache_dir);
+        let manager = Arc::new(cersei::mcp::McpManager::connect(&[config]).await?);
+        let statuses = manager.server_statuses().await;
+        if !statuses.contains_key(SIDECAR_NAME) {
+            return Err(eyre!("codebase sidecar did not connect"));
+        }
+        Ok(manager)
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ResolvedRepo {
+    root: PathBuf,
+    project: String,
+}
+
+#[derive(Debug, Clone)]
+struct PreparedCodebase {
+    status: CodebaseStatus,
+    sidecar: Option<SidecarRuntime>,
+}
+
+pub async fn prepare(settings: &CodebaseSettings, cwd: &Path) -> CodebaseStatus {
+    prepare_codebase(settings, cwd).await.status
+}
+
+async fn prepare_codebase(settings: &CodebaseSettings, cwd: &Path) -> PreparedCodebase {
+    if !settings.enabled {
+        return PreparedCodebase {
+            status: CodebaseStatus::disabled(),
+            sidecar: None,
+        };
+    }
+
+    let sidecar = SidecarRuntime::current();
     let mut status = CodebaseStatus::enabled();
     let Some(repo_root) = git::repo_root(cwd).await else {
-        status.index = "not a git repo".into();
-        return status;
+        status.index = IndexState::NotGitRepo;
+        return PreparedCodebase {
+            status,
+            sidecar: Some(sidecar),
+        };
     };
 
-    let project = cersei::tools::codebase_memory::project_name_for_path(&repo_root);
-    status.project = Some(project.clone());
-    status.repo_root = Some(repo_root.clone());
+    let repo = ResolvedRepo {
+        project: cersei::tools::codebase_memory::project_name_for_path(&repo_root),
+        root: repo_root,
+    };
+    status.project = Some(repo.project.clone());
+    status.repo_root = Some(repo.root.clone());
 
     if !settings.auto_index {
-        status.index = "auto-index off".into();
-        return status;
+        status.index = IndexState::AutoIndexOff;
+        return PreparedCodebase {
+            status,
+            sidecar: Some(sidecar),
+        };
     }
 
-    let cache_dir = default_cache_dir();
-    if let Err(error) = tokio::fs::create_dir_all(&cache_dir).await {
-        status.index = "error".into();
+    if let Err(error) = sidecar.ensure_cache_dir().await {
+        status.index = IndexState::Error;
         status.error = Some(format!("Failed to create codebase cache: {error}"));
-        return status;
+        return PreparedCodebase {
+            status,
+            sidecar: Some(sidecar),
+        };
     }
 
-    let binary = sidecar_binary();
-    if !sidecar_exists(&binary).await {
-        status.sidecar = "missing".into();
-        status.index = "not checked".into();
-        status.error = Some(missing_sidecar_message(&binary));
-        return status;
+    if !sidecar.exists().await {
+        status.sidecar = SidecarState::Missing;
+        status.index = IndexState::NotChecked;
+        status.error = Some(missing_sidecar_message(&sidecar.binary));
+        return PreparedCodebase {
+            status,
+            sidecar: Some(sidecar),
+        };
     }
-    status.sidecar = "available".into();
+    status.sidecar = SidecarState::Available;
 
-    match cli_index_status(&binary, &cache_dir, &project).await {
+    match cli_index_status(&sidecar.binary, &sidecar.cache_dir, &repo.project).await {
         Ok(CliIndexStatus::Ready) => {
-            status.index = "ready".into();
+            status.index = IndexState::Ready;
         }
         Ok(CliIndexStatus::Missing) => {
-            status.index = "indexing".into();
-            match cli_index_repository(&binary, &cache_dir, &repo_root).await {
-                Ok(()) => status.index = "ready".into(),
+            status.index = IndexState::Indexing;
+            match cli_index_repository(&sidecar.binary, &sidecar.cache_dir, &repo.root).await {
+                Ok(()) => status.index = IndexState::Ready,
                 Err(error) => {
-                    status.index = "error".into();
+                    status.index = IndexState::Error;
                     status.error = Some(error.to_string());
                 }
             }
         }
         Err(error) => {
-            status.index = "error".into();
+            status.index = IndexState::Error;
             status.error = Some(error.to_string());
         }
     }
 
-    status
+    PreparedCodebase {
+        status,
+        sidecar: Some(sidecar),
+    }
 }
 
 pub async fn prepare_mcp_manager(
     settings: &CodebaseSettings,
     cwd: &Path,
 ) -> (CodebaseStatus, Result<Option<Arc<cersei::mcp::McpManager>>>) {
-    let mut status = prepare(settings, cwd).await;
+    let PreparedCodebase {
+        mut status,
+        sidecar,
+    } = prepare_codebase(settings, cwd).await;
     if !settings.enabled {
         return (status, Ok(None));
     }
@@ -139,13 +265,17 @@ pub async fn prepare_mcp_manager(
         return (status, Err(eyre!(error)));
     }
 
-    match connect_sidecar().await {
+    let Some(sidecar) = sidecar else {
+        return (status, Ok(None));
+    };
+
+    match sidecar.connect().await {
         Ok(manager) => {
-            status.sidecar = "connected".into();
+            status.sidecar = SidecarState::Connected;
             (status, Ok(Some(manager)))
         }
         Err(error) => {
-            status.sidecar = "error".into();
+            status.sidecar = SidecarState::Error;
             status.error = Some(error.to_string());
             (status, Err(error))
         }
@@ -153,19 +283,7 @@ pub async fn prepare_mcp_manager(
 }
 
 pub async fn connect_sidecar() -> Result<Arc<cersei::mcp::McpManager>> {
-    let cache_dir = default_cache_dir();
-    tokio::fs::create_dir_all(&cache_dir).await?;
-    let binary = sidecar_binary();
-    if !sidecar_exists(&binary).await {
-        return Err(eyre!(missing_sidecar_message(&binary)));
-    }
-    let config = sidecar_server_config(&binary, &cache_dir);
-    let manager = Arc::new(cersei::mcp::McpManager::connect(&[config]).await?);
-    let statuses = manager.server_statuses().await;
-    if !statuses.contains_key(SIDECAR_NAME) {
-        return Err(eyre!("codebase sidecar did not connect"));
-    }
-    Ok(manager)
+    SidecarRuntime::current().connect().await
 }
 
 pub(crate) fn sidecar_binary() -> PathBuf {

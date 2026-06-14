@@ -132,22 +132,47 @@ fn codebase_mode_denial(request: &PermissionRequest) -> Option<String> {
         .get("command")
         .and_then(serde_json::Value::as_str)?;
 
-    if !is_broad_shell_discovery(command) {
-        return None;
-    }
-
-    Some(
-        "Codebase Mode blocks unbounded shell discovery. Use CodebaseGraphSearch for symbols/flows, CodebaseTextSearch for exact strings, CodebaseTrace for callers/callees, or make the shell fallback both path-scoped and output-bounded."
-            .to_string(),
-    )
+    CodebaseShellFallbackPolicy::evaluate(command).denial_message()
 }
 
-fn is_broad_shell_discovery(command: &str) -> bool {
-    let command = command.to_ascii_lowercase();
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShellFallbackDecision {
+    Allow,
+    DenyUnboundedDiscovery,
+}
+
+impl ShellFallbackDecision {
+    fn denial_message(self) -> Option<String> {
+        match self {
+            Self::Allow => None,
+            Self::DenyUnboundedDiscovery => Some(
+                "Codebase Mode blocks unbounded shell discovery. Use CodebaseGraphSearch for symbols/flows, CodebaseTextSearch for exact strings, CodebaseTrace for callers/callees, or make the shell fallback both path-scoped and output-bounded."
+                    .to_string(),
+            ),
+        }
+    }
+}
+
+struct CodebaseShellFallbackPolicy;
+
+impl CodebaseShellFallbackPolicy {
+    fn evaluate(command: &str) -> ShellFallbackDecision {
+        let command = command.to_ascii_lowercase();
+        if !is_shell_discovery_command(&command)
+            || (is_path_scoped(&command) && is_output_bounded(&command))
+        {
+            return ShellFallbackDecision::Allow;
+        }
+
+        ShellFallbackDecision::DenyUnboundedDiscovery
+    }
+}
+
+fn is_shell_discovery_command(command: &str) -> bool {
     has_any(
-        &command,
+        command,
         &["rg ", "grep ", "git grep", "find ", "fd ", "ls ", "tree "],
-    ) && !(is_path_scoped(&command) && is_output_bounded(&command))
+    )
 }
 
 fn is_path_scoped(command: &str) -> bool {

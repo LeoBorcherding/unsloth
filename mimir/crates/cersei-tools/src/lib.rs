@@ -537,6 +537,31 @@ pub mod tool_names {
     pub const SANDBOX_SNAPSHOT: &str = "SandboxSnapshot";
 
     pub const DIRECT_USER_MESSAGE_TOOLS: &[&str] = &[SEND_MESSAGE, ASK_USER, SYNTHETIC_OUTPUT];
+    pub const BROAD_CODE_DISCOVERY_TOOLS: &[&str] = &[GREP, GLOB, CODE_SEARCH];
+    pub const CODEBASE_TOOLS: &[&str] = &[
+        CODEBASE_GRAPH_SEARCH,
+        CODEBASE_TEXT_SEARCH,
+        CODEBASE_OPEN,
+        CODEBASE_TRACE,
+        CODEBASE_OVERVIEW,
+    ];
+    pub const CLASSIC_CODEBASE_FALLBACK_TOOLS: &[&str] =
+        &[BASH, POWERSHELL, READ, GREP, GLOB, CODE_SEARCH];
+
+    #[must_use]
+    pub fn is_broad_code_discovery_tool(name: &str) -> bool {
+        BROAD_CODE_DISCOVERY_TOOLS.contains(&name)
+    }
+
+    #[must_use]
+    pub fn is_codebase_tool(name: &str) -> bool {
+        CODEBASE_TOOLS.contains(&name)
+    }
+
+    #[must_use]
+    pub fn is_classic_codebase_fallback_tool(name: &str) -> bool {
+        CLASSIC_CODEBASE_FALLBACK_TOOLS.contains(&name)
+    }
 }
 
 /// Type-map for injecting custom data into the tool context.

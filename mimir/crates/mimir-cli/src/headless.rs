@@ -326,9 +326,7 @@ impl RunState {
                 self.plan_path = Some(document.path);
             }
             AgentEvent::TurnComplete { usage, .. } => {
-                if self.usage.is_none() {
-                    self.usage = Some(usage.clone());
-                }
+                self.usage.get_or_insert_with(|| usage.clone());
             }
             AgentEvent::CostUpdate {
                 cumulative_cost,
@@ -402,10 +400,10 @@ impl RunStats {
                 if *is_error {
                     self.tool_error_count = self.tool_error_count.saturating_add(1);
                 }
-                if is_codebase_tool(name) {
+                if cersei::tools::tool_names::is_codebase_tool(name) {
                     self.codebase_tool_usage_count =
                         self.codebase_tool_usage_count.saturating_add(1);
-                } else if is_classic_fallback_tool(name) {
+                } else if cersei::tools::tool_names::is_classic_codebase_fallback_tool(name) {
                     self.fallback_classic_tool_usage_count =
                         self.fallback_classic_tool_usage_count.saturating_add(1);
                 }
@@ -661,6 +659,10 @@ impl<'a> RunOutput<'a> {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "keeping the event-to-json schema in one exhaustive match is easier to audit"
+)]
 fn event_record(event: &AgentEvent, state: &RunState) -> Value {
     match event {
         AgentEvent::TextDelta(text) => json!({
@@ -790,16 +792,16 @@ fn summary_record(
     state: &RunState,
 ) -> Value {
     let final_text = state.final_text();
-    let stats = state.stats.finish(&final_text);
+    let run_stats = state.stats.finish(&final_text);
     let turns = state
         .output
         .as_ref()
         .map(|output| {
-            stats
+            run_stats
                 .observed_turns
                 .map_or(output.turns, |turns| output.turns.max(turns))
         })
-        .or(stats.observed_turns);
+        .or(run_stats.observed_turns);
     let tool_call_count = state.output.as_ref().map_or(state.tools.len(), |output| {
         output.tool_calls.len().max(state.tools.len())
     });
@@ -811,8 +813,8 @@ fn summary_record(
         "provider": connection.display_label(),
         "codebase": {
             "enabled": session.codebase.enabled,
-            "sidecar": &codebase_status.sidecar,
-            "index": &codebase_status.index,
+            "sidecar": codebase_status.sidecar.to_string(),
+            "index": codebase_status.index.to_string(),
             "project": codebase_status.project.as_deref(),
             "repo_root": codebase_status.repo_root.as_ref().map(path_string),
             "error": codebase_status.error.as_deref(),
@@ -826,18 +828,18 @@ fn summary_record(
         "stop_reason": state.output.as_ref().map(|output| &output.stop_reason),
         "tool_calls": tool_call_count,
         "tools": state.tools.iter().map(tool_summary).collect::<Vec<_>>(),
-        "max_token_estimate": stats.max_token_estimate,
-        "observed_tool_result_bytes": stats.observed_tool_result_bytes,
-        "original_tool_result_bytes": stats.original_tool_result_bytes,
-        "compacted_tool_result_bytes": stats.compacted_tool_result_bytes,
-        "compaction_count": stats.compaction_count,
-        "plan_nudge_count": stats.plan_nudge_count,
-        "tool_error_count": stats.tool_error_count,
-        "codebase_tool_usage_count": stats.codebase_tool_usage_count,
-        "fallback_classic_tool_usage_count": stats.fallback_classic_tool_usage_count,
-        "evidence_anchor_count": stats.evidence_anchor_count,
-        "largest_tool_result": stats.largest_tool_result.as_ref().map(largest_tool_result),
-        "final_output_length": stats.final_output_length,
+        "max_token_estimate": run_stats.max_token_estimate,
+        "observed_tool_result_bytes": run_stats.observed_tool_result_bytes,
+        "original_tool_result_bytes": run_stats.original_tool_result_bytes,
+        "compacted_tool_result_bytes": run_stats.compacted_tool_result_bytes,
+        "compaction_count": run_stats.compaction_count,
+        "plan_nudge_count": run_stats.plan_nudge_count,
+        "tool_error_count": run_stats.tool_error_count,
+        "codebase_tool_usage_count": run_stats.codebase_tool_usage_count,
+        "fallback_classic_tool_usage_count": run_stats.fallback_classic_tool_usage_count,
+        "evidence_anchor_count": run_stats.evidence_anchor_count,
+        "largest_tool_result": run_stats.largest_tool_result.as_ref().map(largest_tool_result),
+        "final_output_length": run_stats.final_output_length,
         "error": state.error.as_deref(),
     })
 }
@@ -922,17 +924,6 @@ fn event_turn(event: &AgentEvent) -> Option<u32> {
     }
 }
 
-fn is_codebase_tool(name: &str) -> bool {
-    name.starts_with("Codebase")
-}
-
-fn is_classic_fallback_tool(name: &str) -> bool {
-    matches!(
-        name,
-        "Bash" | "PowerShell" | "Read" | "Grep" | "Glob" | "CodeSearch"
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1000,6 +991,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "summary fixture covers many metrics in one behavior-level assertion"
+    )]
     fn run_summary_exposes_behavior_metrics_from_events() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         let mut session = SessionConfig::with_id(temp.path(), "session-a");
@@ -1091,8 +1086,8 @@ mod tests {
                 model: "model-a".to_string(),
             },
             &CodebaseStatus {
-                sidecar: "connected".to_string(),
-                index: "ready".to_string(),
+                sidecar: crate::codebase::SidecarState::Connected,
+                index: crate::codebase::IndexState::Ready,
                 project: Some("project-a".to_string()),
                 repo_root: Some(temp.path().to_path_buf()),
                 error: None,

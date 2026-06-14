@@ -6,6 +6,7 @@ use crate::{
 };
 use async_trait::async_trait;
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 
@@ -20,19 +21,36 @@ const GET_CODE_SNIPPET_TOOL: &str = "get_code_snippet";
 const GET_ARCHITECTURE_TOOL: &str = "get_architecture";
 
 /// Searches indexed symbols, concepts, routes, and graph metadata.
+#[derive(Debug, Clone, Copy, Default)]
 pub struct CodebaseGraphSearchTool;
 
 /// Searches exact text and path-scoped indexed file contents.
+#[derive(Debug, Clone, Copy, Default)]
 pub struct CodebaseTextSearchTool;
 
 /// Traces callers, callees, data flow, and cross-service paths.
+#[derive(Debug, Clone, Copy, Default)]
 pub struct CodebaseTraceTool;
 
 /// Opens indexed source for a known qualified symbol.
+#[derive(Debug, Clone, Copy, Default)]
 pub struct CodebaseOpenTool;
 
 /// Returns a high-level indexed architecture overview.
+#[derive(Debug, Clone, Copy, Default)]
 pub struct CodebaseOverviewTool;
+
+/// Returns the complete Codebase Mode toolset.
+#[must_use]
+pub fn tools() -> Vec<Box<dyn Tool>> {
+    vec![
+        Box::new(CodebaseGraphSearchTool),
+        Box::new(CodebaseTextSearchTool),
+        Box::new(CodebaseOpenTool),
+        Box::new(CodebaseTraceTool),
+        Box::new(CodebaseOverviewTool),
+    ]
+}
 
 struct CodebaseMemoryClient<'a> {
     ctx: &'a ToolContext,
@@ -160,361 +178,425 @@ struct OverviewInput {
     aspects: Option<Vec<String>>,
 }
 
-#[async_trait]
-impl Tool for CodebaseGraphSearchTool {
-    fn name(&self) -> &str {
-        tool_names::CODEBASE_GRAPH_SEARCH
-    }
-
-    fn description(&self) -> &str {
-        "First-choice Codebase Mode discovery for symbols, concepts, routes, and feature flows through codebase-memory search_graph. Use before shell/file fallback. For trace recovery, pass the returned recovery name_pattern, then copy the exact qualified_name/open handle."
-    }
-
-    fn input_schema(&self) -> Value {
-        json!({
-            "type": "object",
-            "properties": {
-                "query": {
-                    "type": "string",
-                    "minLength": 1,
-                    "description": "Natural-language or keyword search for symbols, routes, concepts, and flows"
-                },
-                "name_pattern": {
-                    "type": "string",
-                    "minLength": 1,
-                    "description": "Regex against symbol/function/class names"
-                },
-                "qn_pattern": {
-                    "type": "string",
-                    "minLength": 1,
-                    "description": "Regex against fully qualified names"
-                },
-                "semantic_query": {
-                    "type": "array",
-                    "items": { "type": "string", "minLength": 1 },
-                    "minItems": 1,
-                    "description": "Keyword array for semantic search"
-                },
-                "label": {
-                    "type": "string",
-                    "description": "Optional graph node label such as Function, Method, Class, Route"
-                },
-                "file_pattern": {
-                    "type": "string",
-                    "description": "Optional file path regex/pattern understood by search_graph"
-                },
-                "relationship": { "type": "string" },
-                "limit": { "type": "integer", "minimum": 1 },
-                "offset": { "type": "integer", "minimum": 0 },
-                "min_degree": { "type": "integer", "minimum": 0 },
-                "max_degree": { "type": "integer", "minimum": 0 },
-                "exclude_entry_points": { "type": "boolean" },
-                "include_connected": { "type": "boolean" }
-            },
-            "anyOf": [
-                { "required": ["query"] },
-                { "required": ["name_pattern"] },
-                { "required": ["qn_pattern"] },
-                { "required": ["semantic_query"] }
-            ]
-        })
-    }
-
-    fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::ReadOnly
-    }
-
-    fn category(&self) -> ToolCategory {
-        ToolCategory::Mcp
-    }
-
-    async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
-        let input: GraphInput = match serde_json::from_value(input) {
-            Ok(input) => input,
-            Err(error) => return codebase_contract_error(format!("Invalid input: {error}")),
-        };
-        let client = match CodebaseMemoryClient::for_context(ctx).await {
-            Ok(client) => client,
-            Err(error) => return ToolResult::error(error),
-        };
-        let args = match graph_args(&client.project, &input) {
-            Ok(args) => args,
-            Err(error) => return codebase_contract_error(error),
-        };
-
-        client.call(self.name(), SEARCH_GRAPH_TOOL, args).await
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CodebaseToolKind {
+    GraphSearch,
+    TextSearch,
+    Open,
+    Trace,
+    Overview,
 }
 
-#[async_trait]
-impl Tool for CodebaseTextSearchTool {
-    fn name(&self) -> &str {
-        tool_names::CODEBASE_TEXT_SEARCH
+impl CodebaseToolKind {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::GraphSearch => tool_names::CODEBASE_GRAPH_SEARCH,
+            Self::TextSearch => tool_names::CODEBASE_TEXT_SEARCH,
+            Self::Open => tool_names::CODEBASE_OPEN,
+            Self::Trace => tool_names::CODEBASE_TRACE,
+            Self::Overview => tool_names::CODEBASE_OVERVIEW,
+        }
     }
 
-    fn description(&self) -> &str {
-        "Codebase Mode exact-text search for strings, errors, config values, and path-scoped text through codebase-memory search_code. Prefer over Bash/Grep for repository text discovery. Open/read returned anchors before broadening again."
+    const fn mcp_name(self) -> &'static str {
+        match self {
+            Self::GraphSearch => SEARCH_GRAPH_TOOL,
+            Self::TextSearch => SEARCH_CODE_TOOL,
+            Self::Open => GET_CODE_SNIPPET_TOOL,
+            Self::Trace => TRACE_PATH_TOOL,
+            Self::Overview => GET_ARCHITECTURE_TOOL,
+        }
     }
 
-    fn input_schema(&self) -> Value {
-        json!({
-            "type": "object",
-            "properties": {
-                "pattern": {
-                    "type": "string",
-                    "minLength": 1,
-                    "description": "Exact text or regex pattern to search"
-                },
-                "path": {
-                    "type": "string",
-                    "minLength": 1,
-                    "description": "Preferred workspace-relative file/folder path; converted to an anchored path_filter regex"
-                },
-                "path_filter": {
-                    "type": "string",
-                    "minLength": 1,
-                    "description": "Advanced explicit regex for workspace-relative file paths; if both path and path_filter are provided, path_filter wins"
-                },
-                "regex": { "type": "boolean" },
-                "mode": {
-                    "type": "string",
-                    "enum": ["compact", "full", "files"],
-                    "description": "search_code output mode"
-                },
-                "file_pattern": {
-                    "type": "string",
-                    "description": "Optional grep include glob such as *.rs"
-                },
-                "context": { "type": "integer", "minimum": 0 },
-                "limit": { "type": "integer", "minimum": 1 }
-            },
-            "required": ["pattern"]
-        })
-    }
-
-    fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::ReadOnly
-    }
-
-    fn category(&self) -> ToolCategory {
-        ToolCategory::Mcp
-    }
-
-    async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
-        let input: TextInput = match serde_json::from_value(input) {
-            Ok(input) => input,
-            Err(error) => return codebase_contract_error(format!("Invalid input: {error}")),
-        };
-        let client = match CodebaseMemoryClient::for_context(ctx).await {
-            Ok(client) => client,
-            Err(error) => return ToolResult::error(error),
-        };
-        let args = match text_args(&client.project, &client.root, &input) {
-            Ok(args) => args,
-            Err(error) => return codebase_contract_error(error),
-        };
-
-        client.call(self.name(), SEARCH_CODE_TOOL, args).await
-    }
-}
-
-#[async_trait]
-impl Tool for CodebaseTraceTool {
-    fn name(&self) -> &str {
-        tool_names::CODEBASE_TRACE
-    }
-
-    fn description(&self) -> &str {
-        "Trace callers, callees, data flow, or cross-service paths through codebase-memory trace_path. Use only after search/open identifies an exact qualified_name/open handle. If not found, run CodebaseGraphSearch with the recovery name_pattern and retry with the returned exact handle."
-    }
-
-    fn input_schema(&self) -> Value {
-        json!({
-            "type": "object",
-            "properties": {
-                "function_name": {
-                    "type": "string",
-                    "minLength": 1,
-                    "description": "Function, method, or fully qualified symbol name to trace"
-                },
-                "mode": {
-                    "type": "string",
-                    "enum": ["calls", "data_flow", "cross_service"]
-                },
-                "direction": {
-                    "type": "string",
-                    "enum": ["inbound", "outbound", "both"]
-                },
-                "depth": { "type": "integer", "minimum": 1 },
-                "parameter_name": { "type": "string" },
-                "include_tests": { "type": "boolean" },
-                "risk_labels": { "type": "boolean" }
-            },
-            "required": ["function_name"]
-        })
-    }
-
-    fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::ReadOnly
-    }
-
-    fn category(&self) -> ToolCategory {
-        ToolCategory::Mcp
-    }
-
-    async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
-        let input: TraceInput = match serde_json::from_value(input) {
-            Ok(input) => input,
-            Err(error) => return codebase_contract_error(format!("Invalid input: {error}")),
-        };
-        let client = match CodebaseMemoryClient::for_context(ctx).await {
-            Ok(client) => client,
-            Err(error) => return ToolResult::error(error),
-        };
-        let args = match trace_args(&client.project, &input) {
-            Ok(args) => args,
-            Err(error) => return codebase_contract_error(error),
-        };
-
-        client.call(self.name(), TRACE_PATH_TOOL, args).await
-    }
-}
-
-#[async_trait]
-impl Tool for CodebaseOpenTool {
-    fn name(&self) -> &str {
-        tool_names::CODEBASE_OPEN
-    }
-
-    fn description(&self) -> &str {
-        "Open indexed source using an exact open handle from CodebaseGraphSearch or CodebaseTextSearch. Do not construct handles. Use opened source as evidence for final answers and plans."
-    }
-
-    fn input_schema(&self) -> Value {
-        json!({
-            "type": "object",
-            "properties": {
-                "qualified_name": {
-                    "type": "string",
-                    "minLength": 1,
-                    "description": "Exact value from an `open:` anchor"
-                },
-                "include_neighbors": {
-                    "type": "boolean",
-                    "description": "Include nearby graph context"
-                }
-            },
-            "required": ["qualified_name"]
-        })
-    }
-
-    fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::ReadOnly
-    }
-
-    fn category(&self) -> ToolCategory {
-        ToolCategory::Mcp
-    }
-
-    async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
-        let input: OpenInput = match serde_json::from_value(input) {
-            Ok(input) => input,
-            Err(error) => return codebase_contract_error(format!("Invalid input: {error}")),
-        };
-        let client = match CodebaseMemoryClient::for_context(ctx).await {
-            Ok(client) => client,
-            Err(error) => return ToolResult::error(error),
-        };
-        let args = match open_args(&client.project, &input) {
-            Ok(args) => args,
-            Err(error) => return codebase_contract_error(error),
-        };
-
-        client.call(self.name(), GET_CODE_SNIPPET_TOOL, args).await
-    }
-}
-
-#[async_trait]
-impl Tool for CodebaseOverviewTool {
-    fn name(&self) -> &str {
-        tool_names::CODEBASE_OVERVIEW
-    }
-
-    fn description(&self) -> &str {
-        "Get a compact repository-wide architecture overview from codebase-memory get_architecture. Do not use as a substitute for focused search on feature/debug/planning tasks."
-    }
-
-    fn input_schema(&self) -> Value {
-        json!({
-            "type": "object",
-            "properties": {
-                "aspects": {
-                    "type": "array",
-                    "items": { "type": "string", "minLength": 1 },
-                    "minItems": 1,
-                    "description": "Optional architecture aspects to include"
-                }
+    const fn description(self) -> &'static str {
+        match self {
+            Self::GraphSearch => {
+                "First-choice Codebase Mode discovery for symbols, concepts, routes, and feature flows through codebase-memory search_graph. Use before shell/file fallback. For trace recovery, pass the returned recovery name_pattern, then copy the exact qualified_name/open handle."
             }
-        })
+            Self::TextSearch => {
+                "Codebase Mode exact-text search for strings, errors, config values, and path-scoped text through codebase-memory search_code. Prefer over Bash/Grep for repository text discovery. Open/read returned anchors before broadening again."
+            }
+            Self::Open => {
+                "Open indexed source using an exact open handle from CodebaseGraphSearch or CodebaseTextSearch. Do not construct handles. Use opened source as evidence for final answers and plans."
+            }
+            Self::Trace => {
+                "Trace callers, callees, data flow, or cross-service paths through codebase-memory trace_path. Use only after search/open identifies an exact qualified_name/open handle. If not found, run CodebaseGraphSearch with the recovery name_pattern and retry with the returned exact handle."
+            }
+            Self::Overview => {
+                "Get a compact repository-wide architecture overview from codebase-memory get_architecture. Do not use as a substitute for focused search on feature/debug/planning tasks."
+            }
+        }
     }
 
-    fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::ReadOnly
+    fn input_schema(self) -> Value {
+        match self {
+            Self::GraphSearch => json!({
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Natural-language or keyword search for symbols, routes, concepts, and flows"
+                    },
+                    "name_pattern": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Regex against symbol/function/class names"
+                    },
+                    "qn_pattern": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Regex against fully qualified names"
+                    },
+                    "semantic_query": {
+                        "type": "array",
+                        "items": { "type": "string", "minLength": 1 },
+                        "minItems": 1,
+                        "description": "Keyword array for semantic search"
+                    },
+                    "label": {
+                        "type": "string",
+                        "description": "Optional graph node label such as Function, Method, Class, Route"
+                    },
+                    "file_pattern": {
+                        "type": "string",
+                        "description": "Optional file path regex/pattern understood by search_graph"
+                    },
+                    "relationship": { "type": "string" },
+                    "limit": { "type": "integer", "minimum": 1 },
+                    "offset": { "type": "integer", "minimum": 0 },
+                    "min_degree": { "type": "integer", "minimum": 0 },
+                    "max_degree": { "type": "integer", "minimum": 0 },
+                    "exclude_entry_points": { "type": "boolean" },
+                    "include_connected": { "type": "boolean" }
+                },
+                "anyOf": [
+                    { "required": ["query"] },
+                    { "required": ["name_pattern"] },
+                    { "required": ["qn_pattern"] },
+                    { "required": ["semantic_query"] }
+                ]
+            }),
+            Self::TextSearch => json!({
+                "type": "object",
+                "properties": {
+                    "pattern": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Exact text or regex pattern to search"
+                    },
+                    "path": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Preferred workspace-relative file/folder path; converted to an anchored path_filter regex"
+                    },
+                    "path_filter": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Advanced explicit regex for workspace-relative file paths; if both path and path_filter are provided, path_filter wins"
+                    },
+                    "regex": { "type": "boolean" },
+                    "mode": {
+                        "type": "string",
+                        "enum": ["compact", "full", "files"],
+                        "description": "search_code output mode"
+                    },
+                    "file_pattern": {
+                        "type": "string",
+                        "description": "Optional grep include glob such as *.rs"
+                    },
+                    "context": { "type": "integer", "minimum": 0 },
+                    "limit": { "type": "integer", "minimum": 1 }
+                },
+                "required": ["pattern"]
+            }),
+            Self::Open => json!({
+                "type": "object",
+                "properties": {
+                    "qualified_name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Exact value from an `open:` anchor"
+                    },
+                    "include_neighbors": {
+                        "type": "boolean",
+                        "description": "Include nearby graph context"
+                    }
+                },
+                "required": ["qualified_name"]
+            }),
+            Self::Trace => json!({
+                "type": "object",
+                "properties": {
+                    "function_name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Function, method, or fully qualified symbol name to trace"
+                    },
+                    "mode": {
+                        "type": "string",
+                        "enum": ["calls", "data_flow", "cross_service"]
+                    },
+                    "direction": {
+                        "type": "string",
+                        "enum": ["inbound", "outbound", "both"]
+                    },
+                    "depth": { "type": "integer", "minimum": 1 },
+                    "parameter_name": { "type": "string" },
+                    "include_tests": { "type": "boolean" },
+                    "risk_labels": { "type": "boolean" }
+                },
+                "required": ["function_name"]
+            }),
+            Self::Overview => json!({
+                "type": "object",
+                "properties": {
+                    "aspects": {
+                        "type": "array",
+                        "items": { "type": "string", "minLength": 1 },
+                        "minItems": 1,
+                        "description": "Optional architecture aspects to include"
+                    }
+                }
+            }),
+        }
     }
 
-    fn category(&self) -> ToolCategory {
-        ToolCategory::Mcp
+    fn build_args(self, client: &CodebaseMemoryClient<'_>, input: Value) -> Result<Value, String> {
+        match self {
+            Self::GraphSearch => graph_args(&client.project, &decode_input(input)?),
+            Self::TextSearch => text_args(&client.project, &client.root, &decode_input(input)?),
+            Self::Open => open_args(&client.project, &decode_input(input)?),
+            Self::Trace => trace_args(&client.project, &decode_input(input)?),
+            Self::Overview => Ok(overview_args(&client.project, &decode_input(input)?)),
+        }
+    }
+}
+
+async fn execute_codebase_tool(
+    kind: CodebaseToolKind,
+    input: Value,
+    ctx: &ToolContext,
+) -> ToolResult {
+    let client = match CodebaseMemoryClient::for_context(ctx).await {
+        Ok(client) => client,
+        Err(error) => return ToolResult::error(error),
+    };
+    let args = match kind.build_args(&client, input) {
+        Ok(args) => args,
+        Err(error) => return codebase_contract_error(error),
+    };
+
+    client.call(kind.name(), kind.mcp_name(), args).await
+}
+
+fn decode_input<T: DeserializeOwned>(input: Value) -> Result<T, String> {
+    serde_json::from_value(input).map_err(|error| format!("Invalid input: {error}"))
+}
+
+macro_rules! impl_codebase_tool {
+    ($tool:ty, $kind:expr) => {
+        #[async_trait]
+        impl Tool for $tool {
+            fn name(&self) -> &str {
+                $kind.name()
+            }
+
+            fn description(&self) -> &str {
+                $kind.description()
+            }
+
+            fn input_schema(&self) -> Value {
+                $kind.input_schema()
+            }
+
+            fn permission_level(&self) -> PermissionLevel {
+                PermissionLevel::ReadOnly
+            }
+
+            fn category(&self) -> ToolCategory {
+                ToolCategory::Mcp
+            }
+
+            async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
+                execute_codebase_tool($kind, input, ctx).await
+            }
+        }
+    };
+}
+
+impl_codebase_tool!(CodebaseGraphSearchTool, CodebaseToolKind::GraphSearch);
+impl_codebase_tool!(CodebaseTextSearchTool, CodebaseToolKind::TextSearch);
+impl_codebase_tool!(CodebaseOpenTool, CodebaseToolKind::Open);
+impl_codebase_tool!(CodebaseTraceTool, CodebaseToolKind::Trace);
+impl_codebase_tool!(CodebaseOverviewTool, CodebaseToolKind::Overview);
+
+struct McpArgs {
+    inner: Map<String, Value>,
+}
+
+impl McpArgs {
+    fn new(project: &str) -> Self {
+        let mut inner = Map::new();
+        inner.insert("project".to_string(), Value::String(project.to_string()));
+        Self { inner }
     }
 
-    async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
-        let input: OverviewInput = match serde_json::from_value(input) {
-            Ok(input) => input,
-            Err(error) => return codebase_contract_error(format!("Invalid input: {error}")),
+    fn string(&mut self, key: &str, value: impl Into<String>) {
+        self.inner
+            .insert(key.to_string(), Value::String(value.into()));
+    }
+
+    fn optional_string(&mut self, key: &str, value: Option<&str>) {
+        if let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) {
+            self.string(key, value);
+        }
+    }
+
+    fn optional_u64(&mut self, key: &str, value: Option<u64>) {
+        if let Some(value) = value {
+            self.inner.insert(key.to_string(), Value::from(value));
+        }
+    }
+
+    fn optional_bool(&mut self, key: &str, value: Option<bool>) {
+        if let Some(value) = value {
+            self.inner.insert(key.to_string(), Value::from(value));
+        }
+    }
+
+    fn optional_strings(&mut self, key: &str, values: Option<&[String]>) {
+        let Some(values) = values else {
+            return;
         };
-        let client = match CodebaseMemoryClient::for_context(ctx).await {
-            Ok(client) => client,
-            Err(error) => return ToolResult::error(error),
-        };
-        let args = overview_args(&client.project, &input);
+        let values = values
+            .iter()
+            .filter_map(|value| {
+                let value = value.trim();
+                (!value.is_empty()).then(|| Value::String(value.to_string()))
+            })
+            .collect::<Vec<_>>();
+        if !values.is_empty() {
+            self.inner.insert(key.to_string(), Value::Array(values));
+        }
+    }
 
-        client.call(self.name(), GET_ARCHITECTURE_TOOL, args).await
+    fn contains_key(&self, key: &str) -> bool {
+        self.inner.contains_key(key)
+    }
+
+    fn finish(self) -> Value {
+        Value::Object(self.inner)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TextSearchMode {
+    Compact,
+    Full,
+    Files,
+}
+
+impl TextSearchMode {
+    fn parse_optional(mode: Option<&str>) -> Result<Option<Self>, String> {
+        let Some(mode) = mode.map(str::trim).filter(|mode| !mode.is_empty()) else {
+            return Ok(None);
+        };
+        match mode {
+            "compact" | "content" | "text" => Ok(Some(Self::Compact)),
+            "full" => Ok(Some(Self::Full)),
+            "files" => Ok(Some(Self::Files)),
+            _ => Err("mode must be compact, full, or files".to_string()),
+        }
+    }
+
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Compact => "compact",
+            Self::Full => "full",
+            Self::Files => "files",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TraceDirection {
+    Inbound,
+    Outbound,
+    Both,
+}
+
+impl TraceDirection {
+    fn parse_optional(direction: Option<&str>) -> Result<Option<Self>, String> {
+        let Some(direction) = direction
+            .map(str::trim)
+            .filter(|direction| !direction.is_empty())
+        else {
+            return Ok(None);
+        };
+        match direction.to_ascii_lowercase().as_str() {
+            "inbound" | "caller" | "callers" => Ok(Some(Self::Inbound)),
+            "outbound" | "callee" | "callees" => Ok(Some(Self::Outbound)),
+            "both" => Ok(Some(Self::Both)),
+            _ => Err("direction must be inbound, outbound, or both".to_string()),
+        }
+    }
+
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Inbound => "inbound",
+            Self::Outbound => "outbound",
+            Self::Both => "both",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TraceMode {
+    Calls,
+    DataFlow,
+    CrossService,
+}
+
+impl TraceMode {
+    fn parse_optional(mode: Option<&str>) -> Result<Option<Self>, String> {
+        let Some(mode) = mode.map(str::trim).filter(|mode| !mode.is_empty()) else {
+            return Ok(None);
+        };
+        match mode {
+            "calls" => Ok(Some(Self::Calls)),
+            "data_flow" => Ok(Some(Self::DataFlow)),
+            "cross_service" => Ok(Some(Self::CrossService)),
+            _ => Err("mode must be calls, data_flow, or cross_service".to_string()),
+        }
+    }
+
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Calls => "calls",
+            Self::DataFlow => "data_flow",
+            Self::CrossService => "cross_service",
+        }
     }
 }
 
 fn graph_args(project: &str, input: &GraphInput) -> Result<Value, String> {
-    let mut args = Map::new();
-    args.insert("project".to_string(), Value::String(project.to_string()));
-    insert_optional_string(&mut args, "query", input.query.as_deref());
-    insert_optional_string(&mut args, "name_pattern", input.name_pattern.as_deref());
-    insert_optional_string(&mut args, "qn_pattern", input.qn_pattern.as_deref());
-    insert_optional_string(&mut args, "label", input.label.as_deref());
-    insert_optional_string(&mut args, "file_pattern", input.file_pattern.as_deref());
+    let mut args = McpArgs::new(project);
+    args.optional_string("query", input.query.as_deref());
+    args.optional_string("name_pattern", input.name_pattern.as_deref());
+    args.optional_string("qn_pattern", input.qn_pattern.as_deref());
+    args.optional_string("label", input.label.as_deref());
+    args.optional_string("file_pattern", input.file_pattern.as_deref());
     if let Some(relationship) = normalized_graph_relationship(input.relationship.as_deref()) {
-        args.insert("relationship".to_string(), Value::String(relationship));
+        args.string("relationship", relationship);
     }
-    insert_optional_u64(&mut args, "limit", input.limit);
-    insert_optional_u64(&mut args, "offset", input.offset);
-    insert_optional_u64(&mut args, "min_degree", input.min_degree);
-    insert_optional_u64(&mut args, "max_degree", input.max_degree);
-    insert_optional_bool(
-        &mut args,
-        "exclude_entry_points",
-        input.exclude_entry_points,
-    );
-    insert_optional_bool(&mut args, "include_connected", input.include_connected);
-
-    if let Some(semantic_query) = input.semantic_query.as_ref() {
-        let semantic_query = semantic_query
-            .iter()
-            .filter_map(|item| {
-                let item = item.trim();
-                (!item.is_empty()).then(|| Value::String(item.to_string()))
-            })
-            .collect::<Vec<_>>();
-        if !semantic_query.is_empty() {
-            args.insert("semantic_query".to_string(), Value::Array(semantic_query));
-        }
-    }
+    args.optional_u64("limit", input.limit);
+    args.optional_u64("offset", input.offset);
+    args.optional_u64("min_degree", input.min_degree);
+    args.optional_u64("max_degree", input.max_degree);
+    args.optional_bool("exclude_entry_points", input.exclude_entry_points);
+    args.optional_bool("include_connected", input.include_connected);
+    args.optional_strings("semantic_query", input.semantic_query.as_deref());
 
     if !args.contains_key("query")
         && !args.contains_key("name_pattern")
@@ -524,7 +606,7 @@ fn graph_args(project: &str, input: &GraphInput) -> Result<Value, String> {
         return Err("query, name_pattern, qn_pattern, or semantic_query is required".to_string());
     }
 
-    Ok(Value::Object(args))
+    Ok(args.finish())
 }
 
 fn text_args(project: &str, root: &Path, input: &TextInput) -> Result<Value, String> {
@@ -532,16 +614,15 @@ fn text_args(project: &str, root: &Path, input: &TextInput) -> Result<Value, Str
     if pattern.is_empty() {
         return Err("pattern is required".to_string());
     }
-    let mode = normalized_text_mode(input.mode.as_deref())?;
+    let mode = TextSearchMode::parse_optional(input.mode.as_deref())?;
 
-    let mut args = Map::new();
-    args.insert("project".to_string(), Value::String(project.to_string()));
-    args.insert("pattern".to_string(), Value::String(pattern.to_string()));
-    insert_optional_bool(&mut args, "regex", input.regex);
-    insert_optional_string(&mut args, "mode", mode.as_deref());
-    insert_optional_string(&mut args, "file_pattern", input.file_pattern.as_deref());
-    insert_optional_u64(&mut args, "context", input.context);
-    insert_optional_u64(&mut args, "limit", input.limit);
+    let mut args = McpArgs::new(project);
+    args.string("pattern", pattern);
+    args.optional_bool("regex", input.regex);
+    args.optional_string("mode", mode.map(TextSearchMode::as_str));
+    args.optional_string("file_pattern", input.file_pattern.as_deref());
+    args.optional_u64("context", input.context);
+    args.optional_u64("limit", input.limit);
 
     if let Some(path_filter) = input
         .path_filter
@@ -549,23 +630,17 @@ fn text_args(project: &str, root: &Path, input: &TextInput) -> Result<Value, Str
         .map(str::trim)
         .filter(|path| !path.is_empty())
     {
-        args.insert(
-            "path_filter".to_string(),
-            Value::String(path_filter.to_string()),
-        );
+        args.string("path_filter", path_filter);
     } else if let Some(path) = input
         .path
         .as_deref()
         .map(str::trim)
         .filter(|path| !path.is_empty())
     {
-        args.insert(
-            "path_filter".to_string(),
-            Value::String(anchored_path_filter(root, path)),
-        );
+        args.string("path_filter", anchored_path_filter(root, path));
     }
 
-    Ok(Value::Object(args))
+    Ok(args.finish())
 }
 
 fn trace_args(project: &str, input: &TraceInput) -> Result<Value, String> {
@@ -573,74 +648,23 @@ fn trace_args(project: &str, input: &TraceInput) -> Result<Value, String> {
     if function_name.is_empty() {
         return Err("function_name is required".to_string());
     }
-    let direction = if let Some(direction) = input.direction.as_deref() {
-        if direction.trim().is_empty() {
-            None
-        } else {
-            match normalized_trace_direction(direction) {
-                Some(direction) => Some(direction),
-                None => {
-                    return Err("direction must be inbound, outbound, or both".to_string());
-                }
-            }
-        }
-    } else {
-        None
-    };
+    let direction = TraceDirection::parse_optional(input.direction.as_deref())?;
+    let mode = TraceMode::parse_optional(input.mode.as_deref())?;
 
-    let mode = if let Some(mode) = input.mode.as_deref() {
-        let mode = mode.trim();
-        if mode.is_empty() {
-            None
-        } else if matches!(mode, "calls" | "data_flow" | "cross_service") {
-            Some(mode)
-        } else {
-            return Err("mode must be calls, data_flow, or cross_service".to_string());
-        }
-    } else {
-        None
-    };
-
-    let mut args = Map::new();
-    args.insert("project".to_string(), Value::String(project.to_string()));
-    args.insert(
-        "function_name".to_string(),
-        Value::String(function_name.to_string()),
-    );
-    insert_optional_string(&mut args, "mode", mode);
-    insert_optional_string(&mut args, "direction", direction.as_deref());
-    insert_optional_u64(&mut args, "depth", input.depth);
-    insert_optional_string(&mut args, "parameter_name", input.parameter_name.as_deref());
-    insert_optional_bool(&mut args, "include_tests", input.include_tests);
-    insert_optional_bool(&mut args, "risk_labels", input.risk_labels);
-    Ok(Value::Object(args))
+    let mut args = McpArgs::new(project);
+    args.string("function_name", function_name);
+    args.optional_string("mode", mode.map(TraceMode::as_str));
+    args.optional_string("direction", direction.map(TraceDirection::as_str));
+    args.optional_u64("depth", input.depth);
+    args.optional_string("parameter_name", input.parameter_name.as_deref());
+    args.optional_bool("include_tests", input.include_tests);
+    args.optional_bool("risk_labels", input.risk_labels);
+    Ok(args.finish())
 }
 
 fn normalized_graph_relationship(relationship: Option<&str>) -> Option<String> {
     let relationship = relationship?.trim();
     (!relationship.is_empty()).then(|| relationship.to_ascii_uppercase())
-}
-
-fn normalized_trace_direction(direction: &str) -> Option<String> {
-    let direction = direction.trim().to_ascii_lowercase();
-    match direction.as_str() {
-        "" => None,
-        "inbound" | "outbound" | "both" => Some(direction),
-        "caller" | "callers" => Some("inbound".to_string()),
-        "callee" | "callees" => Some("outbound".to_string()),
-        _ => None,
-    }
-}
-
-fn normalized_text_mode(mode: Option<&str>) -> Result<Option<String>, String> {
-    let Some(mode) = mode.map(str::trim).filter(|mode| !mode.is_empty()) else {
-        return Ok(None);
-    };
-    match mode {
-        "compact" | "full" | "files" => Ok(Some(mode.to_string())),
-        "content" | "text" => Ok(Some("compact".to_string())),
-        _ => Err("mode must be compact, full, or files".to_string()),
-    }
 }
 
 fn open_args(project: &str, input: &OpenInput) -> Result<Value, String> {
@@ -651,14 +675,10 @@ fn open_args(project: &str, input: &OpenInput) -> Result<Value, String> {
         .filter(|qualified_name| !qualified_name.is_empty())
         .ok_or_else(|| open_handle_required_error(input.file_path.as_deref()))?;
 
-    let mut args = Map::new();
-    args.insert("project".to_string(), Value::String(project.to_string()));
-    args.insert(
-        "qualified_name".to_string(),
-        Value::String(qualified_name.to_string()),
-    );
-    insert_optional_bool(&mut args, "include_neighbors", input.include_neighbors);
-    Ok(Value::Object(args))
+    let mut args = McpArgs::new(project);
+    args.string("qualified_name", qualified_name);
+    args.optional_bool("include_neighbors", input.include_neighbors);
+    Ok(args.finish())
 }
 
 fn open_handle_required_error(file_path: Option<&str>) -> String {
@@ -671,39 +691,9 @@ fn open_handle_required_error(file_path: Option<&str>) -> String {
 }
 
 fn overview_args(project: &str, input: &OverviewInput) -> Value {
-    let mut args = Map::new();
-    args.insert("project".to_string(), Value::String(project.to_string()));
-    if let Some(aspects) = input.aspects.as_ref() {
-        let aspects = aspects
-            .iter()
-            .filter_map(|aspect| {
-                let aspect = aspect.trim();
-                (!aspect.is_empty()).then(|| Value::String(aspect.to_string()))
-            })
-            .collect::<Vec<_>>();
-        if !aspects.is_empty() {
-            args.insert("aspects".to_string(), Value::Array(aspects));
-        }
-    }
-    Value::Object(args)
-}
-
-fn insert_optional_string(args: &mut Map<String, Value>, key: &str, value: Option<&str>) {
-    if let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) {
-        args.insert(key.to_string(), Value::String(value.to_string()));
-    }
-}
-
-fn insert_optional_u64(args: &mut Map<String, Value>, key: &str, value: Option<u64>) {
-    if let Some(value) = value {
-        args.insert(key.to_string(), Value::from(value));
-    }
-}
-
-fn insert_optional_bool(args: &mut Map<String, Value>, key: &str, value: Option<bool>) {
-    if let Some(value) = value {
-        args.insert(key.to_string(), Value::from(value));
-    }
+    let mut args = McpArgs::new(project);
+    args.optional_strings("aspects", input.aspects.as_deref());
+    args.finish()
 }
 
 fn codebase_contract_error(message: impl Into<String>) -> ToolResult {

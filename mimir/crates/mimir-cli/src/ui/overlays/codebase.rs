@@ -104,9 +104,11 @@ fn setting_line(label: &str, checked: bool, row_width: u16, active: bool) -> Lin
 
 fn render_status_lines(codebase: &CodebaseOverlay, area: Rect, buf: &mut Buffer) {
     let width = area.width;
+    let sidecar = codebase.status.sidecar.to_string();
+    let index = codebase.status.index.to_string();
     let lines = [
-        status_line("Sidecar", &codebase.status.sidecar, width),
-        status_line("Index", &codebase.status.index, width),
+        status_line("Sidecar", &sidecar, width),
+        status_line("Index", &index, width),
         status_line(
             "Project",
             codebase.status.project.as_deref().unwrap_or("-"),
