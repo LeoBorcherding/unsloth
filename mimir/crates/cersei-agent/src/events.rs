@@ -1,31 +1,34 @@
-//! Agent events: the full event enum, `AgentStream`, and control messages.
+//! Session events: the runtime event enum, `AgentStream`, and control messages.
 
+use cersei_tools::ToolPresentation;
 use cersei_types::{CerseiError, PlanProposal, StopReason, Usage};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
 use crate::AgentOutput;
 
-// ─── Agent events ────────────────────────────────────────────────────────────
+// ─── Session events ──────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone)]
-pub enum AgentEvent {
+pub enum SessionEvent {
     // Streaming content
     TextDelta(String),
     ThinkingDelta(String),
 
     // Tool lifecycle
-    ToolStart {
+    ToolStarted {
         name: String,
         id: String,
         input: serde_json::Value,
+        presentation: ToolPresentation,
     },
-    ToolEnd {
+    ToolFinished {
         name: String,
         id: String,
         result: String,
         is_error: bool,
         details: serde_json::Value,
+        presentation: ToolPresentation,
         duration: Duration,
     },
     ToolResultCompacted(ToolResultCompaction),
@@ -80,7 +83,7 @@ pub enum AgentEvent {
     },
 
     // Cost tracking (realtime)
-    CostUpdate {
+    CumulativeUsage {
         turn_cost: f64,
         cumulative_cost: f64,
         input_tokens: u64,
@@ -93,9 +96,57 @@ pub enum AgentEvent {
     Complete(AgentOutput),
 }
 
-#[derive(Debug, Clone)]
+impl SessionEvent {
+    #[must_use]
+    pub const fn is_complete(&self) -> bool {
+        matches!(self, Self::Complete(_))
+    }
+
+    #[must_use]
+    pub fn updates_todos(&self) -> bool {
+        matches!(
+            self,
+            Self::ToolFinished { name, .. } if name == cersei_tools::tool_names::TODO_WRITE
+        )
+    }
+
+    #[must_use]
+    pub fn plan_proposal(&self) -> Option<(&str, &PlanProposal)> {
+        match self {
+            Self::PlanSubmitted {
+                session_id, plan, ..
+            }
+            | Self::PlanUpdated {
+                session_id, plan, ..
+            } => Some((session_id.as_str(), plan)),
+            Self::TextDelta(_)
+            | Self::ThinkingDelta(_)
+            | Self::ToolStarted { .. }
+            | Self::ToolFinished { .. }
+            | Self::ToolResultCompacted(_)
+            | Self::PlanModeNudged(_)
+            | Self::TurnStart { .. }
+            | Self::TurnComplete { .. }
+            | Self::ModelRequestStart { .. }
+            | Self::ModelResponseStart { .. }
+            | Self::ContextSnapshot(_)
+            | Self::ContextCompactionStarted(_)
+            | Self::ContextCompactionFinished(_)
+            | Self::TokenWarning { .. }
+            | Self::SessionLoaded { .. }
+            | Self::SessionSaved { .. }
+            | Self::CumulativeUsage { .. }
+            | Self::Status(_)
+            | Self::Error(_)
+            | Self::Complete(_) => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolResultCompaction {
     pub stage: ToolResultCompactionStage,
+    pub tool_call_id: Option<String>,
     pub tool_name: String,
     pub original_bytes: u64,
     pub compacted_bytes: u64,
@@ -115,12 +166,19 @@ impl ToolResultCompaction {
     ) -> Self {
         Self {
             stage,
+            tool_call_id: None,
             tool_name: tool_name.to_string(),
             original_bytes: usize_to_u64(original_bytes),
             compacted_bytes: usize_to_u64(compacted_bytes),
             strategy: strategy.to_string(),
             profile_kind: profile_kind.to_string(),
         }
+    }
+
+    #[must_use]
+    pub fn with_tool_call_id(mut self, tool_call_id: impl Into<String>) -> Self {
+        self.tool_call_id = Some(tool_call_id.into());
+        self
     }
 
     #[must_use]
@@ -176,6 +234,7 @@ pub struct ContextSnapshot {
     pub turn: u32,
     pub message_count: usize,
     pub token_estimate: u64,
+    pub context_window: u64,
     pub tool_result_chars: usize,
     pub tool_result_budget: usize,
     pub compression_level: String,
@@ -237,13 +296,13 @@ pub enum WarningState {
 
 /// Returned by `agent.run_stream()`. Provides async event iteration and control.
 pub struct AgentStream {
-    rx: mpsc::Receiver<AgentEvent>,
+    rx: mpsc::Receiver<SessionEvent>,
     control_tx: mpsc::Sender<AgentControl>,
 }
 
 impl AgentStream {
     pub(crate) fn new(
-        rx: mpsc::Receiver<AgentEvent>,
+        rx: mpsc::Receiver<SessionEvent>,
         control_tx: mpsc::Sender<AgentControl>,
     ) -> Self {
         Self { rx, control_tx }
@@ -255,7 +314,7 @@ impl AgentStream {
     }
 
     /// Receive the next event.
-    pub async fn next(&mut self) -> Option<AgentEvent> {
+    pub async fn next(&mut self) -> Option<SessionEvent> {
         self.rx.recv().await
     }
 
@@ -268,8 +327,8 @@ impl AgentStream {
     pub async fn collect(mut self) -> cersei_types::Result<AgentOutput> {
         while let Some(event) = self.rx.recv().await {
             match event {
-                AgentEvent::Complete(output) => return Ok(output),
-                AgentEvent::Error(e) => return Err(CerseiError::Other(anyhow::anyhow!(e))),
+                SessionEvent::Complete(output) => return Ok(output),
+                SessionEvent::Error(e) => return Err(CerseiError::Other(anyhow::anyhow!(e))),
                 _ => {}
             }
         }
@@ -285,9 +344,9 @@ impl AgentStream {
         let mut text = String::new();
         while let Some(event) = self.rx.recv().await {
             match event {
-                AgentEvent::TextDelta(t) => text.push_str(&t),
-                AgentEvent::Complete(_) => return Ok(text),
-                AgentEvent::Error(e) => return Err(CerseiError::Other(anyhow::anyhow!(e))),
+                SessionEvent::TextDelta(t) => text.push_str(&t),
+                SessionEvent::Complete(_) => return Ok(text),
+                SessionEvent::Error(e) => return Err(CerseiError::Other(anyhow::anyhow!(e))),
                 _ => {}
             }
         }
@@ -300,4 +359,78 @@ impl AgentStream {
 #[derive(Debug)]
 pub(crate) enum AgentControl {
     Cancel,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cersei_types::{Message, PlanDeliveryStage, PlanTab};
+    use serde_json::Value;
+
+    fn usage(input_tokens: u64, output_tokens: u64) -> Usage {
+        Usage {
+            input_tokens,
+            output_tokens,
+            total_tokens: input_tokens.saturating_add(output_tokens),
+            cost_usd: None,
+            provider_usage: Value::Null,
+        }
+    }
+
+    fn plan() -> PlanProposal {
+        PlanProposal {
+            name: "Structured plan".to_string(),
+            tabs: vec![PlanTab {
+                title: "Requirements".to_string(),
+                body: "Ship it.".to_string(),
+            }],
+            delivery_steps: vec![PlanDeliveryStage {
+                title: "Verify".to_string(),
+                body: "Run tests.".to_string(),
+            }],
+        }
+    }
+
+    fn output() -> AgentOutput {
+        AgentOutput {
+            message: Message::assistant("done"),
+            usage: usage(10, 2),
+            stop_reason: StopReason::EndTurn,
+            turns: 1,
+            tool_calls: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn helpers_expose_session_side_effects() {
+        let todo_event = SessionEvent::ToolFinished {
+            id: "todo-1".to_string(),
+            name: cersei_tools::tool_names::TODO_WRITE.to_string(),
+            result: "updated".to_string(),
+            is_error: false,
+            details: Value::Null,
+            presentation: ToolPresentation::default(),
+            duration: Duration::ZERO,
+        };
+
+        assert!(todo_event.updates_todos());
+        assert!(SessionEvent::Complete(output()).is_complete());
+    }
+
+    #[test]
+    fn plan_proposal_returns_review_boundary_data() {
+        let plan = plan();
+        let event = SessionEvent::PlanSubmitted {
+            id: "plan-1".to_string(),
+            session_id: "session-a".to_string(),
+            plan,
+        };
+
+        let (session_id, proposal) = event
+            .plan_proposal()
+            .expect("plan event should expose its proposal");
+
+        assert_eq!(session_id, "session-a");
+        assert_eq!(proposal.name, "Structured plan");
+    }
 }

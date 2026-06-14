@@ -11,7 +11,7 @@
 //! cargo run --example usage_report --release
 //! ```
 
-use cersei::events::AgentEvent;
+use cersei::events::SessionEvent;
 use cersei::prelude::*;
 use cersei::provider::{CompletionStream, ProviderCapabilities, ProviderOptions};
 use cersei::reporters::{AgentMetrics, MetricsReporter, Reporter};
@@ -341,9 +341,9 @@ impl UsageTracker {
 
 #[async_trait]
 impl Reporter for UsageTracker {
-    async fn on_event(&self, event: &AgentEvent) {
+    async fn on_event(&self, event: &SessionEvent) {
         match event {
-            AgentEvent::TurnComplete {
+            SessionEvent::TurnComplete {
                 turn,
                 stop_reason,
                 usage,
@@ -357,7 +357,7 @@ impl Reporter for UsageTracker {
                     stop_reason: format!("{:?}", stop_reason),
                 });
             }
-            AgentEvent::ToolEnd {
+            SessionEvent::ToolFinished {
                 name,
                 duration,
                 is_error,
@@ -400,7 +400,7 @@ async fn main() -> anyhow::Result<()> {
         .working_dir(".")
         .reporter(tracker_ref)
         .on_event(|e| {
-            if let AgentEvent::TextDelta(t) = e {
+            if let SessionEvent::TextDelta(t) = e {
                 print!("{}", t);
             }
         })

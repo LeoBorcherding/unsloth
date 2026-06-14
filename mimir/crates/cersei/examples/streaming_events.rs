@@ -7,7 +7,7 @@
 //! ANTHROPIC_API_KEY=sk-ant-... cargo run --example streaming_events
 //! ```
 
-use cersei::events::AgentEvent;
+use cersei::events::SessionEvent;
 use cersei::prelude::*;
 use std::time::Instant;
 
@@ -34,25 +34,22 @@ async fn main() -> anyhow::Result<()> {
 
     while let Some(event) = stream.next().await {
         match event {
-            AgentEvent::TextDelta(text) => {
+            SessionEvent::TextDelta(text) => {
                 text_bytes += text.len();
                 print!("{}", text);
             }
-            AgentEvent::ThinkingDelta(text) => {
+            SessionEvent::ThinkingDelta(text) => {
                 eprint!("\x1b[2m{}\x1b[0m", text); // dim
             }
-            AgentEvent::TurnStart { turn } => {
+            SessionEvent::TurnStart { turn } => {
                 eprintln!("\n\x1b[36m── Turn {} ──\x1b[0m", turn);
             }
-            AgentEvent::ToolStart { name, .. } => {
+            SessionEvent::ToolStarted { name, .. } => {
                 tool_count += 1;
                 eprint!("\x1b[33m⚙ {}...\x1b[0m ", name);
             }
-            AgentEvent::ToolEnd {
-                name,
-                duration,
-                is_error,
-                ..
+            SessionEvent::ToolFinished {
+                duration, is_error, ..
             } => {
                 let status = if is_error {
                     "\x1b[31m✗\x1b[0m"
@@ -61,7 +58,7 @@ async fn main() -> anyhow::Result<()> {
                 };
                 eprintln!("{} ({}ms)", status, duration.as_millis());
             }
-            AgentEvent::CostUpdate {
+            SessionEvent::CumulativeUsage {
                 cumulative_cost,
                 input_tokens,
                 output_tokens,
@@ -74,10 +71,10 @@ async fn main() -> anyhow::Result<()> {
                     );
                 }
             }
-            AgentEvent::TokenWarning { pct_used, .. } => {
+            SessionEvent::TokenWarning { pct_used, .. } => {
                 eprintln!("\x1b[31m⚠ Context {:.0}% full\x1b[0m", pct_used * 100.0);
             }
-            AgentEvent::Complete(output) => {
+            SessionEvent::Complete(output) => {
                 let elapsed = start.elapsed();
                 println!("\n");
                 println!("─── Stream Complete ───");
@@ -89,7 +86,7 @@ async fn main() -> anyhow::Result<()> {
                 println!("Output tok:  {}", output.usage.output_tokens);
                 break;
             }
-            AgentEvent::Error(e) => {
+            SessionEvent::Error(e) => {
                 eprintln!("\n\x1b[31mError: {}\x1b[0m", e);
                 break;
             }

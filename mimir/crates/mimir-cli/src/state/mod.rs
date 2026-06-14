@@ -12,8 +12,8 @@ pub use app_state::{AppState, TranscriptExpansion};
 pub use conversation::{BashTranscript, ToolCall, ToolStatus, Turn, TurnPart, TurnRole};
 pub use overlay::{
     CodebaseOverlay, CodebaseOverlayItem, LoginConnectionOption, LoginField, LoginOverlay,
-    LoginStage, Overlay, ProviderStatus, SessionsOverlay,
+    LoginStage, ModelOverlay, ModelOverlayItem, Overlay, ProviderStatus, SessionsOverlay,
 };
-pub use plan::{InputMode, PlanAction, PlanActionChooser, PlanState};
+pub use plan::{InputMode, PlanAction, PlanActionChooser, PlanLiveState, PlanState};
 pub use prompt::PromptEditor;
 pub use todo::TodoState;

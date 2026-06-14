@@ -1,3 +1,5 @@
+// Mimir adapted part of the plan handoff text under Apache-2.0. See crates/mimir-cli/NOTICE.
+
 //! cersei-agent: The high-level Agent API with builder pattern, agentic loop,
 //! realtime event streaming, broadcast channels, and reporters.
 
@@ -26,7 +28,6 @@ use cersei_tools::permissions::{AllowAll, PermissionGrantStore, PermissionPolicy
 use cersei_tools::todo_write::TodoItem;
 use cersei_tools::{CostTracker, Tool, ToolContext, ToolResult};
 use cersei_types::*;
-use events::AgentEvent;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -35,7 +36,7 @@ use tokio::sync::{broadcast, mpsc};
 // Re-exports
 pub use events::{
     AgentStream, ContextCompactionResult, ContextCompactionStart, ContextCompactionStrategy,
-    WarningState,
+    SessionEvent, WarningState,
 };
 pub use reporters::Reporter;
 
@@ -57,6 +58,30 @@ pub struct RunInput {
     transient_guidance: Vec<String>,
 }
 
+/// Context for an accepted plan implementation run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AcceptedPlanContext {
+    /// Implement the accepted plan in the current conversation.
+    CurrentSession,
+    /// Implement the accepted plan after the caller has reset conversation context.
+    FreshSession,
+}
+
+const IMPLEMENT_ACCEPTED_PLAN_PROMPT: &str = "Implement accepted plan";
+const CURRENT_SESSION_ACCEPTED_PLAN_PREFIX: &str =
+    "[system] The user accepted the saved plan. Implement it now.";
+const FRESH_SESSION_ACCEPTED_PLAN_PREFIX: &str = concat!(
+    "A previous agent produced the plan below to accomplish the user's task. ",
+    "Implement the plan in a fresh context. Treat the plan as the source of ",
+    "user intent, re-read files as needed, and carry the work through ",
+    "implementation and verification."
+);
+const PLAN_REFINEMENT_PREFIX: &str = concat!(
+    "[system] The visible user turn is feedback on the current saved plan. ",
+    "Revise the plan in place: preserve valid decisions, apply the feedback, ",
+    "and call SubmitPlan with one complete replacement plan."
+);
+
 impl RunInput {
     /// Creates run input from user-visible text.
     #[must_use]
@@ -75,6 +100,30 @@ impl RunInput {
             self.transient_guidance.push(guidance);
         }
         self
+    }
+
+    /// Creates run input for implementing an accepted plan.
+    #[must_use]
+    pub fn accepted_plan(plan_markdown: impl Into<String>, context: AcceptedPlanContext) -> Self {
+        let prefix = match context {
+            AcceptedPlanContext::CurrentSession => CURRENT_SESSION_ACCEPTED_PLAN_PREFIX,
+            AcceptedPlanContext::FreshSession => FRESH_SESSION_ACCEPTED_PLAN_PREFIX,
+        };
+        let plan_markdown = plan_markdown.into();
+        Self::new(IMPLEMENT_ACCEPTED_PLAN_PROMPT)
+            .with_transient_guidance(format!("{prefix}\n\nAccepted plan:\n{plan_markdown}"))
+    }
+
+    /// Creates run input for refining the current saved plan from user-visible feedback.
+    #[must_use]
+    pub fn plan_refinement(
+        visible_text: impl Into<String>,
+        current_plan_markdown: impl Into<String>,
+    ) -> Self {
+        let current_plan_markdown = current_plan_markdown.into();
+        Self::new(visible_text).with_transient_guidance(format!(
+            "{PLAN_REFINEMENT_PREFIX}\n\nCurrent saved plan:\n{current_plan_markdown}"
+        ))
     }
 
     /// Returns the user-visible text persisted as the user turn.
@@ -104,6 +153,7 @@ pub struct ToolCallRecord {
     pub input: serde_json::Value,
     pub result: String,
     pub is_error: bool,
+    pub presentation: cersei_tools::ToolPresentation,
     pub duration: Duration,
 }
 
@@ -117,8 +167,8 @@ pub enum SessionMode {
     Plan,
 }
 
-pub type AgentEventHandler = Box<dyn Fn(&AgentEvent) + Send + Sync>;
-pub type AgentEventFilter = Box<dyn Fn(&AgentEvent) -> bool + Send + Sync>;
+pub type SessionEventHandler = Box<dyn Fn(&SessionEvent) + Send + Sync>;
+pub type SessionEventFilter = Box<dyn Fn(&SessionEvent) -> bool + Send + Sync>;
 
 // ─── Agent ───────────────────────────────────────────────────────────────────
 
@@ -168,10 +218,10 @@ struct AgentIntegrations {
     memory: Option<Arc<dyn Memory>>,
     hooks: Vec<Arc<dyn Hook>>,
     mcp_manager: Option<Arc<cersei_mcp::McpManager>>,
-    event_handler: Option<AgentEventHandler>,
-    broadcast_tx: Option<broadcast::Sender<AgentEvent>>,
+    event_handler: Option<SessionEventHandler>,
+    broadcast_tx: Option<broadcast::Sender<SessionEvent>>,
     reporters: Vec<Arc<dyn Reporter>>,
-    event_filter: Option<AgentEventFilter>,
+    event_filter: Option<SessionEventFilter>,
 }
 
 struct ConversationState {
@@ -249,7 +299,7 @@ impl Agent {
         runner::run_agent(self, input).await
     }
 
-    /// Run with streaming — returns a stream of `AgentEvent`s.
+    /// Run with streaming — returns a stream of `SessionEvent`s.
     /// Takes `Arc<Self>` so the agent can safely outlive the caller in the spawned task.
     #[must_use]
     pub fn run_stream(self: &Arc<Self>, input: RunInput) -> AgentStream {
@@ -263,10 +313,10 @@ impl Agent {
                 runner::run_agent_streaming(&agent, input, event_tx.clone(), control_rx).await;
             match result {
                 Ok(output) => {
-                    let _ = event_tx.send(AgentEvent::Complete(output)).await;
+                    let _ = event_tx.send(SessionEvent::Complete(output)).await;
                 }
                 Err(e) => {
-                    let _ = event_tx.send(AgentEvent::Error(e.to_string())).await;
+                    let _ = event_tx.send(SessionEvent::Error(e.to_string())).await;
                 }
             }
         });
@@ -362,7 +412,7 @@ impl Agent {
 
     /// Subscribe to the broadcast channel (requires `enable_broadcast` on builder).
     #[must_use]
-    pub fn subscribe(&self) -> Option<broadcast::Receiver<AgentEvent>> {
+    pub fn subscribe(&self) -> Option<broadcast::Receiver<SessionEvent>> {
         self.integrations
             .broadcast_tx
             .as_ref()
@@ -370,7 +420,7 @@ impl Agent {
     }
 
     /// Emit an event to all listeners.
-    pub(crate) fn emit(&self, event: &AgentEvent) {
+    pub(crate) fn emit(&self, event: &SessionEvent) {
         // Apply filter
         if let Some(filter) = &self.integrations.event_filter {
             if !filter(event) {
@@ -431,10 +481,10 @@ struct BuilderIntegrations {
     hooks: Vec<Arc<dyn Hook>>,
     mcp_manager: Option<Arc<cersei_mcp::McpManager>>,
     mcp_servers: Vec<McpServerConfig>,
-    event_handler: Option<AgentEventHandler>,
+    event_handler: Option<SessionEventHandler>,
     broadcast_capacity: Option<usize>,
     reporters: Vec<Arc<dyn Reporter>>,
-    event_filter: Option<AgentEventFilter>,
+    event_filter: Option<SessionEventFilter>,
 }
 
 #[derive(Default)]
@@ -629,7 +679,7 @@ impl AgentBuilder {
     }
 
     #[must_use]
-    pub fn on_event(mut self, f: impl Fn(&AgentEvent) + Send + Sync + 'static) -> Self {
+    pub fn on_event(mut self, f: impl Fn(&SessionEvent) + Send + Sync + 'static) -> Self {
         self.integrations.event_handler = Some(Box::new(f));
         self
     }
@@ -647,7 +697,10 @@ impl AgentBuilder {
     }
 
     #[must_use]
-    pub fn event_filter(mut self, f: impl Fn(&AgentEvent) -> bool + Send + Sync + 'static) -> Self {
+    pub fn event_filter(
+        mut self,
+        f: impl Fn(&SessionEvent) -> bool + Send + Sync + 'static,
+    ) -> Self {
         self.integrations.event_filter = Some(Box::new(f));
         self
     }
@@ -968,5 +1021,36 @@ mod tests {
                 .to_string()
                 .contains("either MCP servers or an MCP manager")
         );
+    }
+
+    #[test]
+    fn accepted_plan_input_keeps_plan_in_transient_guidance() {
+        let input = RunInput::accepted_plan(
+            "# Requirements\nShip the state machine",
+            AcceptedPlanContext::CurrentSession,
+        );
+
+        assert_eq!(input.visible_text(), "Implement accepted plan");
+        assert_eq!(input.transient_guidance().len(), 1);
+        assert!(input.transient_guidance()[0].contains("The user accepted the saved plan"));
+        assert!(input.transient_guidance()[0].contains("# Requirements\nShip the state machine"));
+    }
+
+    #[test]
+    fn accepted_plan_input_can_describe_fresh_context() {
+        let input = RunInput::accepted_plan("Plan body", AcceptedPlanContext::FreshSession);
+
+        assert_eq!(input.visible_text(), "Implement accepted plan");
+        assert!(input.transient_guidance()[0].contains("Implement the plan in a fresh context"));
+    }
+
+    #[test]
+    fn plan_refinement_input_keeps_feedback_visible_and_plan_transient() {
+        let input = RunInput::plan_refinement("tighten the tests", "# Testing\nRun cargo test");
+
+        assert_eq!(input.visible_text(), "tighten the tests");
+        assert_eq!(input.transient_guidance().len(), 1);
+        assert!(input.transient_guidance()[0].contains("feedback on the current saved plan"));
+        assert!(input.transient_guidance()[0].contains("# Testing\nRun cargo test"));
     }
 }

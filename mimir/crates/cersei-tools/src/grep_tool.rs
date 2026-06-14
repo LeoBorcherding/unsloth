@@ -1,8 +1,13 @@
 //! Grep tool: search file contents with regex.
 
-use super::*;
 use crate::tool_primitives::search as psearch;
+use crate::{
+    PermissionLevel, RetrievalAnchor, RetrievalKind, RetrievalProfile, Tool, ToolCategory,
+    ToolContext, ToolDisplayKind, ToolOutputProfile, ToolPresentation, ToolResult,
+};
+use async_trait::async_trait;
 use serde::Deserialize;
+use serde_json::Value;
 
 pub struct GrepTool;
 
@@ -11,7 +16,7 @@ impl Tool for GrepTool {
     fn name(&self) -> &str {
         crate::tool_names::GREP
     }
-    fn description(&self) -> &str {
+    fn description(&self) -> &'static str {
         "Search file contents using regex patterns. Searches from the workspace by default; copy returned paths exactly for later file tools."
     }
     fn permission_level(&self) -> PermissionLevel {
@@ -43,15 +48,14 @@ impl Tool for GrepTool {
 
         let input: Input = match serde_json::from_value(input) {
             Ok(i) => i,
-            Err(e) => return ToolResult::error(format!("Invalid input: {}", e)),
+            Err(e) => return ToolResult::error(format!("Invalid input: {e}")),
         };
 
         let requested_path = input.path.as_deref().unwrap_or(".");
-        let search_path = input
-            .path
-            .as_ref()
-            .map(|path| crate::permissions::resolve_path(path, &ctx.working_dir))
-            .unwrap_or_else(|| ctx.working_dir.clone());
+        let search_path = input.path.as_ref().map_or_else(
+            || ctx.working_dir.clone(),
+            |path| crate::permissions::resolve_path(path, &ctx.working_dir),
+        );
         if !search_path.exists() {
             return ToolResult::error(crate::path_guidance::missing_path_error(
                 "Search path",
@@ -76,6 +80,11 @@ impl Tool for GrepTool {
                         input.pattern,
                         search_path.display()
                     ))
+                    .with_presentation(
+                        ToolPresentation::no_matches(ToolDisplayKind::FileSearch)
+                            .with_summary(input.pattern)
+                            .with_primary_anchor(search_path.display().to_string()),
+                    )
                 } else {
                     let output: Vec<String> = matches
                         .iter()
@@ -96,6 +105,11 @@ impl Tool for GrepTool {
                             &ctx.working_dir,
                             &matches,
                         ))
+                        .with_presentation(
+                            ToolPresentation::new(ToolDisplayKind::FileSearch)
+                                .with_summary(input.pattern)
+                                .with_primary_anchor(search_path.display().to_string()),
+                        )
                 }
             }
             Err(e) => ToolResult::error(format!(
@@ -150,6 +164,7 @@ fn display_path_hint(path: &std::path::Path, working_dir: &std::path::Path) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ToolResultState;
 
     #[tokio::test]
     async fn relative_search_path_resolves_from_working_dir() {
@@ -190,6 +205,17 @@ mod tests {
                 .contains("No matches found for pattern: missing_symbol")
         );
         assert!(result.content.contains("Search path:"));
+        assert_eq!(
+            result
+                .presentation
+                .as_ref()
+                .map(|presentation| presentation.result_state),
+            Some(ToolResultState::NoMatches)
+        );
+        assert_eq!(
+            result.details()["presentation"]["result_state"].as_str(),
+            Some("no_matches")
+        );
     }
 
     #[tokio::test]

@@ -17,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     Agent, AgentOutput, RunInput, ToolCallRecord,
-    events::{AgentControl, AgentEvent, ContextSnapshot, ToolResultStats},
+    events::{AgentControl, ContextSnapshot, SessionEvent, ToolResultStats},
 };
 
 use self::{
@@ -45,11 +45,11 @@ pub async fn run_agent(agent: &Agent, input: RunInput) -> Result<AgentOutput> {
 
     match result {
         Ok(output) => {
-            agent.emit(&AgentEvent::Complete(output.clone()));
+            agent.emit(&SessionEvent::Complete(output.clone()));
             Ok(output)
         }
         Err(error) => {
-            agent.emit(&AgentEvent::Error(error.to_string()));
+            agent.emit(&SessionEvent::Error(error.to_string()));
             Err(error)
         }
     }
@@ -59,7 +59,7 @@ pub async fn run_agent(agent: &Agent, input: RunInput) -> Result<AgentOutput> {
 pub async fn run_agent_streaming(
     agent: &Agent,
     input: RunInput,
-    event_tx: mpsc::Sender<AgentEvent>,
+    event_tx: mpsc::Sender<SessionEvent>,
     mut control_rx: mpsc::Receiver<AgentControl>,
 ) -> Result<AgentOutput> {
     let prompt = input.visible_text().to_string();
@@ -155,7 +155,7 @@ enum TurnAction {
 
 async fn load_context_for_run(
     agent: &Agent,
-    event_tx: &mpsc::Sender<AgentEvent>,
+    event_tx: &mpsc::Sender<SessionEvent>,
     prompt: &str,
 ) -> Result<()> {
     history::load_session_history(agent, event_tx).await?;
@@ -167,7 +167,7 @@ async fn load_context_for_run(
 
 async fn prepare_next_turn(
     agent: &Agent,
-    event_tx: &mpsc::Sender<AgentEvent>,
+    event_tx: &mpsc::Sender<SessionEvent>,
     control_rx: &mut mpsc::Receiver<AgentControl>,
     run_cancel: &CancellationToken,
     state: &mut StreamingRunState,
@@ -188,7 +188,12 @@ async fn prepare_next_turn(
         tool_output::apply_tool_result_budget(&mut messages, agent.runtime.tool_result_budget)
     };
     for compaction in compactions {
-        emit_agent_event(agent, event_tx, AgentEvent::ToolResultCompacted(compaction)).await;
+        emit_agent_event(
+            agent,
+            event_tx,
+            SessionEvent::ToolResultCompacted(compaction),
+        )
+        .await;
     }
     run_pre_model_hooks(agent, turn).await?;
     Ok(Some(turn))
@@ -196,7 +201,7 @@ async fn prepare_next_turn(
 
 async fn stream_model_turn(
     agent: &Agent,
-    event_tx: &mpsc::Sender<AgentEvent>,
+    event_tx: &mpsc::Sender<SessionEvent>,
     control_rx: &mut mpsc::Receiver<AgentControl>,
     run_cancel: &CancellationToken,
     turn: u32,
@@ -215,6 +220,7 @@ async fn stream_model_turn(
         turn,
         &request_bundle.request.messages,
         token_estimate,
+        &request_bundle.model,
     )
     .await;
     emit_model_request_start(
@@ -270,7 +276,7 @@ async fn stream_model_turn(
 
 async fn record_completed_model_turn(
     agent: &Agent,
-    event_tx: &mpsc::Sender<AgentEvent>,
+    event_tx: &mpsc::Sender<SessionEvent>,
     turn: u32,
     response: &CompletionResponse,
 ) -> Result<Usage> {
@@ -291,7 +297,7 @@ async fn record_completed_model_turn(
 
 async fn handle_stop_reason(
     agent: &Agent,
-    event_tx: &mpsc::Sender<AgentEvent>,
+    event_tx: &mpsc::Sender<SessionEvent>,
     state: &mut StreamingRunState,
     turn: u32,
     response: &CompletionResponse,
@@ -357,7 +363,7 @@ async fn handle_stop_reason(
 
 async fn handle_terminal_stop(
     agent: &Agent,
-    event_tx: &mpsc::Sender<AgentEvent>,
+    event_tx: &mpsc::Sender<SessionEvent>,
     state: &mut StreamingRunState,
 ) -> TurnAction {
     match state
@@ -425,19 +431,19 @@ fn handle_control_messages(
     Ok(())
 }
 
-async fn emit_turn_start(agent: &Agent, event_tx: &mpsc::Sender<AgentEvent>, turn: u32) {
-    let event = AgentEvent::TurnStart { turn };
+async fn emit_turn_start(agent: &Agent, event_tx: &mpsc::Sender<SessionEvent>, turn: u32) {
+    let event = SessionEvent::TurnStart { turn };
     emit_agent_event(agent, event_tx, event).await;
 }
 
 async fn emit_model_request_start(
     agent: &Agent,
-    event_tx: &mpsc::Sender<AgentEvent>,
+    event_tx: &mpsc::Sender<SessionEvent>,
     turn: u32,
     message_count: usize,
     token_estimate: u64,
 ) {
-    let event = AgentEvent::ModelRequestStart {
+    let event = SessionEvent::ModelRequestStart {
         turn,
         message_count,
         token_estimate,
@@ -447,16 +453,18 @@ async fn emit_model_request_start(
 
 async fn emit_context_snapshot(
     agent: &Agent,
-    event_tx: &mpsc::Sender<AgentEvent>,
+    event_tx: &mpsc::Sender<SessionEvent>,
     turn: u32,
     messages: &[Message],
     token_estimate: u64,
+    model: &str,
 ) {
     let (tool_result_chars, tool_results_by_tool) = tool_result_stats(messages);
-    let event = AgentEvent::ContextSnapshot(ContextSnapshot {
+    let event = SessionEvent::ContextSnapshot(ContextSnapshot {
         turn,
         message_count: messages.len(),
         token_estimate,
+        context_window: agent.provider.context_window(model),
         tool_result_chars,
         tool_result_budget: agent.runtime.tool_result_budget,
         compression_level: "off".to_string(),
@@ -519,11 +527,11 @@ fn tool_result_chars(content: &ToolResultContent) -> usize {
 
 async fn emit_model_response_start(
     agent: &Agent,
-    event_tx: &mpsc::Sender<AgentEvent>,
+    event_tx: &mpsc::Sender<SessionEvent>,
     turn: u32,
     model: &str,
 ) {
-    let event = AgentEvent::ModelResponseStart {
+    let event = SessionEvent::ModelResponseStart {
         turn,
         model: model.to_string(),
     };
@@ -532,11 +540,11 @@ async fn emit_model_response_start(
 
 async fn emit_cost_update(
     agent: &Agent,
-    event_tx: &mpsc::Sender<AgentEvent>,
+    event_tx: &mpsc::Sender<SessionEvent>,
     turn_usage: &Usage,
     cumulative: &Usage,
 ) {
-    let event = AgentEvent::CostUpdate {
+    let event = SessionEvent::CumulativeUsage {
         turn_cost: turn_usage.cost_usd.unwrap_or(0.0),
         cumulative_cost: cumulative.cost_usd.unwrap_or(0.0),
         input_tokens: cumulative.input_tokens,
@@ -547,12 +555,12 @@ async fn emit_cost_update(
 
 async fn emit_turn_complete(
     agent: &Agent,
-    event_tx: &mpsc::Sender<AgentEvent>,
+    event_tx: &mpsc::Sender<SessionEvent>,
     turn: u32,
     stop_reason: &StopReason,
     usage: &Usage,
 ) {
-    let event = AgentEvent::TurnComplete {
+    let event = SessionEvent::TurnComplete {
         turn,
         stop_reason: stop_reason.clone(),
         usage: usage.clone(),
@@ -560,19 +568,23 @@ async fn emit_turn_complete(
     emit_agent_event(agent, event_tx, event).await;
 }
 
-async fn emit_status(agent: &Agent, event_tx: &mpsc::Sender<AgentEvent>, status: &str) {
-    let event = AgentEvent::Status(status.to_string());
+async fn emit_status(agent: &Agent, event_tx: &mpsc::Sender<SessionEvent>, status: &str) {
+    let event = SessionEvent::Status(status.to_string());
     emit_agent_event(agent, event_tx, event).await;
 }
 
-async fn emit_agent_event(agent: &Agent, event_tx: &mpsc::Sender<AgentEvent>, event: AgentEvent) {
+async fn emit_agent_event(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    event: SessionEvent,
+) {
     let _ = event_tx.send(event.clone()).await;
     agent.emit(&event);
 }
 
 async fn record_model_response(
     agent: &Agent,
-    event_tx: &mpsc::Sender<AgentEvent>,
+    event_tx: &mpsc::Sender<SessionEvent>,
     model: &str,
     response: &CompletionResponse,
 ) -> Usage {
@@ -1194,11 +1206,11 @@ mod tests {
         }
     }
 
-    async fn collect_stream_events(agent: Arc<Agent>, input: &str) -> Vec<AgentEvent> {
+    async fn collect_stream_events(agent: Arc<Agent>, input: &str) -> Vec<SessionEvent> {
         let mut stream = agent.run_stream(RunInput::new(input));
         let mut events = Vec::new();
         while let Some(event) = stream.next().await {
-            let done = matches!(event, AgentEvent::Complete(_) | AgentEvent::Error(_));
+            let done = matches!(event, SessionEvent::Complete(_) | SessionEvent::Error(_));
             events.push(event);
             if done {
                 break;
@@ -1340,14 +1352,16 @@ mod tests {
         assert!(events.iter().any(|event| {
             matches!(
                 event,
-                AgentEvent::ContextSnapshot(snapshot)
-                    if snapshot.token_estimate > 0 && snapshot.message_count > 0
+                SessionEvent::ContextSnapshot(snapshot)
+                    if snapshot.token_estimate > 0
+                        && snapshot.message_count > 0
+                        && snapshot.context_window > 0
             )
         }));
         assert!(events.iter().any(|event| {
             matches!(
                 event,
-                AgentEvent::ModelRequestStart {
+                SessionEvent::ModelRequestStart {
                     token_estimate,
                     message_count,
                     ..
@@ -1375,17 +1389,17 @@ mod tests {
         assert!(events.iter().any(|event| {
             matches!(
                 event,
-                AgentEvent::Status(status)
+                SessionEvent::Status(status)
                     if status.starts_with("Provider error. Retrying in ")
             )
         }));
         assert!(events.iter().any(|event| {
-            matches!(event, AgentEvent::Complete(output) if output.stop_reason == StopReason::EndTurn)
+            matches!(event, SessionEvent::Complete(output) if output.stop_reason == StopReason::EndTurn)
         }));
         assert!(
             !events
                 .iter()
-                .any(|event| { matches!(event, AgentEvent::Error(_)) })
+                .any(|event| { matches!(event, SessionEvent::Error(_)) })
         );
     }
 
@@ -1654,17 +1668,17 @@ mod tests {
             .position(|event| {
                 matches!(
                     event,
-                    AgentEvent::ToolEnd { name, is_error: false, .. }
+                    SessionEvent::ToolFinished { name, is_error: false, .. }
                         if name == cersei_tools::tool_names::SUBMIT_PLAN
                 )
             })
-            .expect("SubmitPlan ToolEnd should be emitted");
+            .expect("SubmitPlan ToolFinished should be emitted");
         let plan_event = events
             .get(tool_end_index + 1)
-            .expect("plan event should follow ToolEnd");
+            .expect("plan event should follow ToolFinished");
 
         match plan_event {
-            AgentEvent::PlanSubmitted {
+            SessionEvent::PlanSubmitted {
                 id,
                 session_id,
                 plan,
@@ -1673,7 +1687,7 @@ mod tests {
                 assert_eq!(session_id, "plan-session");
                 assert_eq!(plan, &expected_plan_proposal());
             }
-            event => panic!("expected PlanSubmitted after ToolEnd, got {event:?}"),
+            event => panic!("expected PlanSubmitted after ToolFinished, got {event:?}"),
         }
     }
 
@@ -1693,18 +1707,18 @@ mod tests {
 
         let first_events = collect_stream_events(Arc::clone(&agent), "plan formatting").await;
         assert!(first_events.iter().any(|event| {
-            matches!(event, AgentEvent::PlanSubmitted { plan, .. } if plan == &expected_plan_proposal())
+            matches!(event, SessionEvent::PlanSubmitted { plan, .. } if plan == &expected_plan_proposal())
         }));
 
         let second_events = collect_stream_events(Arc::clone(&agent), "revise plan").await;
 
         assert!(second_events.iter().any(|event| {
-            matches!(event, AgentEvent::PlanUpdated { plan, .. } if plan == &expected_plan_proposal())
+            matches!(event, SessionEvent::PlanUpdated { plan, .. } if plan == &expected_plan_proposal())
         }));
         assert!(
             !second_events
                 .iter()
-                .any(|event| { matches!(event, AgentEvent::PlanSubmitted { .. }) })
+                .any(|event| { matches!(event, SessionEvent::PlanSubmitted { .. }) })
         );
     }
 
@@ -1726,14 +1740,14 @@ mod tests {
         assert!(events.iter().any(|event| {
             matches!(
                 event,
-                AgentEvent::ToolEnd { name, is_error: true, .. }
+                SessionEvent::ToolFinished { name, is_error: true, .. }
                     if name == cersei_tools::tool_names::SUBMIT_PLAN
             )
         }));
         assert!(!events.iter().any(|event| {
             matches!(
                 event,
-                AgentEvent::PlanSubmitted { .. } | AgentEvent::PlanUpdated { .. }
+                SessionEvent::PlanSubmitted { .. } | SessionEvent::PlanUpdated { .. }
             )
         }));
     }

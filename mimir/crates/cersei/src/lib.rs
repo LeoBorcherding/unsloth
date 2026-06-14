@@ -22,14 +22,14 @@
 
 // Re-export sub-crates
 pub use cersei_agent::events::{
-    self as events, AgentEvent, AgentStream, ContextCompactionResult, ContextCompactionStart,
-    ContextCompactionStrategy, WarningState,
+    self as events, AgentStream, ContextCompactionResult, ContextCompactionStart,
+    ContextCompactionStrategy, SessionEvent, WarningState,
 };
 pub use cersei_agent::reporters;
 pub use cersei_agent::system_prompt;
 pub use cersei_agent::{
-    Agent, AgentBuilder, AgentOutput, Reporter, RunInput, SessionMode,
-    ToolCallRecord,
+    AcceptedPlanContext, Agent, AgentBuilder, AgentOutput, Reporter,
+    RunInput, SessionMode, ToolCallRecord,
 };
 pub use cersei_hooks as hooks;
 pub use cersei_mcp as mcp;
@@ -52,8 +52,8 @@ pub mod prelude {
         ToolCallRecord,
     };
     pub use crate::{
-        AgentEvent, AgentStream, ContextCompactionResult, ContextCompactionStart,
-        ContextCompactionStrategy, Reporter,
+        AgentStream, ContextCompactionResult, ContextCompactionStart, ContextCompactionStrategy,
+        Reporter, SessionEvent,
     };
 
     // Providers

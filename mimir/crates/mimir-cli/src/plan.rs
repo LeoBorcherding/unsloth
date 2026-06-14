@@ -82,6 +82,34 @@ impl PlanStore {
         ))
     }
 
+    pub fn load(&self, session_id: &str, slug: &str) -> color_eyre::Result<Option<PlanDocument>> {
+        let path = self.path_for_slug(slug);
+        if !path.exists() {
+            return Ok(None);
+        }
+
+        let markdown = std::fs::read_to_string(&path)?;
+        if frontmatter_session_id(&markdown).as_deref() != Some(session_id) {
+            return Ok(None);
+        }
+
+        Ok(Some(PlanDocument::new(
+            session_id.to_string(),
+            slug.to_string(),
+            path,
+            markdown,
+        )))
+    }
+
+    pub fn modified_at(&self, slug: &str) -> color_eyre::Result<Option<SystemTime>> {
+        let path = self.path_for_slug(slug);
+        match std::fs::metadata(path) {
+            Ok(metadata) => Ok(metadata.modified().ok()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     pub fn latest_for_session(&self, session_id: &str) -> color_eyre::Result<Option<PlanDocument>> {
         let session_slug = slug_for_prompt(session_id);
         let prefix = format!("{session_slug}-");
@@ -571,5 +599,47 @@ Delivery Steps
         assert_eq!(document.slug, "session-a-z-new-plan");
         assert!(document.markdown.contains("# Requirements\nNew"));
         assert!(document.proposal.is_none());
+    }
+
+    #[test]
+    fn load_restores_matching_session_slug() {
+        let tempdir = tempfile::tempdir().expect("tempdir should be created");
+        let store = PlanStore::for_cwd(tempdir.path());
+
+        store
+            .save(
+                "session-a",
+                "session-a-current-plan",
+                "# Requirements\nCurrent",
+            )
+            .expect("plan should save");
+
+        let document = store
+            .load("session-a", "session-a-current-plan")
+            .expect("plan load should succeed")
+            .expect("plan should load");
+
+        assert_eq!(document.slug, "session-a-current-plan");
+        assert!(document.markdown.contains("# Requirements\nCurrent"));
+    }
+
+    #[test]
+    fn load_ignores_slug_with_wrong_session_frontmatter() {
+        let tempdir = tempfile::tempdir().expect("tempdir should be created");
+        let store = PlanStore::for_cwd(tempdir.path());
+
+        store
+            .save(
+                "session-b",
+                "session-a-current-plan",
+                "# Requirements\nWrong",
+            )
+            .expect("plan should save");
+
+        let document = store
+            .load("session-a", "session-a-current-plan")
+            .expect("plan load should succeed");
+
+        assert!(document.is_none());
     }
 }

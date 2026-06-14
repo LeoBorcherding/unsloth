@@ -4,7 +4,7 @@ use crate::llm::{
     connection::{Connection, ConnectionDraft},
     openai_compatible,
 };
-use crate::session::SessionListItem;
+use crate::session::{ModelSettings, SessionListItem};
 use crate::state::PromptEditor;
 
 use super::selection;
@@ -22,6 +22,7 @@ pub enum Overlay {
     Commands(Box<CommandPalette>),
     Codebase(Box<CodebaseOverlay>),
     Login(Box<LoginOverlay>),
+    Model(Box<ModelOverlay>),
     Sessions(Box<SessionsOverlay>),
 }
 
@@ -67,6 +68,38 @@ impl CodebaseOverlay {
 pub enum CodebaseOverlayItem {
     Enabled,
     AutoIndex,
+}
+
+#[derive(Debug, Clone)]
+pub struct ModelOverlay {
+    pub settings: ModelSettings,
+    pub selected: usize,
+}
+
+impl ModelOverlay {
+    pub fn new(settings: ModelSettings) -> Self {
+        Self {
+            settings,
+            selected: 0,
+        }
+    }
+
+    pub const fn selected_item(&self) -> ModelOverlayItem {
+        ModelOverlayItem::ContextWindow
+    }
+
+    pub fn increase_context_window(&mut self) {
+        self.settings.increase_context_window();
+    }
+
+    pub fn decrease_context_window(&mut self) {
+        self.settings.decrease_context_window();
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelOverlayItem {
+    ContextWindow,
 }
 
 #[derive(Debug, Clone)]

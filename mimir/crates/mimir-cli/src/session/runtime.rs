@@ -1,7 +1,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use cersei::events::AgentEvent;
+use cersei::events::SessionEvent;
 use cersei::prelude::Message;
 use cersei::{Agent, AgentStream, RunInput, SessionMode, ToolCallRecord};
 use color_eyre::eyre::{Result, eyre};
@@ -102,7 +102,7 @@ impl CerseiSession {
         Ok(agent.execute_tool_once(tool_name, input).await?)
     }
 
-    pub async fn next_event(&mut self) -> Option<AgentEvent> {
+    pub async fn next_event(&mut self) -> Option<SessionEvent> {
         let event = match self.stream.as_mut() {
             Some(stream) => stream.next().await,
             None => return None,
@@ -110,7 +110,7 @@ impl CerseiSession {
 
         if matches!(
             event,
-            None | Some(AgentEvent::Complete(_) | AgentEvent::Error(_))
+            None | Some(SessionEvent::Complete(_) | SessionEvent::Error(_))
         ) {
             self.stream = None;
         }

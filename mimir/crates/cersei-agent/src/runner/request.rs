@@ -9,8 +9,8 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     Agent, compact,
     events::{
-        AgentControl, AgentEvent, ContextCompactionResult, ContextCompactionStart,
-        ContextCompactionStrategy, WarningState,
+        AgentControl, ContextCompactionResult, ContextCompactionStart, ContextCompactionStrategy,
+        SessionEvent, WarningState,
     },
     plan_mode::PlanModeContract,
 };
@@ -71,7 +71,7 @@ pub(super) fn build_completion_request(
 pub(super) async fn open_stream_with_retry(
     agent: &Agent,
     request: CompletionRequest,
-    event_tx: &mpsc::Sender<AgentEvent>,
+    event_tx: &mpsc::Sender<SessionEvent>,
     control_rx: &mut mpsc::Receiver<AgentControl>,
     run_cancel: &CancellationToken,
 ) -> Result<(mpsc::Receiver<StreamEvent>, StreamAccumulator)> {
@@ -111,7 +111,7 @@ pub(super) async fn collect_stream_response(
     agent: &Agent,
     mut rx: mpsc::Receiver<StreamEvent>,
     mut accumulator: StreamAccumulator,
-    event_tx: &mpsc::Sender<AgentEvent>,
+    event_tx: &mpsc::Sender<SessionEvent>,
     control_rx: &mut mpsc::Receiver<AgentControl>,
     run_cancel: &CancellationToken,
 ) -> Result<CompletionResponse> {
@@ -124,12 +124,12 @@ pub(super) async fn collect_stream_response(
 
                 match &event {
                     StreamEvent::TextDelta { text, .. } => {
-                        let event = AgentEvent::TextDelta(text.clone());
+                        let event = SessionEvent::TextDelta(text.clone());
                         let _ = event_tx.send(event.clone()).await;
                         agent.emit(&event);
                     }
                     StreamEvent::ThinkingDelta { thinking, .. } => {
-                        let event = AgentEvent::ThinkingDelta(thinking.clone());
+                        let event = SessionEvent::ThinkingDelta(thinking.clone());
                         let _ = event_tx.send(event.clone()).await;
                         agent.emit(&event);
                     }
@@ -165,7 +165,7 @@ pub(super) async fn collect_stream_response(
 
 pub(super) async fn compact_if_needed(
     agent: &Agent,
-    event_tx: &mpsc::Sender<AgentEvent>,
+    event_tx: &mpsc::Sender<SessionEvent>,
     turn: u32,
 ) {
     if !agent.runtime.auto_compact {
@@ -197,7 +197,7 @@ pub(super) async fn compact_if_needed(
         send_agent_event(
             agent,
             event_tx,
-            AgentEvent::TokenWarning {
+            SessionEvent::TokenWarning {
                 pct_used: pct,
                 state,
             },
@@ -216,7 +216,7 @@ pub(super) async fn compact_if_needed(
     send_agent_event(
         agent,
         event_tx,
-        AgentEvent::ContextCompactionStarted(ContextCompactionStart {
+        SessionEvent::ContextCompactionStarted(ContextCompactionStart {
             turn,
             tokens_before: tokens_used,
             messages_before,
@@ -288,7 +288,7 @@ pub(super) async fn compact_if_needed(
     send_agent_event(
         agent,
         event_tx,
-        AgentEvent::ContextCompactionFinished(result),
+        SessionEvent::ContextCompactionFinished(result),
     )
     .await;
     let _ = run_compact_hook(agent, HookEvent::PostCompact, turn).await;
@@ -388,11 +388,15 @@ fn should_compact_at_threshold(tokens_used: u64, context_limit: u64, threshold: 
     (tokens_used as f64 / context_limit as f64) >= threshold
 }
 
-async fn send_status(agent: &Agent, event_tx: &mpsc::Sender<AgentEvent>, status: String) {
-    send_agent_event(agent, event_tx, AgentEvent::Status(status)).await;
+async fn send_status(agent: &Agent, event_tx: &mpsc::Sender<SessionEvent>, status: String) {
+    send_agent_event(agent, event_tx, SessionEvent::Status(status)).await;
 }
 
-async fn send_agent_event(agent: &Agent, event_tx: &mpsc::Sender<AgentEvent>, event: AgentEvent) {
+async fn send_agent_event(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    event: SessionEvent,
+) {
     let _ = event_tx.send(event.clone()).await;
     agent.emit(&event);
 }
@@ -408,7 +412,7 @@ pub(super) fn can_retry_provider(retry_count: u32) -> bool {
 
 pub(super) async fn wait_before_provider_retry(
     agent: &Agent,
-    event_tx: &mpsc::Sender<AgentEvent>,
+    event_tx: &mpsc::Sender<SessionEvent>,
     control_rx: &mut mpsc::Receiver<AgentControl>,
     run_cancel: &CancellationToken,
     retry_count: u32,
@@ -431,7 +435,7 @@ pub(super) async fn wait_before_provider_retry(
         ),
     )
     .await;
-    agent.emit(&AgentEvent::Status(format!(
+    agent.emit(&SessionEvent::Status(format!(
         "Retrying in {:.1}s ({retry_count}/{PROVIDER_MAX_RETRIES})",
         delay.as_secs_f64()
     )));
@@ -627,7 +631,7 @@ mod tests {
         CompletionStream::new(rx)
     }
 
-    async fn compact_events(agent: &Agent) -> Vec<AgentEvent> {
+    async fn compact_events(agent: &Agent) -> Vec<SessionEvent> {
         let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(16);
         compact_if_needed(agent, &event_tx, 2).await;
         drop(event_tx);
@@ -639,11 +643,11 @@ mod tests {
         events
     }
 
-    fn finished_compaction(events: &[AgentEvent]) -> &ContextCompactionResult {
+    fn finished_compaction(events: &[SessionEvent]) -> &ContextCompactionResult {
         events
             .iter()
             .find_map(|event| match event {
-                AgentEvent::ContextCompactionFinished(result) => Some(result),
+                SessionEvent::ContextCompactionFinished(result) => Some(result),
                 _ => None,
             })
             .expect("compaction should finish")
@@ -715,7 +719,7 @@ mod tests {
         assert!(events.iter().any(|event| {
             matches!(
                 event,
-                AgentEvent::ContextCompactionStarted(start)
+                SessionEvent::ContextCompactionStarted(start)
                     if start.turn == 2 && start.tokens_before > 0 && start.messages_before == 20
             )
         }));
@@ -769,7 +773,7 @@ mod tests {
         assert_eq!(captured.summary_calls(), 0);
         assert!(!events.iter().any(|event| matches!(
             event,
-            AgentEvent::ContextCompactionStarted(_) | AgentEvent::ContextCompactionFinished(_)
+            SessionEvent::ContextCompactionStarted(_) | SessionEvent::ContextCompactionFinished(_)
         )));
     }
 }

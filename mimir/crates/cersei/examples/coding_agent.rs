@@ -8,7 +8,7 @@
 //! cargo run --example coding_agent --release
 //! ```
 
-use cersei::events::AgentEvent;
+use cersei::events::SessionEvent;
 use cersei::prelude::*;
 use cersei::provider::{CompletionStream, ProviderCapabilities, ProviderOptions};
 use cersei::reporters::Reporter;
@@ -70,30 +70,30 @@ impl EventMonitor {
 
 #[async_trait]
 impl Reporter for EventMonitor {
-    async fn on_event(&self, event: &AgentEvent) {
+    async fn on_event(&self, event: &SessionEvent) {
         match event {
-            AgentEvent::TurnStart { turn } => {
+            SessionEvent::TurnStart { turn } => {
                 self.record("turn", &format!("turn {} started", turn));
                 eprintln!(
                     "\n\x1b[36m━━ Turn {} ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\x1b[0m",
                     turn
                 );
             }
-            AgentEvent::TextDelta(t) => {
+            SessionEvent::TextDelta(t) => {
                 print!("{}", t);
                 let _ = std::io::stdout().flush();
             }
-            AgentEvent::ThinkingDelta(_) => {
+            SessionEvent::ThinkingDelta(_) => {
                 // silent
             }
-            AgentEvent::ToolStart { name, id, .. } => {
+            SessionEvent::ToolStarted { name, id, .. } => {
                 self.record(
                     "tool_start",
                     &format!("{} ({})", name, &id[..8.min(id.len())]),
                 );
                 eprint!("\x1b[33m  [{name}] \x1b[0m");
             }
-            AgentEvent::ToolEnd {
+            SessionEvent::ToolFinished {
                 name,
                 duration,
                 is_error,
@@ -127,7 +127,7 @@ impl Reporter for EventMonitor {
                     ),
                 );
             }
-            AgentEvent::TurnComplete {
+            SessionEvent::TurnComplete {
                 turn,
                 usage,
                 stop_reason,
@@ -147,20 +147,20 @@ impl Reporter for EventMonitor {
                     usage.cost_usd.unwrap_or(0.0)
                 );
             }
-            AgentEvent::CostUpdate {
+            SessionEvent::CumulativeUsage {
                 cumulative_cost, ..
             } => {
                 if *cumulative_cost > 0.0 {
                     self.record("cost", &format!("${:.6}", cumulative_cost));
                 }
             }
-            AgentEvent::SessionLoaded { message_count, .. } => {
+            SessionEvent::SessionLoaded { message_count, .. } => {
                 self.record("session", &format!("loaded {} messages", message_count));
             }
-            AgentEvent::SessionSaved { session_id, .. } => {
+            SessionEvent::SessionSaved { session_id, .. } => {
                 self.record("session", &format!("saved {}", session_id));
             }
-            AgentEvent::Error(e) => {
+            SessionEvent::Error(e) => {
                 self.record("error", e);
                 eprintln!("\n\x1b[31mError: {}\x1b[0m", e);
             }

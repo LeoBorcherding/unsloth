@@ -1,6 +1,8 @@
 use std::path::Path;
 
+use cersei::events::ToolResultCompaction;
 use cersei::tools::todo_write::{TodoItem, TodoStatus};
+use cersei::tools::{ToolDisplayKind, ToolOutputProfile, ToolResultState};
 use ratatui::{
     style::Style,
     text::{Line, Span},
@@ -36,6 +38,8 @@ const PREVIEW_MAX_CHARS: usize = 600;
 const PREVIEW_MAX_LINES: usize = 40;
 // Shell listings can be dense; keep normal chat previews short and rely on Ctrl+T for full output.
 const SHELL_PREVIEW_MAX_LINES: usize = 16;
+const READ_PREVIEW_MAX_CHARS: usize = 2_000;
+const READ_PREVIEW_MAX_LINES: usize = 12;
 const FULL_MAX_CHARS: usize = 200_000;
 const FULL_MAX_LINES: usize = 2_000;
 
@@ -45,25 +49,12 @@ pub(super) enum ToolOutputMode {
     Full,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ToolKind {
-    Shell,
-    FileOpen,
-    FileChange,
-    FileSearch,
-    Todo,
-    Plan,
-    Web,
-    Codebase,
-    Generic,
-}
-
 struct ToolHeading {
     title: String,
     inline_summary: Option<String>,
 }
 
-struct ToolPresentation {
+struct ToolRenderPresentation {
     heading: ToolHeading,
     lead: Option<String>,
 }
@@ -74,12 +65,21 @@ struct DisplayText {
     clipped: bool,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct FileReadView<'a> {
+    path: &'a str,
+    start_line: Option<u64>,
+    end_line: Option<u64>,
+    total_lines: Option<u64>,
+    requested_limit: Option<u64>,
+}
+
 pub(super) fn tool_lines(
     tool: &ToolCall,
     width: u16,
     output_mode: ToolOutputMode,
 ) -> Vec<Line<'static>> {
-    let kind = classify_tool_kind(&tool.name);
+    let kind = tool_display_kind(tool);
     let presentation = tool_presentation(tool, kind);
     let mut lines = tool_header_lines(tool, &presentation.heading, width);
 
@@ -97,10 +97,21 @@ pub(super) fn tool_lines(
     } else if display.clipped {
         lines.push(tool_clipped_line());
     }
+    if output_mode == ToolOutputMode::Full {
+        lines.extend(
+            model_visibility_notes(tool, kind)
+                .into_iter()
+                .map(|note| tool_footer_line(&note)),
+        );
+    }
     lines
 }
 
-fn display_text(tool: &ToolCall, kind: ToolKind, output_mode: ToolOutputMode) -> DisplayText {
+fn display_text(
+    tool: &ToolCall,
+    kind: ToolDisplayKind,
+    output_mode: ToolOutputMode,
+) -> DisplayText {
     let raw = source_text(tool, kind);
     match output_mode {
         ToolOutputMode::Preview => {
@@ -111,8 +122,11 @@ fn display_text(tool: &ToolCall, kind: ToolKind, output_mode: ToolOutputMode) ->
     }
 }
 
-fn preview_bounds(kind: ToolKind) -> (usize, usize) {
-    let max_lines = if kind == ToolKind::Shell {
+fn preview_bounds(kind: ToolDisplayKind) -> (usize, usize) {
+    if kind == ToolDisplayKind::FileOpen {
+        return (READ_PREVIEW_MAX_CHARS, READ_PREVIEW_MAX_LINES);
+    }
+    let max_lines = if kind == ToolDisplayKind::Shell {
         SHELL_PREVIEW_MAX_LINES
     } else {
         PREVIEW_MAX_LINES
@@ -120,18 +134,18 @@ fn preview_bounds(kind: ToolKind) -> (usize, usize) {
     (PREVIEW_MAX_CHARS, max_lines)
 }
 
-fn source_text(tool: &ToolCall, kind: ToolKind) -> String {
-    if kind == ToolKind::Todo
+fn source_text(tool: &ToolCall, kind: ToolDisplayKind) -> String {
+    if kind == ToolDisplayKind::Todo
         && let Some(text) = todo_status_text(tool)
     {
         return text;
     }
-    if kind == ToolKind::Plan && tool.status != ToolStatus::Error {
+    if kind == ToolDisplayKind::Plan && tool.status != ToolStatus::Error {
         return String::new();
     }
 
     let output = tool.output_full().unwrap_or_default();
-    if kind == ToolKind::FileChange
+    if kind == ToolDisplayKind::FileChange
         && is_apply_patch_tool(&tool.name)
         && let Some(patch) = tool.input.patch.as_deref()
     {
@@ -180,16 +194,19 @@ fn bounded_text(value: &str, max_chars: usize, max_lines: usize, clipped: bool) 
 
 fn tool_output_lines(
     tool: &ToolCall,
-    kind: ToolKind,
+    kind: ToolDisplayKind,
     content: &str,
     width: u16,
 ) -> Vec<Line<'static>> {
-    if kind == ToolKind::FileOpen {
+    if kind == ToolDisplayKind::FileOpen {
         return read_output_lines(content, tool_path(tool), width);
     }
-    if kind == ToolKind::FileChange || looks_like_unified_diff(content) {
+    if kind == ToolDisplayKind::FileChange || looks_like_unified_diff(content) {
         let lang = diff_language(tool, content);
         return diff_output_lines(content, lang.as_deref(), width);
+    }
+    if kind == ToolDisplayKind::Codebase {
+        return codebase_output_lines(content, width);
     }
     plain_output_lines(content, width)
 }
@@ -202,6 +219,24 @@ fn read_output_lines(content: &str, path: Option<&str>, width: u16) -> Vec<Line<
         .collect::<Vec<_>>();
 
     let lang = path.and_then(lang_for_path);
+    highlighted_code_body_lines(&parsed, lang, width)
+}
+
+fn source_output_lines(content: &str, lang: Option<&str>, width: u16) -> Vec<Line<'static>> {
+    let parsed = content
+        .lines()
+        .map(normalize_tool_output_line)
+        .map(|line| parse_pipe_numbered_line(&line).unwrap_or_else(|| (String::new(), line)))
+        .collect::<Vec<_>>();
+
+    highlighted_code_body_lines(&parsed, lang, width)
+}
+
+fn highlighted_code_body_lines(
+    parsed: &[(String, String)],
+    lang: Option<&str>,
+    width: u16,
+) -> Vec<Line<'static>> {
     let code = parsed
         .iter()
         .map(|(_, code)| code.as_str())
@@ -228,6 +263,167 @@ fn read_output_lines(content: &str, path: Option<&str>, width: u16) -> Vec<Line<
         ));
     }
     lines
+}
+
+fn parse_pipe_numbered_line(line: &str) -> Option<(String, String)> {
+    let bytes = line.as_bytes();
+    let mut index = 0usize;
+    while bytes.get(index).is_some_and(|byte| *byte == b' ') {
+        index = index.saturating_add(1);
+    }
+    let digit_start = index;
+    while bytes.get(index).is_some_and(u8::is_ascii_digit) {
+        index = index.saturating_add(1);
+    }
+    if index == digit_start {
+        return None;
+    }
+    while bytes.get(index).is_some_and(|byte| *byte == b' ') {
+        index = index.saturating_add(1);
+    }
+    if bytes.get(index) != Some(&b'|') {
+        return None;
+    }
+    index = index.saturating_add(1);
+    if bytes.get(index) == Some(&b' ') {
+        index = index.saturating_add(1);
+    }
+    Some((line[..index].to_string(), line[index..].to_string()))
+}
+
+fn codebase_output_lines(content: &str, width: u16) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    let mut source = Vec::new();
+    let mut in_source = false;
+    let mut source_path: Option<String> = None;
+
+    for raw_line in content.lines() {
+        let normalized = normalize_tool_output_line(raw_line);
+        if in_source {
+            source.push(normalized);
+            continue;
+        }
+        if normalized == "source:" {
+            lines.extend(semantic_body_lines("source", "", width));
+            in_source = true;
+            continue;
+        }
+        if let Some(file_span) = normalized.strip_prefix("file: ") {
+            source_path = Some(path_from_file_span(file_span).to_string());
+        }
+        lines.extend(codebase_semantic_line(&normalized, width));
+    }
+
+    if !source.is_empty() {
+        let source = source.join("\n");
+        let lang = source_path.as_deref().and_then(lang_for_path);
+        lines.extend(source_output_lines(&source, lang, width));
+    }
+    lines
+}
+
+fn codebase_semantic_line(line: &str, width: u16) -> Vec<Line<'static>> {
+    if let Some((label, value)) = semantic_field(line) {
+        return semantic_body_lines(label, value, width);
+    }
+    if matches!(line, "Callers:" | "Callees:") {
+        return styled_body_lines(
+            &Line::from(Span::styled(line.to_string(), semantic_label_style())),
+            width,
+            Some(line.chars().count()),
+        );
+    }
+    if line.ends_with('.')
+        && line[..line.len().saturating_sub(1)]
+            .chars()
+            .all(|ch| ch.is_ascii_digit())
+    {
+        return styled_body_lines(
+            &Line::from(Span::styled(line.to_string(), semantic_label_style())),
+            width,
+            Some(line.chars().count()),
+        );
+    }
+    styled_body_lines(
+        &Line::from(Span::styled(line.to_string(), theme::body_style())),
+        width,
+        Some(tool_body_continuation_indent(line)),
+    )
+}
+
+fn semantic_field(line: &str) -> Option<(&str, &str)> {
+    let (label, value) = line.split_once(": ")?;
+    is_semantic_label(label).then_some((label, value))
+}
+
+fn is_semantic_label(label: &str) -> bool {
+    matches!(
+        label,
+        "name"
+            | "kind"
+            | "file"
+            | "read"
+            | "open"
+            | "query"
+            | "name_pattern"
+            | "qn_pattern"
+            | "pattern"
+            | "file_pattern"
+            | "path_filter"
+            | "semantic_query"
+            | "mode"
+            | "total"
+            | "shown"
+            | "total_grep_matches"
+            | "raw_match_count"
+            | "function"
+            | "direction"
+            | "callers"
+            | "callees"
+            | "hop"
+            | "match"
+            | "source"
+    )
+}
+
+fn semantic_body_lines(label: &str, value: &str, width: u16) -> Vec<Line<'static>> {
+    let mut spans = vec![Span::styled(format!("{label}:"), semantic_label_style())];
+    if !value.is_empty() {
+        spans.push(Span::raw(" "));
+        spans.extend(semantic_value_spans(label, value));
+    }
+    styled_body_lines(
+        &Line::from(spans),
+        width,
+        Some(label.chars().count().saturating_add(2)),
+    )
+}
+
+fn semantic_value_spans(label: &str, value: &str) -> Vec<Span<'static>> {
+    if matches!(label, "read" | "open") {
+        return command_value_spans(value);
+    }
+    vec![Span::styled(value.to_string(), theme::body_style())]
+}
+
+fn command_value_spans(value: &str) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    for (index, token) in value.split(' ').enumerate() {
+        if index > 0 {
+            spans.push(Span::raw(" "));
+        }
+        if let Some((param, rest)) = token.split_once('=') {
+            spans.push(Span::styled(format!("{param}="), semantic_label_style()));
+            spans.push(Span::styled(rest.to_string(), theme::body_style()));
+        } else {
+            spans.push(Span::styled(token.to_string(), theme::body_style()));
+        }
+    }
+    spans
+}
+
+fn semantic_label_style() -> Style {
+    Style::default().fg(theme::ORANGE)
 }
 
 fn diff_output_lines(content: &str, lang: Option<&str>, width: u16) -> Vec<Line<'static>> {
@@ -397,18 +593,91 @@ fn tool_footer_line(text: &str) -> Line<'static> {
     ])
 }
 
-fn classify_tool_kind(name: &str) -> ToolKind {
-    match name.to_ascii_lowercase().as_str() {
-        "bash" | "powershell" => ToolKind::Shell,
-        "read" => ToolKind::FileOpen,
-        "applypatch" | "apply_patch" | "edit" | "write" | "notebookedit" => ToolKind::FileChange,
-        "grep" | "glob" | "codesearch" | "toolsearch" => ToolKind::FileSearch,
-        "todowrite" => ToolKind::Todo,
-        "submitplan" => ToolKind::Plan,
-        "websearch" | "webfetch" | "exasearch" => ToolKind::Web,
-        "find_code" | "search_text" | "open_symbol" | "trace_symbol" => ToolKind::Codebase,
-        _ => ToolKind::Generic,
+fn model_visibility_notes(tool: &ToolCall, kind: ToolDisplayKind) -> Vec<String> {
+    let mut notes = Vec::new();
+    if kind == ToolDisplayKind::FileOpen && tool.status != ToolStatus::Error {
+        notes.extend(file_read_visibility_notes(tool));
     }
+    notes.extend(tool.model_compactions.iter().map(compaction_note));
+    notes
+}
+
+fn file_read_visibility_notes(tool: &ToolCall) -> Vec<String> {
+    let Some(view) = file_read_view(tool) else {
+        return Vec::new();
+    };
+    let Some(start) = view.start_line else {
+        return Vec::new();
+    };
+    let Some(end) = view.end_line else {
+        return Vec::new();
+    };
+
+    let mut notes = vec![match view.total_lines {
+        Some(total) => format!(
+            "read returned: lines {}-{} of {}",
+            format_count(start),
+            format_count(end),
+            format_count(total)
+        ),
+        None => format!(
+            "read returned: lines {}-{}",
+            format_count(start),
+            format_count(end)
+        ),
+    }];
+
+    if view.requested_limit != Some(0)
+        && let Some(total) = view.total_lines
+        && end < total
+    {
+        notes.push(format!("read more: use offset={end} to continue"));
+    }
+    notes
+}
+
+fn compaction_note(compaction: &ToolResultCompaction) -> String {
+    format!(
+        "sent compacted: {} -> {} before model",
+        compact_bytes(compaction.original_bytes),
+        compact_bytes(compaction.compacted_bytes)
+    )
+}
+
+fn compact_bytes(bytes: u64) -> String {
+    if bytes >= 1_000_000 {
+        return compact_decimal(bytes, 1_000_000, "MB");
+    }
+    if bytes >= 1_000 {
+        return compact_decimal(bytes, 1_000, "KB");
+    }
+    format!("{bytes}B")
+}
+
+fn compact_decimal(value: u64, unit: u64, suffix: &str) -> String {
+    let whole = value / unit;
+    let tenth = (value % unit) / (unit / 10);
+    if tenth == 0 {
+        format!("{whole}{suffix}")
+    } else {
+        format!("{whole}.{tenth}{suffix}")
+    }
+}
+
+fn format_count(value: u64) -> String {
+    let digits = value.to_string();
+    let mut formatted = String::new();
+    for (index, ch) in digits.chars().rev().enumerate() {
+        if index > 0 && index % 3 == 0 {
+            formatted.push(',');
+        }
+        formatted.push(ch);
+    }
+    formatted.chars().rev().collect()
+}
+
+fn tool_display_kind(tool: &ToolCall) -> ToolDisplayKind {
+    tool.presentation.display_kind
 }
 
 fn tool_status_style(status: ToolStatus) -> Style {
@@ -426,52 +695,52 @@ fn tool_title_style(status: ToolStatus) -> Style {
     }
 }
 
-fn tool_presentation(tool: &ToolCall, kind: ToolKind) -> ToolPresentation {
+fn tool_presentation(tool: &ToolCall, kind: ToolDisplayKind) -> ToolRenderPresentation {
     match kind {
-        ToolKind::Shell | ToolKind::Generic => ToolPresentation {
+        ToolDisplayKind::Shell | ToolDisplayKind::Generic => ToolRenderPresentation {
             heading: ToolHeading {
                 title: tool.name.clone(),
                 inline_summary: non_empty_summary(tool),
             },
             lead: None,
         },
-        ToolKind::Web => ToolPresentation {
+        ToolDisplayKind::Web => ToolRenderPresentation {
             heading: web_heading(tool),
             lead: None,
         },
-        ToolKind::Codebase => ToolPresentation {
+        ToolDisplayKind::Codebase => ToolRenderPresentation {
             heading: codebase_heading(tool),
             lead: codebase_lead(tool),
         },
-        ToolKind::FileOpen => ToolPresentation {
+        ToolDisplayKind::FileOpen => ToolRenderPresentation {
             heading: ToolHeading {
                 title: "Opened file".to_string(),
                 inline_summary: None,
             },
             lead: read_lead(tool),
         },
-        ToolKind::FileChange => ToolPresentation {
+        ToolDisplayKind::FileChange => ToolRenderPresentation {
             heading: ToolHeading {
                 title: file_change_title(&tool.name).to_string(),
                 inline_summary: None,
             },
             lead: file_change_lead(tool),
         },
-        ToolKind::FileSearch => ToolPresentation {
+        ToolDisplayKind::FileSearch => ToolRenderPresentation {
             heading: ToolHeading {
                 title: file_search_title(tool),
                 inline_summary: None,
             },
             lead: file_search_lead(tool),
         },
-        ToolKind::Todo => ToolPresentation {
+        ToolDisplayKind::Todo => ToolRenderPresentation {
             heading: ToolHeading {
                 title: tool.name.clone(),
                 inline_summary: todo_inline_summary(tool).or_else(|| non_empty_summary(tool)),
             },
             lead: None,
         },
-        ToolKind::Plan => ToolPresentation {
+        ToolDisplayKind::Plan => ToolRenderPresentation {
             heading: ToolHeading {
                 title: if tool.status == ToolStatus::Error {
                     tool.name.clone()
@@ -576,7 +845,7 @@ fn file_search_title(tool: &ToolCall) -> String {
         .or_else(|| non_empty_summary(tool));
     let verb = if tool.status == ToolStatus::Running {
         "Searching"
-    } else if tool_output_says_no_matches(tool) {
+    } else if tool_result_is_no_matches(tool) {
         "No matches for"
     } else {
         "Searched"
@@ -595,7 +864,7 @@ fn glob_title(tool: &ToolCall) -> String {
         .or_else(|| non_empty_summary(tool));
     let title = if tool.status == ToolStatus::Running {
         "Matching files for"
-    } else if tool_output_says_no_matches(tool) {
+    } else if tool_result_is_no_matches(tool) {
         "No files matched"
     } else {
         "Matched files for"
@@ -607,16 +876,55 @@ fn glob_title(tool: &ToolCall) -> String {
 }
 
 fn read_lead(tool: &ToolCall) -> Option<String> {
-    let path = tool_path(tool)?;
-    Some(match read_line_range(tool) {
-        Some((start, end)) => format!("{path} [{start} – {end}]"),
-        None => path.to_string(),
-    })
+    let view = file_read_view(tool);
+    let path = tool_path(tool)
+        .or_else(|| view.map(|view| view.path))
+        .map(ToOwned::to_owned)?;
+    let mut lead = match read_line_range(tool) {
+        Some((start, end)) => match view.and_then(|view| view.total_lines) {
+            Some(total) => format!("{path} [{start} – {end} of {}]", format_count(total)),
+            None => format!("{path} [{start} – {end}]"),
+        },
+        None => path,
+    };
+    if !tool.model_compactions.is_empty() {
+        lead.push_str(" · compacted");
+    }
+    Some(lead)
 }
 
 fn read_line_range(tool: &ToolCall) -> Option<(usize, usize)> {
-    numbered_output_range(tool.output_full().unwrap_or_default())
+    profile_line_range(tool)
+        .or_else(|| numbered_output_range(tool.output_full().unwrap_or_default()))
         .or_else(|| argument_line_range(tool))
+}
+
+fn file_read_view(tool: &ToolCall) -> Option<FileReadView<'_>> {
+    match tool.output_profile.as_ref()? {
+        ToolOutputProfile::FileRead {
+            path,
+            start_line,
+            end_line,
+            total_lines,
+            requested_limit,
+            ..
+        } => Some(FileReadView {
+            path,
+            start_line: *start_line,
+            end_line: *end_line,
+            total_lines: *total_lines,
+            requested_limit: *requested_limit,
+        }),
+        ToolOutputProfile::Generic | ToolOutputProfile::Retrieval(_) => None,
+    }
+}
+
+fn profile_line_range(tool: &ToolCall) -> Option<(usize, usize)> {
+    let view = file_read_view(tool)?;
+    Some((
+        usize::try_from(view.start_line?).ok()?,
+        usize::try_from(view.end_line?).ok()?,
+    ))
 }
 
 fn numbered_output_range(output: &str) -> Option<(usize, usize)> {
@@ -720,9 +1028,8 @@ fn is_glob_tool(name: &str) -> bool {
     name.eq_ignore_ascii_case("glob")
 }
 
-fn tool_output_says_no_matches(tool: &ToolCall) -> bool {
-    let output = tool.output_full().unwrap_or_default().trim();
-    output.starts_with("No matches found") || output.starts_with("No files matched")
+fn tool_result_is_no_matches(tool: &ToolCall) -> bool {
+    tool.presentation.result_state == ToolResultState::NoMatches
 }
 
 fn is_apply_patch_tool(name: &str) -> bool {
@@ -750,8 +1057,21 @@ fn lang_for_path(path: &str) -> Option<&str> {
     Path::new(path).extension()?.to_str()
 }
 
+fn path_from_file_span(file_span: &str) -> &str {
+    let Some((path, suffix)) = file_span.rsplit_once(':') else {
+        return file_span;
+    };
+    if suffix.chars().all(|ch| ch.is_ascii_digit() || ch == '-') {
+        path
+    } else {
+        file_span
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use cersei::events::ToolResultCompactionStage;
+    use cersei::tools::{ToolDisplayKind, ToolPresentation as SdkToolPresentation};
     use serde_json::json;
 
     use super::*;
@@ -777,11 +1097,21 @@ mod tests {
         reason = "test helper accepts inline json! values for readable fixtures"
     )]
     fn tool_with_input(name: &str, input: serde_json::Value, output: Option<&str>) -> ToolCall {
-        let mut tool = ToolCall::running("tool-1", name, &input);
+        let mut tool = ToolCall::running(
+            "tool-1",
+            name,
+            &input,
+            SdkToolPresentation::new(ToolDisplayKind::for_tool_name(name)),
+        );
         tool.status = ToolStatus::Done;
         if let Some(output) = output {
             tool.output_full = Some(output.to_string());
         }
+        tool
+    }
+
+    fn no_match_tool(mut tool: ToolCall) -> ToolCall {
+        tool.presentation = SdkToolPresentation::no_matches(ToolDisplayKind::FileSearch);
         tool
     }
 
@@ -920,7 +1250,7 @@ mod tests {
             Some("7  fn main() {}"),
         );
 
-        let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
+        let lines = tool_lines(&tool, 80, ToolOutputMode::Full);
         let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
         assert_eq!(rendered[0], "● Opened file");
@@ -933,6 +1263,131 @@ mod tests {
                 .iter()
                 .skip(2)
                 .any(|span| span.style.fg.is_some())
+        );
+    }
+
+    #[test]
+    fn read_preview_shows_highlighted_snippet_and_total_range() {
+        let mut tool = tool_with_input(
+            "Read",
+            json!({ "file_path": "big-file.ts", "offset": 0, "limit": 700 }),
+            Some("1  const x = 1;\n2  const y = 2;"),
+        );
+        tool.output_profile = Some(ToolOutputProfile::FileRead {
+            path: "/abs/big-file.ts".to_string(),
+            start_line: Some(1),
+            end_line: Some(700),
+            total_lines: Some(5_000),
+            lines_returned: Some(700),
+            requested_offset: Some(0),
+            requested_limit: Some(700),
+        });
+
+        let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
+        let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+        let first_code_line = lines
+            .iter()
+            .find(|line| line_text(line).contains("const x"))
+            .expect("preview should include highlighted code");
+
+        assert_eq!(rendered[0], "● Opened file");
+        assert_eq!(rendered[1], "  big-file.ts [1 – 700 of 5,000]");
+        assert!(rendered.iter().any(|line| line == "  │ 1  const x = 1;"));
+        assert!(rendered.iter().any(|line| line == "  │ 2  const y = 2;"));
+        assert!(
+            first_code_line
+                .spans
+                .iter()
+                .skip(2)
+                .any(|span| span.style.fg.is_some())
+        );
+    }
+
+    #[test]
+    fn read_full_output_shows_model_visibility_notes() {
+        let mut tool = tool_with_input(
+            "Read",
+            json!({ "file_path": "big-file.ts", "offset": 0, "limit": 700 }),
+            Some("1  const x = 1;"),
+        );
+        tool.output_profile = Some(ToolOutputProfile::FileRead {
+            path: "/abs/big-file.ts".to_string(),
+            start_line: Some(1),
+            end_line: Some(700),
+            total_lines: Some(5_000),
+            lines_returned: Some(700),
+            requested_offset: Some(0),
+            requested_limit: Some(700),
+        });
+
+        let rendered = tool_lines(&tool, 80, ToolOutputMode::Full)
+            .iter()
+            .map(line_text)
+            .collect::<Vec<_>>();
+
+        assert!(rendered.iter().any(|line| line == "  │ 1  const x = 1;"));
+        assert!(
+            rendered
+                .iter()
+                .any(|line| line.contains("read returned: lines 1-700 of 5,000"))
+        );
+        assert!(
+            rendered
+                .iter()
+                .any(|line| line.contains("read more: use offset=700 to continue"))
+        );
+    }
+
+    #[test]
+    fn full_output_shows_model_compaction_note() {
+        let mut tool = tool("Bash", "run", Some("short"));
+        tool.add_model_compaction(
+            ToolResultCompaction::new(
+                ToolResultCompactionStage::PreContextCap,
+                "Bash",
+                12_000,
+                1_200,
+                "generic-line-cap",
+                "generic",
+            )
+            .with_tool_call_id("tool-1"),
+        );
+
+        let rendered = tool_lines(&tool, 80, ToolOutputMode::Full)
+            .iter()
+            .map(line_text)
+            .collect::<Vec<_>>();
+
+        assert!(
+            rendered
+                .iter()
+                .any(|line| line.contains("sent compacted: 12KB -> 1.2KB before model"))
+        );
+    }
+
+    #[test]
+    fn read_preview_shows_only_short_returned_snippet() {
+        let output = (1..=20)
+            .map(|line| format!("{line}  const value{line} = {line};"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let tool = tool_with_input(
+            "Read",
+            json!({ "file_path": "src/lib.ts", "offset": 0, "limit": 20 }),
+            Some(&output),
+        );
+
+        let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+            .iter()
+            .map(line_text)
+            .collect::<Vec<_>>();
+
+        assert!(rendered.iter().any(|line| line.contains("value12")));
+        assert!(!rendered.iter().any(|line| line.contains("value13")));
+        assert!(
+            rendered
+                .iter()
+                .any(|line| line.contains("Ctrl+T to see the full transcript"))
         );
     }
 
@@ -997,7 +1452,7 @@ mod tests {
             Some("7  a very long line that wraps cleanly"),
         );
 
-        let rendered = tool_lines(&tool, 24, ToolOutputMode::Preview)
+        let rendered = tool_lines(&tool, 24, ToolOutputMode::Full)
             .iter()
             .map(line_text)
             .collect::<Vec<_>>();
@@ -1099,11 +1554,43 @@ mod tests {
 
     #[test]
     fn grep_no_matches_uses_no_matches_heading() {
+        let tool = no_match_tool(tool_with_input(
+            "Grep",
+            json!({ "pattern": "auto dream" }),
+            Some("No matches found."),
+        ));
+
+        let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+            .iter()
+            .map(line_text)
+            .collect::<Vec<_>>();
+
+        assert_eq!(rendered[0], "● No matches for \"auto dream\"");
+    }
+
+    #[test]
+    fn grep_no_matches_text_without_metadata_uses_normal_heading() {
         let tool = tool_with_input(
             "Grep",
             json!({ "pattern": "auto dream" }),
             Some("No matches found."),
         );
+
+        let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+            .iter()
+            .map(line_text)
+            .collect::<Vec<_>>();
+
+        assert_eq!(rendered[0], "● Searched \"auto dream\"");
+    }
+
+    #[test]
+    fn sdk_display_kind_drives_search_rendering_for_unknown_tool_name() {
+        let tool = no_match_tool(tool_with_input(
+            "SearchInternal",
+            json!({ "pattern": "auto dream" }),
+            Some("No matches found."),
+        ));
 
         let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
             .iter()
@@ -1136,7 +1623,7 @@ mod tests {
 
     #[test]
     fn file_search_header_describes_no_match_result() {
-        let tool = tool("Grep", "auto dream", Some("No matches found."));
+        let tool = no_match_tool(tool("Grep", "auto dream", Some("No matches found.")));
 
         let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
             .iter()
@@ -1170,11 +1657,11 @@ mod tests {
 
     #[test]
     fn glob_header_describes_pattern_matching() {
-        let tool = tool_with_input(
+        let tool = no_match_tool(tool_with_input(
             "Glob",
             json!({ "pattern": "**/*.rs" }),
             Some("No files matched the pattern."),
-        );
+        ));
 
         let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
             .iter()
@@ -1254,6 +1741,76 @@ mod tests {
         );
         assert_eq!(trace_rendered[0], "● Traced symbol:  build_agent");
         assert_eq!(search_rendered[0], "● Searched text:  connection refused");
+    }
+
+    #[test]
+    fn codebase_open_symbol_renders_source_without_fences() {
+        let tool = tool_with_input(
+            "open_symbol",
+            json!({ "qualified_name": "project.src.widget.Widget" }),
+            Some(
+                "Opened symbol\nname: Widget\nkind: Function\nfile: /repo/src/widget.rs:10-11\nread: Read file_path=\"/repo/src/widget.rs\" offset=9 limit=2\nopen: open_symbol qualified_name=\"project.src.widget.Widget\"\nsource:\n  10 | pub fn widget() {}\n  11 | ",
+            ),
+        );
+
+        let lines = tool_lines(&tool, 100, ToolOutputMode::Preview);
+        let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+        let name_line = lines
+            .iter()
+            .find(|line| line_text(line).contains("name: Widget"))
+            .expect("semantic name line should render");
+        let source_line = lines
+            .iter()
+            .find(|line| line_text(line).contains("pub fn widget"))
+            .expect("source line should render");
+
+        assert!(!rendered.iter().any(|line| line.contains("```")));
+        assert_eq!(name_line.spans[1].style.fg, Some(theme::ORANGE));
+        assert_eq!(source_line.spans[1].style.fg, Some(theme::MUTED_TEXT));
+        assert!(
+            source_line
+                .spans
+                .iter()
+                .skip(2)
+                .any(|span| span.style.fg.is_some())
+        );
+    }
+
+    #[test]
+    fn codebase_search_renders_semantic_rows() {
+        let tool = tool_with_input(
+            "find_code",
+            json!({ "query": "widget builder" }),
+            Some(
+                "find_code results\nquery: \"widget builder\"\nmode: bm25\ntotal: 2\nshown: 1\n1.\nname: build_widget\nkind: Function\nfile: /repo/src/widget.rs:24-31\nread: Read file_path=\"/repo/src/widget.rs\" offset=23 limit=8\nopen: open_symbol qualified_name=\"project.src.widget.build_widget\"",
+            ),
+        );
+
+        let lines = tool_lines(&tool, 100, ToolOutputMode::Preview);
+        let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+        let query_line = lines
+            .iter()
+            .find(|line| line_text(line).contains("query: \"widget builder\""))
+            .expect("query field should render");
+        let open_line = lines
+            .iter()
+            .find(|line| line_text(line).contains("open_symbol qualified_name"))
+            .expect("open command should render");
+
+        assert!(rendered.iter().any(|line| line == "  │ 1."));
+        assert!(
+            rendered
+                .iter()
+                .any(|line| line.contains("name: build_widget"))
+        );
+        assert_eq!(query_line.spans[1].style.fg, Some(theme::ORANGE));
+        assert!(
+            open_line
+                .spans
+                .iter()
+                .any(|span| span.content.as_ref() == "qualified_name="
+                    && span.style.fg == Some(theme::ORANGE))
+        );
     }
 
     #[test]

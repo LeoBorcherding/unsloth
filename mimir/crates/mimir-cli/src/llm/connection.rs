@@ -7,9 +7,9 @@ use cersei::provider::{
 };
 use cersei::types::CerseiError;
 
-/// Headless OpenRouter default requested for Mimir script runs.
+/// Headless `OpenRouter` default requested for Mimir script runs.
 ///
-/// OpenRouter's registry default is `openrouter/auto`, but headless runs need a
+/// `OpenRouter`'s registry default is `openrouter/auto`, but headless runs need a
 /// stable model for repeatable script output and cost comparisons.
 const HEADLESS_OPENROUTER_MODEL: &str = "minimax/minimax-m3";
 

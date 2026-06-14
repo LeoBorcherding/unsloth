@@ -3,12 +3,47 @@ use std::path::PathBuf;
 use crate::codebase::CodebaseSettings;
 use crate::observability::AgentTraceSettings;
 
+/// Model-related settings for a Mimir session.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ModelSettings {
+    pub context_window_tokens: Option<u64>,
+}
+
+const CONTEXT_WINDOW_TOKEN_OPTIONS: &[u64] = &[
+    32_000, 64_000, 128_000, 200_000, 256_000, 512_000, 1_000_000, 2_000_000,
+];
+
+impl ModelSettings {
+    pub fn increase_context_window(&mut self) {
+        self.context_window_tokens = match self.context_window_tokens {
+            None => CONTEXT_WINDOW_TOKEN_OPTIONS.first().copied(),
+            Some(current) => CONTEXT_WINDOW_TOKEN_OPTIONS
+                .iter()
+                .copied()
+                .find(|candidate| *candidate > current)
+                .or(Some(current)),
+        };
+    }
+
+    pub fn decrease_context_window(&mut self) {
+        self.context_window_tokens = match self.context_window_tokens {
+            None => None,
+            Some(current) => CONTEXT_WINDOW_TOKEN_OPTIONS
+                .iter()
+                .rev()
+                .copied()
+                .find(|candidate| *candidate < current),
+        };
+    }
+}
+
 /// Session storage settings for a Mimir launch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionConfig {
     pub id: String,
     pub dir: PathBuf,
     pub cwd: PathBuf,
+    pub model: ModelSettings,
     pub codebase: CodebaseSettings,
     pub trace: AgentTraceSettings,
 }
@@ -33,6 +68,7 @@ impl SessionConfig {
             id: id.into(),
             dir,
             cwd,
+            model: ModelSettings::default(),
             codebase: CodebaseSettings::default(),
             trace: AgentTraceSettings::from_env(),
         }
@@ -69,6 +105,7 @@ mod tests {
         let config = SessionConfig::with_id(Path::new("/home/alice/code/unsloth"), "session-a");
 
         assert_eq!(config.id, "session-a");
+        assert_eq!(config.model, ModelSettings::default());
         assert_eq!(config.codebase, CodebaseSettings::default());
         assert!(config.dir.ends_with(Path::new(
             ".mimir/agent/sessions/--home-alice-code-unsloth--"
@@ -90,5 +127,22 @@ mod tests {
             config.trace_path(),
             PathBuf::from("/tmp/mimir-traces/session-a.trace.jsonl")
         );
+    }
+
+    #[test]
+    fn model_settings_step_context_window_between_auto_and_presets() {
+        let mut settings = ModelSettings::default();
+
+        settings.increase_context_window();
+        assert_eq!(settings.context_window_tokens, Some(32_000));
+
+        settings.increase_context_window();
+        assert_eq!(settings.context_window_tokens, Some(64_000));
+
+        settings.decrease_context_window();
+        assert_eq!(settings.context_window_tokens, Some(32_000));
+
+        settings.decrease_context_window();
+        assert_eq!(settings.context_window_tokens, None);
     }
 }

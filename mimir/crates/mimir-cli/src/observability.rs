@@ -8,7 +8,7 @@ use std::{
 
 use cersei::{
     AgentOutput,
-    events::{AgentEvent, ContextSnapshot, ToolResultStats, WarningState},
+    events::{ContextSnapshot, SessionEvent, ToolResultStats, WarningState},
 };
 use color_eyre::eyre::{Context, Result};
 use serde_json::{Map, Value, json};
@@ -99,7 +99,7 @@ impl AgentTraceRecorder {
         &self.session_id
     }
 
-    pub fn record(&self, event: &AgentEvent) {
+    pub fn record(&self, event: &SessionEvent) {
         let (event_name, payload) = event_payload(event);
         self.record_internal(event_name, &payload);
     }
@@ -165,43 +165,45 @@ impl TraceWriter {
     }
 }
 
-fn event_payload(event: &AgentEvent) -> (&'static str, Value) {
+fn event_payload(event: &SessionEvent) -> (&'static str, Value) {
     match event {
-        AgentEvent::TextDelta(_) | AgentEvent::ThinkingDelta(_) => stream_event_payload(event),
-        AgentEvent::ToolStart { .. }
-        | AgentEvent::ToolEnd { .. }
-        | AgentEvent::ToolResultCompacted(_) => tool_event_payload(event),
-        AgentEvent::PlanSubmitted { .. }
-        | AgentEvent::PlanUpdated { .. }
-        | AgentEvent::PlanModeNudged(_) => plan_event_payload(event),
-        AgentEvent::TurnStart { .. }
-        | AgentEvent::TurnComplete { .. }
-        | AgentEvent::ModelRequestStart { .. }
-        | AgentEvent::ModelResponseStart { .. }
-        | AgentEvent::ContextSnapshot(_)
-        | AgentEvent::ContextCompactionStarted(_)
-        | AgentEvent::ContextCompactionFinished(_)
-        | AgentEvent::TokenWarning { .. } => turn_event_payload(event),
-        AgentEvent::SessionLoaded { .. }
-        | AgentEvent::SessionSaved { .. }
-        | AgentEvent::CostUpdate { .. } => session_event_payload(event),
-        AgentEvent::Status(_) | AgentEvent::Error(_) | AgentEvent::Complete(_) => {
+        SessionEvent::TextDelta(_) | SessionEvent::ThinkingDelta(_) => stream_event_payload(event),
+        SessionEvent::ToolStarted { .. }
+        | SessionEvent::ToolFinished { .. }
+        | SessionEvent::ToolResultCompacted(_) => tool_event_payload(event),
+        SessionEvent::PlanSubmitted { .. }
+        | SessionEvent::PlanUpdated { .. }
+        | SessionEvent::PlanModeNudged(_) => plan_event_payload(event),
+        SessionEvent::TurnStart { .. }
+        | SessionEvent::TurnComplete { .. }
+        | SessionEvent::ModelRequestStart { .. }
+        | SessionEvent::ModelResponseStart { .. }
+        | SessionEvent::ContextSnapshot(_)
+        | SessionEvent::ContextCompactionStarted(_)
+        | SessionEvent::ContextCompactionFinished(_)
+        | SessionEvent::TokenWarning { .. } => turn_event_payload(event),
+        SessionEvent::SessionLoaded { .. }
+        | SessionEvent::SessionSaved { .. }
+        | SessionEvent::CumulativeUsage { .. } => session_event_payload(event),
+        SessionEvent::Status(_) | SessionEvent::Error(_) | SessionEvent::Complete(_) => {
             terminal_event_payload(event)
         }
     }
 }
 
-fn stream_event_payload(event: &AgentEvent) -> (&'static str, Value) {
+fn stream_event_payload(event: &SessionEvent) -> (&'static str, Value) {
     match event {
-        AgentEvent::TextDelta(text) => ("text_delta", text_capture(text)),
-        AgentEvent::ThinkingDelta(text) => ("thinking_delta", text_capture(text)),
+        SessionEvent::TextDelta(text) => ("text_delta", text_capture(text)),
+        SessionEvent::ThinkingDelta(text) => ("thinking_delta", text_capture(text)),
         _ => ("unknown", Value::Null),
     }
 }
 
-fn tool_event_payload(event: &AgentEvent) -> (&'static str, Value) {
+fn tool_event_payload(event: &SessionEvent) -> (&'static str, Value) {
     match event {
-        AgentEvent::ToolStart { name, id, input } => (
+        SessionEvent::ToolStarted {
+            name, id, input, ..
+        } => (
             "tool_start",
             json!({
                 "name": name,
@@ -210,13 +212,14 @@ fn tool_event_payload(event: &AgentEvent) -> (&'static str, Value) {
                 "otel_operation": "execute_tool",
             }),
         ),
-        AgentEvent::ToolEnd {
+        SessionEvent::ToolFinished {
             name,
             id,
             result,
             is_error,
             details,
             duration,
+            ..
         } => (
             "tool_end",
             json!({
@@ -229,7 +232,7 @@ fn tool_event_payload(event: &AgentEvent) -> (&'static str, Value) {
                 "otel_operation": "execute_tool",
             }),
         ),
-        AgentEvent::ToolResultCompacted(compaction) => (
+        SessionEvent::ToolResultCompacted(compaction) => (
             "tool_result_compacted",
             json!({
                 "stage": compaction.stage.as_str(),
@@ -239,15 +242,16 @@ fn tool_event_payload(event: &AgentEvent) -> (&'static str, Value) {
                 "saved_bytes": compaction.original_bytes.saturating_sub(compaction.compacted_bytes),
                 "strategy": &compaction.strategy,
                 "profile_kind": &compaction.profile_kind,
+                "tool_call_id": &compaction.tool_call_id,
             }),
         ),
         _ => ("unknown", Value::Null),
     }
 }
 
-fn plan_event_payload(event: &AgentEvent) -> (&'static str, Value) {
+fn plan_event_payload(event: &SessionEvent) -> (&'static str, Value) {
     match event {
-        AgentEvent::PlanSubmitted {
+        SessionEvent::PlanSubmitted {
             id,
             session_id,
             plan,
@@ -259,7 +263,7 @@ fn plan_event_payload(event: &AgentEvent) -> (&'static str, Value) {
                 "plan": plan,
             }),
         ),
-        AgentEvent::PlanUpdated {
+        SessionEvent::PlanUpdated {
             id,
             session_id,
             plan,
@@ -271,7 +275,7 @@ fn plan_event_payload(event: &AgentEvent) -> (&'static str, Value) {
                 "plan": plan,
             }),
         ),
-        AgentEvent::PlanModeNudged(nudge) => (
+        SessionEvent::PlanModeNudged(nudge) => (
             "plan_mode_nudged",
             json!({
                 "kind": nudge.kind.as_str(),
@@ -283,10 +287,10 @@ fn plan_event_payload(event: &AgentEvent) -> (&'static str, Value) {
     }
 }
 
-fn turn_event_payload(event: &AgentEvent) -> (&'static str, Value) {
+fn turn_event_payload(event: &SessionEvent) -> (&'static str, Value) {
     match event {
-        AgentEvent::TurnStart { turn } => ("turn_start", json!({ "turn": turn })),
-        AgentEvent::TurnComplete {
+        SessionEvent::TurnStart { turn } => ("turn_start", json!({ "turn": turn })),
+        SessionEvent::TurnComplete {
             turn,
             stop_reason,
             usage,
@@ -298,7 +302,7 @@ fn turn_event_payload(event: &AgentEvent) -> (&'static str, Value) {
                 "usage": usage,
             }),
         ),
-        AgentEvent::ModelRequestStart {
+        SessionEvent::ModelRequestStart {
             turn,
             message_count,
             token_estimate,
@@ -311,7 +315,7 @@ fn turn_event_payload(event: &AgentEvent) -> (&'static str, Value) {
                 "otel_operation": "chat",
             }),
         ),
-        AgentEvent::ModelResponseStart { turn, model } => (
+        SessionEvent::ModelResponseStart { turn, model } => (
             "model_response_start",
             json!({
                 "turn": turn,
@@ -319,8 +323,8 @@ fn turn_event_payload(event: &AgentEvent) -> (&'static str, Value) {
                 "otel_operation": "chat",
             }),
         ),
-        AgentEvent::ContextSnapshot(snapshot) => ("context_snapshot", context_snapshot(snapshot)),
-        AgentEvent::ContextCompactionStarted(start) => (
+        SessionEvent::ContextSnapshot(snapshot) => ("context_snapshot", context_snapshot(snapshot)),
+        SessionEvent::ContextCompactionStarted(start) => (
             "context_compaction_started",
             json!({
                 "turn": start.turn,
@@ -328,7 +332,7 @@ fn turn_event_payload(event: &AgentEvent) -> (&'static str, Value) {
                 "messages_before": start.messages_before,
             }),
         ),
-        AgentEvent::ContextCompactionFinished(result) => (
+        SessionEvent::ContextCompactionFinished(result) => (
             "context_compaction_finished",
             json!({
                 "turn": result.turn,
@@ -340,7 +344,7 @@ fn turn_event_payload(event: &AgentEvent) -> (&'static str, Value) {
                 "summary": text_capture(&result.summary),
             }),
         ),
-        AgentEvent::TokenWarning { pct_used, state } => (
+        SessionEvent::TokenWarning { pct_used, state } => (
             "token_warning",
             json!({
                 "pct_used": pct_used,
@@ -351,9 +355,9 @@ fn turn_event_payload(event: &AgentEvent) -> (&'static str, Value) {
     }
 }
 
-fn session_event_payload(event: &AgentEvent) -> (&'static str, Value) {
+fn session_event_payload(event: &SessionEvent) -> (&'static str, Value) {
     match event {
-        AgentEvent::SessionLoaded {
+        SessionEvent::SessionLoaded {
             session_id,
             message_count,
         } => (
@@ -363,10 +367,10 @@ fn session_event_payload(event: &AgentEvent) -> (&'static str, Value) {
                 "message_count": message_count,
             }),
         ),
-        AgentEvent::SessionSaved { session_id } => {
+        SessionEvent::SessionSaved { session_id } => {
             ("session_saved", json!({ "session_id": session_id }))
         }
-        AgentEvent::CostUpdate {
+        SessionEvent::CumulativeUsage {
             turn_cost,
             cumulative_cost,
             input_tokens,
@@ -384,11 +388,11 @@ fn session_event_payload(event: &AgentEvent) -> (&'static str, Value) {
     }
 }
 
-fn terminal_event_payload(event: &AgentEvent) -> (&'static str, Value) {
+fn terminal_event_payload(event: &SessionEvent) -> (&'static str, Value) {
     match event {
-        AgentEvent::Status(status) => ("status", text_capture(status)),
-        AgentEvent::Error(message) => ("error", text_capture(message)),
-        AgentEvent::Complete(output) => ("complete", agent_output(output)),
+        SessionEvent::Status(status) => ("status", text_capture(status)),
+        SessionEvent::Error(message) => ("error", text_capture(message)),
+        SessionEvent::Complete(output) => ("complete", agent_output(output)),
         _ => ("unknown", Value::Null),
     }
 }
@@ -398,6 +402,7 @@ fn context_snapshot(snapshot: &ContextSnapshot) -> Value {
         "turn": snapshot.turn,
         "message_count": snapshot.message_count,
         "token_estimate": snapshot.token_estimate,
+        "context_window": snapshot.context_window,
         "tool_result_chars": snapshot.tool_result_chars,
         "tool_result_budget": snapshot.tool_result_budget,
         "compression_level": snapshot.compression_level,
@@ -509,7 +514,19 @@ fn output_profile_capture(profile: &Value) -> Value {
     };
 
     let mut capture = Map::new();
-    for field in ["kind", "profile", "shown", "subject", "total"] {
+    for field in [
+        "kind",
+        "profile",
+        "shown",
+        "subject",
+        "total",
+        "start_line",
+        "end_line",
+        "total_lines",
+        "lines_returned",
+        "requested_offset",
+        "requested_limit",
+    ] {
         if let Some(value) = object.get(field) {
             capture.insert(field.to_string(), value.clone());
         }
@@ -733,23 +750,26 @@ mod tests {
         );
         record_read_tool_fixture(recorder);
         record_codebase_tool_fixture(recorder);
-        recorder.record(&AgentEvent::ToolResultCompacted(ToolResultCompaction::new(
-            ToolResultCompactionStage::PreContextCap,
-            "search_text",
-            12_000,
-            1_200,
-            "structured-cap-profile",
-            "retrieval:search",
-        )));
-        recorder.record(&AgentEvent::PlanModeNudged(PlanModeNudgeEvent {
+        recorder.record(&SessionEvent::ToolResultCompacted(
+            ToolResultCompaction::new(
+                ToolResultCompactionStage::PreContextCap,
+                "search_text",
+                12_000,
+                1_200,
+                "structured-cap-profile",
+                "retrieval:search",
+            ),
+        ));
+        recorder.record(&SessionEvent::PlanModeNudged(PlanModeNudgeEvent {
             kind: PlanModeNudgeKind::SubmitPlan,
             count: 1,
             max: 2,
         }));
-        recorder.record(&AgentEvent::ContextSnapshot(ContextSnapshot {
+        recorder.record(&SessionEvent::ContextSnapshot(ContextSnapshot {
             turn: 1,
             message_count: 4,
             token_estimate: 120,
+            context_window: 200_000,
             tool_result_chars: 32,
             tool_result_budget: 50_000,
             compression_level: "off".to_string(),
@@ -762,23 +782,29 @@ mod tests {
     }
 
     fn record_read_tool_fixture(recorder: &AgentTraceRecorder) {
-        recorder.record(&AgentEvent::ToolStart {
+        recorder.record(&SessionEvent::ToolStarted {
             name: "Read".to_string(),
             id: "tool-1".to_string(),
             input: json!({ "file_path": "src/lib.rs" }),
+            presentation: cersei::tools::ToolPresentation::new(
+                cersei::tools::ToolDisplayKind::for_tool_name("Read"),
+            ),
         });
-        recorder.record(&AgentEvent::ToolEnd {
+        recorder.record(&SessionEvent::ToolFinished {
             name: "Read".to_string(),
             id: "tool-1".to_string(),
             result: "hello".to_string(),
             is_error: false,
             details: json!({ "duration_ms": 12 }),
+            presentation: cersei::tools::ToolPresentation::new(
+                cersei::tools::ToolDisplayKind::for_tool_name("Read"),
+            ),
             duration: Duration::from_millis(12),
         });
     }
 
     fn record_codebase_tool_fixture(recorder: &AgentTraceRecorder) {
-        recorder.record(&AgentEvent::ToolStart {
+        recorder.record(&SessionEvent::ToolStarted {
             name: "search_text".to_string(),
             id: "tool-2".to_string(),
             input: json!({
@@ -787,8 +813,11 @@ mod tests {
                 "path_filter": "^studio/frontend(/|$)",
                 "limit": 10
             }),
+            presentation: cersei::tools::ToolPresentation::new(
+                cersei::tools::ToolDisplayKind::for_tool_name("search_text"),
+            ),
         });
-        recorder.record(&AgentEvent::ToolEnd {
+        recorder.record(&SessionEvent::ToolFinished {
             name: "search_text".to_string(),
             id: "tool-2".to_string(),
             result: "search_text: pattern=\"reconnect\"; 0 total text results; showing 0."
@@ -803,6 +832,9 @@ mod tests {
                 "path_filter": "^studio/frontend(/|$)",
                 "anchor_count": 0
             }),
+            presentation: cersei::tools::ToolPresentation::new(
+                cersei::tools::ToolDisplayKind::for_tool_name("search_text"),
+            ),
             duration: Duration::from_millis(8),
         });
     }

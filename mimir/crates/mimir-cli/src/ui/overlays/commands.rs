@@ -19,8 +19,8 @@ use super::shell::{
 };
 
 const COMMAND_DIALOG_WIDTH: u16 = 62;
-const COMMAND_DIALOG_HEIGHT: u16 = 14;
-const COMMAND_VISIBLE_ROWS: u16 = 5;
+const COMMAND_DIALOG_HEIGHT: u16 = 15;
+const COMMAND_VISIBLE_ROWS: u16 = 6;
 const COMMAND_MENU_MAX_ROWS: u16 = 8;
 const COMMAND_DESCRIPTION_GAP: usize = 4;
 const COMMAND_HEADER_LABEL: &str = "Commands";

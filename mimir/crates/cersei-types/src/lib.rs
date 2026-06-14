@@ -11,6 +11,7 @@ use std::time::Duration;
 
 /// A structured implementation plan proposed by an agent.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct PlanProposal {
     pub name: String,
     pub tabs: Vec<PlanTab>,
@@ -19,6 +20,7 @@ pub struct PlanProposal {
 
 /// A user-facing tab in a submitted plan proposal.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct PlanTab {
     pub title: String,
     pub body: String,
@@ -26,9 +28,127 @@ pub struct PlanTab {
 
 /// A meaningful implementation stage in a submitted plan proposal.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct PlanDeliveryStage {
     pub title: String,
     pub body: String,
+}
+
+impl PlanProposal {
+    /// Return a plan with display-oriented entry prefixes removed from titles.
+    #[must_use]
+    pub fn normalized(mut self) -> Self {
+        self.name = self.name.trim().to_string();
+        for tab in &mut self.tabs {
+            tab.title = normalize_plan_entry_title(&tab.title);
+            tab.body = tab.body.trim().to_string();
+        }
+        for stage in &mut self.delivery_steps {
+            stage.title = normalize_plan_entry_title(&stage.title);
+            stage.body = stage.body.trim().to_string();
+        }
+        self
+    }
+
+    /// Whether this proposal is complete enough to present for review.
+    #[must_use]
+    pub fn is_reviewable(&self) -> bool {
+        has_alphanumeric_content(&self.name)
+            && !self.tabs.is_empty()
+            && !self.delivery_steps.is_empty()
+            && self.tabs.iter().all(|tab| {
+                has_alphanumeric_content(&tab.title) && has_alphanumeric_content(&tab.body)
+            })
+            && self.delivery_steps.iter().all(|stage| {
+                has_alphanumeric_content(&stage.title) && has_alphanumeric_content(&stage.body)
+            })
+    }
+}
+
+fn normalize_plan_entry_title(title: &str) -> String {
+    let mut title = title.trim();
+    while let Some(stripped) = strip_plan_entry_prefix(title) {
+        title = stripped;
+    }
+    title.trim().to_string()
+}
+
+fn strip_plan_entry_prefix(input: &str) -> Option<&str> {
+    let input = input.trim_start();
+    strip_marker_prefix(input)
+        .or_else(|| strip_checkbox_prefix(input))
+        .or_else(|| strip_parenthesized_label_prefix(input))
+        .or_else(|| strip_ordered_label_prefix(input))
+}
+
+fn strip_marker_prefix(input: &str) -> Option<&str> {
+    let marker = input.chars().next()?;
+    if !matches!(marker, '-' | '*' | '+') {
+        return None;
+    }
+
+    let rest = &input[marker.len_utf8()..];
+    rest.chars()
+        .next()
+        .filter(char::is_ascii_whitespace)
+        .map(|_| rest.trim_start())
+}
+
+fn strip_checkbox_prefix(input: &str) -> Option<&str> {
+    let bytes = input.as_bytes();
+    if bytes.len() < 3
+        || bytes[0] != b'['
+        || bytes[2] != b']'
+        || !matches!(bytes[1], b' ' | b'x' | b'X')
+    {
+        return None;
+    }
+    Some(input[3..].trim_start())
+}
+
+fn strip_parenthesized_label_prefix(input: &str) -> Option<&str> {
+    let rest = input.strip_prefix('(')?;
+    let close = rest.find(')')?;
+    let label = &rest[..close];
+    if !is_entry_label(label) {
+        return None;
+    }
+
+    let after_label = &rest[close + 1..];
+    after_label
+        .chars()
+        .next()
+        .filter(char::is_ascii_whitespace)
+        .map(|_| after_label.trim_start())
+}
+
+fn strip_ordered_label_prefix(input: &str) -> Option<&str> {
+    for (index, ch) in input.char_indices() {
+        if ch == '.' || ch == ')' {
+            let label = &input[..index];
+            let after_label = &input[index + ch.len_utf8()..];
+            return (is_entry_label(label)
+                && after_label
+                    .chars()
+                    .next()
+                    .is_some_and(|next| next.is_ascii_whitespace()))
+            .then(|| after_label.trim_start());
+        }
+        if !ch.is_ascii_alphanumeric() {
+            return None;
+        }
+    }
+    None
+}
+
+fn is_entry_label(label: &str) -> bool {
+    !label.is_empty()
+        && (label.chars().all(|ch| ch.is_ascii_digit())
+            || (label.len() == 1 && label.chars().all(|ch| ch.is_ascii_alphabetic())))
+}
+
+fn has_alphanumeric_content(value: &str) -> bool {
+    value.chars().any(char::is_alphanumeric)
 }
 
 // ─── Roles ───────────────────────────────────────────────────────────────────
@@ -774,6 +894,52 @@ pub struct MemoryEntry {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn reviewable_plan() -> PlanProposal {
+        PlanProposal {
+            name: " Review plan ".to_string(),
+            tabs: vec![PlanTab {
+                title: " - [x] 1. Requirements ".to_string(),
+                body: " Need it. ".to_string(),
+            }],
+            delivery_steps: vec![PlanDeliveryStage {
+                title: " (2) Verify ".to_string(),
+                body: " Run tests. ".to_string(),
+            }],
+        }
+    }
+
+    #[test]
+    fn plan_proposal_normalizes_protocol_entry_titles() {
+        let plan = reviewable_plan().normalized();
+
+        assert_eq!(plan.name, "Review plan");
+        assert_eq!(plan.tabs[0].title, "Requirements");
+        assert_eq!(plan.tabs[0].body, "Need it.");
+        assert_eq!(plan.delivery_steps[0].title, "Verify");
+        assert_eq!(plan.delivery_steps[0].body, "Run tests.");
+        assert!(plan.is_reviewable());
+    }
+
+    #[test]
+    fn plan_proposal_rejects_unknown_fields() {
+        let value = json!({
+            "name": "Review plan",
+            "tabs": [{"title": "Requirements", "body": "Need it."}],
+            "delivery_steps": [{"title": "Verify", "body": "Run tests."}],
+            "proposal": []
+        });
+
+        assert!(serde_json::from_value::<PlanProposal>(value).is_err());
+    }
+
+    #[test]
+    fn plan_proposal_requires_alphanumeric_review_content() {
+        let mut plan = reviewable_plan().normalized();
+        plan.tabs[0].title = "---".to_string();
+
+        assert!(!plan.is_reviewable());
+    }
 
     #[test]
     fn assistant_tool_call_serializes_as_camel_case() {

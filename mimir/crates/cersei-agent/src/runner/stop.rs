@@ -1,6 +1,6 @@
 use tokio::sync::mpsc;
 
-use crate::{Agent, ToolCallRecord, events::AgentEvent};
+use crate::{Agent, ToolCallRecord, events::SessionEvent};
 
 use super::{guidance::GuidanceQueue, plan_stop::PlanStopState};
 
@@ -34,14 +34,14 @@ pub(super) struct EndTurnContext<'a> {
     pub(super) prompt: &'a str,
     pub(super) tool_calls: &'a [ToolCallRecord],
     pub(super) turn: u32,
-    pub(super) event_tx: &'a mpsc::Sender<AgentEvent>,
+    pub(super) event_tx: &'a mpsc::Sender<SessionEvent>,
     pub(super) guidance: &'a mut GuidanceQueue,
 }
 
 pub(super) struct TerminalStopContext<'a> {
     pub(super) agent: &'a Agent,
     pub(super) tool_calls: &'a [ToolCallRecord],
-    pub(super) event_tx: &'a mpsc::Sender<AgentEvent>,
+    pub(super) event_tx: &'a mpsc::Sender<SessionEvent>,
     pub(super) guidance: &'a mut GuidanceQueue,
 }
 
@@ -186,7 +186,7 @@ impl StopPolicy {
         agent: &Agent,
         prompt: &str,
         tool_calls: &[ToolCallRecord],
-        event_tx: &mpsc::Sender<AgentEvent>,
+        event_tx: &mpsc::Sender<SessionEvent>,
         guidance: &mut GuidanceQueue,
     ) -> Option<StopDecision> {
         if !agent.runtime.benchmark_mode
@@ -428,8 +428,12 @@ fn mentions_verification_command(prompt: &str) -> bool {
         || prompt.contains("make test")
 }
 
-pub(super) async fn send_status(agent: &Agent, event_tx: &mpsc::Sender<AgentEvent>, status: &str) {
-    let event = AgentEvent::Status(status.to_string());
+pub(super) async fn send_status(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    status: &str,
+) {
+    let event = SessionEvent::Status(status.to_string());
     let _ = event_tx.send(event.clone()).await;
     agent.emit(&event);
 }
@@ -446,6 +450,9 @@ mod tests {
             input,
             result: if is_error { "error" } else { "ok" }.to_string(),
             is_error,
+            presentation: cersei_tools::ToolPresentation::new(
+                cersei_tools::ToolDisplayKind::for_tool_name(name),
+            ),
             duration: Duration::ZERO,
         }
     }

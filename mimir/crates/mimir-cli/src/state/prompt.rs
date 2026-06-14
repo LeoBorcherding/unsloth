@@ -5,7 +5,6 @@ use std::{
     collections::{HashMap, VecDeque},
 };
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui_textarea::{Input, Key, TextArea};
 
@@ -17,6 +16,68 @@ pub(crate) const LARGE_PASTE_CHAR_THRESHOLD: usize = 1000;
 struct PendingPaste {
     placeholder: String,
     text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TextEdit {
+    key: TextEditKey,
+    modifiers: TextEditModifiers,
+}
+
+impl TextEdit {
+    pub(crate) const fn new(key: TextEditKey, modifiers: TextEditModifiers) -> Self {
+        Self { key, modifiers }
+    }
+
+    pub(crate) const fn plain_char(character: char) -> Self {
+        Self::new(
+            TextEditKey::Char(character),
+            TextEditModifiers::new(false, false, false),
+        )
+    }
+
+    pub(crate) const fn is_backspace(self) -> bool {
+        matches!(self.key, TextEditKey::Backspace)
+    }
+
+    pub(crate) const fn is_plain_char(self, expected: char) -> bool {
+        matches!(self.key, TextEditKey::Char(character) if character == expected)
+            && !self.modifiers.ctrl
+            && !self.modifiers.alt
+            && !self.modifiers.shift
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TextEditKey {
+    Backspace,
+    Char(char),
+    Delete,
+    Down,
+    End,
+    Enter,
+    F(u8),
+    Home,
+    Left,
+    Null,
+    PageDown,
+    PageUp,
+    Right,
+    Tab,
+    Up,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TextEditModifiers {
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+}
+
+impl TextEditModifiers {
+    pub(crate) const fn new(ctrl: bool, alt: bool, shift: bool) -> Self {
+        Self { ctrl, alt, shift }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -119,9 +180,9 @@ impl PromptEditor {
         self.textarea.insert_newline();
     }
 
-    pub fn handle_key(&mut self, key_event: KeyEvent) -> bool {
+    pub(crate) fn apply_edit(&mut self, edit: TextEdit) -> bool {
         self.leave_history_browse();
-        let handled = self.textarea.input(input_from_key_event(key_event));
+        let handled = self.textarea.input(input_from_text_edit(edit));
         self.prune_missing_pending_pastes();
         handled
     }
@@ -301,40 +362,38 @@ fn expand_pending_pastes(text: &str, pending_pastes: &[PendingPaste]) -> String 
     expanded
 }
 
-const fn input_from_key_event(key_event: KeyEvent) -> Input {
+const fn input_from_text_edit(edit: TextEdit) -> Input {
     Input {
-        key: key_from_code(key_event.code),
-        ctrl: key_event.modifiers.contains(KeyModifiers::CONTROL),
-        alt: key_event.modifiers.contains(KeyModifiers::ALT),
-        shift: key_event.modifiers.contains(KeyModifiers::SHIFT),
+        key: key_from_text_edit_key(edit.key),
+        ctrl: edit.modifiers.ctrl,
+        alt: edit.modifiers.alt,
+        shift: edit.modifiers.shift,
     }
 }
 
-const fn key_from_code(code: KeyCode) -> Key {
-    match code {
-        KeyCode::Char(character) => Key::Char(character),
-        KeyCode::Backspace => Key::Backspace,
-        KeyCode::Enter => Key::Enter,
-        KeyCode::Left => Key::Left,
-        KeyCode::Right => Key::Right,
-        KeyCode::Up => Key::Up,
-        KeyCode::Down => Key::Down,
-        KeyCode::Tab | KeyCode::BackTab => Key::Tab,
-        KeyCode::Delete => Key::Delete,
-        KeyCode::Home => Key::Home,
-        KeyCode::End => Key::End,
-        KeyCode::PageUp => Key::PageUp,
-        KeyCode::PageDown => Key::PageDown,
-        KeyCode::Esc => Key::Esc,
-        KeyCode::F(number) => Key::F(number),
-        _ => Key::Null,
+const fn key_from_text_edit_key(key: TextEditKey) -> Key {
+    match key {
+        TextEditKey::Char(character) => Key::Char(character),
+        TextEditKey::Backspace => Key::Backspace,
+        TextEditKey::Enter => Key::Enter,
+        TextEditKey::Left => Key::Left,
+        TextEditKey::Right => Key::Right,
+        TextEditKey::Up => Key::Up,
+        TextEditKey::Down => Key::Down,
+        TextEditKey::Tab => Key::Tab,
+        TextEditKey::Delete => Key::Delete,
+        TextEditKey::Home => Key::Home,
+        TextEditKey::End => Key::End,
+        TextEditKey::PageUp => Key::PageUp,
+        TextEditKey::PageDown => Key::PageDown,
+        TextEditKey::F(number) => Key::F(number),
+        TextEditKey::Null => Key::Null,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crossterm::event::{KeyCode, KeyModifiers};
 
     #[test]
     fn submit_trims_and_records_history() {
@@ -404,7 +463,10 @@ mod tests {
         let large = "x".repeat(LARGE_PASTE_CHAR_THRESHOLD + 10);
 
         prompt.insert_paste(&large);
-        prompt.handle_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+        prompt.apply_edit(TextEdit::new(
+            TextEditKey::Backspace,
+            TextEditModifiers::new(false, false, false),
+        ));
 
         let submitted = prompt.submit().expect("edited placeholder text remains");
         assert_ne!(submitted, large);
@@ -428,7 +490,7 @@ mod tests {
     fn handle_key_supports_utf8_input() {
         let mut prompt = PromptEditor::new();
 
-        prompt.handle_key(KeyEvent::new(KeyCode::Char('é'), KeyModifiers::NONE));
+        prompt.apply_edit(TextEdit::plain_char('é'));
 
         assert_eq!(prompt.text(), "é");
     }
@@ -438,7 +500,10 @@ mod tests {
         let mut prompt = PromptEditor::new();
         prompt.insert_str("ab");
 
-        prompt.handle_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+        prompt.apply_edit(TextEdit::new(
+            TextEditKey::Backspace,
+            TextEditModifiers::new(false, false, false),
+        ));
 
         assert_eq!(prompt.text(), "a");
     }

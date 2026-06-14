@@ -1,11 +1,11 @@
 use tokio::sync::mpsc;
 
-use crate::{Agent, conversation::normalize_consecutive_assistant_messages, events::AgentEvent};
+use crate::{Agent, conversation::normalize_consecutive_assistant_messages, events::SessionEvent};
 use cersei_types::Result;
 
 pub(super) async fn load_session_history(
     agent: &Agent,
-    event_tx: &mpsc::Sender<AgentEvent>,
+    event_tx: &mpsc::Sender<SessionEvent>,
 ) -> Result<()> {
     if !agent.conversation.messages.lock().is_empty() {
         return Ok(());
@@ -26,7 +26,7 @@ pub(super) async fn load_session_history(
     let count = history.len();
     agent.restore_todo_state(&history);
     agent.conversation.messages.lock().extend(history);
-    let event = AgentEvent::SessionLoaded {
+    let event = SessionEvent::SessionLoaded {
         session_id: session_id.clone(),
         message_count: count,
     };
@@ -37,7 +37,7 @@ pub(super) async fn load_session_history(
 
 pub(super) async fn persist_session_history(
     agent: &Agent,
-    event_tx: &mpsc::Sender<AgentEvent>,
+    event_tx: &mpsc::Sender<SessionEvent>,
 ) -> Result<()> {
     let (Some(memory), Some(session_id)) =
         (&agent.integrations.memory, &agent.conversation.session_id)
@@ -51,7 +51,7 @@ pub(super) async fn persist_session_history(
         messages.clone()
     };
     memory.store(session_id, &messages).await?;
-    let event = AgentEvent::SessionSaved {
+    let event = SessionEvent::SessionSaved {
         session_id: session_id.clone(),
     };
     let _ = event_tx.send(event.clone()).await;

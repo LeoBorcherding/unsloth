@@ -3,7 +3,6 @@ use crate::{
     RetrievalAnchor, RetrievalKind, RetrievalProfile, ToolOutputProfile, ToolResult, tool_names,
 };
 use serde_json::{Map, Value, json};
-use std::path::Path;
 
 const MAX_RAW_TEXT_MATCH_LINES: usize = 6;
 const MAX_RAW_JSON_CHARS: usize = 4_000;
@@ -193,11 +192,11 @@ fn format_search_graph(public_tool: &str, value: &Value, args: &Value) -> Option
         .and_then(Value::as_bool)
         .unwrap_or(false);
 
-    let subject = search_subject(args);
-    let mut lines = vec![format!(
-        "{public_tool}: {subject}{total} total {mode} results; showing {}.",
-        results.len()
-    )];
+    let mut lines = vec![format!("{public_tool} results")];
+    append_search_subject_fields(&mut lines, args);
+    lines.push(format!("mode: {mode}"));
+    lines.push(format!("total: {total}"));
+    lines.push(format!("shown: {}", results.len()));
 
     if results.is_empty() {
         lines.push(
@@ -207,7 +206,7 @@ fn format_search_graph(public_tool: &str, value: &Value, args: &Value) -> Option
     }
 
     for (index, result) in results.iter().enumerate() {
-        lines.push(format_search_result_line(index + 1, result));
+        append_search_result_block(&mut lines, index + 1, result);
     }
 
     if has_more {
@@ -275,10 +274,16 @@ fn format_search_code(public_tool: &str, value: &Value, args: &Value) -> Formatt
     let shown = u64::try_from(shown_count).unwrap_or(u64::MAX);
     let has_more = total_results > shown;
 
-    let subject = search_subject(args);
-    let mut lines = vec![format!(
-        "{public_tool}: {subject}{total_results} total text results; showing {shown_count}."
-    )];
+    let mut lines = vec![format!("{public_tool} results")];
+    append_search_subject_fields(&mut lines, args);
+    lines.push(format!("total: {total_results}"));
+    lines.push(format!("shown: {shown_count}"));
+    if let Some(total_grep_matches) = total_grep_matches {
+        lines.push(format!("total_grep_matches: {total_grep_matches}"));
+    }
+    if let Some(raw_match_count) = raw_match_count {
+        lines.push(format!("raw_match_count: {raw_match_count}"));
+    }
 
     if results.is_empty() && raw_matches.is_empty() && files.is_empty() {
         lines.push(
@@ -288,7 +293,7 @@ fn format_search_code(public_tool: &str, value: &Value, args: &Value) -> Formatt
     }
 
     for (index, result) in results.iter().enumerate() {
-        lines.push(format_search_result_line(index + 1, result));
+        append_search_result_block(&mut lines, index + 1, result);
     }
 
     if results.is_empty() {
@@ -297,13 +302,13 @@ fn format_search_code(public_tool: &str, value: &Value, args: &Value) -> Formatt
             .take(MAX_RAW_TEXT_MATCH_LINES)
             .enumerate()
         {
-            lines.push(format_raw_match_line(index + 1, raw_match));
+            append_raw_match_block(&mut lines, index + 1, raw_match);
         }
     }
 
     if results.is_empty() && raw_matches.is_empty() {
         for (index, file) in files.iter().take(MAX_RAW_TEXT_MATCH_LINES).enumerate() {
-            lines.push(format_file_match_line(index + 1, file));
+            append_file_match_block(&mut lines, index + 1, file);
         }
     }
 
@@ -364,7 +369,7 @@ fn format_search_code(public_tool: &str, value: &Value, args: &Value) -> Formatt
     }
 }
 
-fn format_code_snippet(public_tool: &str, value: &Value) -> Option<FormattedOutput> {
+fn format_code_snippet(_public_tool: &str, value: &Value) -> Option<FormattedOutput> {
     let source = value.get("source").and_then(Value::as_str)?;
     let name = value
         .get("name")
@@ -381,31 +386,34 @@ fn format_code_snippet(public_tool: &str, value: &Value) -> Option<FormattedOutp
         .unwrap_or("<unknown file>");
     let qualified_name = value.get("qualified_name").and_then(Value::as_str);
     let span = node_file_span(value);
-    let fence = code_fence_for(source);
-    let language = language_for_path(file_path);
     let numbered_source =
         line_numbered_source(source, value.get("start_line").and_then(Value::as_u64));
 
-    let mut content = format!("{public_tool}: {name} [{label}] {span}\n");
-    if let Some(read_hint) = read_hint_from_node(value) {
+    let mut content = String::from("Opened symbol\n");
+    content.push_str("name: ");
+    content.push_str(name);
+    content.push('\n');
+    content.push_str("kind: ");
+    content.push_str(label);
+    content.push('\n');
+    content.push_str("file: ");
+    content.push_str(&span);
+    content.push('\n');
+    if let Some(read_hint) = read_command_from_node(value) {
         content.push_str("read: ");
         content.push_str(&read_hint);
         content.push('\n');
     }
     if let Some(qualified_name) = qualified_name {
         content.push_str("open: ");
-        content.push_str(qualified_name);
+        content.push_str(&open_symbol_command(qualified_name));
         content.push('\n');
     }
-    content.push('\n');
-    content.push_str(fence);
-    content.push_str(language);
-    content.push('\n');
+    content.push_str("source:\n");
     content.push_str(&numbered_source);
     if !numbered_source.ends_with('\n') {
         content.push('\n');
     }
-    content.push_str(fence);
 
     Some(FormattedOutput {
         content,
@@ -476,7 +484,14 @@ fn format_trace_path(public_tool: &str, value: &Value) -> Option<FormattedOutput
     let shown = u64::try_from(inbound_count + outbound_count).unwrap_or(u64::MAX);
     let anchors = trace_anchors(inbound_nodes, outbound_nodes);
 
-    let mut lines = vec![format!("{public_tool}: {function} ({mode}, {direction}).")];
+    let mut lines = vec![
+        format!("{public_tool} trace"),
+        format!("function: {function}"),
+        format!("mode: {mode}"),
+        format!("direction: {direction}"),
+        format!("callers: {inbound_count}"),
+        format!("callees: {outbound_count}"),
+    ];
     append_trace_section(&mut lines, "Callers", "No callers found.", inbound_nodes);
     append_trace_section(&mut lines, "Callees", "No callees found.", outbound_nodes);
 
@@ -542,6 +557,63 @@ fn copy_arg_field(args: &Value, target: &mut Map<String, Value>, key: &str) {
     }
 }
 
+fn append_search_subject_fields(lines: &mut Vec<String>, args: &Value) {
+    append_arg_string_field(lines, args, "query");
+    append_arg_string_field(lines, args, "name_pattern");
+    append_arg_string_field(lines, args, "qn_pattern");
+    append_arg_string_field(lines, args, "pattern");
+    append_arg_string_field(lines, args, "file_pattern");
+    append_arg_string_field(lines, args, "path_filter");
+    if let Some(semantic_query) = args.get("semantic_query") {
+        lines.push(format!("semantic_query: {semantic_query}"));
+    }
+}
+
+fn append_arg_string_field(lines: &mut Vec<String>, args: &Value, key: &str) {
+    if let Some(value) = args.get(key).and_then(Value::as_str) {
+        lines.push(format!("{key}: {}", quoted(&compact_summary_value(value))));
+    }
+}
+
+fn has_file_anchor(value: &Value) -> bool {
+    value
+        .get("file")
+        .or_else(|| value.get("file_path"))
+        .and_then(Value::as_str)
+        .is_some()
+}
+
+fn read_command_from_node(value: &Value) -> Option<String> {
+    let file_path = value
+        .get("file")
+        .or_else(|| value.get("file_path"))
+        .and_then(Value::as_str)?;
+    let matched_line = first_match_line(value);
+    let start_line = matched_line.or_else(|| value.get("start_line").and_then(Value::as_u64));
+    let end_line = matched_line.or_else(|| value.get("end_line").and_then(Value::as_u64));
+    Some(read_command(file_path, start_line, end_line))
+}
+
+fn read_command(file_path: &str, start_line: Option<u64>, end_line: Option<u64>) -> String {
+    let mut command = format!("Read file_path={}", quoted(file_path));
+    if let Some(start_line) = start_line {
+        command.push_str(&format!(" offset={}", start_line.saturating_sub(1)));
+        let limit = end_line
+            .filter(|end_line| *end_line >= start_line)
+            .map_or(1, |end_line| end_line - start_line + 1);
+        command.push_str(&format!(" limit={limit}"));
+    }
+    command
+}
+
+fn open_symbol_command(qualified_name: &str) -> String {
+    format!("open_symbol qualified_name={}", quoted(qualified_name))
+}
+
+fn quoted(value: &str) -> String {
+    serde_json::to_string(value).unwrap_or_else(|_| format!("\"{value}\""))
+}
+
 fn append_trace_section(
     lines: &mut Vec<String>,
     heading: &str,
@@ -559,36 +631,46 @@ fn append_trace_section(
     }
 
     for (index, node) in nodes.iter().enumerate() {
-        let name = node
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or("<unknown>");
-        let hop = node.get("hop").and_then(Value::as_u64);
-        match hop {
-            Some(hop) => lines.push(format!("{}. {name} (hop {hop})", index + 1)),
-            None => lines.push(format!("{}. {name}", index + 1)),
+        lines.push(format!("{index}.", index = index + 1));
+        let name = node_name(node);
+        lines.push(format!("name: {name}"));
+        if let Some(label) = node.get("label").and_then(Value::as_str) {
+            lines.push(format!("kind: {label}"));
         }
-
-        let mut anchors = Vec::new();
-        if let Some(read_hint) = read_hint_from_node(node) {
-            anchors.push(format!("read: {read_hint}"));
+        let hop = node.get("hop").and_then(Value::as_u64);
+        if let Some(hop) = hop {
+            lines.push(format!("hop: {hop}"));
+        }
+        if has_file_anchor(node) {
+            lines.push(format!("file: {}", node_file_span(node)));
+        }
+        if let Some(read_hint) = read_command_from_node(node) {
+            lines.push(format!("read: {read_hint}"));
         }
         if let Some(qualified_name) = node.get("qualified_name").and_then(Value::as_str) {
-            anchors.push(format!("open: {qualified_name}"));
-        }
-        if !anchors.is_empty() {
-            lines.push(format!("   {}", anchors.join("; ")));
+            lines.push(format!("open: {}", open_symbol_command(qualified_name)));
         }
     }
 }
 
-fn format_search_result_line(index: usize, value: &Value) -> String {
+fn append_search_result_block(lines: &mut Vec<String>, index: usize, value: &Value) {
     let name = node_name(value);
     let label = value
         .get("label")
         .and_then(Value::as_str)
         .unwrap_or("Symbol");
-    format_result_line(index, name, label, &node_file_span(value), value)
+    lines.push(format!("{index}."));
+    lines.push(format!("name: {name}"));
+    lines.push(format!("kind: {label}"));
+    if has_file_anchor(value) {
+        lines.push(format!("file: {}", node_file_span(value)));
+    }
+    if let Some(read_hint) = read_command_from_node(value) {
+        lines.push(format!("read: {read_hint}"));
+    }
+    if let Some(qualified_name) = value.get("qualified_name").and_then(Value::as_str) {
+        lines.push(format!("open: {}", open_symbol_command(qualified_name)));
+    }
 }
 
 fn search_anchor_from_node(value: &Value) -> RetrievalAnchor {
@@ -600,19 +682,6 @@ fn search_anchor_from_node(value: &Value) -> RetrievalAnchor {
     anchor_from_node(value, name, label, &node_file_span(value))
 }
 
-fn format_result_line(index: usize, name: &str, label: &str, span: &str, value: &Value) -> String {
-    let mut line = format!("{index}. {name} [{label}] {span}");
-    if let Some(read_hint) = read_hint_from_node(value) {
-        line.push_str("; read: ");
-        line.push_str(&read_hint);
-    }
-    if let Some(qualified_name) = value.get("qualified_name").and_then(Value::as_str) {
-        line.push_str("; open: ");
-        line.push_str(qualified_name);
-    }
-    line
-}
-
 fn node_name(value: &Value) -> &str {
     value
         .get("name")
@@ -621,7 +690,7 @@ fn node_name(value: &Value) -> &str {
         .unwrap_or("<unknown>")
 }
 
-fn format_raw_match_line(index: usize, value: &Value) -> String {
+fn append_raw_match_block(lines: &mut Vec<String>, index: usize, value: &Value) {
     let path = value
         .get("file")
         .or_else(|| value.get("file_path"))
@@ -640,20 +709,11 @@ fn format_raw_match_line(index: usize, value: &Value) -> String {
         .and_then(Value::as_str)
         .map(compact_summary_value)
         .unwrap_or_default();
-    let read_hint = RetrievalAnchor {
-        label: None,
-        read_path: Some(path.to_string()),
-        start_line: line,
-        end_line: None,
-        open_handle: None,
-    }
-    .read_hint()
-    .unwrap_or_else(|| path.to_string());
-
-    if text.is_empty() {
-        format!("{index}. {path}; read: {read_hint}")
-    } else {
-        format!("{index}. {path}: {text}; read: {read_hint}")
+    lines.push(format!("{index}."));
+    lines.push(format!("file: {}", format_file_span(path, line, line)));
+    lines.push(format!("read: {}", read_command(path, line, line)));
+    if !text.is_empty() {
+        lines.push(format!("match: {text}"));
     }
 }
 
@@ -679,9 +739,11 @@ fn raw_match_anchor(value: &Value) -> RetrievalAnchor {
     }
 }
 
-fn format_file_match_line(index: usize, value: &Value) -> String {
+fn append_file_match_block(lines: &mut Vec<String>, index: usize, value: &Value) {
     let path = value.as_str().unwrap_or("<unknown file>");
-    format!("{index}. {path}; read: {path}")
+    lines.push(format!("{index}."));
+    lines.push(format!("file: {path}"));
+    lines.push(format!("read: {}", read_command(path, None, None)));
 }
 
 fn file_anchor(value: &Value) -> Option<RetrievalAnchor> {
@@ -740,15 +802,6 @@ fn trace_anchors(
             anchor_from_node(node, name, label, &node_file_span(node))
         })
         .collect()
-}
-
-fn search_subject(args: &Value) -> String {
-    let subject = search_subject_label(args);
-    if subject.is_empty() {
-        String::new()
-    } else {
-        format!("{subject}; ")
-    }
 }
 
 fn search_subject_label(args: &Value) -> String {
@@ -820,18 +873,6 @@ fn node_file_span(value: &Value) -> String {
     )
 }
 
-fn read_hint_from_node(value: &Value) -> Option<String> {
-    let file_path = value
-        .get("file")
-        .or_else(|| value.get("file_path"))
-        .and_then(Value::as_str)?;
-    let line = first_match_line(value).or_else(|| value.get("start_line").and_then(Value::as_u64));
-    Some(match line {
-        Some(line) => format!("{file_path}:{line}"),
-        None => file_path.to_string(),
-    })
-}
-
 fn first_match_line(value: &Value) -> Option<u64> {
     value
         .get("match_lines")
@@ -845,47 +886,6 @@ fn format_file_span(file_path: &str, start_line: Option<u64>, end_line: Option<u
         (Some(start), Some(end)) if start != end => format!("{file_path}:{start}-{end}"),
         (Some(line), _) | (_, Some(line)) => format!("{file_path}:{line}"),
         (None, None) => file_path.to_string(),
-    }
-}
-
-fn code_fence_for(source: &str) -> &'static str {
-    if source.contains("```") {
-        "````"
-    } else {
-        "```"
-    }
-}
-
-fn language_for_path(file_path: &str) -> &'static str {
-    match Path::new(file_path)
-        .extension()
-        .and_then(|ext| ext.to_str())
-    {
-        Some("rs") => "rust",
-        Some("toml") => "toml",
-        Some("json") => "json",
-        Some("md") => "markdown",
-        Some("ts") => "typescript",
-        Some("tsx") => "tsx",
-        Some("js") => "javascript",
-        Some("jsx") => "jsx",
-        Some("py") => "python",
-        Some("go") => "go",
-        Some("java") => "java",
-        Some("kt") => "kotlin",
-        Some("c" | "h") => "c",
-        Some("cc" | "cpp" | "cxx" | "hpp") => "cpp",
-        Some("cs") => "csharp",
-        Some("php") => "php",
-        Some("rb") => "ruby",
-        Some("swift") => "swift",
-        Some("sh" | "bash" | "zsh" | "fish") => "bash",
-        Some("yaml" | "yml") => "yaml",
-        Some("html") => "html",
-        Some("css") => "css",
-        Some("scss") => "scss",
-        Some("sql") => "sql",
-        _ => "",
     }
 }
 

@@ -3,6 +3,7 @@ use crate::state::{PromptEditor, selection};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandId {
     Login,
+    Model,
     Sessions,
     Codebase,
     Plan,
@@ -21,6 +22,11 @@ const COMMANDS: &[CommandItem] = &[
         id: CommandId::Login,
         name: "/login",
         description: "Connect model",
+    },
+    CommandItem {
+        id: CommandId::Model,
+        name: "/model",
+        description: "Model settings",
     },
     CommandItem {
         id: CommandId::Sessions,
@@ -115,18 +121,30 @@ pub fn filtered_commands(filter: &str) -> Vec<CommandItem> {
     }
 
     let needle = filter.trim_start_matches('/').to_lowercase();
-    COMMANDS
+    let mut matches = COMMANDS
         .iter()
         .copied()
-        .filter(|command| {
-            command
-                .name
-                .trim_start_matches('/')
-                .to_lowercase()
-                .contains(&needle)
-                || command.description.to_lowercase().contains(&needle)
-        })
-        .collect()
+        .filter_map(|command| command_match_rank(command, &needle).map(|rank| (rank, command)))
+        .collect::<Vec<_>>();
+    matches.sort_by_key(|(rank, _)| *rank);
+    matches.into_iter().map(|(_, command)| command).collect()
+}
+
+fn command_match_rank(command: CommandItem, needle: &str) -> Option<u8> {
+    let name = command.name.trim_start_matches('/').to_lowercase();
+    let description = command.description.to_lowercase();
+
+    if name == needle {
+        Some(0)
+    } else if name.starts_with(needle) {
+        Some(1)
+    } else if name.contains(needle) {
+        Some(2)
+    } else if description.contains(needle) {
+        Some(3)
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -155,6 +173,15 @@ mod tests {
 
         assert_eq!(commands.len(), 1);
         assert_eq!(commands[0].id, CommandId::Sessions);
+    }
+
+    #[test]
+    fn includes_model_command() {
+        let commands = filtered_commands("model");
+
+        assert_eq!(commands.len(), 2);
+        assert_eq!(commands[0].id, CommandId::Model);
+        assert_eq!(commands[1].id, CommandId::Login);
     }
 
     #[test]

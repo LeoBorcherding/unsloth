@@ -98,6 +98,10 @@ impl Tool for FileReadTool {
                     path: fc.path,
                     start_line,
                     end_line,
+                    total_lines: Some(u64::try_from(fc.total_lines).unwrap_or(u64::MAX)),
+                    lines_returned: Some(u64::try_from(fc.lines_returned).unwrap_or(u64::MAX)),
+                    requested_offset: Some(u64::try_from(offset).unwrap_or(u64::MAX)),
+                    requested_limit: Some(u64::try_from(limit).unwrap_or(u64::MAX)),
                 })
             }
             Err(e) => ToolResult::error(crate::path_guidance::path_io_error(
@@ -163,5 +167,44 @@ mod tests {
         assert!(result.content.contains("Requested file_path: src"));
         assert!(result.content.contains("Resolved path:"));
         assert!(result.content.contains("Working directory:"));
+    }
+
+    #[tokio::test]
+    async fn read_output_profile_includes_visible_range_metadata() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        std::fs::write(
+            temp.path().join("big-file.ts"),
+            (1..=10)
+                .map(|index| format!("line {index}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+        .expect("fixture file should be written");
+        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
+
+        let result = FileReadTool
+            .execute(
+                serde_json::json!({
+                    "file_path": "big-file.ts",
+                    "offset": 2,
+                    "limit": 3
+                }),
+                &ctx,
+            )
+            .await;
+
+        assert!(!result.is_error);
+        assert!(matches!(
+            result.output_profile,
+            ToolOutputProfile::FileRead {
+                start_line: Some(3),
+                end_line: Some(5),
+                total_lines: Some(10),
+                lines_returned: Some(3),
+                requested_offset: Some(2),
+                requested_limit: Some(3),
+                ..
+            }
+        ));
     }
 }

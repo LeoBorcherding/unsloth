@@ -30,7 +30,7 @@ pub(super) fn render_prompt_area(app: &App, area: Rect, buf: &mut Buffer) {
         return;
     }
 
-    if let Some(action) = &app.state.plan.action
+    if let Some(action) = app.state.plan.review_action()
         && !app.state.view.is_streaming
         && !app.state.view.overlay.is_open()
     {
@@ -91,12 +91,12 @@ fn render_plan_action_chooser(action: &PlanActionChooser, area: Rect, buf: &mut 
             break;
         }
 
-        let marker = if index == action.selected {
+        let marker = if index == action.selected_index() {
             "→ "
         } else {
             "  "
         };
-        let style = if index == action.selected {
+        let style = if index == action.selected_index() {
             prompt_style()
                 .fg(TEXT)
                 .bg(HIGHLIGHT_BG)
@@ -293,7 +293,14 @@ mod tests {
     async fn plan_action_chooser_replaces_prompt_editor() {
         let mut app = App::new();
         app.state.set_input_mode(crate::state::InputMode::Plan);
-        app.state.plan.show_actions();
+        app.state
+            .plan
+            .review_submitted_plan(crate::plan::PlanDocument::new(
+                "session-a".to_string(),
+                "plan".to_string(),
+                "plan.md".into(),
+                "# Plan\nDo it".to_string(),
+            ));
         let area = Rect::new(0, 0, 80, 3);
         let mut buffer = Buffer::empty(area);
 
@@ -305,7 +312,7 @@ mod tests {
             .map(ratatui::buffer::Cell::symbol)
             .collect::<String>();
         assert!(text.contains("Choose how to continue"));
-        assert!(text.contains("→ Yes, implement this plan"));
+        assert!(text.contains("→ Revise plan"));
         assert!(!text.contains("Plan >"));
         assert!(!text.contains("What are we planning?"));
     }

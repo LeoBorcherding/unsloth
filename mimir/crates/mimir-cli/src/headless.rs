@@ -7,7 +7,7 @@ use std::{
 
 use cersei::{
     AgentOutput, RunInput, SessionMode,
-    events::{AgentEvent, ToolResultCompactionStage},
+    events::{SessionEvent, ToolResultCompactionStage},
     types::{PlanProposal, Usage},
 };
 use color_eyre::eyre::{Result, WrapErr, eyre};
@@ -295,15 +295,15 @@ impl RunState {
 
     fn record_event(
         &mut self,
-        event: &AgentEvent,
+        event: &SessionEvent,
         session: &SessionConfig,
         plan_store: &PlanStore,
         mode: SessionMode,
     ) -> Result<()> {
         self.stats.record_event(event);
         match event {
-            AgentEvent::TextDelta(text) => self.text.push_str(text),
-            AgentEvent::ToolEnd {
+            SessionEvent::TextDelta(text) => self.text.push_str(text),
+            SessionEvent::ToolFinished {
                 name,
                 is_error,
                 duration,
@@ -315,20 +315,20 @@ impl RunState {
                 duration_ms: millis_u64(duration.as_millis()),
                 result_bytes: result.len(),
             }),
-            AgentEvent::PlanSubmitted {
+            SessionEvent::PlanSubmitted {
                 session_id, plan, ..
             }
-            | AgentEvent::PlanUpdated {
+            | SessionEvent::PlanUpdated {
                 session_id, plan, ..
             } if mode == SessionMode::Plan && session_id == &session.id => {
                 let document = plan_store.save_submitted(&session.id, plan)?;
                 self.plan = Some(plan.clone());
                 self.plan_path = Some(document.path);
             }
-            AgentEvent::TurnComplete { usage, .. } => {
+            SessionEvent::TurnComplete { usage, .. } => {
                 self.usage.get_or_insert_with(|| usage.clone());
             }
-            AgentEvent::CostUpdate {
+            SessionEvent::CumulativeUsage {
                 cumulative_cost,
                 input_tokens,
                 output_tokens,
@@ -342,8 +342,8 @@ impl RunState {
                     provider_usage: Value::Null,
                 });
             }
-            AgentEvent::Error(message) => self.error = Some(message.clone()),
-            AgentEvent::Complete(output) => {
+            SessionEvent::Error(message) => self.error = Some(message.clone()),
+            SessionEvent::Complete(output) => {
                 self.usage = Some(output.usage.clone());
                 self.output = Some(output.clone());
             }
@@ -377,9 +377,9 @@ struct RunStats {
 }
 
 impl RunStats {
-    fn record_event(&mut self, event: &AgentEvent) {
+    fn record_event(&mut self, event: &SessionEvent) {
         match event {
-            AgentEvent::ToolEnd {
+            SessionEvent::ToolFinished {
                 name,
                 result,
                 is_error,
@@ -411,7 +411,7 @@ impl RunStats {
                     .evidence_anchor_count
                     .saturating_add(evidence_anchor_count(details));
             }
-            AgentEvent::ToolResultCompacted(compaction) => {
+            SessionEvent::ToolResultCompacted(compaction) => {
                 self.compaction_count = self.compaction_count.saturating_add(1);
                 let saved = compaction
                     .original_bytes
@@ -427,43 +427,43 @@ impl RunStats {
                     }
                 }
             }
-            AgentEvent::PlanModeNudged(_) => {
+            SessionEvent::PlanModeNudged(_) => {
                 self.plan_nudge_count = self.plan_nudge_count.saturating_add(1);
             }
-            AgentEvent::ModelRequestStart { token_estimate, .. } => {
+            SessionEvent::ModelRequestStart { token_estimate, .. } => {
                 self.max_token_estimate = self.max_token_estimate.max(*token_estimate);
                 self.record_turn(event_turn(event));
             }
-            AgentEvent::ContextSnapshot(snapshot) => {
+            SessionEvent::ContextSnapshot(snapshot) => {
                 self.max_token_estimate = self.max_token_estimate.max(snapshot.token_estimate);
                 self.record_turn(Some(snapshot.turn));
             }
-            AgentEvent::ContextCompactionStarted(start) => {
+            SessionEvent::ContextCompactionStarted(start) => {
                 self.max_token_estimate = self.max_token_estimate.max(start.tokens_before);
                 self.record_turn(Some(start.turn));
             }
-            AgentEvent::ContextCompactionFinished(result) => {
+            SessionEvent::ContextCompactionFinished(result) => {
                 self.max_token_estimate = self.max_token_estimate.max(result.tokens_before);
                 self.record_turn(Some(result.turn));
             }
-            AgentEvent::Complete(output) => {
+            SessionEvent::Complete(output) => {
                 self.final_output_length = output.text().len();
                 self.record_turn(Some(output.turns));
             }
-            AgentEvent::TextDelta(_)
-            | AgentEvent::ThinkingDelta(_)
-            | AgentEvent::ToolStart { .. }
-            | AgentEvent::PlanSubmitted { .. }
-            | AgentEvent::PlanUpdated { .. }
-            | AgentEvent::TurnStart { .. }
-            | AgentEvent::TurnComplete { .. }
-            | AgentEvent::ModelResponseStart { .. }
-            | AgentEvent::TokenWarning { .. }
-            | AgentEvent::SessionLoaded { .. }
-            | AgentEvent::SessionSaved { .. }
-            | AgentEvent::CostUpdate { .. }
-            | AgentEvent::Status(_)
-            | AgentEvent::Error(_) => {
+            SessionEvent::TextDelta(_)
+            | SessionEvent::ThinkingDelta(_)
+            | SessionEvent::ToolStarted { .. }
+            | SessionEvent::PlanSubmitted { .. }
+            | SessionEvent::PlanUpdated { .. }
+            | SessionEvent::TurnStart { .. }
+            | SessionEvent::TurnComplete { .. }
+            | SessionEvent::ModelResponseStart { .. }
+            | SessionEvent::TokenWarning { .. }
+            | SessionEvent::SessionLoaded { .. }
+            | SessionEvent::SessionSaved { .. }
+            | SessionEvent::CumulativeUsage { .. }
+            | SessionEvent::Status(_)
+            | SessionEvent::Error(_) => {
                 self.record_turn(event_turn(event));
             }
         }
@@ -584,7 +584,7 @@ impl<'a> RunOutput<'a> {
         Self::write_json_line(&record)
     }
 
-    fn write_event(&mut self, event: &AgentEvent, state: &RunState) -> Result<()> {
+    fn write_event(&mut self, event: &SessionEvent, state: &RunState) -> Result<()> {
         match self.format {
             OutputFormat::Text => Self::write_text_event(event),
             OutputFormat::Json => Ok(()),
@@ -603,8 +603,8 @@ impl<'a> RunOutput<'a> {
         }
     }
 
-    fn write_text_event(event: &AgentEvent) -> Result<()> {
-        if let AgentEvent::TextDelta(text) = event {
+    fn write_text_event(event: &SessionEvent) -> Result<()> {
+        if let SessionEvent::TextDelta(text) = event {
             let mut stdout = io::stdout().lock();
             stdout.write_all(text.as_bytes())?;
             stdout.flush()?;
@@ -671,23 +671,23 @@ impl<'a> RunOutput<'a> {
     clippy::too_many_lines,
     reason = "keeping the event-to-json schema in one exhaustive match is easier to audit"
 )]
-fn event_record(event: &AgentEvent, state: &RunState) -> Value {
+fn event_record(event: &SessionEvent, state: &RunState) -> Value {
     match event {
-        AgentEvent::TextDelta(text) => json!({
+        SessionEvent::TextDelta(text) => json!({
             "event": "text_delta",
             "text": text,
         }),
-        AgentEvent::ThinkingDelta(text) => json!({
+        SessionEvent::ThinkingDelta(text) => json!({
             "event": "thinking_delta",
             "bytes": text.len(),
             "preview": preview(text),
         }),
-        AgentEvent::ToolStart { name, id, .. } => json!({
+        SessionEvent::ToolStarted { name, id, .. } => json!({
             "event": "tool_start",
             "name": name,
             "id": id,
         }),
-        AgentEvent::ToolEnd {
+        SessionEvent::ToolFinished {
             name,
             id,
             result,
@@ -705,7 +705,7 @@ fn event_record(event: &AgentEvent, state: &RunState) -> Value {
             "evidence_anchor_count": evidence_anchor_count(details),
             "result_preview": preview(result),
         }),
-        AgentEvent::ToolResultCompacted(compaction) => json!({
+        SessionEvent::ToolResultCompacted(compaction) => json!({
             "event": "tool_result_compacted",
             "stage": compaction.stage.as_str(),
             "tool_name": &compaction.tool_name,
@@ -714,28 +714,29 @@ fn event_record(event: &AgentEvent, state: &RunState) -> Value {
             "saved_bytes": compaction.original_bytes.saturating_sub(compaction.compacted_bytes),
             "strategy": &compaction.strategy,
             "profile_kind": &compaction.profile_kind,
+            "tool_call_id": &compaction.tool_call_id,
         }),
-        AgentEvent::PlanSubmitted { plan, .. } => json!({
+        SessionEvent::PlanSubmitted { plan, .. } => json!({
             "event": "plan_submitted",
             "name": &plan.name,
             "plan_path": state.plan_path.as_ref().map(path_string),
         }),
-        AgentEvent::PlanUpdated { plan, .. } => json!({
+        SessionEvent::PlanUpdated { plan, .. } => json!({
             "event": "plan_updated",
             "name": &plan.name,
             "plan_path": state.plan_path.as_ref().map(path_string),
         }),
-        AgentEvent::PlanModeNudged(nudge) => json!({
+        SessionEvent::PlanModeNudged(nudge) => json!({
             "event": "plan_mode_nudged",
             "kind": nudge.kind.as_str(),
             "count": nudge.count,
             "max": nudge.max,
         }),
-        AgentEvent::TurnStart { turn } => json!({
+        SessionEvent::TurnStart { turn } => json!({
             "event": "turn_start",
             "turn": turn,
         }),
-        AgentEvent::TurnComplete {
+        SessionEvent::TurnComplete {
             turn,
             stop_reason,
             usage,
@@ -745,7 +746,7 @@ fn event_record(event: &AgentEvent, state: &RunState) -> Value {
             "stop_reason": stop_reason,
             "usage": usage,
         }),
-        AgentEvent::ModelRequestStart {
+        SessionEvent::ModelRequestStart {
             turn,
             message_count,
             token_estimate,
@@ -755,27 +756,28 @@ fn event_record(event: &AgentEvent, state: &RunState) -> Value {
             "message_count": message_count,
             "token_estimate": token_estimate,
         }),
-        AgentEvent::ModelResponseStart { turn, model } => json!({
+        SessionEvent::ModelResponseStart { turn, model } => json!({
             "event": "model_response_start",
             "turn": turn,
             "model": model,
         }),
-        AgentEvent::ContextSnapshot(snapshot) => json!({
+        SessionEvent::ContextSnapshot(snapshot) => json!({
             "event": "context_snapshot",
             "turn": snapshot.turn,
             "message_count": snapshot.message_count,
             "token_estimate": snapshot.token_estimate,
+            "context_window": snapshot.context_window,
             "tool_result_chars": snapshot.tool_result_chars,
             "tool_result_budget": snapshot.tool_result_budget,
             "compression_level": snapshot.compression_level,
         }),
-        AgentEvent::ContextCompactionStarted(start) => json!({
+        SessionEvent::ContextCompactionStarted(start) => json!({
             "event": "context_compaction_started",
             "turn": start.turn,
             "tokens_before": start.tokens_before,
             "messages_before": start.messages_before,
         }),
-        AgentEvent::ContextCompactionFinished(result) => json!({
+        SessionEvent::ContextCompactionFinished(result) => json!({
             "event": "context_compaction_finished",
             "turn": result.turn,
             "tokens_before": result.tokens_before,
@@ -785,15 +787,15 @@ fn event_record(event: &AgentEvent, state: &RunState) -> Value {
             "strategy": result.strategy.as_str(),
             "summary_preview": preview(&result.summary),
         }),
-        AgentEvent::Status(status) => json!({
+        SessionEvent::Status(status) => json!({
             "event": "status",
             "status": status,
         }),
-        AgentEvent::Error(message) => json!({
+        SessionEvent::Error(message) => json!({
             "event": "error",
             "message": message,
         }),
-        AgentEvent::Complete(output) => json!({
+        SessionEvent::Complete(output) => json!({
             "event": "complete",
             "turns": output.turns,
             "stop_reason": &output.stop_reason,
@@ -923,30 +925,30 @@ fn evidence_anchor_count(details: &Value) -> u64 {
         .unwrap_or(0)
 }
 
-fn event_turn(event: &AgentEvent) -> Option<u32> {
+fn event_turn(event: &SessionEvent) -> Option<u32> {
     match event {
-        AgentEvent::TurnStart { turn }
-        | AgentEvent::TurnComplete { turn, .. }
-        | AgentEvent::ModelRequestStart { turn, .. }
-        | AgentEvent::ModelResponseStart { turn, .. } => Some(*turn),
-        AgentEvent::ContextSnapshot(snapshot) => Some(snapshot.turn),
-        AgentEvent::ContextCompactionStarted(start) => Some(start.turn),
-        AgentEvent::ContextCompactionFinished(result) => Some(result.turn),
-        AgentEvent::Complete(output) => Some(output.turns),
-        AgentEvent::TextDelta(_)
-        | AgentEvent::ThinkingDelta(_)
-        | AgentEvent::ToolStart { .. }
-        | AgentEvent::ToolEnd { .. }
-        | AgentEvent::ToolResultCompacted(_)
-        | AgentEvent::PlanSubmitted { .. }
-        | AgentEvent::PlanUpdated { .. }
-        | AgentEvent::PlanModeNudged(_)
-        | AgentEvent::TokenWarning { .. }
-        | AgentEvent::SessionLoaded { .. }
-        | AgentEvent::SessionSaved { .. }
-        | AgentEvent::CostUpdate { .. }
-        | AgentEvent::Status(_)
-        | AgentEvent::Error(_) => None,
+        SessionEvent::TurnStart { turn }
+        | SessionEvent::TurnComplete { turn, .. }
+        | SessionEvent::ModelRequestStart { turn, .. }
+        | SessionEvent::ModelResponseStart { turn, .. } => Some(*turn),
+        SessionEvent::ContextSnapshot(snapshot) => Some(snapshot.turn),
+        SessionEvent::ContextCompactionStarted(start) => Some(start.turn),
+        SessionEvent::ContextCompactionFinished(result) => Some(result.turn),
+        SessionEvent::Complete(output) => Some(output.turns),
+        SessionEvent::TextDelta(_)
+        | SessionEvent::ThinkingDelta(_)
+        | SessionEvent::ToolStarted { .. }
+        | SessionEvent::ToolFinished { .. }
+        | SessionEvent::ToolResultCompacted(_)
+        | SessionEvent::PlanSubmitted { .. }
+        | SessionEvent::PlanUpdated { .. }
+        | SessionEvent::PlanModeNudged(_)
+        | SessionEvent::TokenWarning { .. }
+        | SessionEvent::SessionLoaded { .. }
+        | SessionEvent::SessionSaved { .. }
+        | SessionEvent::CumulativeUsage { .. }
+        | SessionEvent::Status(_)
+        | SessionEvent::Error(_) => None,
     }
 }
 
@@ -1030,21 +1032,22 @@ mod tests {
         let mut state = RunState::new();
 
         let events = vec![
-            AgentEvent::ModelRequestStart {
+            SessionEvent::ModelRequestStart {
                 turn: 1,
                 message_count: 3,
                 token_estimate: 1_100,
             },
-            AgentEvent::ContextSnapshot(cersei::events::ContextSnapshot {
+            SessionEvent::ContextSnapshot(cersei::events::ContextSnapshot {
                 turn: 1,
                 message_count: 3,
                 token_estimate: 1_500,
+                context_window: 200_000,
                 tool_result_chars: 30_000,
                 tool_result_budget: 50_000,
                 compression_level: "off".to_string(),
                 tool_results_by_tool: Vec::new(),
             }),
-            AgentEvent::ToolResultCompacted(cersei::events::ToolResultCompaction::new(
+            SessionEvent::ToolResultCompacted(cersei::events::ToolResultCompaction::new(
                 ToolResultCompactionStage::PreContextCap,
                 "find_code",
                 1_000,
@@ -1052,23 +1055,29 @@ mod tests {
                 "structured-cap-profile",
                 "retrieval:search",
             )),
-            AgentEvent::ToolEnd {
+            SessionEvent::ToolFinished {
                 name: "find_code".to_string(),
                 id: "tool-a".to_string(),
                 result: "a".repeat(100),
                 is_error: false,
                 details: json!({ "anchor_count": 3 }),
+                presentation: cersei::tools::ToolPresentation::new(
+                    cersei::tools::ToolDisplayKind::for_tool_name("find_code"),
+                ),
                 duration: Duration::from_millis(12),
             },
-            AgentEvent::ToolEnd {
+            SessionEvent::ToolFinished {
                 name: "Bash".to_string(),
                 id: "tool-b".to_string(),
                 result: "not allowed".to_string(),
                 is_error: true,
                 details: Value::Null,
+                presentation: cersei::tools::ToolPresentation::new(
+                    cersei::tools::ToolDisplayKind::for_tool_name("Bash"),
+                ),
                 duration: Duration::from_millis(2),
             },
-            AgentEvent::ToolResultCompacted(cersei::events::ToolResultCompaction::new(
+            SessionEvent::ToolResultCompacted(cersei::events::ToolResultCompaction::new(
                 ToolResultCompactionStage::Budget,
                 "find_code",
                 100,
@@ -1076,12 +1085,12 @@ mod tests {
                 "structured-budget-profile",
                 "retrieval:search",
             )),
-            AgentEvent::PlanModeNudged(cersei::events::PlanModeNudgeEvent {
+            SessionEvent::PlanModeNudged(cersei::events::PlanModeNudgeEvent {
                 kind: cersei::events::PlanModeNudgeKind::SubmitPlan,
                 count: 1,
                 max: 2,
             }),
-            AgentEvent::Complete(AgentOutput {
+            SessionEvent::Complete(AgentOutput {
                 message: cersei::types::Message::assistant("final"),
                 usage: Usage {
                     input_tokens: 10,
@@ -1160,22 +1169,25 @@ mod tests {
         let mut state = RunState::new();
 
         for event in [
-            AgentEvent::TurnStart { turn: 3 },
-            AgentEvent::CostUpdate {
+            SessionEvent::TurnStart { turn: 3 },
+            SessionEvent::CumulativeUsage {
                 turn_cost: 0.1,
                 cumulative_cost: 1.2,
                 input_tokens: 104_000,
                 output_tokens: 3_300,
             },
-            AgentEvent::ToolEnd {
+            SessionEvent::ToolFinished {
                 name: "Read".to_string(),
                 id: "tool-a".to_string(),
                 result: "abc".to_string(),
                 is_error: false,
                 details: Value::Null,
+                presentation: cersei::tools::ToolPresentation::new(
+                    cersei::tools::ToolDisplayKind::for_tool_name("Read"),
+                ),
                 duration: Duration::from_millis(1),
             },
-            AgentEvent::Error("Plan Mode stopped without SubmitPlan".to_string()),
+            SessionEvent::Error("Plan Mode stopped without SubmitPlan".to_string()),
         ] {
             state
                 .record_event(&event, &session, &plan_store, SessionMode::Plan)

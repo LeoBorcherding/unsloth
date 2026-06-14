@@ -5,12 +5,15 @@ use std::{
 };
 
 use cersei_hooks::{HookAction, HookContext, HookEvent, HookToolResult};
-use cersei_tools::{ToolContext, ToolResult, ToolRetryPolicy, permissions::PermissionDecision};
+use cersei_tools::{
+    ToolContext, ToolDisplayKind, ToolPresentation, ToolResult, ToolRetryPolicy,
+    permissions::PermissionDecision,
+};
 use cersei_types::{ContentBlock, Message, PlanProposal, ToolResultContent};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::{Agent, SessionMode, ToolCallRecord, events::AgentEvent};
+use crate::{Agent, SessionMode, ToolCallRecord, events::SessionEvent};
 
 use super::{
     tool_output,
@@ -60,7 +63,7 @@ pub(super) async fn execute_tool_calls(
     response_message: &Message,
     turn: u32,
     cumulative_cost_usd: f64,
-    event_tx: &mpsc::Sender<AgentEvent>,
+    event_tx: &mpsc::Sender<SessionEvent>,
     tool_calls: &mut Vec<ToolCallRecord>,
 ) {
     let tool_use_blocks = tool_use_blocks(response_message);
@@ -83,9 +86,15 @@ pub(super) async fn execute_tool_calls(
     for (tool_id, tool_name, tool_input, mut result, duration) in results {
         apply_read_before_edit_guard(state, &tool_name, &tool_input, &mut result);
         annotate_tool_error_counts(state, &tool_name, &tool_input, &mut result);
-        let capped = tool_output::cap_tool_result(agent, &tool_name, &tool_input, &result);
+        let capped =
+            tool_output::cap_tool_result(agent, &tool_id, &tool_name, &tool_input, &result);
         if let Some(compaction) = capped.compaction.clone() {
-            emit_agent_event(agent, event_tx, AgentEvent::ToolResultCompacted(compaction)).await;
+            emit_agent_event(
+                agent,
+                event_tx,
+                SessionEvent::ToolResultCompacted(compaction),
+            )
+            .await;
         }
         let content = capped.content;
         let details = result.details();
@@ -100,6 +109,7 @@ pub(super) async fn execute_tool_calls(
             input: tool_input.clone(),
             result: content.clone(),
             is_error: result.is_error,
+            presentation: result.presentation_or(ToolDisplayKind::Generic),
             duration,
         });
         result_blocks.push(Message::tool_result_with_details(
@@ -153,16 +163,19 @@ pub(super) async fn execute_tool_once(
             input: serde_json::Value::Null,
             result: "Tool execution did not produce a result".to_string(),
             is_error: true,
+            presentation: ToolPresentation::default(),
             duration: Duration::default(),
         };
     };
 
+    let presentation = result.presentation_or(ToolDisplayKind::Generic);
     ToolCallRecord {
         name: tool_name,
         id: tool_id,
         input: tool_input,
         result: result.content,
         is_error: result.is_error,
+        presentation,
         duration,
     }
 }
@@ -190,14 +203,15 @@ fn tool_use_blocks(message: &Message) -> Vec<ToolUseBlock> {
 
 async fn emit_tool_starts(
     agent: &Agent,
-    event_tx: &mpsc::Sender<AgentEvent>,
+    event_tx: &mpsc::Sender<SessionEvent>,
     tool_use_blocks: &[ToolUseBlock],
 ) {
     for (tool_id, tool_name, tool_input) in tool_use_blocks {
-        let event = AgentEvent::ToolStart {
+        let event = SessionEvent::ToolStarted {
             name: tool_name.clone(),
             id: tool_id.clone(),
             input: tool_input.clone(),
+            presentation: ToolPresentation::new(tool_display_kind(agent, tool_name)),
         };
         emit_agent_event(agent, event_tx, event).await;
     }
@@ -219,6 +233,7 @@ async fn run_tools_parallel(
                 tool_id: tool_id.clone(),
                 tool_name: tool_name.clone(),
                 tool_input: tool_input.clone(),
+                display_kind: tool_display_kind(agent, tool_name),
                 tool_ctx: tool_ctx.clone(),
                 turn,
                 cumulative_cost_usd,
@@ -237,6 +252,7 @@ struct ToolRunRequest {
     tool_id: String,
     tool_name: String,
     tool_input: serde_json::Value,
+    display_kind: ToolDisplayKind,
     tool_ctx: ToolContext,
     turn: u32,
     cumulative_cost_usd: f64,
@@ -324,6 +340,10 @@ fn lookup_tool<'a>(agent: &'a Agent, tool_name: &str) -> Option<&'a dyn cersei_t
         .iter()
         .find(|tool| tool.name() == tool_name)
         .map(std::convert::AsRef::as_ref)
+}
+
+fn tool_display_kind(agent: &Agent, tool_name: &str) -> ToolDisplayKind {
+    lookup_tool(agent, tool_name).map_or(ToolDisplayKind::Generic, cersei_tools::Tool::display_kind)
 }
 
 async fn run_pre_tool_hooks(
@@ -468,6 +488,7 @@ fn finish_tool_execution(
     result: ToolResult,
     start: Instant,
 ) -> ToolExecutionResult {
+    let result = result.with_default_presentation(request.display_kind);
     (
         request.tool_id,
         request.tool_name,
@@ -602,7 +623,7 @@ fn tool_path_key(path: &str, working_dir: &std::path::Path) -> String {
 )]
 async fn emit_tool_end(
     agent: &Agent,
-    event_tx: &mpsc::Sender<AgentEvent>,
+    event_tx: &mpsc::Sender<SessionEvent>,
     state: &mut ToolExecutionState,
     tool_name: &str,
     tool_id: &str,
@@ -611,12 +632,13 @@ async fn emit_tool_end(
     result: &ToolResult,
     duration: Duration,
 ) {
-    let event = AgentEvent::ToolEnd {
+    let event = SessionEvent::ToolFinished {
         name: tool_name.to_string(),
         id: tool_id.to_string(),
         result: result_content.to_string(),
         is_error: result.is_error,
         details: details.clone(),
+        presentation: result.presentation_or(ToolDisplayKind::Generic),
         duration,
     };
     emit_agent_event(agent, event_tx, event).await;
@@ -626,7 +648,11 @@ async fn emit_tool_end(
     }
 }
 
-async fn emit_agent_event(agent: &Agent, event_tx: &mpsc::Sender<AgentEvent>, event: AgentEvent) {
+async fn emit_agent_event(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    event: SessionEvent,
+) {
     let _ = event_tx.send(event.clone()).await;
     agent.emit(&event);
 }
@@ -637,7 +663,7 @@ fn plan_event_after_tool_end(
     tool_name: &str,
     tool_id: &str,
     result: &ToolResult,
-) -> Option<AgentEvent> {
+) -> Option<SessionEvent> {
     if tool_name != cersei_tools::tool_names::SUBMIT_PLAN
         || result.is_error
         || agent.mode() != SessionMode::Plan
@@ -645,18 +671,21 @@ fn plan_event_after_tool_end(
         return None;
     }
 
-    let plan = plan_from_tool_metadata(result.metadata.as_ref()?)?;
+    let plan = result.plan_submission()?.clone().normalized();
+    if !plan.is_reviewable() {
+        return None;
+    }
     let id = tool_id.to_string();
     let session_id = state.tool_ctx.session_id.clone();
     let event = if state.plan_submitted {
-        AgentEvent::PlanUpdated {
+        SessionEvent::PlanUpdated {
             id,
             session_id,
             plan,
         }
     } else {
         state.plan_submitted = true;
-        AgentEvent::PlanSubmitted {
+        SessionEvent::PlanSubmitted {
             id,
             session_id,
             plan,
@@ -665,8 +694,11 @@ fn plan_event_after_tool_end(
     Some(event)
 }
 
-fn plan_from_tool_metadata(metadata: &serde_json::Value) -> Option<PlanProposal> {
-    serde_json::from_value(metadata.get("plan")?.clone()).ok()
+fn plan_from_tool_details(details: &serde_json::Value) -> Option<PlanProposal> {
+    let plan = serde_json::from_value::<PlanProposal>(details.get("plan")?.clone())
+        .ok()?
+        .normalized();
+    plan.is_reviewable().then_some(plan)
 }
 
 fn has_prior_plan_submission(messages: &[Message]) -> bool {
@@ -676,7 +708,7 @@ fn has_prior_plan_submission(messages: &[Message]) -> bool {
         .any(|result| {
             result.tool_name == cersei_tools::tool_names::SUBMIT_PLAN
                 && !result.is_error
-                && plan_from_tool_metadata(&result.details).is_some()
+                && plan_from_tool_details(&result.details).is_some()
         })
 }
 
@@ -716,6 +748,32 @@ mod tests {
 
     fn tool_state(agent: &Agent) -> ToolExecutionState {
         ToolExecutionState::new(agent, CancellationToken::new())
+    }
+
+    fn plan_mode_agent() -> Agent {
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .session_id("plan-session")
+            .auto_compact(false)
+            .build_sync()
+            .expect("agent should build");
+        agent.set_mode(crate::SessionMode::Plan);
+        agent
+    }
+
+    fn submit_plan_event_from_plan(plan: PlanProposal) -> Option<SessionEvent> {
+        let agent = plan_mode_agent();
+        let mut state = tool_state(&agent);
+        let result = ToolResult::success("Plan submitted")
+            .with_signal(cersei_tools::ToolResultSignal::PlanSubmitted(plan));
+
+        plan_event_after_tool_end(
+            &agent,
+            &mut state,
+            cersei_tools::tool_names::SUBMIT_PLAN,
+            "plan-1",
+            &result,
+        )
     }
 
     #[async_trait]
@@ -1159,31 +1217,45 @@ mod tests {
     }
 
     #[test]
-    fn malformed_submit_plan_metadata_emits_no_plan_event() {
-        let agent = Agent::builder()
-            .provider(NoopProvider)
-            .session_id("plan-session")
-            .auto_compact(false)
-            .build_sync()
-            .expect("agent should build");
-        agent.set_mode(crate::SessionMode::Plan);
-        let mut state = tool_state(&agent);
-        let result = ToolResult::success("Plan submitted").with_metadata(json!({
-            "tool": cersei_tools::tool_names::SUBMIT_PLAN,
-            "plan": {
-                "name": "Missing typed fields"
-            }
-        }));
-
-        let event = plan_event_after_tool_end(
-            &agent,
-            &mut state,
-            cersei_tools::tool_names::SUBMIT_PLAN,
-            "plan-1",
-            &result,
-        );
+    fn unreviewable_submit_plan_signal_emits_no_plan_event() {
+        let event = submit_plan_event_from_plan(PlanProposal {
+            name: "Unreviewable".to_string(),
+            tabs: vec![cersei_types::PlanTab {
+                title: "---".to_string(),
+                body: "Need it.".to_string(),
+            }],
+            delivery_steps: vec![cersei_types::PlanDeliveryStage {
+                title: "Verify".to_string(),
+                body: "Run tests.".to_string(),
+            }],
+        });
 
         assert!(event.is_none());
+    }
+
+    #[test]
+    fn submit_plan_signal_is_normalized_before_event() {
+        let event = submit_plan_event_from_plan(PlanProposal {
+            name: " Review plan ".to_string(),
+            tabs: vec![cersei_types::PlanTab {
+                title: "- [x] 1. Requirements".to_string(),
+                body: " Need it. ".to_string(),
+            }],
+            delivery_steps: vec![cersei_types::PlanDeliveryStage {
+                title: "(2) Verify".to_string(),
+                body: " Run tests. ".to_string(),
+            }],
+        });
+
+        let Some(SessionEvent::PlanSubmitted { plan, .. }) = event else {
+            panic!("expected normalized PlanSubmitted event");
+        };
+
+        assert_eq!(plan.name, "Review plan");
+        assert_eq!(plan.tabs[0].title, "Requirements");
+        assert_eq!(plan.tabs[0].body, "Need it.");
+        assert_eq!(plan.delivery_steps[0].title, "Verify");
+        assert_eq!(plan.delivery_steps[0].body, "Run tests.");
     }
 
     #[test]
@@ -1196,14 +1268,13 @@ mod tests {
             .expect("agent should build");
         agent.set_mode(crate::SessionMode::Plan);
         let mut state = tool_state(&agent);
-        let result = ToolResult::error("invalid plan").with_metadata(json!({
-            "tool": cersei_tools::tool_names::SUBMIT_PLAN,
-            "plan": {
-                "name": "Ignored",
-                "tabs": [],
-                "delivery_steps": []
-            }
-        }));
+        let result = ToolResult::error("invalid plan").with_signal(
+            cersei_tools::ToolResultSignal::PlanSubmitted(PlanProposal {
+                name: "Ignored".to_string(),
+                tabs: Vec::new(),
+                delivery_steps: Vec::new(),
+            }),
+        );
 
         let event = plan_event_after_tool_end(
             &agent,

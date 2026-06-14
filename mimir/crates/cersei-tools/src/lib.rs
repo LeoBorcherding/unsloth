@@ -34,6 +34,7 @@ pub mod tasks;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub mod todo_write;
+pub mod tool_presentation;
 pub mod tool_primitives;
 pub mod tool_search;
 #[cfg(feature = "vms")]
@@ -44,7 +45,7 @@ pub mod worktree;
 
 use async_trait::async_trait;
 use cersei_mcp::McpManager;
-use cersei_types::{ToolDefinition, Usage};
+use cersei_types::{PlanProposal, ToolDefinition, Usage};
 use permissions::PermissionTarget;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -52,12 +53,21 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+pub use tool_presentation::{
+    ToolDisplayKind, ToolPresentation, ToolPreviewPolicy, ToolResultState,
+};
+
 // ─── Tool trait ──────────────────────────────────────────────────────────────
 
 #[async_trait]
 pub trait Tool: Send + Sync {
     /// Tool name (used by the model to invoke it).
     fn name(&self) -> &str;
+
+    /// Mimir-facing display category for transcript rendering.
+    fn display_kind(&self) -> ToolDisplayKind {
+        ToolDisplayKind::for_tool_name(self.name())
+    }
 
     /// Human-readable description shown to the model.
     fn description(&self) -> &str;
@@ -256,6 +266,14 @@ pub enum ToolOutputProfile {
         start_line: Option<u64>,
         #[serde(skip_serializing_if = "Option::is_none")]
         end_line: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        total_lines: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        lines_returned: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        requested_offset: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        requested_limit: Option<u64>,
     },
     Retrieval(RetrievalProfile),
 }
@@ -299,6 +317,7 @@ impl ToolOutputProfile {
                 path,
                 start_line,
                 end_line,
+                ..
             } => Some(compact_file_read(path, *start_line, *end_line)),
             Self::Retrieval(profile) => Some(compact_retrieval(tool_name, profile, max_anchors)),
         }
@@ -384,7 +403,16 @@ pub struct ToolResult {
     pub is_error: bool,
     pub metadata: Option<Value>,
     pub output_profile: ToolOutputProfile,
+    pub presentation: Option<ToolPresentation>,
+    pub signal: Option<ToolResultSignal>,
     pub retry_policy: ToolRetryPolicy,
+}
+
+/// A typed runtime signal produced by a tool result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToolResultSignal {
+    /// A plan was submitted for review.
+    PlanSubmitted(PlanProposal),
 }
 
 /// How the agent should treat a failed tool invocation.
@@ -418,6 +446,8 @@ impl ToolResult {
             is_error: false,
             metadata: None,
             output_profile: ToolOutputProfile::Generic,
+            presentation: None,
+            signal: None,
             retry_policy: ToolRetryPolicy::Retryable,
         }
     }
@@ -428,6 +458,8 @@ impl ToolResult {
             is_error: true,
             metadata: None,
             output_profile: ToolOutputProfile::Generic,
+            presentation: None,
+            signal: None,
             retry_policy: ToolRetryPolicy::Retryable,
         }
     }
@@ -444,6 +476,46 @@ impl ToolResult {
         self
     }
 
+    /// Stores presentation metadata for transcript rendering.
+    #[must_use]
+    pub fn with_presentation(mut self, presentation: ToolPresentation) -> Self {
+        self.presentation = Some(presentation);
+        self
+    }
+
+    /// Stores a typed runtime signal for the agent runner.
+    #[must_use]
+    pub fn with_signal(mut self, signal: ToolResultSignal) -> Self {
+        self.signal = Some(signal);
+        self
+    }
+
+    /// Returns a submitted plan carried by this result.
+    #[must_use]
+    pub fn plan_submission(&self) -> Option<&PlanProposal> {
+        match &self.signal {
+            Some(ToolResultSignal::PlanSubmitted(plan)) => Some(plan),
+            None => None,
+        }
+    }
+
+    /// Returns presentation metadata, defaulting to the tool display kind.
+    #[must_use]
+    pub fn presentation_or(&self, display_kind: ToolDisplayKind) -> ToolPresentation {
+        self.presentation
+            .clone()
+            .unwrap_or_else(|| ToolPresentation::new(display_kind))
+    }
+
+    /// Ensures this result carries presentation metadata.
+    #[must_use]
+    pub fn with_default_presentation(mut self, display_kind: ToolDisplayKind) -> Self {
+        if self.presentation.is_none() {
+            self.presentation = Some(ToolPresentation::new(display_kind));
+        }
+        self
+    }
+
     #[must_use]
     pub fn with_retry_policy(mut self, retry_policy: ToolRetryPolicy) -> Self {
         self.retry_policy = retry_policy;
@@ -454,6 +526,9 @@ impl ToolResult {
     pub fn details(&self) -> Value {
         let mut details = self.metadata.clone().unwrap_or(Value::Null);
         self.output_profile.write_to_details(&mut details);
+        if let Some(presentation) = &self.presentation {
+            presentation.write_to_details(&mut details);
+        }
         if self.is_error && self.retry_policy != ToolRetryPolicy::Retryable {
             if !details.is_object() {
                 details = serde_json::json!({});

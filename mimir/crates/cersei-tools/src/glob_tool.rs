@@ -73,6 +73,11 @@ impl Tool for GlobTool {
                         input.pattern,
                         base_dir.display()
                     ))
+                    .with_presentation(
+                        ToolPresentation::no_matches(ToolDisplayKind::FileSearch)
+                            .with_summary(input.pattern)
+                            .with_primary_anchor(base_dir.display().to_string()),
+                    )
                 } else {
                     let total = paths.len();
                     let truncated = total > max_results;
@@ -87,7 +92,11 @@ impl Tool for GlobTool {
                             "\n\n[Showing {max_results} of {total} matches. Use a more specific pattern to narrow results.]"
                         ));
                     }
-                    ToolResult::success(result)
+                    ToolResult::success(result).with_presentation(
+                        ToolPresentation::new(ToolDisplayKind::FileSearch)
+                            .with_summary(input.pattern)
+                            .with_primary_anchor(base_dir.display().to_string()),
+                    )
                 }
             }
             Err(e) => ToolResult::error(format!(
@@ -135,5 +144,29 @@ mod tests {
         assert!(result.content.contains("Requested path: crates/cerei"));
         assert!(result.content.contains("Working directory:"));
         assert!(result.content.contains("copy the exact returned path"));
+    }
+
+    #[tokio::test]
+    async fn no_matches_sets_presentation_state() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let result = GlobTool
+            .execute(
+                serde_json::json!({ "pattern": "*.rs" }),
+                &crate::test_support::tool_context(temp.path().to_path_buf()),
+            )
+            .await;
+
+        assert!(!result.is_error);
+        assert_eq!(
+            result
+                .presentation
+                .as_ref()
+                .map(|presentation| presentation.result_state),
+            Some(ToolResultState::NoMatches)
+        );
+        assert_eq!(
+            result.details()["presentation"]["result_state"].as_str(),
+            Some("no_matches")
+        );
     }
 }

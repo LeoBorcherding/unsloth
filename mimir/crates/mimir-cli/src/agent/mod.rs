@@ -2,6 +2,7 @@ use crate::llm::connection::Connection;
 use crate::observability::AgentTraceRecorder;
 use crate::session::SessionConfig;
 
+use cersei::provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
 use cersei::system_prompt::{GitSnapshot, SystemPromptOptions, SystemPromptPrefix};
 use cersei::tools::tool_primitives::git;
 use std::sync::Arc;
@@ -12,7 +13,7 @@ pub async fn build_agent(
     codebase_mcp_manager: Option<Arc<cersei::mcp::McpManager>>,
     trace_recorder: Option<AgentTraceRecorder>,
 ) -> color_eyre::Result<cersei::Agent> {
-    let provider = connection.build_provider()?;
+    let provider = provider_for_session(connection, session)?;
     let model = connection.model();
     let memory = cersei::memory::JsonlMemory::with_cwd(session.dir.clone(), &session.cwd);
     let tool_runtime = cersei::tools::ToolRuntimeState::new();
@@ -54,6 +55,59 @@ pub async fn build_agent(
     }
 
     Ok(builder.build().await?)
+}
+
+fn provider_for_session(
+    connection: &Connection,
+    session: &SessionConfig,
+) -> cersei::types::Result<Box<dyn Provider>> {
+    let provider = connection.build_provider()?;
+    Ok(match session.model.context_window_tokens {
+        Some(context_window) => Box::new(ContextWindowOverrideProvider {
+            inner: provider,
+            context_window,
+        }),
+        None => provider,
+    })
+}
+
+struct ContextWindowOverrideProvider {
+    inner: Box<dyn Provider>,
+    context_window: u64,
+}
+
+#[cersei::prelude::async_trait]
+impl Provider for ContextWindowOverrideProvider {
+    fn name(&self) -> &str {
+        self.inner.name()
+    }
+
+    fn context_window(&self, _model: &str) -> u64 {
+        self.context_window
+    }
+
+    fn capabilities(&self, model: &str) -> ProviderCapabilities {
+        self.inner.capabilities(model)
+    }
+
+    async fn complete(
+        &self,
+        request: CompletionRequest,
+    ) -> cersei::types::Result<CompletionStream> {
+        self.inner.complete(request).await
+    }
+
+    async fn list_models(&self) -> cersei::types::Result<Vec<String>> {
+        self.inner.list_models().await
+    }
+
+    async fn count_tokens(
+        &self,
+        messages: &[cersei::types::Message],
+        model: &str,
+    ) -> cersei::types::Result<u64> {
+        self.inner.count_tokens(messages, model).await
+    }
 }
 
 const SDK_DEFAULT_TOOL_RESULT_BUDGET: usize = 50_000;
@@ -231,6 +285,47 @@ const fn mimir_permission_policy() -> cersei::tools::permissions::AllowAll {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct TestProvider;
+
+    #[cersei::prelude::async_trait]
+    impl Provider for TestProvider {
+        #[expect(
+            clippy::unnecessary_literal_bound,
+            reason = "the provider trait fixes this lifetime in its signature"
+        )]
+        fn name(&self) -> &str {
+            "test"
+        }
+
+        fn context_window(&self, _model: &str) -> u64 {
+            128_000
+        }
+
+        fn capabilities(&self, _model: &str) -> ProviderCapabilities {
+            ProviderCapabilities::default()
+        }
+
+        async fn complete(
+            &self,
+            _request: CompletionRequest,
+        ) -> cersei::types::Result<CompletionStream> {
+            let (_tx, rx) = tokio::sync::mpsc::channel(1);
+            Ok(CompletionStream::new(rx))
+        }
+    }
+
+    #[test]
+    fn context_window_override_provider_returns_configured_window() {
+        let provider = ContextWindowOverrideProvider {
+            inner: Box::new(TestProvider),
+            context_window: 200_000,
+        };
+
+        assert_eq!(provider.name(), "test");
+        assert_eq!(provider.context_window("any-model"), 200_000);
+        assert!(!provider.capabilities("any-model").streaming);
+    }
 
     #[test]
     fn tools_include_skill_todo_submit_plan_without_plan_delegate() {

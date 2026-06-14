@@ -1,8 +1,9 @@
 use std::collections::HashMap;
 
-use cersei::events::ContextCompactionResult;
+use cersei::events::{ContextCompactionResult, ToolResultCompaction};
 use cersei::prelude::{ContentBlock, Message, Role};
 use cersei::tools::todo_write::TodoItem;
+use cersei::tools::{ToolOutputProfile, ToolPresentation};
 use serde_json::Value;
 
 const TOOL_INPUT_PREVIEW_CHARS: usize = 80;
@@ -48,6 +49,9 @@ pub struct ToolCall {
     pub input: ToolInput,
     pub status: ToolStatus,
     pub output_full: Option<String>,
+    pub output_profile: Option<ToolOutputProfile>,
+    pub presentation: ToolPresentation,
+    pub model_compactions: Vec<ToolResultCompaction>,
     pub duration_ms: Option<u64>,
 }
 
@@ -110,6 +114,7 @@ impl ToolCall {
         id: impl Into<String>,
         name: impl Into<String>,
         arguments: &Value,
+        presentation: ToolPresentation,
     ) -> Self {
         let input = ToolInput::from_arguments(arguments);
         Self {
@@ -118,14 +123,30 @@ impl ToolCall {
             input,
             status: ToolStatus::Running,
             output_full: None,
+            output_profile: None,
+            presentation,
+            model_compactions: Vec::new(),
             duration_ms: None,
         }
     }
 
-    pub(crate) fn finish(&mut self, status: ToolStatus, output: &str, duration_ms: Option<u64>) {
+    pub(crate) fn finish(
+        &mut self,
+        status: ToolStatus,
+        output: &str,
+        details: &Value,
+        presentation: ToolPresentation,
+        duration_ms: Option<u64>,
+    ) {
         self.status = status;
         self.output_full = Some(output.to_string());
+        self.output_profile = ToolOutputProfile::from_details(details);
+        self.presentation = presentation;
         self.duration_ms = duration_ms;
+    }
+
+    pub(crate) fn add_model_compaction(&mut self, compaction: ToolResultCompaction) {
+        self.model_compactions.push(compaction);
     }
 
     pub fn output_full(&self) -> Option<&str> {
@@ -286,7 +307,12 @@ fn assistant_parts_from_message(message: &Message) -> Vec<TurnPart> {
                 name,
                 arguments,
                 ..
-            } => parts.push(TurnPart::Tool(ToolCall::running(id, name, &arguments))),
+            } => parts.push(TurnPart::Tool(ToolCall::running(
+                id,
+                name,
+                &arguments,
+                ToolPresentation::default(),
+            ))),
             ContentBlock::Image { .. }
             | ContentBlock::RedactedThinking { .. }
             | ContentBlock::Document { .. }
@@ -322,6 +348,8 @@ fn apply_tool_result_message(
     tool.finish(
         status,
         &message.get_all_text(),
+        &tool_result.details,
+        ToolPresentation::from_details(&tool_result.details).unwrap_or_default(),
         duration_ms_from_details(&tool_result.details),
     );
 }

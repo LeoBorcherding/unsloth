@@ -2,7 +2,7 @@ use tokio::sync::mpsc;
 
 use crate::{
     Agent, ToolCallRecord,
-    events::{AgentEvent, PlanModeNudgeEvent, PlanModeNudgeKind},
+    events::{PlanModeNudgeEvent, PlanModeNudgeKind, SessionEvent},
     plan_mode::{PlanModeContract, PlanModeStopAction},
 };
 
@@ -25,7 +25,7 @@ impl PlanStopState {
         &mut self,
         agent: &Agent,
         tool_calls: &[ToolCallRecord],
-        event_tx: &mpsc::Sender<AgentEvent>,
+        event_tx: &mpsc::Sender<SessionEvent>,
         guidance: &mut GuidanceQueue,
     ) -> Option<StopDecision> {
         match PlanModeContract::stop_action(agent, tool_calls)? {
@@ -45,7 +45,6 @@ impl PlanStopState {
     }
 
     pub(super) fn handle_after_tool_use(
-        &mut self,
         agent: &Agent,
         tool_calls: &[ToolCallRecord],
         guidance: &mut GuidanceQueue,
@@ -67,8 +66,8 @@ impl PlanStopState {
     }
 }
 
-async fn send_plan_nudge(agent: &Agent, event_tx: &mpsc::Sender<AgentEvent>, count: u32) {
-    let event = AgentEvent::PlanModeNudged(PlanModeNudgeEvent {
+async fn send_plan_nudge(agent: &Agent, event_tx: &mpsc::Sender<SessionEvent>, count: u32) {
+    let event = SessionEvent::PlanModeNudged(PlanModeNudgeEvent {
         kind: PlanModeNudgeKind::SubmitPlan,
         count,
         max: MAX_PLAN_SUBMIT_NUDGES,
@@ -76,11 +75,11 @@ async fn send_plan_nudge(agent: &Agent, event_tx: &mpsc::Sender<AgentEvent>, cou
     send_event(agent, event_tx, event).await;
 }
 
-async fn send_plan_error(agent: &Agent, event_tx: &mpsc::Sender<AgentEvent>, message: String) {
-    send_event(agent, event_tx, AgentEvent::Error(message)).await;
+async fn send_plan_error(agent: &Agent, event_tx: &mpsc::Sender<SessionEvent>, message: String) {
+    send_event(agent, event_tx, SessionEvent::Error(message)).await;
 }
 
-async fn send_event(agent: &Agent, event_tx: &mpsc::Sender<AgentEvent>, event: AgentEvent) {
+async fn send_event(agent: &Agent, event_tx: &mpsc::Sender<SessionEvent>, event: SessionEvent) {
     let _ = event_tx.send(event.clone()).await;
     agent.emit(&event);
 }
@@ -124,6 +123,9 @@ mod tests {
             input: serde_json::Value::Null,
             result: String::new(),
             is_error,
+            presentation: cersei_tools::ToolPresentation::new(
+                cersei_tools::ToolDisplayKind::for_tool_name(name),
+            ),
             duration: Duration::ZERO,
         }
     }
@@ -195,11 +197,10 @@ mod tests {
     #[test]
     fn plan_mode_breaks_after_successful_submit_plan_tool_use() {
         let agent = plan_agent();
-        let mut state = PlanStopState::default();
         let mut guidance = GuidanceQueue::new();
         let tool_calls = vec![tool_call(cersei_tools::tool_names::SUBMIT_PLAN, false)];
 
-        let decision = state.handle_after_tool_use(&agent, &tool_calls, &mut guidance);
+        let decision = PlanStopState::handle_after_tool_use(&agent, &tool_calls, &mut guidance);
 
         assert_eq!(decision, Some(StopDecision::Break));
     }
@@ -207,13 +208,12 @@ mod tests {
     #[test]
     fn plan_mode_does_not_nudge_after_tool_activity() {
         let agent = plan_agent();
-        let mut state = PlanStopState::default();
         let mut guidance = GuidanceQueue::new();
         let tool_calls = (0..30)
             .map(|_| tool_call(cersei_tools::tool_names::READ, false))
             .collect::<Vec<_>>();
 
-        let decision = state.handle_after_tool_use(&agent, &tool_calls, &mut guidance);
+        let decision = PlanStopState::handle_after_tool_use(&agent, &tool_calls, &mut guidance);
 
         assert_eq!(decision, None);
         assert_eq!(guidance.drain_into_system(None), None);

@@ -1,10 +1,10 @@
 use std::time::{Duration, Instant};
 
 use cersei::events::{
-    AgentEvent, ContextCompactionResult, ContextCompactionStart, ContextSnapshot,
+    ContextCompactionResult, ContextSnapshot, SessionEvent, ToolResultCompaction,
 };
 use cersei::prelude::Message;
-use crossterm::event::KeyEvent;
+use cersei::tools::ToolPresentation;
 use ratatui::layout::Rect;
 use serde_json::Value;
 
@@ -12,7 +12,7 @@ use super::{
     BashTranscript, InputMode, PlanState, ToolCall, ToolStatus, Turn, TurnPart, TurnRole,
     conversation::{find_tool_mut, push_text_part, push_thinking_part, turns_from_messages},
     overlay::Overlay,
-    prompt::PromptEditor,
+    prompt::{PromptEditor, TextEdit},
     scroll::TranscriptScroll,
     todo::TodoState,
 };
@@ -50,6 +50,7 @@ pub struct StatsState {
     pub cost_usd: f64,
     pub context_token_estimate: u64,
     pub context_message_count: usize,
+    pub context_window: u64,
     pub tool_result_chars: usize,
     pub tool_result_budget: usize,
     pub compression_level: String,
@@ -188,6 +189,7 @@ impl AppState {
                 cost_usd: 0.0,
                 context_token_estimate: 0,
                 context_message_count: 0,
+                context_window: 0,
                 tool_result_chars: 0,
                 tool_result_budget: 0,
                 compression_level: "off".to_string(),
@@ -213,39 +215,64 @@ impl AppState {
         self.view.dirty = true;
     }
 
-    pub fn apply_agent_event(&mut self, event: AgentEvent) {
+    pub(crate) fn apply_session_event(&mut self, event: SessionEvent) {
         match event {
-            AgentEvent::TextDelta(text) => self.push_text_delta(&text),
-            AgentEvent::ThinkingDelta(text) => self.push_thinking_delta(&text),
-            AgentEvent::ToolStart { name, id, input } => {
-                self.start_tool(id, name, &input);
+            SessionEvent::TextDelta(text) => self.push_text_delta(&text),
+            SessionEvent::ThinkingDelta(text) => self.push_thinking_delta(&text),
+            SessionEvent::ToolStarted {
+                name,
+                id,
+                input,
+                presentation,
+            } => {
+                self.start_tool(id, name, &input, presentation);
             }
-            AgentEvent::ToolEnd {
+            SessionEvent::ToolFinished {
                 name,
                 id,
                 result,
                 is_error,
+                details,
+                presentation,
                 duration,
-                ..
-            } => self.finish_tool(&id, &name, &result, is_error, Some(duration)),
-            AgentEvent::Status(status) => self.set_status(status),
-            AgentEvent::CostUpdate {
+            } => self.finish_tool(
+                &id,
+                &name,
+                &result,
+                is_error,
+                &details,
+                presentation,
+                Some(duration),
+            ),
+            SessionEvent::ToolResultCompacted(compaction) => {
+                self.apply_tool_result_compaction(compaction);
+            }
+            SessionEvent::Status(status) => self.set_status(status),
+            SessionEvent::CumulativeUsage {
                 cumulative_cost,
                 input_tokens,
                 output_tokens,
                 ..
             } => self.update_cumulative_usage(input_tokens, output_tokens, cumulative_cost),
-            AgentEvent::TurnComplete { usage, .. } => {
+            SessionEvent::TurnComplete { usage, .. } => {
                 self.update_last_turn_usage(usage.input_tokens, usage.output_tokens);
             }
-            AgentEvent::ContextSnapshot(snapshot) => self.update_context_snapshot(&snapshot),
-            AgentEvent::ContextCompactionStarted(start) => self.begin_context_compaction(start),
-            AgentEvent::ContextCompactionFinished(result) => {
+            SessionEvent::ContextSnapshot(snapshot) => self.update_context_snapshot(&snapshot),
+            SessionEvent::ContextCompactionStarted(_) => self.begin_context_compaction(),
+            SessionEvent::ContextCompactionFinished(result) => {
                 self.finish_context_compaction(result);
             }
-            AgentEvent::Error(message) => self.fail_stream(message),
-            AgentEvent::Complete(_) => self.commit_assistant(),
-            _ => {}
+            SessionEvent::Error(message) => self.fail_stream(message),
+            SessionEvent::Complete(_) => self.commit_assistant(),
+            SessionEvent::PlanSubmitted { .. }
+            | SessionEvent::PlanUpdated { .. }
+            | SessionEvent::PlanModeNudged(_)
+            | SessionEvent::TurnStart { .. }
+            | SessionEvent::ModelRequestStart { .. }
+            | SessionEvent::ModelResponseStart { .. }
+            | SessionEvent::TokenWarning { .. }
+            | SessionEvent::SessionLoaded { .. }
+            | SessionEvent::SessionSaved { .. } => {}
         }
     }
 
@@ -320,24 +347,36 @@ impl AppState {
         id: impl Into<String>,
         name: impl Into<String>,
         arguments: &Value,
+        presentation: ToolPresentation,
     ) {
         if !self.view.is_streaming {
             self.begin_stream();
         }
         self.transcript
             .streaming_parts
-            .push(TurnPart::Tool(ToolCall::running(id, name, arguments)));
+            .push(TurnPart::Tool(ToolCall::running(
+                id,
+                name,
+                arguments,
+                presentation,
+            )));
         self.stats.tool_count = self.stats.tool_count.saturating_add(1);
         self.mark_streaming_changed();
         self.view.dirty = true;
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "state transition mirrors SessionEvent::ToolFinished fields"
+    )]
     pub fn finish_tool(
         &mut self,
         id: &str,
         name: &str,
         result: &str,
         is_error: bool,
+        details: &Value,
+        presentation: ToolPresentation,
         duration: Option<Duration>,
     ) {
         let duration_ms =
@@ -349,17 +388,44 @@ impl AppState {
         };
 
         if let Some(tool) = find_tool_mut(&mut self.transcript.streaming_parts, id, name) {
-            tool.finish(status, result, duration_ms);
+            tool.finish(status, result, details, presentation, duration_ms);
         } else {
             if !self.view.is_streaming {
                 self.begin_stream();
             }
-            let mut tool = ToolCall::running(id, name, &Value::Null);
-            tool.finish(status, result, duration_ms);
+            let mut tool = ToolCall::running(id, name, &Value::Null, presentation.clone());
+            tool.finish(status, result, details, presentation, duration_ms);
             self.transcript.streaming_parts.push(TurnPart::Tool(tool));
         }
         self.mark_streaming_changed();
         self.view.dirty = true;
+    }
+
+    pub fn apply_tool_result_compaction(&mut self, compaction: ToolResultCompaction) {
+        let Some(tool_call_id) = compaction
+            .tool_call_id
+            .clone()
+            .filter(|tool_call_id| !tool_call_id.is_empty())
+        else {
+            return;
+        };
+
+        if let Some(tool) = find_tool_by_id_mut(&mut self.transcript.streaming_parts, &tool_call_id)
+        {
+            tool.add_model_compaction(compaction);
+            self.mark_streaming_changed();
+            self.view.dirty = true;
+            return;
+        }
+
+        for turn in self.transcript.turns.iter_mut().rev() {
+            if let Some(tool) = find_tool_by_id_mut(&mut turn.parts, &tool_call_id) {
+                tool.add_model_compaction(compaction);
+                self.mark_transcript_changed();
+                self.view.dirty = true;
+                return;
+            }
+        }
     }
 
     pub fn set_status(&mut self, status: impl Into<String>) {
@@ -385,9 +451,10 @@ impl AppState {
         self.view.dirty = true;
     }
 
-    pub fn update_context_snapshot(&mut self, snapshot: &ContextSnapshot) {
+    pub(crate) fn update_context_snapshot(&mut self, snapshot: &ContextSnapshot) {
         self.stats.context_token_estimate = snapshot.token_estimate;
         self.stats.context_message_count = snapshot.message_count;
+        self.stats.context_window = snapshot.context_window;
         self.stats.tool_result_chars = snapshot.tool_result_chars;
         self.stats.tool_result_budget = snapshot.tool_result_budget;
         self.stats
@@ -396,7 +463,7 @@ impl AppState {
         self.view.dirty = true;
     }
 
-    pub fn begin_context_compaction(&mut self, _start: ContextCompactionStart) {
+    pub fn begin_context_compaction(&mut self) {
         self.view.is_streaming = true;
         self.view.compacting_context = true;
         if self.view.stream_started_at.is_none() {
@@ -590,8 +657,8 @@ impl AppState {
         self.prompt.can_browse_history()
     }
 
-    pub fn handle_prompt_key(&mut self, key_event: KeyEvent) {
-        self.prompt.handle_key(key_event);
+    pub(crate) fn apply_prompt_edit(&mut self, edit: TextEdit) {
+        self.prompt.apply_edit(edit);
         self.view.dirty = true;
     }
 
@@ -765,6 +832,17 @@ impl Default for AppState {
     }
 }
 
+fn find_tool_by_id_mut<'a>(parts: &'a mut [TurnPart], id: &str) -> Option<&'a mut ToolCall> {
+    parts.iter_mut().rev().find_map(|part| match part {
+        TurnPart::Tool(tool) if tool.id == id => Some(tool),
+        TurnPart::Text(_)
+        | TurnPart::Thinking(_)
+        | TurnPart::Tool(_)
+        | TurnPart::Bash(_)
+        | TurnPart::Compaction(_) => None,
+    })
+}
+
 fn bounded_count(count: usize) -> u32 {
     u32::try_from(count).unwrap_or(u32::MAX)
 }
@@ -772,9 +850,9 @@ fn bounded_count(count: usize) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cersei::events::ContextCompactionStart;
     use cersei::prelude::ContentBlock;
-    use cersei::types::ToolResultContent;
-    use cersei::types::{StopReason, Usage};
+    use cersei::types::{StopReason, ToolResultContent, Usage};
 
     fn tool_part(part: &TurnPart) -> &ToolCall {
         match part {
@@ -805,7 +883,7 @@ mod tests {
     fn agent_text_delta_starts_streaming() {
         let mut state = AppState::new();
 
-        state.apply_agent_event(AgentEvent::TextDelta("hello".to_string()));
+        state.apply_session_event(SessionEvent::TextDelta("hello".to_string()));
 
         assert!(state.view.is_streaming);
         assert_eq!(
@@ -819,20 +897,20 @@ mod tests {
     fn usage_events_keep_cumulative_and_last_turn_separate() {
         let mut state = AppState::new();
 
-        state.apply_agent_event(AgentEvent::CostUpdate {
-            turn_cost: 0.1,
+        state.apply_session_event(SessionEvent::CumulativeUsage {
+            turn_cost: 0.4,
             cumulative_cost: 1.2,
             input_tokens: 104_000,
             output_tokens: 3_300,
         });
-        state.apply_agent_event(AgentEvent::TurnComplete {
+        state.apply_session_event(SessionEvent::TurnComplete {
             turn: 3,
             stop_reason: StopReason::EndTurn,
             usage: Usage {
                 input_tokens: 15_700,
                 output_tokens: 1_800,
                 total_tokens: 17_500,
-                cost_usd: Some(0.1),
+                cost_usd: None,
                 provider_usage: serde_json::Value::Null,
             },
         });
@@ -848,10 +926,11 @@ mod tests {
     fn context_snapshot_updates_footer_stats() {
         let mut state = AppState::new();
 
-        state.apply_agent_event(AgentEvent::ContextSnapshot(ContextSnapshot {
+        state.apply_session_event(SessionEvent::ContextSnapshot(ContextSnapshot {
             turn: 2,
             message_count: 11,
             token_estimate: 15_700,
+            context_window: 200_000,
             tool_result_chars: 49_800,
             tool_result_budget: 50_000,
             compression_level: "off".to_string(),
@@ -860,6 +939,7 @@ mod tests {
 
         assert_eq!(state.stats.context_token_estimate, 15_700);
         assert_eq!(state.stats.context_message_count, 11);
+        assert_eq!(state.stats.context_window, 200_000);
         assert_eq!(state.stats.tool_result_chars, 49_800);
         assert_eq!(state.stats.tool_result_budget, 50_000);
         assert_eq!(state.stats.compression_level, "off");
@@ -870,7 +950,7 @@ mod tests {
         let mut state = AppState::new();
 
         state.push_text_delta("answer before compaction");
-        state.apply_agent_event(AgentEvent::ContextCompactionStarted(
+        state.apply_session_event(SessionEvent::ContextCompactionStarted(
             ContextCompactionStart {
                 turn: 2,
                 tokens_before: 233_509,
@@ -882,7 +962,7 @@ mod tests {
         assert!(state.view.compacting_context);
         assert_eq!(state.view.status, "Compacting context");
 
-        state.apply_agent_event(AgentEvent::ContextCompactionFinished(
+        state.apply_session_event(SessionEvent::ContextCompactionFinished(
             ContextCompactionResult {
                 turn: 2,
                 tokens_before: 233_509,
@@ -933,12 +1013,15 @@ mod tests {
             "tool-1",
             "Read",
             &serde_json::json!({ "file_path": "src/main.rs" }),
+            ToolPresentation::default(),
         );
         state.finish_tool(
             "tool-1",
             "OtherName",
             "done",
             false,
+            &serde_json::Value::Null,
+            ToolPresentation::default(),
             Some(Duration::from_millis(12)),
         );
 
@@ -950,6 +1033,76 @@ mod tests {
     }
 
     #[test]
+    fn tool_result_compaction_attaches_to_streaming_tool_by_id() {
+        let mut state = AppState::new();
+        state.start_tool(
+            "tool-1",
+            "Read",
+            &serde_json::json!({ "file_path": "src/main.rs" }),
+            ToolPresentation::default(),
+        );
+
+        state.apply_session_event(SessionEvent::ToolResultCompacted(
+            ToolResultCompaction::new(
+                cersei::events::ToolResultCompactionStage::PreContextCap,
+                "Read",
+                12_000,
+                1_200,
+                "generic-line-cap",
+                "file_read",
+            )
+            .with_tool_call_id("tool-1"),
+        ));
+
+        let tool = tool_part(&state.transcript.streaming_parts[0]);
+        assert_eq!(tool.model_compactions.len(), 1);
+        assert_eq!(
+            tool.model_compactions[0].tool_call_id.as_deref(),
+            Some("tool-1")
+        );
+    }
+
+    #[test]
+    fn tool_result_compaction_attaches_to_committed_tool_by_id() {
+        let mut state = AppState::new();
+        state.start_tool(
+            "tool-1",
+            "Read",
+            &serde_json::json!({ "file_path": "src/main.rs" }),
+            ToolPresentation::default(),
+        );
+        state.finish_tool(
+            "tool-1",
+            "Read",
+            "1  fn main() {}",
+            false,
+            &serde_json::Value::Null,
+            ToolPresentation::default(),
+            None,
+        );
+        state.commit_assistant();
+
+        state.apply_session_event(SessionEvent::ToolResultCompacted(
+            ToolResultCompaction::new(
+                cersei::events::ToolResultCompactionStage::Budget,
+                "Read",
+                12_000,
+                1_200,
+                "structured-budget-profile",
+                "file_read",
+            )
+            .with_tool_call_id("tool-1"),
+        ));
+
+        let tool = tool_part(&state.transcript.turns[0].parts[0]);
+        assert_eq!(tool.model_compactions.len(), 1);
+        assert_eq!(
+            tool.model_compactions[0].stage,
+            cersei::events::ToolResultCompactionStage::Budget
+        );
+    }
+
+    #[test]
     fn streaming_parts_preserve_text_tool_text_order() {
         let mut state = AppState::new();
 
@@ -958,8 +1111,17 @@ mod tests {
             "tool-1",
             "Bash",
             &serde_json::json!({ "command": "echo ok" }),
+            ToolPresentation::default(),
         );
-        state.finish_tool("tool-1", "Bash", "ok", false, None);
+        state.finish_tool(
+            "tool-1",
+            "Bash",
+            "ok",
+            false,
+            &serde_json::Value::Null,
+            ToolPresentation::default(),
+            None,
+        );
         state.push_text_delta("after");
         state.commit_assistant();
 

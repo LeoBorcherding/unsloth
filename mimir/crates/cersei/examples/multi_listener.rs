@@ -9,7 +9,7 @@
 //! ANTHROPIC_API_KEY=sk-ant-... cargo run --example multi_listener
 //! ```
 
-use cersei::events::AgentEvent;
+use cersei::events::SessionEvent;
 use cersei::prelude::*;
 use cersei::reporters::{AgentMetrics, CollectorReporter, ConsoleReporter, MetricsReporter};
 use std::sync::Arc;
@@ -59,16 +59,16 @@ async fn main() -> anyhow::Result<()> {
             let mut last_cost = 0.0f64;
             while let Ok(event) = rx.recv().await {
                 match &event {
-                    AgentEvent::ToolStart { name, .. } => {
+                    SessionEvent::ToolStarted { name, .. } => {
                         tool_count += 1;
                         eprintln!("\x1b[35m[dashboard] [{tool_count}] → {name}\x1b[0m");
                     }
-                    AgentEvent::CostUpdate {
+                    SessionEvent::CumulativeUsage {
                         cumulative_cost, ..
                     } => {
                         last_cost = *cumulative_cost;
                     }
-                    AgentEvent::TurnComplete { turn, .. } => {
+                    SessionEvent::TurnComplete { turn, .. } => {
                         eprintln!(
                             "\x1b[35m[dashboard] turn {turn} done — ${last_cost:.4} total\x1b[0m"
                         );

@@ -1,6 +1,6 @@
 //! `SubmitPlan` tool: structured implementation plan proposal.
 
-use crate::{PermissionLevel, Tool, ToolContext, ToolResult, ToolUseScope};
+use crate::{PermissionLevel, Tool, ToolContext, ToolResult, ToolResultSignal, ToolUseScope};
 use async_trait::async_trait;
 use cersei_types::{PlanDeliveryStage, PlanProposal, PlanTab};
 use serde::{Deserialize, Serialize};
@@ -8,6 +8,7 @@ use serde_json::Value;
 
 /// Model-facing `SubmitPlan` input.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SubmitPlanInput {
     pub name: String,
     #[serde(rename = "proposal")]
@@ -96,13 +97,16 @@ stages to make implementation reviewable."
         if let Err(error) = validate_plan(&plan) {
             return ToolResult::error(error.clone()).with_metadata(error_details(&error));
         }
-        ToolResult::success(format!(
+        let content = format!(
             "Plan submitted: {}\nTabs: {}\nDelivery stages: {}",
             plan.name,
             plan.tabs.len(),
             plan.delivery_steps.len(),
-        ))
-        .with_metadata(plan_details(&plan))
+        );
+        let details = plan_details(&plan);
+        ToolResult::success(content)
+            .with_metadata(details)
+            .with_signal(ToolResultSignal::PlanSubmitted(plan))
     }
 }
 
@@ -116,22 +120,13 @@ impl From<SubmitPlanInput> for PlanProposal {
     }
 }
 
-fn normalize_plan(mut plan: PlanProposal) -> PlanProposal {
-    plan.name = plan.name.trim().to_string();
-    for tab in &mut plan.tabs {
-        tab.title = tab.title.trim().to_string();
-        tab.body = tab.body.trim().to_string();
-    }
-    for stage in &mut plan.delivery_steps {
-        stage.title = stage.title.trim().to_string();
-        stage.body = stage.body.trim().to_string();
-    }
-    plan
+fn normalize_plan(plan: PlanProposal) -> PlanProposal {
+    plan.normalized()
 }
 
 fn validate_plan(plan: &PlanProposal) -> std::result::Result<(), String> {
-    if plan.name.is_empty() {
-        return Err("SubmitPlan requires a non-empty name".to_string());
+    if !has_reviewable_text(&plan.name) {
+        return Err("SubmitPlan requires a name with letters or numbers".to_string());
     }
     if plan.tabs.is_empty() {
         return Err("SubmitPlan requires at least one proposal tab".to_string());
@@ -141,19 +136,27 @@ fn validate_plan(plan: &PlanProposal) -> std::result::Result<(), String> {
     }
 
     for tab in &plan.tabs {
-        if tab.title.is_empty() || tab.body.is_empty() {
-            return Err("SubmitPlan proposal tabs require non-empty title and body".to_string());
+        if !has_reviewable_text(&tab.title) || !has_reviewable_text(&tab.body) {
+            return Err(
+                "SubmitPlan proposal tabs require title and body text with letters or numbers"
+                    .to_string(),
+            );
         }
     }
     for stage in &plan.delivery_steps {
-        if stage.title.is_empty() || stage.body.is_empty() {
+        if !has_reviewable_text(&stage.title) || !has_reviewable_text(&stage.body) {
             return Err(
-                "SubmitPlan delivery_plan stages require non-empty title and body".to_string(),
+                "SubmitPlan delivery_plan stages require title and body text with letters or numbers"
+                    .to_string(),
             );
         }
     }
 
     Ok(())
+}
+
+fn has_reviewable_text(value: &str) -> bool {
+    value.chars().any(char::is_alphanumeric)
 }
 
 fn plan_details(plan: &PlanProposal) -> Value {
@@ -233,6 +236,55 @@ mod tests {
         assert!(metadata["plan"].get("delivery_plan").is_none());
         assert_eq!(metadata["proposal_tabs"], 3);
         assert_eq!(metadata["delivery_stages"], 2);
+    }
+
+    #[tokio::test]
+    async fn submit_plan_normalizes_numbered_and_checkbox_titles() {
+        let tool = SubmitPlanTool;
+        let mut input = valid_plan_json(" Structured plan ");
+        input["proposal"][0]["title"] = serde_json::json!("- [x] 1. Requirements");
+        input["delivery_plan"][0]["title"] = serde_json::json!("(2) Tool contract");
+
+        let result = tool.execute(input, &test_ctx()).await;
+
+        assert!(!result.is_error);
+        let metadata = result
+            .metadata
+            .expect("submit plan should include metadata");
+        assert_eq!(metadata["plan"]["name"], "Structured plan");
+        assert_eq!(metadata["plan"]["tabs"][0]["title"], "Requirements");
+        assert_eq!(
+            metadata["plan"]["delivery_steps"][0]["title"],
+            "Tool contract"
+        );
+    }
+
+    #[tokio::test]
+    async fn submit_plan_rejects_unknown_input_fields() {
+        let tool = SubmitPlanTool;
+        let mut input = valid_plan_json("Structured plan");
+        input["tabs"] = serde_json::json!([]);
+
+        let result = tool.execute(input, &test_ctx()).await;
+
+        assert!(result.is_error);
+        assert!(result.content.contains("Invalid SubmitPlan input"));
+    }
+
+    #[tokio::test]
+    async fn submit_plan_rejects_punctuation_only_entries() {
+        let tool = SubmitPlanTool;
+        let mut input = valid_plan_json("Structured plan");
+        input["proposal"][0]["title"] = serde_json::json!("---");
+
+        let result = tool.execute(input, &test_ctx()).await;
+
+        assert!(result.is_error);
+        assert!(
+            result
+                .content
+                .contains("proposal tabs require title and body text")
+        );
     }
 
     #[tokio::test]

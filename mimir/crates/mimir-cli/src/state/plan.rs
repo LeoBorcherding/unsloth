@@ -1,3 +1,5 @@
+use std::time::SystemTime;
+
 use crate::plan::PlanDocument;
 
 use super::scroll::TranscriptScroll;
@@ -12,16 +14,41 @@ pub enum InputMode {
 
 #[derive(Debug, Clone)]
 pub struct PlanState {
-    pub document: Option<PlanDocument>,
-    pub view_open: bool,
-    pub selected_tab: usize,
+    document: Option<PlanDocument>,
+    view_open: bool,
+    selected_tab: usize,
     scroll: TranscriptScroll,
-    pub action: Option<PlanActionChooser>,
+    live: PlanLiveState,
+    artifact: Option<PlanArtifactState>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum PlanLiveState {
+    #[default]
+    Idle,
+    Planning,
+    SubmitPending,
+    ReviewPending {
+        chooser: PlanActionChooser,
+    },
+    Accepted {
+        action: PlanAction,
+    },
+    Refining,
+    Implementing {
+        clear_context: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanArtifactState {
+    slug: String,
+    modified: Option<SystemTime>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlanActionChooser {
-    pub selected: usize,
+    selected: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,9 +59,9 @@ pub enum PlanAction {
 }
 
 const PLAN_ACTIONS: &[PlanAction] = &[
+    PlanAction::StayInPlan,
     PlanAction::Implement,
     PlanAction::ClearContextAndImplement,
-    PlanAction::StayInPlan,
 ];
 
 impl PlanState {
@@ -44,12 +71,106 @@ impl PlanState {
             view_open: false,
             selected_tab: 0,
             scroll: TranscriptScroll::new(),
-            action: None,
+            live: PlanLiveState::Idle,
+            artifact: None,
         }
+    }
+
+    pub const fn live_state(&self) -> &PlanLiveState {
+        &self.live
+    }
+
+    pub fn begin_planning(&mut self) {
+        self.live = PlanLiveState::Planning;
+    }
+
+    pub fn finish_planning(&mut self) {
+        self.live = PlanLiveState::Idle;
+    }
+
+    pub fn mark_submit_pending(&mut self) {
+        self.live = PlanLiveState::SubmitPending;
+    }
+
+    pub fn mark_refining(&mut self) {
+        self.live = PlanLiveState::Refining;
+    }
+
+    pub fn mark_accepted(&mut self, action: PlanAction) {
+        self.live = PlanLiveState::Accepted { action };
+    }
+
+    pub fn mark_implementing(&mut self, clear_context: bool) {
+        self.live = PlanLiveState::Implementing { clear_context };
+    }
+
+    pub fn review_submitted_plan(&mut self, document: PlanDocument) {
+        self.set_document(document);
+        self.open_view();
+        self.live = PlanLiveState::ReviewPending {
+            chooser: PlanActionChooser::new(),
+        };
+    }
+
+    pub fn review_is_pending(&self) -> bool {
+        matches!(self.live, PlanLiveState::ReviewPending { .. })
+    }
+
+    pub fn review_action(&self) -> Option<&PlanActionChooser> {
+        match &self.live {
+            PlanLiveState::ReviewPending { chooser } => Some(chooser),
+            _ => None,
+        }
+    }
+
+    pub fn review_action_mut(&mut self) -> Option<&mut PlanActionChooser> {
+        match &mut self.live {
+            PlanLiveState::ReviewPending { chooser } => Some(chooser),
+            _ => None,
+        }
+    }
+
+    pub fn selected_review_action(&self) -> Option<PlanAction> {
+        self.review_action().map(PlanActionChooser::selected_action)
+    }
+
+    pub fn document(&self) -> Option<&PlanDocument> {
+        self.document.as_ref()
     }
 
     pub fn has_document(&self) -> bool {
         self.document.is_some()
+    }
+
+    pub const fn is_view_open(&self) -> bool {
+        self.view_open
+    }
+
+    pub const fn selected_tab(&self) -> usize {
+        self.selected_tab
+    }
+
+    pub fn artifact_slug(&self) -> Option<&str> {
+        self.artifact
+            .as_ref()
+            .map(|artifact| artifact.slug.as_str())
+    }
+
+    pub fn artifact_modified(&self) -> Option<SystemTime> {
+        self.artifact
+            .as_ref()
+            .and_then(|artifact| artifact.modified)
+    }
+
+    pub fn track_artifact(&mut self, slug: impl Into<String>, modified: Option<SystemTime>) {
+        self.artifact = Some(PlanArtifactState {
+            slug: slug.into(),
+            modified,
+        });
+    }
+
+    pub fn clear_artifact(&mut self) {
+        self.artifact = None;
     }
 
     pub fn set_document(&mut self, document: PlanDocument) {
@@ -63,7 +184,8 @@ impl PlanState {
         self.view_open = false;
         self.selected_tab = 0;
         self.scroll.scroll_to_top();
-        self.close_actions();
+        self.live = PlanLiveState::Idle;
+        self.clear_artifact();
     }
 
     pub fn open_view(&mut self) {
@@ -145,14 +267,6 @@ impl PlanState {
         self.scroll.scroll_to_bottom();
     }
 
-    pub fn show_actions(&mut self) {
-        self.action = Some(PlanActionChooser::new());
-    }
-
-    pub fn close_actions(&mut self) {
-        self.action = None;
-    }
-
     fn max_tab_index(&self) -> usize {
         self.tab_count().saturating_sub(1)
     }
@@ -174,6 +288,10 @@ impl PlanActionChooser {
             .get(self.selected)
             .copied()
             .unwrap_or(PlanAction::StayInPlan)
+    }
+
+    pub const fn selected_index(&self) -> usize {
+        self.selected
     }
 
     pub fn select_next(&mut self) {
@@ -204,7 +322,7 @@ impl PlanAction {
         match self {
             Self::Implement => "Yes, implement this plan",
             Self::ClearContextAndImplement => "Yes, clear context and implement",
-            Self::StayInPlan => "No, stay in Plan mode",
+            Self::StayInPlan => "Revise plan",
         }
     }
 }
@@ -226,18 +344,59 @@ mod tests {
         ));
 
         state.select_previous_tab();
-        assert_eq!(state.selected_tab, 1);
+        assert_eq!(state.selected_tab(), 1);
 
         state.select_next_tab();
-        assert_eq!(state.selected_tab, 0);
+        assert_eq!(state.selected_tab(), 0);
     }
 
     #[test]
-    fn chooser_defaults_to_implement_and_wraps() {
+    fn chooser_defaults_to_refinement_and_wraps() {
         let mut chooser = PlanActionChooser::new();
 
-        assert_eq!(chooser.selected_action(), PlanAction::Implement);
-        chooser.select_previous();
         assert_eq!(chooser.selected_action(), PlanAction::StayInPlan);
+        chooser.select_previous();
+        assert_eq!(
+            chooser.selected_action(),
+            PlanAction::ClearContextAndImplement
+        );
+    }
+
+    #[test]
+    fn submitted_plan_moves_to_review_pending() {
+        let mut state = PlanState::new();
+
+        state.review_submitted_plan(PlanDocument::new(
+            "session-a".to_string(),
+            "plan".to_string(),
+            PathBuf::from("plan.md"),
+            "# One\nA".to_string(),
+        ));
+
+        assert!(state.is_view_open());
+        assert!(state.review_is_pending());
+        assert_eq!(state.selected_review_action(), Some(PlanAction::StayInPlan));
+    }
+
+    #[test]
+    fn review_transitions_track_acceptance_and_refinement() {
+        let mut state = PlanState::new();
+        state.review_submitted_plan(PlanDocument::new(
+            "session-a".to_string(),
+            "plan".to_string(),
+            PathBuf::from("plan.md"),
+            "# One\nA".to_string(),
+        ));
+
+        state.mark_accepted(PlanAction::ClearContextAndImplement);
+        assert!(matches!(
+            state.live_state(),
+            PlanLiveState::Accepted {
+                action: PlanAction::ClearContextAndImplement
+            }
+        ));
+
+        state.mark_refining();
+        assert!(matches!(state.live_state(), PlanLiveState::Refining));
     }
 }

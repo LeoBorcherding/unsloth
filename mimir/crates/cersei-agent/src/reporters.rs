@@ -8,13 +8,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::AgentOutput;
-use crate::events::AgentEvent;
+use crate::events::SessionEvent;
 
 // ─── Reporter trait ──────────────────────────────────────────────────────────
 
 #[async_trait]
 pub trait Reporter: Send + Sync {
-    async fn on_event(&self, event: &AgentEvent);
+    async fn on_event(&self, event: &SessionEvent);
 
     async fn on_complete(&self, _output: &AgentOutput) {}
 
@@ -30,18 +30,18 @@ pub struct ConsoleReporter {
 
 #[async_trait]
 impl Reporter for ConsoleReporter {
-    async fn on_event(&self, event: &AgentEvent) {
+    async fn on_event(&self, event: &SessionEvent) {
         match event {
-            AgentEvent::TextDelta(text) => {
+            SessionEvent::TextDelta(text) => {
                 print!("{}", text);
                 let _ = std::io::stdout().flush();
             }
-            AgentEvent::ToolStart { name, .. } => {
+            SessionEvent::ToolStarted { name, .. } => {
                 if self.verbose {
                     eprintln!("[tool] Running {}...", name);
                 }
             }
-            AgentEvent::ToolEnd {
+            SessionEvent::ToolFinished {
                 name,
                 is_error,
                 duration,
@@ -57,7 +57,7 @@ impl Reporter for ConsoleReporter {
                     );
                 }
             }
-            AgentEvent::TurnComplete { turn, usage, .. } => {
+            SessionEvent::TurnComplete { turn, usage, .. } => {
                 if self.verbose {
                     eprintln!(
                         "[turn {}] {} in / {} out tokens",
@@ -65,7 +65,7 @@ impl Reporter for ConsoleReporter {
                     );
                 }
             }
-            AgentEvent::Error(e) => {
+            SessionEvent::Error(e) => {
                 eprintln!("[error] {}", e);
             }
             _ => {}
@@ -100,7 +100,7 @@ impl<W: Write + Send + Sync> JsonReporter<W> {
 
 #[async_trait]
 impl<W: Write + Send + Sync + 'static> Reporter for JsonReporter<W> {
-    async fn on_event(&self, event: &AgentEvent) {
+    async fn on_event(&self, event: &SessionEvent) {
         let json = serde_json::json!({
             "type": format!("{:?}", std::mem::discriminant(event)),
             "timestamp": chrono::Utc::now().to_rfc3339(),
@@ -117,7 +117,7 @@ impl<W: Write + Send + Sync + 'static> Reporter for JsonReporter<W> {
 
 /// Collects events into a Vec for post-hoc analysis.
 pub struct CollectorReporter {
-    events: Arc<parking_lot::Mutex<Vec<AgentEvent>>>,
+    events: Arc<parking_lot::Mutex<Vec<SessionEvent>>>,
 }
 
 impl CollectorReporter {
@@ -127,7 +127,7 @@ impl CollectorReporter {
         }
     }
 
-    pub fn events(&self) -> Vec<AgentEvent> {
+    pub fn events(&self) -> Vec<SessionEvent> {
         self.events.lock().clone()
     }
 }
@@ -140,7 +140,7 @@ impl Default for CollectorReporter {
 
 #[async_trait]
 impl Reporter for CollectorReporter {
-    async fn on_event(&self, event: &AgentEvent) {
+    async fn on_event(&self, event: &SessionEvent) {
         self.events.lock().push(event.clone());
     }
 }
@@ -180,10 +180,10 @@ pub struct AgentMetrics {
 
 #[async_trait]
 impl Reporter for MetricsReporter {
-    async fn on_event(&self, event: &AgentEvent) {
+    async fn on_event(&self, event: &SessionEvent) {
         let mut metrics = self.metrics.lock();
         match event {
-            AgentEvent::TurnComplete { usage, .. } => {
+            SessionEvent::TurnComplete { usage, .. } => {
                 metrics.total_turns += 1;
                 metrics.total_input_tokens += usage.input_tokens;
                 metrics.total_output_tokens += usage.output_tokens;
@@ -191,7 +191,7 @@ impl Reporter for MetricsReporter {
                     metrics.total_cost_usd += cost;
                 }
             }
-            AgentEvent::ToolEnd { name, .. } => {
+            SessionEvent::ToolFinished { name, .. } => {
                 metrics.total_tool_calls += 1;
                 *metrics.tool_call_histogram.entry(name.clone()).or_default() += 1;
             }

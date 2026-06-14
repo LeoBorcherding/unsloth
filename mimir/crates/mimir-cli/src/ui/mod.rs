@@ -102,7 +102,7 @@ pub(crate) fn prepare_app_view(
     );
     app.state.view.messages_area = Some(areas.messages);
 
-    let content = if app.state.plan.view_open {
+    let content = if app.state.plan.is_view_open() {
         PreparedContent::Plan(prepare_plan_view(app, areas.messages))
     } else {
         let messages = transcript_lines(app, areas.messages.width, transcript_cache);
@@ -154,7 +154,7 @@ fn prepare_app_view_readonly(
         app.state.view.is_streaming,
     );
 
-    let content = if app.state.plan.view_open {
+    let content = if app.state.plan.is_view_open() {
         PreparedContent::Plan(prepare_plan_view_readonly(app, areas.messages))
     } else {
         let messages = transcript_lines(app, areas.messages.width, transcript_cache);
@@ -204,7 +204,7 @@ fn render_optional_working_status(app: &App, area: Option<Rect>, buf: &mut Buffe
 }
 
 fn todo_height(app: &App) -> u16 {
-    if app.state.plan.view_open {
+    if app.state.plan.is_view_open() {
         0
     } else {
         app.state.todos.visible_height(MAX_TODO_HEIGHT)
@@ -277,8 +277,8 @@ fn app_areas(
 }
 
 fn plan_action_gap_height(app: &App) -> u16 {
-    if app.state.plan.view_open
-        && app.state.plan.action.is_some()
+    if app.state.plan.is_view_open()
+        && app.state.plan.review_is_pending()
         && !app.state.view.is_streaming
         && !app.state.view.overlay.is_open()
     {
@@ -419,14 +419,14 @@ mod tests {
 
         assert_eq!(plan_action_gap_height(&app), 0);
 
-        app.state.plan.set_document(crate::plan::PlanDocument::new(
-            "session-a".to_string(),
-            "ship-feature".to_string(),
-            "plan.md".into(),
-            "# Requirements\nNeed it".to_string(),
-        ));
-        app.state.plan.open_view();
-        app.state.plan.show_actions();
+        app.state
+            .plan
+            .review_submitted_plan(crate::plan::PlanDocument::new(
+                "session-a".to_string(),
+                "ship-feature".to_string(),
+                "plan.md".into(),
+                "# Requirements\nNeed it".to_string(),
+            ));
 
         assert_eq!(plan_action_gap_height(&app), PLAN_ACTION_GAP_HEIGHT);
 

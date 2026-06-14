@@ -30,20 +30,18 @@ pub(super) fn render_working_status_area(app: &App, area: Rect, buf: &mut Buffer
 }
 
 fn footer_line(app: &App, width: u16) -> Line<'static> {
-    let chip = codebase_chip(app.codebase_footer_state());
-    let chip_width = text_width(&chip.text);
+    let right_spans = footer_right_spans(app);
+    let right_width = spans_width(&right_spans);
     let available_left = usize::from(width)
-        .saturating_sub(chip_width)
+        .saturating_sub(right_width)
         .saturating_sub(2);
-    let left = truncate_start(&footer_left(app), available_left);
-    let left_width = text_width(&left);
-    let gap = usize::from(width).saturating_sub(left_width.saturating_add(chip_width));
+    let mut spans = footer_left_spans(app, available_left);
+    let left_width = spans_width(&spans);
+    let gap = usize::from(width).saturating_sub(left_width.saturating_add(right_width));
 
-    Line::from(vec![
-        Span::styled(left, Style::default().fg(MUTED_TEXT)),
-        Span::raw(" ".repeat(gap)),
-        Span::styled(chip.text, chip.style),
-    ])
+    spans.push(Span::raw(" ".repeat(gap)));
+    spans.extend(right_spans);
+    Line::from(spans)
 }
 
 fn working_line(app: &App) -> Line<'static> {
@@ -76,11 +74,85 @@ fn rune_frame(elapsed: Duration) -> &'static str {
     RUNE_FRAMES[index]
 }
 
-fn footer_left(app: &App) -> String {
+fn footer_left_spans(app: &App, max_chars: usize) -> Vec<Span<'static>> {
+    if max_chars == 0 {
+        return Vec::new();
+    }
+
     let cwd = shorten_cwd(app.footer_cwd());
     let model_label = app.footer_model_label();
-    let model = model_label.as_deref().map(model_tail).unwrap_or("no model");
-    format!("{cwd}  {model}")
+    let model = model_label.as_deref().map_or("no model", model_tail);
+    let cwd_width = text_width(&cwd);
+    let model_width = text_width(model);
+    let separator_width = 2;
+
+    if cwd_width + separator_width + model_width <= max_chars {
+        return vec![
+            Span::styled(cwd, Style::default().fg(ACCENT)),
+            Span::styled("  ", Style::default().fg(MUTED_TEXT)),
+            Span::styled(model.to_string(), Style::default().fg(MUTED_TEXT)),
+        ];
+    }
+
+    if cwd_width + separator_width < max_chars {
+        let model_max = max_chars.saturating_sub(cwd_width + separator_width);
+        return vec![
+            Span::styled(cwd, Style::default().fg(ACCENT)),
+            Span::styled("  ", Style::default().fg(MUTED_TEXT)),
+            Span::styled(
+                truncate_end(model, model_max),
+                Style::default().fg(MUTED_TEXT),
+            ),
+        ];
+    }
+
+    vec![Span::styled(
+        truncate_start(&cwd, max_chars),
+        Style::default().fg(ACCENT),
+    )]
+}
+
+fn footer_right_spans(app: &App) -> Vec<Span<'static>> {
+    let chip = codebase_chip(app.codebase_footer_state());
+    let mut spans = Vec::new();
+    if let Some(meter) = active_context_meter(app) {
+        spans.push(Span::styled(meter, Style::default().fg(MUTED_TEXT)));
+        spans.push(Span::styled("  ", Style::default().fg(MUTED_TEXT)));
+    }
+    spans.push(Span::styled(chip.text, chip.style));
+    spans
+}
+
+fn active_context_meter(app: &App) -> Option<String> {
+    let window = app.state.stats.context_window;
+    if window == 0 {
+        return None;
+    }
+    let used = app.state.stats.context_token_estimate;
+    let tenths = (u128::from(used) * 1_000) / u128::from(window);
+    let whole = tenths / 10;
+    let decimal = tenths % 10;
+    Some(format!("{whole}.{decimal}%/{} AC", compact_tokens(window)))
+}
+
+fn compact_tokens(tokens: u64) -> String {
+    if tokens >= 1_000_000 {
+        return compact_decimal(tokens, 1_000_000, "m");
+    }
+    if tokens >= 1_000 {
+        return format!("{}k", tokens / 1_000);
+    }
+    tokens.to_string()
+}
+
+fn compact_decimal(tokens: u64, unit: u64, suffix: &str) -> String {
+    let whole = tokens / unit;
+    let tenth = (tokens % unit) / (unit / 10);
+    if tenth == 0 {
+        format!("{whole}{suffix}")
+    } else {
+        format!("{whole}.{tenth}{suffix}")
+    }
 }
 
 fn shorten_cwd(path: &Path) -> String {
@@ -126,6 +198,13 @@ fn text_width(text: &str) -> usize {
     text.chars().count()
 }
 
+fn spans_width(spans: &[Span<'_>]) -> usize {
+    spans
+        .iter()
+        .map(|span| text_width(span.content.as_ref()))
+        .sum()
+}
+
 fn truncate_start(text: &str, max_chars: usize) -> String {
     if text_width(text) <= max_chars {
         return text.to_string();
@@ -145,6 +224,18 @@ fn truncate_start(text: &str, max_chars: usize) -> String {
     format!("...{suffix}")
 }
 
+fn truncate_end(text: &str, max_chars: usize) -> String {
+    if text_width(text) <= max_chars {
+        return text.to_string();
+    }
+    if max_chars <= 3 {
+        return ".".repeat(max_chars);
+    }
+    let keep = max_chars.saturating_sub(3);
+    let prefix = text.chars().take(keep).collect::<String>();
+    format!("{prefix}...")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -160,12 +251,27 @@ mod tests {
     async fn footer_line_renders_cwd_model_and_codebase_chip() {
         let app = App::new();
 
-        let text = line_text(&footer_line(&app, 120));
+        let line = footer_line(&app, 120);
+        let text = line_text(&line);
 
         assert!(text.contains("no model"));
         assert!(text.contains("[Codebase: Off]"));
         assert!(!text.contains("ctx 0"));
         assert!(!text.contains("session 0"));
+        assert_eq!(line.spans[0].style.fg, Some(ACCENT));
+    }
+
+    #[tokio::test]
+    async fn footer_line_renders_active_context_meter() {
+        let mut app = App::new();
+        app.state.stats.context_token_estimate = 135_456;
+        app.state.stats.context_window = 272_000;
+
+        let line = footer_line(&app, 120);
+        let text = line_text(&line);
+
+        assert!(text.contains("49.8%/272k AC"));
+        assert!(text.contains("[Codebase: Off]"));
     }
 
     #[tokio::test]
@@ -184,12 +290,7 @@ mod tests {
     #[tokio::test]
     async fn compacting_status_line_uses_compaction_copy() {
         let mut app = App::new();
-        app.state
-            .begin_context_compaction(cersei::events::ContextCompactionStart {
-                turn: 1,
-                tokens_before: 100,
-                messages_before: 10,
-            });
+        app.state.begin_context_compaction();
 
         let text = line_text(&working_line(&app));
 

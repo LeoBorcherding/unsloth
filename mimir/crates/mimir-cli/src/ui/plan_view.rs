@@ -75,7 +75,7 @@ pub(crate) fn tab_at(plan: &PlanState, area: Rect, column: u16, row: u16) -> Opt
         return None;
     }
 
-    let document = plan.document.as_ref()?;
+    let document = plan.document()?;
     let relative_x = column.saturating_sub(area.x);
     tab_spans(document.sections.as_slice(), area.width)
         .into_iter()
@@ -128,7 +128,7 @@ fn render_header(app: &App, area: Rect, buf: &mut Buffer) {
         return;
     }
 
-    let title = app.state.plan.document.as_ref().map_or_else(
+    let title = app.state.plan.document().map_or_else(
         || "Plan Mode".to_string(),
         |document| format!("Plan · {}", document.slug),
     );
@@ -165,8 +165,7 @@ fn tab_line(app: &App, width: u16) -> Line<'static> {
     let sections = app
         .state
         .plan
-        .document
-        .as_ref()
+        .document()
         .map_or(&[] as &[PlanSection], |document| {
             document.sections.as_slice()
         });
@@ -180,7 +179,7 @@ fn tab_line(app: &App, width: u16) -> Line<'static> {
     }
 
     for span in tab_spans(sections, width) {
-        let style = if span.index == app.state.plan.selected_tab {
+        let style = if span.index == app.state.plan.selected_tab() {
             Style::default()
                 .fg(TEXT)
                 .bg(HIGHLIGHT_BG)
@@ -224,10 +223,10 @@ fn tab_spans(sections: &[PlanSection], width: u16) -> Vec<TabSpan> {
 }
 
 fn body_lines(app: &App, width: u16) -> Vec<Line<'static>> {
-    let Some(document) = &app.state.plan.document else {
+    let Some(document) = app.state.plan.document() else {
         return markdown::render_markdown(DEFAULT_PLAN_BODY, width);
     };
-    let Some(section) = document.selected_section(app.state.plan.selected_tab) else {
+    let Some(section) = document.selected_section(app.state.plan.selected_tab()) else {
         return Vec::new();
     };
     render_section(section, width)

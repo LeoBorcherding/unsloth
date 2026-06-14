@@ -559,8 +559,17 @@ mod tests {
         reason = "test helper accepts inline json! values for readable fixtures"
     )]
     fn finished_tool(id: &str, name: &str, input: serde_json::Value, output: &str) -> ToolCall {
-        let mut tool = ToolCall::running(id, name, &input);
-        tool.finish(ToolStatus::Done, output, None);
+        let presentation = cersei::tools::ToolPresentation::new(
+            cersei::tools::ToolDisplayKind::for_tool_name(name),
+        );
+        let mut tool = ToolCall::running(id, name, &input, presentation.clone());
+        tool.finish(
+            ToolStatus::Done,
+            output,
+            &serde_json::Value::Null,
+            presentation,
+            None,
+        );
         tool
     }
 
@@ -795,8 +804,17 @@ mod tests {
             "tool-1",
             "Bash",
             &serde_json::json!({ "command": "echo ok" }),
+            cersei::tools::ToolPresentation::default(),
         );
-        app.state.finish_tool("tool-1", "Bash", "ok", false, None);
+        app.state.finish_tool(
+            "tool-1",
+            "Bash",
+            "ok",
+            false,
+            &serde_json::Value::Null,
+            cersei::tools::ToolPresentation::default(),
+            None,
+        );
         app.state.push_text_delta("after");
 
         let rendered = transcript_lines(&app, 80, &mut cache)
@@ -835,9 +853,17 @@ mod tests {
             "tool-1",
             "Bash",
             &serde_json::json!({ "command": "printf" }),
+            cersei::tools::ToolPresentation::default(),
         );
-        app.state
-            .finish_tool("tool-1", "Bash", &output, false, None);
+        app.state.finish_tool(
+            "tool-1",
+            "Bash",
+            &output,
+            false,
+            &serde_json::Value::Null,
+            cersei::tools::ToolPresentation::default(),
+            None,
+        );
         app.state.commit_assistant();
 
         let normal = transcript_lines(&app, 80, &mut cache)

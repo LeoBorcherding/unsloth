@@ -55,7 +55,7 @@ pub(super) fn render_login_overlay(
         LoginStage::ProviderList => render_provider_picker(login, area, buf),
         LoginStage::ProviderApiKey => render_provider_api_key(login, area, cursor_visible, buf),
         LoginStage::CustomCredentials => {
-            render_custom_credentials(login, area, cursor_visible, buf)
+            render_custom_credentials(login, area, cursor_visible, buf);
         }
         LoginStage::Validating => render_login_validating(login, area, buf),
         LoginStage::ModelPicker => render_model_picker(login, area, cursor_visible, buf),
@@ -428,7 +428,7 @@ mod tests {
         assert!(text.contains("configured"));
         assert!(text.contains("Ollama"));
         assert!(text.contains("reachable") || text.contains("unreachable"));
-        assert!(text.contains("/"));
+        assert!(text.contains('/'));
     }
 
     #[test]

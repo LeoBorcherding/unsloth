@@ -43,6 +43,7 @@ impl CompactedToolText {
 
     fn compacted(
         stage: ToolResultCompactionStage,
+        tool_call_id: &str,
         tool_name: &str,
         original: &str,
         content: String,
@@ -50,14 +51,17 @@ impl CompactedToolText {
         profile_kind: &'static str,
     ) -> Self {
         Self {
-            compaction: Some(ToolResultCompaction::new(
-                stage,
-                tool_name,
-                original.len(),
-                content.len(),
-                strategy,
-                profile_kind,
-            )),
+            compaction: Some(
+                ToolResultCompaction::new(
+                    stage,
+                    tool_name,
+                    original.len(),
+                    content.len(),
+                    strategy,
+                    profile_kind,
+                )
+                .with_tool_call_id(tool_call_id),
+            ),
             content,
         }
     }
@@ -116,6 +120,7 @@ pub fn apply_tool_result_budget(
 /// Builds the model-visible text for a freshly completed tool result.
 pub(super) fn cap_tool_result(
     _agent: &Agent,
+    tool_call_id: &str,
     tool_name: &str,
     _tool_input: &serde_json::Value,
     result: &ToolResult,
@@ -124,7 +129,7 @@ pub(super) fn cap_tool_result(
         return CompactedToolText::unchanged(&result.content);
     }
 
-    cap_profiled_text(tool_name, &result.output_profile, &result.content)
+    cap_profiled_text(tool_call_id, tool_name, &result.output_profile, &result.content)
 }
 
 fn protected_source_result_indices(messages: &[Message], truncatable_end: usize) -> HashSet<usize> {
@@ -169,14 +174,17 @@ fn compact_tool_result_for_budget(
         profile_kind,
     );
     tool_result.content = ToolResultContent::Text(replacement);
-    Some(ToolResultCompaction::new(
-        ToolResultCompactionStage::Budget,
-        &tool_result.tool_name,
-        size,
-        replacement_len,
-        strategy,
-        profile_kind,
-    ))
+    Some(
+        ToolResultCompaction::new(
+            ToolResultCompactionStage::Budget,
+            &tool_result.tool_name,
+            size,
+            replacement_len,
+            strategy,
+            profile_kind,
+        )
+        .with_tool_call_id(&tool_result.tool_call_id),
+    )
 }
 
 fn budget_replacement(
@@ -237,6 +245,7 @@ fn tool_result_content_len(content: &ToolResultContent) -> usize {
 }
 
 fn cap_profiled_text(
+    tool_call_id: &str,
     tool_name: &str,
     profile: &ToolOutputProfile,
     content: &str,
@@ -248,6 +257,7 @@ fn cap_profiled_text(
         match structured_cap_choice(tool_name, profile, content, false) {
             StructuredCapChoice::Compact(compacted) => {
                 return pre_context_compacted(
+                    tool_call_id,
                     tool_name,
                     content,
                     compacted,
@@ -260,6 +270,7 @@ fn cap_profiled_text(
         }
 
         return pre_context_compacted(
+            tool_call_id,
             tool_name,
             content,
             generic_line_cap(&lines),
@@ -272,6 +283,7 @@ fn cap_profiled_text(
         match structured_cap_choice(tool_name, profile, content, true) {
             StructuredCapChoice::Compact(compacted) => {
                 return pre_context_compacted(
+                    tool_call_id,
                     tool_name,
                     content,
                     compacted,
@@ -284,6 +296,7 @@ fn cap_profiled_text(
         }
 
         return pre_context_compacted(
+            tool_call_id,
             tool_name,
             content,
             generic_char_cap(content),
@@ -325,6 +338,7 @@ fn structured_cap_choice(
 }
 
 fn pre_context_compacted(
+    tool_call_id: &str,
     tool_name: &str,
     original: &str,
     content: String,
@@ -340,6 +354,7 @@ fn pre_context_compacted(
     );
     CompactedToolText::compacted(
         ToolResultCompactionStage::PreContextCap,
+        tool_call_id,
         tool_name,
         original,
         content,
@@ -522,6 +537,10 @@ mod tests {
             path: "crates/read.rs".to_string(),
             start_line: Some(10),
             end_line: Some(20),
+            total_lines: None,
+            lines_returned: None,
+            requested_offset: None,
+            requested_limit: None,
         }
         .write_to_details(&mut read_details);
         messages.push(Message::tool_result_with_details(
@@ -535,7 +554,7 @@ mod tests {
             messages.push(Message::assistant(format!("recent message {i}")));
         }
 
-        apply_tool_result_budget(&mut messages, 1_000);
+        let compactions = apply_tool_result_budget(&mut messages, 1_000);
 
         let codebase = find_tool_result(&messages, "old_codebase");
         let codebase_text = tool_result_content_text(&codebase.content);
@@ -550,6 +569,11 @@ mod tests {
         let read_text = tool_result_content_text(&read.content);
         assert!(read_text.contains("Read compacted: crates/read.rs:10-20"));
         assert!(read_text.contains("Recovery: use Read"));
+        assert!(
+            compactions
+                .iter()
+                .any(|compaction| compaction.tool_call_id.as_deref() == Some("old_read"))
+        );
     }
 
     #[test]
@@ -586,6 +610,10 @@ mod tests {
             path: "crates/read.rs".to_string(),
             start_line: Some(1),
             end_line: Some(80),
+            total_lines: None,
+            lines_returned: None,
+            requested_offset: None,
+            requested_limit: None,
         }
         .write_to_details(&mut read_details);
         let original_read = "exact source line\n".repeat(200);
@@ -663,13 +691,20 @@ mod tests {
     fn cap_tool_result_truncates_utf8_on_char_boundaries() {
         let content = "é".repeat(12_000);
 
-        let capped = cap_profiled_text("Read", &ToolOutputProfile::Generic, &content);
+        let capped = cap_profiled_text("tool-1", "Read", &ToolOutputProfile::Generic, &content);
 
         assert!(capped.content.contains("chars omitted"));
         assert!(capped.content.is_char_boundary(capped.content.len()));
         assert_eq!(
             capped.compaction.as_ref().map(|event| event.stage),
             Some(ToolResultCompactionStage::PreContextCap)
+        );
+        assert_eq!(
+            capped
+                .compaction
+                .as_ref()
+                .and_then(|event| event.tool_call_id.as_deref()),
+            Some("tool-1")
         );
     }
 
@@ -694,6 +729,7 @@ mod tests {
         });
 
         let capped = cap_profiled_text(
+            "tool-open",
             cersei_tools::tool_names::CODEBASE_OPEN_SYMBOL,
             &profile,
             &content,

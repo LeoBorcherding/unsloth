@@ -1,14 +1,14 @@
-// Mimir adapted part of the plan handoff text under Apache-2.0. See crates/mimir-cli/NOTICE.
-
 mod bash_flow;
 mod codebase_flow;
 pub mod events;
 mod input;
+mod model_flow;
 mod plan_flow;
 mod prompt_flow;
 mod session_flow;
 #[cfg(test)]
 mod tests;
+mod ui_action;
 
 use crate::app::events::{AppEvent, Event, EventHandler};
 use crate::codebase::CodebaseStatus;
@@ -18,6 +18,7 @@ use crate::plan::PlanStore;
 use crate::session::{CerseiSession, SessionConfig};
 use crate::state::{AppState, Overlay};
 use crate::ui::terminal::TerminalHost;
+use cersei::events::SessionEvent;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -27,12 +28,6 @@ const MOUSE_SCROLL_ROWS: u16 = 6;
 const CURSOR_BLINK_TICKS: u8 = 15;
 const QUIT_CONFIRM_STATUS: &str = "Press Ctrl-C again to quit";
 const PLAN_FORMAT_STATUS: &str = "Plan needs SubmitPlan";
-const CLEAR_CONTEXT_PLAN_PREFIX: &str = concat!(
-    "A previous agent produced the plan below to accomplish the user's task. ",
-    "Implement the plan in a fresh context. Treat the plan as the source of ",
-    "user intent, re-read files as needed, and carry the work through ",
-    "implementation and verification."
-);
 
 #[derive(Debug)]
 pub struct App {
@@ -40,8 +35,6 @@ pub struct App {
     pub session: CerseiSession,
     session_config: SessionConfig,
     plan_store: PlanStore,
-    current_plan_slug: Option<String>,
-    structured_plan_submitted_this_turn: bool,
     connected_provider: Option<Connection>,
     provider_api_keys: HashMap<String, String>,
     codebase_status: CodebaseStatus,
@@ -60,8 +53,6 @@ impl App {
             session: CerseiSession::new(),
             plan_store: PlanStore::for_cwd(&session_config.cwd),
             session_config,
-            current_plan_slug: None,
-            structured_plan_submitted_this_turn: false,
             connected_provider: None,
             provider_api_keys: HashMap::new(),
             codebase_status: CodebaseStatus::default(),
@@ -81,8 +72,6 @@ impl App {
             session: CerseiSession::new(),
             plan_store: PlanStore::for_cwd(&session_config.cwd),
             session_config,
-            current_plan_slug: None,
-            structured_plan_submitted_this_turn: false,
             connected_provider: None,
             provider_api_keys: HashMap::new(),
             codebase_status: CodebaseStatus::default(),
@@ -101,8 +90,6 @@ impl App {
             session: CerseiSession::new(),
             plan_store: PlanStore::for_cwd(&session_config.cwd),
             session_config,
-            current_plan_slug: None,
-            structured_plan_submitted_this_turn: false,
             connected_provider: None,
             provider_api_keys: HashMap::new(),
             codebase_status: CodebaseStatus::default(),
@@ -115,9 +102,9 @@ impl App {
     }
 
     pub(super) fn refresh_plan_status(&mut self) {
-        if self.state.plan.action.is_some() {
+        if self.state.plan.review_is_pending() {
             self.state.set_status("Plan review");
-        } else if self.state.plan.view_open {
+        } else if self.state.plan.is_view_open() {
             self.state.set_status("Plan view");
         } else if self.state.is_plan_mode() {
             self.state.set_status("Plan Mode");
@@ -244,24 +231,14 @@ impl App {
         }
     }
 
-    fn handle_agent_event(&mut self, event: Option<cersei::events::AgentEvent>) {
+    fn handle_agent_event(&mut self, event: Option<SessionEvent>) {
         if let Some(event) = event {
-            let completed = matches!(event, cersei::events::AgentEvent::Complete(_));
-            let todo_updated = matches!(
-                &event,
-                cersei::events::AgentEvent::ToolEnd { name, .. }
-                    if name == cersei::tools::tool_names::TODO_WRITE
-            );
-            let submitted_plan = match &event {
-                cersei::events::AgentEvent::PlanSubmitted {
-                    session_id, plan, ..
-                }
-                | cersei::events::AgentEvent::PlanUpdated {
-                    session_id, plan, ..
-                } => Some((session_id.clone(), plan.clone())),
-                _ => None,
-            };
-            self.state.apply_agent_event(event);
+            let completed = event.is_complete();
+            let todo_updated = event.updates_todos();
+            let submitted_plan = event
+                .plan_proposal()
+                .map(|(session_id, plan)| (session_id.to_string(), plan.clone()));
+            self.state.apply_session_event(event);
             if let Some((session_id, plan)) = submitted_plan {
                 self.handle_plan_proposal(&session_id, &plan);
             }
@@ -289,7 +266,8 @@ impl App {
         self.state.set_status("Commands");
     }
 
-    pub const fn tick(&mut self) {
+    pub fn tick(&mut self) {
+        self.poll_current_plan_artifact();
         self.cursor_blink_ticks = self.cursor_blink_ticks.saturating_add(1);
         if self.cursor_blink_ticks >= CURSOR_BLINK_TICKS {
             self.cursor_blink_ticks = 0;
@@ -313,5 +291,5 @@ impl Default for App {
 
 enum StreamingAction {
     Event(Event),
-    Agent(Option<Box<cersei::events::AgentEvent>>),
+    Agent(Option<Box<SessionEvent>>),
 }

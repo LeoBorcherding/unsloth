@@ -1,6 +1,7 @@
 mod codebase;
 mod commands;
 mod login;
+mod model;
 mod sessions;
 mod shell;
 
@@ -25,6 +26,7 @@ pub(super) fn render_overlay(
         }
         Overlay::Codebase(codebase) => codebase::render_codebase_overlay(codebase, area, buf),
         Overlay::Login(login) => login::render_login_overlay(login, area, cursor_visible, buf),
+        Overlay::Model(model) => model::render_model_overlay(model, area, buf),
         Overlay::Sessions(sessions) => {
             sessions::render_sessions_overlay(sessions, area, cursor_visible, buf);
         }

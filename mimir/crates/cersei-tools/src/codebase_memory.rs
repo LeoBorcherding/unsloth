@@ -1072,15 +1072,21 @@ mod tests {
         );
 
         assert!(!result.is_error);
+        assert!(result.content.contains(
+            "find_code results\nquery: \"search provider\"\nmode: bm25\ntotal: 2\nshown: 1"
+        ));
         assert!(
             result
                 .content
-                .contains("find_code: query=\"search provider\"; 2 total bm25 results; showing 1.")
+                .contains("1.\nname: execute_exa_search\nkind: Function\nfile: crates/cersei-tools/src/exa_search.rs:198-271")
         );
+        assert!(result.content.contains(
+            "read: Read file_path=\"crates/cersei-tools/src/exa_search.rs\" offset=197 limit=74"
+        ));
         assert!(
-            result
-                .content
-                .contains("1. execute_exa_search [Function] crates/cersei-tools/src/exa_search.rs:198-271; read: crates/cersei-tools/src/exa_search.rs:198; open: home-alice-code-cersei.")
+            result.content.contains(
+                "open: open_symbol qualified_name=\"home-alice-code-cersei.crates.cersei-tools.src.exa_search.execute_exa_search\""
+            )
         );
         let metadata = result.metadata.expect("metadata should be present");
         assert_eq!(metadata["format"], "codebase_graph_search");
@@ -1125,9 +1131,13 @@ mod tests {
         assert!(
             result
                 .content
-                .contains("1 total semantic results; showing 1")
+                .contains("find_code results\nsemantic_query: [\"formatter anchors\"]\nmode: semantic\ntotal: 1\nshown: 1")
         );
-        assert!(result.content.contains("open: home-alice-code-cersei."));
+        assert!(
+            result
+                .content
+                .contains("open: open_symbol qualified_name=\"home-alice-code-cersei.")
+        );
         assert!(matches!(
             result.output_profile,
             ToolOutputProfile::Retrieval(RetrievalProfile {
@@ -1175,9 +1185,19 @@ mod tests {
         assert!(
             result
                 .content
-                .contains("search_text: pattern=\"anchored path filter\"")
+                .contains("search_text results\npattern: \"anchored path filter\"")
         );
-        assert!(result.content.contains("1. search_request [Function] crates/cersei-tools/src/codebase_memory.rs:846-879; read: crates/cersei-tools/src/codebase_memory.rs:859; open: home-alice-code-cersei."));
+        assert!(result.content.contains(
+            "1.\nname: search_request\nkind: Function\nfile: crates/cersei-tools/src/codebase_memory.rs:846-879"
+        ));
+        assert!(result.content.contains(
+            "read: Read file_path=\"crates/cersei-tools/src/codebase_memory.rs\" offset=858 limit=1"
+        ));
+        assert!(
+            result
+                .content
+                .contains("open: open_symbol qualified_name=\"home-alice-code-cersei.")
+        );
         let metadata = result.metadata.expect("metadata should be present");
         assert_eq!(metadata["format"], "codebase_text_search");
         assert_eq!(metadata["mcp_tool"], SEARCH_CODE_TOOL);
@@ -1218,17 +1238,26 @@ mod tests {
 
         assert!(!result.is_error);
         assert!(
-            result
-                .content
-                .contains("open_symbol: Widget [Class] /repo/src/widget.rs:10-12")
+            result.content.contains(
+                "Opened symbol\nname: Widget\nkind: Class\nfile: /repo/src/widget.rs:10-12"
+            )
         );
-        assert!(result.content.contains("read: /repo/src/widget.rs:10"));
-        assert!(result.content.contains("open: project.src.widget.Widget"));
         assert!(
             result
                 .content
-                .contains("```rust\n  10 | pub struct Widget;\n```")
+                .contains("read: Read file_path=\"/repo/src/widget.rs\" offset=9 limit=3")
         );
+        assert!(
+            result
+                .content
+                .contains("open: open_symbol qualified_name=\"project.src.widget.Widget\"")
+        );
+        assert!(
+            result
+                .content
+                .contains("source:\n  10 | pub struct Widget;\n")
+        );
+        assert!(!result.content.contains("```"));
         assert!(matches!(
             result.output_profile,
             ToolOutputProfile::Retrieval(RetrievalProfile {
@@ -1263,12 +1292,16 @@ mod tests {
 
         assert!(!result.is_error);
         assert!(
+            result.content.contains(
+                "trace_symbol trace\nfunction: build_agent\nmode: calls\ndirection: both"
+            )
+        );
+        assert!(result.content.contains("Callers:\n1.\nname: main\nhop: 1"));
+        assert!(
             result
                 .content
-                .contains("trace_symbol: build_agent (calls, both).")
+                .contains("open: open_symbol qualified_name=\"project.src.main\"")
         );
-        assert!(result.content.contains("Callers:\n1. main (hop 1)"));
-        assert!(result.content.contains("open: project.src.main"));
         let metadata = result.metadata.expect("metadata should be present");
         assert_eq!(metadata["format"], "codebase_trace");
         assert_eq!(metadata["mcp_tool"], TRACE_PATH_TOOL);
