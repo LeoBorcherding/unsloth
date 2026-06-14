@@ -523,6 +523,8 @@ fn uv_runs_tests(args: &[String]) -> bool {
                 let invocation = BashCommandInvocation {
                     name: command.clone(),
                     args: args.iter().skip(2).cloned().collect(),
+                    read_paths: Vec::new(),
+                    output_bound: false,
                 };
                 is_test_invocation(&invocation)
             })

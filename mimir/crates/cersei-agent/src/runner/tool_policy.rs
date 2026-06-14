@@ -133,7 +133,7 @@ fn codebase_mode_denial(request: &PermissionRequest) -> Option<String> {
         .get("command")
         .and_then(serde_json::Value::as_str)?;
 
-    CodebaseShellFallbackPolicy::evaluate(command).denial_message()
+    codebase_shell_fallback_decision(command).denial_message()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -154,23 +154,28 @@ impl ShellFallbackDecision {
     }
 }
 
-struct CodebaseShellFallbackPolicy;
+fn codebase_shell_fallback_decision(command: &str) -> ShellFallbackDecision {
+    let analysis = analyze_command(command);
+    let mut discovery_count = 0;
+    let mut all_discoveries_scoped = true;
+    let mut all_discoveries_self_bounded = true;
 
-impl CodebaseShellFallbackPolicy {
-    fn evaluate(command: &str) -> ShellFallbackDecision {
-        let analysis = analyze_command(command);
-        if !has_discovery_invocation(&analysis)
-            || (has_specific_read_scope(&analysis) && has_output_bound(&analysis))
-        {
-            return ShellFallbackDecision::Allow;
+    for invocation in &analysis.invocations {
+        if is_discovery_invocation(invocation) {
+            discovery_count += 1;
+            all_discoveries_scoped &= has_specific_read_scope(invocation);
+            all_discoveries_self_bounded &= invocation.output_bound;
         }
+    }
 
+    if discovery_count == 0
+        || all_discoveries_scoped
+            && (all_discoveries_self_bounded || discovery_count == 1 && has_output_bound(&analysis))
+    {
+        ShellFallbackDecision::Allow
+    } else {
         ShellFallbackDecision::DenyUnboundedDiscovery
     }
-}
-
-fn has_discovery_invocation(analysis: &BashAnalysis) -> bool {
-    analysis.invocations.iter().any(is_discovery_invocation)
 }
 
 fn is_discovery_invocation(invocation: &BashCommandInvocation) -> bool {
@@ -180,38 +185,18 @@ fn is_discovery_invocation(invocation: &BashCommandInvocation) -> bool {
     ) || invocation.name == "git" && invocation.args.first().is_some_and(|arg| arg == "grep")
 }
 
-fn has_specific_read_scope(analysis: &BashAnalysis) -> bool {
-    analysis.read_paths.iter().any(|path| {
+fn has_specific_read_scope(invocation: &BashCommandInvocation) -> bool {
+    invocation.read_paths.iter().any(|path| {
         let path = path.trim();
         !matches!(path, "" | "." | "./" | "/" | "/*")
     })
 }
 
 fn has_output_bound(analysis: &BashAnalysis) -> bool {
-    analysis.invocations.iter().any(invocation_has_output_bound)
-}
-
-fn invocation_has_output_bound(invocation: &BashCommandInvocation) -> bool {
-    match invocation.name.as_str() {
-        "head" | "tail" => true,
-        "grep" | "rg" | "ag" => search_args_have_output_bound(&invocation.args),
-        "git" if invocation.args.first().is_some_and(|arg| arg == "grep") => {
-            search_args_have_output_bound(&invocation.args[1..])
-        }
-        _ => false,
-    }
-}
-
-fn search_args_have_output_bound(args: &[String]) -> bool {
-    args.iter().any(|arg| {
-        matches!(
-            arg.as_str(),
-            "--count" | "--files-with-matches" | "--max-count" | "-c" | "-l" | "-m"
-        ) || arg.starts_with("--max-count=")
-            || arg.strip_prefix('-').is_some_and(|flags| {
-                !flags.starts_with('-') && flags.chars().any(|flag| matches!(flag, 'c' | 'l' | 'm'))
-            })
-    })
+    analysis
+        .invocations
+        .iter()
+        .any(|invocation| invocation.output_bound)
 }
 
 #[cfg(test)]
@@ -365,9 +350,17 @@ mod tests {
                 "git grep --files-with-matches \"save_directory\" -- studio/backend",
                 false,
             ),
+            (
+                "grep -m 1 \"save_directory\" studio/backend; rg \"other\" studio/backend",
+                true,
+            ),
             ("grep -rn \"save_directory\" studio/backend", true),
             ("git grep \"save_directory\" -- studio/backend", true),
             ("grep -rn \"save_directory\" . | head -40", true),
+            (
+                "head -40 studio/backend/routes/export.py; rg \"save_directory\"",
+                true,
+            ),
             (
                 "ls /home/alice/code/unsloth/studio/backend/core/training/",
                 true,

@@ -39,6 +39,10 @@ pub struct BashCommandInvocation {
     pub name: String,
     /// Parsed command arguments with simple quote trimming applied.
     pub args: Vec<String>,
+    /// File paths that this command invocation reads from.
+    pub read_paths: Vec<String>,
+    /// Whether this invocation bounds its visible output.
+    pub output_bound: bool,
 }
 
 /// Result of analyzing a bash command.
@@ -138,10 +142,17 @@ pub fn analyze_command(source: &str) -> BashAnalysis {
                     && let Ok(cmd_name) = name_node.utf8_text(bytes)
                 {
                     let args = extract_arguments(&node, bytes);
+                    let read_paths = read_paths_for_invocation(cmd_name, &args);
+                    let output_bound = output_bound_for_invocation(cmd_name, &args);
+                    for path in &read_paths {
+                        push_read_path(&mut analysis, path);
+                    }
                     analysis.commands.push(cmd_name.to_string());
                     analysis.invocations.push(BashCommandInvocation {
                         name: cmd_name.to_string(),
                         args: args.clone(),
+                        read_paths,
+                        output_bound,
                     });
                     classify_command(cmd_name, &mut analysis, &args);
                 }
@@ -165,8 +176,6 @@ pub fn analyze_command(source: &str) -> BashAnalysis {
 
 /// Classify a specific command by name.
 fn classify_command(name: &str, analysis: &mut BashAnalysis, args: &[String]) {
-    record_read_paths(name, args, analysis);
-
     match name {
         // ── Forbidden ──
         "sudo" | "doas" | "su" => {
@@ -291,45 +300,70 @@ fn classify_command(name: &str, analysis: &mut BashAnalysis, args: &[String]) {
     }
 }
 
-fn record_read_paths(name: &str, args: &[String], analysis: &mut BashAnalysis) {
+fn read_paths_for_invocation(name: &str, args: &[String]) -> Vec<String> {
+    let mut paths = Vec::new();
     match name {
         "grep" | "rg" | "ag" => {
             for path in search_path_args(args) {
-                push_read_path(analysis, path);
+                push_read_path_candidate(&mut paths, path);
             }
         }
         "git" if args.first().is_some_and(|arg| arg == "grep") => {
             for path in search_path_args(&args[1..]) {
-                push_read_path(analysis, path);
+                push_read_path_candidate(&mut paths, path);
             }
         }
         "find" => {
             if let Some(path) = positional_args(args).first() {
-                push_read_path(analysis, path);
+                push_read_path_candidate(&mut paths, path);
             }
         }
         "fd" => {
             for path in positional_args(args).iter().skip(1) {
-                push_read_path(analysis, path);
+                push_read_path_candidate(&mut paths, path);
             }
         }
         "sed" | "awk" => {
             if let Some(path) = positional_args(args).last() {
-                push_read_path(analysis, path);
+                push_read_path_candidate(&mut paths, path);
             }
         }
         "ls" | "tree" | "cat" | "head" | "tail" | "less" | "more" | "wc" | "file" | "stat"
         | "sort" | "uniq" => {
             for path in positional_args(args) {
-                push_read_path(analysis, path);
+                push_read_path_candidate(&mut paths, path);
             }
         }
         _ => {}
+    }
+    paths
+}
+
+fn output_bound_for_invocation(name: &str, args: &[String]) -> bool {
+    match name {
+        "head" | "tail" => true,
+        "grep" | "rg" | "ag" => search_args_have_output_bound(args),
+        "git" if args.first().is_some_and(|arg| arg == "grep") => {
+            search_args_have_output_bound(&args[1..])
+        }
+        _ => false,
     }
 }
 
 fn search_path_args(args: &[String]) -> Vec<&str> {
     positional_args(args).into_iter().skip(1).collect()
+}
+
+fn search_args_have_output_bound(args: &[String]) -> bool {
+    args.iter().any(|arg| {
+        matches!(
+            arg.as_str(),
+            "--count" | "--files-with-matches" | "--max-count" | "-c" | "-l" | "-m"
+        ) || arg.starts_with("--max-count=")
+            || arg.strip_prefix('-').is_some_and(|flags| {
+                !flags.starts_with('-') && flags.chars().any(|flag| matches!(flag, 'c' | 'l' | 'm'))
+            })
+    })
 }
 
 fn positional_args(args: &[String]) -> Vec<&str> {
@@ -429,9 +463,12 @@ fn short_option_takes_value(option: &str) -> bool {
 }
 
 fn push_read_path(analysis: &mut BashAnalysis, path: &str) {
-    if is_read_path_candidate(path) && !analysis.read_paths.iter().any(|existing| existing == path)
-    {
-        analysis.read_paths.push(path.to_string());
+    push_read_path_candidate(&mut analysis.read_paths, path);
+}
+
+fn push_read_path_candidate(paths: &mut Vec<String>, path: &str) {
+    if is_read_path_candidate(path) && !paths.iter().any(|existing| existing == path) {
+        paths.push(path.to_string());
     }
 }
 
@@ -564,13 +601,25 @@ mod tests {
             a.read_paths
                 .contains(&"crates/cersei/src/lib.rs".to_string())
         );
-        assert!(
-            a.invocations.iter().any(|command| command.name == "head"
-                && command.args.iter().map(String::as_str).eq(["-20"]))
-        );
+        assert!(a.invocations.iter().any(|command| command.name == "head"
+            && command.args.iter().map(String::as_str).eq(["-20"])
+            && command.output_bound));
+        assert!(a.invocations.iter().any(|command| {
+            command.name == "grep"
+                && command
+                    .read_paths
+                    .contains(&"crates/cersei/src/lib.rs".to_string())
+        }));
 
         let a = analyze_command("git grep --files-with-matches needle -- crates/cersei-agent");
         assert!(a.read_paths.contains(&"crates/cersei-agent".to_string()));
+        assert!(a.invocations.iter().any(|command| {
+            command.name == "git"
+                && command
+                    .read_paths
+                    .contains(&"crates/cersei-agent".to_string())
+                && command.output_bound
+        }));
     }
 
     #[test]
