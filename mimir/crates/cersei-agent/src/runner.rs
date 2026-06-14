@@ -1,8 +1,11 @@
 //! Agent runner: the core agentic loop.
 
 mod benchmark;
+mod context_events;
 mod guidance;
 mod history;
+mod model_hooks;
+mod output;
 mod request;
 mod stop;
 mod tool_hooks;
@@ -12,19 +15,25 @@ mod tool_policy;
 mod tool_results;
 mod tools;
 
-use cersei_hooks::{HookAction, HookContext, HookEvent};
-use cersei_provider::{CompletionRequest, CompletionResponse};
-use cersei_types::{CerseiError, Message, Result, Role, StopReason, ToolResultContent, Usage};
+use cersei_provider::CompletionResponse;
+use cersei_types::{CerseiError, Message, Result, StopReason, Usage};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     Agent, AgentOutput, RunInput, ToolCallRecord,
-    events::{AgentControl, ContextSnapshot, SessionEvent, ToolResultStats},
+    events::{AgentControl, SessionEvent},
 };
 
 use self::{
+    context_events::{
+        emit_agent_event, emit_context_snapshot, emit_model_request_start,
+        emit_model_response_start, emit_status, emit_turn_complete, emit_turn_start,
+        record_model_response, request_token_estimate,
+    },
     guidance::GuidanceQueue,
+    model_hooks::{run_post_model_hooks, run_pre_model_hooks, run_turns_elapsed_hooks},
+    output::build_output_and_report,
     stop::{EndTurnContext, StopDecision, StopPolicy, TerminalStopContext},
     tools::ToolExecutionState,
 };
@@ -424,277 +433,6 @@ fn handle_control_messages(
         return Err(CerseiError::Cancelled);
     }
     Ok(())
-}
-
-async fn emit_turn_start(agent: &Agent, event_tx: &mpsc::Sender<SessionEvent>, turn: u32) {
-    let event = SessionEvent::TurnStart { turn };
-    emit_agent_event(agent, event_tx, event).await;
-}
-
-async fn emit_model_request_start(
-    agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
-    turn: u32,
-    message_count: usize,
-    token_estimate: u64,
-) {
-    let event = SessionEvent::ModelRequestStart {
-        turn,
-        message_count,
-        token_estimate,
-    };
-    emit_agent_event(agent, event_tx, event).await;
-}
-
-async fn emit_context_snapshot(
-    agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
-    turn: u32,
-    messages: &[Message],
-    token_estimate: u64,
-    model: &str,
-) {
-    let (tool_result_chars, tool_results_by_tool) = tool_result_stats(messages);
-    let event = SessionEvent::ContextSnapshot(ContextSnapshot {
-        turn,
-        message_count: messages.len(),
-        token_estimate,
-        context_window: agent.provider.context_window(model),
-        tool_result_chars,
-        tool_result_budget: agent.runtime.tool_result_budget,
-        compression_level: "off".to_string(),
-        tool_results_by_tool,
-    });
-    emit_agent_event(agent, event_tx, event).await;
-}
-
-fn request_token_estimate(request: &CompletionRequest) -> u64 {
-    let tool_defs = serde_json::to_string(&request.tools).ok();
-    crate::context_analyzer::analyze_context(
-        request.system.as_deref(),
-        tool_defs.as_deref(),
-        &request.messages,
-    )
-    .total_tokens
-}
-
-fn tool_result_stats(messages: &[Message]) -> (usize, Vec<ToolResultStats>) {
-    let mut total = 0usize;
-    let mut by_tool = std::collections::BTreeMap::<String, ToolResultStats>::new();
-
-    for message in messages {
-        let Message::ToolResult(result) = message else {
-            continue;
-        };
-        let chars = tool_result_chars(&result.content);
-        total = total.saturating_add(chars);
-        let stats = by_tool
-            .entry(result.tool_name.clone())
-            .or_insert_with(|| ToolResultStats {
-                tool_name: result.tool_name.clone(),
-                count: 0,
-                chars: 0,
-            });
-        stats.count = stats.count.saturating_add(1);
-        stats.chars = stats.chars.saturating_add(chars);
-    }
-
-    (total, by_tool.into_values().collect())
-}
-
-fn tool_result_chars(content: &ToolResultContent) -> usize {
-    match content {
-        ToolResultContent::Text(text) => text.len(),
-        ToolResultContent::Blocks(blocks) => blocks
-            .iter()
-            .map(|block| match block {
-                cersei_types::ContentBlock::Text { text } => text.len(),
-                cersei_types::ContentBlock::Image { .. }
-                | cersei_types::ContentBlock::ToolCall { .. }
-                | cersei_types::ContentBlock::Thinking { .. }
-                | cersei_types::ContentBlock::RedactedThinking { .. }
-                | cersei_types::ContentBlock::Document { .. }
-                | cersei_types::ContentBlock::Unknown { .. } => 0,
-            })
-            .sum(),
-    }
-}
-
-async fn emit_model_response_start(
-    agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
-    turn: u32,
-    model: &str,
-) {
-    let event = SessionEvent::ModelResponseStart {
-        turn,
-        model: model.to_string(),
-    };
-    emit_agent_event(agent, event_tx, event).await;
-}
-
-async fn emit_cost_update(
-    agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
-    turn_usage: &Usage,
-    cumulative: &Usage,
-) {
-    let event = SessionEvent::CumulativeUsage {
-        turn_cost: turn_usage.cost_usd.unwrap_or(0.0),
-        cumulative_cost: cumulative.cost_usd.unwrap_or(0.0),
-        input_tokens: cumulative.input_tokens,
-        output_tokens: cumulative.output_tokens,
-    };
-    emit_agent_event(agent, event_tx, event).await;
-}
-
-async fn emit_turn_complete(
-    agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
-    turn: u32,
-    stop_reason: &StopReason,
-    usage: &Usage,
-) {
-    let event = SessionEvent::TurnComplete {
-        turn,
-        stop_reason: stop_reason.clone(),
-        usage: usage.clone(),
-    };
-    emit_agent_event(agent, event_tx, event).await;
-}
-
-async fn emit_status(agent: &Agent, event_tx: &mpsc::Sender<SessionEvent>, status: &str) {
-    let event = SessionEvent::Status(status.to_string());
-    emit_agent_event(agent, event_tx, event).await;
-}
-
-async fn emit_agent_event(
-    agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
-    event: SessionEvent,
-) {
-    let _ = event_tx.send(event.clone()).await;
-    agent.emit(&event);
-}
-
-async fn record_model_response(
-    agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
-    model: &str,
-    response: &CompletionResponse,
-) -> Usage {
-    agent
-        .conversation
-        .cumulative_usage
-        .lock()
-        .merge(&response.usage);
-    agent
-        .runtime
-        .cost_tracker
-        .add_with_model(&response.usage, model);
-
-    let cumulative = agent.conversation.cumulative_usage.lock().clone();
-    emit_cost_update(agent, event_tx, &response.usage, &cumulative).await;
-    crate::conversation::push_message(
-        &mut agent.conversation.messages.lock(),
-        response.message.clone(),
-    );
-    cumulative
-}
-
-async fn build_output_and_report(
-    agent: &Agent,
-    stop_reason: StopReason,
-    turns: u32,
-    tool_calls: Vec<crate::ToolCallRecord>,
-) -> AgentOutput {
-    let last_message = agent
-        .conversation
-        .messages
-        .lock()
-        .iter()
-        .rev()
-        .find(|message| message.role() == Role::Assistant)
-        .cloned()
-        .unwrap_or_else(|| Message::assistant(""));
-
-    let output = AgentOutput {
-        message: last_message,
-        usage: agent.conversation.cumulative_usage.lock().clone(),
-        stop_reason,
-        turns,
-        tool_calls,
-    };
-
-    for reporter in &agent.integrations.reporters {
-        reporter.on_complete(&output).await;
-    }
-
-    output
-}
-
-async fn run_pre_model_hooks(agent: &Agent, turn: u32) -> Result<()> {
-    let hook_ctx = HookContext {
-        event: HookEvent::PreModelTurn,
-        tool_name: None,
-        tool_input: None,
-        tool_result: None,
-        tool_is_error: None,
-        tool_batch: Vec::new(),
-        turn,
-        cumulative_cost_usd: agent
-            .conversation
-            .cumulative_usage
-            .lock()
-            .cost_usd
-            .unwrap_or(0.0),
-        message_count: agent.conversation.messages.lock().len(),
-    };
-    match cersei_hooks::run_hooks(&agent.integrations.hooks, &hook_ctx).await {
-        HookAction::Block(reason) => {
-            Err(CerseiError::Provider(format!("Blocked by hook: {reason}")))
-        }
-        HookAction::Continue | HookAction::ModifyInput(_) => Ok(()),
-    }
-}
-
-async fn run_post_model_hooks(agent: &Agent, turn: u32, cumulative: &Usage) -> Result<()> {
-    let hook_ctx = HookContext {
-        event: HookEvent::PostModelTurn,
-        tool_name: None,
-        tool_input: None,
-        tool_result: None,
-        tool_is_error: None,
-        tool_batch: Vec::new(),
-        turn,
-        cumulative_cost_usd: cumulative.cost_usd.unwrap_or(0.0),
-        message_count: agent.conversation.messages.lock().len(),
-    };
-    match cersei_hooks::run_hooks(&agent.integrations.hooks, &hook_ctx).await {
-        HookAction::Block(reason) => {
-            Err(CerseiError::Provider(format!("Blocked by hook: {reason}")))
-        }
-        HookAction::Continue | HookAction::ModifyInput(_) => Ok(()),
-    }
-}
-
-async fn run_turns_elapsed_hooks(agent: &Agent, turn: u32, cumulative: &Usage) {
-    if turn == 0 || !turn.is_multiple_of(agent.runtime.turns_elapsed_cadence) {
-        return;
-    }
-
-    let cadence_ctx = HookContext {
-        event: HookEvent::TurnsElapsed,
-        tool_name: None,
-        tool_input: None,
-        tool_result: None,
-        tool_is_error: None,
-        tool_batch: Vec::new(),
-        turn,
-        cumulative_cost_usd: cumulative.cost_usd.unwrap_or(0.0),
-        message_count: agent.conversation.messages.lock().len(),
-    };
-    let _ = cersei_hooks::run_hooks(&agent.integrations.hooks, &cadence_ctx).await;
 }
 
 #[cfg(test)]

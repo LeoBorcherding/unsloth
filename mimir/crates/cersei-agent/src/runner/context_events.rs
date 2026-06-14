@@ -1,0 +1,192 @@
+use std::collections::BTreeMap;
+
+use cersei_provider::{CompletionRequest, CompletionResponse};
+use cersei_types::{Message, StopReason, ToolResultContent, Usage};
+use tokio::sync::mpsc;
+
+use crate::{
+    Agent,
+    events::{ContextSnapshot, SessionEvent, ToolResultStats},
+};
+
+pub(super) async fn emit_turn_start(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    turn: u32,
+) {
+    emit_agent_event(agent, event_tx, SessionEvent::TurnStart { turn }).await;
+}
+
+pub(super) async fn emit_model_request_start(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    turn: u32,
+    message_count: usize,
+    token_estimate: u64,
+) {
+    let event = SessionEvent::ModelRequestStart {
+        turn,
+        message_count,
+        token_estimate,
+    };
+    emit_agent_event(agent, event_tx, event).await;
+}
+
+pub(super) async fn emit_context_snapshot(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    turn: u32,
+    messages: &[Message],
+    token_estimate: u64,
+    model: &str,
+) {
+    let (tool_result_chars, tool_results_by_tool) = tool_result_stats(messages);
+    let event = SessionEvent::ContextSnapshot(ContextSnapshot {
+        turn,
+        message_count: messages.len(),
+        token_estimate,
+        context_window: agent.provider.context_window(model),
+        tool_result_chars,
+        tool_result_budget: agent.runtime.tool_result_budget,
+        compression_level: "off".to_string(),
+        tool_results_by_tool,
+    });
+    emit_agent_event(agent, event_tx, event).await;
+}
+
+pub(super) fn request_token_estimate(request: &CompletionRequest) -> u64 {
+    let tool_defs = serde_json::to_string(&request.tools).ok();
+    crate::context_analyzer::analyze_context(
+        request.system.as_deref(),
+        tool_defs.as_deref(),
+        &request.messages,
+    )
+    .total_tokens
+}
+
+fn tool_result_stats(messages: &[Message]) -> (usize, Vec<ToolResultStats>) {
+    let mut total = 0usize;
+    let mut by_tool = BTreeMap::<String, ToolResultStats>::new();
+
+    for message in messages {
+        let Message::ToolResult(result) = message else {
+            continue;
+        };
+        let chars = tool_result_chars(&result.content);
+        total = total.saturating_add(chars);
+        let stats = by_tool
+            .entry(result.tool_name.clone())
+            .or_insert_with(|| ToolResultStats {
+                tool_name: result.tool_name.clone(),
+                count: 0,
+                chars: 0,
+            });
+        stats.count = stats.count.saturating_add(1);
+        stats.chars = stats.chars.saturating_add(chars);
+    }
+
+    (total, by_tool.into_values().collect())
+}
+
+fn tool_result_chars(content: &ToolResultContent) -> usize {
+    match content {
+        ToolResultContent::Text(text) => text.len(),
+        ToolResultContent::Blocks(blocks) => blocks
+            .iter()
+            .map(|block| match block {
+                cersei_types::ContentBlock::Text { text } => text.len(),
+                cersei_types::ContentBlock::Image { .. }
+                | cersei_types::ContentBlock::ToolCall { .. }
+                | cersei_types::ContentBlock::Thinking { .. }
+                | cersei_types::ContentBlock::RedactedThinking { .. }
+                | cersei_types::ContentBlock::Document { .. }
+                | cersei_types::ContentBlock::Unknown { .. } => 0,
+            })
+            .sum(),
+    }
+}
+
+pub(super) async fn emit_model_response_start(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    turn: u32,
+    model: &str,
+) {
+    let event = SessionEvent::ModelResponseStart {
+        turn,
+        model: model.to_string(),
+    };
+    emit_agent_event(agent, event_tx, event).await;
+}
+
+async fn emit_cost_update(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    turn_usage: &Usage,
+    cumulative: &Usage,
+) {
+    let event = SessionEvent::CumulativeUsage {
+        turn_cost: turn_usage.cost_usd.unwrap_or(0.0),
+        cumulative_cost: cumulative.cost_usd.unwrap_or(0.0),
+        input_tokens: cumulative.input_tokens,
+        output_tokens: cumulative.output_tokens,
+    };
+    emit_agent_event(agent, event_tx, event).await;
+}
+
+pub(super) async fn emit_turn_complete(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    turn: u32,
+    stop_reason: &StopReason,
+    usage: &Usage,
+) {
+    let event = SessionEvent::TurnComplete {
+        turn,
+        stop_reason: stop_reason.clone(),
+        usage: usage.clone(),
+    };
+    emit_agent_event(agent, event_tx, event).await;
+}
+
+pub(super) async fn emit_status(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    status: &str,
+) {
+    emit_agent_event(agent, event_tx, SessionEvent::Status(status.to_string())).await;
+}
+
+pub(super) async fn emit_agent_event(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    event: SessionEvent,
+) {
+    let _ = event_tx.send(event.clone()).await;
+    agent.emit(&event);
+}
+
+pub(super) async fn record_model_response(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    model: &str,
+    response: &CompletionResponse,
+) -> Usage {
+    agent
+        .conversation
+        .cumulative_usage
+        .lock()
+        .merge(&response.usage);
+    agent
+        .runtime
+        .cost_tracker
+        .add_with_model(&response.usage, model);
+
+    let cumulative = agent.conversation.cumulative_usage.lock().clone();
+    emit_cost_update(agent, event_tx, &response.usage, &cumulative).await;
+    crate::conversation::push_message(
+        &mut agent.conversation.messages.lock(),
+        response.message.clone(),
+    );
+    cumulative
+}
