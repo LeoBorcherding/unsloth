@@ -3,6 +3,7 @@ use std::sync::Arc;
 use cersei_tools::{
     Tool, ToolContext,
     permissions::{PermissionDecision, PermissionGrantStore, PermissionPolicy, PermissionRequest},
+    tool_primitives::bash_safety::{BashAnalysis, BashCommandInvocation, analyze_command},
 };
 
 use crate::SessionMode;
@@ -76,9 +77,7 @@ fn permission_level_for_invocation(
             .get("command")
             .and_then(serde_json::Value::as_str)
     {
-        return cersei_tools::tool_primitives::bash_safety::analyze_command(command)
-            .risk
-            .permission_level();
+        return analyze_command(command).risk.permission_level();
     }
 
     tool.permission_level()
@@ -159,9 +158,9 @@ struct CodebaseShellFallbackPolicy;
 
 impl CodebaseShellFallbackPolicy {
     fn evaluate(command: &str) -> ShellFallbackDecision {
-        let command = command.to_ascii_lowercase();
-        if !is_shell_discovery_command(&command)
-            || (is_path_scoped(&command) && is_output_bounded(&command))
+        let analysis = analyze_command(command);
+        if !has_discovery_invocation(&analysis)
+            || (has_specific_read_scope(&analysis) && has_output_bound(&analysis))
         {
             return ShellFallbackDecision::Allow;
         }
@@ -170,49 +169,49 @@ impl CodebaseShellFallbackPolicy {
     }
 }
 
-fn is_shell_discovery_command(command: &str) -> bool {
-    has_any(
-        command,
-        &["rg ", "grep ", "git grep", "find ", "fd ", "ls ", "tree "],
-    )
+fn has_discovery_invocation(analysis: &BashAnalysis) -> bool {
+    analysis.invocations.iter().any(is_discovery_invocation)
 }
 
-fn is_path_scoped(command: &str) -> bool {
-    command.contains('/')
-        || has_any(
-            command,
-            &[
-                " src",
-                " tests",
-                " crates",
-                " studio",
-                " frontend",
-                " backend",
-            ],
-        )
-        || has_any(
-            command,
-            &[".rs", ".py", ".ts", ".tsx", ".js", ".toml", ".json", ".md"],
-        )
+fn is_discovery_invocation(invocation: &BashCommandInvocation) -> bool {
+    matches!(
+        invocation.name.as_str(),
+        "rg" | "grep" | "ag" | "find" | "fd" | "ls" | "tree"
+    ) || invocation.name == "git" && invocation.args.first().is_some_and(|arg| arg == "grep")
 }
 
-fn is_output_bounded(command: &str) -> bool {
-    has_any(
-        command,
-        &[
-            "| head",
-            "| tail",
-            "--max-count",
-            "--count",
-            " -m ",
-            " --files-with-matches",
-            " -l ",
-        ],
-    )
+fn has_specific_read_scope(analysis: &BashAnalysis) -> bool {
+    analysis.read_paths.iter().any(|path| {
+        let path = path.trim();
+        !matches!(path, "" | "." | "./" | "/" | "/*")
+    })
 }
 
-fn has_any(text: &str, needles: &[&str]) -> bool {
-    needles.iter().any(|needle| text.contains(needle))
+fn has_output_bound(analysis: &BashAnalysis) -> bool {
+    analysis.invocations.iter().any(invocation_has_output_bound)
+}
+
+fn invocation_has_output_bound(invocation: &BashCommandInvocation) -> bool {
+    match invocation.name.as_str() {
+        "head" | "tail" => true,
+        "grep" | "rg" | "ag" => search_args_have_output_bound(&invocation.args),
+        "git" if invocation.args.first().is_some_and(|arg| arg == "grep") => {
+            search_args_have_output_bound(&invocation.args[1..])
+        }
+        _ => false,
+    }
+}
+
+fn search_args_have_output_bound(args: &[String]) -> bool {
+    args.iter().any(|arg| {
+        matches!(
+            arg.as_str(),
+            "--count" | "--files-with-matches" | "--max-count" | "-c" | "-l" | "-m"
+        ) || arg.starts_with("--max-count=")
+            || arg.strip_prefix('-').is_some_and(|flags| {
+                !flags.starts_with('-') && flags.chars().any(|flag| matches!(flag, 'c' | 'l' | 'm'))
+            })
+    })
 }
 
 #[cfg(test)]
@@ -361,7 +360,13 @@ mod tests {
                 "grep -n \"save_directory\" studio/backend/routes/export.py | head -40",
                 false,
             ),
+            ("grep -m 20 \"save_directory\" studio/backend", false),
+            (
+                "git grep --files-with-matches \"save_directory\" -- studio/backend",
+                false,
+            ),
             ("grep -rn \"save_directory\" studio/backend", true),
+            ("git grep \"save_directory\" -- studio/backend", true),
             ("grep -rn \"save_directory\" . | head -40", true),
             (
                 "ls /home/alice/code/unsloth/studio/backend/core/training/",

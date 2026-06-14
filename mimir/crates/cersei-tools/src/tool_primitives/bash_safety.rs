@@ -32,6 +32,15 @@ impl BashRiskLevel {
     }
 }
 
+/// Command and arguments detected in a bash input.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BashCommandInvocation {
+    /// Command name as parsed from the shell input.
+    pub name: String,
+    /// Parsed command arguments with simple quote trimming applied.
+    pub args: Vec<String>,
+}
+
 /// Result of analyzing a bash command.
 #[derive(Debug, Clone)]
 pub struct BashAnalysis {
@@ -43,9 +52,12 @@ pub struct BashAnalysis {
     pub write_paths: Vec<String>,
     /// Commands detected in the input.
     pub commands: Vec<String>,
+    /// Commands and parsed arguments detected in the input.
+    pub invocations: Vec<BashCommandInvocation>,
 }
 
 /// Parse a bash command string into a tree-sitter AST.
+#[must_use]
 pub fn parse_bash(source: &str) -> Option<Tree> {
     let mut parser = Parser::new();
     let lang = tree_sitter_bash::LANGUAGE;
@@ -54,6 +66,7 @@ pub fn parse_bash(source: &str) -> Option<Tree> {
 }
 
 /// Analyze a bash command for safety.
+#[must_use]
 pub fn analyze_command(source: &str) -> BashAnalysis {
     let mut analysis = BashAnalysis {
         risk: BashRiskLevel::Safe,
@@ -61,15 +74,13 @@ pub fn analyze_command(source: &str) -> BashAnalysis {
         read_paths: Vec::new(),
         write_paths: Vec::new(),
         commands: Vec::new(),
+        invocations: Vec::new(),
     };
 
-    let tree = match parse_bash(source) {
-        Some(t) => t,
-        None => {
-            analysis.risk = BashRiskLevel::High;
-            analysis.reasons.push("Failed to parse command".into());
-            return analysis;
-        }
+    let Some(tree) = parse_bash(source) else {
+        analysis.risk = BashRiskLevel::High;
+        analysis.reasons.push("Failed to parse command".into());
+        return analysis;
     };
 
     let root = tree.root_node();
@@ -111,10 +122,10 @@ pub fn analyze_command(source: &str) -> BashAnalysis {
                     "file redirection detected",
                 );
                 // Try to extract target path
-                if let Some(dest) = node.child_by_field_name("destination") {
-                    if let Ok(path) = dest.utf8_text(bytes) {
-                        analysis.write_paths.push(path.to_string());
-                    }
+                if let Some(dest) = node.child_by_field_name("destination")
+                    && let Ok(path) = dest.utf8_text(bytes)
+                {
+                    analysis.write_paths.push(path.to_string());
                 }
             }
             // Pipeline: moderate risk (data flows between processes)
@@ -123,11 +134,16 @@ pub fn analyze_command(source: &str) -> BashAnalysis {
             }
             // Extract command names
             "command" => {
-                if let Some(name_node) = node.child_by_field_name("name") {
-                    if let Ok(cmd_name) = name_node.utf8_text(bytes) {
-                        analysis.commands.push(cmd_name.to_string());
-                        classify_command(cmd_name, &mut analysis, &node, bytes);
-                    }
+                if let Some(name_node) = node.child_by_field_name("name")
+                    && let Ok(cmd_name) = name_node.utf8_text(bytes)
+                {
+                    let args = extract_arguments(&node, bytes);
+                    analysis.commands.push(cmd_name.to_string());
+                    analysis.invocations.push(BashCommandInvocation {
+                        name: cmd_name.to_string(),
+                        args: args.clone(),
+                    });
+                    classify_command(cmd_name, &mut analysis, &args);
                 }
             }
             _ => {}
@@ -135,27 +151,22 @@ pub fn analyze_command(source: &str) -> BashAnalysis {
 
         // Push children for traversal
         for i in 0..node.child_count() {
-            if let Some(child) = node.child(i as u32) {
+            let Ok(index) = u32::try_from(i) else {
+                break;
+            };
+            if let Some(child) = node.child(index) {
                 stack.push(child);
             }
         }
-    }
-
-    // If no commands detected, it's likely safe (empty or just comments)
-    if analysis.commands.is_empty() && analysis.risk == BashRiskLevel::Safe {
-        analysis.risk = BashRiskLevel::Safe;
     }
 
     analysis
 }
 
 /// Classify a specific command by name.
-fn classify_command(
-    name: &str,
-    analysis: &mut BashAnalysis,
-    node: &tree_sitter::Node,
-    bytes: &[u8],
-) {
+fn classify_command(name: &str, analysis: &mut BashAnalysis, args: &[String]) {
+    record_read_paths(name, args, analysis);
+
     match name {
         // ── Forbidden ──
         "sudo" | "doas" | "su" => {
@@ -165,7 +176,6 @@ fn classify_command(
         // ── High risk: destructive ──
         "rm" => {
             // Check for -rf or dangerous flags
-            let args = extract_arguments(node, bytes);
             if args
                 .iter()
                 .any(|a| a.contains("rf") || a == "/" || a == "/*")
@@ -178,7 +188,7 @@ fn classify_command(
             } else {
                 raise(analysis, BashRiskLevel::High, "file deletion (rm)");
             }
-            for arg in &args {
+            for arg in args {
                 if !arg.starts_with('-') {
                     analysis.write_paths.push(arg.clone());
                 }
@@ -215,9 +225,9 @@ fn classify_command(
                 BashRiskLevel::Moderate,
                 &format!("file operation ({name})"),
             );
-            for arg in extract_arguments(node, bytes) {
+            for arg in args {
                 if !arg.starts_with('-') {
-                    analysis.write_paths.push(arg);
+                    analysis.write_paths.push(arg.clone());
                 }
             }
         }
@@ -229,8 +239,7 @@ fn classify_command(
             );
         }
         "git" => {
-            let args = extract_arguments(node, bytes);
-            let subcommand = args.first().map(|s| s.as_str()).unwrap_or("");
+            let subcommand = args.first().map_or("", String::as_str);
             match subcommand {
                 "push" | "reset" | "checkout" | "clean" | "rebase" => {
                     raise(analysis, BashRiskLevel::High, &format!("git {subcommand}"));
@@ -248,17 +257,10 @@ fn classify_command(
             }
         }
         "npm" | "yarn" | "pnpm" | "pip" | "cargo" => {
-            let args = extract_arguments(node, bytes);
-            let subcommand = args.first().map(|s| s.as_str()).unwrap_or("");
+            let subcommand = args.first().map_or("", String::as_str);
             match subcommand {
-                "install" | "add" | "remove" | "uninstall" | "publish" => {
-                    raise(
-                        analysis,
-                        BashRiskLevel::Moderate,
-                        &format!("{name} {subcommand}"),
-                    );
-                }
-                "run" | "exec" | "test" | "build" | "check" | "clippy" | "fmt" => {
+                "install" | "add" | "remove" | "uninstall" | "publish" | "run" | "exec"
+                | "test" | "build" | "check" | "clippy" | "fmt" => {
                     raise(
                         analysis,
                         BashRiskLevel::Moderate,
@@ -289,6 +291,154 @@ fn classify_command(
     }
 }
 
+fn record_read_paths(name: &str, args: &[String], analysis: &mut BashAnalysis) {
+    match name {
+        "grep" | "rg" | "ag" => {
+            for path in search_path_args(args) {
+                push_read_path(analysis, path);
+            }
+        }
+        "git" if args.first().is_some_and(|arg| arg == "grep") => {
+            for path in search_path_args(&args[1..]) {
+                push_read_path(analysis, path);
+            }
+        }
+        "find" => {
+            if let Some(path) = positional_args(args).first() {
+                push_read_path(analysis, path);
+            }
+        }
+        "fd" => {
+            for path in positional_args(args).iter().skip(1) {
+                push_read_path(analysis, path);
+            }
+        }
+        "sed" | "awk" => {
+            if let Some(path) = positional_args(args).last() {
+                push_read_path(analysis, path);
+            }
+        }
+        "ls" | "tree" | "cat" | "head" | "tail" | "less" | "more" | "wc" | "file" | "stat"
+        | "sort" | "uniq" => {
+            for path in positional_args(args) {
+                push_read_path(analysis, path);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn search_path_args(args: &[String]) -> Vec<&str> {
+    positional_args(args).into_iter().skip(1).collect()
+}
+
+fn positional_args(args: &[String]) -> Vec<&str> {
+    let mut positional = Vec::new();
+    let mut skip_next = false;
+
+    for (index, arg) in args.iter().enumerate() {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+
+        let Some(classification) = classify_arg(arg) else {
+            positional.push(arg.as_str());
+            continue;
+        };
+
+        match classification {
+            ArgClassification::EndOfOptions => {
+                positional.extend(args.iter().skip(index + 1).map(String::as_str));
+                break;
+            }
+            ArgClassification::Flag => {}
+            ArgClassification::OptionWithValue => {
+                skip_next = !arg.contains('=');
+            }
+        }
+    }
+
+    positional
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ArgClassification {
+    EndOfOptions,
+    Flag,
+    OptionWithValue,
+}
+
+fn classify_arg(arg: &str) -> Option<ArgClassification> {
+    if arg == "--" {
+        return Some(ArgClassification::EndOfOptions);
+    }
+
+    if let Some(long) = arg.strip_prefix("--") {
+        return Some(if long_option_takes_value(long) {
+            ArgClassification::OptionWithValue
+        } else {
+            ArgClassification::Flag
+        });
+    }
+
+    if let Some(short) = arg.strip_prefix('-')
+        && !short.is_empty()
+    {
+        return Some(
+            if long_option_takes_value(short) || short_option_takes_value(short) {
+                ArgClassification::OptionWithValue
+            } else {
+                ArgClassification::Flag
+            },
+        );
+    }
+
+    None
+}
+
+fn long_option_takes_value(option: &str) -> bool {
+    let option = option.split_once('=').map_or(option, |(name, _)| name);
+    matches!(
+        option,
+        "after-context"
+            | "before-context"
+            | "context"
+            | "exclude"
+            | "exclude-dir"
+            | "glob"
+            | "ignore-file"
+            | "include"
+            | "max-count"
+            | "max-depth"
+            | "maxdepth"
+            | "name"
+            | "path"
+            | "regexp"
+            | "type"
+    )
+}
+
+fn short_option_takes_value(option: &str) -> bool {
+    option.chars().any(|flag| {
+        matches!(
+            flag,
+            'A' | 'B' | 'C' | 'D' | 'M' | 'e' | 'f' | 'g' | 'm' | 't'
+        )
+    })
+}
+
+fn push_read_path(analysis: &mut BashAnalysis, path: &str) {
+    if is_read_path_candidate(path) && !analysis.read_paths.iter().any(|existing| existing == path)
+    {
+        analysis.read_paths.push(path.to_string());
+    }
+}
+
+fn is_read_path_candidate(path: &str) -> bool {
+    !path.is_empty() && !path.starts_with('-') && !path.starts_with('$')
+}
+
 /// Extract command arguments from AST.
 fn extract_arguments(node: &tree_sitter::Node, bytes: &[u8]) -> Vec<String> {
     let mut args = Vec::new();
@@ -299,7 +449,7 @@ fn extract_arguments(node: &tree_sitter::Node, bytes: &[u8]) -> Vec<String> {
             "word" | "string" | "raw_string" | "number" | "concatenation" => {
                 if let Ok(text) = child.utf8_text(bytes) {
                     // Skip the command name (first word)
-                    if child.start_byte() > node.child(0).map(|c| c.end_byte()).unwrap_or(0) {
+                    if child.start_byte() > node.child(0).map_or(0, |child| child.end_byte()) {
                         args.push(text.trim_matches(|c| c == '"' || c == '\'').to_string());
                     }
                 }
@@ -320,11 +470,13 @@ fn raise(analysis: &mut BashAnalysis, level: BashRiskLevel, reason: &str) {
 }
 
 /// Quick check: is a command safe to auto-approve?
+#[must_use]
 pub fn is_safe(source: &str) -> bool {
     analyze_command(source).risk <= BashRiskLevel::Safe
 }
 
 /// Quick check: should a command be blocked?
+#[must_use]
 pub fn is_forbidden(source: &str) -> bool {
     analyze_command(source).risk >= BashRiskLevel::Forbidden
 }
@@ -401,6 +553,24 @@ mod tests {
         assert!(a.commands.contains(&"ls".to_string()));
         assert!(a.commands.contains(&"echo".to_string()));
         assert!(a.commands.contains(&"cat".to_string()));
+        assert!(a.invocations.iter().any(|command| command.name == "cat"
+            && command.args.iter().map(String::as_str).eq(["file.txt"])));
+    }
+
+    #[test]
+    fn test_read_path_extraction() {
+        let a = analyze_command("grep -n \"needle\" crates/cersei/src/lib.rs | head -20");
+        assert!(
+            a.read_paths
+                .contains(&"crates/cersei/src/lib.rs".to_string())
+        );
+        assert!(
+            a.invocations.iter().any(|command| command.name == "head"
+                && command.args.iter().map(String::as_str).eq(["-20"]))
+        );
+
+        let a = analyze_command("git grep --files-with-matches needle -- crates/cersei-agent");
+        assert!(a.read_paths.contains(&"crates/cersei-agent".to_string()));
     }
 
     #[test]
