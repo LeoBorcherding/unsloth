@@ -69,7 +69,7 @@ pub async fn run_agent_streaming(
     let tool_cancel = combined_cancellation(agent.runtime.cancel_token.clone(), run_cancel.clone());
     let _active_run = ActiveRunGuard { agent };
     load_context_for_run(agent, &event_tx, &prompt).await?;
-    let mut state = StreamingRunState::new(agent, &input, prompt, tool_cancel);
+    let mut state = StreamingRunState::new(agent, &input, tool_cancel);
 
     loop {
         let Some(turn) =
@@ -103,7 +103,6 @@ pub async fn run_agent_streaming(
 }
 
 struct StreamingRunState {
-    prompt: String,
     guidance: GuidanceQueue,
     tool_state: ToolExecutionState,
     stop_policy: StopPolicy,
@@ -113,19 +112,13 @@ struct StreamingRunState {
 }
 
 impl StreamingRunState {
-    fn new(
-        agent: &Agent,
-        input: &RunInput,
-        prompt: String,
-        tool_cancel: CancellationToken,
-    ) -> Self {
+    fn new(agent: &Agent, input: &RunInput, tool_cancel: CancellationToken) -> Self {
         let mut guidance = GuidanceQueue::new();
         if let Some(plan_intent) = input.plan_intent() {
             guidance.push_plan_intent(plan_intent);
         }
 
         Self {
-            prompt,
             guidance,
             tool_state: ToolExecutionState::new(agent, tool_cancel),
             stop_policy: StopPolicy::new(),
@@ -313,7 +306,6 @@ async fn handle_stop_reason(
                 .stop_policy
                 .handle_end_turn(EndTurnContext {
                     agent,
-                    prompt: &state.prompt,
                     tool_calls: &state.tool_calls,
                     turn,
                     event_tx,

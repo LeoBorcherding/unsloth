@@ -40,7 +40,6 @@ pub(super) struct StopPolicy {
 
 pub(super) struct EndTurnContext<'a> {
     pub(super) agent: &'a Agent,
-    pub(super) prompt: &'a str,
     pub(super) tool_calls: &'a [ToolCallRecord],
     pub(super) turn: u32,
     pub(super) event_tx: &'a mpsc::Sender<SessionEvent>,
@@ -91,7 +90,6 @@ impl StopPolicy {
         if let Some(decision) = self
             .handle_benchmark(
                 context.agent,
-                context.prompt,
                 context.tool_calls,
                 context.event_tx,
                 context.guidance,
@@ -197,15 +195,11 @@ impl StopPolicy {
     async fn handle_benchmark(
         &mut self,
         agent: &Agent,
-        prompt: &str,
         tool_calls: &[ToolCallRecord],
         event_tx: &mpsc::Sender<SessionEvent>,
         guidance: &mut GuidanceQueue,
     ) -> Option<StopDecision> {
-        if !agent.runtime.benchmark_mode
-            || self.benchmark_retries >= BENCHMARK_MAX_RETRIES
-            || !mentions_verification_command(prompt)
-        {
+        if !agent.runtime.benchmark_mode || self.benchmark_retries >= BENCHMARK_MAX_RETRIES {
             return None;
         }
 
@@ -572,18 +566,6 @@ fn command_basename(command: &str) -> &str {
 fn is_verification_tool_call(tool_call: &ToolCallRecord) -> bool {
     BashRun::from_tool_call(tool_call)
         .is_some_and(|run| bash_command_performs_verification(run.command))
-}
-
-fn mentions_verification_command(prompt: &str) -> bool {
-    prompt.contains("test_outputs.py")
-        || prompt.contains("run_tests")
-        || prompt.contains("run-tests")
-        || prompt.contains("pytest")
-        || prompt.contains("verify.py")
-        || prompt.contains("check.py")
-        || prompt.contains("npm test")
-        || prompt.contains("cargo test")
-        || prompt.contains("make test")
 }
 
 pub(super) async fn send_status(
