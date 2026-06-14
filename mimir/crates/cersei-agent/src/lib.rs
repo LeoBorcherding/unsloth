@@ -153,6 +153,7 @@ pub struct ToolCallRecord {
     pub input: serde_json::Value,
     pub result: String,
     pub is_error: bool,
+    pub details: serde_json::Value,
     pub presentation: cersei_tools::ToolPresentation,
     pub duration: Duration,
 }

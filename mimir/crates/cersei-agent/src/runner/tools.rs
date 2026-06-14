@@ -109,6 +109,7 @@ pub(super) async fn execute_tool_calls(
             input: tool_input.clone(),
             result: content.clone(),
             is_error: result.is_error,
+            details: details.clone(),
             presentation: result.presentation_or(ToolDisplayKind::Generic),
             duration,
         });
@@ -163,11 +164,13 @@ pub(super) async fn execute_tool_once(
             input: serde_json::Value::Null,
             result: "Tool execution did not produce a result".to_string(),
             is_error: true,
+            details: serde_json::Value::Null,
             presentation: ToolPresentation::default(),
             duration: Duration::default(),
         };
     };
 
+    let details = result.details();
     let presentation = result.presentation_or(ToolDisplayKind::Generic);
     ToolCallRecord {
         name: tool_name,
@@ -175,6 +178,7 @@ pub(super) async fn execute_tool_once(
         input: tool_input,
         result: result.content,
         is_error: result.is_error,
+        details,
         presentation,
         duration,
     }

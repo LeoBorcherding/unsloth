@@ -123,6 +123,7 @@ mod tests {
             input: serde_json::Value::Null,
             result: String::new(),
             is_error,
+            details: serde_json::Value::Null,
             presentation: cersei_tools::ToolPresentation::new(
                 cersei_tools::ToolDisplayKind::for_tool_name(name),
             ),

@@ -1,5 +1,10 @@
 use tokio::sync::mpsc;
 
+use cersei_tools::{
+    tool_names,
+    tool_primitives::bash_safety::{BashCommandInvocation, analyze_command},
+};
+
 use crate::{Agent, ToolCallRecord, events::SessionEvent};
 
 use super::{guidance::GuidanceQueue, plan_stop::PlanStopState};
@@ -326,94 +331,207 @@ enum BenchmarkVerification {
 }
 
 fn benchmark_check_tests(tool_calls: &[ToolCallRecord]) -> BenchmarkVerification {
-    let test_patterns = [
-        "run-tests",
-        "run_tests",
-        "pytest",
-        "python -m pytest",
-        "bash run-tests.sh",
-        "npm test",
-        "cargo test",
-        "go test",
-        "make test",
-        "jest",
-        "mocha",
-        "unittest",
-    ];
-
-    let mut found_test_run = false;
-    let mut last_test_failed = false;
-    let mut last_test_output = String::new();
-
     for tool_call in tool_calls.iter().rev().take(30) {
-        if tool_call.name != "Bash" && tool_call.name != "bash" {
+        let Some(run) = BashRun::from_tool_call(tool_call) else {
             continue;
+        };
+
+        if !bash_command_runs_tests(run.command) {
+            continue;
+        }
+
+        return if run.failed {
+            BenchmarkVerification::Failed(run.output.to_string())
+        } else {
+            BenchmarkVerification::Passed
+        };
+    }
+
+    BenchmarkVerification::NotRun
+}
+
+struct BashRun<'a> {
+    command: &'a str,
+    output: &'a str,
+    failed: bool,
+}
+
+impl<'a> BashRun<'a> {
+    fn from_tool_call(tool_call: &'a ToolCallRecord) -> Option<Self> {
+        if tool_call.name != tool_names::BASH {
+            return None;
         }
 
         let command = tool_call
-            .input
+            .details
             .get("command")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("");
+            .and_then(serde_json::Value::as_str)?;
+        let timed_out = tool_call
+            .details
+            .get("timedOut")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        let exit_code = tool_call
+            .details
+            .get("exitCode")
+            .and_then(serde_json::Value::as_i64);
+        let failed = timed_out || tool_call.is_error || exit_code.is_some_and(|code| code != 0);
 
-        if !test_patterns
-            .iter()
-            .any(|pattern| command.contains(pattern))
-        {
-            continue;
-        }
-
-        found_test_run = true;
-        last_test_output.clone_from(&tool_call.result);
-        if tool_call.is_error {
-            last_test_failed = true;
-            break;
-        }
-
-        let result_lower = tool_call.result.to_lowercase();
-        let has_pass = result_lower.contains("passed")
-            || result_lower.contains("success")
-            || result_lower.contains("all tests")
-            || result_lower.contains("exit code 0")
-            || tool_call.result.contains("PASSED")
-            || tool_call.result.contains("PASS")
-            || (result_lower.contains(" ok") && !result_lower.contains("not ok"));
-
-        let has_failure = result_lower.contains("failed")
-            || result_lower.contains("failure")
-            || result_lower.contains("traceback")
-            || result_lower.contains("not ok")
-            || result_lower.contains("assertion")
-            || (result_lower.contains("error")
-                && !result_lower.contains("error handling")
-                && !result_lower.contains("error_"));
-
-        last_test_failed = has_failure && !has_pass;
-        break;
-    }
-
-    if !found_test_run {
-        BenchmarkVerification::NotRun
-    } else if last_test_failed {
-        BenchmarkVerification::Failed(last_test_output)
-    } else {
-        BenchmarkVerification::Passed
+        Some(Self {
+            command,
+            output: &tool_call.result,
+            failed,
+        })
     }
 }
 
+fn bash_command_runs_tests(command: &str) -> bool {
+    bash_command_has_invocation(command, is_test_invocation)
+}
+
+fn bash_command_performs_verification(command: &str) -> bool {
+    bash_command_has_invocation(command, is_verification_invocation)
+}
+
+fn bash_command_has_invocation(
+    command: &str,
+    predicate: impl FnMut(&BashCommandInvocation) -> bool,
+) -> bool {
+    analyze_command(command).invocations.iter().any(predicate)
+}
+
+fn is_test_invocation(invocation: &BashCommandInvocation) -> bool {
+    let name = command_basename(&invocation.name);
+    let args = invocation.args.as_slice();
+
+    match name {
+        "pytest" | "jest" | "mocha" | "unittest" => true,
+        "cargo" => args
+            .first()
+            .is_some_and(|arg| matches!(arg.as_str(), "test" | "nextest")),
+        "go" => args.first().is_some_and(|arg| arg == "test"),
+        "python" | "python3" => python_runs_tests(args),
+        "npm" | "pnpm" | "yarn" => package_manager_runs_tests(args),
+        "make" => args.iter().any(|arg| is_test_script_name(arg)),
+        "bash" | "sh" | "zsh" => shell_runs_test_script(args),
+        "uv" => uv_runs_tests(args),
+        _ => is_test_script_name(name),
+    }
+}
+
+fn is_verification_invocation(invocation: &BashCommandInvocation) -> bool {
+    if is_test_invocation(invocation) {
+        return true;
+    }
+
+    let name = command_basename(&invocation.name);
+    let args = invocation.args.as_slice();
+
+    match name {
+        "cat" | "node" => true,
+        "cargo" => args
+            .first()
+            .is_some_and(|arg| matches!(arg.as_str(), "check" | "clippy" | "fmt")),
+        "python" | "python3" => args.iter().any(|arg| is_verification_script_name(arg)),
+        "bash" | "sh" | "zsh" => args.iter().any(|arg| is_verification_script_name(arg)),
+        "npm" | "pnpm" | "yarn" => package_manager_runs_verification(args),
+        _ => is_verification_script_name(name),
+    }
+}
+
+fn python_runs_tests(args: &[String]) -> bool {
+    args.first().is_some_and(|arg| {
+        matches!(arg.as_str(), "-m" | "-um")
+            && args
+                .get(1)
+                .is_some_and(|module| matches!(module.as_str(), "pytest" | "unittest"))
+    })
+}
+
+fn package_manager_runs_tests(args: &[String]) -> bool {
+    let Some((command_index, command)) = first_non_option_arg(args) else {
+        return false;
+    };
+
+    if is_test_script_name(command) {
+        return true;
+    }
+
+    command == "run"
+        && args
+            .iter()
+            .skip(command_index + 1)
+            .find(|arg| !arg.starts_with('-'))
+            .is_some_and(|script| is_test_script_name(script))
+}
+
+fn package_manager_runs_verification(args: &[String]) -> bool {
+    package_manager_runs_tests(args)
+        || first_non_option_arg(args)
+            .is_some_and(|(_, command)| is_verification_script_name(command))
+}
+
+fn shell_runs_test_script(args: &[String]) -> bool {
+    first_non_option_arg(args).is_some_and(|(_, script)| is_test_script_name(script))
+}
+
+fn uv_runs_tests(args: &[String]) -> bool {
+    args.first().is_some_and(|arg| arg == "run")
+        && args
+            .iter()
+            .skip(1)
+            .find(|arg| !arg.starts_with('-'))
+            .is_some_and(|command| {
+                let invocation = BashCommandInvocation {
+                    name: command.clone(),
+                    args: args.iter().skip(2).cloned().collect(),
+                };
+                is_test_invocation(&invocation)
+            })
+}
+
+fn first_non_option_arg(args: &[String]) -> Option<(usize, &str)> {
+    args.iter()
+        .enumerate()
+        .find(|(_, arg)| !arg.starts_with('-'))
+        .map(|(index, arg)| (index, arg.as_str()))
+}
+
+fn is_test_script_name(name: &str) -> bool {
+    let name = command_basename(name);
+    matches!(
+        name,
+        "test"
+            | "test.sh"
+            | "test.py"
+            | "run-tests"
+            | "run-tests.sh"
+            | "run_tests"
+            | "run_tests.sh"
+    ) || name.starts_with("test:")
+        || name.starts_with("test-")
+        || name.starts_with("test_")
+}
+
+fn is_verification_script_name(name: &str) -> bool {
+    let name = command_basename(name);
+    is_test_script_name(name)
+        || matches!(name, "check.py" | "verify.py" | "test_outputs.py")
+        || name.starts_with("check:")
+        || name.starts_with("check-")
+        || name.starts_with("check_")
+        || name.starts_with("verify:")
+        || name.starts_with("verify-")
+        || name.starts_with("verify_")
+}
+
+fn command_basename(command: &str) -> &str {
+    command.rsplit(['/', '\\']).next().unwrap_or(command)
+}
+
 fn is_verification_tool_call(tool_call: &ToolCallRecord) -> bool {
-    let command = tool_call
-        .input
-        .get("command")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("");
-    command.contains("cat ")
-        || command.contains("python ")
-        || command.contains("test")
-        || command.contains("verify")
-        || command.contains("node ")
-        || command.contains("./")
-        || command.contains("check")
+    BashRun::from_tool_call(tool_call)
+        .is_some_and(|run| bash_command_performs_verification(run.command))
 }
 
 fn mentions_verification_command(prompt: &str) -> bool {
@@ -450,6 +568,7 @@ mod tests {
             input,
             result: if is_error { "error" } else { "ok" }.to_string(),
             is_error,
+            details: serde_json::Value::Null,
             presentation: cersei_tools::ToolPresentation::new(
                 cersei_tools::ToolDisplayKind::for_tool_name(name),
             ),
@@ -458,8 +577,18 @@ mod tests {
     }
 
     fn bash_call(command: &str, result: &str, is_error: bool) -> ToolCallRecord {
-        let mut call = tool_call("Bash", serde_json::json!({ "command": command }), is_error);
+        let mut call = tool_call(
+            cersei_tools::tool_names::BASH,
+            serde_json::json!({ "command": command }),
+            is_error,
+        );
         call.result = result.to_string();
+        call.details = serde_json::json!({
+            "shell": "bash",
+            "command": command,
+            "exitCode": i32::from(is_error),
+            "timedOut": false,
+        });
         call
     }
 
@@ -474,6 +603,65 @@ mod tests {
             benchmark_check_tests(&calls),
             BenchmarkVerification::Passed
         ));
+    }
+
+    #[test]
+    fn benchmark_check_uses_exit_status_not_output_words() {
+        let calls = vec![bash_call(
+            "cargo test",
+            "failure text in a passing error-handling test",
+            false,
+        )];
+
+        assert!(matches!(
+            benchmark_check_tests(&calls),
+            BenchmarkVerification::Passed
+        ));
+    }
+
+    #[test]
+    fn benchmark_check_requires_parsed_test_invocation() {
+        let calls = vec![bash_call("echo cargo test failed", "failed", true)];
+
+        assert!(matches!(
+            benchmark_check_tests(&calls),
+            BenchmarkVerification::NotRun
+        ));
+    }
+
+    #[test]
+    fn benchmark_check_detects_structured_test_invocations() {
+        for command in [
+            "python -m pytest tests",
+            "npm run test:unit",
+            "bash run-tests.sh",
+        ] {
+            let calls = vec![bash_call(command, "ok", false)];
+
+            assert!(matches!(
+                benchmark_check_tests(&calls),
+                BenchmarkVerification::Passed
+            ));
+        }
+    }
+
+    #[test]
+    fn verification_tool_call_uses_parsed_invocation() {
+        assert!(is_verification_tool_call(&bash_call(
+            "python verify.py",
+            "ok",
+            false
+        )));
+        assert!(is_verification_tool_call(&bash_call(
+            "cargo check",
+            "ok",
+            false
+        )));
+        assert!(!is_verification_tool_call(&bash_call(
+            "echo verify.py",
+            "ok",
+            false
+        )));
     }
 
     #[test]
