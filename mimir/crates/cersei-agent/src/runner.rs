@@ -1,6 +1,7 @@
 //! Agent runner: the core agentic loop.
 
 mod benchmark;
+mod compaction;
 mod context_events;
 mod guidance;
 mod history;
@@ -107,7 +108,7 @@ pub async fn run_agent_streaming(
             TurnAction::Break => break,
         }
 
-        request::compact_if_needed(agent, &event_tx, turn).await;
+        compaction::compact_if_needed(agent, &event_tx, turn).await;
     }
 
     history::persist_session_history(agent, &event_tx).await?;
