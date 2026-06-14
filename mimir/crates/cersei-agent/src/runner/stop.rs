@@ -5,9 +5,13 @@ use cersei_tools::{
     tool_primitives::bash_safety::{BashCommandInvocation, analyze_command},
 };
 
-use crate::{Agent, ToolCallRecord, events::SessionEvent};
+use crate::{
+    Agent, ToolCallRecord,
+    events::{PlanModeNudgeEvent, PlanModeNudgeKind, SessionEvent},
+    plan_mode::{MAX_PLAN_SUBMIT_NUDGES, PlanModeContract, PlanModeStopAction},
+};
 
-use super::{guidance::GuidanceQueue, plan_stop::PlanStopState};
+use super::guidance::GuidanceQueue;
 
 const MAX_TOKENS_RETRY_LIMIT: u32 = 3;
 const BENCHMARK_MAX_RETRIES: u32 = 4;
@@ -28,7 +32,7 @@ pub(super) enum StopDecision {
 #[derive(Debug, Default)]
 pub(super) struct StopPolicy {
     max_tokens_retries: u32,
-    plan: PlanStopState,
+    plan_submit_nudges: u32,
     benchmark_retries: u32,
     doom_loop_warned: bool,
     completion_verified: bool,
@@ -73,8 +77,7 @@ impl StopPolicy {
         }
 
         if let Some(decision) = self
-            .plan
-            .handle(
+            .handle_plan_stop(
                 context.agent,
                 context.tool_calls,
                 context.event_tx,
@@ -105,15 +108,14 @@ impl StopPolicy {
         &mut self,
         context: TerminalStopContext<'_>,
     ) -> StopDecision {
-        self.plan
-            .handle(
-                context.agent,
-                context.tool_calls,
-                context.event_tx,
-                context.guidance,
-            )
-            .await
-            .unwrap_or(StopDecision::Break)
+        self.handle_plan_stop(
+            context.agent,
+            context.tool_calls,
+            context.event_tx,
+            context.guidance,
+        )
+        .await
+        .unwrap_or(StopDecision::Break)
     }
 
     #[expect(
@@ -126,8 +128,14 @@ impl StopPolicy {
         tool_calls: &[ToolCallRecord],
         guidance: &mut GuidanceQueue,
     ) -> StopDecision {
-        PlanStopState::handle_after_tool_use(agent, tool_calls, guidance)
-            .unwrap_or(StopDecision::Continue)
+        match PlanModeContract::after_tool_use_action(agent, tool_calls) {
+            Some(PlanModeStopAction::Break) => StopDecision::Break,
+            Some(PlanModeStopAction::Continue(nudge)) => {
+                guidance.push_plan_nudge(nudge);
+                StopDecision::Continue
+            }
+            None => StopDecision::Continue,
+        }
     }
 
     pub(super) fn handle_max_tokens(&mut self, guidance: &mut GuidanceQueue) -> StopDecision {
@@ -238,6 +246,36 @@ impl StopPolicy {
             }
             BenchmarkVerification::Passed => Some(StopDecision::Break),
         }
+    }
+
+    async fn handle_plan_stop(
+        &mut self,
+        agent: &Agent,
+        tool_calls: &[ToolCallRecord],
+        event_tx: &mpsc::Sender<SessionEvent>,
+        guidance: &mut GuidanceQueue,
+    ) -> Option<StopDecision> {
+        match PlanModeContract::stop_action(agent, tool_calls)? {
+            PlanModeStopAction::Break => Some(StopDecision::Break),
+            PlanModeStopAction::Continue(nudge) => {
+                if self.plan_submit_nudges >= MAX_PLAN_SUBMIT_NUDGES {
+                    send_plan_error(agent, event_tx, self.plan_submit_terminal_error()).await;
+                    return Some(StopDecision::Break);
+                }
+                self.plan_submit_nudges = self.plan_submit_nudges.saturating_add(1);
+                guidance.push_plan_nudge(nudge);
+                send_plan_nudge(agent, event_tx, self.plan_submit_nudges).await;
+                send_status(agent, event_tx, nudge.status()).await;
+                Some(StopDecision::Continue)
+            }
+        }
+    }
+
+    fn plan_submit_terminal_error(&self) -> String {
+        format!(
+            "Plan Mode stopped without SubmitPlan after {} submit-plan nudges",
+            self.plan_submit_nudges
+        )
     }
 }
 
@@ -551,7 +589,23 @@ pub(super) async fn send_status(
     event_tx: &mpsc::Sender<SessionEvent>,
     status: &str,
 ) {
-    let event = SessionEvent::Status(status.to_string());
+    send_event(agent, event_tx, SessionEvent::Status(status.to_string())).await;
+}
+
+async fn send_plan_nudge(agent: &Agent, event_tx: &mpsc::Sender<SessionEvent>, count: u32) {
+    let event = SessionEvent::PlanModeNudged(PlanModeNudgeEvent {
+        kind: PlanModeNudgeKind::SubmitPlan,
+        count,
+        max: MAX_PLAN_SUBMIT_NUDGES,
+    });
+    send_event(agent, event_tx, event).await;
+}
+
+async fn send_plan_error(agent: &Agent, event_tx: &mpsc::Sender<SessionEvent>, message: String) {
+    send_event(agent, event_tx, SessionEvent::Error(message)).await;
+}
+
+async fn send_event(agent: &Agent, event_tx: &mpsc::Sender<SessionEvent>, event: SessionEvent) {
     let _ = event_tx.send(event.clone()).await;
     agent.emit(&event);
 }

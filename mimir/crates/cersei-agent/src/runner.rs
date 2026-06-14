@@ -2,7 +2,6 @@
 
 mod guidance;
 mod history;
-mod plan_stop;
 mod request;
 mod stop;
 mod tool_output;
@@ -1570,6 +1569,32 @@ mod tests {
                 .is_some_and(|system| system.contains("call SubmitPlan now"))
         );
         assert_eq!(output.stop_reason, StopReason::ToolUse);
+    }
+
+    #[tokio::test]
+    async fn plan_mode_model_stop_emits_typed_submit_plan_nudge() {
+        let agent = Arc::new(
+            Agent::builder()
+                .provider(SubmitPlanOnceProvider::after_end_turns(1))
+                .tool(cersei_tools::submit_plan::SubmitPlanTool)
+                .auto_compact(false)
+                .build()
+                .await
+                .expect("agent should build"),
+        );
+        agent.set_mode(crate::SessionMode::Plan);
+
+        let events = collect_stream_events(agent, "plan configurable formatting").await;
+
+        assert!(events.iter().any(|event| {
+            matches!(
+                event,
+                SessionEvent::PlanModeNudged(nudge)
+                    if nudge.kind == crate::events::PlanModeNudgeKind::SubmitPlan
+                        && nudge.count == 1
+                        && nudge.max == crate::plan_mode::MAX_PLAN_SUBMIT_NUDGES
+            )
+        }));
     }
 
     #[tokio::test]

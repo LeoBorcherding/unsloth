@@ -35,6 +35,9 @@ SubmitPlan requirements:
 - Include meaningful delivery_plan stages.
 - The final plan must not contain unresolved questions."#;
 
+// Plan mode should not silently loop in prose when the model stops without a SubmitPlan call.
+pub(crate) const MAX_PLAN_SUBMIT_NUDGES: u32 = 2;
+
 /// Enforces the SDK plan-mode rules.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct PlanModeContract;
