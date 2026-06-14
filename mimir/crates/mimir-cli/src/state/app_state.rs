@@ -7,6 +7,7 @@ use serde_json::Value;
 
 use super::{
     InputMode, PlanState, StatsState, TranscriptExpansion, TranscriptState, ViewState,
+    input_mode::InputModeState,
     prompt::{PromptEditor, TextEdit},
     todo::TodoState,
 };
@@ -15,8 +16,7 @@ use super::{
 pub struct AppState {
     pub transcript: TranscriptState,
     pub prompt: PromptEditor,
-    pub input_mode: InputMode,
-    bash_return_input_mode: Option<InputMode>,
+    input: InputModeState,
     pub plan: PlanState,
     pub todos: TodoState,
     pub stats: StatsState,
@@ -28,8 +28,7 @@ impl AppState {
         Self {
             transcript: TranscriptState::default(),
             prompt: PromptEditor::new(),
-            input_mode: InputMode::Chat,
-            bash_return_input_mode: None,
+            input: InputModeState::new(),
             plan: PlanState::new(),
             todos: TodoState::new(),
             stats: StatsState::default(),
@@ -252,52 +251,39 @@ impl AppState {
         self.prompt.is_empty()
     }
 
+    pub const fn input_mode(&self) -> InputMode {
+        self.input.mode()
+    }
+
     pub const fn is_bash_mode(&self) -> bool {
-        matches!(self.input_mode, InputMode::Bash)
+        self.input.is_bash()
     }
 
     pub const fn is_plan_mode(&self) -> bool {
-        matches!(self.input_mode, InputMode::Plan)
+        self.input.is_plan()
     }
 
     pub fn set_input_mode(&mut self, mode: InputMode) {
-        self.input_mode = mode;
-        if !matches!(mode, InputMode::Bash) {
-            self.bash_return_input_mode = None;
-        }
+        self.input.set(mode);
         self.view.dirty = true;
     }
 
     pub fn toggle_plan_mode(&mut self) -> InputMode {
-        let mode = if self.is_plan_mode() {
-            InputMode::Chat
-        } else {
-            InputMode::Plan
-        };
-        self.set_input_mode(mode);
+        let mode = self.input.toggle_plan();
+        self.view.dirty = true;
         mode
     }
 
     pub fn enter_bash_mode(&mut self) {
-        if matches!(self.input_mode, InputMode::Bash) {
-            return;
+        if self.input.enter_bash() {
+            self.clear_input();
         }
-        self.bash_return_input_mode = Some(self.input_mode);
-        self.input_mode = InputMode::Bash;
-        self.clear_input();
-        self.view.dirty = true;
     }
 
     pub fn exit_bash_mode(&mut self) {
-        if !matches!(self.input_mode, InputMode::Bash) {
-            return;
+        if self.input.exit_bash() {
+            self.clear_input();
         }
-        self.input_mode = self
-            .bash_return_input_mode
-            .take()
-            .unwrap_or(InputMode::Chat);
-        self.clear_input();
-        self.view.dirty = true;
     }
 
     pub const fn is_browsing_input_history(&self) -> bool {

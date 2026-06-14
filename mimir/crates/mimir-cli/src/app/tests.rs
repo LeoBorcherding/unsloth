@@ -349,14 +349,14 @@ async fn shift_tab_toggles_chat_and_plan_modes() {
         .await
         .unwrap();
 
-    assert_eq!(app.state.input_mode, crate::state::InputMode::Plan);
+    assert_eq!(app.state.input_mode(), crate::state::InputMode::Plan);
     assert!(!app.state.plan.is_view_open());
 
     app.handle_key_events(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT))
         .await
         .unwrap();
 
-    assert_eq!(app.state.input_mode, crate::state::InputMode::Chat);
+    assert_eq!(app.state.input_mode(), crate::state::InputMode::Chat);
     assert!(!app.state.plan.review_is_pending());
 }
 
@@ -366,7 +366,7 @@ fn slash_plan_toggles_plan_mode() {
 
     app.submit_prompt("/plan");
 
-    assert_eq!(app.state.input_mode, crate::state::InputMode::Plan);
+    assert_eq!(app.state.input_mode(), crate::state::InputMode::Plan);
     assert!(!app.state.plan.is_view_open());
     assert_eq!(app.state.view.status, "Plan Mode");
 }
@@ -979,7 +979,7 @@ async fn bare_enter_revises_plan_by_default() {
         .await
         .unwrap();
 
-    assert_eq!(app.state.input_mode, crate::state::InputMode::Plan);
+    assert_eq!(app.state.input_mode(), crate::state::InputMode::Plan);
     assert!(!app.state.plan.is_view_open());
     assert!(!app.state.plan.review_is_pending());
     assert_eq!(app.state.view.status, "Plan Mode");
@@ -1013,7 +1013,7 @@ fn slash_plan_with_prompt_enters_plan_mode_and_submits_seed() {
 
     app.submit_prompt("/plan add shell context");
 
-    assert_eq!(app.state.input_mode, crate::state::InputMode::Plan);
+    assert_eq!(app.state.input_mode(), crate::state::InputMode::Plan);
     assert_eq!(app.state.plan.artifact_slug(), Some("add-shell-context"));
     assert_eq!(
         app.state
@@ -1035,13 +1035,13 @@ async fn empty_bang_enters_bash_and_empty_enter_returns_to_chat() {
         .await
         .unwrap();
 
-    assert_eq!(app.state.input_mode, crate::state::InputMode::Bash);
+    assert_eq!(app.state.input_mode(), crate::state::InputMode::Bash);
 
     app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
         .await
         .unwrap();
 
-    assert_eq!(app.state.input_mode, crate::state::InputMode::Chat);
+    assert_eq!(app.state.input_mode(), crate::state::InputMode::Chat);
     assert_eq!(app.state.view.status, "Ready");
 }
 
@@ -1056,13 +1056,13 @@ async fn bash_mode_returns_to_previous_plan_mode() {
         .await
         .unwrap();
 
-    assert_eq!(app.state.input_mode, crate::state::InputMode::Bash);
+    assert_eq!(app.state.input_mode(), crate::state::InputMode::Bash);
 
     app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
         .await
         .unwrap();
 
-    assert_eq!(app.state.input_mode, crate::state::InputMode::Plan);
+    assert_eq!(app.state.input_mode(), crate::state::InputMode::Plan);
 }
 
 #[tokio::test]

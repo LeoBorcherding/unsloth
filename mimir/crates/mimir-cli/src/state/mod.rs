@@ -1,5 +1,6 @@
 mod app_state;
 mod conversation;
+mod input_mode;
 mod plan;
 mod session_event;
 mod stats_state;
@@ -14,11 +15,12 @@ pub(crate) mod selection;
 
 pub use app_state::AppState;
 pub use conversation::{BashTranscript, ToolCall, ToolStatus, Turn, TurnPart, TurnRole};
+pub use input_mode::InputMode;
 pub use overlay::{
     CodebaseOverlay, CodebaseOverlayItem, LoginConnectionOption, LoginField, LoginOverlay,
     LoginStage, ModelOverlay, ModelOverlayItem, Overlay, ProviderStatus, SessionsOverlay,
 };
-pub use plan::{InputMode, PlanAction, PlanActionChooser, PlanLiveState, PlanState};
+pub use plan::{PlanAction, PlanActionChooser, PlanLiveState, PlanState};
 pub use prompt::PromptEditor;
 pub use stats_state::StatsState;
 pub use todo::TodoState;

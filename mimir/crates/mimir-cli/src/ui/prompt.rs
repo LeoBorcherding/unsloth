@@ -42,7 +42,7 @@ pub(super) fn render_prompt_area(app: &App, area: Rect, buf: &mut Buffer) {
         Overlay::CommandMenu(commands) => commands.filter.line_count(),
         _ => app.state.prompt.line_count(),
     };
-    let marker = prompt_marker(app.state.input_mode);
+    let marker = prompt_marker(app.state.input_mode());
     let gutter_width = PROMPT_LEFT_PADDING.saturating_add(marker_width(marker));
     let (marker_y, editor_area) = prompt_layout_with_gutter(area, line_count, gutter_width);
     render_prompt_marker(area, marker_y, marker, buf);
@@ -67,7 +67,7 @@ pub(super) fn render_prompt_area(app: &App, area: Rect, buf: &mut Buffer) {
         render_empty_prompt(
             editor_area,
             cursor_visible,
-            prompt_placeholder(app.state.input_mode),
+            prompt_placeholder(app.state.input_mode()),
             buf,
         );
         return;
