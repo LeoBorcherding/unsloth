@@ -1,6 +1,12 @@
+mod artifact;
+mod protocol;
+
 use std::time::SystemTime;
 
 use crate::plan::PlanDocument;
+
+use self::artifact::PlanArtifactState;
+pub use self::protocol::{PlanAction, PlanActionChooser, PlanProtocolState};
 
 use super::scroll::TranscriptScroll;
 
@@ -10,51 +16,9 @@ pub struct PlanState {
     view_open: bool,
     selected_tab: usize,
     scroll: TranscriptScroll,
-    live: PlanLiveState,
-    artifact: Option<PlanArtifactState>,
+    protocol: PlanProtocolState,
+    artifact: PlanArtifactState,
 }
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub enum PlanLiveState {
-    #[default]
-    Idle,
-    Planning,
-    SubmitPending,
-    ReviewPending {
-        chooser: PlanActionChooser,
-    },
-    Accepted {
-        action: PlanAction,
-    },
-    Refining,
-    Implementing {
-        clear_context: bool,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PlanArtifactState {
-    slug: String,
-    modified: Option<SystemTime>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PlanActionChooser {
-    selected: usize,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PlanAction {
-    Implement,
-    ClearContextAndImplement,
-    StayInPlan,
-}
-
-const PLAN_ACTIONS: &[PlanAction] = &[
-    PlanAction::StayInPlan,
-    PlanAction::Implement,
-    PlanAction::ClearContextAndImplement,
-];
 
 impl PlanState {
     pub fn new() -> Self {
@@ -63,63 +27,55 @@ impl PlanState {
             view_open: false,
             selected_tab: 0,
             scroll: TranscriptScroll::new(),
-            live: PlanLiveState::Idle,
-            artifact: None,
+            protocol: PlanProtocolState::Idle,
+            artifact: PlanArtifactState::default(),
         }
     }
 
-    pub const fn live_state(&self) -> &PlanLiveState {
-        &self.live
+    pub const fn protocol_state(&self) -> &PlanProtocolState {
+        &self.protocol
     }
 
     pub fn begin_planning(&mut self) {
-        self.live = PlanLiveState::Planning;
+        self.protocol.begin_planning();
     }
 
     pub fn finish_planning(&mut self) {
-        self.live = PlanLiveState::Idle;
+        self.protocol.finish_planning();
     }
 
     pub fn mark_submit_pending(&mut self) {
-        self.live = PlanLiveState::SubmitPending;
+        self.protocol.mark_submit_pending();
     }
 
     pub fn mark_refining(&mut self) {
-        self.live = PlanLiveState::Refining;
+        self.protocol.mark_refining();
     }
 
     pub fn mark_accepted(&mut self, action: PlanAction) {
-        self.live = PlanLiveState::Accepted { action };
+        self.protocol.mark_accepted(action);
     }
 
     pub fn mark_implementing(&mut self, clear_context: bool) {
-        self.live = PlanLiveState::Implementing { clear_context };
+        self.protocol.mark_implementing(clear_context);
     }
 
     pub fn review_submitted_plan(&mut self, document: PlanDocument) {
         self.set_document(document);
         self.open_view();
-        self.live = PlanLiveState::ReviewPending {
-            chooser: PlanActionChooser::new(),
-        };
+        self.protocol.mark_review_pending();
     }
 
     pub fn review_is_pending(&self) -> bool {
-        matches!(self.live, PlanLiveState::ReviewPending { .. })
+        self.protocol.review_is_pending()
     }
 
     pub fn review_action(&self) -> Option<&PlanActionChooser> {
-        match &self.live {
-            PlanLiveState::ReviewPending { chooser } => Some(chooser),
-            _ => None,
-        }
+        self.protocol.review_action()
     }
 
     pub fn review_action_mut(&mut self) -> Option<&mut PlanActionChooser> {
-        match &mut self.live {
-            PlanLiveState::ReviewPending { chooser } => Some(chooser),
-            _ => None,
-        }
+        self.protocol.review_action_mut()
     }
 
     pub fn selected_review_action(&self) -> Option<PlanAction> {
@@ -143,26 +99,19 @@ impl PlanState {
     }
 
     pub fn artifact_slug(&self) -> Option<&str> {
-        self.artifact
-            .as_ref()
-            .map(|artifact| artifact.slug.as_str())
+        self.artifact.slug()
     }
 
     pub fn artifact_modified(&self) -> Option<SystemTime> {
-        self.artifact
-            .as_ref()
-            .and_then(|artifact| artifact.modified)
+        self.artifact.modified()
     }
 
     pub fn track_artifact(&mut self, slug: impl Into<String>, modified: Option<SystemTime>) {
-        self.artifact = Some(PlanArtifactState {
-            slug: slug.into(),
-            modified,
-        });
+        self.artifact.track(slug, modified);
     }
 
     pub fn clear_artifact(&mut self) {
-        self.artifact = None;
+        self.artifact.clear();
     }
 
     pub fn set_document(&mut self, document: PlanDocument) {
@@ -176,7 +125,7 @@ impl PlanState {
         self.view_open = false;
         self.selected_tab = 0;
         self.scroll.scroll_to_top();
-        self.live = PlanLiveState::Idle;
+        self.protocol.finish_planning();
         self.clear_artifact();
     }
 
@@ -270,55 +219,6 @@ impl Default for PlanState {
     }
 }
 
-impl PlanActionChooser {
-    pub const fn new() -> Self {
-        Self { selected: 0 }
-    }
-
-    pub fn selected_action(&self) -> PlanAction {
-        PLAN_ACTIONS
-            .get(self.selected)
-            .copied()
-            .unwrap_or(PlanAction::StayInPlan)
-    }
-
-    pub const fn selected_index(&self) -> usize {
-        self.selected
-    }
-
-    pub fn select_next(&mut self) {
-        self.selected = (self.selected + 1) % PLAN_ACTIONS.len();
-    }
-
-    pub fn select_previous(&mut self) {
-        self.selected = if self.selected == 0 {
-            PLAN_ACTIONS.len() - 1
-        } else {
-            self.selected - 1
-        };
-    }
-
-    pub const fn actions() -> &'static [PlanAction] {
-        PLAN_ACTIONS
-    }
-}
-
-impl Default for PlanActionChooser {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl PlanAction {
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Implement => "Yes, implement this plan",
-            Self::ClearContextAndImplement => "Yes, clear context and implement",
-            Self::StayInPlan => "Revise plan",
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -382,13 +282,34 @@ mod tests {
 
         state.mark_accepted(PlanAction::ClearContextAndImplement);
         assert!(matches!(
-            state.live_state(),
-            PlanLiveState::Accepted {
+            state.protocol_state(),
+            PlanProtocolState::Accepted {
                 action: PlanAction::ClearContextAndImplement
             }
         ));
 
         state.mark_refining();
-        assert!(matches!(state.live_state(), PlanLiveState::Refining));
+        assert!(matches!(
+            state.protocol_state(),
+            PlanProtocolState::Refining
+        ));
+    }
+
+    #[test]
+    fn clearing_document_resets_artifact_and_protocol_state() {
+        let mut state = PlanState::new();
+        state.track_artifact("tracked-plan", None);
+        state.review_submitted_plan(PlanDocument::new(
+            "session-a".to_string(),
+            "plan".to_string(),
+            PathBuf::from("plan.md"),
+            "# One\nA".to_string(),
+        ));
+
+        state.clear_document();
+
+        assert_eq!(state.artifact_slug(), None);
+        assert_eq!(state.artifact_modified(), None);
+        assert!(matches!(state.protocol_state(), PlanProtocolState::Idle));
     }
 }

@@ -20,7 +20,7 @@ pub use overlay::{
     CodebaseOverlay, CodebaseOverlayItem, LoginConnectionOption, LoginField, LoginOverlay,
     LoginStage, ModelOverlay, ModelOverlayItem, Overlay, ProviderStatus, SessionsOverlay,
 };
-pub use plan::{PlanAction, PlanActionChooser, PlanLiveState, PlanState};
+pub use plan::{PlanAction, PlanActionChooser, PlanProtocolState, PlanState};
 pub use prompt::PromptEditor;
 pub use stats_state::StatsState;
 pub use todo::TodoState;
