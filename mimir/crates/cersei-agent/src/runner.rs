@@ -4,6 +4,7 @@ mod guidance;
 mod history;
 mod request;
 mod stop;
+mod tool_hooks;
 mod tool_output;
 mod tool_policy;
 mod tools;
