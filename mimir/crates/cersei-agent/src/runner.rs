@@ -5,6 +5,7 @@ mod history;
 mod request;
 mod stop;
 mod tool_hooks;
+mod tool_invocation;
 mod tool_output;
 mod tool_policy;
 mod tool_results;

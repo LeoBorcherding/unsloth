@@ -7,8 +7,7 @@ use tokio::sync::mpsc;
 use crate::{Agent, SessionMode, ToolCallRecord, events::SessionEvent};
 
 use super::{
-    emit_agent_event, tool_output,
-    tools::{ToolExecutionResult, ToolExecutionState},
+    emit_agent_event, tool_invocation::ToolExecutionResult, tool_output, tools::ToolExecutionState,
 };
 
 const MAX_TOOL_ERRORS_PER_TOOL: u32 = 3;

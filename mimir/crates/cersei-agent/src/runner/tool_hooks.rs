@@ -3,7 +3,7 @@ use cersei_tools::ToolResult;
 
 use crate::Agent;
 
-use super::tools::{ToolExecutionResult, ToolRunRequest};
+use super::tool_invocation::{ToolExecutionResult, ToolRunRequest};
 
 pub(super) async fn run_pre_tool_hooks(
     agent: &Agent,
