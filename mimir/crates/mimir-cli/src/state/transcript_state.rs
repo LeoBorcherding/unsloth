@@ -1,4 +1,17 @@
-use super::{Turn, TurnPart, scroll::TranscriptScroll};
+use std::time::Duration;
+
+use cersei::events::{ContextCompactionResult, ToolResultCompaction};
+use cersei::prelude::Message;
+use cersei::tools::ToolPresentation;
+use serde_json::Value;
+
+use super::{
+    BashTranscript, ToolCall, ToolStatus, Turn, TurnPart, TurnRole,
+    conversation::{
+        find_tool_by_id_mut, find_tool_mut, push_text_part, push_thinking_part, turns_from_messages,
+    },
+    scroll::TranscriptScroll,
+};
 
 #[derive(Debug, Clone)]
 pub struct TranscriptState {
@@ -37,6 +50,21 @@ impl TranscriptState {
         !matches!(self.transcript_expansion, TranscriptExpansion::None)
     }
 
+    pub fn has_streaming_parts(&self) -> bool {
+        !self.streaming_parts.is_empty()
+    }
+
+    pub fn assistant_turn_count(&self) -> usize {
+        self.turns
+            .iter()
+            .filter(|turn| turn.role == TurnRole::Assistant)
+            .count()
+    }
+
+    pub fn tool_count(&self) -> usize {
+        self.turns.iter().map(Turn::tool_count).sum()
+    }
+
     pub fn transcript_scroll_offset(&self) -> u16 {
         self.active_scroll().offset()
     }
@@ -73,6 +101,146 @@ impl TranscriptState {
     pub(crate) fn update_scroll_dimensions(&mut self, content_height: usize, viewport_height: u16) {
         self.active_scroll_mut()
             .update_dimensions(content_height, viewport_height);
+    }
+
+    pub(crate) fn push_user(&mut self, content: impl Into<String>) {
+        self.push_turn(TurnRole::User, vec![TurnPart::Text(content.into())]);
+    }
+
+    pub(crate) fn push_system(&mut self, content: impl Into<String>) {
+        self.push_turn(TurnRole::System, vec![TurnPart::Text(content.into())]);
+    }
+
+    pub(crate) fn push_bash(
+        &mut self,
+        command: impl Into<String>,
+        output: impl Into<String>,
+        is_error: bool,
+        duration_ms: Option<u64>,
+    ) {
+        self.push_turn(
+            TurnRole::User,
+            vec![TurnPart::Bash(BashTranscript {
+                command: command.into(),
+                output: output.into(),
+                is_error,
+                duration_ms,
+            })],
+        );
+    }
+
+    pub(crate) fn push_text_delta(&mut self, text: &str) {
+        push_text_part(&mut self.streaming_parts, text);
+        self.mark_streaming_changed();
+    }
+
+    pub(crate) fn push_thinking_delta(&mut self, text: &str) {
+        push_thinking_part(&mut self.streaming_parts, text);
+        self.mark_streaming_changed();
+    }
+
+    pub(crate) fn start_tool(
+        &mut self,
+        id: impl Into<String>,
+        name: impl Into<String>,
+        arguments: &Value,
+        presentation: ToolPresentation,
+    ) {
+        self.streaming_parts.push(TurnPart::Tool(ToolCall::running(
+            id,
+            name,
+            arguments,
+            presentation,
+        )));
+        self.mark_streaming_changed();
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "state transition mirrors SessionEvent::ToolFinished fields"
+    )]
+    pub(crate) fn finish_tool(
+        &mut self,
+        id: &str,
+        name: &str,
+        result: &str,
+        is_error: bool,
+        details: &Value,
+        presentation: ToolPresentation,
+        duration: Option<Duration>,
+    ) {
+        let duration_ms =
+            duration.map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX));
+        let status = if is_error {
+            ToolStatus::Error
+        } else {
+            ToolStatus::Done
+        };
+
+        if let Some(tool) = find_tool_mut(&mut self.streaming_parts, id, name) {
+            tool.finish(status, result, details, presentation, duration_ms);
+        } else {
+            let mut tool = ToolCall::running(id, name, &Value::Null, presentation.clone());
+            tool.finish(status, result, details, presentation, duration_ms);
+            self.streaming_parts.push(TurnPart::Tool(tool));
+        }
+        self.mark_streaming_changed();
+    }
+
+    pub(crate) fn apply_tool_result_compaction(
+        &mut self,
+        compaction: ToolResultCompaction,
+    ) -> bool {
+        let Some(tool_call_id) = compaction
+            .tool_call_id
+            .clone()
+            .filter(|tool_call_id| !tool_call_id.is_empty())
+        else {
+            return false;
+        };
+
+        if let Some(tool) = find_tool_by_id_mut(&mut self.streaming_parts, &tool_call_id) {
+            tool.add_model_compaction(compaction);
+            self.mark_streaming_changed();
+            return true;
+        }
+
+        for turn in self.turns.iter_mut().rev() {
+            if let Some(tool) = find_tool_by_id_mut(&mut turn.parts, &tool_call_id) {
+                tool.add_model_compaction(compaction);
+                self.mark_transcript_changed();
+                return true;
+            }
+        }
+
+        false
+    }
+
+    pub(crate) fn push_context_compaction(&mut self, result: ContextCompactionResult) {
+        self.push_turn(TurnRole::System, vec![TurnPart::Compaction(result)]);
+    }
+
+    pub(crate) fn commit_assistant(&mut self) -> bool {
+        if self.streaming_parts.is_empty() {
+            return false;
+        }
+
+        self.turns.push(Turn {
+            role: TurnRole::Assistant,
+            parts: std::mem::take(&mut self.streaming_parts),
+        });
+        self.mark_transcript_changed();
+        self.mark_streaming_changed();
+        true
+    }
+
+    pub(crate) fn replace_history(&mut self, messages: &[Message]) {
+        self.turns = turns_from_messages(messages);
+        self.streaming_parts.clear();
+        self.mark_transcript_changed();
+        self.mark_streaming_changed();
+        self.close_expansion();
+        self.reset_scrolls_to_bottom();
     }
 
     pub(crate) const fn mark_transcript_changed(&mut self) {
@@ -132,6 +300,11 @@ impl TranscriptState {
             TranscriptExpansion::FullSession => &mut self.full_transcript_scroll,
         }
     }
+
+    fn push_turn(&mut self, role: TurnRole, parts: Vec<TurnPart>) {
+        self.turns.push(Turn { role, parts });
+        self.mark_transcript_changed();
+    }
 }
 
 impl Default for TranscriptState {
@@ -146,5 +319,98 @@ impl Default for TranscriptState {
             transcript_generation: 0,
             streaming_generation: 0,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use cersei::events::{ToolResultCompaction, ToolResultCompactionStage};
+    use cersei::tools::ToolPresentation;
+
+    use super::*;
+
+    fn tool_part(part: &TurnPart) -> &ToolCall {
+        match part {
+            TurnPart::Tool(tool) => tool,
+            TurnPart::Text(_)
+            | TurnPart::Thinking(_)
+            | TurnPart::Bash(_)
+            | TurnPart::Compaction(_) => {
+                panic!("expected tool part");
+            }
+        }
+    }
+
+    #[test]
+    fn commit_assistant_moves_streaming_parts_to_ready_turn() {
+        let mut transcript = TranscriptState::default();
+
+        transcript.push_text_delta("before");
+        transcript.start_tool(
+            "tool-1",
+            "Bash",
+            &serde_json::json!({ "command": "echo ok" }),
+            ToolPresentation::default(),
+        );
+        transcript.finish_tool(
+            "tool-1",
+            "Bash",
+            "ok",
+            false,
+            &Value::Null,
+            ToolPresentation::default(),
+            None,
+        );
+        transcript.push_text_delta("after");
+
+        assert!(transcript.commit_assistant());
+
+        assert!(transcript.streaming_parts.is_empty());
+        assert_eq!(transcript.assistant_turn_count(), 1);
+        assert_eq!(transcript.tool_count(), 1);
+        assert_eq!(transcript.turns[0].role, TurnRole::Assistant);
+        assert!(matches!(transcript.turns[0].parts[0], TurnPart::Text(_)));
+        assert_eq!(
+            tool_part(&transcript.turns[0].parts[1]).status,
+            ToolStatus::Done
+        );
+        assert!(matches!(transcript.turns[0].parts[2], TurnPart::Text(_)));
+    }
+
+    #[test]
+    fn tool_compaction_updates_streaming_then_committed_tool_by_id() {
+        let mut transcript = TranscriptState::default();
+        transcript.start_tool(
+            "tool-1",
+            "Read",
+            &serde_json::json!({ "file_path": "src/main.rs" }),
+            ToolPresentation::default(),
+        );
+        let compaction = ToolResultCompaction::new(
+            ToolResultCompactionStage::Budget,
+            "Read",
+            100,
+            20,
+            "truncate",
+            "source",
+        )
+        .with_tool_call_id("tool-1");
+
+        assert!(transcript.apply_tool_result_compaction(compaction.clone()));
+        assert_eq!(
+            tool_part(&transcript.streaming_parts[0])
+                .model_compactions
+                .len(),
+            1
+        );
+
+        assert!(transcript.commit_assistant());
+        assert!(transcript.apply_tool_result_compaction(compaction));
+        assert_eq!(
+            tool_part(&transcript.turns[0].parts[0])
+                .model_compactions
+                .len(),
+            2
+        );
     }
 }

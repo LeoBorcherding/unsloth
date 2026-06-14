@@ -6,11 +6,7 @@ use cersei::tools::ToolPresentation;
 use serde_json::Value;
 
 use super::{
-    BashTranscript, InputMode, PlanState, StatsState, ToolCall, ToolStatus, TranscriptExpansion,
-    TranscriptState, Turn, TurnPart, TurnRole, ViewState,
-    conversation::{
-        find_tool_by_id_mut, find_tool_mut, push_text_part, push_thinking_part, turns_from_messages,
-    },
+    InputMode, PlanState, StatsState, TranscriptExpansion, TranscriptState, ViewState,
     prompt::{PromptEditor, TextEdit},
     todo::TodoState,
 };
@@ -47,20 +43,12 @@ impl AppState {
     }
 
     pub fn push_user(&mut self, content: impl Into<String>) {
-        self.transcript.turns.push(Turn {
-            role: TurnRole::User,
-            parts: vec![TurnPart::Text(content.into())],
-        });
-        self.mark_transcript_changed();
+        self.transcript.push_user(content);
         self.view.dirty = true;
     }
 
     pub fn push_system(&mut self, content: impl Into<String>) {
-        self.transcript.turns.push(Turn {
-            role: TurnRole::System,
-            parts: vec![TurnPart::Text(content.into())],
-        });
-        self.mark_transcript_changed();
+        self.transcript.push_system(content);
         self.view.dirty = true;
     }
 
@@ -71,16 +59,8 @@ impl AppState {
         is_error: bool,
         duration_ms: Option<u64>,
     ) {
-        self.transcript.turns.push(Turn {
-            role: TurnRole::User,
-            parts: vec![TurnPart::Bash(BashTranscript {
-                command: command.into(),
-                output: output.into(),
-                is_error,
-                duration_ms,
-            })],
-        });
-        self.mark_transcript_changed();
+        self.transcript
+            .push_bash(command, output, is_error, duration_ms);
         self.scroll_to_bottom();
         self.view.dirty = true;
     }
@@ -98,8 +78,7 @@ impl AppState {
         if !self.view.is_streaming {
             self.begin_stream();
         }
-        push_text_part(&mut self.transcript.streaming_parts, text);
-        self.mark_streaming_changed();
+        self.transcript.push_text_delta(text);
         self.view.dirty = true;
     }
 
@@ -107,8 +86,7 @@ impl AppState {
         if !self.view.is_streaming {
             self.begin_stream();
         }
-        push_thinking_part(&mut self.transcript.streaming_parts, text);
-        self.mark_streaming_changed();
+        self.transcript.push_thinking_delta(text);
         self.view.dirty = true;
     }
 
@@ -123,15 +101,8 @@ impl AppState {
             self.begin_stream();
         }
         self.transcript
-            .streaming_parts
-            .push(TurnPart::Tool(ToolCall::running(
-                id,
-                name,
-                arguments,
-                presentation,
-            )));
+            .start_tool(id, name, arguments, presentation);
         self.stats.tool_count = self.stats.tool_count.saturating_add(1);
-        self.mark_streaming_changed();
         self.view.dirty = true;
     }
 
@@ -149,52 +120,17 @@ impl AppState {
         presentation: ToolPresentation,
         duration: Option<Duration>,
     ) {
-        let duration_ms =
-            duration.map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX));
-        let status = if is_error {
-            ToolStatus::Error
-        } else {
-            ToolStatus::Done
-        };
-
-        if let Some(tool) = find_tool_mut(&mut self.transcript.streaming_parts, id, name) {
-            tool.finish(status, result, details, presentation, duration_ms);
-        } else {
-            if !self.view.is_streaming {
-                self.begin_stream();
-            }
-            let mut tool = ToolCall::running(id, name, &Value::Null, presentation.clone());
-            tool.finish(status, result, details, presentation, duration_ms);
-            self.transcript.streaming_parts.push(TurnPart::Tool(tool));
+        if !self.view.is_streaming {
+            self.begin_stream();
         }
-        self.mark_streaming_changed();
+        self.transcript
+            .finish_tool(id, name, result, is_error, details, presentation, duration);
         self.view.dirty = true;
     }
 
     pub fn apply_tool_result_compaction(&mut self, compaction: ToolResultCompaction) {
-        let Some(tool_call_id) = compaction
-            .tool_call_id
-            .clone()
-            .filter(|tool_call_id| !tool_call_id.is_empty())
-        else {
-            return;
-        };
-
-        if let Some(tool) = find_tool_by_id_mut(&mut self.transcript.streaming_parts, &tool_call_id)
-        {
-            tool.add_model_compaction(compaction);
-            self.mark_streaming_changed();
+        if self.transcript.apply_tool_result_compaction(compaction) {
             self.view.dirty = true;
-            return;
-        }
-
-        for turn in self.transcript.turns.iter_mut().rev() {
-            if let Some(tool) = find_tool_by_id_mut(&mut turn.parts, &tool_call_id) {
-                tool.add_model_compaction(compaction);
-                self.mark_transcript_changed();
-                self.view.dirty = true;
-                return;
-            }
         }
     }
 
@@ -246,14 +182,10 @@ impl AppState {
 
     pub fn finish_context_compaction(&mut self, result: ContextCompactionResult) {
         let stream_started_at = self.view.stream_started_at;
-        if !self.transcript.streaming_parts.is_empty() {
+        if self.transcript.has_streaming_parts() {
             self.commit_assistant();
         }
-        self.transcript.turns.push(Turn {
-            role: TurnRole::System,
-            parts: vec![TurnPart::Compaction(result)],
-        });
-        self.mark_transcript_changed();
+        self.transcript.push_context_compaction(result);
         self.view.is_streaming = true;
         self.view.compacting_context = false;
         self.view.stream_started_at = stream_started_at.or_else(|| Some(Instant::now()));
@@ -263,7 +195,7 @@ impl AppState {
     }
 
     pub fn commit_assistant(&mut self) {
-        if self.transcript.streaming_parts.is_empty() {
+        if !self.transcript.commit_assistant() {
             self.view.is_streaming = false;
             self.view.compacting_context = false;
             self.view.stream_started_at = None;
@@ -272,17 +204,11 @@ impl AppState {
             return;
         }
 
-        self.transcript.turns.push(Turn {
-            role: TurnRole::Assistant,
-            parts: std::mem::take(&mut self.transcript.streaming_parts),
-        });
         self.stats.turn_count = self.stats.turn_count.saturating_add(1);
         self.view.is_streaming = false;
         self.view.compacting_context = false;
         self.view.stream_started_at = None;
         self.view.status = "Ready".to_string();
-        self.mark_transcript_changed();
-        self.mark_streaming_changed();
         self.view.dirty = true;
     }
 
@@ -310,25 +236,13 @@ impl AppState {
     }
 
     pub fn replace_history(&mut self, messages: &[Message]) {
-        self.transcript.turns = turns_from_messages(messages);
+        self.transcript.replace_history(messages);
         self.todos = TodoState::from_messages(messages);
-        self.mark_transcript_changed();
-        self.transcript.streaming_parts.clear();
-        self.mark_streaming_changed();
         self.view.is_streaming = false;
         self.view.compacting_context = false;
         self.view.stream_started_at = None;
-        self.transcript.close_expansion();
-        self.transcript.reset_scrolls_to_bottom();
-        self.stats.turn_count = bounded_count(
-            self.transcript
-                .turns
-                .iter()
-                .filter(|turn| turn.role == TurnRole::Assistant)
-                .count(),
-        );
-        self.stats.tool_count =
-            bounded_count(self.transcript.turns.iter().map(Turn::tool_count).sum());
+        self.stats.turn_count = bounded_count(self.transcript.assistant_turn_count());
+        self.stats.tool_count = bounded_count(self.transcript.tool_count());
         self.view.status = "Ready".to_string();
         self.scroll_to_bottom();
         self.view.dirty = true;
@@ -579,14 +493,6 @@ impl AppState {
         if self.transcript.close_expansion_if_open() {
             self.view.dirty = true;
         }
-    }
-
-    const fn mark_transcript_changed(&mut self) {
-        self.transcript.mark_transcript_changed();
-    }
-
-    const fn mark_streaming_changed(&mut self) {
-        self.transcript.mark_streaming_changed();
     }
 }
 
