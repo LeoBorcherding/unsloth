@@ -17,59 +17,9 @@ pub(crate) struct SessionPlanProposal {
     pub(crate) plan: PlanProposal,
 }
 
-impl AppliedSessionEvent {
-    fn from_event(event: &SessionEvent) -> Self {
-        match event {
-            SessionEvent::Complete(_) => Self {
-                completed: true,
-                ..Self::default()
-            },
-            SessionEvent::PlanSubmitted {
-                session_id, plan, ..
-            }
-            | SessionEvent::PlanUpdated {
-                session_id, plan, ..
-            } => Self {
-                plan_proposal: Some(SessionPlanProposal {
-                    session_id: session_id.clone(),
-                    plan: plan.clone(),
-                }),
-                ..Self::default()
-            },
-            SessionEvent::ToolFinished { presentation, .. }
-                if presentation.display_kind == ToolDisplayKind::Todo =>
-            {
-                Self {
-                    todos_changed: true,
-                    ..Self::default()
-                }
-            }
-            SessionEvent::TextDelta(_)
-            | SessionEvent::ThinkingDelta(_)
-            | SessionEvent::ToolStarted { .. }
-            | SessionEvent::ToolFinished { .. }
-            | SessionEvent::ToolResultCompacted(_)
-            | SessionEvent::PlanModeNudged(_)
-            | SessionEvent::TurnStart { .. }
-            | SessionEvent::TurnComplete { .. }
-            | SessionEvent::ModelRequestStart { .. }
-            | SessionEvent::ModelResponseStart { .. }
-            | SessionEvent::ContextSnapshot(_)
-            | SessionEvent::ContextCompactionStarted(_)
-            | SessionEvent::ContextCompactionFinished(_)
-            | SessionEvent::TokenWarning { .. }
-            | SessionEvent::SessionLoaded { .. }
-            | SessionEvent::SessionSaved { .. }
-            | SessionEvent::CumulativeUsage { .. }
-            | SessionEvent::Status(_)
-            | SessionEvent::Error(_) => Self::default(),
-        }
-    }
-}
-
 impl AppState {
     pub(crate) fn apply_session_event(&mut self, event: SessionEvent) -> AppliedSessionEvent {
-        let applied = AppliedSessionEvent::from_event(&event);
+        let mut applied = AppliedSessionEvent::default();
 
         match event {
             SessionEvent::TextDelta(text) => self.push_text_delta(&text),
@@ -90,15 +40,18 @@ impl AppState {
                 details,
                 presentation,
                 duration,
-            } => self.finish_tool(
-                &id,
-                &name,
-                &result,
-                is_error,
-                &details,
-                presentation,
-                Some(duration),
-            ),
+            } => {
+                applied.todos_changed = presentation.display_kind == ToolDisplayKind::Todo;
+                self.finish_tool(
+                    &id,
+                    &name,
+                    &result,
+                    is_error,
+                    &details,
+                    presentation,
+                    Some(duration),
+                );
+            }
             SessionEvent::ToolResultCompacted(compaction) => {
                 self.apply_tool_result_compaction(compaction);
             }
@@ -118,10 +71,19 @@ impl AppState {
                 self.finish_context_compaction(result);
             }
             SessionEvent::Error(message) => self.fail_stream(message),
-            SessionEvent::Complete(_) => self.commit_assistant(),
-            SessionEvent::PlanSubmitted { .. }
-            | SessionEvent::PlanUpdated { .. }
-            | SessionEvent::PlanModeNudged(_)
+            SessionEvent::Complete(_) => {
+                applied.completed = true;
+                self.commit_assistant();
+            }
+            SessionEvent::PlanSubmitted {
+                session_id, plan, ..
+            }
+            | SessionEvent::PlanUpdated {
+                session_id, plan, ..
+            } => {
+                applied.plan_proposal = Some(SessionPlanProposal { session_id, plan });
+            }
+            SessionEvent::PlanModeNudged(_)
             | SessionEvent::TurnStart { .. }
             | SessionEvent::ModelRequestStart { .. }
             | SessionEvent::ModelResponseStart { .. }
