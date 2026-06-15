@@ -19,7 +19,7 @@ use super::super::super::{
 use super::super::formatting::{
     DiffLineKind, classify_diff_line, diff_continuation_indent, first_diff_path,
     looks_like_unified_diff, normalize_tool_output_line, parse_numbered_line,
-    tool_body_continuation_indent,
+    parse_pipe_numbered_line, prefixed_line, tool_body_continuation_indent,
 };
 use super::metadata::tool_path;
 use super::presentation::ToolHeading;
@@ -103,32 +103,6 @@ fn highlighted_code_body_lines(
         ));
     }
     lines
-}
-
-fn parse_pipe_numbered_line(line: &str) -> Option<(String, String)> {
-    let bytes = line.as_bytes();
-    let mut index = 0usize;
-    while bytes.get(index).is_some_and(|byte| *byte == b' ') {
-        index = index.saturating_add(1);
-    }
-    let digit_start = index;
-    while bytes.get(index).is_some_and(u8::is_ascii_digit) {
-        index = index.saturating_add(1);
-    }
-    if index == digit_start {
-        return None;
-    }
-    while bytes.get(index).is_some_and(|byte| *byte == b' ') {
-        index = index.saturating_add(1);
-    }
-    if bytes.get(index) != Some(&b'|') {
-        return None;
-    }
-    index = index.saturating_add(1);
-    if bytes.get(index) == Some(&b' ') {
-        index = index.saturating_add(1);
-    }
-    Some((line[..index].to_string(), line[index..].to_string()))
 }
 
 fn codebase_output_lines(content: &str, width: u16) -> Vec<Line<'static>> {
@@ -414,12 +388,6 @@ fn styled_body_lines(
             )
         })
         .collect()
-}
-
-fn prefixed_line(prefix: Span<'static>, mut line: Line<'static>) -> Line<'static> {
-    let mut spans = vec![prefix];
-    spans.append(&mut line.spans);
-    Line::from(spans).style(theme::body_style())
 }
 
 pub(super) fn tool_truncation_line() -> Line<'static> {

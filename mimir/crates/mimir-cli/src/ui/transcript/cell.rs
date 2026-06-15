@@ -10,7 +10,7 @@ use super::super::{
     },
     theme,
 };
-use super::formatting::{normalize_tool_output_line, tool_body_continuation_indent};
+use super::formatting::{normalize_tool_output_line, prefixed_line, tool_body_continuation_indent};
 use super::tool::{ToolOutputMode, tool_lines};
 
 const USER_MARKER: &str = "> ";
@@ -169,12 +169,6 @@ fn bash_transcript_lines(transcript: &BashTranscript, width: u16) -> Vec<Line<'s
         }));
     }
     lines
-}
-
-fn prefixed_line(prefix: Span<'static>, mut line: Line<'static>) -> Line<'static> {
-    let mut spans = vec![prefix];
-    spans.append(&mut line.spans);
-    Line::from(spans).style(theme::body_style())
 }
 
 fn usize_to_u16_saturating(value: usize) -> u16 {

@@ -1,3 +1,7 @@
+use ratatui::text::{Line, Span};
+
+use super::super::theme;
+
 const TAB_REPLACEMENT: &str = "    ";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,31 +20,54 @@ pub(super) fn normalize_tool_output_line(line: &str) -> String {
 
 pub(super) fn parse_numbered_line(line: &str) -> Option<(String, String)> {
     let bytes = line.as_bytes();
-    let mut index = 0usize;
-    while bytes.get(index).is_some_and(u8::is_ascii_whitespace) {
-        if bytes[index] != b' ' {
-            return None;
-        }
-        index = index.saturating_add(1);
-    }
-
+    let mut index = consume_ascii_spaces(bytes, 0);
     let digit_start = index;
-    while bytes.get(index).is_some_and(u8::is_ascii_digit) {
-        index = index.saturating_add(1);
-    }
+    index = consume_ascii_digits(bytes, index);
     if index == digit_start {
         return None;
     }
 
     let separator_start = index;
-    while bytes.get(index).is_some_and(|byte| *byte == b' ') {
-        index = index.saturating_add(1);
-    }
+    index = consume_ascii_spaces(bytes, index);
     if index.saturating_sub(separator_start) < 2 {
         return None;
     }
 
     Some((line[..index].to_string(), line[index..].to_string()))
+}
+
+pub(super) fn parse_pipe_numbered_line(line: &str) -> Option<(String, String)> {
+    let bytes = line.as_bytes();
+    let mut index = consume_ascii_spaces(bytes, 0);
+    let digit_start = index;
+    index = consume_ascii_digits(bytes, index);
+    if index == digit_start {
+        return None;
+    }
+
+    index = consume_ascii_spaces(bytes, index);
+    if bytes.get(index) != Some(&b'|') {
+        return None;
+    }
+    index = index.saturating_add(1);
+    if bytes.get(index) == Some(&b' ') {
+        index = index.saturating_add(1);
+    }
+    Some((line[..index].to_string(), line[index..].to_string()))
+}
+
+fn consume_ascii_spaces(bytes: &[u8], mut index: usize) -> usize {
+    while bytes.get(index).is_some_and(|byte| *byte == b' ') {
+        index = index.saturating_add(1);
+    }
+    index
+}
+
+fn consume_ascii_digits(bytes: &[u8], mut index: usize) -> usize {
+    while bytes.get(index).is_some_and(u8::is_ascii_digit) {
+        index = index.saturating_add(1);
+    }
+    index
 }
 
 pub(super) fn tool_body_continuation_indent(line: &str) -> usize {
@@ -117,4 +144,10 @@ pub(super) fn classify_diff_line(line: &str) -> DiffLineKind {
         return DiffLineKind::Context;
     }
     DiffLineKind::Plain
+}
+
+pub(super) fn prefixed_line(prefix: Span<'static>, mut line: Line<'static>) -> Line<'static> {
+    let mut spans = vec![prefix];
+    spans.append(&mut line.spans);
+    Line::from(spans).style(theme::body_style())
 }
