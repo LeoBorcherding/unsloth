@@ -7,7 +7,9 @@
 //! ANTHROPIC_API_KEY=sk-ant-... cargo run --example streaming_events
 //! ```
 
-use cersei::events::SessionEvent;
+use cersei::events::{
+    ContextEvent, RunEvent, SessionEvent, StreamEvent, ToolEvent, TurnEvent, UsageEvent,
+};
 use cersei::prelude::*;
 use std::time::Instant;
 
@@ -34,23 +36,23 @@ async fn main() -> anyhow::Result<()> {
 
     while let Some(event) = stream.next().await {
         match event {
-            SessionEvent::TextDelta(text) => {
+            SessionEvent::Stream(StreamEvent::TextDelta(text)) => {
                 text_bytes += text.len();
                 print!("{}", text);
             }
-            SessionEvent::ThinkingDelta(text) => {
+            SessionEvent::Stream(StreamEvent::ThinkingDelta(text)) => {
                 eprint!("\x1b[2m{}\x1b[0m", text); // dim
             }
-            SessionEvent::TurnStart { turn } => {
+            SessionEvent::Turn(TurnEvent::Started { turn }) => {
                 eprintln!("\n\x1b[36m── Turn {} ──\x1b[0m", turn);
             }
-            SessionEvent::ToolStarted { name, .. } => {
+            SessionEvent::Tool(ToolEvent::Started { name, .. }) => {
                 tool_count += 1;
                 eprint!("\x1b[33m⚙ {}...\x1b[0m ", name);
             }
-            SessionEvent::ToolFinished {
+            SessionEvent::Tool(ToolEvent::Finished {
                 duration, is_error, ..
-            } => {
+            }) => {
                 let status = if is_error {
                     "\x1b[31m✗\x1b[0m"
                 } else {
@@ -58,12 +60,12 @@ async fn main() -> anyhow::Result<()> {
                 };
                 eprintln!("{} ({}ms)", status, duration.as_millis());
             }
-            SessionEvent::CumulativeUsage {
+            SessionEvent::Usage(UsageEvent::Cumulative {
                 cumulative_cost,
                 input_tokens,
                 output_tokens,
                 ..
-            } => {
+            }) => {
                 if cumulative_cost > 0.0 {
                     eprintln!(
                         "\x1b[2m  cost: ${:.4} | {}in/{}out tokens\x1b[0m",
@@ -71,10 +73,10 @@ async fn main() -> anyhow::Result<()> {
                     );
                 }
             }
-            SessionEvent::TokenWarning { pct_used, .. } => {
+            SessionEvent::Context(ContextEvent::TokenWarning { pct_used, .. }) => {
                 eprintln!("\x1b[31m⚠ Context {:.0}% full\x1b[0m", pct_used * 100.0);
             }
-            SessionEvent::Complete(output) => {
+            SessionEvent::Run(RunEvent::Complete(output)) => {
                 let elapsed = start.elapsed();
                 println!("\n");
                 println!("─── Stream Complete ───");
@@ -86,7 +88,7 @@ async fn main() -> anyhow::Result<()> {
                 println!("Output tok:  {}", output.usage.output_tokens);
                 break;
             }
-            SessionEvent::Error(e) => {
+            SessionEvent::Run(RunEvent::Error(e)) => {
                 eprintln!("\n\x1b[31mError: {}\x1b[0m", e);
                 break;
             }

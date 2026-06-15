@@ -38,7 +38,8 @@ use tokio::sync::{broadcast, mpsc};
 // Re-exports
 pub use events::{
     AgentStream, ContextCompactionResult, ContextCompactionStart, ContextCompactionStrategy,
-    SessionEvent, WarningState,
+    ContextEvent, LifecycleEvent, PlanEvent, RunEvent, SessionEvent, StreamEvent, ToolEvent,
+    TurnEvent, UsageEvent, WarningState,
 };
 pub use reporters::Reporter;
 
@@ -225,14 +226,11 @@ impl Agent {
         tokio::spawn(async move {
             let result =
                 runner::run_agent_streaming(&agent, input, event_tx.clone(), control_rx).await;
-            match result {
-                Ok(output) => {
-                    let _ = event_tx.send(SessionEvent::Complete(output)).await;
-                }
-                Err(e) => {
-                    let _ = event_tx.send(SessionEvent::Error(e.to_string())).await;
-                }
-            }
+            let event = match result {
+                Ok(output) => SessionEvent::Run(events::RunEvent::Complete(Box::new(output))),
+                Err(e) => SessionEvent::Run(events::RunEvent::Error(e.to_string())),
+            };
+            let _ = event_tx.send(event).await;
         });
 
         AgentStream::new(event_rx, control_tx)

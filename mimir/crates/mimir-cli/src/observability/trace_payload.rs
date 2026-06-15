@@ -1,6 +1,9 @@
 use cersei::{
     AgentOutput,
-    events::{ContextSnapshot, SessionEvent, ToolResultStats, WarningState},
+    events::{
+        ContextEvent, ContextSnapshot, LifecycleEvent, PlanEvent, RunEvent, SessionEvent,
+        StreamEvent, ToolEvent, ToolResultStats, TurnEvent, UsageEvent, WarningState,
+    },
 };
 use serde_json::{Map, Value, json};
 
@@ -12,41 +15,27 @@ const TOOL_DETAILS_ANCHOR_LIMIT: usize = 8;
 
 pub(super) fn event_payload(event: &SessionEvent) -> (&'static str, Value) {
     match event {
-        SessionEvent::TextDelta(_) | SessionEvent::ThinkingDelta(_) => stream_event_payload(event),
-        SessionEvent::ToolStarted { .. }
-        | SessionEvent::ToolFinished { .. }
-        | SessionEvent::ToolResultCompacted(_) => tool_event_payload(event),
-        SessionEvent::PlanSubmitted { .. }
-        | SessionEvent::PlanUpdated { .. }
-        | SessionEvent::PlanModeNudged(_) => plan_event_payload(event),
-        SessionEvent::TurnStart { .. }
-        | SessionEvent::TurnComplete { .. }
-        | SessionEvent::ModelRequestStart { .. }
-        | SessionEvent::ModelResponseStart { .. }
-        | SessionEvent::ContextSnapshot(_)
-        | SessionEvent::ContextCompactionStarted(_)
-        | SessionEvent::ContextCompactionFinished(_)
-        | SessionEvent::TokenWarning { .. } => turn_event_payload(event),
-        SessionEvent::SessionLoaded { .. }
-        | SessionEvent::SessionSaved { .. }
-        | SessionEvent::CumulativeUsage { .. } => session_event_payload(event),
-        SessionEvent::Status(_) | SessionEvent::Error(_) | SessionEvent::Complete(_) => {
-            terminal_event_payload(event)
-        }
+        SessionEvent::Stream(event) => stream_event_payload(event),
+        SessionEvent::Tool(event) => tool_event_payload(event),
+        SessionEvent::Plan(event) => plan_event_payload(event),
+        SessionEvent::Turn(event) => turn_event_payload(event),
+        SessionEvent::Context(event) => context_event_payload(event),
+        SessionEvent::Usage(event) => usage_event_payload(event),
+        SessionEvent::Lifecycle(event) => lifecycle_event_payload(event),
+        SessionEvent::Run(event) => run_event_payload(event),
     }
 }
 
-fn stream_event_payload(event: &SessionEvent) -> (&'static str, Value) {
+fn stream_event_payload(event: &StreamEvent) -> (&'static str, Value) {
     match event {
-        SessionEvent::TextDelta(text) => ("text_delta", text_capture(text)),
-        SessionEvent::ThinkingDelta(text) => ("thinking_delta", text_capture(text)),
-        _ => unreachable!("stream_event_payload only handles stream events"),
+        StreamEvent::TextDelta(text) => ("text_delta", text_capture(text)),
+        StreamEvent::ThinkingDelta(text) => ("thinking_delta", text_capture(text)),
     }
 }
 
-fn tool_event_payload(event: &SessionEvent) -> (&'static str, Value) {
+fn tool_event_payload(event: &ToolEvent) -> (&'static str, Value) {
     match event {
-        SessionEvent::ToolStarted {
+        ToolEvent::Started {
             name, id, input, ..
         } => (
             "tool_start",
@@ -57,7 +46,7 @@ fn tool_event_payload(event: &SessionEvent) -> (&'static str, Value) {
                 "otel_operation": "execute_tool",
             }),
         ),
-        SessionEvent::ToolFinished {
+        ToolEvent::Finished {
             name,
             id,
             result,
@@ -77,7 +66,7 @@ fn tool_event_payload(event: &SessionEvent) -> (&'static str, Value) {
                 "otel_operation": "execute_tool",
             }),
         ),
-        SessionEvent::ToolResultCompacted(compaction) => (
+        ToolEvent::ResultCompacted(compaction) => (
             "tool_result_compacted",
             json!({
                 "stage": compaction.stage.as_str(),
@@ -90,13 +79,12 @@ fn tool_event_payload(event: &SessionEvent) -> (&'static str, Value) {
                 "tool_call_id": &compaction.tool_call_id,
             }),
         ),
-        _ => unreachable!("tool_event_payload only handles tool events"),
     }
 }
 
-fn plan_event_payload(event: &SessionEvent) -> (&'static str, Value) {
+fn plan_event_payload(event: &PlanEvent) -> (&'static str, Value) {
     match event {
-        SessionEvent::PlanSubmitted {
+        PlanEvent::Submitted {
             id,
             session_id,
             plan,
@@ -108,7 +96,7 @@ fn plan_event_payload(event: &SessionEvent) -> (&'static str, Value) {
                 "plan": plan,
             }),
         ),
-        SessionEvent::PlanUpdated {
+        PlanEvent::Updated {
             id,
             session_id,
             plan,
@@ -120,7 +108,7 @@ fn plan_event_payload(event: &SessionEvent) -> (&'static str, Value) {
                 "plan": plan,
             }),
         ),
-        SessionEvent::PlanModeNudged(nudge) => (
+        PlanEvent::ModeNudged(nudge) => (
             "plan_mode_nudged",
             json!({
                 "kind": nudge.kind.as_str(),
@@ -128,14 +116,13 @@ fn plan_event_payload(event: &SessionEvent) -> (&'static str, Value) {
                 "max": nudge.max,
             }),
         ),
-        _ => unreachable!("plan_event_payload only handles plan events"),
     }
 }
 
-fn turn_event_payload(event: &SessionEvent) -> (&'static str, Value) {
+fn turn_event_payload(event: &TurnEvent) -> (&'static str, Value) {
     match event {
-        SessionEvent::TurnStart { turn } => ("turn_start", json!({ "turn": turn })),
-        SessionEvent::TurnComplete {
+        TurnEvent::Started { turn } => ("turn_start", json!({ "turn": turn })),
+        TurnEvent::Completed {
             turn,
             stop_reason,
             usage,
@@ -147,7 +134,7 @@ fn turn_event_payload(event: &SessionEvent) -> (&'static str, Value) {
                 "usage": usage,
             }),
         ),
-        SessionEvent::ModelRequestStart {
+        TurnEvent::ModelRequestStarted {
             turn,
             message_count,
             token_estimate,
@@ -160,7 +147,7 @@ fn turn_event_payload(event: &SessionEvent) -> (&'static str, Value) {
                 "otel_operation": "chat",
             }),
         ),
-        SessionEvent::ModelResponseStart { turn, model } => (
+        TurnEvent::ModelResponseStarted { turn, model } => (
             "model_response_start",
             json!({
                 "turn": turn,
@@ -168,8 +155,13 @@ fn turn_event_payload(event: &SessionEvent) -> (&'static str, Value) {
                 "otel_operation": "chat",
             }),
         ),
-        SessionEvent::ContextSnapshot(snapshot) => ("context_snapshot", context_snapshot(snapshot)),
-        SessionEvent::ContextCompactionStarted(start) => (
+    }
+}
+
+fn context_event_payload(event: &ContextEvent) -> (&'static str, Value) {
+    match event {
+        ContextEvent::Snapshot(snapshot) => ("context_snapshot", context_snapshot(snapshot)),
+        ContextEvent::CompactionStarted(start) => (
             "context_compaction_started",
             json!({
                 "turn": start.turn,
@@ -177,7 +169,7 @@ fn turn_event_payload(event: &SessionEvent) -> (&'static str, Value) {
                 "messages_before": start.messages_before,
             }),
         ),
-        SessionEvent::ContextCompactionFinished(result) => (
+        ContextEvent::CompactionFinished(result) => (
             "context_compaction_finished",
             json!({
                 "turn": result.turn,
@@ -189,20 +181,19 @@ fn turn_event_payload(event: &SessionEvent) -> (&'static str, Value) {
                 "summary": text_capture(&result.summary),
             }),
         ),
-        SessionEvent::TokenWarning { pct_used, state } => (
+        ContextEvent::TokenWarning { pct_used, state } => (
             "token_warning",
             json!({
                 "pct_used": pct_used,
                 "state": warning_state(*state),
             }),
         ),
-        _ => unreachable!("turn_event_payload only handles turn events"),
     }
 }
 
-fn session_event_payload(event: &SessionEvent) -> (&'static str, Value) {
+fn lifecycle_event_payload(event: &LifecycleEvent) -> (&'static str, Value) {
     match event {
-        SessionEvent::SessionLoaded {
+        LifecycleEvent::Loaded {
             session_id,
             message_count,
         } => (
@@ -212,10 +203,15 @@ fn session_event_payload(event: &SessionEvent) -> (&'static str, Value) {
                 "message_count": message_count,
             }),
         ),
-        SessionEvent::SessionSaved { session_id } => {
+        LifecycleEvent::Saved { session_id } => {
             ("session_saved", json!({ "session_id": session_id }))
         }
-        SessionEvent::CumulativeUsage {
+    }
+}
+
+fn usage_event_payload(event: &UsageEvent) -> (&'static str, Value) {
+    match event {
+        UsageEvent::Cumulative {
             turn_cost,
             cumulative_cost,
             input_tokens,
@@ -229,16 +225,14 @@ fn session_event_payload(event: &SessionEvent) -> (&'static str, Value) {
                 "output_tokens": output_tokens,
             }),
         ),
-        _ => unreachable!("session_event_payload only handles session events"),
     }
 }
 
-fn terminal_event_payload(event: &SessionEvent) -> (&'static str, Value) {
+fn run_event_payload(event: &RunEvent) -> (&'static str, Value) {
     match event {
-        SessionEvent::Status(status) => ("status", text_capture(status)),
-        SessionEvent::Error(message) => ("error", text_capture(message)),
-        SessionEvent::Complete(output) => ("complete", agent_output(output)),
-        _ => unreachable!("terminal_event_payload only handles terminal events"),
+        RunEvent::Status(status) => ("status", text_capture(status)),
+        RunEvent::Error(message) => ("error", text_capture(message)),
+        RunEvent::Complete(output) => ("complete", agent_output(output)),
     }
 }
 

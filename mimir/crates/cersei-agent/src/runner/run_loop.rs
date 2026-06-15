@@ -5,7 +5,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     Agent, AgentOutput, RunInput, ToolCallRecord,
-    events::{AgentControl, SessionEvent},
+    events::{AgentControl, RunEvent, SessionEvent, ToolEvent},
 };
 
 use super::{
@@ -34,11 +34,13 @@ pub async fn run_agent(agent: &Agent, input: RunInput) -> Result<AgentOutput> {
 
     match result {
         Ok(output) => {
-            agent.emit(&SessionEvent::Complete(output.clone()));
+            agent.emit(&SessionEvent::Run(RunEvent::Complete(Box::new(
+                output.clone(),
+            ))));
             Ok(output)
         }
         Err(error) => {
-            agent.emit(&SessionEvent::Error(error.to_string()));
+            agent.emit(&SessionEvent::Run(RunEvent::Error(error.to_string())));
             Err(error)
         }
     }
@@ -176,7 +178,7 @@ async fn prepare_next_turn(
         emit_agent_event(
             agent,
             event_tx,
-            SessionEvent::ToolResultCompacted(compaction),
+            SessionEvent::Tool(ToolEvent::ResultCompacted(compaction)),
         )
         .await;
     }

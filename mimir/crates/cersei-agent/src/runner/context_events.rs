@@ -6,7 +6,10 @@ use tokio::sync::mpsc;
 
 use crate::{
     Agent,
-    events::{ContextSnapshot, SessionEvent, ToolResultStats},
+    events::{
+        ContextEvent, ContextSnapshot, RunEvent, SessionEvent, ToolResultStats, TurnEvent,
+        UsageEvent,
+    },
 };
 
 pub(super) async fn emit_turn_start(
@@ -14,7 +17,12 @@ pub(super) async fn emit_turn_start(
     event_tx: &mpsc::Sender<SessionEvent>,
     turn: u32,
 ) {
-    emit_agent_event(agent, event_tx, SessionEvent::TurnStart { turn }).await;
+    emit_agent_event(
+        agent,
+        event_tx,
+        SessionEvent::Turn(TurnEvent::Started { turn }),
+    )
+    .await;
 }
 
 pub(super) async fn emit_model_request_start(
@@ -24,11 +32,11 @@ pub(super) async fn emit_model_request_start(
     message_count: usize,
     token_estimate: u64,
 ) {
-    let event = SessionEvent::ModelRequestStart {
+    let event = SessionEvent::Turn(TurnEvent::ModelRequestStarted {
         turn,
         message_count,
         token_estimate,
-    };
+    });
     emit_agent_event(agent, event_tx, event).await;
 }
 
@@ -41,7 +49,7 @@ pub(super) async fn emit_context_snapshot(
     model: &str,
 ) {
     let (tool_result_chars, tool_results_by_tool) = tool_result_stats(messages);
-    let event = SessionEvent::ContextSnapshot(ContextSnapshot {
+    let event = SessionEvent::Context(ContextEvent::Snapshot(ContextSnapshot {
         turn,
         message_count: messages.len(),
         token_estimate,
@@ -50,7 +58,7 @@ pub(super) async fn emit_context_snapshot(
         tool_result_budget: agent.runtime.tool_result_budget,
         compression_level: "off".to_string(),
         tool_results_by_tool,
-    });
+    }));
     emit_agent_event(agent, event_tx, event).await;
 }
 
@@ -112,10 +120,10 @@ pub(super) async fn emit_model_response_start(
     turn: u32,
     model: &str,
 ) {
-    let event = SessionEvent::ModelResponseStart {
+    let event = SessionEvent::Turn(TurnEvent::ModelResponseStarted {
         turn,
         model: model.to_string(),
-    };
+    });
     emit_agent_event(agent, event_tx, event).await;
 }
 
@@ -125,12 +133,12 @@ async fn emit_cost_update(
     turn_usage: &Usage,
     cumulative: &Usage,
 ) {
-    let event = SessionEvent::CumulativeUsage {
+    let event = SessionEvent::Usage(UsageEvent::Cumulative {
         turn_cost: turn_usage.cost_usd.unwrap_or(0.0),
         cumulative_cost: cumulative.cost_usd.unwrap_or(0.0),
         input_tokens: cumulative.input_tokens,
         output_tokens: cumulative.output_tokens,
-    };
+    });
     emit_agent_event(agent, event_tx, event).await;
 }
 
@@ -141,11 +149,11 @@ pub(super) async fn emit_turn_complete(
     stop_reason: &StopReason,
     usage: &Usage,
 ) {
-    let event = SessionEvent::TurnComplete {
+    let event = SessionEvent::Turn(TurnEvent::Completed {
         turn,
         stop_reason: stop_reason.clone(),
         usage: usage.clone(),
-    };
+    });
     emit_agent_event(agent, event_tx, event).await;
 }
 
@@ -154,7 +162,12 @@ pub(super) async fn emit_status(
     event_tx: &mpsc::Sender<SessionEvent>,
     status: &str,
 ) {
-    emit_agent_event(agent, event_tx, SessionEvent::Status(status.to_string())).await;
+    emit_agent_event(
+        agent,
+        event_tx,
+        SessionEvent::Run(RunEvent::Status(status.to_string())),
+    )
+    .await;
 }
 
 pub(super) async fn emit_agent_event(

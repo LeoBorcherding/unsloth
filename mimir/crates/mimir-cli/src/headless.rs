@@ -5,7 +5,10 @@ use std::{
     sync::Arc,
 };
 
-use cersei::{RunInput, SessionMode, events::SessionEvent};
+use cersei::{
+    RunInput, SessionMode,
+    events::{SessionEvent, StreamEvent},
+};
 use color_eyre::eyre::{Result, WrapErr, eyre};
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
@@ -330,7 +333,7 @@ impl<'a> RunOutput<'a> {
     }
 
     fn write_text_event(event: &SessionEvent) -> Result<()> {
-        if let SessionEvent::TextDelta(text) = event {
+        if let SessionEvent::Stream(StreamEvent::TextDelta(text)) = event {
             let mut stdout = io::stdout().lock();
             stdout.write_all(text.as_bytes())?;
             stdout.flush()?;

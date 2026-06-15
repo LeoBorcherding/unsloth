@@ -120,12 +120,16 @@ pub(super) async fn collect_stream_response(
 
                 match &event {
                     StreamEvent::TextDelta { text, .. } => {
-                        let event = SessionEvent::TextDelta(text.clone());
+                        let event = SessionEvent::Stream(crate::events::StreamEvent::TextDelta(
+                            text.clone(),
+                        ));
                         let _ = event_tx.send(event.clone()).await;
                         agent.emit(&event);
                     }
                     StreamEvent::ThinkingDelta { thinking, .. } => {
-                        let event = SessionEvent::ThinkingDelta(thinking.clone());
+                        let event = SessionEvent::Stream(
+                            crate::events::StreamEvent::ThinkingDelta(thinking.clone()),
+                        );
                         let _ = event_tx.send(event.clone()).await;
                         agent.emit(&event);
                     }
@@ -219,7 +223,12 @@ fn non_empty_prompt(prompt: Option<&str>) -> Option<&str> {
 }
 
 async fn send_status(agent: &Agent, event_tx: &mpsc::Sender<SessionEvent>, status: String) {
-    emit_agent_event(agent, event_tx, SessionEvent::Status(status)).await;
+    emit_agent_event(
+        agent,
+        event_tx,
+        SessionEvent::Run(crate::events::RunEvent::Status(status)),
+    )
+    .await;
 }
 
 pub(super) fn can_retry_provider(retry_count: u32) -> bool {
@@ -251,9 +260,11 @@ pub(super) async fn wait_before_provider_retry(
         ),
     )
     .await;
-    agent.emit(&SessionEvent::Status(format!(
-        "Retrying in {:.1}s ({retry_count}/{PROVIDER_MAX_RETRIES})",
-        delay.as_secs_f64()
+    agent.emit(&SessionEvent::Run(crate::events::RunEvent::Status(
+        format!(
+            "Retrying in {:.1}s ({retry_count}/{PROVIDER_MAX_RETRIES})",
+            delay.as_secs_f64()
+        ),
     )));
     tokio::select! {
         () = tokio::time::sleep(delay) => Ok(()),

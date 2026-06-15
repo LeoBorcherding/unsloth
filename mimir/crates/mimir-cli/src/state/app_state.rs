@@ -104,7 +104,7 @@ impl AppState {
 
     #[expect(
         clippy::too_many_arguments,
-        reason = "state transition mirrors SessionEvent::ToolFinished fields"
+        reason = "state transition mirrors ToolEvent::Finished fields"
     )]
     pub fn finish_tool(
         &mut self,

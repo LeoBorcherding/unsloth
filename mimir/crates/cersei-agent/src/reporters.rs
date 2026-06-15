@@ -1,14 +1,14 @@
 //! Built-in reporters for structured event consumption.
 
 use async_trait::async_trait;
-use cersei_types::*;
+use cersei_types::CerseiError;
 use std::collections::HashMap;
 use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
 
 use crate::AgentOutput;
-use crate::events::SessionEvent;
+use crate::events::{RunEvent, SessionEvent, StreamEvent, ToolEvent, TurnEvent};
 
 // ─── Reporter trait ──────────────────────────────────────────────────────────
 
@@ -32,41 +32,30 @@ pub struct ConsoleReporter {
 impl Reporter for ConsoleReporter {
     async fn on_event(&self, event: &SessionEvent) {
         match event {
-            SessionEvent::TextDelta(text) => {
-                print!("{}", text);
+            SessionEvent::Stream(StreamEvent::TextDelta(text)) => {
+                print!("{text}");
                 let _ = std::io::stdout().flush();
             }
-            SessionEvent::ToolStarted { name, .. } => {
-                if self.verbose {
-                    eprintln!("[tool] Running {}...", name);
-                }
+            SessionEvent::Tool(ToolEvent::Started { name, .. }) if self.verbose => {
+                eprintln!("[tool] Running {name}...");
             }
-            SessionEvent::ToolFinished {
+            SessionEvent::Tool(ToolEvent::Finished {
                 name,
                 is_error,
                 duration,
                 ..
-            } => {
-                if self.verbose {
-                    let status = if *is_error { "FAILED" } else { "OK" };
-                    eprintln!(
-                        "[tool] {} {} ({:.1}s)",
-                        name,
-                        status,
-                        duration.as_secs_f64()
-                    );
-                }
+            }) if self.verbose => {
+                let status = if *is_error { "FAILED" } else { "OK" };
+                let elapsed = duration.as_secs_f64();
+                eprintln!("[tool] {name} {status} ({elapsed:.1}s)");
             }
-            SessionEvent::TurnComplete { turn, usage, .. } => {
-                if self.verbose {
-                    eprintln!(
-                        "[turn {}] {} in / {} out tokens",
-                        turn, usage.input_tokens, usage.output_tokens
-                    );
-                }
+            SessionEvent::Turn(TurnEvent::Completed { turn, usage, .. }) if self.verbose => {
+                let input_tokens = usage.input_tokens;
+                let output_tokens = usage.output_tokens;
+                eprintln!("[turn {turn}] {input_tokens} in / {output_tokens} out tokens");
             }
-            SessionEvent::Error(e) => {
-                eprintln!("[error] {}", e);
+            SessionEvent::Run(RunEvent::Error(e)) => {
+                eprintln!("[error] {e}");
             }
             _ => {}
         }
@@ -74,11 +63,9 @@ impl Reporter for ConsoleReporter {
 
     async fn on_complete(&self, output: &AgentOutput) {
         if self.verbose {
-            eprintln!(
-                "\n[done] {} turns, ${:.4}",
-                output.turns,
-                output.usage.cost_usd.unwrap_or(0.0)
-            );
+            let turns = output.turns;
+            let cost = output.usage.cost_usd.unwrap_or(0.0);
+            eprintln!("\n[done] {turns} turns, ${cost:.4}");
         }
     }
 }
@@ -91,6 +78,7 @@ pub struct JsonReporter<W: Write + Send + Sync> {
 }
 
 impl<W: Write + Send + Sync> JsonReporter<W> {
+    #[must_use]
     pub fn new(writer: W) -> Self {
         Self {
             writer: Arc::new(parking_lot::Mutex::new(writer)),
@@ -102,13 +90,14 @@ impl<W: Write + Send + Sync> JsonReporter<W> {
 impl<W: Write + Send + Sync + 'static> Reporter for JsonReporter<W> {
     async fn on_event(&self, event: &SessionEvent) {
         let json = serde_json::json!({
-            "type": format!("{:?}", std::mem::discriminant(event)),
+            "type": event.kind(),
+            "category": event.category(),
             "timestamp": chrono::Utc::now().to_rfc3339(),
             "event": format!("{:?}", event),
         });
         if let Ok(line) = serde_json::to_string(&json) {
             let mut writer = self.writer.lock();
-            let _ = writeln!(writer, "{}", line);
+            let _ = writeln!(writer, "{line}");
         }
     }
 }
@@ -121,12 +110,14 @@ pub struct CollectorReporter {
 }
 
 impl CollectorReporter {
+    #[must_use]
     pub fn new() -> Self {
         Self {
             events: Arc::new(parking_lot::Mutex::new(Vec::new())),
         }
     }
 
+    #[must_use]
     pub fn events(&self) -> Vec<SessionEvent> {
         self.events.lock().clone()
     }
@@ -183,7 +174,7 @@ impl Reporter for MetricsReporter {
     async fn on_event(&self, event: &SessionEvent) {
         let mut metrics = self.metrics.lock();
         match event {
-            SessionEvent::TurnComplete { usage, .. } => {
+            SessionEvent::Turn(TurnEvent::Completed { usage, .. }) => {
                 metrics.total_turns += 1;
                 metrics.total_input_tokens += usage.input_tokens;
                 metrics.total_output_tokens += usage.output_tokens;
@@ -191,7 +182,7 @@ impl Reporter for MetricsReporter {
                     metrics.total_cost_usd += cost;
                 }
             }
-            SessionEvent::ToolFinished { name, .. } => {
+            SessionEvent::Tool(ToolEvent::Finished { name, .. }) => {
                 metrics.total_tool_calls += 1;
                 *metrics.tool_call_histogram.entry(name.clone()).or_default() += 1;
             }

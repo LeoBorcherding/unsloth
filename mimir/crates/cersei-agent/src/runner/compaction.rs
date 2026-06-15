@@ -5,8 +5,8 @@ use tokio::sync::mpsc;
 use crate::{
     Agent, compact,
     events::{
-        ContextCompactionResult, ContextCompactionStart, ContextCompactionStrategy, SessionEvent,
-        WarningState,
+        ContextCompactionResult, ContextCompactionStart, ContextCompactionStrategy, ContextEvent,
+        SessionEvent, WarningState,
     },
 };
 
@@ -50,7 +50,7 @@ pub(super) async fn compact_if_needed(
     emit_agent_event(
         agent,
         event_tx,
-        SessionEvent::ContextCompactionFinished(result),
+        SessionEvent::Context(ContextEvent::CompactionFinished(result)),
     )
     .await;
     let _ = run_compact_hook(agent, HookEvent::PostCompact, turn).await;
@@ -103,7 +103,7 @@ async fn emit_token_warning_if_needed(
     emit_agent_event(
         agent,
         event_tx,
-        SessionEvent::TokenWarning { pct_used, state },
+        SessionEvent::Context(ContextEvent::TokenWarning { pct_used, state }),
     )
     .await;
 }
@@ -117,11 +117,11 @@ async fn emit_compaction_started(
     emit_agent_event(
         agent,
         event_tx,
-        SessionEvent::ContextCompactionStarted(ContextCompactionStart {
+        SessionEvent::Context(ContextEvent::CompactionStarted(ContextCompactionStart {
             turn,
             tokens_before: pressure.tokens_used,
             messages_before: pressure.messages_before,
-        }),
+        })),
     )
     .await;
 }
@@ -376,7 +376,7 @@ mod tests {
         events
             .iter()
             .find_map(|event| match event {
-                SessionEvent::ContextCompactionFinished(result) => Some(result),
+                SessionEvent::Context(ContextEvent::CompactionFinished(result)) => Some(result),
                 _ => None,
             })
             .expect("compaction should finish")
@@ -402,7 +402,7 @@ mod tests {
         assert!(events.iter().any(|event| {
             matches!(
                 event,
-                SessionEvent::ContextCompactionStarted(start)
+                SessionEvent::Context(ContextEvent::CompactionStarted(start))
                     if start.turn == 2 && start.tokens_before > 0 && start.messages_before == 20
             )
         }));
@@ -456,7 +456,9 @@ mod tests {
         assert_eq!(captured.summary_calls(), 0);
         assert!(!events.iter().any(|event| matches!(
             event,
-            SessionEvent::ContextCompactionStarted(_) | SessionEvent::ContextCompactionFinished(_)
+            SessionEvent::Context(
+                ContextEvent::CompactionStarted(_) | ContextEvent::CompactionFinished(_)
+            )
         )));
     }
 }

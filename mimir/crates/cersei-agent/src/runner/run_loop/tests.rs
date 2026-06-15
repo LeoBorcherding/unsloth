@@ -14,6 +14,8 @@ use cersei_provider::{
 };
 use cersei_types::{PlanDeliveryStage, PlanProposal, PlanTab, Role, StreamEvent};
 
+use crate::events::{ContextEvent, PlanEvent, TurnEvent, UsageEvent};
+
 use super::*;
 
 #[derive(Clone)]
@@ -501,7 +503,10 @@ async fn collect_stream_events(agent: Arc<Agent>, input: &str) -> Vec<SessionEve
     let mut stream = agent.run_stream(RunInput::new(input));
     let mut events = Vec::new();
     while let Some(event) = stream.next().await {
-        let done = matches!(event, SessionEvent::Complete(_) | SessionEvent::Error(_));
+        let done = matches!(
+            event,
+            SessionEvent::Run(RunEvent::Complete(_) | RunEvent::Error(_))
+        );
         events.push(event);
         if done {
             break;
@@ -525,12 +530,12 @@ async fn usage_events_include_provider_registry_cost_estimate() {
     let events = collect_stream_events(agent, "hello").await;
     let Some((turn_cost, cumulative_cost, input_tokens, output_tokens)) =
         events.iter().find_map(|event| {
-            if let SessionEvent::CumulativeUsage {
+            if let SessionEvent::Usage(UsageEvent::Cumulative {
                 turn_cost,
                 cumulative_cost,
                 input_tokens,
                 output_tokens,
-            } = event
+            }) = event
             {
                 Some((*turn_cost, *cumulative_cost, *input_tokens, *output_tokens))
             } else {
@@ -683,7 +688,7 @@ async fn model_request_events_include_context_snapshot_and_token_estimate() {
     assert!(events.iter().any(|event| {
         matches!(
             event,
-            SessionEvent::ContextSnapshot(snapshot)
+            SessionEvent::Context(ContextEvent::Snapshot(snapshot))
                 if snapshot.token_estimate > 0
                     && snapshot.message_count > 0
                     && snapshot.context_window > 0
@@ -692,11 +697,11 @@ async fn model_request_events_include_context_snapshot_and_token_estimate() {
     assert!(events.iter().any(|event| {
         matches!(
             event,
-            SessionEvent::ModelRequestStart {
+            SessionEvent::Turn(TurnEvent::ModelRequestStarted {
                 token_estimate,
                 message_count,
                 ..
-            } if *token_estimate > 0 && *message_count > 0
+            }) if *token_estimate > 0 && *message_count > 0
         )
     }));
 }
@@ -720,17 +725,21 @@ async fn retryable_stream_http_error_retries_model_turn() {
     assert!(events.iter().any(|event| {
         matches!(
             event,
-            SessionEvent::Status(status)
+            SessionEvent::Run(RunEvent::Status(status))
                 if status.starts_with("Provider error. Retrying in ")
         )
     }));
     assert!(events.iter().any(|event| {
-        matches!(event, SessionEvent::Complete(output) if output.stop_reason == StopReason::EndTurn)
+        matches!(
+            event,
+            SessionEvent::Run(RunEvent::Complete(output))
+                if output.stop_reason == StopReason::EndTurn
+        )
     }));
     assert!(
         !events
             .iter()
-            .any(|event| { matches!(event, SessionEvent::Error(_)) })
+            .any(|event| { matches!(event, SessionEvent::Run(RunEvent::Error(_))) })
     );
 }
 
@@ -917,7 +926,7 @@ async fn plan_mode_model_stop_emits_typed_submit_plan_nudge() {
     assert!(events.iter().any(|event| {
         matches!(
             event,
-            SessionEvent::PlanModeNudged(nudge)
+            SessionEvent::Plan(PlanEvent::ModeNudged(nudge))
                 if nudge.kind == crate::events::PlanModeNudgeKind::SubmitPlan
                     && nudge.count == 1
                     && nudge.max == crate::plan_mode::MAX_PLAN_SUBMIT_NUDGES
@@ -1021,26 +1030,26 @@ async fn successful_submit_plan_emits_tool_end_then_plan_submitted() {
         .position(|event| {
             matches!(
                 event,
-                SessionEvent::ToolFinished { name, is_error: false, .. }
+                SessionEvent::Tool(ToolEvent::Finished { name, is_error: false, .. })
                     if name == cersei_tools::tool_names::SUBMIT_PLAN
             )
         })
-        .expect("SubmitPlan ToolFinished should be emitted");
+        .expect("SubmitPlan Tool(Finished) should be emitted");
     let plan_event = events
         .get(tool_end_index + 1)
-        .expect("plan event should follow ToolFinished");
+        .expect("plan event should follow Tool(Finished)");
 
     match plan_event {
-        SessionEvent::PlanSubmitted {
+        SessionEvent::Plan(PlanEvent::Submitted {
             id,
             session_id,
             plan,
-        } => {
+        }) => {
             assert_eq!(id, "tool-call-1");
             assert_eq!(session_id, "plan-session");
             assert_eq!(plan, &expected_plan_proposal());
         }
-        event => panic!("expected PlanSubmitted after ToolFinished, got {event:?}"),
+        event => panic!("expected Plan(Submitted) after Tool(Finished), got {event:?}"),
     }
 }
 
@@ -1060,18 +1069,26 @@ async fn second_successful_submit_plan_emits_plan_updated() {
 
     let first_events = collect_stream_events(Arc::clone(&agent), "plan formatting").await;
     assert!(first_events.iter().any(|event| {
-        matches!(event, SessionEvent::PlanSubmitted { plan, .. } if plan == &expected_plan_proposal())
+        matches!(
+            event,
+            SessionEvent::Plan(PlanEvent::Submitted { plan, .. })
+                if plan == &expected_plan_proposal()
+        )
     }));
 
     let second_events = collect_stream_events(Arc::clone(&agent), "revise plan").await;
 
     assert!(second_events.iter().any(|event| {
-        matches!(event, SessionEvent::PlanUpdated { plan, .. } if plan == &expected_plan_proposal())
+        matches!(
+            event,
+            SessionEvent::Plan(PlanEvent::Updated { plan, .. })
+                if plan == &expected_plan_proposal()
+        )
     }));
     assert!(
         !second_events
             .iter()
-            .any(|event| { matches!(event, SessionEvent::PlanSubmitted { .. }) })
+            .any(|event| { matches!(event, SessionEvent::Plan(PlanEvent::Submitted { .. })) })
     );
 }
 
@@ -1093,14 +1110,14 @@ async fn stale_build_mode_submit_plan_emits_no_plan_event() {
     assert!(events.iter().any(|event| {
         matches!(
             event,
-            SessionEvent::ToolFinished { name, is_error: true, .. }
+            SessionEvent::Tool(ToolEvent::Finished { name, is_error: true, .. })
                 if name == cersei_tools::tool_names::SUBMIT_PLAN
         )
     }));
     assert!(!events.iter().any(|event| {
         matches!(
             event,
-            SessionEvent::PlanSubmitted { .. } | SessionEvent::PlanUpdated { .. }
+            SessionEvent::Plan(PlanEvent::Submitted { .. } | PlanEvent::Updated { .. })
         )
     }));
 }

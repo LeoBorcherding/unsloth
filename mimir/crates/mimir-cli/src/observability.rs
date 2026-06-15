@@ -223,47 +223,51 @@ mod tests {
         );
         record_read_tool_fixture(recorder);
         record_codebase_tool_fixture(recorder);
-        recorder.record(&SessionEvent::ToolResultCompacted(
-            ToolResultCompaction::new(
+        recorder.record(&SessionEvent::Tool(
+            cersei::events::ToolEvent::ResultCompacted(ToolResultCompaction::new(
                 ToolResultCompactionStage::PreContextCap,
                 "search_text",
                 12_000,
                 1_200,
                 "structured-cap-profile",
                 "retrieval:search",
-            ),
+            )),
         ));
-        recorder.record(&SessionEvent::PlanModeNudged(PlanModeNudgeEvent {
-            kind: PlanModeNudgeKind::SubmitPlan,
-            count: 1,
-            max: 2,
-        }));
-        recorder.record(&SessionEvent::ContextSnapshot(ContextSnapshot {
-            turn: 1,
-            message_count: 4,
-            token_estimate: 120,
-            context_window: 200_000,
-            tool_result_chars: 32,
-            tool_result_budget: 50_000,
-            compression_level: "off".to_string(),
-            tool_results_by_tool: vec![ToolResultStats {
-                tool_name: "Read".to_string(),
+        recorder.record(&SessionEvent::Plan(cersei::events::PlanEvent::ModeNudged(
+            PlanModeNudgeEvent {
+                kind: PlanModeNudgeKind::SubmitPlan,
                 count: 1,
-                chars: 32,
-            }],
-        }));
+                max: 2,
+            },
+        )));
+        recorder.record(&SessionEvent::Context(
+            cersei::events::ContextEvent::Snapshot(ContextSnapshot {
+                turn: 1,
+                message_count: 4,
+                token_estimate: 120,
+                context_window: 200_000,
+                tool_result_chars: 32,
+                tool_result_budget: 50_000,
+                compression_level: "off".to_string(),
+                tool_results_by_tool: vec![ToolResultStats {
+                    tool_name: "Read".to_string(),
+                    count: 1,
+                    chars: 32,
+                }],
+            }),
+        ));
     }
 
     fn record_read_tool_fixture(recorder: &AgentTraceRecorder) {
-        recorder.record(&SessionEvent::ToolStarted {
+        recorder.record(&SessionEvent::Tool(cersei::events::ToolEvent::Started {
             name: "Read".to_string(),
             id: "tool-1".to_string(),
             input: json!({ "file_path": "src/lib.rs" }),
             presentation: cersei::tools::ToolPresentation::new(
                 cersei::tools::ToolDisplayKind::for_tool_name("Read"),
             ),
-        });
-        recorder.record(&SessionEvent::ToolFinished {
+        }));
+        recorder.record(&SessionEvent::Tool(cersei::events::ToolEvent::Finished {
             name: "Read".to_string(),
             id: "tool-1".to_string(),
             result: "hello".to_string(),
@@ -273,11 +277,11 @@ mod tests {
                 cersei::tools::ToolDisplayKind::for_tool_name("Read"),
             ),
             duration: Duration::from_millis(12),
-        });
+        }));
     }
 
     fn record_codebase_tool_fixture(recorder: &AgentTraceRecorder) {
-        recorder.record(&SessionEvent::ToolStarted {
+        recorder.record(&SessionEvent::Tool(cersei::events::ToolEvent::Started {
             name: "search_text".to_string(),
             id: "tool-2".to_string(),
             input: json!({
@@ -289,8 +293,8 @@ mod tests {
             presentation: cersei::tools::ToolPresentation::new(
                 cersei::tools::ToolDisplayKind::for_tool_name("search_text"),
             ),
-        });
-        recorder.record(&SessionEvent::ToolFinished {
+        }));
+        recorder.record(&SessionEvent::Tool(cersei::events::ToolEvent::Finished {
             name: "search_text".to_string(),
             id: "tool-2".to_string(),
             result: "search_text: pattern=\"reconnect\"; 0 total text results; showing 0."
@@ -309,7 +313,7 @@ mod tests {
                 cersei::tools::ToolDisplayKind::for_tool_name("search_text"),
             ),
             duration: Duration::from_millis(8),
-        });
+        }));
     }
 
     fn trace_records(session: &SessionConfig) -> Vec<Value> {

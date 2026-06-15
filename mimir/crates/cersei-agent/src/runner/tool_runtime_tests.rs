@@ -1,4 +1,7 @@
-use crate::{Agent, events::SessionEvent};
+use crate::{
+    Agent,
+    events::{PlanEvent, SessionEvent},
+};
 
 use super::{
     tool_hooks::run_post_tool_batch_hooks,
@@ -505,8 +508,8 @@ mod tests {
             }],
         });
 
-        let Some(SessionEvent::PlanSubmitted { plan, .. }) = event else {
-            panic!("expected normalized PlanSubmitted event");
+        let Some(SessionEvent::Plan(PlanEvent::Submitted { plan, .. })) = event else {
+            panic!("expected normalized Plan(Submitted) event");
         };
 
         assert_eq!(plan.name, "Review plan");

@@ -4,7 +4,10 @@ use cersei_tools::{ToolDisplayKind, ToolResult};
 use cersei_types::{Message, ToolResultContent};
 use tokio::sync::mpsc;
 
-use crate::{Agent, ToolCallRecord, events::SessionEvent};
+use crate::{
+    Agent, ToolCallRecord,
+    events::{SessionEvent, ToolEvent},
+};
 
 use super::{
     context_events::emit_agent_event,
@@ -32,7 +35,7 @@ pub(super) async fn record_tool_results(
             emit_agent_event(
                 agent,
                 event_tx,
-                SessionEvent::ToolResultCompacted(compaction),
+                SessionEvent::Tool(ToolEvent::ResultCompacted(compaction)),
             )
             .await;
         }
@@ -80,7 +83,7 @@ async fn emit_tool_end(
     result: &ToolResult,
     duration: Duration,
 ) {
-    let event = SessionEvent::ToolFinished {
+    let event = SessionEvent::Tool(ToolEvent::Finished {
         name: tool_name.to_string(),
         id: tool_id.to_string(),
         result: result_content.to_string(),
@@ -88,7 +91,7 @@ async fn emit_tool_end(
         details: details.clone(),
         presentation: result.presentation_or(ToolDisplayKind::Generic),
         duration,
-    };
+    });
     emit_agent_event(agent, event_tx, event).await;
 
     if let Some(event) = plan_event_after_tool_end(agent, state, tool_name, tool_id, result) {

@@ -2,7 +2,10 @@ use std::path::PathBuf;
 
 use cersei::{
     AgentOutput, SessionMode,
-    events::{SessionEvent, ToolResultCompactionStage},
+    events::{
+        ContextEvent, PlanEvent, RunEvent, SessionEvent, StreamEvent, ToolEvent,
+        ToolResultCompactionStage, TurnEvent, UsageEvent,
+    },
     types::{PlanProposal, Usage},
 };
 use color_eyre::eyre::Result;
@@ -49,38 +52,40 @@ impl RunState {
     ) -> Result<()> {
         self.stats.record_event(event);
         match event {
-            SessionEvent::TextDelta(text) => self.text.push_str(text),
-            SessionEvent::ToolFinished {
+            SessionEvent::Stream(StreamEvent::TextDelta(text)) => self.text.push_str(text),
+            SessionEvent::Tool(ToolEvent::Finished {
                 name,
                 is_error,
                 duration,
                 result,
                 ..
-            } => self.tools.push(ToolSummary {
+            }) => self.tools.push(ToolSummary {
                 name: name.clone(),
                 is_error: *is_error,
                 duration_ms: millis_u64(duration.as_millis()),
                 result_bytes: result.len(),
             }),
-            SessionEvent::PlanSubmitted {
-                session_id, plan, ..
-            }
-            | SessionEvent::PlanUpdated {
-                session_id, plan, ..
-            } if mode == SessionMode::Plan && session_id == &session.id => {
+            SessionEvent::Plan(
+                PlanEvent::Submitted {
+                    session_id, plan, ..
+                }
+                | PlanEvent::Updated {
+                    session_id, plan, ..
+                },
+            ) if mode == SessionMode::Plan && session_id == &session.id => {
                 let document = plan_store.save_submitted(&session.id, plan)?;
                 self.plan = Some(plan.clone());
                 self.plan_path = Some(document.path);
             }
-            SessionEvent::TurnComplete { usage, .. } => {
+            SessionEvent::Turn(TurnEvent::Completed { usage, .. }) => {
                 self.usage.get_or_insert_with(|| usage.clone());
             }
-            SessionEvent::CumulativeUsage {
+            SessionEvent::Usage(UsageEvent::Cumulative {
                 cumulative_cost,
                 input_tokens,
                 output_tokens,
                 ..
-            } => {
+            }) => {
                 self.usage = Some(Usage {
                     input_tokens: *input_tokens,
                     output_tokens: *output_tokens,
@@ -89,10 +94,10 @@ impl RunState {
                     provider_usage: Value::Null,
                 });
             }
-            SessionEvent::Error(message) => self.error = Some(message.clone()),
-            SessionEvent::Complete(output) => {
+            SessionEvent::Run(RunEvent::Error(message)) => self.error = Some(message.clone()),
+            SessionEvent::Run(RunEvent::Complete(output)) => {
                 self.usage = Some(output.usage.clone());
-                self.output = Some(output.clone());
+                self.output = Some(output.as_ref().clone());
             }
             _ => {}
         }
@@ -142,13 +147,13 @@ struct RunStats {
 impl RunStats {
     fn record_event(&mut self, event: &SessionEvent) {
         match event {
-            SessionEvent::ToolFinished {
+            SessionEvent::Tool(ToolEvent::Finished {
                 name,
                 result,
                 is_error,
                 details,
                 ..
-            } => {
+            }) => {
                 let bytes = result.len();
                 self.observed_tool_result_bytes = self
                     .observed_tool_result_bytes
@@ -174,7 +179,7 @@ impl RunStats {
                     .evidence_anchor_count
                     .saturating_add(evidence_anchor_count(details));
             }
-            SessionEvent::ToolResultCompacted(compaction) => {
+            SessionEvent::Tool(ToolEvent::ResultCompacted(compaction)) => {
                 self.compaction_count = self.compaction_count.saturating_add(1);
                 let saved = compaction
                     .original_bytes
@@ -190,43 +195,41 @@ impl RunStats {
                     }
                 }
             }
-            SessionEvent::PlanModeNudged(_) => {
+            SessionEvent::Plan(PlanEvent::ModeNudged(_)) => {
                 self.plan_nudge_count = self.plan_nudge_count.saturating_add(1);
             }
-            SessionEvent::ModelRequestStart { token_estimate, .. } => {
+            SessionEvent::Turn(TurnEvent::ModelRequestStarted { token_estimate, .. }) => {
                 self.max_token_estimate = self.max_token_estimate.max(*token_estimate);
                 self.record_turn(event_turn(event));
             }
-            SessionEvent::ContextSnapshot(snapshot) => {
+            SessionEvent::Context(ContextEvent::Snapshot(snapshot)) => {
                 self.max_token_estimate = self.max_token_estimate.max(snapshot.token_estimate);
                 self.record_turn(Some(snapshot.turn));
             }
-            SessionEvent::ContextCompactionStarted(start) => {
+            SessionEvent::Context(ContextEvent::CompactionStarted(start)) => {
                 self.max_token_estimate = self.max_token_estimate.max(start.tokens_before);
                 self.record_turn(Some(start.turn));
             }
-            SessionEvent::ContextCompactionFinished(result) => {
+            SessionEvent::Context(ContextEvent::CompactionFinished(result)) => {
                 self.max_token_estimate = self.max_token_estimate.max(result.tokens_before);
                 self.record_turn(Some(result.turn));
             }
-            SessionEvent::Complete(output) => {
+            SessionEvent::Run(RunEvent::Complete(output)) => {
                 self.final_output_length = output.text().len();
                 self.record_turn(Some(output.turns));
             }
-            SessionEvent::TextDelta(_)
-            | SessionEvent::ThinkingDelta(_)
-            | SessionEvent::ToolStarted { .. }
-            | SessionEvent::PlanSubmitted { .. }
-            | SessionEvent::PlanUpdated { .. }
-            | SessionEvent::TurnStart { .. }
-            | SessionEvent::TurnComplete { .. }
-            | SessionEvent::ModelResponseStart { .. }
-            | SessionEvent::TokenWarning { .. }
-            | SessionEvent::SessionLoaded { .. }
-            | SessionEvent::SessionSaved { .. }
-            | SessionEvent::CumulativeUsage { .. }
-            | SessionEvent::Status(_)
-            | SessionEvent::Error(_) => {
+            SessionEvent::Stream(_)
+            | SessionEvent::Tool(ToolEvent::Started { .. })
+            | SessionEvent::Plan(PlanEvent::Submitted { .. } | PlanEvent::Updated { .. })
+            | SessionEvent::Turn(
+                TurnEvent::Started { .. }
+                | TurnEvent::Completed { .. }
+                | TurnEvent::ModelResponseStarted { .. },
+            )
+            | SessionEvent::Context(ContextEvent::TokenWarning { .. })
+            | SessionEvent::Usage(_)
+            | SessionEvent::Lifecycle(_)
+            | SessionEvent::Run(RunEvent::Status(_) | RunEvent::Error(_)) => {
                 self.record_turn(event_turn(event));
             }
         }
@@ -310,21 +313,21 @@ struct ToolSummary {
 )]
 pub(super) fn event_record(event: &SessionEvent, state: &RunState) -> Value {
     match event {
-        SessionEvent::TextDelta(text) => json!({
+        SessionEvent::Stream(StreamEvent::TextDelta(text)) => json!({
             "event": "text_delta",
             "text": text,
         }),
-        SessionEvent::ThinkingDelta(text) => json!({
+        SessionEvent::Stream(StreamEvent::ThinkingDelta(text)) => json!({
             "event": "thinking_delta",
             "bytes": text.len(),
             "preview": preview(text),
         }),
-        SessionEvent::ToolStarted { name, id, .. } => json!({
+        SessionEvent::Tool(ToolEvent::Started { name, id, .. }) => json!({
             "event": "tool_start",
             "name": name,
             "id": id,
         }),
-        SessionEvent::ToolFinished {
+        SessionEvent::Tool(ToolEvent::Finished {
             name,
             id,
             result,
@@ -332,7 +335,7 @@ pub(super) fn event_record(event: &SessionEvent, state: &RunState) -> Value {
             details,
             duration,
             ..
-        } => json!({
+        }) => json!({
             "event": "tool_end",
             "name": name,
             "id": id,
@@ -342,7 +345,7 @@ pub(super) fn event_record(event: &SessionEvent, state: &RunState) -> Value {
             "evidence_anchor_count": evidence_anchor_count(details),
             "result_preview": preview(result),
         }),
-        SessionEvent::ToolResultCompacted(compaction) => json!({
+        SessionEvent::Tool(ToolEvent::ResultCompacted(compaction)) => json!({
             "event": "tool_result_compacted",
             "stage": compaction.stage.as_str(),
             "tool_name": &compaction.tool_name,
@@ -353,52 +356,52 @@ pub(super) fn event_record(event: &SessionEvent, state: &RunState) -> Value {
             "profile_kind": &compaction.profile_kind,
             "tool_call_id": &compaction.tool_call_id,
         }),
-        SessionEvent::PlanSubmitted { plan, .. } => json!({
+        SessionEvent::Plan(PlanEvent::Submitted { plan, .. }) => json!({
             "event": "plan_submitted",
             "name": &plan.name,
             "plan_path": state.plan_path.as_ref().map(path_string),
         }),
-        SessionEvent::PlanUpdated { plan, .. } => json!({
+        SessionEvent::Plan(PlanEvent::Updated { plan, .. }) => json!({
             "event": "plan_updated",
             "name": &plan.name,
             "plan_path": state.plan_path.as_ref().map(path_string),
         }),
-        SessionEvent::PlanModeNudged(nudge) => json!({
+        SessionEvent::Plan(PlanEvent::ModeNudged(nudge)) => json!({
             "event": "plan_mode_nudged",
             "kind": nudge.kind.as_str(),
             "count": nudge.count,
             "max": nudge.max,
         }),
-        SessionEvent::TurnStart { turn } => json!({
+        SessionEvent::Turn(TurnEvent::Started { turn }) => json!({
             "event": "turn_start",
             "turn": turn,
         }),
-        SessionEvent::TurnComplete {
+        SessionEvent::Turn(TurnEvent::Completed {
             turn,
             stop_reason,
             usage,
-        } => json!({
+        }) => json!({
             "event": "turn_complete",
             "turn": turn,
             "stop_reason": stop_reason,
             "usage": usage,
         }),
-        SessionEvent::ModelRequestStart {
+        SessionEvent::Turn(TurnEvent::ModelRequestStarted {
             turn,
             message_count,
             token_estimate,
-        } => json!({
+        }) => json!({
             "event": "model_request_start",
             "turn": turn,
             "message_count": message_count,
             "token_estimate": token_estimate,
         }),
-        SessionEvent::ModelResponseStart { turn, model } => json!({
+        SessionEvent::Turn(TurnEvent::ModelResponseStarted { turn, model }) => json!({
             "event": "model_response_start",
             "turn": turn,
             "model": model,
         }),
-        SessionEvent::ContextSnapshot(snapshot) => json!({
+        SessionEvent::Context(ContextEvent::Snapshot(snapshot)) => json!({
             "event": "context_snapshot",
             "turn": snapshot.turn,
             "message_count": snapshot.message_count,
@@ -408,13 +411,13 @@ pub(super) fn event_record(event: &SessionEvent, state: &RunState) -> Value {
             "tool_result_budget": snapshot.tool_result_budget,
             "compression_level": snapshot.compression_level,
         }),
-        SessionEvent::ContextCompactionStarted(start) => json!({
+        SessionEvent::Context(ContextEvent::CompactionStarted(start)) => json!({
             "event": "context_compaction_started",
             "turn": start.turn,
             "tokens_before": start.tokens_before,
             "messages_before": start.messages_before,
         }),
-        SessionEvent::ContextCompactionFinished(result) => json!({
+        SessionEvent::Context(ContextEvent::CompactionFinished(result)) => json!({
             "event": "context_compaction_finished",
             "turn": result.turn,
             "tokens_before": result.tokens_before,
@@ -424,22 +427,24 @@ pub(super) fn event_record(event: &SessionEvent, state: &RunState) -> Value {
             "strategy": result.strategy.as_str(),
             "summary_preview": preview(&result.summary),
         }),
-        SessionEvent::Status(status) => json!({
+        SessionEvent::Run(RunEvent::Status(status)) => json!({
             "event": "status",
             "status": status,
         }),
-        SessionEvent::Error(message) => json!({
+        SessionEvent::Run(RunEvent::Error(message)) => json!({
             "event": "error",
             "message": message,
         }),
-        SessionEvent::Complete(output) => json!({
+        SessionEvent::Run(RunEvent::Complete(output)) => json!({
             "event": "complete",
             "turns": output.turns,
             "stop_reason": &output.stop_reason,
             "usage": &output.usage,
             "tool_calls": output.tool_calls.len(),
         }),
-        _ => json!({
+        SessionEvent::Context(ContextEvent::TokenWarning { .. })
+        | SessionEvent::Usage(_)
+        | SessionEvent::Lifecycle(_) => json!({
             "event": "diagnostic",
             "kind": format!("{event:?}"),
         }),
@@ -553,28 +558,23 @@ fn evidence_anchor_count(details: &Value) -> u64 {
 
 fn event_turn(event: &SessionEvent) -> Option<u32> {
     match event {
-        SessionEvent::TurnStart { turn }
-        | SessionEvent::TurnComplete { turn, .. }
-        | SessionEvent::ModelRequestStart { turn, .. }
-        | SessionEvent::ModelResponseStart { turn, .. } => Some(*turn),
-        SessionEvent::ContextSnapshot(snapshot) => Some(snapshot.turn),
-        SessionEvent::ContextCompactionStarted(start) => Some(start.turn),
-        SessionEvent::ContextCompactionFinished(result) => Some(result.turn),
-        SessionEvent::Complete(output) => Some(output.turns),
-        SessionEvent::TextDelta(_)
-        | SessionEvent::ThinkingDelta(_)
-        | SessionEvent::ToolStarted { .. }
-        | SessionEvent::ToolFinished { .. }
-        | SessionEvent::ToolResultCompacted(_)
-        | SessionEvent::PlanSubmitted { .. }
-        | SessionEvent::PlanUpdated { .. }
-        | SessionEvent::PlanModeNudged(_)
-        | SessionEvent::TokenWarning { .. }
-        | SessionEvent::SessionLoaded { .. }
-        | SessionEvent::SessionSaved { .. }
-        | SessionEvent::CumulativeUsage { .. }
-        | SessionEvent::Status(_)
-        | SessionEvent::Error(_) => None,
+        SessionEvent::Turn(
+            TurnEvent::Started { turn }
+            | TurnEvent::Completed { turn, .. }
+            | TurnEvent::ModelRequestStarted { turn, .. }
+            | TurnEvent::ModelResponseStarted { turn, .. },
+        ) => Some(*turn),
+        SessionEvent::Context(ContextEvent::Snapshot(snapshot)) => Some(snapshot.turn),
+        SessionEvent::Context(ContextEvent::CompactionStarted(start)) => Some(start.turn),
+        SessionEvent::Context(ContextEvent::CompactionFinished(result)) => Some(result.turn),
+        SessionEvent::Run(RunEvent::Complete(output)) => Some(output.turns),
+        SessionEvent::Stream(_)
+        | SessionEvent::Tool(_)
+        | SessionEvent::Plan(_)
+        | SessionEvent::Context(ContextEvent::TokenWarning { .. })
+        | SessionEvent::Usage(_)
+        | SessionEvent::Lifecycle(_)
+        | SessionEvent::Run(RunEvent::Status(_) | RunEvent::Error(_)) => None,
     }
 }
 
@@ -598,12 +598,12 @@ mod tests {
         let mut state = RunState::new();
 
         let events = vec![
-            SessionEvent::ModelRequestStart {
+            SessionEvent::Turn(TurnEvent::ModelRequestStarted {
                 turn: 1,
                 message_count: 3,
                 token_estimate: 1_100,
-            },
-            SessionEvent::ContextSnapshot(cersei::events::ContextSnapshot {
+            }),
+            SessionEvent::Context(ContextEvent::Snapshot(cersei::events::ContextSnapshot {
                 turn: 1,
                 message_count: 3,
                 token_estimate: 1_500,
@@ -612,16 +612,18 @@ mod tests {
                 tool_result_budget: 50_000,
                 compression_level: "off".to_string(),
                 tool_results_by_tool: Vec::new(),
-            }),
-            SessionEvent::ToolResultCompacted(cersei::events::ToolResultCompaction::new(
-                ToolResultCompactionStage::PreContextCap,
-                "find_code",
-                1_000,
-                100,
-                "structured-cap-profile",
-                "retrieval:search",
+            })),
+            SessionEvent::Tool(ToolEvent::ResultCompacted(
+                cersei::events::ToolResultCompaction::new(
+                    ToolResultCompactionStage::PreContextCap,
+                    "find_code",
+                    1_000,
+                    100,
+                    "structured-cap-profile",
+                    "retrieval:search",
+                ),
             )),
-            SessionEvent::ToolFinished {
+            SessionEvent::Tool(ToolEvent::Finished {
                 name: "find_code".to_string(),
                 id: "tool-a".to_string(),
                 result: "a".repeat(100),
@@ -631,8 +633,8 @@ mod tests {
                     cersei::tools::ToolDisplayKind::for_tool_name("find_code"),
                 ),
                 duration: Duration::from_millis(12),
-            },
-            SessionEvent::ToolFinished {
+            }),
+            SessionEvent::Tool(ToolEvent::Finished {
                 name: "Bash".to_string(),
                 id: "tool-b".to_string(),
                 result: "not allowed".to_string(),
@@ -642,21 +644,23 @@ mod tests {
                     cersei::tools::ToolDisplayKind::for_tool_name("Bash"),
                 ),
                 duration: Duration::from_millis(2),
-            },
-            SessionEvent::ToolResultCompacted(cersei::events::ToolResultCompaction::new(
-                ToolResultCompactionStage::Budget,
-                "find_code",
-                100,
-                30,
-                "structured-budget-profile",
-                "retrieval:search",
+            }),
+            SessionEvent::Tool(ToolEvent::ResultCompacted(
+                cersei::events::ToolResultCompaction::new(
+                    ToolResultCompactionStage::Budget,
+                    "find_code",
+                    100,
+                    30,
+                    "structured-budget-profile",
+                    "retrieval:search",
+                ),
             )),
-            SessionEvent::PlanModeNudged(cersei::events::PlanModeNudgeEvent {
+            SessionEvent::Plan(PlanEvent::ModeNudged(cersei::events::PlanModeNudgeEvent {
                 kind: cersei::events::PlanModeNudgeKind::SubmitPlan,
                 count: 1,
                 max: 2,
-            }),
-            SessionEvent::Complete(AgentOutput {
+            })),
+            SessionEvent::Run(RunEvent::Complete(Box::new(AgentOutput {
                 message: cersei::types::Message::assistant("final"),
                 usage: Usage {
                     input_tokens: 10,
@@ -668,7 +672,7 @@ mod tests {
                 stop_reason: cersei::types::StopReason::EndTurn,
                 turns: 2,
                 tool_calls: Vec::new(),
-            }),
+            }))),
         ];
 
         for event in events {
@@ -735,14 +739,14 @@ mod tests {
         let mut state = RunState::new();
 
         for event in [
-            SessionEvent::TurnStart { turn: 3 },
-            SessionEvent::CumulativeUsage {
+            SessionEvent::Turn(TurnEvent::Started { turn: 3 }),
+            SessionEvent::Usage(UsageEvent::Cumulative {
                 turn_cost: 0.1,
                 cumulative_cost: 1.2,
                 input_tokens: 104_000,
                 output_tokens: 3_300,
-            },
-            SessionEvent::ToolFinished {
+            }),
+            SessionEvent::Tool(ToolEvent::Finished {
                 name: "Read".to_string(),
                 id: "tool-a".to_string(),
                 result: "abc".to_string(),
@@ -752,8 +756,10 @@ mod tests {
                     cersei::tools::ToolDisplayKind::for_tool_name("Read"),
                 ),
                 duration: Duration::from_millis(1),
-            },
-            SessionEvent::Error("Plan Mode stopped without SubmitPlan".to_string()),
+            }),
+            SessionEvent::Run(RunEvent::Error(
+                "Plan Mode stopped without SubmitPlan".to_string(),
+            )),
         ] {
             state
                 .record_event(&event, &session, &plan_store, SessionMode::Plan)

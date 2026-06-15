@@ -11,18 +11,71 @@ use crate::AgentOutput;
 
 #[derive(Debug, Clone)]
 pub enum SessionEvent {
-    // Streaming content
+    Stream(StreamEvent),
+    Tool(ToolEvent),
+    Plan(PlanEvent),
+    Turn(TurnEvent),
+    Context(ContextEvent),
+    Usage(UsageEvent),
+    Lifecycle(LifecycleEvent),
+    Run(RunEvent),
+}
+
+impl SessionEvent {
+    #[must_use]
+    pub fn category(&self) -> &'static str {
+        match self {
+            Self::Stream(_) => "stream",
+            Self::Tool(_) => "tool",
+            Self::Plan(_) => "plan",
+            Self::Turn(_) => "turn",
+            Self::Context(_) => "context",
+            Self::Usage(_) => "usage",
+            Self::Lifecycle(_) => "lifecycle",
+            Self::Run(_) => "run",
+        }
+    }
+
+    #[must_use]
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Stream(event) => event.kind(),
+            Self::Tool(event) => event.kind(),
+            Self::Plan(event) => event.kind(),
+            Self::Turn(event) => event.kind(),
+            Self::Context(event) => event.kind(),
+            Self::Usage(event) => event.kind(),
+            Self::Lifecycle(event) => event.kind(),
+            Self::Run(event) => event.kind(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum StreamEvent {
     TextDelta(String),
     ThinkingDelta(String),
+}
 
-    // Tool lifecycle
-    ToolStarted {
+impl StreamEvent {
+    #[must_use]
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::TextDelta(_) => "text_delta",
+            Self::ThinkingDelta(_) => "thinking_delta",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum ToolEvent {
+    Started {
         name: String,
         id: String,
         input: serde_json::Value,
         presentation: ToolPresentation,
     },
-    ToolFinished {
+    Finished {
         name: String,
         id: String,
         result: String,
@@ -31,69 +84,155 @@ pub enum SessionEvent {
         presentation: ToolPresentation,
         duration: Duration,
     },
-    ToolResultCompacted(ToolResultCompaction),
-    // Plan lifecycle
-    PlanSubmitted {
-        id: String,
-        session_id: String,
-        plan: PlanProposal,
-    },
-    PlanUpdated {
-        id: String,
-        session_id: String,
-        plan: PlanProposal,
-    },
-    PlanModeNudged(PlanModeNudgeEvent),
+    ResultCompacted(ToolResultCompaction),
+}
 
-    // Turn lifecycle
-    TurnStart {
+impl ToolEvent {
+    #[must_use]
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Started { .. } => "tool_started",
+            Self::Finished { .. } => "tool_finished",
+            Self::ResultCompacted(_) => "tool_result_compacted",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum PlanEvent {
+    Submitted {
+        id: String,
+        session_id: String,
+        plan: PlanProposal,
+    },
+    Updated {
+        id: String,
+        session_id: String,
+        plan: PlanProposal,
+    },
+    ModeNudged(PlanModeNudgeEvent),
+}
+
+impl PlanEvent {
+    #[must_use]
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Submitted { .. } => "plan_submitted",
+            Self::Updated { .. } => "plan_updated",
+            Self::ModeNudged(_) => "plan_mode_nudged",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum TurnEvent {
+    Started {
         turn: u32,
     },
-    TurnComplete {
+    Completed {
         turn: u32,
         stop_reason: StopReason,
         usage: Usage,
     },
-    ModelRequestStart {
+    ModelRequestStarted {
         turn: u32,
         message_count: usize,
         token_estimate: u64,
     },
-    ModelResponseStart {
+    ModelResponseStarted {
         turn: u32,
         model: String,
     },
+}
 
-    // Context management
-    ContextSnapshot(ContextSnapshot),
-    ContextCompactionStarted(ContextCompactionStart),
-    ContextCompactionFinished(ContextCompactionResult),
-    TokenWarning {
-        pct_used: f64,
-        state: WarningState,
-    },
+impl TurnEvent {
+    #[must_use]
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Started { .. } => "turn_started",
+            Self::Completed { .. } => "turn_completed",
+            Self::ModelRequestStarted { .. } => "model_request_started",
+            Self::ModelResponseStarted { .. } => "model_response_started",
+        }
+    }
+}
 
-    // Session lifecycle
-    SessionLoaded {
+#[derive(Debug, Clone)]
+pub enum ContextEvent {
+    Snapshot(ContextSnapshot),
+    CompactionStarted(ContextCompactionStart),
+    CompactionFinished(ContextCompactionResult),
+    TokenWarning { pct_used: f64, state: WarningState },
+}
+
+impl ContextEvent {
+    #[must_use]
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Snapshot(_) => "context_snapshot",
+            Self::CompactionStarted(_) => "context_compaction_started",
+            Self::CompactionFinished(_) => "context_compaction_finished",
+            Self::TokenWarning { .. } => "token_warning",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum LifecycleEvent {
+    Loaded {
         session_id: String,
         message_count: usize,
     },
-    SessionSaved {
+    Saved {
         session_id: String,
     },
+}
 
-    // Cost tracking (realtime)
-    CumulativeUsage {
+impl LifecycleEvent {
+    #[must_use]
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Loaded { .. } => "session_loaded",
+            Self::Saved { .. } => "session_saved",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum UsageEvent {
+    Cumulative {
         turn_cost: f64,
         cumulative_cost: f64,
         input_tokens: u64,
         output_tokens: u64,
     },
+}
 
-    // Terminal
+impl UsageEvent {
+    #[must_use]
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Cumulative { .. } => "cumulative_usage",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum RunEvent {
     Status(String),
     Error(String),
-    Complete(AgentOutput),
+    Complete(Box<AgentOutput>),
+}
+
+impl RunEvent {
+    #[must_use]
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Status(_) => "status",
+            Self::Error(_) => "error",
+            Self::Complete(_) => "complete",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -280,8 +419,10 @@ impl AgentStream {
     pub async fn collect(mut self) -> cersei_types::Result<AgentOutput> {
         while let Some(event) = self.rx.recv().await {
             match event {
-                SessionEvent::Complete(output) => return Ok(output),
-                SessionEvent::Error(e) => return Err(CerseiError::Other(anyhow::anyhow!(e))),
+                SessionEvent::Run(RunEvent::Complete(output)) => return Ok(*output),
+                SessionEvent::Run(RunEvent::Error(e)) => {
+                    return Err(CerseiError::Other(anyhow::anyhow!(e)));
+                }
                 _ => {}
             }
         }
@@ -297,9 +438,11 @@ impl AgentStream {
         let mut text = String::new();
         while let Some(event) = self.rx.recv().await {
             match event {
-                SessionEvent::TextDelta(t) => text.push_str(&t),
-                SessionEvent::Complete(_) => return Ok(text),
-                SessionEvent::Error(e) => return Err(CerseiError::Other(anyhow::anyhow!(e))),
+                SessionEvent::Stream(StreamEvent::TextDelta(t)) => text.push_str(&t),
+                SessionEvent::Run(RunEvent::Complete(_)) => return Ok(text),
+                SessionEvent::Run(RunEvent::Error(e)) => {
+                    return Err(CerseiError::Other(anyhow::anyhow!(e)));
+                }
                 _ => {}
             }
         }

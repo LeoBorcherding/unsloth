@@ -356,20 +356,30 @@ pub(super) async fn send_status(
     event_tx: &mpsc::Sender<SessionEvent>,
     status: &str,
 ) {
-    send_event(agent, event_tx, SessionEvent::Status(status.to_string())).await;
+    send_event(
+        agent,
+        event_tx,
+        SessionEvent::Run(crate::events::RunEvent::Status(status.to_string())),
+    )
+    .await;
 }
 
 async fn send_plan_nudge(agent: &Agent, event_tx: &mpsc::Sender<SessionEvent>, count: u32) {
-    let event = SessionEvent::PlanModeNudged(PlanModeNudgeEvent {
+    let event = SessionEvent::Plan(crate::events::PlanEvent::ModeNudged(PlanModeNudgeEvent {
         kind: PlanModeNudgeKind::SubmitPlan,
         count,
         max: MAX_PLAN_SUBMIT_NUDGES,
-    });
+    }));
     send_event(agent, event_tx, event).await;
 }
 
 async fn send_plan_error(agent: &Agent, event_tx: &mpsc::Sender<SessionEvent>, message: String) {
-    send_event(agent, event_tx, SessionEvent::Error(message)).await;
+    send_event(
+        agent,
+        event_tx,
+        SessionEvent::Run(crate::events::RunEvent::Error(message)),
+    )
+    .await;
 }
 
 async fn send_event(agent: &Agent, event_tx: &mpsc::Sender<SessionEvent>, event: SessionEvent) {

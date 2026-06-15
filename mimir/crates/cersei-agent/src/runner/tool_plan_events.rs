@@ -1,6 +1,9 @@
 use cersei_tools::ToolResult;
 
-use crate::{Agent, SessionMode, events::SessionEvent};
+use crate::{
+    Agent, SessionMode,
+    events::{PlanEvent, SessionEvent},
+};
 
 use super::tool_state::ToolExecutionState;
 
@@ -25,18 +28,18 @@ pub(super) fn plan_event_after_tool_end(
     let id = tool_id.to_string();
     let session_id = state.tool_ctx.session_id.clone();
     let event = if state.plan_submitted {
-        SessionEvent::PlanUpdated {
+        SessionEvent::Plan(PlanEvent::Updated {
             id,
             session_id,
             plan,
-        }
+        })
     } else {
         state.plan_submitted = true;
-        SessionEvent::PlanSubmitted {
+        SessionEvent::Plan(PlanEvent::Submitted {
             id,
             session_id,
             plan,
-        }
+        })
     };
     Some(event)
 }

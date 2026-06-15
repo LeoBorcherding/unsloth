@@ -8,7 +8,9 @@
 //! cargo run --example coding_agent --release
 //! ```
 
-use cersei::events::SessionEvent;
+use cersei::events::{
+    LifecycleEvent, RunEvent, SessionEvent, StreamEvent, ToolEvent, TurnEvent, UsageEvent,
+};
 use cersei::prelude::*;
 use cersei::provider::{CompletionStream, ProviderCapabilities, ProviderOptions};
 use cersei::reporters::Reporter;
@@ -72,34 +74,34 @@ impl EventMonitor {
 impl Reporter for EventMonitor {
     async fn on_event(&self, event: &SessionEvent) {
         match event {
-            SessionEvent::TurnStart { turn } => {
+            SessionEvent::Turn(TurnEvent::Started { turn }) => {
                 self.record("turn", &format!("turn {} started", turn));
                 eprintln!(
                     "\n\x1b[36m━━ Turn {} ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\x1b[0m",
                     turn
                 );
             }
-            SessionEvent::TextDelta(t) => {
+            SessionEvent::Stream(StreamEvent::TextDelta(t)) => {
                 print!("{}", t);
                 let _ = std::io::stdout().flush();
             }
-            SessionEvent::ThinkingDelta(_) => {
+            SessionEvent::Stream(StreamEvent::ThinkingDelta(_)) => {
                 // silent
             }
-            SessionEvent::ToolStarted { name, id, .. } => {
+            SessionEvent::Tool(ToolEvent::Started { name, id, .. }) => {
                 self.record(
                     "tool_start",
                     &format!("{} ({})", name, &id[..8.min(id.len())]),
                 );
                 eprint!("\x1b[33m  [{name}] \x1b[0m");
             }
-            SessionEvent::ToolFinished {
+            SessionEvent::Tool(ToolEvent::Finished {
                 name,
                 duration,
                 is_error,
                 result,
                 ..
-            } => {
+            }) => {
                 let status = if *is_error {
                     "\x1b[31mERR\x1b[0m"
                 } else {
@@ -127,12 +129,12 @@ impl Reporter for EventMonitor {
                     ),
                 );
             }
-            SessionEvent::TurnComplete {
+            SessionEvent::Turn(TurnEvent::Completed {
                 turn,
                 usage,
                 stop_reason,
                 ..
-            } => {
+            }) => {
                 self.record(
                     "turn_complete",
                     &format!(
@@ -147,20 +149,20 @@ impl Reporter for EventMonitor {
                     usage.cost_usd.unwrap_or(0.0)
                 );
             }
-            SessionEvent::CumulativeUsage {
+            SessionEvent::Usage(UsageEvent::Cumulative {
                 cumulative_cost, ..
-            } => {
+            }) => {
                 if *cumulative_cost > 0.0 {
                     self.record("cost", &format!("${:.6}", cumulative_cost));
                 }
             }
-            SessionEvent::SessionLoaded { message_count, .. } => {
+            SessionEvent::Lifecycle(LifecycleEvent::Loaded { message_count, .. }) => {
                 self.record("session", &format!("loaded {} messages", message_count));
             }
-            SessionEvent::SessionSaved { session_id, .. } => {
+            SessionEvent::Lifecycle(LifecycleEvent::Saved { session_id }) => {
                 self.record("session", &format!("saved {}", session_id));
             }
-            SessionEvent::Error(e) => {
+            SessionEvent::Run(RunEvent::Error(e)) => {
                 self.record("error", e);
                 eprintln!("\n\x1b[31mError: {}\x1b[0m", e);
             }

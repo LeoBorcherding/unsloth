@@ -162,7 +162,7 @@ impl TranscriptState {
 
     #[expect(
         clippy::too_many_arguments,
-        reason = "state transition mirrors SessionEvent::ToolFinished fields"
+        reason = "state transition mirrors ToolEvent::Finished fields"
     )]
     pub(crate) fn finish_tool(
         &mut self,
@@ -354,7 +354,7 @@ impl ProgressingTranscript {
 
     #[expect(
         clippy::too_many_arguments,
-        reason = "state transition mirrors SessionEvent::ToolFinished fields"
+        reason = "state transition mirrors ToolEvent::Finished fields"
     )]
     fn finish_tool(
         &mut self,

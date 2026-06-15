@@ -1,7 +1,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use cersei::events::SessionEvent;
+use cersei::events::{RunEvent, SessionEvent};
 use cersei::prelude::Message;
 use cersei::{Agent, AgentStream, RunInput, SessionMode, ToolCallRecord};
 use color_eyre::eyre::{Result, eyre};
@@ -110,7 +110,9 @@ impl CerseiSession {
 
         if matches!(
             event,
-            None | Some(SessionEvent::Complete(_) | SessionEvent::Error(_))
+            None | Some(SessionEvent::Run(
+                RunEvent::Complete(_) | RunEvent::Error(_)
+            ))
         ) {
             self.stream = None;
         }

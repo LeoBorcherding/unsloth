@@ -2,7 +2,7 @@ use super::*;
 use crate::llm::connection::ConnectionDraft;
 use crate::plan::PlanDocument;
 use crate::session::load_sessions;
-use cersei::events::SessionEvent;
+use cersei::events::{PlanEvent, SessionEvent, ToolEvent};
 use cersei::prelude::Message;
 use cersei::provider::router::RegistryAuth;
 use cersei::types::{PlanDeliveryStage, PlanProposal, PlanTab, ToolResultContent};
@@ -35,7 +35,7 @@ fn submitted_plan(name: &str) -> PlanProposal {
             },
             PlanDeliveryStage {
                 title: "Mimir save".to_string(),
-                body: "Render and save the plan from PlanSubmitted events.".to_string(),
+                body: "Render and save the plan from Plan(Submitted) events.".to_string(),
             },
         ],
     }
@@ -424,7 +424,7 @@ async fn raw_submit_plan_tool_end_does_not_save_or_open_actions() {
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
     app.state.set_input_mode(crate::state::InputMode::Plan);
 
-    app.handle_agent_event(Some(SessionEvent::ToolFinished {
+    app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Finished {
         name: cersei::tools::tool_names::SUBMIT_PLAN.to_string(),
         id: "plan-1".to_string(),
         result: "Plan submitted".to_string(),
@@ -434,7 +434,7 @@ async fn raw_submit_plan_tool_end_does_not_save_or_open_actions() {
             cersei::tools::ToolDisplayKind::for_tool_name(cersei::tools::tool_names::SUBMIT_PLAN),
         ),
         duration: Duration::from_millis(25),
-    }));
+    })));
 
     assert!(app.state.plan.document().is_none());
     assert!(!app.state.plan.is_view_open());
@@ -453,15 +453,15 @@ async fn plan_submitted_event_saves_and_ctrl_p_opens_during_streaming() {
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
     app.state.set_input_mode(crate::state::InputMode::Plan);
 
-    app.handle_agent_event(Some(SessionEvent::ToolStarted {
+    app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
         name: cersei::tools::tool_names::SUBMIT_PLAN.to_string(),
         id: "plan-1".to_string(),
         input: json!({}),
         presentation: cersei::tools::ToolPresentation::new(
             cersei::tools::ToolDisplayKind::for_tool_name(cersei::tools::tool_names::SUBMIT_PLAN),
         ),
-    }));
-    app.handle_agent_event(Some(SessionEvent::ToolFinished {
+    })));
+    app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Finished {
         name: cersei::tools::tool_names::SUBMIT_PLAN.to_string(),
         id: "plan-1".to_string(),
         result: "Plan submitted".to_string(),
@@ -471,12 +471,12 @@ async fn plan_submitted_event_saves_and_ctrl_p_opens_during_streaming() {
             cersei::tools::ToolDisplayKind::for_tool_name(cersei::tools::tool_names::SUBMIT_PLAN),
         ),
         duration: Duration::from_millis(25),
-    }));
-    app.handle_agent_event(Some(SessionEvent::PlanSubmitted {
+    })));
+    app.handle_agent_event(Some(SessionEvent::Plan(PlanEvent::Submitted {
         id: "plan-1".to_string(),
         session_id: "session-a".to_string(),
         plan: submitted_plan("Structured plan"),
-    }));
+    })));
 
     let document = app
         .state
@@ -515,16 +515,16 @@ fn plan_updated_replaces_current_plan_document() {
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
     app.state.set_input_mode(crate::state::InputMode::Plan);
 
-    app.handle_agent_event(Some(SessionEvent::PlanSubmitted {
+    app.handle_agent_event(Some(SessionEvent::Plan(PlanEvent::Submitted {
         id: "plan-1".to_string(),
         session_id: "session-a".to_string(),
         plan: submitted_plan("Original plan"),
-    }));
-    app.handle_agent_event(Some(SessionEvent::PlanUpdated {
+    })));
+    app.handle_agent_event(Some(SessionEvent::Plan(PlanEvent::Updated {
         id: "plan-2".to_string(),
         session_id: "session-a".to_string(),
         plan: submitted_plan("Replacement plan"),
-    }));
+    })));
 
     let document = app
         .state
@@ -547,11 +547,11 @@ fn plan_submitted_event_is_ignored_outside_plan_mode() {
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
 
-    app.handle_agent_event(Some(SessionEvent::PlanSubmitted {
+    app.handle_agent_event(Some(SessionEvent::Plan(PlanEvent::Submitted {
         id: "plan-1".to_string(),
         session_id: "session-a".to_string(),
         plan: submitted_plan("Structured plan"),
-    }));
+    })));
 
     assert!(app.state.plan.document().is_none());
     assert!(!app.state.plan.is_view_open());
@@ -569,11 +569,11 @@ fn plan_submitted_event_for_other_session_is_ignored() {
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
     app.state.set_input_mode(crate::state::InputMode::Plan);
 
-    app.handle_agent_event(Some(SessionEvent::PlanSubmitted {
+    app.handle_agent_event(Some(SessionEvent::Plan(PlanEvent::Submitted {
         id: "plan-1".to_string(),
         session_id: "session-b".to_string(),
         plan: submitted_plan("Structured plan"),
-    }));
+    })));
 
     assert!(app.state.plan.document().is_none());
     assert!(

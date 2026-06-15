@@ -343,12 +343,12 @@ impl UsageTracker {
 impl Reporter for UsageTracker {
     async fn on_event(&self, event: &SessionEvent) {
         match event {
-            SessionEvent::TurnComplete {
+            SessionEvent::Turn(cersei::events::TurnEvent::Completed {
                 turn,
                 stop_reason,
                 usage,
                 ..
-            } => {
+            }) => {
                 self.turns.lock().push(TurnUsage {
                     turn: *turn,
                     input_tokens: usage.input_tokens,
@@ -357,12 +357,12 @@ impl Reporter for UsageTracker {
                     stop_reason: format!("{:?}", stop_reason),
                 });
             }
-            SessionEvent::ToolFinished {
+            SessionEvent::Tool(cersei::events::ToolEvent::Finished {
                 name,
                 duration,
                 is_error,
                 ..
-            } => {
+            }) => {
                 let turn = self.turns.lock().len() as u32 + 1;
                 self.tool_calls.lock().push(ToolCallInfo {
                     turn,
@@ -400,7 +400,7 @@ async fn main() -> anyhow::Result<()> {
         .working_dir(".")
         .reporter(tracker_ref)
         .on_event(|e| {
-            if let SessionEvent::TextDelta(t) = e {
+            if let SessionEvent::Stream(cersei::events::StreamEvent::TextDelta(t)) = e {
                 print!("{}", t);
             }
         })
