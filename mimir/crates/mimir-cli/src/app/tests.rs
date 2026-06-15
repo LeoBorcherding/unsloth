@@ -1014,6 +1014,10 @@ fn slash_plan_with_prompt_enters_plan_mode_and_submits_seed() {
     app.submit_prompt("/plan add shell context");
 
     assert_eq!(app.state.input_mode(), crate::state::InputMode::Plan);
+    assert!(matches!(
+        app.state.plan.protocol_state(),
+        crate::state::PlanProtocolState::Planning
+    ));
     assert_eq!(app.state.plan.artifact_slug(), Some("add-shell-context"));
     assert_eq!(
         app.state
@@ -1024,6 +1028,21 @@ fn slash_plan_with_prompt_enters_plan_mode_and_submits_seed() {
             .as_deref(),
         Some("add shell context")
     );
+    assert_eq!(app.state.view.status, "No agent attached");
+}
+
+#[test]
+fn plan_prompt_without_agent_does_not_mark_submit_pending() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.submit_prompt("/plan");
+    app.submit_prompt("add typed plan review");
+
+    assert!(matches!(
+        app.state.plan.protocol_state(),
+        crate::state::PlanProtocolState::Planning
+    ));
+    assert!(!app.state.view.is_streaming);
     assert_eq!(app.state.view.status, "No agent attached");
 }
 

@@ -19,15 +19,6 @@ impl App {
 
     pub(super) fn start_agent_input(&mut self, input: cersei::RunInput) {
         let prompt = input.visible_text().to_string();
-        if self.state.is_plan_mode() {
-            if self.state.plan.artifact_slug().is_none() {
-                self.state
-                    .plan
-                    .track_artifact(slug_for_prompt(&prompt), None);
-            }
-            self.state.plan.mark_submit_pending();
-        }
-
         self.state.push_user(&prompt);
         if !self.session.has_agent() {
             self.state
@@ -36,10 +27,20 @@ impl App {
             return;
         }
 
-        self.state.begin_stream();
         if let Err(error) = self.session.start(input) {
             self.state.fail_stream(error.to_string());
+            return;
         }
+
+        if self.state.is_plan_mode() {
+            if self.state.plan.artifact_slug().is_none() {
+                self.state
+                    .plan
+                    .track_artifact(slug_for_prompt(&prompt), None);
+            }
+            self.state.plan.mark_submit_pending();
+        }
+        self.state.begin_stream();
     }
 
     fn agent_input_for_current_mode(&self, prompt: &str) -> cersei::RunInput {
@@ -68,6 +69,7 @@ impl App {
             self.toggle_plan_mode();
         } else {
             self.set_input_mode(InputMode::Plan);
+            self.state.plan.begin_planning();
             self.state
                 .plan
                 .track_artifact(slug_for_prompt(plan_prompt), None);
