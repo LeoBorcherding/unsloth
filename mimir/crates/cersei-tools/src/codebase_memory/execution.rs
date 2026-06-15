@@ -19,7 +19,7 @@ pub(super) async fn execute_codebase_tool(
         Err(error) => return codebase_contract_error(error),
     };
 
-    client.call(kind.name(), kind.mcp_name(), args).await
+    client.call(kind, args).await
 }
 
 fn codebase_contract_error(message: impl Into<String>) -> ToolResult {

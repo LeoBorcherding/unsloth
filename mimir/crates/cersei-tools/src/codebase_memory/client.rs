@@ -4,6 +4,7 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 
 use super::format;
+use super::kind::CodebaseToolKind;
 use super::project::project_name_for_path;
 
 pub(super) struct CodebaseMemoryClient<'a> {
@@ -38,22 +39,17 @@ impl<'a> CodebaseMemoryClient<'a> {
         &self.project
     }
 
-    pub(super) async fn call(&self, public_tool: &str, mcp_tool: &str, args: Value) -> ToolResult {
+    pub(super) async fn call(&self, kind: CodebaseToolKind, args: Value) -> ToolResult {
         let Some(manager) = &self.ctx.mcp_manager else {
             return ToolResult::error(
                 "Codebase Mode is enabled, but the codebase sidecar is not connected",
             );
         };
 
+        let mcp_tool = kind.mcp_name();
         match manager.call_tool(mcp_tool, Some(args.clone())).await {
-            Ok(output) => format::tool_result_from_output(
-                public_tool,
-                mcp_tool,
-                &self.project,
-                &args,
-                &output,
-            ),
-            Err(error) => ToolResult::error(format::codebase_tool_error(mcp_tool, &error)),
+            Ok(output) => format::tool_result_from_output(kind, &self.project, &args, &output),
+            Err(error) => ToolResult::error(format::codebase_tool_error(kind, &error)),
         }
     }
 }

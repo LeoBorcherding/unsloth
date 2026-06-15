@@ -1,7 +1,5 @@
 use super::super::format::tool_result_from_output;
-use super::super::kind::{
-    GET_CODE_SNIPPET_TOOL, SEARCH_CODE_TOOL, SEARCH_GRAPH_TOOL, TRACE_PATH_TOOL,
-};
+use super::super::kind::{CodebaseToolKind, SEARCH_CODE_TOOL, SEARCH_GRAPH_TOOL, TRACE_PATH_TOOL};
 use crate::{
     RetrievalKind, RetrievalProfile, ToolDisplayKind, ToolOutputProfile, ToolResultState,
     tool_names,
@@ -27,8 +25,7 @@ fn formats_search_graph_response_for_models() {
     .expect("fixture should serialize");
 
     let result = tool_result_from_output(
-        tool_names::CODEBASE_FIND_CODE,
-        SEARCH_GRAPH_TOOL,
+        CodebaseToolKind::FindCode,
         "home-alice-code-cersei",
         &json!({"query": "search provider"}),
         &output,
@@ -85,8 +82,7 @@ fn graph_search_no_matches_sets_presentation_state() {
     .expect("fixture should serialize");
 
     let result = tool_result_from_output(
-        tool_names::CODEBASE_FIND_CODE,
-        SEARCH_GRAPH_TOOL,
+        CodebaseToolKind::FindCode,
         "home-alice-code-cersei",
         &json!({"query": "missing provider"}),
         &output,
@@ -129,8 +125,7 @@ fn formats_semantic_search_graph_response_for_models() {
     .expect("fixture should serialize");
 
     let result = tool_result_from_output(
-        tool_names::CODEBASE_FIND_CODE,
-        SEARCH_GRAPH_TOOL,
+        CodebaseToolKind::FindCode,
         "home-alice-code-cersei",
         &json!({"semantic_query": ["formatter anchors"]}),
         &output,
@@ -177,8 +172,7 @@ fn formats_search_code_response_for_models() {
     .expect("fixture should serialize");
 
     let result = tool_result_from_output(
-        tool_names::CODEBASE_SEARCH_TEXT,
-        SEARCH_CODE_TOOL,
+        CodebaseToolKind::SearchText,
         "home-alice-code-cersei",
         &json!({
             "pattern": "anchored path filter",
@@ -243,8 +237,7 @@ fn text_search_no_matches_sets_presentation_state() {
     .expect("fixture should serialize");
 
     let result = tool_result_from_output(
-        tool_names::CODEBASE_SEARCH_TEXT,
-        SEARCH_CODE_TOOL,
+        CodebaseToolKind::SearchText,
         "home-alice-code-cersei",
         &json!({
             "pattern": "missing symbol",
@@ -281,8 +274,7 @@ fn formats_code_snippet_as_source_block() {
     .expect("fixture should serialize");
 
     let result = tool_result_from_output(
-        tool_names::CODEBASE_OPEN_SYMBOL,
-        GET_CODE_SNIPPET_TOOL,
+        CodebaseToolKind::OpenSymbol,
         "project",
         &json!({"qualified_name": "project.src.widget.Widget"}),
         &output,
@@ -335,8 +327,7 @@ fn formats_trace_path_response_for_models() {
     .expect("fixture should serialize");
 
     let result = tool_result_from_output(
-        tool_names::CODEBASE_TRACE_SYMBOL,
-        TRACE_PATH_TOOL,
+        CodebaseToolKind::TraceSymbol,
         "project",
         &json!({"function_name": "build_agent"}),
         &output,
@@ -385,8 +376,7 @@ fn trace_no_matches_sets_presentation_state() {
     .expect("fixture should serialize");
 
     let result = tool_result_from_output(
-        tool_names::CODEBASE_TRACE_SYMBOL,
-        TRACE_PATH_TOOL,
+        CodebaseToolKind::TraceSymbol,
         "project",
         &json!({"function_name": "project.src.missing"}),
         &output,
@@ -411,8 +401,7 @@ fn formats_codebase_error_as_tool_error() {
     .expect("fixture should serialize");
 
     let result = tool_result_from_output(
-        tool_names::CODEBASE_TRACE_SYMBOL,
-        TRACE_PATH_TOOL,
+        CodebaseToolKind::TraceSymbol,
         "project",
         &json!({"function_name": "missing"}),
         &output,
@@ -447,8 +436,7 @@ fn codebase_open_errors_explain_exact_handle_usage() {
     .expect("fixture should serialize");
 
     let result = tool_result_from_output(
-        tool_names::CODEBASE_OPEN_SYMBOL,
-        GET_CODE_SNIPPET_TOOL,
+        CodebaseToolKind::OpenSymbol,
         "project",
         &json!({"qualified_name": "project.src.made_up"}),
         &output,
@@ -460,19 +448,25 @@ fn codebase_open_errors_explain_exact_handle_usage() {
 }
 
 #[test]
-fn raw_output_falls_back_when_unparsed() {
+fn malformed_output_is_protocol_error() {
     let result = tool_result_from_output(
-        tool_names::CODEBASE_FIND_CODE,
-        SEARCH_GRAPH_TOOL,
+        CodebaseToolKind::FindCode,
         "project",
         &json!({"query": "provider"}),
         "not json",
     );
 
-    assert!(!result.is_error);
-    assert_eq!(result.content, "not json");
+    assert!(result.is_error);
     assert_eq!(
-        result.metadata.expect("metadata should be present")["format"],
-        "raw"
+        result.content,
+        "Codebase tool returned malformed protocol output"
     );
+    let metadata = result.metadata.expect("metadata should be present");
+    assert_eq!(metadata["format"], "protocol_error");
+    assert_eq!(metadata["error_code"], "invalid_json");
+    assert_eq!(metadata["mcp_tool"], SEARCH_GRAPH_TOOL);
+    let presentation = result
+        .presentation
+        .expect("protocol errors should carry presentation metadata");
+    assert_eq!(presentation.display_kind, ToolDisplayKind::Codebase);
 }

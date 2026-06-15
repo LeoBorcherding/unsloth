@@ -1,7 +1,5 @@
 use serde_json::Value;
 
-const MAX_RAW_JSON_CHARS: usize = 4_000;
-
 pub(super) fn compact_summary_value(value: &str) -> String {
     const MAX_SUMMARY_CHARS: usize = 120;
     let mut summary = value.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -11,16 +9,6 @@ pub(super) fn compact_summary_value(value: &str) -> String {
         summary.push_str("...");
     }
     summary
-}
-
-pub(super) fn compact_raw_json_capped(value: &Value) -> String {
-    let mut content = serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string());
-    if content.len() > MAX_RAW_JSON_CHARS {
-        let end = char_boundary_at_or_before(&content, MAX_RAW_JSON_CHARS);
-        content.truncate(end);
-        content.push_str("\n[truncated]");
-    }
-    content
 }
 
 pub(super) fn char_boundary_at_or_before(content: &str, mut index: usize) -> usize {

@@ -1,4 +1,4 @@
-use super::kind::{GET_CODE_SNIPPET_TOOL, TRACE_PATH_TOOL};
+use super::kind::CodebaseToolKind;
 use super::protocol::parse_last_json_line;
 use crate::{ToolResult, tool_names};
 use serde_json::{Value, json};
@@ -8,88 +8,122 @@ mod retrieval_profile;
 mod schema;
 mod text_renderer;
 
-use schema::{compact_raw_json_capped, regex_escape, set_metadata_field, with_metadata_fields};
+use schema::{regex_escape, set_metadata_field, with_metadata_fields};
 use text_renderer::format_codebase_output;
 
 pub(super) fn tool_result_from_output(
-    public_tool: &str,
-    mcp_tool: &str,
+    kind: CodebaseToolKind,
     project: &str,
     args: &Value,
     output: &str,
 ) -> ToolResult {
-    let mut metadata = json!({
-        "source": "codebase_memory",
-        "tool": public_tool,
-        "mcp_tool": mcp_tool,
-        "project": project,
-        "arguments": args,
-    });
+    let mut metadata = codebase_metadata(kind, project, args);
 
     let Some(parsed) = parse_last_json_line(output) else {
-        set_metadata_field(&mut metadata, "format", json!("raw"));
-        return ToolResult::success(output).with_metadata(metadata);
+        return codebase_protocol_error(
+            kind,
+            project,
+            args,
+            "invalid_json",
+            "Codebase tool returned malformed protocol output",
+        );
     };
 
-    if let Some(message) = codebase_error_message(mcp_tool, &parsed, args) {
+    if let Some(message) = codebase_error_message(kind, &parsed, args) {
         set_metadata_field(&mut metadata, "format", json!("error"));
-        append_codebase_error_metadata(&mut metadata, mcp_tool, args);
+        append_codebase_error_metadata(&mut metadata, kind, args);
         return ToolResult::error(message).with_metadata(metadata);
     }
 
-    if let Some(formatted) = format_codebase_output(public_tool, mcp_tool, &parsed, args) {
-        metadata = with_metadata_fields(metadata, &formatted.metadata);
-        let mut result = ToolResult::success(formatted.content)
-            .with_metadata(metadata)
-            .with_presentation(formatted.presentation);
-        if let Some(profile) = formatted.profile {
-            result = result.with_output_profile(profile);
-        }
-        result
-    } else {
-        set_metadata_field(&mut metadata, "format", json!("raw_json"));
-        ToolResult::success(compact_raw_json_capped(&parsed)).with_metadata(metadata)
+    let Some(formatted) = format_codebase_output(kind, &parsed, args) else {
+        return codebase_protocol_error(
+            kind,
+            project,
+            args,
+            "invalid_shape",
+            "Codebase tool returned an unsupported protocol shape",
+        );
+    };
+
+    metadata = with_metadata_fields(metadata, &formatted.metadata);
+    let mut result = ToolResult::success(formatted.content)
+        .with_metadata(metadata)
+        .with_presentation(formatted.presentation);
+    if let Some(profile) = formatted.profile {
+        result = result.with_output_profile(profile);
     }
+    result
 }
 
-pub(super) fn codebase_tool_error(tool_name: &str, error: impl std::fmt::Display) -> String {
+pub(super) fn codebase_tool_error(kind: CodebaseToolKind, error: impl std::fmt::Display) -> String {
     let mut message = format!("Codebase tool failed: {error}");
-    append_codebase_recovery_hint(tool_name, None, &mut message);
+    append_codebase_recovery_hint(kind, None, &mut message);
     message
 }
 
-fn codebase_error_message(tool_name: &str, value: &Value, args: &Value) -> Option<String> {
+fn codebase_metadata(kind: CodebaseToolKind, project: &str, args: &Value) -> Value {
+    json!({
+        "source": "codebase_memory",
+        "tool": kind.name(),
+        "mcp_tool": kind.mcp_name(),
+        "project": project,
+        "arguments": args,
+    })
+}
+
+fn codebase_protocol_error(
+    kind: CodebaseToolKind,
+    project: &str,
+    args: &Value,
+    code: &'static str,
+    message: &'static str,
+) -> ToolResult {
+    let mut metadata = codebase_metadata(kind, project, args);
+    set_metadata_field(&mut metadata, "format", json!("protocol_error"));
+    set_metadata_field(&mut metadata, "error_code", json!(code));
+    ToolResult::error(message)
+        .with_metadata(metadata)
+        .with_presentation(kind.presentation())
+}
+
+fn codebase_error_message(kind: CodebaseToolKind, value: &Value, args: &Value) -> Option<String> {
     let error = value.get("error").and_then(Value::as_str)?;
     let mut message = format!("Codebase tool failed: {error}");
     if let Some(hint) = value.get("hint").and_then(Value::as_str) {
         message.push_str("\nHint: ");
         message.push_str(hint);
     }
-    append_codebase_recovery_hint(tool_name, Some(args), &mut message);
+    append_codebase_recovery_hint(kind, Some(args), &mut message);
     Some(message)
 }
 
-fn append_codebase_recovery_hint(tool_name: &str, args: Option<&Value>, message: &mut String) {
-    if tool_name == GET_CODE_SNIPPET_TOOL {
-        message.push_str(
+fn append_codebase_recovery_hint(
+    kind: CodebaseToolKind,
+    args: Option<&Value>,
+    message: &mut String,
+) {
+    match kind {
+        CodebaseToolKind::OpenSymbol => message.push_str(
             "\nHint: copy an exact `open:` handle from find_code or search_text. \
 Do not construct qualified names. Use Read for file/module paths.",
-        );
-    }
-    if tool_name == TRACE_PATH_TOOL {
-        message.push_str("\nRecovery: run find_code");
-        if let Some(pattern) = args.and_then(trace_recovery_name_pattern) {
-            message.push_str(" with name_pattern=");
-            message.push_str(&serde_json::to_string(&pattern).unwrap_or_else(|_| pattern.clone()));
+        ),
+        CodebaseToolKind::TraceSymbol => {
+            message.push_str("\nRecovery: run find_code");
+            if let Some(pattern) = args.and_then(trace_recovery_name_pattern) {
+                message.push_str(" with name_pattern=");
+                message
+                    .push_str(&serde_json::to_string(&pattern).unwrap_or_else(|_| pattern.clone()));
+            }
+            message.push_str(
+                ", then retry trace_symbol with the returned exact qualified_name/open handle. Do not guess handles.",
+            );
         }
-        message.push_str(
-            ", then retry trace_symbol with the returned exact qualified_name/open handle. Do not guess handles.",
-        );
+        CodebaseToolKind::FindCode | CodebaseToolKind::SearchText => {}
     }
 }
 
-fn append_codebase_error_metadata(metadata: &mut Value, tool_name: &str, args: &Value) {
-    if tool_name != TRACE_PATH_TOOL {
+fn append_codebase_error_metadata(metadata: &mut Value, kind: CodebaseToolKind, args: &Value) {
+    if kind != CodebaseToolKind::TraceSymbol {
         return;
     }
 

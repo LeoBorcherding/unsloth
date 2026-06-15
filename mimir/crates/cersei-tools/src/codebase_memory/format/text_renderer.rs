@@ -1,6 +1,4 @@
-use super::super::kind::{
-    GET_CODE_SNIPPET_TOOL, SEARCH_CODE_TOOL, SEARCH_GRAPH_TOOL, TRACE_PATH_TOOL,
-};
+use super::super::kind::CodebaseToolKind;
 use super::anchors::{
     anchor_from_node, append_file_match_block, append_raw_match_block, append_search_result_block,
     append_trace_section, file_anchor, node_file_span, open_symbol_command, raw_match_anchor,
@@ -26,17 +24,16 @@ pub(super) struct FormattedOutput {
 }
 
 pub(super) fn format_codebase_output(
-    public_tool: &str,
-    mcp_tool: &str,
+    kind: CodebaseToolKind,
     value: &Value,
     args: &Value,
 ) -> Option<FormattedOutput> {
-    match mcp_tool {
-        SEARCH_GRAPH_TOOL => format_search_graph(public_tool, value, args),
-        SEARCH_CODE_TOOL => Some(format_search_code(public_tool, value, args)),
-        TRACE_PATH_TOOL => format_trace_path(public_tool, value),
-        GET_CODE_SNIPPET_TOOL => format_code_snippet(public_tool, value),
-        _ => None,
+    let public_tool = kind.name();
+    match kind {
+        CodebaseToolKind::FindCode => format_search_graph(public_tool, value, args),
+        CodebaseToolKind::SearchText => Some(format_search_code(public_tool, value, args)),
+        CodebaseToolKind::TraceSymbol => format_trace_path(public_tool, value),
+        CodebaseToolKind::OpenSymbol => format_code_snippet(public_tool, value),
     }
 }
 
