@@ -20,7 +20,6 @@ pub mod lsp_tool;
 pub mod notebook_edit;
 mod path_guidance;
 pub mod permissions;
-pub mod plan_mode;
 pub mod powershell;
 pub mod remote_trigger;
 pub mod send_message;
@@ -44,7 +43,7 @@ pub mod worktree;
 
 use async_trait::async_trait;
 use cersei_mcp::McpManager;
-use cersei_types::{PlanProposal, ToolDefinition, Usage};
+use cersei_types::{PlanProposal, ToolDefinition};
 use permissions::PermissionTarget;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -555,7 +554,6 @@ pub struct ToolContext {
     pub permission_grants: permissions::PermissionGrantStore,
     pub task_store: tasks::TaskStore,
     pub tool_runtime: ToolRuntimeState,
-    pub cost_tracker: Arc<CostTracker>,
     pub mcp_manager: Option<Arc<McpManager>>,
     pub extensions: Extensions,
 }
@@ -651,157 +649,6 @@ impl Extensions {
             .get(&std::any::TypeId::of::<T>())
             .and_then(|v| Arc::clone(v.value()).downcast::<T>().ok())
     }
-}
-
-/// Tracks cumulative token usage and cost.
-pub struct CostTracker {
-    usage: parking_lot::Mutex<Usage>,
-}
-
-impl CostTracker {
-    #[must_use]
-    pub fn new() -> Self {
-        Self {
-            usage: parking_lot::Mutex::new(Usage::default()),
-        }
-    }
-
-    pub fn add(&self, usage: &Usage) {
-        self.usage.lock().merge(usage);
-    }
-
-    /// Add usage with cost estimation based on model pricing.
-    pub fn add_with_model(&self, usage: &Usage, model: &str) {
-        let mut u = usage.clone();
-        if u.cost_usd.is_none() || u.cost_usd == Some(0.0) {
-            u.cost_usd = estimate_cost(model, u.input_tokens, u.output_tokens)
-                .map(|estimate| estimate.total_usd);
-        }
-        self.usage.lock().merge(&u);
-    }
-
-    pub fn current(&self) -> Usage {
-        self.usage.lock().clone()
-    }
-}
-
-impl Default for CostTracker {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// Static pricing metadata for a known model ID.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ModelPricing {
-    /// Canonical model ID this pricing applies to.
-    pub model: &'static str,
-    /// Input-token price in USD per one million tokens.
-    pub input_per_million: f64,
-    /// Output-token price in USD per one million tokens.
-    pub output_per_million: f64,
-    /// Human-readable pricing provenance.
-    pub source: &'static str,
-}
-
-impl ModelPricing {
-    /// Estimates the USD cost for the given token counts.
-    #[must_use]
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "cost estimates are approximate telemetry derived from token counts"
-    )]
-    pub fn estimate(self, input_tokens: u64, output_tokens: u64) -> CostEstimate {
-        let input_usd = (input_tokens as f64 / 1_000_000.0) * self.input_per_million;
-        let output_usd = (output_tokens as f64 / 1_000_000.0) * self.output_per_million;
-        CostEstimate {
-            pricing: self,
-            input_usd,
-            output_usd,
-            total_usd: input_usd + output_usd,
-        }
-    }
-}
-
-/// USD cost estimate with pricing provenance.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct CostEstimate {
-    /// Pricing metadata used for the estimate.
-    pub pricing: ModelPricing,
-    /// Estimated input-token cost in USD.
-    pub input_usd: f64,
-    /// Estimated output-token cost in USD.
-    pub output_usd: f64,
-    /// Estimated total cost in USD.
-    pub total_usd: f64,
-}
-
-const STATIC_MODEL_PRICING_SOURCE: &str = "cersei static model pricing";
-
-const fn static_model_pricing(
-    model: &'static str,
-    input_per_million: f64,
-    output_per_million: f64,
-) -> ModelPricing {
-    ModelPricing {
-        model,
-        input_per_million,
-        output_per_million,
-        source: STATIC_MODEL_PRICING_SOURCE,
-    }
-}
-
-const MODEL_PRICING: &[ModelPricing] = &[
-    static_model_pricing("gpt-5.3-chat-latest", 2.0, 10.0),
-    static_model_pricing("gpt-5.3-chat", 2.0, 10.0),
-    static_model_pricing("gpt-5-chat", 2.0, 10.0),
-    static_model_pricing("gpt-5", 2.0, 10.0),
-    static_model_pricing("gpt-4o", 2.50, 10.0),
-    static_model_pricing("gpt-4-turbo", 10.0, 30.0),
-    static_model_pricing("o1", 15.0, 60.0),
-    static_model_pricing("o3", 10.0, 40.0),
-    static_model_pricing("o3-pro", 10.0, 40.0),
-    static_model_pricing("claude-opus-4-6", 15.0, 75.0),
-    static_model_pricing("claude-sonnet-4-6", 3.0, 15.0),
-    static_model_pricing("claude-sonnet-4.5", 3.0, 15.0),
-    static_model_pricing("claude-haiku-4-5", 0.25, 1.25),
-    static_model_pricing("gemini-3.1-pro-preview", 1.25, 5.0),
-    static_model_pricing("gemini-3.0-flash", 0.075, 0.30),
-    static_model_pricing("gemini-2.0-flash", 0.075, 0.30),
-    static_model_pricing("gemini-2.0-pro", 1.25, 5.0),
-    static_model_pricing("gemini-1.5-pro", 1.25, 5.0),
-    static_model_pricing("gemini-1.5-flash", 0.075, 0.30),
-    static_model_pricing("deepseek-chat", 0.27, 1.10),
-    static_model_pricing("deepseek-coder", 0.27, 1.10),
-    static_model_pricing("mistral-large-latest", 2.0, 6.0),
-];
-
-/// Looks up static pricing for a known model ID.
-#[must_use]
-pub fn pricing_for_model(model: &str) -> Option<ModelPricing> {
-    let model = canonical_pricing_model_id(model);
-    MODEL_PRICING
-        .iter()
-        .copied()
-        .find(|pricing| pricing.model == model)
-}
-
-fn canonical_pricing_model_id(model: &str) -> &str {
-    let Some((provider, model_id)) = model.split_once('/') else {
-        return model;
-    };
-    match provider {
-        "anthropic" | "deepseek" | "google" | "mistral" | "openai" => model_id,
-        _ => model,
-    }
-}
-
-/// Estimates USD cost for known model IDs.
-///
-/// Returns `None` when the model is unknown instead of applying a default rate.
-#[must_use]
-pub fn estimate_cost(model: &str, input_tokens: u64, output_tokens: u64) -> Option<CostEstimate> {
-    pricing_for_model(model).map(|pricing| pricing.estimate(input_tokens, output_tokens))
 }
 
 // ─── Runtime state ───────────────────────────────────────────────────────────
@@ -1097,50 +944,4 @@ pub fn orchestration() -> Vec<Box<dyn Tool>> {
 #[must_use]
 pub fn none() -> Vec<Box<dyn Tool>> {
     vec![]
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn estimate_cost_uses_exact_static_pricing() {
-        let estimate = estimate_cost("claude-sonnet-4-6", 1_000_000, 2_000_000).unwrap();
-
-        assert_eq!(estimate.pricing.model, "claude-sonnet-4-6");
-        assert!((estimate.input_usd - 3.0).abs() < f64::EPSILON);
-        assert!((estimate.output_usd - 30.0).abs() < f64::EPSILON);
-        assert!((estimate.total_usd - 33.0).abs() < f64::EPSILON);
-    }
-
-    #[test]
-    fn pricing_lookup_accepts_first_party_provider_prefix() {
-        let estimate = estimate_cost("openai/gpt-4o", 1_000_000, 1_000_000).unwrap();
-
-        assert_eq!(estimate.pricing.model, "gpt-4o");
-        assert!((estimate.total_usd - 12.5).abs() < f64::EPSILON);
-    }
-
-    #[test]
-    fn estimate_cost_unknown_model_is_none() {
-        assert!(estimate_cost("custom-provider/my-model", 1_000, 1_000).is_none());
-        assert!(estimate_cost("llama3.1", 1_000, 1_000).is_none());
-    }
-
-    #[test]
-    fn cost_tracker_does_not_invent_unknown_model_cost() {
-        let tracker = CostTracker::new();
-        tracker.add_with_model(
-            &Usage {
-                input_tokens: 1_000,
-                output_tokens: 1_000,
-                total_tokens: 2_000,
-                cost_usd: None,
-                provider_usage: serde_json::Value::Null,
-            },
-            "unknown-model",
-        );
-
-        assert_eq!(tracker.current().cost_usd, None);
-    }
 }

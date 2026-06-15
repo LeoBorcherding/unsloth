@@ -172,18 +172,15 @@ pub(super) async fn record_model_response(
     model: &str,
     response: &CompletionResponse,
 ) -> Usage {
+    let turn_usage = crate::cost::usage_with_model_cost(&response.usage, model);
     agent
         .conversation
         .cumulative_usage
         .lock()
-        .merge(&response.usage);
-    agent
-        .runtime
-        .cost_tracker
-        .add_with_model(&response.usage, model);
+        .merge(&turn_usage);
 
     let cumulative = agent.conversation.cumulative_usage.lock().clone();
-    emit_cost_update(agent, event_tx, &response.usage, &cumulative).await;
+    emit_cost_update(agent, event_tx, &turn_usage, &cumulative).await;
     crate::conversation::push_message(
         &mut agent.conversation.messages.lock(),
         response.message.clone(),

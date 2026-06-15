@@ -10,8 +10,8 @@
 #![allow(clippy::wildcard_imports)]
 
 use cersei::prelude::*;
+use cersei::tools::Extensions;
 use cersei::tools::permissions::PermissionGrantStore;
-use cersei::tools::{CostTracker, Extensions};
 use std::sync::Arc;
 
 fn main() {
@@ -44,7 +44,6 @@ fn main() {
         task_store: TaskStore::new(),
         tool_runtime: cersei_tools::ToolRuntimeState::new(),
         permissions: Arc::new(AllowAll),
-        cost_tracker: Arc::new(CostTracker::new()),
         mcp_manager: None,
         extensions: Extensions::default(),
     };

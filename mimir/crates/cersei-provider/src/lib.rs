@@ -187,7 +187,7 @@ pub struct CompletionResponse {
     pub stop_reason: StopReason,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ProviderCapabilities {
     pub streaming: bool,
     pub tool_use: bool,

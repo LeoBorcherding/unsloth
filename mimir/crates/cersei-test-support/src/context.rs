@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use cersei_tools::permissions::{AllowAll, PermissionGrantStore};
 use cersei_tools::tasks::TaskStore;
-use cersei_tools::{CostTracker, Extensions, ToolContext, ToolRuntimeState};
+use cersei_tools::{Extensions, ToolContext, ToolRuntimeState};
 
 /// Build a `ToolContext` rooted at `working_dir` with a default
 /// `session_id` of `"test"`.
@@ -36,7 +36,6 @@ pub fn tool_context_with_session(
         permission_grants: PermissionGrantStore::new(),
         task_store: TaskStore::new(),
         tool_runtime: ToolRuntimeState::new(),
-        cost_tracker: Arc::new(CostTracker::new()),
         mcp_manager: None,
         extensions: Extensions::default(),
     }

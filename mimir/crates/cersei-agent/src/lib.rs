@@ -6,6 +6,7 @@ pub mod compact;
 pub mod context_analyzer;
 mod conversation;
 pub mod coordinator;
+mod cost;
 pub mod effort;
 pub mod events;
 pub mod plan_mode;
@@ -26,7 +27,7 @@ use cersei_memory::Memory;
 use cersei_provider::Provider;
 use cersei_tools::permissions::{AllowAll, PermissionGrantStore, PermissionPolicy};
 use cersei_tools::todo_write::TodoItem;
-use cersei_tools::{CostTracker, Tool, ToolContext, ToolResult};
+use cersei_tools::{Tool, ToolContext, ToolResult};
 use cersei_types::*;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -116,7 +117,6 @@ struct RuntimeSettings {
     permission_scope_id: String,
     task_store: cersei_tools::tasks::TaskStore,
     tool_runtime: cersei_tools::ToolRuntimeState,
-    cost_tracker: Arc<CostTracker>,
     auto_compact: bool,
     compact_threshold: f64,
     tool_result_budget: usize,
@@ -752,7 +752,6 @@ impl AgentBuilder {
                 permission_scope_id,
                 task_store: self.runtime.task_store,
                 tool_runtime: self.runtime.tool_runtime,
-                cost_tracker: Arc::new(CostTracker::new()),
                 auto_compact: self.runtime.auto_compact,
                 compact_threshold: self.runtime.compact_threshold,
                 tool_result_budget: self.runtime.tool_result_budget,

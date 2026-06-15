@@ -15,8 +15,8 @@
 
 use cersei::prelude::*;
 use cersei::provider::{CompletionStream, ProviderCapabilities};
+use cersei::tools::Extensions;
 use cersei::tools::permissions::PermissionGrantStore;
-use cersei::tools::{CostTracker, Extensions};
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
@@ -123,7 +123,6 @@ async fn run() {
         task_store: TaskStore::new(),
         tool_runtime: cersei_tools::ToolRuntimeState::new(),
         permissions: Arc::new(AllowAll),
-        cost_tracker: Arc::new(CostTracker::new()),
         mcp_manager: None,
         extensions: Extensions::default(),
     };

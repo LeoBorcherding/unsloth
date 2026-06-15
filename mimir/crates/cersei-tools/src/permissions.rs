@@ -442,7 +442,7 @@ impl PermissionPolicy for InteractivePolicy {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CostTracker, Extensions, Tool, ToolContext};
+    use crate::{Extensions, Tool, ToolContext};
     use std::sync::Arc;
 
     fn request_with_targets(targets: Vec<PermissionTarget>) -> PermissionRequest {
@@ -616,7 +616,6 @@ mod tests {
             permission_grants: PermissionGrantStore::new(),
             task_store: crate::tasks::TaskStore::new(),
             tool_runtime: crate::ToolRuntimeState::new(),
-            cost_tracker: Arc::new(CostTracker::new()),
             mcp_manager: None,
             extensions: Extensions::default(),
         };

@@ -33,7 +33,6 @@ impl ToolExecutionState {
                 permission_grants: agent.runtime.permission_grants.clone(),
                 task_store: agent.runtime.task_store.clone(),
                 tool_runtime: agent.runtime.tool_runtime.clone(),
-                cost_tracker: Arc::clone(&agent.runtime.cost_tracker),
                 mcp_manager: agent.integrations.mcp_manager.clone(),
                 extensions: cersei_tools::Extensions::default(),
             },

@@ -5,6 +5,7 @@
 //! context windows and capabilities.
 
 use crate::ProviderCapabilities;
+use std::net::ToSocketAddrs;
 
 /// API format used by a provider.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,10 +36,82 @@ pub struct ModelEntry {
     pub id: &'static str,
     pub context_window: u64,
     pub capabilities: ProviderCapabilities,
+    pub pricing: Option<TokenPricing>,
+}
+
+/// Token pricing metadata for a known model.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TokenPricing {
+    /// Input-token price in USD per one million tokens.
+    pub input_per_million: f64,
+    /// Output-token price in USD per one million tokens.
+    pub output_per_million: f64,
+    /// Human-readable pricing provenance.
+    pub source: &'static str,
+}
+
+impl TokenPricing {
+    const fn for_model(self, provider: &'static str, model: &'static str) -> ModelPricing {
+        ModelPricing {
+            provider,
+            model,
+            input_per_million: self.input_per_million,
+            output_per_million: self.output_per_million,
+            source: self.source,
+        }
+    }
+}
+
+/// Resolved static pricing metadata for a known model ID.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ModelPricing {
+    /// Provider that owns this model metadata.
+    pub provider: &'static str,
+    /// Canonical model ID this pricing applies to.
+    pub model: &'static str,
+    /// Input-token price in USD per one million tokens.
+    pub input_per_million: f64,
+    /// Output-token price in USD per one million tokens.
+    pub output_per_million: f64,
+    /// Human-readable pricing provenance.
+    pub source: &'static str,
+}
+
+impl ModelPricing {
+    /// Estimates the USD cost for the given token counts.
+    #[must_use]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "cost estimates are approximate telemetry derived from token counts"
+    )]
+    pub fn estimate(self, input_tokens: u64, output_tokens: u64) -> CostEstimate {
+        let input_usd = (input_tokens as f64 / 1_000_000.0) * self.input_per_million;
+        let output_usd = (output_tokens as f64 / 1_000_000.0) * self.output_per_million;
+        CostEstimate {
+            pricing: self,
+            input_usd,
+            output_usd,
+            total_usd: input_usd + output_usd,
+        }
+    }
+}
+
+/// USD cost estimate with pricing provenance.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CostEstimate {
+    /// Pricing metadata used for the estimate.
+    pub pricing: ModelPricing,
+    /// Estimated input-token cost in USD.
+    pub input_usd: f64,
+    /// Estimated output-token cost in USD.
+    pub output_usd: f64,
+    /// Estimated total cost in USD.
+    pub total_usd: f64,
 }
 
 impl ProviderEntry {
     /// Try to read an API key from the environment using this provider's env key list.
+    #[must_use]
     pub fn api_key_from_env(&self) -> Option<String> {
         for key in self.env_keys {
             if let Ok(val) = std::env::var(key)
@@ -51,6 +124,7 @@ impl ProviderEntry {
     }
 
     /// Whether this provider requires an API key (Ollama does not).
+    #[must_use]
     pub const fn requires_key(&self) -> bool {
         !self.env_keys.is_empty()
     }
@@ -61,6 +135,7 @@ impl ProviderEntry {
     /// succeeds, `false` otherwise. Providers that *do* require a key
     /// return `true` unconditionally (their availability is gated on the
     /// env var, not connectivity).
+    #[must_use]
     pub fn is_reachable(&self) -> bool {
         if self.requires_key() {
             return true;
@@ -69,7 +144,6 @@ impl ProviderEntry {
         let Some(host_port) = host_port else {
             return false;
         };
-        use std::net::ToSocketAddrs;
         let addrs: Vec<std::net::SocketAddr> = match host_port.to_socket_addrs() {
             Ok(it) => it.collect(),
             Err(_) => return false,
@@ -81,12 +155,23 @@ impl ProviderEntry {
     }
 
     /// Get the context window for a model, falling back to a default.
+    #[must_use]
     pub fn context_window(&self, model: &str) -> u64 {
-        self.models
-            .iter()
-            .find(|m| m.id == model)
-            .map(|m| m.context_window)
-            .unwrap_or(128_000)
+        self.model(model).map_or(128_000, |m| m.context_window)
+    }
+
+    /// Look up a model in this provider entry.
+    #[must_use]
+    pub fn model(&self, model: &str) -> Option<&ModelEntry> {
+        let model = self.canonical_model_id(model);
+        self.models.iter().find(|entry| entry.id == model)
+    }
+
+    fn canonical_model_id<'model>(&self, model: &'model str) -> &'model str {
+        let Some((provider, model_id)) = model.split_once('/') else {
+            return model;
+        };
+        if provider == self.id { model_id } else { model }
     }
 }
 
@@ -119,6 +204,44 @@ const BASIC: ProviderCapabilities = ProviderCapabilities {
     caching: false,
 };
 
+const PROVIDER_REGISTRY_PRICING_SOURCE: &str = "cersei provider registry";
+
+const fn token_pricing(input_per_million: f64, output_per_million: f64) -> TokenPricing {
+    TokenPricing {
+        input_per_million,
+        output_per_million,
+        source: PROVIDER_REGISTRY_PRICING_SOURCE,
+    }
+}
+
+const fn model_entry(
+    id: &'static str,
+    context_window: u64,
+    capabilities: ProviderCapabilities,
+) -> ModelEntry {
+    ModelEntry {
+        id,
+        context_window,
+        capabilities,
+        pricing: None,
+    }
+}
+
+const fn priced_model_entry(
+    id: &'static str,
+    context_window: u64,
+    capabilities: ProviderCapabilities,
+    input_per_million: f64,
+    output_per_million: f64,
+) -> ModelEntry {
+    ModelEntry {
+        id,
+        context_window,
+        capabilities,
+        pricing: Some(token_pricing(input_per_million, output_per_million)),
+    }
+}
+
 // ─── Provider Registry ─────────────────────────────────────────────────────
 
 pub static REGISTRY: &[ProviderEntry] = &[
@@ -130,21 +253,9 @@ pub static REGISTRY: &[ProviderEntry] = &[
         api_format: ApiFormat::Anthropic,
         default_model: "claude-sonnet-4-6",
         models: &[
-            ModelEntry {
-                id: "claude-opus-4-6",
-                context_window: 200_000,
-                capabilities: FULL_THINKING,
-            },
-            ModelEntry {
-                id: "claude-sonnet-4-6",
-                context_window: 200_000,
-                capabilities: FULL_THINKING,
-            },
-            ModelEntry {
-                id: "claude-haiku-4-5",
-                context_window: 200_000,
-                capabilities: FULL,
-            },
+            priced_model_entry("claude-opus-4-6", 200_000, FULL_THINKING, 15.0, 75.0),
+            priced_model_entry("claude-sonnet-4-6", 200_000, FULL_THINKING, 3.0, 15.0),
+            priced_model_entry("claude-haiku-4-5", 200_000, FULL, 0.25, 1.25),
         ],
     },
     ProviderEntry {
@@ -155,56 +266,16 @@ pub static REGISTRY: &[ProviderEntry] = &[
         api_format: ApiFormat::OpenAiCompatible,
         default_model: "gpt-5.4-2026-03-05",
         models: &[
-            ModelEntry {
-                id: "gpt-5.4-2026-03-05",
-                context_window: 1_000_000,
-                capabilities: FULL,
-            },
-            ModelEntry {
-                id: "gpt-5.3-chat-latest",
-                context_window: 1_000_000,
-                capabilities: FULL,
-            },
-            ModelEntry {
-                id: "gpt-5.3-chat",
-                context_window: 1_000_000,
-                capabilities: FULL,
-            },
-            ModelEntry {
-                id: "gpt-5.3-chatgpt",
-                context_window: 1_000_000,
-                capabilities: FULL,
-            },
-            ModelEntry {
-                id: "gpt-5-chat",
-                context_window: 1_000_000,
-                capabilities: FULL,
-            },
-            ModelEntry {
-                id: "gpt-4o",
-                context_window: 128_000,
-                capabilities: FULL,
-            },
-            ModelEntry {
-                id: "gpt-4-turbo",
-                context_window: 128_000,
-                capabilities: FULL,
-            },
-            ModelEntry {
-                id: "o1",
-                context_window: 200_000,
-                capabilities: FULL,
-            },
-            ModelEntry {
-                id: "o3",
-                context_window: 200_000,
-                capabilities: FULL,
-            },
-            ModelEntry {
-                id: "o3-pro",
-                context_window: 200_000,
-                capabilities: FULL,
-            },
+            model_entry("gpt-5.4-2026-03-05", 1_000_000, FULL),
+            priced_model_entry("gpt-5.3-chat-latest", 1_000_000, FULL, 2.0, 10.0),
+            priced_model_entry("gpt-5.3-chat", 1_000_000, FULL, 2.0, 10.0),
+            model_entry("gpt-5.3-chatgpt", 1_000_000, FULL),
+            priced_model_entry("gpt-5-chat", 1_000_000, FULL, 2.0, 10.0),
+            priced_model_entry("gpt-4o", 128_000, FULL, 2.50, 10.0),
+            priced_model_entry("gpt-4-turbo", 128_000, FULL, 10.0, 30.0),
+            priced_model_entry("o1", 200_000, FULL, 15.0, 60.0),
+            priced_model_entry("o3", 200_000, FULL, 10.0, 40.0),
+            priced_model_entry("o3-pro", 200_000, FULL, 10.0, 40.0),
         ],
     },
     ProviderEntry {
@@ -215,36 +286,12 @@ pub static REGISTRY: &[ProviderEntry] = &[
         api_format: ApiFormat::Google,
         default_model: "gemini-3.1-pro-preview",
         models: &[
-            ModelEntry {
-                id: "gemini-3.1-pro-preview",
-                context_window: 2_000_000,
-                capabilities: FULL,
-            },
-            ModelEntry {
-                id: "gemini-3.0-flash",
-                context_window: 1_000_000,
-                capabilities: FULL,
-            },
-            ModelEntry {
-                id: "gemini-2.0-flash",
-                context_window: 1_000_000,
-                capabilities: FULL,
-            },
-            ModelEntry {
-                id: "gemini-2.0-pro",
-                context_window: 1_000_000,
-                capabilities: FULL,
-            },
-            ModelEntry {
-                id: "gemini-1.5-pro",
-                context_window: 2_000_000,
-                capabilities: FULL,
-            },
-            ModelEntry {
-                id: "gemini-1.5-flash",
-                context_window: 1_000_000,
-                capabilities: FULL,
-            },
+            priced_model_entry("gemini-3.1-pro-preview", 2_000_000, FULL, 1.25, 5.0),
+            priced_model_entry("gemini-3.0-flash", 1_000_000, FULL, 0.075, 0.30),
+            priced_model_entry("gemini-2.0-flash", 1_000_000, FULL, 0.075, 0.30),
+            priced_model_entry("gemini-2.0-pro", 1_000_000, FULL, 1.25, 5.0),
+            priced_model_entry("gemini-1.5-pro", 2_000_000, FULL, 1.25, 5.0),
+            priced_model_entry("gemini-1.5-flash", 1_000_000, FULL, 0.075, 0.30),
         ],
     },
     ProviderEntry {
@@ -255,16 +302,8 @@ pub static REGISTRY: &[ProviderEntry] = &[
         api_format: ApiFormat::OpenAiCompatible,
         default_model: "mistral-large-latest",
         models: &[
-            ModelEntry {
-                id: "mistral-large-latest",
-                context_window: 128_000,
-                capabilities: FULL,
-            },
-            ModelEntry {
-                id: "codestral-latest",
-                context_window: 256_000,
-                capabilities: BASIC,
-            },
+            priced_model_entry("mistral-large-latest", 128_000, FULL, 2.0, 6.0),
+            model_entry("codestral-latest", 256_000, BASIC),
         ],
     },
     ProviderEntry {
@@ -275,21 +314,9 @@ pub static REGISTRY: &[ProviderEntry] = &[
         api_format: ApiFormat::OpenAiCompatible,
         default_model: "llama-3.1-70b-versatile",
         models: &[
-            ModelEntry {
-                id: "llama-3.1-70b-versatile",
-                context_window: 128_000,
-                capabilities: BASIC,
-            },
-            ModelEntry {
-                id: "llama-3.1-8b-instant",
-                context_window: 128_000,
-                capabilities: BASIC,
-            },
-            ModelEntry {
-                id: "mixtral-8x7b-32768",
-                context_window: 32_768,
-                capabilities: BASIC,
-            },
+            model_entry("llama-3.1-70b-versatile", 128_000, BASIC),
+            model_entry("llama-3.1-8b-instant", 128_000, BASIC),
+            model_entry("mixtral-8x7b-32768", 32_768, BASIC),
         ],
     },
     ProviderEntry {
@@ -300,16 +327,8 @@ pub static REGISTRY: &[ProviderEntry] = &[
         api_format: ApiFormat::OpenAiCompatible,
         default_model: "deepseek-chat",
         models: &[
-            ModelEntry {
-                id: "deepseek-chat",
-                context_window: 64_000,
-                capabilities: FULL,
-            },
-            ModelEntry {
-                id: "deepseek-coder",
-                context_window: 64_000,
-                capabilities: BASIC,
-            },
+            priced_model_entry("deepseek-chat", 64_000, FULL, 0.27, 1.10),
+            priced_model_entry("deepseek-coder", 64_000, BASIC, 0.27, 1.10),
         ],
     },
     ProviderEntry {
@@ -319,11 +338,7 @@ pub static REGISTRY: &[ProviderEntry] = &[
         env_keys: &["XAI_API_KEY"],
         api_format: ApiFormat::OpenAiCompatible,
         default_model: "grok-2",
-        models: &[ModelEntry {
-            id: "grok-2",
-            context_window: 128_000,
-            capabilities: FULL,
-        }],
+        models: &[model_entry("grok-2", 128_000, FULL)],
     },
     ProviderEntry {
         id: "together",
@@ -332,11 +347,11 @@ pub static REGISTRY: &[ProviderEntry] = &[
         env_keys: &["TOGETHER_API_KEY"],
         api_format: ApiFormat::OpenAiCompatible,
         default_model: "meta-llama/Meta-Llama-3.1-70B-Instruct-Turbo",
-        models: &[ModelEntry {
-            id: "meta-llama/Meta-Llama-3.1-70B-Instruct-Turbo",
-            context_window: 128_000,
-            capabilities: BASIC,
-        }],
+        models: &[model_entry(
+            "meta-llama/Meta-Llama-3.1-70B-Instruct-Turbo",
+            128_000,
+            BASIC,
+        )],
     },
     ProviderEntry {
         id: "fireworks",
@@ -345,11 +360,11 @@ pub static REGISTRY: &[ProviderEntry] = &[
         env_keys: &["FIREWORKS_API_KEY"],
         api_format: ApiFormat::OpenAiCompatible,
         default_model: "accounts/fireworks/models/llama-v3p1-70b-instruct",
-        models: &[ModelEntry {
-            id: "accounts/fireworks/models/llama-v3p1-70b-instruct",
-            context_window: 128_000,
-            capabilities: BASIC,
-        }],
+        models: &[model_entry(
+            "accounts/fireworks/models/llama-v3p1-70b-instruct",
+            128_000,
+            BASIC,
+        )],
     },
     ProviderEntry {
         id: "perplexity",
@@ -358,11 +373,11 @@ pub static REGISTRY: &[ProviderEntry] = &[
         env_keys: &["PERPLEXITY_API_KEY"],
         api_format: ApiFormat::OpenAiCompatible,
         default_model: "llama-3.1-sonar-large-128k-online",
-        models: &[ModelEntry {
-            id: "llama-3.1-sonar-large-128k-online",
-            context_window: 128_000,
-            capabilities: BASIC,
-        }],
+        models: &[model_entry(
+            "llama-3.1-sonar-large-128k-online",
+            128_000,
+            BASIC,
+        )],
     },
     ProviderEntry {
         id: "cerebras",
@@ -371,11 +386,7 @@ pub static REGISTRY: &[ProviderEntry] = &[
         env_keys: &["CEREBRAS_API_KEY"],
         api_format: ApiFormat::OpenAiCompatible,
         default_model: "llama3.1-70b",
-        models: &[ModelEntry {
-            id: "llama3.1-70b",
-            context_window: 128_000,
-            capabilities: BASIC,
-        }],
+        models: &[model_entry("llama3.1-70b", 128_000, BASIC)],
     },
     ProviderEntry {
         id: "ollama",
@@ -403,21 +414,9 @@ pub static REGISTRY: &[ProviderEntry] = &[
         api_format: ApiFormat::OpenAiCompatible,
         default_model: "command-r-plus",
         models: &[
-            ModelEntry {
-                id: "command-r-plus",
-                context_window: 128_000,
-                capabilities: FULL,
-            },
-            ModelEntry {
-                id: "command-r",
-                context_window: 128_000,
-                capabilities: FULL,
-            },
-            ModelEntry {
-                id: "command-a",
-                context_window: 256_000,
-                capabilities: FULL,
-            },
+            model_entry("command-r-plus", 128_000, FULL),
+            model_entry("command-r", 128_000, FULL),
+            model_entry("command-a", 256_000, FULL),
         ],
     },
     ProviderEntry {
@@ -428,26 +427,20 @@ pub static REGISTRY: &[ProviderEntry] = &[
         api_format: ApiFormat::OpenAiCompatible,
         default_model: "Meta-Llama-3.1-70B-Instruct",
         models: &[
-            ModelEntry {
-                id: "Meta-Llama-3.1-70B-Instruct",
-                context_window: 128_000,
-                capabilities: BASIC,
-            },
-            ModelEntry {
-                id: "Meta-Llama-3.1-405B-Instruct",
-                context_window: 128_000,
-                capabilities: BASIC,
-            },
+            model_entry("Meta-Llama-3.1-70B-Instruct", 128_000, BASIC),
+            model_entry("Meta-Llama-3.1-405B-Instruct", 128_000, BASIC),
         ],
     },
 ];
 
 /// Look up a provider by ID.
+#[must_use]
 pub fn lookup(provider_id: &str) -> Option<&'static ProviderEntry> {
     REGISTRY.iter().find(|e| e.id == provider_id)
 }
 
 /// All registered providers.
+#[must_use]
 pub fn all() -> &'static [ProviderEntry] {
     REGISTRY
 }
@@ -459,6 +452,7 @@ pub fn all() -> &'static [ProviderEntry] {
 /// The probe prevents `from_model_string("auto")` from silently picking Ollama
 /// when the daemon is not running, which was causing the CLI to default to
 /// `llama3.1` on machines without any LLM installed.
+#[must_use]
 pub fn available() -> Vec<&'static ProviderEntry> {
     REGISTRY
         .iter()
@@ -470,6 +464,24 @@ pub fn available() -> Vec<&'static ProviderEntry> {
             }
         })
         .collect()
+}
+
+/// Looks up static pricing for a known model ID.
+#[must_use]
+pub fn pricing_for_model(model: &str) -> Option<ModelPricing> {
+    REGISTRY.iter().find_map(|provider| {
+        let model = provider.model(model)?;
+        let pricing = model.pricing?;
+        Some(pricing.for_model(provider.id, model.id))
+    })
+}
+
+/// Estimates USD cost for known model IDs.
+///
+/// Returns `None` when the model is unknown instead of applying a default rate.
+#[must_use]
+pub fn estimate_cost(model: &str, input_tokens: u64, output_tokens: u64) -> Option<CostEstimate> {
+    pricing_for_model(model).map(|pricing| pricing.estimate(input_tokens, output_tokens))
 }
 
 /// Extract a `host:port` string from an http(s) URL for TCP probing.
@@ -488,5 +500,53 @@ fn extract_host_port(api_base: &str) -> Option<String> {
             80
         };
         Some(format!("{authority}:{port}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn estimate_cost_uses_provider_registry_pricing() {
+        let estimate = estimate_cost("claude-sonnet-4-6", 1_000_000, 2_000_000).unwrap();
+
+        assert_eq!(estimate.pricing.provider, "anthropic");
+        assert_eq!(estimate.pricing.model, "claude-sonnet-4-6");
+        assert!((estimate.input_usd - 3.0).abs() < f64::EPSILON);
+        assert!((estimate.output_usd - 30.0).abs() < f64::EPSILON);
+        assert!((estimate.total_usd - 33.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn pricing_lookup_accepts_first_party_provider_prefix() {
+        let estimate = estimate_cost("openai/gpt-4o", 1_000_000, 1_000_000).unwrap();
+
+        assert_eq!(estimate.pricing.provider, "openai");
+        assert_eq!(estimate.pricing.model, "gpt-4o");
+        assert!((estimate.total_usd - 12.5).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn registry_model_lookup_preserves_model_ids_with_slashes() {
+        let provider = lookup("together").unwrap();
+
+        assert!(
+            provider
+                .model("meta-llama/Meta-Llama-3.1-70B-Instruct-Turbo")
+                .is_some()
+        );
+        assert!(
+            provider
+                .model("together/meta-llama/Meta-Llama-3.1-70B-Instruct-Turbo")
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn estimate_cost_unknown_model_is_none() {
+        assert!(estimate_cost("custom-provider/my-model", 1_000, 1_000).is_none());
+        assert!(estimate_cost("llama3.1", 1_000, 1_000).is_none());
+        assert!(estimate_cost("openrouter/anthropic/claude-sonnet-4-6", 1_000, 1_000).is_none());
     }
 }

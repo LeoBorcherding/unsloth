@@ -932,6 +932,43 @@ mod tests {
         events
     }
 
+    #[tokio::test]
+    async fn usage_events_include_provider_registry_cost_estimate() {
+        let agent = Arc::new(
+            Agent::builder()
+                .provider(CapturingProvider::new([StopReason::EndTurn]))
+                .model("claude-sonnet-4-6")
+                .session_id("cost-session")
+                .auto_compact(false)
+                .build_sync()
+                .expect("agent should build"),
+        );
+
+        let events = collect_stream_events(agent, "hello").await;
+        let Some((turn_cost, cumulative_cost, input_tokens, output_tokens)) =
+            events.iter().find_map(|event| {
+                if let SessionEvent::CumulativeUsage {
+                    turn_cost,
+                    cumulative_cost,
+                    input_tokens,
+                    output_tokens,
+                } = event
+                {
+                    Some((*turn_cost, *cumulative_cost, *input_tokens, *output_tokens))
+                } else {
+                    None
+                }
+            })
+        else {
+            panic!("cumulative usage event should be emitted");
+        };
+
+        assert_eq!(input_tokens, 10);
+        assert_eq!(output_tokens, 5);
+        assert!((turn_cost - 0.000_105).abs() < 1e-12);
+        assert!((cumulative_cost - 0.000_105).abs() < 1e-12);
+    }
+
     fn empty_completion_request() -> CompletionRequest {
         CompletionRequest::new("capture")
     }

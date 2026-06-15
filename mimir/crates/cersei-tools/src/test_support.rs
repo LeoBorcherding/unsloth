@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::permissions::{AllowAll, PermissionGrantStore};
-use crate::{CostTracker, Extensions, ToolContext, ToolRuntimeState, tasks::TaskStore};
+use crate::{Extensions, ToolContext, ToolRuntimeState, tasks::TaskStore};
 
 pub(crate) fn tool_context(working_dir: impl Into<PathBuf>) -> ToolContext {
     tool_context_with_session(working_dir, "test")
@@ -21,7 +21,6 @@ pub(crate) fn tool_context_with_session(
         permission_grants: PermissionGrantStore::new(),
         task_store: TaskStore::new(),
         tool_runtime: ToolRuntimeState::new(),
-        cost_tracker: Arc::new(CostTracker::new()),
         mcp_manager: None,
         extensions: Extensions::default(),
     }

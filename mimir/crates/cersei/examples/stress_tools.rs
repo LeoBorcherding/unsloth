@@ -10,8 +10,8 @@
 #![allow(clippy::too_many_lines)]
 
 use cersei::prelude::*;
+use cersei::tools::Extensions;
 use cersei::tools::permissions::PermissionGrantStore;
-use cersei::tools::{CostTracker, Extensions};
 use std::sync::Arc;
 
 fn ctx(dir: &std::path::Path) -> ToolContext {
@@ -24,7 +24,6 @@ fn ctx(dir: &std::path::Path) -> ToolContext {
         task_store: TaskStore::new(),
         tool_runtime: cersei_tools::ToolRuntimeState::new(),
         permissions: Arc::new(AllowAll),
-        cost_tracker: Arc::new(CostTracker::new()),
         mcp_manager: None,
         extensions: Extensions::default(),
     }
@@ -257,17 +256,17 @@ async fn run() {
     println!("  4. Planning Tools");
     println!("  ─────────────────");
     {
-        cersei_tools::plan_mode::set_plan_mode(&ctx.tool_runtime, &ctx.session_id, false);
-        cersei_tools::plan_mode::set_plan_mode(&ctx.tool_runtime, &ctx.session_id, true);
+        ctx.tool_runtime.set_plan_mode(&ctx.session_id, false);
+        ctx.tool_runtime.set_plan_mode(&ctx.session_id, true);
         check!(
-            "plan mode helper sets flag",
-            cersei_tools::plan_mode::is_plan_mode(&ctx.tool_runtime, &ctx.session_id)
+            "plan runtime sets flag",
+            ctx.tool_runtime.is_plan_mode(&ctx.session_id)
         );
 
-        cersei_tools::plan_mode::set_plan_mode(&ctx.tool_runtime, &ctx.session_id, false);
+        ctx.tool_runtime.set_plan_mode(&ctx.session_id, false);
         check!(
-            "plan mode helper clears flag",
-            !cersei_tools::plan_mode::is_plan_mode(&ctx.tool_runtime, &ctx.session_id)
+            "plan runtime clears flag",
+            !ctx.tool_runtime.is_plan_mode(&ctx.session_id)
         );
 
         let todo = cersei_tools::todo_write::TodoWriteTool;

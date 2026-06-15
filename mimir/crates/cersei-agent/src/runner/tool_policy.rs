@@ -203,7 +203,7 @@ fn has_output_bound(analysis: &BashAnalysis) -> bool {
 mod tests {
     use super::*;
     use cersei_tools::{
-        CostTracker, Extensions, PermissionLevel, ToolCategory,
+        Extensions, PermissionLevel, ToolCategory,
         permissions::{AllowAll, PermissionTarget},
     };
     use std::sync::Arc;
@@ -220,7 +220,6 @@ mod tests {
             permission_grants: PermissionGrantStore::new(),
             task_store: cersei_tools::tasks::TaskStore::new(),
             tool_runtime,
-            cost_tracker: Arc::new(CostTracker::new()),
             mcp_manager: None,
             extensions: Extensions::default(),
         }
@@ -238,7 +237,6 @@ mod tests {
             permission_grants: PermissionGrantStore::new(),
             task_store: cersei_tools::tasks::TaskStore::new(),
             tool_runtime,
-            cost_tracker: Arc::new(CostTracker::new()),
             mcp_manager: None,
             extensions: Extensions::default(),
         }

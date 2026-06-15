@@ -209,7 +209,7 @@ mod tests {
     use async_trait::async_trait;
     use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
     use cersei_tools::permissions::{AllowAll, PermissionGrantStore, PermissionTarget};
-    use cersei_tools::{CostTracker, Extensions, ToolCategory, ToolResult};
+    use cersei_tools::{Extensions, ToolCategory, ToolResult};
     use serde_json::json;
     use std::sync::Arc;
     use std::time::Duration;
@@ -357,7 +357,6 @@ mod tests {
             permission_grants: PermissionGrantStore::new(),
             task_store: cersei_tools::tasks::TaskStore::new(),
             tool_runtime,
-            cost_tracker: Arc::new(CostTracker::new()),
             mcp_manager: None,
             extensions: Extensions::default(),
         }
