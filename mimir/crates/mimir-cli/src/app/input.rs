@@ -3,7 +3,7 @@ mod plan;
 mod prompt;
 mod transcript;
 
-use crate::state::{InputSurface, LoginStage, Overlay, prompt::normalize_paste_newlines};
+use crate::state::{InputSurface, prompt::normalize_paste_newlines};
 use crate::ui::plan_tab_at;
 use crossterm::event::{KeyEvent, MouseEvent, MouseEventKind};
 
@@ -96,33 +96,15 @@ impl App {
         if self.state.transcript.transcript_expansion_is_open() {
             return;
         }
-        let text = normalize_paste_newlines(text);
-        let text = text.as_ref();
-        match &mut self.state.view.overlay {
-            Overlay::CommandMenu(commands) | Overlay::Commands(commands) => {
-                commands.filter.insert_str(text);
-                commands.clamp_selection();
+
+        if self.state.view.overlay.is_open() {
+            let text = normalize_paste_newlines(text);
+            if self.state.view.overlay.insert_paste_text(text.as_ref()) {
+                self.state.view.dirty = true;
             }
-            Overlay::Codebase(_) | Overlay::Model(_) => {}
-            Overlay::Login(login) => match login.stage {
-                LoginStage::ProviderApiKey => {
-                    login.api_key.insert_str(text);
-                }
-                LoginStage::CustomCredentials => {
-                    login.active_editor_mut().insert_str(text);
-                }
-                LoginStage::ModelPicker => {
-                    login.model_filter.insert_str(text);
-                    login.clamp_model_selection();
-                }
-                LoginStage::ConnectionMenu | LoginStage::ProviderList | LoginStage::Validating => {}
-            },
-            Overlay::Sessions(sessions) => {
-                sessions.filter.insert_str(text);
-                sessions.clamp_selection();
-            }
-            Overlay::None => self.state.insert_paste(text),
+            return;
         }
-        self.state.view.dirty = true;
+
+        self.state.insert_paste(text);
     }
 }

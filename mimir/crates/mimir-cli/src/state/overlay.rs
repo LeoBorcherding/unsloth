@@ -30,6 +30,23 @@ impl Overlay {
     pub const fn is_open(&self) -> bool {
         !matches!(self, Self::None)
     }
+
+    pub fn insert_paste_text(&mut self, text: &str) -> bool {
+        match self {
+            Self::CommandMenu(commands) | Self::Commands(commands) => {
+                commands.filter.insert_str(text);
+                commands.clamp_selection();
+                true
+            }
+            Self::Login(login) => login.insert_paste_text(text),
+            Self::Sessions(sessions) => {
+                sessions.filter.insert_str(text);
+                sessions.clamp_selection();
+                true
+            }
+            Self::None | Self::Codebase(_) | Self::Model(_) => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -430,6 +447,25 @@ impl LoginOverlay {
             .ok_or_else(|| "No connection is pending".to_string())
     }
 
+    fn insert_paste_text(&mut self, text: &str) -> bool {
+        match self.stage {
+            LoginStage::ProviderApiKey => {
+                self.api_key.insert_str(text);
+                true
+            }
+            LoginStage::CustomCredentials => {
+                self.active_editor_mut().insert_str(text);
+                true
+            }
+            LoginStage::ModelPicker => {
+                self.model_filter.insert_str(text);
+                self.clamp_model_selection();
+                true
+            }
+            LoginStage::ConnectionMenu | LoginStage::ProviderList | LoginStage::Validating => false,
+        }
+    }
+
     fn provider_connection_draft(&self, entry: &ProviderEntry) -> Result<ConnectionDraft, String> {
         let auth = if entry.requires_key() {
             if let Some(key) = self
@@ -550,6 +586,42 @@ mod tests {
         let credentials = overlay.custom_credentials().unwrap();
 
         assert_eq!(credentials.api_key, "no-key");
+    }
+
+    #[test]
+    fn overlay_paste_updates_filter_overlays() {
+        let mut overlay = Overlay::CommandMenu(Box::new(CommandPalette::inline()));
+
+        assert!(overlay.insert_paste_text("plan refactor"));
+
+        let Overlay::CommandMenu(commands) = overlay else {
+            panic!("expected command menu overlay");
+        };
+        assert_eq!(commands.filter.text(), "/plan refactor");
+    }
+
+    #[test]
+    fn overlay_paste_updates_login_editing_stage() {
+        let mut login = LoginOverlay::new(1);
+        login.open_custom_connection();
+        let mut overlay = Overlay::Login(Box::new(login));
+
+        assert!(overlay.insert_paste_text("http://localhost:11434"));
+
+        let Overlay::Login(login) = overlay else {
+            panic!("expected login overlay");
+        };
+        assert_eq!(login.base_url.text(), "http://localhost:11434");
+    }
+
+    #[test]
+    fn overlay_paste_ignores_non_editing_stage() {
+        let mut overlay = Overlay::Codebase(Box::new(CodebaseOverlay::new(
+            CodebaseSettings::default(),
+            CodebaseStatus::disabled(),
+        )));
+
+        assert!(!overlay.insert_paste_text("ignored"));
     }
 }
 
