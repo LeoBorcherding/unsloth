@@ -511,7 +511,7 @@ async fn raw_submit_plan_tool_end_does_not_save_or_open_actions() {
 }
 
 #[tokio::test]
-async fn plan_submitted_event_saves_and_ctrl_p_opens_during_streaming() {
+async fn plan_submitted_event_saves_and_opens_review() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
@@ -554,7 +554,12 @@ async fn plan_submitted_event_saves_and_ctrl_p_opens_during_streaming() {
     assert!(document.markdown.contains("# Delivery Plan"));
     assert!(app.state.plan.is_view_open());
     assert!(app.state.plan.review_is_pending());
-    assert!(app.state.view.is_streaming);
+    assert!(!app.state.view.is_streaming);
+    assert!(!app.state.permissions.has_pending());
+    assert_eq!(
+        app.state.input_surface(),
+        crate::state::InputSurface::PlanReview
+    );
     assert!(
         tmp.path()
             .join(".mimir/plans/session-a-structured-plan.md")
@@ -581,6 +586,7 @@ fn plan_updated_replaces_current_plan_document() {
         session_id: "session-a".to_string(),
         plan: submitted_plan("Original plan"),
     })));
+    app.state.begin_stream();
     app.handle_agent_event(Some(SessionEvent::Plan(PlanEvent::Updated {
         id: "plan-2".to_string(),
         session_id: "session-a".to_string(),
@@ -595,6 +601,11 @@ fn plan_updated_replaces_current_plan_document() {
 
     assert_eq!(document.slug, "session-a-replacement-plan");
     assert!(document.markdown.contains("Ship the structured plan."));
+    assert!(!app.state.view.is_streaming);
+    assert_eq!(
+        app.state.input_surface(),
+        crate::state::InputSurface::PlanReview
+    );
     assert!(
         tmp.path()
             .join(".mimir/plans/session-a-replacement-plan.md")

@@ -170,6 +170,9 @@ impl App {
         {
             Ok(document) => {
                 self.state.plan.review_submitted_plan(document);
+                if self.state.view.is_streaming {
+                    self.state.commit_assistant();
+                }
                 self.sync_plan_artifact_watch();
                 self.refresh_plan_status();
             }

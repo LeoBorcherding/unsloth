@@ -52,7 +52,7 @@ stages to make implementation reviewable."
     }
 
     fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::Execute
+        PermissionLevel::None
     }
 
     fn use_scope(&self) -> ToolUseScope {
@@ -227,6 +227,13 @@ mod tests {
                 }
             ]
         })
+    }
+
+    #[test]
+    fn submit_plan_needs_no_user_permission() {
+        let tool = SubmitPlanTool;
+
+        assert_eq!(tool.permission_level(), PermissionLevel::None);
     }
 
     #[tokio::test]

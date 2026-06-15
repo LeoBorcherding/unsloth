@@ -268,7 +268,7 @@ mod tests {
                 &ctx,
                 &permission_request_for(
                     cersei_tools::tool_names::TODO_WRITE,
-                    PermissionLevel::Execute,
+                    PermissionLevel::None,
                 )
             )
             .is_none()
@@ -278,7 +278,7 @@ mod tests {
                 &ctx,
                 &permission_request_for(
                     cersei_tools::tool_names::SUBMIT_PLAN,
-                    PermissionLevel::Execute,
+                    PermissionLevel::None,
                 )
             )
             .is_none()

@@ -79,10 +79,6 @@ impl PlanModeContract {
             return None;
         }
 
-        if is_plan_execute_exception(request.tool_name.as_str()) {
-            return None;
-        }
-
         match request.permission_level {
             PermissionLevel::None | PermissionLevel::ReadOnly => None,
             PermissionLevel::Write
@@ -140,11 +136,10 @@ impl PlanModeContract {
             return true;
         }
 
-        is_plan_execute_exception(tool.name())
-            || matches!(
-                tool.permission_level(),
-                PermissionLevel::None | PermissionLevel::ReadOnly
-            )
+        matches!(
+            tool.permission_level(),
+            PermissionLevel::None | PermissionLevel::ReadOnly
+        )
     }
 }
 
@@ -179,13 +174,6 @@ impl PlanModeNudge {
 pub(crate) enum PlanModeStopAction {
     Break,
     Continue(PlanModeNudge),
-}
-
-fn is_plan_execute_exception(name: &str) -> bool {
-    matches!(
-        name,
-        cersei_tools::tool_names::TODO_WRITE | cersei_tools::tool_names::SUBMIT_PLAN
-    )
 }
 
 fn has_successful_submit_plan(tool_calls: &[ToolCallRecord]) -> bool {
@@ -404,7 +392,7 @@ mod tests {
     }
 
     #[test]
-    fn plan_contract_denies_model_write_but_allows_plan_submit() {
+    fn plan_contract_denies_model_write_but_allows_internal_state_tools() {
         let ctx = plan_mode_ctx();
         let contract = PlanModeContract::new();
 
@@ -414,7 +402,18 @@ mod tests {
                     &ctx,
                     &permission_request_for(
                         cersei_tools::tool_names::SUBMIT_PLAN,
-                        PermissionLevel::Execute,
+                        PermissionLevel::None,
+                    ),
+                )
+                .is_none()
+        );
+        assert!(
+            contract
+                .model_tool_denial(
+                    &ctx,
+                    &permission_request_for(
+                        cersei_tools::tool_names::TODO_WRITE,
+                        PermissionLevel::None,
                     ),
                 )
                 .is_none()

@@ -97,7 +97,7 @@ completed for finished work, and cancelled for obsolete work. It is fine to merg
 rename, or drop stale items when the real scope changes."
     }
     fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::Execute
+        PermissionLevel::None
     }
 
     fn input_schema(&self) -> Value {
@@ -229,6 +229,13 @@ mod tests {
 
     fn test_ctx() -> ToolContext {
         crate::test_support::tool_context_with_session(std::env::temp_dir(), "todo-test")
+    }
+
+    #[test]
+    fn todo_write_needs_no_user_permission() {
+        let tool = TodoWriteTool;
+
+        assert_eq!(tool.permission_level(), PermissionLevel::None);
     }
 
     #[tokio::test]
