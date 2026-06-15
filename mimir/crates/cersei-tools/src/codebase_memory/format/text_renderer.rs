@@ -1,4 +1,6 @@
-use super::super::{GET_CODE_SNIPPET_TOOL, SEARCH_CODE_TOOL, SEARCH_GRAPH_TOOL, TRACE_PATH_TOOL};
+use super::super::kind::{
+    GET_CODE_SNIPPET_TOOL, SEARCH_CODE_TOOL, SEARCH_GRAPH_TOOL, TRACE_PATH_TOOL,
+};
 use super::anchors::{
     anchor_from_node, append_file_match_block, append_raw_match_block, append_search_result_block,
     append_trace_section, file_anchor, node_file_span, open_symbol_command, raw_match_anchor,

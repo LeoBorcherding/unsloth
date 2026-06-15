@@ -1,5 +1,5 @@
+use super::kind::{GET_CODE_SNIPPET_TOOL, TRACE_PATH_TOOL};
 use super::protocol::parse_last_json_line;
-use super::{GET_CODE_SNIPPET_TOOL, TRACE_PATH_TOOL};
 use crate::{ToolResult, tool_names};
 use serde_json::{Value, json};
 
