@@ -6,30 +6,87 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum UiAction {
+    Global(GlobalAction),
+    Overlay(OverlayInputAction),
+    PlanReview(PlanReviewInputAction),
+    PlanView(PlanViewInputAction),
+    TranscriptExpansion(TranscriptExpansionInputAction),
+    Prompt(PromptInputAction),
+    Ignore,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GlobalAction {
+    TogglePlanView,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OverlayInputAction {
     Activate,
     Back,
     BackTab,
-    ClearInput,
     EditText(TextEdit),
-    EnterBashMode,
-    End,
-    Home,
-    Ignore,
-    InsertNewline,
-    Interrupt,
     MoveLeft,
     MoveRight,
     Next,
-    OpenCommandMenu,
-    OpenLatestTranscript,
+    Previous,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PlanReviewInputAction {
+    Activate,
+    Back,
+    Next,
+    Previous,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PlanViewInputAction {
+    Back,
+    End,
+    Home,
+    MoveLeft,
+    MoveRight,
+    Next,
     OpenPlanPath,
     PageDown,
     PageUp,
     Previous,
     SavePlan,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TranscriptExpansionInputAction {
+    Back,
+    BackTab,
+    End,
+    Home,
+    Interrupt,
+    Next,
+    PageDown,
+    PageUp,
+    Previous,
     ShowFullTranscript,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PromptInputAction {
+    Back,
+    BackTab,
+    ClearInput,
+    EditText(TextEdit),
+    End,
+    EnterBashMode,
+    Home,
+    InsertNewline,
+    Interrupt,
+    Next,
+    OpenCommandMenu,
+    OpenLatestTranscript,
+    PageDown,
+    PageUp,
+    Previous,
     Submit,
-    TogglePlanView,
 }
 
 impl UiAction {
@@ -37,7 +94,7 @@ impl UiAction {
         if key_event.modifiers.contains(KeyModifiers::CONTROL)
             && matches!(key_event.code, KeyCode::Char('p' | 'P'))
         {
-            return Self::TogglePlanView;
+            return Self::Global(GlobalAction::TogglePlanView);
         }
 
         match surface {
@@ -51,97 +108,102 @@ impl UiAction {
 }
 
 fn overlay_action(key_event: KeyEvent) -> UiAction {
-    match key_event.code {
-        KeyCode::Esc => UiAction::Back,
-        KeyCode::Up => UiAction::Previous,
-        KeyCode::Down | KeyCode::Tab => UiAction::Next,
-        KeyCode::BackTab => UiAction::BackTab,
-        KeyCode::Left => UiAction::MoveLeft,
-        KeyCode::Right => UiAction::MoveRight,
-        KeyCode::Enter => UiAction::Activate,
-        _ => text_edit_action(key_event),
-    }
+    let action = match key_event.code {
+        KeyCode::Esc => OverlayInputAction::Back,
+        KeyCode::Up => OverlayInputAction::Previous,
+        KeyCode::Down | KeyCode::Tab => OverlayInputAction::Next,
+        KeyCode::BackTab => OverlayInputAction::BackTab,
+        KeyCode::Left => OverlayInputAction::MoveLeft,
+        KeyCode::Right => OverlayInputAction::MoveRight,
+        KeyCode::Enter => OverlayInputAction::Activate,
+        _ => OverlayInputAction::EditText(text_edit(key_event)),
+    };
+    UiAction::Overlay(action)
 }
 
 fn plan_review_action(key_event: KeyEvent) -> UiAction {
-    match key_event.code {
-        KeyCode::Esc | KeyCode::Char('b' | 'B') => UiAction::Back,
-        KeyCode::Up => UiAction::Previous,
-        KeyCode::Down => UiAction::Next,
-        KeyCode::Enter => UiAction::Activate,
-        _ => UiAction::Ignore,
-    }
+    let action = match key_event.code {
+        KeyCode::Esc | KeyCode::Char('b' | 'B') => PlanReviewInputAction::Back,
+        KeyCode::Up => PlanReviewInputAction::Previous,
+        KeyCode::Down => PlanReviewInputAction::Next,
+        KeyCode::Enter => PlanReviewInputAction::Activate,
+        _ => return UiAction::Ignore,
+    };
+    UiAction::PlanReview(action)
 }
 
 fn plan_view_action(key_event: KeyEvent, allow_actions: bool) -> UiAction {
-    match key_event.code {
-        KeyCode::Esc | KeyCode::Char('b' | 'B') if allow_actions => UiAction::Back,
-        KeyCode::Tab | KeyCode::Right => UiAction::MoveRight,
-        KeyCode::Left => UiAction::MoveLeft,
-        KeyCode::Up => UiAction::Previous,
-        KeyCode::Down => UiAction::Next,
-        KeyCode::PageUp => UiAction::PageUp,
-        KeyCode::PageDown => UiAction::PageDown,
-        KeyCode::Home => UiAction::Home,
-        KeyCode::End => UiAction::End,
-        KeyCode::Char('o' | 'O') if allow_actions => UiAction::OpenPlanPath,
-        KeyCode::Char('s' | 'S') if allow_actions => UiAction::SavePlan,
-        _ => UiAction::Ignore,
-    }
+    let action = match key_event.code {
+        KeyCode::Esc | KeyCode::Char('b' | 'B') if allow_actions => PlanViewInputAction::Back,
+        KeyCode::Tab | KeyCode::Right => PlanViewInputAction::MoveRight,
+        KeyCode::Left => PlanViewInputAction::MoveLeft,
+        KeyCode::Up => PlanViewInputAction::Previous,
+        KeyCode::Down => PlanViewInputAction::Next,
+        KeyCode::PageUp => PlanViewInputAction::PageUp,
+        KeyCode::PageDown => PlanViewInputAction::PageDown,
+        KeyCode::Home => PlanViewInputAction::Home,
+        KeyCode::End => PlanViewInputAction::End,
+        KeyCode::Char('o' | 'O') if allow_actions => PlanViewInputAction::OpenPlanPath,
+        KeyCode::Char('s' | 'S') if allow_actions => PlanViewInputAction::SavePlan,
+        _ => return UiAction::Ignore,
+    };
+    UiAction::PlanView(action)
 }
 
 fn transcript_expansion_action(key_event: KeyEvent) -> UiAction {
-    match (key_event.modifiers, key_event.code) {
+    let action = match (key_event.modifiers, key_event.code) {
         (modifiers, KeyCode::Char('c' | 'C')) if modifiers.contains(KeyModifiers::CONTROL) => {
-            UiAction::Interrupt
+            TranscriptExpansionInputAction::Interrupt
         }
         (modifiers, KeyCode::Char('n' | 'N')) if modifiers.contains(KeyModifiers::CONTROL) => {
-            UiAction::ShowFullTranscript
+            TranscriptExpansionInputAction::ShowFullTranscript
         }
-        (_, KeyCode::Esc) => UiAction::Back,
-        (_, KeyCode::BackTab) => UiAction::BackTab,
-        (_, KeyCode::Up) => UiAction::Previous,
-        (_, KeyCode::Down) => UiAction::Next,
-        (_, KeyCode::PageUp) => UiAction::PageUp,
-        (_, KeyCode::PageDown) => UiAction::PageDown,
-        (_, KeyCode::Home) => UiAction::Home,
-        (_, KeyCode::End) => UiAction::End,
-        _ => UiAction::Ignore,
-    }
+        (_, KeyCode::Esc) => TranscriptExpansionInputAction::Back,
+        (_, KeyCode::BackTab) => TranscriptExpansionInputAction::BackTab,
+        (_, KeyCode::Up) => TranscriptExpansionInputAction::Previous,
+        (_, KeyCode::Down) => TranscriptExpansionInputAction::Next,
+        (_, KeyCode::PageUp) => TranscriptExpansionInputAction::PageUp,
+        (_, KeyCode::PageDown) => TranscriptExpansionInputAction::PageDown,
+        (_, KeyCode::Home) => TranscriptExpansionInputAction::Home,
+        (_, KeyCode::End) => TranscriptExpansionInputAction::End,
+        _ => return UiAction::Ignore,
+    };
+    UiAction::TranscriptExpansion(action)
 }
 
 fn prompt_action(key_event: KeyEvent) -> UiAction {
-    match (key_event.modifiers, key_event.code) {
-        (_, KeyCode::Char('/')) => UiAction::OpenCommandMenu,
-        (_, KeyCode::Char('!')) => UiAction::EnterBashMode,
-        (KeyModifiers::CONTROL, KeyCode::Char('c')) => UiAction::Interrupt,
-        (KeyModifiers::CONTROL, KeyCode::Char('u')) => UiAction::ClearInput,
+    let action = match (key_event.modifiers, key_event.code) {
+        (_, KeyCode::Char('/')) => PromptInputAction::OpenCommandMenu,
+        (_, KeyCode::Char('!')) => PromptInputAction::EnterBashMode,
+        (KeyModifiers::CONTROL, KeyCode::Char('c')) => PromptInputAction::Interrupt,
+        (KeyModifiers::CONTROL, KeyCode::Char('u')) => PromptInputAction::ClearInput,
         (modifiers, KeyCode::Char('t' | 'T')) if modifiers.contains(KeyModifiers::CONTROL) => {
-            UiAction::OpenLatestTranscript
+            PromptInputAction::OpenLatestTranscript
         }
         (modifiers, KeyCode::Enter)
             if modifiers.contains(KeyModifiers::ALT) || modifiers.contains(KeyModifiers::SHIFT) =>
         {
-            UiAction::InsertNewline
+            PromptInputAction::InsertNewline
         }
-        (_, KeyCode::Enter) => UiAction::Submit,
-        (_, KeyCode::BackTab) => UiAction::BackTab,
-        (_, KeyCode::Esc) => UiAction::Back,
-        (_, KeyCode::Up) => UiAction::Previous,
-        (_, KeyCode::Down) => UiAction::Next,
-        (_, KeyCode::PageUp) => UiAction::PageUp,
-        (_, KeyCode::PageDown) => UiAction::PageDown,
-        (_, KeyCode::Home) => UiAction::Home,
-        (_, KeyCode::End) => UiAction::End,
-        _ => text_edit_action(key_event),
-    }
+        (_, KeyCode::Enter) => PromptInputAction::Submit,
+        (_, KeyCode::BackTab) => PromptInputAction::BackTab,
+        (_, KeyCode::Esc) => PromptInputAction::Back,
+        (_, KeyCode::Up) => PromptInputAction::Previous,
+        (_, KeyCode::Down) => PromptInputAction::Next,
+        (_, KeyCode::PageUp) => PromptInputAction::PageUp,
+        (_, KeyCode::PageDown) => PromptInputAction::PageDown,
+        (_, KeyCode::Home) => PromptInputAction::Home,
+        (_, KeyCode::End) => PromptInputAction::End,
+        _ => PromptInputAction::EditText(text_edit(key_event)),
+    };
+    UiAction::Prompt(action)
 }
 
-fn text_edit_action(key_event: KeyEvent) -> UiAction {
-    UiAction::EditText(TextEdit::new(
+fn text_edit(key_event: KeyEvent) -> TextEdit {
+    TextEdit::new(
         text_edit_key_from_code(key_event.code),
         text_edit_modifiers(key_event.modifiers),
-    ))
+    )
 }
 
 const fn text_edit_modifiers(modifiers: KeyModifiers) -> TextEditModifiers {
@@ -202,7 +264,7 @@ mod tests {
             modified_key(KeyCode::Char('p'), KeyModifiers::CONTROL),
         );
 
-        assert_eq!(action, UiAction::TogglePlanView);
+        assert_eq!(action, UiAction::Global(GlobalAction::TogglePlanView));
     }
 
     #[test]
@@ -213,11 +275,11 @@ mod tests {
 
         assert_eq!(
             UiAction::from_key(surface, key(KeyCode::Right)),
-            UiAction::MoveRight
+            UiAction::PlanView(PlanViewInputAction::MoveRight)
         );
         assert_eq!(
             UiAction::from_key(surface, key(KeyCode::Up)),
-            UiAction::Previous
+            UiAction::PlanView(PlanViewInputAction::Previous)
         );
     }
 
@@ -228,11 +290,11 @@ mod tests {
                 InputSurface::TranscriptExpansion,
                 modified_key(KeyCode::Char('c'), KeyModifiers::CONTROL),
             ),
-            UiAction::Interrupt
+            UiAction::TranscriptExpansion(TranscriptExpansionInputAction::Interrupt)
         );
         assert_eq!(
             UiAction::from_key(InputSurface::TranscriptExpansion, key(KeyCode::BackTab)),
-            UiAction::BackTab
+            UiAction::TranscriptExpansion(TranscriptExpansionInputAction::BackTab)
         );
     }
 
@@ -240,10 +302,10 @@ mod tests {
     fn overlay_backspace_is_text_edit() {
         assert_eq!(
             UiAction::from_key(InputSurface::Overlay, key(KeyCode::Backspace)),
-            UiAction::EditText(TextEdit::new(
+            UiAction::Overlay(OverlayInputAction::EditText(TextEdit::new(
                 TextEditKey::Backspace,
                 TextEditModifiers::new(false, false, false),
-            ))
+            )))
         );
     }
 
@@ -251,7 +313,7 @@ mod tests {
     fn overlay_space_stays_text_edit_for_filter_overlays() {
         assert_eq!(
             UiAction::from_key(InputSurface::Overlay, key(KeyCode::Char(' '))),
-            UiAction::EditText(TextEdit::plain_char(' '))
+            UiAction::Overlay(OverlayInputAction::EditText(TextEdit::plain_char(' ')))
         );
     }
 }

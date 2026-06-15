@@ -6,7 +6,7 @@ use crate::state::{
 };
 
 use super::super::App;
-use super::super::ui_action::UiAction;
+use super::super::ui_action::OverlayInputAction;
 
 impl App {
     #[expect(
@@ -15,7 +15,7 @@ impl App {
     )]
     pub(super) async fn handle_overlay_key_events(
         &mut self,
-        action: UiAction,
+        action: OverlayInputAction,
     ) -> color_eyre::Result<()> {
         let action = match &mut self.state.view.overlay {
             Overlay::None => OverlayAction::None,
@@ -84,22 +84,22 @@ enum OverlayAction {
     ResumeSession(SessionListItem),
 }
 
-fn handle_command_key(commands: &mut CommandPalette, action: UiAction) -> OverlayAction {
+fn handle_command_key(commands: &mut CommandPalette, action: OverlayInputAction) -> OverlayAction {
     match action {
-        UiAction::Back => OverlayAction::Close,
-        UiAction::Previous | UiAction::BackTab => {
+        OverlayInputAction::Back => OverlayAction::Close,
+        OverlayInputAction::Previous | OverlayInputAction::BackTab => {
             commands.select_previous();
             OverlayAction::None
         }
-        UiAction::Next => {
+        OverlayInputAction::Next => {
             commands.select_next();
             OverlayAction::None
         }
-        UiAction::Activate => plan_prompt_from_filter(commands).map_or_else(
+        OverlayInputAction::Activate => plan_prompt_from_filter(commands).map_or_else(
             || dispatch_command(commands.selected_command().map(|command| command.id)),
             OverlayAction::SubmitPlanPrompt,
         ),
-        UiAction::EditText(edit) => {
+        OverlayInputAction::EditText(edit) => {
             commands.filter.apply_edit(edit);
             commands.clamp_selection();
             OverlayAction::None
@@ -108,25 +108,28 @@ fn handle_command_key(commands: &mut CommandPalette, action: UiAction) -> Overla
     }
 }
 
-fn handle_command_menu_key(commands: &mut CommandPalette, action: UiAction) -> OverlayAction {
+fn handle_command_menu_key(
+    commands: &mut CommandPalette,
+    action: OverlayInputAction,
+) -> OverlayAction {
     match action {
-        UiAction::Back => OverlayAction::Close,
-        UiAction::EditText(edit) if edit.is_backspace() && commands.is_bare_slash() => {
+        OverlayInputAction::Back => OverlayAction::Close,
+        OverlayInputAction::EditText(edit) if edit.is_backspace() && commands.is_bare_slash() => {
             OverlayAction::Close
         }
-        UiAction::Previous | UiAction::BackTab => {
+        OverlayInputAction::Previous | OverlayInputAction::BackTab => {
             commands.select_previous();
             OverlayAction::None
         }
-        UiAction::Next => {
+        OverlayInputAction::Next => {
             commands.select_next();
             OverlayAction::None
         }
-        UiAction::Activate => plan_prompt_from_filter(commands).map_or_else(
+        OverlayInputAction::Activate => plan_prompt_from_filter(commands).map_or_else(
             || dispatch_command(commands.selected_command().map(|command| command.id)),
             OverlayAction::SubmitPlanPrompt,
         ),
-        UiAction::EditText(edit) => {
+        OverlayInputAction::EditText(edit) => {
             commands.filter.apply_edit(edit);
             commands.clamp_selection();
             OverlayAction::None
@@ -157,64 +160,72 @@ const fn dispatch_command(command: Option<CommandId>) -> OverlayAction {
     }
 }
 
-fn handle_codebase_key(codebase: &mut CodebaseOverlay, action: UiAction) -> OverlayAction {
+fn handle_codebase_key(
+    codebase: &mut CodebaseOverlay,
+    action: OverlayInputAction,
+) -> OverlayAction {
     match action {
-        UiAction::Back => OverlayAction::OpenCommands,
-        UiAction::Previous | UiAction::BackTab => {
+        OverlayInputAction::Back => OverlayAction::OpenCommands,
+        OverlayInputAction::Previous | OverlayInputAction::BackTab => {
             codebase.select_previous();
             OverlayAction::None
         }
-        UiAction::Next => {
+        OverlayInputAction::Next => {
             codebase.select_next();
             OverlayAction::None
         }
-        UiAction::Activate => match codebase.selected_item() {
+        OverlayInputAction::Activate => match codebase.selected_item() {
             CodebaseOverlayItem::Enabled => OverlayAction::ToggleCodebaseMode,
             CodebaseOverlayItem::AutoIndex => OverlayAction::ToggleCodebaseAutoIndex,
         },
-        UiAction::EditText(edit) if edit.is_plain_char(' ') => match codebase.selected_item() {
-            CodebaseOverlayItem::Enabled => OverlayAction::ToggleCodebaseMode,
-            CodebaseOverlayItem::AutoIndex => OverlayAction::ToggleCodebaseAutoIndex,
-        },
+        OverlayInputAction::EditText(edit) if edit.is_plain_char(' ') => {
+            match codebase.selected_item() {
+                CodebaseOverlayItem::Enabled => OverlayAction::ToggleCodebaseMode,
+                CodebaseOverlayItem::AutoIndex => OverlayAction::ToggleCodebaseAutoIndex,
+            }
+        }
         _ => OverlayAction::None,
     }
 }
 
-fn handle_model_key(model: &mut ModelOverlay, action: UiAction) -> OverlayAction {
+fn handle_model_key(model: &mut ModelOverlay, action: OverlayInputAction) -> OverlayAction {
     match action {
-        UiAction::Back => OverlayAction::OpenCommands,
-        UiAction::MoveLeft => {
+        OverlayInputAction::Back => OverlayAction::OpenCommands,
+        OverlayInputAction::MoveLeft => {
             match model.selected_item() {
                 ModelOverlayItem::ContextWindow => model.decrease_context_window(),
             }
             OverlayAction::None
         }
-        UiAction::MoveRight => {
+        OverlayInputAction::MoveRight => {
             match model.selected_item() {
                 ModelOverlayItem::ContextWindow => model.increase_context_window(),
             }
             OverlayAction::None
         }
-        UiAction::Activate => OverlayAction::ApplyModelSettings(model.settings.clone()),
+        OverlayInputAction::Activate => OverlayAction::ApplyModelSettings(model.settings.clone()),
         _ => OverlayAction::None,
     }
 }
 
-fn handle_sessions_key(sessions: &mut SessionsOverlay, action: UiAction) -> OverlayAction {
+fn handle_sessions_key(
+    sessions: &mut SessionsOverlay,
+    action: OverlayInputAction,
+) -> OverlayAction {
     match action {
-        UiAction::Back => OverlayAction::OpenCommands,
-        UiAction::Previous | UiAction::BackTab => {
+        OverlayInputAction::Back => OverlayAction::OpenCommands,
+        OverlayInputAction::Previous | OverlayInputAction::BackTab => {
             sessions.select_previous();
             OverlayAction::None
         }
-        UiAction::Next => {
+        OverlayInputAction::Next => {
             sessions.select_next();
             OverlayAction::None
         }
-        UiAction::Activate => sessions
+        OverlayInputAction::Activate => sessions
             .selected_session()
             .map_or(OverlayAction::None, OverlayAction::ResumeSession),
-        UiAction::EditText(edit) => {
+        OverlayInputAction::EditText(edit) => {
             sessions.filter.apply_edit(edit);
             sessions.clamp_selection();
             OverlayAction::None
@@ -223,7 +234,7 @@ fn handle_sessions_key(sessions: &mut SessionsOverlay, action: UiAction) -> Over
     }
 }
 
-fn handle_login_key(login: &mut LoginOverlay, action: UiAction) -> OverlayAction {
+fn handle_login_key(login: &mut LoginOverlay, action: OverlayInputAction) -> OverlayAction {
     match login.stage {
         LoginStage::ConnectionMenu => handle_login_connection_menu(login, action),
         LoginStage::ProviderList => handle_login_provider_list(login, action),
@@ -234,18 +245,21 @@ fn handle_login_key(login: &mut LoginOverlay, action: UiAction) -> OverlayAction
     }
 }
 
-fn handle_login_connection_menu(login: &mut LoginOverlay, action: UiAction) -> OverlayAction {
+fn handle_login_connection_menu(
+    login: &mut LoginOverlay,
+    action: OverlayInputAction,
+) -> OverlayAction {
     match action {
-        UiAction::Back => OverlayAction::OpenCommands,
-        UiAction::Previous | UiAction::BackTab => {
+        OverlayInputAction::Back => OverlayAction::OpenCommands,
+        OverlayInputAction::Previous | OverlayInputAction::BackTab => {
             login.select_previous_connection_option();
             OverlayAction::None
         }
-        UiAction::Next => {
+        OverlayInputAction::Next => {
             login.select_next_connection_option();
             OverlayAction::None
         }
-        UiAction::Activate => match login.selected_connection_option() {
+        OverlayInputAction::Activate => match login.selected_connection_option() {
             LoginConnectionOption::Subscription => {
                 login.show_subscription_placeholder();
                 OverlayAction::None
@@ -263,21 +277,24 @@ fn handle_login_connection_menu(login: &mut LoginOverlay, action: UiAction) -> O
     }
 }
 
-fn handle_login_provider_list(login: &mut LoginOverlay, action: UiAction) -> OverlayAction {
+fn handle_login_provider_list(
+    login: &mut LoginOverlay,
+    action: OverlayInputAction,
+) -> OverlayAction {
     match action {
-        UiAction::Back => {
+        OverlayInputAction::Back => {
             login.return_to_connection_menu();
             OverlayAction::None
         }
-        UiAction::Previous | UiAction::BackTab => {
+        OverlayInputAction::Previous | OverlayInputAction::BackTab => {
             login.select_previous_provider();
             OverlayAction::None
         }
-        UiAction::Next => {
+        OverlayInputAction::Next => {
             login.select_next_provider();
             OverlayAction::None
         }
-        UiAction::Activate => {
+        OverlayInputAction::Activate => {
             let Some(entry) = login.selected_provider_entry() else {
                 return OverlayAction::None;
             };
@@ -292,14 +309,14 @@ fn handle_login_provider_list(login: &mut LoginOverlay, action: UiAction) -> Ove
     }
 }
 
-fn handle_login_api_key(login: &mut LoginOverlay, action: UiAction) -> OverlayAction {
+fn handle_login_api_key(login: &mut LoginOverlay, action: OverlayInputAction) -> OverlayAction {
     match action {
-        UiAction::Back => {
+        OverlayInputAction::Back => {
             login.open_provider_list();
             OverlayAction::None
         }
-        UiAction::Activate => OverlayAction::SubmitLogin,
-        UiAction::EditText(edit) => {
+        OverlayInputAction::Activate => OverlayAction::SubmitLogin,
+        OverlayInputAction::EditText(edit) => {
             login.api_key.apply_edit(edit);
             OverlayAction::None
         }
@@ -307,18 +324,21 @@ fn handle_login_api_key(login: &mut LoginOverlay, action: UiAction) -> OverlayAc
     }
 }
 
-fn handle_login_custom_credentials(login: &mut LoginOverlay, action: UiAction) -> OverlayAction {
+fn handle_login_custom_credentials(
+    login: &mut LoginOverlay,
+    action: OverlayInputAction,
+) -> OverlayAction {
     match action {
-        UiAction::Back => {
+        OverlayInputAction::Back => {
             login.return_to_connection_menu();
             OverlayAction::None
         }
-        UiAction::Next | UiAction::BackTab => {
+        OverlayInputAction::Next | OverlayInputAction::BackTab => {
             login.next_field();
             OverlayAction::None
         }
-        UiAction::Activate => OverlayAction::SubmitLogin,
-        UiAction::EditText(edit) => {
+        OverlayInputAction::Activate => OverlayAction::SubmitLogin,
+        OverlayInputAction::EditText(edit) => {
             login.active_editor_mut().apply_edit(edit);
             OverlayAction::None
         }
@@ -326,31 +346,34 @@ fn handle_login_custom_credentials(login: &mut LoginOverlay, action: UiAction) -
     }
 }
 
-const fn handle_login_validating(action: UiAction) -> OverlayAction {
+const fn handle_login_validating(action: OverlayInputAction) -> OverlayAction {
     match action {
-        UiAction::Back => OverlayAction::Close,
+        OverlayInputAction::Back => OverlayAction::Close,
         _ => OverlayAction::None,
     }
 }
 
-fn handle_login_model_picker(login: &mut LoginOverlay, action: UiAction) -> OverlayAction {
+fn handle_login_model_picker(
+    login: &mut LoginOverlay,
+    action: OverlayInputAction,
+) -> OverlayAction {
     match action {
-        UiAction::Back => {
+        OverlayInputAction::Back => {
             login.return_from_model_picker();
             OverlayAction::None
         }
-        UiAction::Previous => {
+        OverlayInputAction::Previous => {
             login.select_previous_model();
             OverlayAction::None
         }
-        UiAction::Next => {
+        OverlayInputAction::Next => {
             login.select_next_model();
             OverlayAction::None
         }
-        UiAction::Activate => login
+        OverlayInputAction::Activate => login
             .selected_model()
             .map_or(OverlayAction::None, OverlayAction::ConnectModel),
-        UiAction::EditText(edit) => {
+        OverlayInputAction::EditText(edit) => {
             login.model_filter.apply_edit(edit);
             login.clamp_model_selection();
             OverlayAction::None

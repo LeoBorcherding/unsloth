@@ -2,14 +2,14 @@ use crate::state::{AppState, InputMode, prompt::TextEdit};
 
 use super::super::App;
 use super::super::events::AppEvent;
-use super::super::ui_action::UiAction;
+use super::super::ui_action::PromptInputAction;
 
 impl App {
     #[expect(
         clippy::future_not_send,
         reason = "prompt actions can run user bash while owning TUI state"
     )]
-    pub(super) async fn handle_prompt_action(&mut self, action: UiAction) {
+    pub(super) async fn handle_prompt_action(&mut self, action: PromptInputAction) {
         let effect = prompt_effect(DispatchState::from_app_state(&self.state), action);
         self.apply_prompt_effect(effect).await;
     }
@@ -215,33 +215,35 @@ enum Effect {
     Submit,
 }
 
-fn prompt_effect(state: DispatchState, action: UiAction) -> Effect {
+fn prompt_effect(state: DispatchState, action: PromptInputAction) -> Effect {
     match action {
-        UiAction::OpenCommandMenu => command_menu_effect(state),
-        UiAction::EnterBashMode => bash_mode_effect(state),
-        UiAction::Back | UiAction::Interrupt if matches!(state.activity, Activity::Streaming) => {
+        PromptInputAction::OpenCommandMenu => command_menu_effect(state),
+        PromptInputAction::EnterBashMode => bash_mode_effect(state),
+        PromptInputAction::Back | PromptInputAction::Interrupt
+            if matches!(state.activity, Activity::Streaming) =>
+        {
             Effect::CancelStream
         }
-        UiAction::Interrupt if state.prompt_is_empty() => Effect::ArmQuit,
-        UiAction::Interrupt | UiAction::ClearInput => Effect::ClearInput,
-        UiAction::OpenLatestTranscript => Effect::OpenLatestTranscript,
-        UiAction::InsertNewline if state.can_edit_prompt() => Effect::InsertNewline,
-        UiAction::Submit if state.can_edit_prompt() => Effect::Submit,
-        UiAction::Previous if state.can_edit_prompt() && state.can_browse_history() => {
+        PromptInputAction::Interrupt if state.prompt_is_empty() => Effect::ArmQuit,
+        PromptInputAction::Interrupt | PromptInputAction::ClearInput => Effect::ClearInput,
+        PromptInputAction::OpenLatestTranscript => Effect::OpenLatestTranscript,
+        PromptInputAction::InsertNewline if state.can_edit_prompt() => Effect::InsertNewline,
+        PromptInputAction::Submit if state.can_edit_prompt() => Effect::Submit,
+        PromptInputAction::Previous if state.can_edit_prompt() && state.can_browse_history() => {
             Effect::HistoryPrevious
         }
-        UiAction::Next if state.can_edit_prompt() && state.is_browsing_history() => {
+        PromptInputAction::Next if state.can_edit_prompt() && state.is_browsing_history() => {
             Effect::HistoryNext
         }
-        UiAction::Previous if state.scrolls_with_line_navigation() => Effect::ScrollUp(1),
-        UiAction::Next if state.scrolls_with_line_navigation() => Effect::ScrollDown(1),
-        UiAction::PageUp => Effect::ScrollUp(10),
-        UiAction::PageDown => Effect::ScrollDown(10),
-        UiAction::Home => Effect::ScrollToTop,
-        UiAction::End => Effect::ScrollToBottom,
-        UiAction::BackTab if state.can_edit_prompt() => Effect::BackTab,
-        UiAction::EditText(edit) if state.can_edit_prompt() => Effect::ApplyEdit(edit),
-        UiAction::Back if state.can_edit_prompt() => Effect::DisarmQuit,
+        PromptInputAction::Previous if state.scrolls_with_line_navigation() => Effect::ScrollUp(1),
+        PromptInputAction::Next if state.scrolls_with_line_navigation() => Effect::ScrollDown(1),
+        PromptInputAction::PageUp => Effect::ScrollUp(10),
+        PromptInputAction::PageDown => Effect::ScrollDown(10),
+        PromptInputAction::Home => Effect::ScrollToTop,
+        PromptInputAction::End => Effect::ScrollToBottom,
+        PromptInputAction::BackTab if state.can_edit_prompt() => Effect::BackTab,
+        PromptInputAction::EditText(edit) if state.can_edit_prompt() => Effect::ApplyEdit(edit),
+        PromptInputAction::Back if state.can_edit_prompt() => Effect::DisarmQuit,
         _ => Effect::Ignore,
     }
 }
@@ -316,15 +318,15 @@ mod tests {
     #[test]
     fn command_menu_only_opens_from_empty_editable_prompt() {
         assert_eq!(
-            prompt_effect(idle_empty(), UiAction::OpenCommandMenu),
+            prompt_effect(idle_empty(), PromptInputAction::OpenCommandMenu),
             Effect::OpenCommandMenu
         );
         assert_eq!(
-            prompt_effect(idle_with_text(), UiAction::OpenCommandMenu),
+            prompt_effect(idle_with_text(), PromptInputAction::OpenCommandMenu),
             Effect::ApplyEdit(TextEdit::plain_char('/'))
         );
         assert_eq!(
-            prompt_effect(streaming_empty(), UiAction::OpenCommandMenu),
+            prompt_effect(streaming_empty(), PromptInputAction::OpenCommandMenu),
             Effect::Ignore
         );
     }
@@ -332,11 +334,11 @@ mod tests {
     #[test]
     fn bash_mode_enters_only_from_empty_non_bash_prompt() {
         assert_eq!(
-            prompt_effect(idle_empty(), UiAction::EnterBashMode),
+            prompt_effect(idle_empty(), PromptInputAction::EnterBashMode),
             Effect::EnterBashMode
         );
         assert_eq!(
-            prompt_effect(idle_with_text(), UiAction::EnterBashMode),
+            prompt_effect(idle_with_text(), PromptInputAction::EnterBashMode),
             Effect::ApplyEdit(TextEdit::plain_char('!'))
         );
         assert_eq!(
@@ -347,12 +349,12 @@ mod tests {
                     HistoryAccess::Unavailable,
                     InputMode::Bash,
                 ),
-                UiAction::EnterBashMode,
+                PromptInputAction::EnterBashMode,
             ),
             Effect::ApplyEdit(TextEdit::plain_char('!'))
         );
         assert_eq!(
-            prompt_effect(streaming_empty(), UiAction::EnterBashMode),
+            prompt_effect(streaming_empty(), PromptInputAction::EnterBashMode),
             Effect::Ignore
         );
     }
@@ -360,15 +362,15 @@ mod tests {
     #[test]
     fn streaming_back_and_interrupt_cancel_but_clear_input_still_clears() {
         assert_eq!(
-            prompt_effect(streaming_empty(), UiAction::Back),
+            prompt_effect(streaming_empty(), PromptInputAction::Back),
             Effect::CancelStream
         );
         assert_eq!(
-            prompt_effect(streaming_empty(), UiAction::Interrupt),
+            prompt_effect(streaming_empty(), PromptInputAction::Interrupt),
             Effect::CancelStream
         );
         assert_eq!(
-            prompt_effect(streaming_empty(), UiAction::ClearInput),
+            prompt_effect(streaming_empty(), PromptInputAction::ClearInput),
             Effect::ClearInput
         );
     }
@@ -383,7 +385,7 @@ mod tests {
                     HistoryAccess::Available,
                     InputMode::Chat,
                 ),
-                UiAction::Previous,
+                PromptInputAction::Previous,
             ),
             Effect::HistoryPrevious
         );
@@ -395,16 +397,16 @@ mod tests {
                     HistoryAccess::Browsing,
                     InputMode::Chat,
                 ),
-                UiAction::Next,
+                PromptInputAction::Next,
             ),
             Effect::HistoryNext
         );
         assert_eq!(
-            prompt_effect(idle_empty(), UiAction::Previous),
+            prompt_effect(idle_empty(), PromptInputAction::Previous),
             Effect::ScrollUp(1)
         );
         assert_eq!(
-            prompt_effect(idle_with_text(), UiAction::Previous),
+            prompt_effect(idle_with_text(), PromptInputAction::Previous),
             Effect::Ignore
         );
     }
@@ -412,13 +414,13 @@ mod tests {
     #[test]
     fn prompt_edits_and_submit_are_ignored_while_streaming() {
         assert_eq!(
-            prompt_effect(streaming_empty(), UiAction::Submit),
+            prompt_effect(streaming_empty(), PromptInputAction::Submit),
             Effect::Ignore
         );
         assert_eq!(
             prompt_effect(
                 streaming_empty(),
-                UiAction::EditText(TextEdit::plain_char('x')),
+                PromptInputAction::EditText(TextEdit::plain_char('x')),
             ),
             Effect::Ignore
         );

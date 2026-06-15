@@ -1,53 +1,58 @@
 use super::super::App;
-use super::super::ui_action::UiAction;
+use super::super::ui_action::{PromptInputAction, TranscriptExpansionInputAction};
 
 impl App {
-    pub(super) fn handle_transcript_expansion_action(&mut self, action: UiAction) -> bool {
+    pub(super) fn handle_transcript_expansion_action(
+        &mut self,
+        action: TranscriptExpansionInputAction,
+    ) -> Option<PromptInputAction> {
         match action {
-            UiAction::Interrupt if self.state.view.is_streaming => false,
-            UiAction::Back => {
+            TranscriptExpansionInputAction::Interrupt if self.state.view.is_streaming => {
+                Some(PromptInputAction::Interrupt)
+            }
+            TranscriptExpansionInputAction::Interrupt => None,
+            TranscriptExpansionInputAction::Back => {
                 self.disarm_quit();
                 self.state.close_transcript_expansion();
-                true
+                None
             }
-            UiAction::ShowFullTranscript => {
+            TranscriptExpansionInputAction::ShowFullTranscript => {
                 self.disarm_quit();
                 self.state.show_full_session_transcript();
                 self.state.scroll_to_bottom();
-                true
+                None
             }
-            UiAction::Previous => {
+            TranscriptExpansionInputAction::Previous => {
                 self.disarm_quit();
                 self.state.scroll_up(1);
-                true
+                None
             }
-            UiAction::Next => {
+            TranscriptExpansionInputAction::Next => {
                 self.disarm_quit();
                 self.state.scroll_down(1);
-                true
+                None
             }
-            UiAction::PageUp => {
+            TranscriptExpansionInputAction::PageUp => {
                 self.disarm_quit();
                 self.state.scroll_up(10);
-                true
+                None
             }
-            UiAction::PageDown => {
+            TranscriptExpansionInputAction::PageDown => {
                 self.disarm_quit();
                 self.state.scroll_down(10);
-                true
+                None
             }
-            UiAction::Home => {
+            TranscriptExpansionInputAction::Home => {
                 self.disarm_quit();
                 self.state.scroll_to_top();
-                true
+                None
             }
-            UiAction::End => {
+            TranscriptExpansionInputAction::End => {
                 self.disarm_quit();
                 self.state.scroll_to_bottom();
-                true
+                None
             }
-            UiAction::BackTab => false,
-            _ => true,
+            TranscriptExpansionInputAction::BackTab => Some(PromptInputAction::BackTab),
         }
     }
 }

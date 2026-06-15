@@ -916,10 +916,14 @@ async fn streaming_plan_view_keeps_tab_navigation_enabled() {
         0
     );
 
+    app.state.update_plan_scroll_dimensions(20, 5);
+    app.state.plan_scroll_to_top();
+
     app.handle_key_events(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
         .await
         .unwrap();
 
+    assert_eq!(app.state.plan.scroll_offset(), 1);
     assert_eq!(
         app.state
             .plan

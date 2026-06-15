@@ -3,11 +3,11 @@ mod plan;
 mod prompt;
 mod transcript;
 
-use crate::state::{InputSurface, prompt::normalize_paste_newlines};
+use crate::state::prompt::normalize_paste_newlines;
 use crate::ui::plan_tab_at;
 use crossterm::event::{KeyEvent, MouseEvent, MouseEventKind};
 
-use super::ui_action::UiAction;
+use super::ui_action::{GlobalAction, UiAction};
 use super::{App, MOUSE_SCROLL_ROWS};
 
 impl App {
@@ -16,52 +16,35 @@ impl App {
         reason = "keyboard handling owns non-Send TUI state on the main task"
     )]
     pub async fn handle_key_events(&mut self, key_event: KeyEvent) -> color_eyre::Result<()> {
-        let surface = self.state.input_surface();
-        let action = UiAction::from_key(surface, key_event);
-
-        if self.handle_global_action(action) {
-            return Ok(());
-        }
-
-        if self.handle_surface_action(surface, action).await? {
-            return Ok(());
-        }
-
-        self.handle_prompt_action(action).await;
-        Ok(())
-    }
-
-    fn handle_global_action(&mut self, action: UiAction) -> bool {
-        if action == UiAction::TogglePlanView {
-            self.toggle_plan_view();
-            return true;
-        }
-        false
+        let action = UiAction::from_key(self.state.input_surface(), key_event);
+        self.handle_ui_action(action).await
     }
 
     #[expect(
         clippy::future_not_send,
-        reason = "input dispatch may await overlay or plan effects while owning TUI state"
+        reason = "input dispatch may await overlay, plan, or prompt effects while owning TUI state"
     )]
-    async fn handle_surface_action(
-        &mut self,
-        surface: InputSurface,
-        action: UiAction,
-    ) -> color_eyre::Result<bool> {
-        match surface {
-            InputSurface::Overlay => {
+    async fn handle_ui_action(&mut self, action: UiAction) -> color_eyre::Result<()> {
+        match action {
+            UiAction::Global(GlobalAction::TogglePlanView) => self.toggle_plan_view(),
+            UiAction::Overlay(action) => {
                 self.handle_overlay_key_events(action).await?;
-                Ok(true)
             }
-            InputSurface::PlanReview => self.handle_plan_review_action(action).await,
-            InputSurface::PlanView { allow_actions } => {
-                Ok(self.handle_plan_view_action(action, allow_actions))
+            UiAction::PlanReview(action) => {
+                self.handle_plan_review_action(action).await?;
             }
-            InputSurface::TranscriptExpansion => {
-                Ok(self.handle_transcript_expansion_action(action))
+            UiAction::PlanView(action) => {
+                self.handle_plan_view_action(action);
             }
-            InputSurface::Prompt => Ok(false),
+            UiAction::TranscriptExpansion(action) => {
+                if let Some(action) = self.handle_transcript_expansion_action(action) {
+                    self.handle_prompt_action(action).await;
+                }
+            }
+            UiAction::Prompt(action) => self.handle_prompt_action(action).await,
+            UiAction::Ignore => {}
         }
+        Ok(())
     }
 
     pub(super) fn handle_mouse_event(&mut self, mouse_event: MouseEvent) {
