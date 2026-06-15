@@ -12,7 +12,7 @@ use tui_shimmer::shimmer_spans_with_style;
 
 use crate::app::{App, CodebaseFooterState};
 
-use super::theme::{ACCENT, APP_BG, GREEN, MUTED_TEXT, RED, TEXT};
+use super::theme::{ACCENT, APP_BG, GREEN, MUTED_TEXT, ORANGE, RED, TEXT};
 
 const RUNE_FRAMES: [&str; 6] = ["ᚠ ᚱ ᛟ", "ᛉ ᚨ ᚢ", "ᚦ ᛜ ᚲ", "ᛏ ᚹ ᛇ", "ᚺ ᛒ ᛞ", "ᚾ ᛟ ᛋ"];
 const RUNE_FRAME_MS: u128 = 140;
@@ -116,23 +116,58 @@ fn footer_right_spans(app: &App) -> Vec<Span<'static>> {
     let chip = codebase_chip(app.codebase_footer_state());
     let mut spans = Vec::new();
     if let Some(meter) = active_context_meter(app) {
-        spans.push(Span::styled(meter, Style::default().fg(MUTED_TEXT)));
+        spans.push(Span::styled(meter.label, meter.style));
         spans.push(Span::styled("  ", Style::default().fg(MUTED_TEXT)));
     }
     spans.push(Span::styled(chip.text, chip.style));
     spans
 }
 
-fn active_context_meter(app: &App) -> Option<String> {
+struct ContextMeter {
+    label: String,
+    style: Style,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ContextSeverity {
+    Normal,
+    Warning,
+    Critical,
+}
+
+fn active_context_meter(app: &App) -> Option<ContextMeter> {
     let window = app.state.stats.context_window;
     if window == 0 {
         return None;
     }
     let used = app.state.stats.context_token_estimate;
-    let tenths = (u128::from(used) * 1_000) / u128::from(window);
+    let tenths = ((u128::from(used) * 1_000) / u128::from(window)).min(1_000);
+    let severity = context_severity(tenths);
+    let icon = if tenths >= 500 { "⛁" } else { "⛀" };
     let whole = tenths / 10;
     let decimal = tenths % 10;
-    Some(format!("{whole}.{decimal}%/{} AC", compact_tokens(window)))
+    Some(ContextMeter {
+        label: format!("{icon} {whole}.{decimal}%/{} AC", compact_tokens(window)),
+        style: Style::default().fg(context_severity_color(severity)),
+    })
+}
+
+fn context_severity(tenths: u128) -> ContextSeverity {
+    if tenths >= 900 {
+        return ContextSeverity::Critical;
+    }
+    if tenths >= 700 {
+        return ContextSeverity::Warning;
+    }
+    ContextSeverity::Normal
+}
+
+fn context_severity_color(severity: ContextSeverity) -> ratatui::style::Color {
+    match severity {
+        ContextSeverity::Normal => MUTED_TEXT,
+        ContextSeverity::Warning => ORANGE,
+        ContextSeverity::Critical => RED,
+    }
 }
 
 fn compact_tokens(tokens: u64) -> String {
@@ -270,8 +305,41 @@ mod tests {
         let line = footer_line(&app, 120);
         let text = line_text(&line);
 
-        assert!(text.contains("49.8%/272k AC"));
+        assert!(text.contains("⛀ 49.8%/272k AC"));
         assert!(text.contains("[Codebase: Off]"));
+    }
+
+    #[tokio::test]
+    async fn footer_context_meter_uses_warning_and_critical_severity() {
+        let mut warning_app = App::new();
+        warning_app.state.stats.context_token_estimate = 190_400;
+        warning_app.state.stats.context_window = 272_000;
+
+        let warning_line = footer_line(&warning_app, 120);
+        let warning_text = line_text(&warning_line);
+        let warning_span = warning_line
+            .spans
+            .iter()
+            .find(|span| span.content.as_ref().contains("70.0%"))
+            .expect("warning context meter should render");
+
+        assert!(warning_text.contains("⛁ 70.0%/272k AC"));
+        assert_eq!(warning_span.style.fg, Some(ORANGE));
+
+        let mut critical_app = App::new();
+        critical_app.state.stats.context_token_estimate = 270_000;
+        critical_app.state.stats.context_window = 272_000;
+
+        let critical_line = footer_line(&critical_app, 120);
+        let critical_text = line_text(&critical_line);
+        let critical_span = critical_line
+            .spans
+            .iter()
+            .find(|span| span.content.as_ref().contains("99.2%"))
+            .expect("critical context meter should render");
+
+        assert!(critical_text.contains("⛁ 99.2%/272k AC"));
+        assert_eq!(critical_span.style.fg, Some(RED));
     }
 
     #[tokio::test]

@@ -31,6 +31,7 @@ const TOOL_BODY_PREFIX: &str = "  │ ";
 const TOOL_FOOTER_PREFIX: &str = "  └ ";
 const TOOL_LEAD_RESERVED_COLS: u16 = 2;
 const TOOL_BODY_RESERVED_COLS: u16 = 4;
+const DIFF_GUTTER_MIN_WIDTH: u16 = 56;
 
 pub(super) fn tool_output_lines(
     tool: &ToolCall,
@@ -241,32 +242,162 @@ fn semantic_label_style() -> Style {
 }
 
 fn diff_output_lines(content: &str, lang: Option<&str>, width: u16) -> Vec<Line<'static>> {
-    content
-        .lines()
+    let lines = parse_diff_render_lines(content);
+    let gutter_width = diff_line_number_width(&lines);
+    let show_gutter = gutter_width > 0 && width >= DIFF_GUTTER_MIN_WIDTH;
+
+    lines
+        .iter()
         .flat_map(|line| {
-            let normalized = normalize_tool_output_line(line);
-            let line = diff_line(&normalized, lang);
-            let continuation_indent = diff_continuation_indent(&normalized);
-            styled_body_lines(&line, width, Some(continuation_indent))
+            let rendered = diff_line(line, lang, gutter_width, show_gutter);
+            let continuation_indent =
+                diff_render_continuation_indent(line, gutter_width, show_gutter);
+            styled_body_lines(&rendered, width, Some(continuation_indent))
         })
         .collect()
 }
 
-fn diff_line(line: &str, lang: Option<&str>) -> Line<'static> {
-    match classify_diff_line(line) {
-        DiffLineKind::Insert | DiffLineKind::Delete if line.len() > 1 => {
-            let style = diff_line_style(classify_diff_line(line));
-            let (sign, content) = line.split_at(1);
-            let mut spans = vec![Span::styled(sign.to_string(), style)];
+#[derive(Debug, Clone)]
+struct DiffRenderLine {
+    text: String,
+    kind: DiffLineKind,
+    old_line: Option<usize>,
+    new_line: Option<usize>,
+}
+
+fn parse_diff_render_lines(content: &str) -> Vec<DiffRenderLine> {
+    let mut old_next = None;
+    let mut new_next = None;
+
+    content
+        .lines()
+        .map(|line| {
+            let text = normalize_tool_output_line(line);
+            let kind = classify_diff_line(&text);
+            let (old_line, new_line) = match kind {
+                DiffLineKind::Hunk => {
+                    if let Some((old_start, new_start)) = parse_hunk_start(&text) {
+                        old_next = Some(old_start);
+                        new_next = Some(new_start);
+                    }
+                    (None, None)
+                }
+                DiffLineKind::Delete => (take_line_number(&mut old_next), None),
+                DiffLineKind::Insert => (None, take_line_number(&mut new_next)),
+                DiffLineKind::Context => (
+                    take_line_number(&mut old_next),
+                    take_line_number(&mut new_next),
+                ),
+                DiffLineKind::Header | DiffLineKind::Plain => (None, None),
+            };
+
+            DiffRenderLine {
+                text,
+                kind,
+                old_line,
+                new_line,
+            }
+        })
+        .collect()
+}
+
+fn parse_hunk_start(line: &str) -> Option<(usize, usize)> {
+    let mut parts = line.split_whitespace();
+    (parts.next()? == "@@").then_some(())?;
+    let old_range = parts.next()?.strip_prefix('-')?;
+    let new_range = parts.next()?.strip_prefix('+')?;
+    Some((parse_range_start(old_range)?, parse_range_start(new_range)?))
+}
+
+fn parse_range_start(range: &str) -> Option<usize> {
+    range.split(',').next()?.parse().ok()
+}
+
+fn take_line_number(next: &mut Option<usize>) -> Option<usize> {
+    let current = *next;
+    if let Some(value) = next.as_mut() {
+        *value = value.saturating_add(1);
+    }
+    current
+}
+
+fn diff_line_number_width(lines: &[DiffRenderLine]) -> usize {
+    lines
+        .iter()
+        .flat_map(|line| [line.old_line, line.new_line])
+        .flatten()
+        .map(decimal_width)
+        .max()
+        .unwrap_or(0)
+}
+
+fn decimal_width(mut value: usize) -> usize {
+    let mut width = 1;
+    while value >= 10 {
+        value /= 10;
+        width += 1;
+    }
+    width
+}
+
+fn diff_line(
+    line: &DiffRenderLine,
+    lang: Option<&str>,
+    gutter_width: usize,
+    show_gutter: bool,
+) -> Line<'static> {
+    let mut spans = Vec::new();
+    if show_gutter && (line.old_line.is_some() || line.new_line.is_some()) {
+        spans.push(Span::styled(
+            diff_gutter(line.old_line, line.new_line, gutter_width),
+            theme::muted_style(),
+        ));
+    }
+
+    match line.kind {
+        DiffLineKind::Insert | DiffLineKind::Delete if line.text.len() > 1 => {
+            let style = diff_line_style(line.kind);
+            let (sign, content) = line.text.split_at(1);
+            spans.push(Span::styled(sign.to_string(), style));
             if let Some(highlighted) = highlighted_single_line(content, lang) {
                 spans.extend(highlighted);
             } else {
                 spans.push(Span::styled(content.to_string(), style));
             }
-            Line::from(spans)
         }
-        kind => Line::from(Span::styled(line.to_string(), diff_line_style(kind))),
+        kind => spans.push(Span::styled(line.text.clone(), diff_line_style(kind))),
     }
+
+    Line::from(spans)
+}
+
+fn diff_render_continuation_indent(
+    line: &DiffRenderLine,
+    gutter_width: usize,
+    show_gutter: bool,
+) -> usize {
+    if show_gutter && (line.old_line.is_some() || line.new_line.is_some()) {
+        return diff_gutter_width(gutter_width).saturating_add(match line.kind {
+            DiffLineKind::Insert | DiffLineKind::Delete | DiffLineKind::Context => 1,
+            DiffLineKind::Header | DiffLineKind::Hunk | DiffLineKind::Plain => 0,
+        });
+    }
+
+    diff_continuation_indent(&line.text)
+}
+
+fn diff_gutter(old_line: Option<usize>, new_line: Option<usize>, width: usize) -> String {
+    format!(
+        "{old:>width$} {new:>width$} │ ",
+        old = old_line.map_or_else(String::new, |line| line.to_string()),
+        new = new_line.map_or_else(String::new, |line| line.to_string()),
+    )
+}
+
+fn diff_gutter_width(line_number_width: usize) -> usize {
+    line_number_width
+        .saturating_mul(2)
+        .saturating_add("  │ ".chars().count())
 }
 
 fn highlighted_single_line(code: &str, lang: Option<&str>) -> Option<Vec<Span<'static>>> {

@@ -478,8 +478,66 @@ fn edit_output_uses_diff_styles() {
         .expect("addition line should render");
 
     assert_eq!(rendered[1], "  src/main.rs");
-    assert_eq!(removed.spans[1].style.fg, Some(theme::RED));
-    assert_eq!(added.spans[1].style.fg, Some(theme::GREEN));
+    assert_eq!(
+        removed
+            .spans
+            .iter()
+            .find(|span| span.content.as_ref() == "-")
+            .expect("deletion sign should render")
+            .style
+            .fg,
+        Some(theme::RED)
+    );
+    assert_eq!(
+        added
+            .spans
+            .iter()
+            .find(|span| span.content.as_ref() == "+")
+            .expect("addition sign should render")
+            .style
+            .fg,
+        Some(theme::GREEN)
+    );
+}
+
+#[test]
+fn wide_diff_output_adds_old_and_new_line_gutters() {
+    let diff = "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -9,2 +9,3 @@\n context\n-old\n+new\n+more";
+    let tool = tool_with_input_kind(
+        "Edit",
+        ToolDisplayKind::FileChange,
+        json!({ "file_path": "src/lib.rs" }),
+        Some(diff),
+    );
+
+    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert!(rendered.iter().any(|line| line == "  │  9  9 │  context"));
+    assert!(rendered.iter().any(|line| line == "  │ 10    │ -old"));
+    assert!(rendered.iter().any(|line| line == "  │    10 │ +new"));
+    assert!(rendered.iter().any(|line| line == "  │    11 │ +more"));
+}
+
+#[test]
+fn narrow_diff_output_keeps_plain_unified_lines() {
+    let diff = "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-old\n+new";
+    let tool = tool_with_input_kind(
+        "Edit",
+        ToolDisplayKind::FileChange,
+        json!({ "file_path": "src/lib.rs" }),
+        Some(diff),
+    );
+
+    let rendered = tool_lines(&tool, 40, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert!(rendered.iter().any(|line| line == "  │ -old"));
+    assert!(rendered.iter().any(|line| line == "  │ +new"));
 }
 
 #[test]
