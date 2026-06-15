@@ -50,7 +50,7 @@ impl App {
     pub fn new() -> Self {
         let session_config = SessionConfig::new();
         Self {
-            state: AppState::new(),
+            state: AppState::for_session(&session_config.id),
             session: CerseiSession::new(),
             plan_store: PlanStore::for_cwd(&session_config.cwd),
             session_config,
@@ -69,7 +69,7 @@ impl App {
     fn new_with_events(events: EventHandler) -> Self {
         let session_config = SessionConfig::new();
         Self {
-            state: AppState::new(),
+            state: AppState::for_session(&session_config.id),
             session: CerseiSession::new(),
             plan_store: PlanStore::for_cwd(&session_config.cwd),
             session_config,
@@ -87,7 +87,7 @@ impl App {
     #[cfg(test)]
     fn new_with_session_config(events: EventHandler, session_config: SessionConfig) -> Self {
         Self {
-            state: AppState::new(),
+            state: AppState::for_session(&session_config.id),
             session: CerseiSession::new(),
             plan_store: PlanStore::for_cwd(&session_config.cwd),
             session_config,

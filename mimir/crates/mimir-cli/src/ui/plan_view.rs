@@ -268,6 +268,7 @@ mod tests {
     #[tokio::test]
     async fn plan_view_renders_tabs_and_footer() {
         let mut app = App::new();
+        app.state.plan.start_session("session-a");
         app.state.plan.set_document(PlanDocument::new(
             "session-a".to_string(),
             "ship-feature".to_string(),

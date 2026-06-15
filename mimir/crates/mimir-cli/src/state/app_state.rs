@@ -37,6 +37,12 @@ impl AppState {
         }
     }
 
+    pub fn for_session(session_id: &str) -> Self {
+        let mut state = Self::new();
+        state.plan.start_session(session_id);
+        state
+    }
+
     pub fn set_todos(&mut self, todos: Vec<cersei::tools::todo_write::TodoItem>) {
         self.todos.set_items(todos);
         self.view.dirty = true;

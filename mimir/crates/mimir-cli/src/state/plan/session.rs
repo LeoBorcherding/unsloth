@@ -1,20 +1,28 @@
-use std::time::SystemTime;
-
-use crate::plan::PlanDocument;
+use crate::plan::{PlanArtifactSnapshot, PlanDocument};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct PlanSessionState {
+    session_id: Option<String>,
     document: Option<PlanDocument>,
-    tracked_artifact: Option<TrackedPlanArtifact>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct TrackedPlanArtifact {
-    slug: String,
-    modified_at: SystemTime,
+    tracked_artifact: Option<PlanArtifactSnapshot>,
 }
 
 impl PlanSessionState {
+    pub(crate) fn start_session(&mut self, session_id: &str) -> bool {
+        let changed = self.session_id.as_deref() != Some(session_id);
+        if changed {
+            self.document = None;
+            self.tracked_artifact = None;
+            self.session_id = Some(session_id.to_string());
+        }
+        changed
+    }
+
+    #[cfg(test)]
+    pub(crate) fn session_id(&self) -> Option<&str> {
+        self.session_id.as_deref()
+    }
+
     pub(crate) fn document(&self) -> Option<&PlanDocument> {
         self.document.as_ref()
     }
@@ -23,24 +31,25 @@ impl PlanSessionState {
         self.document.is_some()
     }
 
-    pub(crate) fn tracked_artifact(&self) -> Option<&TrackedPlanArtifact> {
+    pub(crate) fn tracked_artifact(&self) -> Option<&PlanArtifactSnapshot> {
         self.tracked_artifact.as_ref()
     }
 
-    pub(crate) fn artifact_needs_reload(&self, modified_at: Option<SystemTime>) -> bool {
-        self.tracked_artifact
-            .as_ref()
-            .is_some_and(|artifact| Some(artifact.modified_at) != modified_at)
-    }
-
-    pub(crate) fn set_document(&mut self, document: PlanDocument) {
-        self.tracked_artifact = document
-            .modified_at
-            .map(|modified_at| TrackedPlanArtifact::new(document.slug.clone(), modified_at));
+    pub(crate) fn set_document(&mut self, document: PlanDocument) -> bool {
+        if let Some(session_id) = self.session_id.as_deref() {
+            if session_id != document.session_id {
+                self.clear_document();
+                return false;
+            }
+        } else {
+            self.session_id = Some(document.session_id.clone());
+        }
+        self.tracked_artifact = PlanArtifactSnapshot::from_document(&document);
         self.document = Some(document);
+        true
     }
 
-    pub(crate) fn clear(&mut self) {
+    pub(crate) fn clear_document(&mut self) {
         self.document = None;
         self.tracked_artifact = None;
     }
@@ -50,15 +59,5 @@ impl PlanSessionState {
             .as_ref()
             .map(|document| document.sections.len())
             .unwrap_or_default()
-    }
-}
-
-impl TrackedPlanArtifact {
-    fn new(slug: String, modified_at: SystemTime) -> Self {
-        Self { slug, modified_at }
-    }
-
-    pub(crate) fn slug(&self) -> &str {
-        &self.slug
     }
 }

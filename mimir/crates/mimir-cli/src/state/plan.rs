@@ -5,7 +5,7 @@ use crate::plan::PlanDocument;
 
 pub use self::protocol::{PlanAction, PlanActionChooser, PlanProtocolState};
 use self::session::PlanSessionState;
-pub(crate) use self::session::TrackedPlanArtifact;
+use crate::plan::PlanArtifactSnapshot;
 
 use super::scroll::TranscriptScroll;
 
@@ -33,6 +33,20 @@ impl PlanState {
         &self.protocol
     }
 
+    pub fn start_session(&mut self, session_id: &str) {
+        if self.session.start_session(session_id) {
+            self.view_open = false;
+            self.selected_tab = 0;
+            self.scroll.scroll_to_top();
+            self.protocol.finish_planning();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn session_id(&self) -> Option<&str> {
+        self.session.session_id()
+    }
+
     pub fn begin_planning(&mut self) {
         self.protocol.begin_planning();
     }
@@ -58,7 +72,9 @@ impl PlanState {
     }
 
     pub fn review_submitted_plan(&mut self, document: PlanDocument) {
-        self.set_document(document);
+        if !self.set_document(document) {
+            return;
+        }
         self.open_view();
         self.protocol.mark_review_pending();
     }
@@ -95,22 +111,25 @@ impl PlanState {
         self.selected_tab
     }
 
-    pub(crate) fn tracked_artifact(&self) -> Option<&TrackedPlanArtifact> {
+    pub(crate) fn tracked_artifact(&self) -> Option<&PlanArtifactSnapshot> {
         self.session.tracked_artifact()
     }
 
-    pub(crate) fn artifact_needs_reload(&self, modified_at: Option<std::time::SystemTime>) -> bool {
-        self.session.artifact_needs_reload(modified_at)
-    }
-
-    pub fn set_document(&mut self, document: PlanDocument) {
-        self.session.set_document(document);
+    pub fn set_document(&mut self, document: PlanDocument) -> bool {
+        if !self.session.set_document(document) {
+            self.view_open = false;
+            self.selected_tab = 0;
+            self.scroll.scroll_to_top();
+            self.protocol.finish_planning();
+            return false;
+        }
         self.selected_tab = self.selected_tab.min(self.max_tab_index());
         self.scroll.scroll_to_top();
+        true
     }
 
     pub fn clear_document(&mut self) {
-        self.session.clear();
+        self.session.clear_document();
         self.view_open = false;
         self.selected_tab = 0;
         self.scroll.scroll_to_top();
@@ -210,7 +229,7 @@ mod tests {
     use std::time::SystemTime;
 
     use super::*;
-    use crate::plan::PlanDocument;
+    use crate::plan::{PlanArtifactStamp, PlanDocument};
 
     #[test]
     fn tab_selection_wraps() {
@@ -301,13 +320,53 @@ mod tests {
             .tracked_artifact()
             .expect("document with mtime should track its artifact");
         assert_eq!(artifact.slug(), "plan");
-        assert!(!state.artifact_needs_reload(Some(modified_at)));
-        assert!(state.artifact_needs_reload(None));
+        assert_eq!(artifact.session_id(), "session-a");
+        assert!(!artifact.needs_reload(PlanArtifactStamp::present(Some(modified_at))));
+        assert!(artifact.needs_reload(PlanArtifactStamp::Missing));
 
         state.clear_document();
 
         assert!(state.tracked_artifact().is_none());
-        assert!(!state.artifact_needs_reload(Some(modified_at)));
         assert!(matches!(state.protocol_state(), PlanProtocolState::Idle));
+    }
+
+    #[test]
+    fn session_change_clears_live_plan_artifact() {
+        let mut state = PlanState::new();
+        state.start_session("session-a");
+        state.review_submitted_plan(PlanDocument::new(
+            "session-a".to_string(),
+            "plan".to_string(),
+            PathBuf::from("plan.md"),
+            Some(SystemTime::UNIX_EPOCH),
+            "# One\nA".to_string(),
+        ));
+
+        state.start_session("session-b");
+
+        assert_eq!(state.session_id(), Some("session-b"));
+        assert!(state.document().is_none());
+        assert!(state.tracked_artifact().is_none());
+        assert!(!state.is_view_open());
+        assert!(matches!(state.protocol_state(), PlanProtocolState::Idle));
+    }
+
+    #[test]
+    fn document_from_another_session_is_rejected() {
+        let mut state = PlanState::new();
+        state.start_session("session-a");
+
+        let accepted = state.set_document(PlanDocument::new(
+            "session-b".to_string(),
+            "plan".to_string(),
+            PathBuf::from("plan.md"),
+            Some(SystemTime::UNIX_EPOCH),
+            "# One\nA".to_string(),
+        ));
+
+        assert!(!accepted);
+        assert_eq!(state.session_id(), Some("session-a"));
+        assert!(state.document().is_none());
+        assert!(state.tracked_artifact().is_none());
     }
 }

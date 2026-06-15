@@ -293,6 +293,7 @@ mod tests {
     async fn plan_action_chooser_replaces_prompt_editor() {
         let mut app = App::new();
         app.state.set_input_mode(crate::state::InputMode::Plan);
+        app.state.plan.start_session("session-a");
         app.state
             .plan
             .review_submitted_plan(crate::plan::PlanDocument::new(

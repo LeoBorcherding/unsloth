@@ -87,6 +87,7 @@ fn printed_submit_plan_text() -> String {
 
 fn open_plan_review(app: &mut App) {
     app.set_input_mode(crate::state::InputMode::Plan);
+    app.state.plan.start_session("session-a");
     app.state.plan.review_submitted_plan(PlanDocument::new(
         "session-a".to_string(),
         "ship-feature".to_string(),
@@ -845,6 +846,7 @@ fn restore_plan_from_history_ignores_untagged_markdown() {
 async fn plan_view_tabs_keep_focus_when_action_chooser_is_open() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.set_input_mode(crate::state::InputMode::Plan);
+    app.state.plan.start_session("session-a");
     app.state.plan.review_submitted_plan(PlanDocument::new(
         "session-a".to_string(),
         "ship-feature".to_string(),
@@ -886,6 +888,7 @@ async fn plan_view_tabs_keep_focus_when_action_chooser_is_open() {
 async fn streaming_plan_view_keeps_tab_navigation_enabled() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.set_input_mode(crate::state::InputMode::Plan);
+    app.state.plan.start_session("session-a");
     app.state.plan.review_submitted_plan(PlanDocument::new(
         "session-a".to_string(),
         "ship-feature".to_string(),
@@ -991,6 +994,7 @@ async fn bare_enter_revises_plan_by_default() {
 #[test]
 fn mouse_click_selects_visible_plan_tab() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.plan.start_session("session-a");
     app.state.plan.set_document(PlanDocument::new(
         "session-a".to_string(),
         "ship-feature".to_string(),

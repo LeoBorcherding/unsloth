@@ -3,6 +3,7 @@ use std::time::SystemTime;
 
 use cersei::types::PlanProposal;
 
+use super::artifact::{PlanArtifactSnapshot, PlanArtifactStamp};
 use super::document::PlanDocument;
 use super::frontmatter::{
     frontmatter_session_id, normalize_markdown, slug_for_prompt, submitted_plan_slug,
@@ -69,30 +70,36 @@ impl PlanStore {
 
     pub fn load(&self, session_id: &str, slug: &str) -> color_eyre::Result<Option<PlanDocument>> {
         let path = self.path_for_slug(slug);
-        if !path.exists() {
-            return Ok(None);
-        }
-
-        let markdown = std::fs::read_to_string(&path)?;
-        if frontmatter_session_id(&markdown).as_deref() != Some(session_id) {
-            return Ok(None);
-        }
-
-        let modified_at = file_modified_at(&path);
-        Ok(Some(PlanDocument::new(
-            session_id.to_string(),
-            slug.to_string(),
-            path,
-            modified_at,
-            markdown,
-        )))
+        load_document(session_id, slug, path)
     }
 
-    pub fn modified_at(&self, slug: &str) -> color_eyre::Result<Option<SystemTime>> {
-        let path = self.path_for_slug(slug);
-        match std::fs::metadata(path) {
-            Ok(metadata) => Ok(metadata.modified().ok()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+    pub fn load_artifact(
+        &self,
+        artifact: &PlanArtifactSnapshot,
+    ) -> color_eyre::Result<Option<PlanDocument>> {
+        load_document(
+            artifact.session_id(),
+            artifact.slug(),
+            artifact.path().to_path_buf(),
+        )
+    }
+
+    pub fn artifact_has_changed(
+        &self,
+        artifact: &PlanArtifactSnapshot,
+    ) -> color_eyre::Result<bool> {
+        Ok(artifact.needs_reload(self.artifact_stamp(artifact)?))
+    }
+
+    pub fn artifact_stamp(
+        &self,
+        artifact: &PlanArtifactSnapshot,
+    ) -> color_eyre::Result<PlanArtifactStamp> {
+        match std::fs::metadata(artifact.path()) {
+            Ok(metadata) => Ok(PlanArtifactStamp::present(metadata.modified().ok())),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Ok(PlanArtifactStamp::Missing)
+            }
             Err(error) => Err(error.into()),
         }
     }
@@ -154,6 +161,30 @@ impl PlanStore {
             )
         }))
     }
+}
+
+fn load_document(
+    session_id: &str,
+    slug: &str,
+    path: PathBuf,
+) -> color_eyre::Result<Option<PlanDocument>> {
+    if !path.exists() {
+        return Ok(None);
+    }
+
+    let markdown = std::fs::read_to_string(&path)?;
+    if frontmatter_session_id(&markdown).as_deref() != Some(session_id) {
+        return Ok(None);
+    }
+
+    let modified_at = file_modified_at(&path);
+    Ok(Some(PlanDocument::new(
+        session_id.to_string(),
+        slug.to_string(),
+        path,
+        modified_at,
+        markdown,
+    )))
 }
 
 fn file_modified_at(path: &Path) -> Option<SystemTime> {

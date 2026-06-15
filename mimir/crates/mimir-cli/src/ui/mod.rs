@@ -419,6 +419,7 @@ mod tests {
 
         assert_eq!(plan_action_gap_height(&app), 0);
 
+        app.state.plan.start_session("session-a");
         app.state
             .plan
             .review_submitted_plan(crate::plan::PlanDocument::new(
@@ -439,6 +440,7 @@ mod tests {
     #[tokio::test]
     async fn render_app_hides_todos_in_plan_view() {
         let mut app = App::new();
+        app.state.plan.start_session("session-a");
         app.state
             .set_todos(vec![cersei::tools::todo_write::TodoItem {
                 content: "Map repository".to_string(),

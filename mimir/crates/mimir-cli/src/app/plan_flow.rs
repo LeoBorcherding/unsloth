@@ -65,13 +65,14 @@ impl App {
             return self.state.plan.has_document();
         };
 
-        match self
-            .plan_store
-            .load(&self.session_config.id, artifact.slug())
-        {
+        match self.plan_store.load_artifact(&artifact) {
             Ok(Some(document)) => {
-                self.state.plan.set_document(document);
-                true
+                if self.state.plan.set_document(document) {
+                    true
+                } else {
+                    self.state.set_status("Plan session mismatch");
+                    false
+                }
             }
             Ok(None) => {
                 self.clear_current_plan();
@@ -92,12 +93,12 @@ impl App {
             return;
         };
 
-        match self.plan_store.modified_at(artifact.slug()) {
-            Ok(modified) if self.state.plan.artifact_needs_reload(modified) => {
+        match self.plan_store.artifact_has_changed(&artifact) {
+            Ok(true) => {
                 self.reload_current_plan();
                 self.state.request_redraw();
             }
-            Ok(_) => {}
+            Ok(false) => {}
             Err(error) => {
                 self.state
                     .push_system(format!("Error checking plan: {error}"));
@@ -117,6 +118,7 @@ impl App {
         self.session_config = SessionConfig::for_cwd(self.session_config.cwd.clone());
         self.session_config.codebase = codebase;
         self.plan_store = PlanStore::for_cwd(&self.session_config.cwd);
+        self.state.plan.start_session(&self.session_config.id);
         self.clear_current_plan();
         self.state.replace_history(&[]);
 
@@ -175,7 +177,11 @@ impl App {
             .plan_store
             .latest_for_session(&self.session_config.id)?
         {
-            self.state.plan.set_document(document);
+            if !self.state.plan.set_document(document) {
+                self.clear_current_plan();
+                self.state.set_status("Plan session mismatch");
+                return Ok(());
+            }
             self.state.plan.close_view();
             self.state.request_redraw();
             self.state.plan.finish_planning();
@@ -208,8 +214,11 @@ impl App {
         {
             Ok(document) => {
                 let path = document.path.display().to_string();
-                self.state.plan.set_document(document);
-                self.state.set_status(format!("Plan saved · {path}"));
+                if self.state.plan.set_document(document) {
+                    self.state.set_status(format!("Plan saved · {path}"));
+                } else {
+                    self.state.set_status("Plan session mismatch");
+                }
             }
             Err(error) => {
                 self.state
