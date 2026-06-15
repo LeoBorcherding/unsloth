@@ -119,6 +119,16 @@ impl Tool for ExaSearchTool {
         ToolDisplayKind::Web
     }
 
+    fn presentation(&self) -> ToolPresentation {
+        ToolPresentation::new(self.display_kind()).with_labels(
+            ToolDisplayLabels::new()
+                .running("Searching web for")
+                .success("Searched web for")
+                .no_matches("No web results for")
+                .error("Web search failed"),
+        )
+    }
+
     fn description(&self) -> &str {
         "AI-powered web search using Exa (https://exa.ai). Returns structured results with \
          optional text content, highlights, and summaries. Requires EXA_API_KEY environment variable."

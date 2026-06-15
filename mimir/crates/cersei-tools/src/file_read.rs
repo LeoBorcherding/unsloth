@@ -1,7 +1,10 @@
 //! File read tool.
 
 use crate::tool_primitives::fs as pfs;
-use crate::{PermissionLevel, Tool, ToolCategory, ToolContext, ToolOutputProfile, ToolResult};
+use crate::{
+    PermissionLevel, Tool, ToolCategory, ToolContext, ToolDisplayLabels, ToolOutputProfile,
+    ToolPresentation, ToolResult,
+};
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::Value;
@@ -16,6 +19,15 @@ impl Tool for FileReadTool {
 
     fn display_kind(&self) -> crate::ToolDisplayKind {
         crate::ToolDisplayKind::FileOpen
+    }
+
+    fn presentation(&self) -> ToolPresentation {
+        ToolPresentation::new(self.display_kind()).with_labels(
+            ToolDisplayLabels::new()
+                .running("Opening file")
+                .success("Opened file")
+                .error("File read failed"),
+        )
     }
 
     #[expect(

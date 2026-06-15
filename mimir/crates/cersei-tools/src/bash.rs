@@ -37,6 +37,15 @@ impl Tool for BashTool {
         ToolDisplayKind::Shell
     }
 
+    fn presentation(&self) -> ToolPresentation {
+        ToolPresentation::new(self.display_kind()).with_labels(
+            ToolDisplayLabels::new()
+                .running("Running command")
+                .success("Ran command")
+                .error("Command failed"),
+        )
+    }
+
     fn description(&self) -> &str {
         "Execute a bash command and return its output. The working directory persists between commands."
     }

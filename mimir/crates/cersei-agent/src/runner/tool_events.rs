@@ -1,4 +1,3 @@
-use cersei_tools::ToolPresentation;
 use cersei_types::{ContentBlock, Message};
 use tokio::sync::mpsc;
 
@@ -9,7 +8,7 @@ use crate::{
 
 use super::{
     context_events::emit_agent_event,
-    tool_invocation::{ToolUseBlock, tool_display_kind},
+    tool_invocation::{ToolUseBlock, tool_presentation},
 };
 
 pub(super) fn tool_use_blocks(message: &Message) -> Vec<ToolUseBlock> {
@@ -43,7 +42,7 @@ pub(super) async fn emit_tool_starts(
             name: tool_name.clone(),
             id: tool_id.clone(),
             input: tool_input.clone(),
-            presentation: ToolPresentation::new(tool_display_kind(agent, tool_name)),
+            presentation: tool_presentation(agent, tool_name),
         });
         emit_agent_event(agent, event_tx, event).await;
     }

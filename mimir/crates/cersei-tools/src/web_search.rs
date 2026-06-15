@@ -22,6 +22,16 @@ impl Tool for WebSearchTool {
         ToolDisplayKind::Web
     }
 
+    fn presentation(&self) -> ToolPresentation {
+        ToolPresentation::new(self.display_kind()).with_labels(
+            ToolDisplayLabels::new()
+                .running("Searching web for")
+                .success("Searched web for")
+                .no_matches("No web results for")
+                .error("Web search failed"),
+        )
+    }
+
     fn description(&self) -> &str {
         "Search the web and return relevant results. Requires CERSEI_SEARCH_API_KEY environment variable."
     }

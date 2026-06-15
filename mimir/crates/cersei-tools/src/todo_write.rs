@@ -1,6 +1,9 @@
 //! `TodoWrite` tool: structured task list management.
 
-use crate::{PermissionLevel, Tool, ToolContext, ToolResult, ToolRuntimeState};
+use crate::{
+    PermissionLevel, Tool, ToolContext, ToolDisplayLabels, ToolPresentation, ToolResult,
+    ToolRuntimeState,
+};
 use async_trait::async_trait;
 use cersei_types::Message;
 use serde::{Deserialize, Serialize};
@@ -73,6 +76,15 @@ impl Tool for TodoWriteTool {
 
     fn display_kind(&self) -> crate::ToolDisplayKind {
         crate::ToolDisplayKind::Todo
+    }
+
+    fn presentation(&self) -> ToolPresentation {
+        ToolPresentation::new(self.display_kind()).with_labels(
+            ToolDisplayLabels::new()
+                .running("Updating todos")
+                .success("Updated todos")
+                .error("Todo update failed"),
+        )
     }
 
     #[allow(clippy::unnecessary_literal_bound)]

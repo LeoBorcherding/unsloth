@@ -16,6 +16,15 @@ impl Tool for PowerShellTool {
         ToolDisplayKind::Shell
     }
 
+    fn presentation(&self) -> ToolPresentation {
+        ToolPresentation::new(self.display_kind()).with_labels(
+            ToolDisplayLabels::new()
+                .running("Running command")
+                .success("Ran command")
+                .error("Command failed"),
+        )
+    }
+
     fn description(&self) -> &str {
         "Execute a PowerShell command. Available on Windows; on macOS/Linux uses pwsh if installed."
     }

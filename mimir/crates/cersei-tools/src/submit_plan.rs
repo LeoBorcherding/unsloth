@@ -1,6 +1,9 @@
 //! `SubmitPlan` tool: structured implementation plan proposal.
 
-use crate::{PermissionLevel, Tool, ToolContext, ToolResult, ToolResultSignal, ToolUseScope};
+use crate::{
+    PermissionLevel, Tool, ToolContext, ToolDisplayLabels, ToolPresentation, ToolResult,
+    ToolResultSignal, ToolUseScope,
+};
 use async_trait::async_trait;
 use cersei_types::{PlanDeliveryStage, PlanProposal, PlanTab};
 use serde::{Deserialize, Serialize};
@@ -27,6 +30,15 @@ impl Tool for SubmitPlanTool {
 
     fn display_kind(&self) -> crate::ToolDisplayKind {
         crate::ToolDisplayKind::Plan
+    }
+
+    fn presentation(&self) -> ToolPresentation {
+        ToolPresentation::new(self.display_kind()).with_labels(
+            ToolDisplayLabels::new()
+                .running("Submitting plan")
+                .success("Submitted plan")
+                .error("Plan submit failed"),
+        )
     }
 
     #[allow(clippy::unnecessary_literal_bound)]

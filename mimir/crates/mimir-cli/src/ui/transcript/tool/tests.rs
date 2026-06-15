@@ -1,6 +1,7 @@
 use cersei::events::{ToolResultCompaction, ToolResultCompactionStage};
 use cersei::tools::{
-    ToolDisplayKind, ToolOutputProfile, ToolPresentation as SdkToolPresentation, ToolResultState,
+    ToolDisplayKind, ToolDisplayLabels, ToolOutputProfile, ToolPresentation as SdkToolPresentation,
+    ToolResultState,
 };
 use ratatui::text::Line;
 use serde_json::json;
@@ -32,26 +33,26 @@ fn tool_with_kind(
     tool_with_input_kind(name, display_kind, input, output)
 }
 
-fn tool_with_input(name: &str, input: serde_json::Value, output: Option<&str>) -> ToolCall {
-    tool_with_input_kind(name, ToolDisplayKind::Generic, input, output)
-}
-
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "test helper accepts inline json! values for readable fixtures"
-)]
 fn tool_with_input_kind(
     name: &str,
     display_kind: ToolDisplayKind,
     input: serde_json::Value,
     output: Option<&str>,
 ) -> ToolCall {
-    let mut tool = ToolCall::running(
-        "tool-1",
-        name,
-        &input,
-        SdkToolPresentation::new(display_kind),
-    );
+    tool_with_input_presentation(name, SdkToolPresentation::new(display_kind), input, output)
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "test helper accepts inline json! values for readable fixtures"
+)]
+fn tool_with_input_presentation(
+    name: &str,
+    presentation: SdkToolPresentation,
+    input: serde_json::Value,
+    output: Option<&str>,
+) -> ToolCall {
+    let mut tool = ToolCall::running("tool-1", name, &input, presentation);
     tool.status = ToolStatus::Done;
     if let Some(output) = output {
         tool.output_full = Some(output.to_string());
@@ -60,8 +61,26 @@ fn tool_with_input_kind(
 }
 
 fn no_match_tool(mut tool: ToolCall, display_kind: ToolDisplayKind) -> ToolCall {
-    tool.presentation = SdkToolPresentation::no_matches(display_kind);
+    let defaults = tool.presentation.clone();
+    tool.presentation = SdkToolPresentation::no_matches(display_kind).merge_defaults(defaults);
     tool
+}
+
+fn labels(success: &'static str, no_matches: Option<&'static str>) -> ToolDisplayLabels {
+    let labels = ToolDisplayLabels::new().success(success);
+    if let Some(no_matches) = no_matches {
+        labels.no_matches(no_matches)
+    } else {
+        labels
+    }
+}
+
+fn labeled_presentation(
+    kind: ToolDisplayKind,
+    success: &'static str,
+    no_matches: Option<&'static str>,
+) -> SdkToolPresentation {
+    SdkToolPresentation::new(kind).with_labels(labels(success, no_matches))
 }
 
 #[test]
@@ -168,10 +187,14 @@ fn submit_plan_output_is_compact() {
 }
 
 #[test]
-fn failed_submit_plan_keeps_tool_name_and_error_output() {
-    let mut tool = tool_with_input_kind(
+fn failed_submit_plan_uses_error_label_and_output() {
+    let mut tool = tool_with_input_presentation(
         "SubmitPlan",
-        ToolDisplayKind::Plan,
+        SdkToolPresentation::new(ToolDisplayKind::Plan).with_labels(
+            ToolDisplayLabels::new()
+                .success("Submitted plan")
+                .error("Plan submit failed"),
+        ),
         json!({
             "name": "Structured plan",
             "proposal": [{"body": "Missing a title"}],
@@ -186,7 +209,7 @@ fn failed_submit_plan_keeps_tool_name_and_error_output() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● SubmitPlan:  Structured plan");
+    assert_eq!(rendered[0], "● Plan submit failed:  Structured plan");
     assert!(
         rendered
             .iter()
@@ -533,8 +556,13 @@ fn shell_preview_uses_tighter_line_cap() {
 #[test]
 fn grep_no_matches_uses_no_matches_heading() {
     let tool = no_match_tool(
-        tool_with_input(
+        tool_with_input_presentation(
             "Grep",
+            labeled_presentation(
+                ToolDisplayKind::FileContentSearch,
+                "Searched",
+                Some("No matches for"),
+            ),
             json!({ "pattern": "auto dream" }),
             Some("No matches found."),
         ),
@@ -569,8 +597,13 @@ fn grep_no_matches_text_without_metadata_uses_normal_heading() {
 #[test]
 fn sdk_display_kind_drives_search_rendering_for_unknown_tool_name() {
     let tool = no_match_tool(
-        tool_with_input(
+        tool_with_input_presentation(
             "SearchInternal",
+            labeled_presentation(
+                ToolDisplayKind::FileContentSearch,
+                "Searched",
+                Some("No matches for"),
+            ),
             json!({ "pattern": "auto dream" }),
             Some("No matches found."),
         ),
@@ -588,8 +621,13 @@ fn sdk_display_kind_drives_search_rendering_for_unknown_tool_name() {
 #[test]
 fn codebase_graph_no_matches_uses_presentation_state() {
     let tool = no_match_tool(
-        tool_with_input(
+        tool_with_input_presentation(
             "find_code",
+            labeled_presentation(
+                ToolDisplayKind::Codebase,
+                "Searched code graph",
+                Some("No code graph matches"),
+            ),
             json!({ "query": "missing provider" }),
             Some("No indexed symbols matched."),
         ),
@@ -608,8 +646,13 @@ fn codebase_graph_no_matches_uses_presentation_state() {
 #[test]
 fn codebase_text_no_matches_uses_presentation_state() {
     let tool = no_match_tool(
-        tool_with_input(
+        tool_with_input_presentation(
             "search_text",
+            labeled_presentation(
+                ToolDisplayKind::Codebase,
+                "Searched text",
+                Some("No text matches"),
+            ),
             json!({ "pattern": "missing symbol" }),
             Some("No exact text matches found."),
         ),
@@ -627,8 +670,13 @@ fn codebase_text_no_matches_uses_presentation_state() {
 #[test]
 fn codebase_trace_no_matches_uses_presentation_state() {
     let tool = no_match_tool(
-        tool_with_input(
+        tool_with_input_presentation(
             "trace_symbol",
+            labeled_presentation(
+                ToolDisplayKind::Codebase,
+                "Traced symbol",
+                Some("No trace results"),
+            ),
             json!({ "function_name": "project.src.missing" }),
             Some("No callers found.\nNo callees found."),
         ),
@@ -667,10 +715,14 @@ fn shell_full_output_keeps_lines_beyond_preview_cap() {
 #[test]
 fn content_search_header_describes_no_match_result() {
     let tool = no_match_tool(
-        tool_with_kind(
+        tool_with_input_presentation(
             "Grep",
-            ToolDisplayKind::FileContentSearch,
-            "auto dream",
+            labeled_presentation(
+                ToolDisplayKind::FileContentSearch,
+                "Searched",
+                Some("No matches for"),
+            ),
+            json!({ "command": "auto dream" }),
             Some("No matches found."),
         ),
         ToolDisplayKind::FileContentSearch,
@@ -710,8 +762,13 @@ fn grep_search_lead_shows_path_and_glob_metadata() {
 #[test]
 fn glob_header_describes_pattern_matching() {
     let tool = no_match_tool(
-        tool_with_input(
+        tool_with_input_presentation(
             "Glob",
+            labeled_presentation(
+                ToolDisplayKind::FilePathSearch,
+                "Matched files for",
+                Some("No files matched"),
+            ),
             json!({ "pattern": "**/*.rs" }),
             Some("No files matched the pattern."),
         ),
@@ -729,15 +786,15 @@ fn glob_header_describes_pattern_matching() {
 
 #[test]
 fn web_tools_get_specific_titles() {
-    let fetch = tool_with_input_kind(
+    let fetch = tool_with_input_presentation(
         "WebFetch",
-        ToolDisplayKind::Web,
+        labeled_presentation(ToolDisplayKind::Web, "Fetched URL", None),
         json!({ "url": "https://example.com" }),
         Some("Example"),
     );
-    let search = tool_with_input_kind(
+    let search = tool_with_input_presentation(
         "WebSearch",
-        ToolDisplayKind::Web,
+        labeled_presentation(ToolDisplayKind::Web, "Searched web for", None),
         json!({ "query": "rust tui" }),
         Some("result"),
     );
@@ -757,27 +814,27 @@ fn web_tools_get_specific_titles() {
 
 #[test]
 fn codebase_tools_get_specific_titles() {
-    let find = tool_with_input_kind(
+    let find = tool_with_input_presentation(
         "find_code",
-        ToolDisplayKind::Codebase,
+        labeled_presentation(ToolDisplayKind::Codebase, "Searched code graph", None),
         json!({ "query": "provider routing" }),
         Some("find_code: query=\"provider routing\""),
     );
-    let open = tool_with_input_kind(
+    let open = tool_with_input_presentation(
         "open_symbol",
-        ToolDisplayKind::Codebase,
+        labeled_presentation(ToolDisplayKind::Codebase, "Opened symbol", None),
         json!({ "qualified_name": "crate::provider::Router" }),
         Some("open_symbol: Router [Struct] src/provider.rs:10-20"),
     );
-    let trace = tool_with_input_kind(
+    let trace = tool_with_input_presentation(
         "trace_symbol",
-        ToolDisplayKind::Codebase,
+        labeled_presentation(ToolDisplayKind::Codebase, "Traced symbol", None),
         json!({ "function_name": "build_agent" }),
         Some("trace_symbol: build_agent (calls, both)."),
     );
-    let search = tool_with_input_kind(
+    let search = tool_with_input_presentation(
         "search_text",
-        ToolDisplayKind::Codebase,
+        labeled_presentation(ToolDisplayKind::Codebase, "Searched text", None),
         json!({ "pattern": "connection refused" }),
         Some("search_text: pattern=\"connection refused\""),
     );

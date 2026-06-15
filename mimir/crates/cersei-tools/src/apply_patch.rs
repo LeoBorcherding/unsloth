@@ -16,6 +16,15 @@ impl Tool for ApplyPatchTool {
         ToolDisplayKind::FileChange
     }
 
+    fn presentation(&self) -> ToolPresentation {
+        ToolPresentation::new(self.display_kind()).with_labels(
+            ToolDisplayLabels::new()
+                .running("Applying patch")
+                .success("Applied patch")
+                .error("Patch failed"),
+        )
+    }
+
     fn description(&self) -> &str {
         "Apply a unified diff patch to one or more files. The patch should be in standard \
          unified diff format (as produced by `diff -u` or `git diff`). Supports creating \

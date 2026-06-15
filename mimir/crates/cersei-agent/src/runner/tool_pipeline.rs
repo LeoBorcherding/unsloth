@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use cersei_tools::{ToolDisplayKind, ToolPresentation};
+use cersei_tools::ToolPresentation;
 use cersei_types::Message;
 use tokio::sync::mpsc;
 
@@ -85,7 +85,7 @@ pub(super) async fn execute_tool_once(
     };
 
     let details = result.details();
-    let presentation = result.presentation_or(ToolDisplayKind::Generic);
+    let presentation = result.presentation_or(ToolPresentation::default());
     ToolCallRecord {
         name: tool_name,
         id: tool_id,

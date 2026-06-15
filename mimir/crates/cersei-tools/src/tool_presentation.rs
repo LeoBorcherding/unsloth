@@ -11,6 +11,8 @@ pub struct ToolPresentation {
     pub result_state: ToolResultState,
     #[serde(default, skip_serializing_if = "ToolPreviewPolicy::is_auto")]
     pub preview: ToolPreviewPolicy,
+    #[serde(default, skip_serializing_if = "ToolDisplayLabels::is_empty")]
+    pub labels: ToolDisplayLabels,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -27,6 +29,7 @@ impl ToolPresentation {
             display_kind,
             result_state: ToolResultState::Normal,
             preview: ToolPreviewPolicy::Auto,
+            labels: ToolDisplayLabels::EMPTY,
             summary: None,
             primary_anchor: None,
         }
@@ -39,9 +42,17 @@ impl ToolPresentation {
             display_kind,
             result_state: ToolResultState::NoMatches,
             preview: ToolPreviewPolicy::Auto,
+            labels: ToolDisplayLabels::EMPTY,
             summary: None,
             primary_anchor: None,
         }
+    }
+
+    /// Stores transcript labels for each lifecycle state.
+    #[must_use]
+    pub fn with_labels(mut self, labels: ToolDisplayLabels) -> Self {
+        self.labels = labels;
+        self
     }
 
     /// Stores a compact summary for transcript headers.
@@ -75,6 +86,25 @@ impl ToolPresentation {
             map.insert(Self::DETAILS_KEY.to_string(), presentation);
         }
     }
+
+    /// Merges this presentation with defaults from the tool catalog.
+    #[must_use]
+    pub fn merge_defaults(mut self, defaults: Self) -> Self {
+        if self.display_kind == ToolDisplayKind::Generic {
+            self.display_kind = defaults.display_kind;
+        }
+        if self.preview.is_auto() {
+            self.preview = defaults.preview;
+        }
+        self.labels = self.labels.merge_defaults(defaults.labels);
+        if self.summary.is_none() {
+            self.summary = defaults.summary;
+        }
+        if self.primary_anchor.is_none() {
+            self.primary_anchor = defaults.primary_anchor;
+        }
+        self
+    }
 }
 
 /// Stable display category for a tool result.
@@ -92,6 +122,103 @@ pub enum ToolDisplayKind {
     Plan,
     Web,
     Codebase,
+}
+
+/// State-specific transcript labels for a tool.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolDisplayLabels {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub running: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub success: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub empty: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub no_matches: Option<String>,
+}
+
+impl ToolDisplayLabels {
+    pub const EMPTY: Self = Self {
+        running: None,
+        success: None,
+        error: None,
+        empty: None,
+        no_matches: None,
+    };
+
+    /// Creates empty display labels.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self::EMPTY
+    }
+
+    /// Stores the label shown while the tool is running.
+    #[must_use]
+    pub fn running(mut self, label: impl Into<String>) -> Self {
+        self.running = Some(label.into());
+        self
+    }
+
+    /// Stores the label shown after a successful result.
+    #[must_use]
+    pub fn success(mut self, label: impl Into<String>) -> Self {
+        self.success = Some(label.into());
+        self
+    }
+
+    /// Stores the label shown after an error result.
+    #[must_use]
+    pub fn error(mut self, label: impl Into<String>) -> Self {
+        self.error = Some(label.into());
+        self
+    }
+
+    /// Stores the label shown for an empty result.
+    #[must_use]
+    pub fn empty(mut self, label: impl Into<String>) -> Self {
+        self.empty = Some(label.into());
+        self
+    }
+
+    /// Stores the label shown for a no-match result.
+    #[must_use]
+    pub fn no_matches(mut self, label: impl Into<String>) -> Self {
+        self.no_matches = Some(label.into());
+        self
+    }
+
+    /// Returns true when no labels were configured.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.running.is_none()
+            && self.success.is_none()
+            && self.error.is_none()
+            && self.empty.is_none()
+            && self.no_matches.is_none()
+    }
+
+    /// Fills missing labels from the tool catalog defaults.
+    #[must_use]
+    pub fn merge_defaults(mut self, defaults: Self) -> Self {
+        if self.running.is_none() {
+            self.running = defaults.running;
+        }
+        if self.success.is_none() {
+            self.success = defaults.success;
+        }
+        if self.error.is_none() {
+            self.error = defaults.error;
+        }
+        if self.empty.is_none() {
+            self.empty = defaults.empty;
+        }
+        if self.no_matches.is_none() {
+            self.no_matches = defaults.no_matches;
+        }
+        self
+    }
 }
 
 /// Stable result state for transcript rendering.
@@ -127,5 +254,31 @@ impl ToolPreviewPolicy {
     #[must_use]
     pub const fn is_auto(&self) -> bool {
         matches!(self, Self::Auto)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn result_presentation_keeps_tool_labels_from_defaults() {
+        let default = ToolPresentation::new(ToolDisplayKind::FileContentSearch).with_labels(
+            ToolDisplayLabels::new()
+                .running("Searching")
+                .success("Searched")
+                .no_matches("No matches for"),
+        );
+        let result =
+            ToolPresentation::no_matches(ToolDisplayKind::Generic).with_summary("agent events");
+
+        let merged = result.merge_defaults(default);
+
+        assert_eq!(merged.display_kind, ToolDisplayKind::FileContentSearch);
+        assert_eq!(merged.result_state, ToolResultState::NoMatches);
+        assert_eq!(merged.summary.as_deref(), Some("agent events"));
+        assert_eq!(merged.labels.running.as_deref(), Some("Searching"));
+        assert_eq!(merged.labels.success.as_deref(), Some("Searched"));
+        assert_eq!(merged.labels.no_matches.as_deref(), Some("No matches for"));
     }
 }

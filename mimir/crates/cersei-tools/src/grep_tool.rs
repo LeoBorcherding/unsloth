@@ -3,7 +3,8 @@
 use crate::tool_primitives::search as psearch;
 use crate::{
     PermissionLevel, RetrievalAnchor, RetrievalKind, RetrievalProfile, Tool, ToolCategory,
-    ToolContext, ToolDisplayKind, ToolOutputProfile, ToolPresentation, ToolResult,
+    ToolContext, ToolDisplayKind, ToolDisplayLabels, ToolOutputProfile, ToolPresentation,
+    ToolResult,
 };
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -19,6 +20,16 @@ impl Tool for GrepTool {
 
     fn display_kind(&self) -> ToolDisplayKind {
         ToolDisplayKind::FileContentSearch
+    }
+
+    fn presentation(&self) -> ToolPresentation {
+        ToolPresentation::new(self.display_kind()).with_labels(
+            ToolDisplayLabels::new()
+                .running("Searching")
+                .success("Searched")
+                .no_matches("No matches for")
+                .error("Search failed"),
+        )
     }
 
     fn description(&self) -> &'static str {

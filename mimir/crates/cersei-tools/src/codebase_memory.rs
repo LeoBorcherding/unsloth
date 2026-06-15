@@ -2,7 +2,8 @@
 
 use crate::tool_primitives::git;
 use crate::{
-    PermissionLevel, Tool, ToolCategory, ToolContext, ToolResult, ToolRetryPolicy, tool_names,
+    PermissionLevel, Tool, ToolCategory, ToolContext, ToolDisplayLabels, ToolPresentation,
+    ToolResult, ToolRetryPolicy, tool_names,
 };
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -209,6 +210,31 @@ impl CodebaseToolKind {
         }
     }
 
+    fn presentation(self) -> ToolPresentation {
+        let labels = match self {
+            Self::FindCode => ToolDisplayLabels::new()
+                .running("Searching code graph")
+                .success("Searched code graph")
+                .no_matches("No code graph matches")
+                .error("Code graph search failed"),
+            Self::SearchText => ToolDisplayLabels::new()
+                .running("Searching text")
+                .success("Searched text")
+                .no_matches("No text matches")
+                .error("Text search failed"),
+            Self::OpenSymbol => ToolDisplayLabels::new()
+                .running("Opening symbol")
+                .success("Opened symbol")
+                .error("Symbol open failed"),
+            Self::TraceSymbol => ToolDisplayLabels::new()
+                .running("Tracing symbol")
+                .success("Traced symbol")
+                .no_matches("No trace results")
+                .error("Symbol trace failed"),
+        };
+        ToolPresentation::new(crate::ToolDisplayKind::Codebase).with_labels(labels)
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "tool schemas are literal provider contracts kept beside dispatch metadata"
@@ -377,6 +403,10 @@ macro_rules! impl_codebase_tool {
 
             fn display_kind(&self) -> crate::ToolDisplayKind {
                 crate::ToolDisplayKind::Codebase
+            }
+
+            fn presentation(&self) -> ToolPresentation {
+                $kind.presentation()
             }
 
             fn description(&self) -> &str {

@@ -16,6 +16,15 @@ impl Tool for WebFetchTool {
         ToolDisplayKind::Web
     }
 
+    fn presentation(&self) -> ToolPresentation {
+        ToolPresentation::new(self.display_kind()).with_labels(
+            ToolDisplayLabels::new()
+                .running("Fetching URL")
+                .success("Fetched URL")
+                .error("Fetch failed"),
+        )
+    }
+
     fn description(&self) -> &str {
         "Fetch a URL and return its content as readable text. HTML is converted to markdown."
     }

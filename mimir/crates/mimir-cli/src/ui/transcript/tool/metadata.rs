@@ -47,13 +47,6 @@ pub(super) fn file_read_view(tool: &ToolCall) -> Option<FileReadView<'_>> {
     }
 }
 
-pub(super) fn is_apply_patch_tool(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "applypatch" | "apply_patch"
-    )
-}
-
 pub(super) fn tool_path(tool: &ToolCall) -> Option<&str> {
     tool.input
         .path

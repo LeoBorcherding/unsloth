@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use cersei_tools::{ToolDisplayKind, ToolResult};
+use cersei_tools::{ToolPresentation, ToolResult};
 use cersei_types::{Message, ToolResultContent};
 use tokio::sync::mpsc;
 
@@ -53,7 +53,7 @@ pub(super) async fn record_tool_results(
             result: content.clone(),
             is_error: result.is_error,
             details: details.clone(),
-            presentation: result.presentation_or(ToolDisplayKind::Generic),
+            presentation: result.presentation_or(ToolPresentation::default()),
             duration,
         });
         result_blocks.push(Message::tool_result_with_details(
@@ -89,7 +89,7 @@ async fn emit_tool_end(
         result: result_content.to_string(),
         is_error: result.is_error,
         details: details.clone(),
-        presentation: result.presentation_or(ToolDisplayKind::Generic),
+        presentation: result.presentation_or(ToolPresentation::default()),
         duration,
     });
     emit_agent_event(agent, event_tx, event).await;

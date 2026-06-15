@@ -16,6 +16,15 @@ impl Tool for FileWriteTool {
         ToolDisplayKind::FileChange
     }
 
+    fn presentation(&self) -> ToolPresentation {
+        ToolPresentation::new(self.display_kind()).with_labels(
+            ToolDisplayLabels::new()
+                .running("Writing file")
+                .success("Wrote file")
+                .error("File write failed"),
+        )
+    }
+
     fn description(&self) -> &str {
         "Write content to a file, creating it if it doesn't exist."
     }

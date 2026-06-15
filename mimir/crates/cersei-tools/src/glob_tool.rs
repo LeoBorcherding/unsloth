@@ -2,7 +2,8 @@
 
 use crate::tool_primitives::search as psearch;
 use crate::{
-    PermissionLevel, Tool, ToolCategory, ToolContext, ToolDisplayKind, ToolPresentation, ToolResult,
+    PermissionLevel, Tool, ToolCategory, ToolContext, ToolDisplayKind, ToolDisplayLabels,
+    ToolPresentation, ToolResult,
 };
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -19,6 +20,16 @@ impl Tool for GlobTool {
 
     fn display_kind(&self) -> ToolDisplayKind {
         ToolDisplayKind::FilePathSearch
+    }
+
+    fn presentation(&self) -> ToolPresentation {
+        ToolPresentation::new(self.display_kind()).with_labels(
+            ToolDisplayLabels::new()
+                .running("Matching files for")
+                .success("Matched files for")
+                .no_matches("No files matched")
+                .error("File match failed"),
+        )
     }
 
     fn description(&self) -> &'static str {

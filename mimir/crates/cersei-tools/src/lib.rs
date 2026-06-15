@@ -52,7 +52,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 pub use tool_presentation::{
-    ToolDisplayKind, ToolPresentation, ToolPreviewPolicy, ToolResultState,
+    ToolDisplayKind, ToolDisplayLabels, ToolPresentation, ToolPreviewPolicy, ToolResultState,
 };
 
 // ─── Tool trait ──────────────────────────────────────────────────────────────
@@ -64,6 +64,11 @@ pub trait Tool: Send + Sync {
 
     /// Mimir-facing display category for transcript rendering.
     fn display_kind(&self) -> ToolDisplayKind;
+
+    /// Mimir-facing presentation metadata for transcript rendering.
+    fn presentation(&self) -> ToolPresentation {
+        ToolPresentation::new(self.display_kind())
+    }
 
     /// Human-readable description shown to the model.
     fn description(&self) -> &str;
@@ -495,20 +500,19 @@ impl ToolResult {
         }
     }
 
-    /// Returns presentation metadata, defaulting to the tool display kind.
+    /// Returns presentation metadata, defaulting to the tool catalog presentation.
     #[must_use]
-    pub fn presentation_or(&self, display_kind: ToolDisplayKind) -> ToolPresentation {
-        self.presentation
-            .clone()
-            .unwrap_or_else(|| ToolPresentation::new(display_kind))
+    pub fn presentation_or(&self, default: ToolPresentation) -> ToolPresentation {
+        match self.presentation.clone() {
+            Some(presentation) => presentation.merge_defaults(default),
+            None => default,
+        }
     }
 
     /// Ensures this result carries presentation metadata.
     #[must_use]
-    pub fn with_default_presentation(mut self, display_kind: ToolDisplayKind) -> Self {
-        if self.presentation.is_none() {
-            self.presentation = Some(ToolPresentation::new(display_kind));
-        }
+    pub fn with_default_presentation(mut self, default: ToolPresentation) -> Self {
+        self.presentation = Some(self.presentation_or(default));
         self
     }
 

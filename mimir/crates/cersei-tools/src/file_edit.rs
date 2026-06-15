@@ -16,6 +16,15 @@ impl Tool for FileEditTool {
         ToolDisplayKind::FileChange
     }
 
+    fn presentation(&self) -> ToolPresentation {
+        ToolPresentation::new(self.display_kind()).with_labels(
+            ToolDisplayLabels::new()
+                .running("Editing file")
+                .success("Edited file")
+                .error("File edit failed"),
+        )
+    }
+
     fn description(&self) -> &str {
         "Perform exact string replacements in files."
     }

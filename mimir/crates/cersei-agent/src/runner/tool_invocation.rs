@@ -1,7 +1,8 @@
 use std::time::{Duration, Instant};
 
 use cersei_tools::{
-    ToolContext, ToolDisplayKind, ToolResult, ToolRetryPolicy, permissions::PermissionDecision,
+    ToolContext, ToolDisplayKind, ToolPresentation, ToolResult, ToolRetryPolicy,
+    permissions::PermissionDecision,
 };
 
 use crate::Agent;
@@ -30,7 +31,7 @@ pub(super) async fn run_tools_parallel(
                 tool_id: tool_id.clone(),
                 tool_name: tool_name.clone(),
                 tool_input: tool_input.clone(),
-                display_kind: tool_display_kind(agent, tool_name),
+                presentation: tool_presentation(agent, tool_name),
                 tool_ctx: tool_ctx.clone(),
                 turn,
                 cumulative_cost_usd,
@@ -49,7 +50,7 @@ pub(super) struct ToolRunRequest {
     pub(super) tool_id: String,
     pub(super) tool_name: String,
     pub(super) tool_input: serde_json::Value,
-    display_kind: ToolDisplayKind,
+    presentation: ToolPresentation,
     pub(super) tool_ctx: ToolContext,
     pub(super) turn: u32,
     pub(super) cumulative_cost_usd: f64,
@@ -139,8 +140,11 @@ fn lookup_tool<'a>(agent: &'a Agent, tool_name: &str) -> Option<&'a dyn cersei_t
         .map(std::convert::AsRef::as_ref)
 }
 
-pub(super) fn tool_display_kind(agent: &Agent, tool_name: &str) -> ToolDisplayKind {
-    lookup_tool(agent, tool_name).map_or(ToolDisplayKind::Generic, cersei_tools::Tool::display_kind)
+pub(super) fn tool_presentation(agent: &Agent, tool_name: &str) -> ToolPresentation {
+    lookup_tool(agent, tool_name).map_or_else(
+        || ToolPresentation::new(ToolDisplayKind::Generic),
+        cersei_tools::Tool::presentation,
+    )
 }
 
 async fn invoke_permitted_tool(
@@ -196,7 +200,7 @@ fn finish_tool_execution(
     result: ToolResult,
     start: Instant,
 ) -> ToolExecutionResult {
-    let result = result.with_default_presentation(request.display_kind);
+    let result = result.with_default_presentation(request.presentation);
     (
         request.tool_id,
         request.tool_name,
