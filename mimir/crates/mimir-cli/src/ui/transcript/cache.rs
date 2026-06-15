@@ -5,9 +5,13 @@ use ratatui::text::Line;
 use crate::app::App;
 
 use super::{
-    cell::ThinkingState, committed_turn_lines, full_session_transcript_lines,
-    latest_assistant_progressing_lines, latest_assistant_transcript_lines, render_parts,
+    cell::ThinkingState,
+    expansion::{
+        full_session_transcript_lines, latest_assistant_progressing_lines,
+        latest_assistant_transcript_lines,
+    },
     tool::ToolOutputMode,
+    turn::{committed_turn_lines, render_parts},
 };
 
 #[derive(Debug, Default)]
