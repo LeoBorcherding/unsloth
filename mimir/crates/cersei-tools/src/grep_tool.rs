@@ -16,6 +16,11 @@ impl Tool for GrepTool {
     fn name(&self) -> &str {
         crate::tool_names::GREP
     }
+
+    fn display_kind(&self) -> ToolDisplayKind {
+        ToolDisplayKind::FileContentSearch
+    }
+
     fn description(&self) -> &'static str {
         "Search file contents using regex patterns. Searches from the workspace by default; copy returned paths exactly for later file tools."
     }

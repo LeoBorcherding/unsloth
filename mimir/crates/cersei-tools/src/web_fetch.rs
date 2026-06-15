@@ -11,6 +11,11 @@ impl Tool for WebFetchTool {
     fn name(&self) -> &str {
         crate::tool_names::WEB_FETCH
     }
+
+    fn display_kind(&self) -> ToolDisplayKind {
+        ToolDisplayKind::Web
+    }
+
     fn description(&self) -> &str {
         "Fetch a URL and return its content as readable text. HTML is converted to markdown."
     }

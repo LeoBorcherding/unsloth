@@ -22,6 +22,11 @@ impl Tool for ConfigTool {
     fn name(&self) -> &str {
         crate::tool_names::CONFIG
     }
+
+    fn display_kind(&self) -> ToolDisplayKind {
+        ToolDisplayKind::Generic
+    }
+
     fn description(&self) -> &str {
         "Read or modify configuration values."
     }

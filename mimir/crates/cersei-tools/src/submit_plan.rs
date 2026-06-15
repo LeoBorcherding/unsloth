@@ -25,6 +25,10 @@ impl Tool for SubmitPlanTool {
         crate::tool_names::SUBMIT_PLAN
     }
 
+    fn display_kind(&self) -> crate::ToolDisplayKind {
+        crate::ToolDisplayKind::Plan
+    }
+
     #[allow(clippy::unnecessary_literal_bound)]
     fn description(&self) -> &str {
         r"Submit a complete structured implementation plan for review.

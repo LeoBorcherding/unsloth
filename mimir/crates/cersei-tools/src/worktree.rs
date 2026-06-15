@@ -11,6 +11,11 @@ impl Tool for EnterWorktreeTool {
     fn name(&self) -> &str {
         crate::tool_names::ENTER_WORKTREE
     }
+
+    fn display_kind(&self) -> ToolDisplayKind {
+        ToolDisplayKind::Generic
+    }
+
     fn description(&self) -> &str {
         "Create an isolated git worktree for the agent to work in without affecting the main branch."
     }
@@ -101,6 +106,11 @@ impl Tool for ExitWorktreeTool {
     fn name(&self) -> &str {
         crate::tool_names::EXIT_WORKTREE
     }
+
+    fn display_kind(&self) -> ToolDisplayKind {
+        ToolDisplayKind::Generic
+    }
+
     fn description(&self) -> &str {
         "Remove a git worktree."
     }

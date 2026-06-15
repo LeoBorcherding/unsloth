@@ -630,7 +630,7 @@ mod tests {
                 is_error: false,
                 details: json!({ "anchor_count": 3 }),
                 presentation: cersei::tools::ToolPresentation::new(
-                    cersei::tools::ToolDisplayKind::for_tool_name("find_code"),
+                    cersei::tools::ToolDisplayKind::Codebase,
                 ),
                 duration: Duration::from_millis(12),
             }),
@@ -641,7 +641,7 @@ mod tests {
                 is_error: true,
                 details: Value::Null,
                 presentation: cersei::tools::ToolPresentation::new(
-                    cersei::tools::ToolDisplayKind::for_tool_name("Bash"),
+                    cersei::tools::ToolDisplayKind::Shell,
                 ),
                 duration: Duration::from_millis(2),
             }),
@@ -753,7 +753,7 @@ mod tests {
                 is_error: false,
                 details: Value::Null,
                 presentation: cersei::tools::ToolPresentation::new(
-                    cersei::tools::ToolDisplayKind::for_tool_name("Read"),
+                    cersei::tools::ToolDisplayKind::FileOpen,
                 ),
                 duration: Duration::from_millis(1),
             }),

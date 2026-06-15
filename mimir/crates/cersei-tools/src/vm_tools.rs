@@ -49,6 +49,11 @@ impl Tool for SendVmMessageTool {
     fn name(&self) -> &str {
         crate::tool_names::SEND_VM_MESSAGE
     }
+
+    fn display_kind(&self) -> ToolDisplayKind {
+        ToolDisplayKind::Generic
+    }
+
     fn description(&self) -> &str {
         "Publish a JSON message to a cross-sandbox topic. Other agents subscribed to the same topic will receive it."
     }
@@ -110,6 +115,11 @@ impl Tool for RecvVmMessageTool {
     fn name(&self) -> &str {
         crate::tool_names::RECV_VM_MESSAGE
     }
+
+    fn display_kind(&self) -> ToolDisplayKind {
+        ToolDisplayKind::Generic
+    }
+
     fn description(&self) -> &str {
         "Receive the next message on a cross-sandbox topic. Blocks until a message arrives or the optional timeout elapses."
     }
@@ -186,6 +196,11 @@ impl Tool for SharedStateGetTool {
     fn name(&self) -> &str {
         crate::tool_names::SHARED_STATE_GET
     }
+
+    fn display_kind(&self) -> ToolDisplayKind {
+        ToolDisplayKind::Generic
+    }
+
     fn description(&self) -> &str {
         "Read a value from the cross-sandbox key/value store. Returns the value as a UTF-8 string, the version, and updated_at."
     }
@@ -237,6 +252,11 @@ impl Tool for SharedStateSetTool {
     fn name(&self) -> &str {
         crate::tool_names::SHARED_STATE_SET
     }
+
+    fn display_kind(&self) -> ToolDisplayKind {
+        ToolDisplayKind::Generic
+    }
+
     fn description(&self) -> &str {
         "Write a UTF-8 value to the cross-sandbox key/value store. Optional expected_version enables compare-and-swap."
     }
@@ -301,6 +321,11 @@ impl Tool for SandboxSnapshotTool {
     fn name(&self) -> &str {
         crate::tool_names::SANDBOX_SNAPSHOT
     }
+
+    fn display_kind(&self) -> ToolDisplayKind {
+        ToolDisplayKind::Generic
+    }
+
     fn description(&self) -> &str {
         "Take a snapshot of the current sandbox (filesystem + KV state) and return the snapshot id."
     }

@@ -401,7 +401,7 @@ mod tests {
             is_error,
             details: serde_json::Value::Null,
             presentation: cersei_tools::ToolPresentation::new(
-                cersei_tools::ToolDisplayKind::for_tool_name(name),
+                cersei_tools::ToolDisplayKind::Generic,
             ),
             duration: Duration::ZERO,
         }

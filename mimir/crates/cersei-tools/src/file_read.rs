@@ -13,6 +13,11 @@ impl Tool for FileReadTool {
     fn name(&self) -> &str {
         crate::tool_names::READ
     }
+
+    fn display_kind(&self) -> crate::ToolDisplayKind {
+        crate::ToolDisplayKind::FileOpen
+    }
+
     #[expect(
         clippy::unnecessary_literal_bound,
         reason = "Tool trait requires borrowed string descriptions"

@@ -24,6 +24,11 @@ impl Tool for RemoteTriggerTool {
     fn name(&self) -> &str {
         crate::tool_names::REMOTE_TRIGGER
     }
+
+    fn display_kind(&self) -> ToolDisplayKind {
+        ToolDisplayKind::Generic
+    }
+
     fn description(&self) -> &str {
         "Send an event to another session or agent."
     }

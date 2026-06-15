@@ -97,9 +97,7 @@ mod tests {
                 "exitCode": i32::from(is_error),
                 "timedOut": false,
             }),
-            presentation: cersei_tools::ToolPresentation::new(
-                cersei_tools::ToolDisplayKind::for_tool_name(cersei_tools::tool_names::BASH),
-            ),
+            presentation: cersei_tools::ToolPresentation::new(cersei_tools::ToolDisplayKind::Shell),
             duration: Duration::ZERO,
         }
     }

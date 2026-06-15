@@ -264,7 +264,7 @@ mod tests {
             id: "tool-1".to_string(),
             input: json!({ "file_path": "src/lib.rs" }),
             presentation: cersei::tools::ToolPresentation::new(
-                cersei::tools::ToolDisplayKind::for_tool_name("Read"),
+                cersei::tools::ToolDisplayKind::FileOpen,
             ),
         }));
         recorder.record(&SessionEvent::Tool(cersei::events::ToolEvent::Finished {
@@ -274,7 +274,7 @@ mod tests {
             is_error: false,
             details: json!({ "duration_ms": 12 }),
             presentation: cersei::tools::ToolPresentation::new(
-                cersei::tools::ToolDisplayKind::for_tool_name("Read"),
+                cersei::tools::ToolDisplayKind::FileOpen,
             ),
             duration: Duration::from_millis(12),
         }));
@@ -291,7 +291,7 @@ mod tests {
                 "limit": 10
             }),
             presentation: cersei::tools::ToolPresentation::new(
-                cersei::tools::ToolDisplayKind::for_tool_name("search_text"),
+                cersei::tools::ToolDisplayKind::Codebase,
             ),
         }));
         recorder.record(&SessionEvent::Tool(cersei::events::ToolEvent::Finished {
@@ -310,7 +310,7 @@ mod tests {
                 "anchor_count": 0
             }),
             presentation: cersei::tools::ToolPresentation::new(
-                cersei::tools::ToolDisplayKind::for_tool_name("search_text"),
+                cersei::tools::ToolDisplayKind::Codebase,
             ),
             duration: Duration::from_millis(8),
         }));

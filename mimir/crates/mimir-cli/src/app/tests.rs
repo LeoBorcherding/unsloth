@@ -430,9 +430,7 @@ async fn raw_submit_plan_tool_end_does_not_save_or_open_actions() {
         result: "Plan submitted".to_string(),
         is_error: false,
         details: submitted_plan_details("Structured plan"),
-        presentation: cersei::tools::ToolPresentation::new(
-            cersei::tools::ToolDisplayKind::for_tool_name(cersei::tools::tool_names::SUBMIT_PLAN),
-        ),
+        presentation: cersei::tools::ToolPresentation::new(cersei::tools::ToolDisplayKind::Plan),
         duration: Duration::from_millis(25),
     })));
 
@@ -457,9 +455,7 @@ async fn plan_submitted_event_saves_and_ctrl_p_opens_during_streaming() {
         name: cersei::tools::tool_names::SUBMIT_PLAN.to_string(),
         id: "plan-1".to_string(),
         input: json!({}),
-        presentation: cersei::tools::ToolPresentation::new(
-            cersei::tools::ToolDisplayKind::for_tool_name(cersei::tools::tool_names::SUBMIT_PLAN),
-        ),
+        presentation: cersei::tools::ToolPresentation::new(cersei::tools::ToolDisplayKind::Plan),
     })));
     app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Finished {
         name: cersei::tools::tool_names::SUBMIT_PLAN.to_string(),
@@ -467,9 +463,7 @@ async fn plan_submitted_event_saves_and_ctrl_p_opens_during_streaming() {
         result: "Plan submitted".to_string(),
         is_error: false,
         details: submitted_plan_details("Structured plan"),
-        presentation: cersei::tools::ToolPresentation::new(
-            cersei::tools::ToolDisplayKind::for_tool_name(cersei::tools::tool_names::SUBMIT_PLAN),
-        ),
+        presentation: cersei::tools::ToolPresentation::new(cersei::tools::ToolDisplayKind::Plan),
         duration: Duration::from_millis(25),
     })));
     app.handle_agent_event(Some(SessionEvent::Plan(PlanEvent::Submitted {

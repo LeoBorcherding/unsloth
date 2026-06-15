@@ -23,6 +23,11 @@ impl Tool for ToolSearchTool {
     fn name(&self) -> &str {
         crate::tool_names::TOOL_SEARCH
     }
+
+    fn display_kind(&self) -> ToolDisplayKind {
+        ToolDisplayKind::FileContentSearch
+    }
+
     fn description(&self) -> &str {
         "Search for available tools by keyword. Returns matching tool names and descriptions."
     }

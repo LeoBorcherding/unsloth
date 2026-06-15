@@ -16,6 +16,11 @@ impl Tool for GlobTool {
     fn name(&self) -> &'static str {
         crate::tool_names::GLOB
     }
+
+    fn display_kind(&self) -> ToolDisplayKind {
+        ToolDisplayKind::FilePathSearch
+    }
+
     fn description(&self) -> &'static str {
         "Find files matching a glob pattern. Searches from the workspace by default; copy returned paths exactly for later file tools."
     }

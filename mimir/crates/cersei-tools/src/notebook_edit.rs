@@ -10,6 +10,11 @@ impl Tool for NotebookEditTool {
     fn name(&self) -> &str {
         crate::tool_names::NOTEBOOK_EDIT
     }
+
+    fn display_kind(&self) -> ToolDisplayKind {
+        ToolDisplayKind::FileChange
+    }
+
     fn description(&self) -> &str {
         "Edit a Jupyter notebook (.ipynb) cell by index. Can replace cell source or change cell type."
     }

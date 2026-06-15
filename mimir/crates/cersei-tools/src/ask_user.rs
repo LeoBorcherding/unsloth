@@ -10,6 +10,11 @@ impl Tool for AskUserQuestionTool {
     fn name(&self) -> &str {
         crate::tool_names::ASK_USER
     }
+
+    fn display_kind(&self) -> ToolDisplayKind {
+        ToolDisplayKind::Generic
+    }
+
     fn description(&self) -> &str {
         "Ask the user a question and wait for their response. Use when you need clarification or input."
     }

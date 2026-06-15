@@ -70,6 +70,11 @@ impl Tool for TodoWriteTool {
     fn name(&self) -> &str {
         crate::tool_names::TODO_WRITE
     }
+
+    fn display_kind(&self) -> crate::ToolDisplayKind {
+        crate::ToolDisplayKind::Todo
+    }
+
     #[allow(clippy::unnecessary_literal_bound)]
     fn description(&self) -> &str {
         r"Create and maintain a structured task list for the current session.

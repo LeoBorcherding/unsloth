@@ -246,6 +246,10 @@ mod tests {
             "TestRead"
         }
 
+        fn display_kind(&self) -> cersei_tools::ToolDisplayKind {
+            cersei_tools::ToolDisplayKind::Generic
+        }
+
         fn description(&self) -> &str {
             "read"
         }
@@ -269,6 +273,10 @@ mod tests {
             "TestWrite"
         }
 
+        fn display_kind(&self) -> cersei_tools::ToolDisplayKind {
+            cersei_tools::ToolDisplayKind::Generic
+        }
+
         fn description(&self) -> &str {
             "write"
         }
@@ -290,6 +298,10 @@ mod tests {
     impl Tool for TestPlanOnlyTool {
         fn name(&self) -> &str {
             "PlanOnlyRead"
+        }
+
+        fn display_kind(&self) -> cersei_tools::ToolDisplayKind {
+            cersei_tools::ToolDisplayKind::Generic
         }
 
         fn description(&self) -> &str {
@@ -339,7 +351,7 @@ mod tests {
             is_error,
             details: serde_json::Value::Null,
             presentation: cersei_tools::ToolPresentation::new(
-                cersei_tools::ToolDisplayKind::for_tool_name(name),
+                cersei_tools::ToolDisplayKind::Generic,
             ),
             duration: Duration::ZERO,
         }

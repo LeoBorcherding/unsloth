@@ -375,6 +375,10 @@ macro_rules! impl_codebase_tool {
                 $kind.name()
             }
 
+            fn display_kind(&self) -> crate::ToolDisplayKind {
+                crate::ToolDisplayKind::Codebase
+            }
+
             fn description(&self) -> &str {
                 $kind.description()
             }

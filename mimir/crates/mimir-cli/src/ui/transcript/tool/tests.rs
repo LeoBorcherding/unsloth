@@ -18,25 +18,39 @@ fn line_text(line: &Line<'_>) -> String {
         .collect()
 }
 
-fn tool(name: &str, summary: &str, output: Option<&str>) -> ToolCall {
+fn tool_with_kind(
+    name: &str,
+    display_kind: ToolDisplayKind,
+    summary: &str,
+    output: Option<&str>,
+) -> ToolCall {
     let input = if summary.is_empty() {
         serde_json::Value::Null
     } else {
         json!({ "command": summary })
     };
-    tool_with_input(name, input, output)
+    tool_with_input_kind(name, display_kind, input, output)
+}
+
+fn tool_with_input(name: &str, input: serde_json::Value, output: Option<&str>) -> ToolCall {
+    tool_with_input_kind(name, ToolDisplayKind::Generic, input, output)
 }
 
 #[expect(
     clippy::needless_pass_by_value,
     reason = "test helper accepts inline json! values for readable fixtures"
 )]
-fn tool_with_input(name: &str, input: serde_json::Value, output: Option<&str>) -> ToolCall {
+fn tool_with_input_kind(
+    name: &str,
+    display_kind: ToolDisplayKind,
+    input: serde_json::Value,
+    output: Option<&str>,
+) -> ToolCall {
     let mut tool = ToolCall::running(
         "tool-1",
         name,
         &input,
-        SdkToolPresentation::new(ToolDisplayKind::for_tool_name(name)),
+        SdkToolPresentation::new(display_kind),
     );
     tool.status = ToolStatus::Done;
     if let Some(output) = output {
@@ -52,7 +66,7 @@ fn no_match_tool(mut tool: ToolCall, display_kind: ToolDisplayKind) -> ToolCall 
 
 #[test]
 fn tool_status_block_uses_mimir_header_and_body() {
-    let mut tool = tool("Bash", "cargo test", Some("ok"));
+    let mut tool = tool_with_kind("Bash", ToolDisplayKind::Shell, "cargo test", Some("ok"));
     tool.duration_ms = Some(12);
 
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
@@ -68,8 +82,9 @@ fn tool_status_block_uses_mimir_header_and_body() {
 
 #[test]
 fn todowrite_output_uses_active_todo_summary() {
-    let tool = tool_with_input(
+    let tool = tool_with_input_kind(
         "TodoWrite",
+        ToolDisplayKind::Todo,
         json!({
             "todos": [
                 {
@@ -99,8 +114,9 @@ fn todowrite_output_uses_active_todo_summary() {
 
 #[test]
 fn todowrite_completed_output_is_compact() {
-    let tool = tool_with_input(
+    let tool = tool_with_input_kind(
         "TodoWrite",
+        ToolDisplayKind::Todo,
         json!({
             "todos": [
                 {
@@ -124,8 +140,9 @@ fn todowrite_completed_output_is_compact() {
 
 #[test]
 fn submit_plan_output_is_compact() {
-    let tool = tool_with_input(
+    let tool = tool_with_input_kind(
         "SubmitPlan",
+        ToolDisplayKind::Plan,
         json!({
             "name": "Structured plan",
             "proposal": [
@@ -152,8 +169,9 @@ fn submit_plan_output_is_compact() {
 
 #[test]
 fn failed_submit_plan_keeps_tool_name_and_error_output() {
-    let mut tool = tool_with_input(
+    let mut tool = tool_with_input_kind(
         "SubmitPlan",
+        ToolDisplayKind::Plan,
         json!({
             "name": "Structured plan",
             "proposal": [{"body": "Missing a title"}],
@@ -179,8 +197,9 @@ fn failed_submit_plan_keeps_tool_name_and_error_output() {
 
 #[test]
 fn read_output_uses_muted_line_gutter_and_highlighted_code() {
-    let tool = tool_with_input(
+    let tool = tool_with_input_kind(
         "Read",
+        ToolDisplayKind::FileOpen,
         json!({ "file_path": "src/lib.rs" }),
         Some("7  fn main() {}"),
     );
@@ -203,8 +222,9 @@ fn read_output_uses_muted_line_gutter_and_highlighted_code() {
 
 #[test]
 fn read_preview_shows_highlighted_snippet_and_total_range() {
-    let mut tool = tool_with_input(
+    let mut tool = tool_with_input_kind(
         "Read",
+        ToolDisplayKind::FileOpen,
         json!({ "file_path": "big-file.ts", "offset": 0, "limit": 700 }),
         Some("1  const x = 1;\n2  const y = 2;"),
     );
@@ -240,8 +260,9 @@ fn read_preview_shows_highlighted_snippet_and_total_range() {
 
 #[test]
 fn read_full_output_shows_model_visibility_notes() {
-    let mut tool = tool_with_input(
+    let mut tool = tool_with_input_kind(
         "Read",
+        ToolDisplayKind::FileOpen,
         json!({ "file_path": "big-file.ts", "offset": 0, "limit": 700 }),
         Some("1  const x = 1;"),
     );
@@ -275,7 +296,7 @@ fn read_full_output_shows_model_visibility_notes() {
 
 #[test]
 fn full_output_shows_model_compaction_note() {
-    let mut tool = tool("Bash", "run", Some("short"));
+    let mut tool = tool_with_kind("Bash", ToolDisplayKind::Shell, "run", Some("short"));
     tool.add_model_compaction(
         ToolResultCompaction::new(
             ToolResultCompactionStage::PreContextCap,
@@ -306,8 +327,9 @@ fn read_preview_shows_only_short_returned_snippet() {
         .map(|line| format!("{line}  const value{line} = {line};"))
         .collect::<Vec<_>>()
         .join("\n");
-    let tool = tool_with_input(
+    let tool = tool_with_input_kind(
         "Read",
+        ToolDisplayKind::FileOpen,
         json!({ "file_path": "src/lib.ts", "offset": 0, "limit": 20 }),
         Some(&output),
     );
@@ -328,8 +350,9 @@ fn read_preview_shows_only_short_returned_snippet() {
 
 #[test]
 fn read_lead_uses_offset_and_limit_range_when_output_has_no_numbers() {
-    let tool = tool_with_input(
+    let tool = tool_with_input_kind(
         "Read",
+        ToolDisplayKind::FileOpen,
         json!({
             "file_path": "pyproject.toml",
             "offset": 0,
@@ -349,8 +372,9 @@ fn read_lead_uses_offset_and_limit_range_when_output_has_no_numbers() {
 
 #[test]
 fn read_lead_uses_one_based_nonzero_offset_range() {
-    let tool = tool_with_input(
+    let tool = tool_with_input_kind(
         "Read",
+        ToolDisplayKind::FileOpen,
         json!({
             "file_path": "src/lib.rs",
             "offset": 10,
@@ -369,7 +393,12 @@ fn read_lead_uses_one_based_nonzero_offset_range() {
 
 #[test]
 fn read_lead_keeps_path_only_without_range_data() {
-    let tool = tool_with_input("Read", json!({ "file_path": "src/lib.rs" }), None);
+    let tool = tool_with_input_kind(
+        "Read",
+        ToolDisplayKind::FileOpen,
+        json!({ "file_path": "src/lib.rs" }),
+        None,
+    );
 
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
         .iter()
@@ -381,8 +410,9 @@ fn read_lead_keeps_path_only_without_range_data() {
 
 #[test]
 fn numbered_read_output_wraps_under_content_column() {
-    let tool = tool_with_input(
+    let tool = tool_with_input_kind(
         "Read",
+        ToolDisplayKind::FileOpen,
         json!({ "file_path": "src/lib.rs" }),
         Some("7  a very long line that wraps cleanly"),
     );
@@ -401,7 +431,12 @@ fn numbered_read_output_wraps_under_content_column() {
 fn edit_output_uses_diff_styles() {
     let diff =
         "The file src/main.rs has been updated.\n--- old\n+++ new\n@@ -1 +1 @@\n-removed\n+added";
-    let tool = tool_with_input("Edit", json!({ "file_path": "src/main.rs" }), Some(diff));
+    let tool = tool_with_input_kind(
+        "Edit",
+        ToolDisplayKind::FileChange,
+        json!({ "file_path": "src/main.rs" }),
+        Some(diff),
+    );
 
     let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
@@ -421,8 +456,9 @@ fn edit_output_uses_diff_styles() {
 
 #[test]
 fn apply_patch_renders_patch_argument_as_diff() {
-    let tool = tool_with_input(
+    let tool = tool_with_input_kind(
         "ApplyPatch",
+        ToolDisplayKind::FileChange,
         json!({
             "patch": "--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-old\n+new\n"
         }),
@@ -441,8 +477,9 @@ fn apply_patch_renders_patch_argument_as_diff() {
 
 #[test]
 fn apply_patch_lead_is_plural_for_multi_file_patch() {
-    let tool = tool_with_input(
+    let tool = tool_with_input_kind(
         "ApplyPatch",
+        ToolDisplayKind::FileChange,
         json!({
             "patch": "--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-old\n+new\n--- a/Cargo.toml\n+++ b/Cargo.toml\n@@ -1 +1 @@\n-old\n+new\n"
         }),
@@ -459,7 +496,12 @@ fn apply_patch_lead_is_plural_for_multi_file_patch() {
 
 #[test]
 fn plain_bash_output_does_not_use_diff_kind_for_plus_text() {
-    let tool = tool("Bash", "printf", Some("+ not a diff"));
+    let tool = tool_with_kind(
+        "Bash",
+        ToolDisplayKind::Shell,
+        "printf",
+        Some("+ not a diff"),
+    );
 
     let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
 
@@ -472,7 +514,7 @@ fn shell_preview_uses_tighter_line_cap() {
         .map(|index| format!("line-{index}"))
         .collect::<Vec<_>>()
         .join("\n");
-    let tool = tool("Bash", "ls -R", Some(&output));
+    let tool = tool_with_kind("Bash", ToolDisplayKind::Shell, "ls -R", Some(&output));
 
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
         .iter()
@@ -509,8 +551,9 @@ fn grep_no_matches_uses_no_matches_heading() {
 
 #[test]
 fn grep_no_matches_text_without_metadata_uses_normal_heading() {
-    let tool = tool_with_input(
+    let tool = tool_with_input_kind(
         "Grep",
+        ToolDisplayKind::FileContentSearch,
         json!({ "pattern": "auto dream" }),
         Some("No matches found."),
     );
@@ -606,7 +649,7 @@ fn shell_full_output_keeps_lines_beyond_preview_cap() {
         .map(|index| format!("line-{index}"))
         .collect::<Vec<_>>()
         .join("\n");
-    let tool = tool("Bash", "ls -R", Some(&output));
+    let tool = tool_with_kind("Bash", ToolDisplayKind::Shell, "ls -R", Some(&output));
 
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Full)
         .iter()
@@ -624,7 +667,12 @@ fn shell_full_output_keeps_lines_beyond_preview_cap() {
 #[test]
 fn content_search_header_describes_no_match_result() {
     let tool = no_match_tool(
-        tool("Grep", "auto dream", Some("No matches found.")),
+        tool_with_kind(
+            "Grep",
+            ToolDisplayKind::FileContentSearch,
+            "auto dream",
+            Some("No matches found."),
+        ),
         ToolDisplayKind::FileContentSearch,
     );
 
@@ -639,8 +687,9 @@ fn content_search_header_describes_no_match_result() {
 
 #[test]
 fn grep_search_lead_shows_path_and_glob_metadata() {
-    let tool = tool_with_input(
+    let tool = tool_with_input_kind(
         "Grep",
+        ToolDisplayKind::FileContentSearch,
         json!({
             "pattern": "AutoDream",
             "path": "crates",
@@ -680,12 +729,18 @@ fn glob_header_describes_pattern_matching() {
 
 #[test]
 fn web_tools_get_specific_titles() {
-    let fetch = tool_with_input(
+    let fetch = tool_with_input_kind(
         "WebFetch",
+        ToolDisplayKind::Web,
         json!({ "url": "https://example.com" }),
         Some("Example"),
     );
-    let search = tool_with_input("WebSearch", json!({ "query": "rust tui" }), Some("result"));
+    let search = tool_with_input_kind(
+        "WebSearch",
+        ToolDisplayKind::Web,
+        json!({ "query": "rust tui" }),
+        Some("result"),
+    );
 
     let fetch_rendered = tool_lines(&fetch, 80, ToolOutputMode::Preview)
         .iter()
@@ -702,23 +757,27 @@ fn web_tools_get_specific_titles() {
 
 #[test]
 fn codebase_tools_get_specific_titles() {
-    let find = tool_with_input(
+    let find = tool_with_input_kind(
         "find_code",
+        ToolDisplayKind::Codebase,
         json!({ "query": "provider routing" }),
         Some("find_code: query=\"provider routing\""),
     );
-    let open = tool_with_input(
+    let open = tool_with_input_kind(
         "open_symbol",
+        ToolDisplayKind::Codebase,
         json!({ "qualified_name": "crate::provider::Router" }),
         Some("open_symbol: Router [Struct] src/provider.rs:10-20"),
     );
-    let trace = tool_with_input(
+    let trace = tool_with_input_kind(
         "trace_symbol",
+        ToolDisplayKind::Codebase,
         json!({ "function_name": "build_agent" }),
         Some("trace_symbol: build_agent (calls, both)."),
     );
-    let search = tool_with_input(
+    let search = tool_with_input_kind(
         "search_text",
+        ToolDisplayKind::Codebase,
         json!({ "pattern": "connection refused" }),
         Some("search_text: pattern=\"connection refused\""),
     );
@@ -751,8 +810,9 @@ fn codebase_tools_get_specific_titles() {
 
 #[test]
 fn codebase_open_symbol_renders_source_without_fences() {
-    let tool = tool_with_input(
+    let tool = tool_with_input_kind(
         "open_symbol",
+        ToolDisplayKind::Codebase,
         json!({ "qualified_name": "project.src.widget.Widget" }),
         Some(
             "Opened symbol\nname: Widget\nkind: Function\nfile: /repo/src/widget.rs:10-11\nread: Read file_path=\"/repo/src/widget.rs\" offset=9 limit=2\nopen: open_symbol qualified_name=\"project.src.widget.Widget\"\nsource:\n  10 | pub fn widget() {}\n  11 | ",
@@ -784,8 +844,9 @@ fn codebase_open_symbol_renders_source_without_fences() {
 
 #[test]
 fn codebase_search_renders_semantic_rows() {
-    let tool = tool_with_input(
+    let tool = tool_with_input_kind(
         "find_code",
+        ToolDisplayKind::Codebase,
         json!({ "query": "widget builder" }),
         Some(
             "find_code results\nquery: \"widget builder\"\nmode: bm25\ntotal: 2\nshown: 1\n1.\nname: build_widget\nkind: Function\nfile: /repo/src/widget.rs:24-31\nread: Read file_path=\"/repo/src/widget.rs\" offset=23 limit=8\nopen: open_symbol qualified_name=\"project.src.widget.build_widget\"",
@@ -821,7 +882,12 @@ fn codebase_search_renders_semantic_rows() {
 
 #[test]
 fn truncated_tool_preview_gets_footer_line() {
-    let tool = tool("Bash", "", Some(&"x".repeat(PREVIEW_MAX_CHARS + 1)));
+    let tool = tool_with_kind(
+        "Bash",
+        ToolDisplayKind::Shell,
+        "",
+        Some(&"x".repeat(PREVIEW_MAX_CHARS + 1)),
+    );
 
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
         .iter()
@@ -837,7 +903,12 @@ fn truncated_tool_preview_gets_footer_line() {
 
 #[test]
 fn full_output_gets_clipped_footer_at_guardrail() {
-    let tool = tool("Bash", "", Some(&"x".repeat(FULL_MAX_CHARS + 1)));
+    let tool = tool_with_kind(
+        "Bash",
+        ToolDisplayKind::Shell,
+        "",
+        Some(&"x".repeat(FULL_MAX_CHARS + 1)),
+    );
 
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Full)
         .iter()

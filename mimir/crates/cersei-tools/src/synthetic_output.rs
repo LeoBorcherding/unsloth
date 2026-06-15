@@ -9,6 +9,11 @@ impl Tool for SyntheticOutputTool {
     fn name(&self) -> &str {
         crate::tool_names::SYNTHETIC_OUTPUT
     }
+
+    fn display_kind(&self) -> ToolDisplayKind {
+        ToolDisplayKind::Generic
+    }
+
     fn description(&self) -> &str {
         "Return structured JSON output for programmatic consumption. Used by coordinator mode and SDK integrations."
     }

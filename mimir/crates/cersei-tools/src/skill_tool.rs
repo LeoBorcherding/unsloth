@@ -50,6 +50,10 @@ impl Tool for SkillTool {
         crate::tool_names::SKILL
     }
 
+    fn display_kind(&self) -> ToolDisplayKind {
+        ToolDisplayKind::Generic
+    }
+
     fn description(&self) -> &str {
         "Load and execute a skill (prompt template). Use skill='list' to see available skills."
     }

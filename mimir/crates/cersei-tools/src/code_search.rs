@@ -387,6 +387,10 @@ impl Tool for CodeSearchTool {
         crate::tool_names::CODE_SEARCH
     }
 
+    fn display_kind(&self) -> crate::ToolDisplayKind {
+        crate::ToolDisplayKind::FileContentSearch
+    }
+
     fn description(&self) -> &str {
         "Semantic code search across the codebase. Use natural language queries about behavior, \
          patterns, or concepts. Returns relevant code snippets with file paths and line numbers. \

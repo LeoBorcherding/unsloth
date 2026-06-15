@@ -17,6 +17,11 @@ impl Tool for WebSearchTool {
     fn name(&self) -> &str {
         crate::tool_names::WEB_SEARCH
     }
+
+    fn display_kind(&self) -> ToolDisplayKind {
+        ToolDisplayKind::Web
+    }
+
     fn description(&self) -> &str {
         "Search the web and return relevant results. Requires CERSEI_SEARCH_API_KEY environment variable."
     }

@@ -10,6 +10,11 @@ impl Tool for SleepTool {
     fn name(&self) -> &str {
         crate::tool_names::SLEEP
     }
+
+    fn display_kind(&self) -> ToolDisplayKind {
+        ToolDisplayKind::Generic
+    }
+
     fn description(&self) -> &str {
         "Pause execution for the specified number of milliseconds."
     }

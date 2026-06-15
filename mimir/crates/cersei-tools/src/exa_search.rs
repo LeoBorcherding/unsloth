@@ -115,6 +115,10 @@ impl Tool for ExaSearchTool {
         crate::tool_names::EXA_SEARCH
     }
 
+    fn display_kind(&self) -> ToolDisplayKind {
+        ToolDisplayKind::Web
+    }
+
     fn description(&self) -> &str {
         "AI-powered web search using Exa (https://exa.ai). Returns structured results with \
          optional text content, highlights, and summaries. Requires EXA_API_KEY environment variable."

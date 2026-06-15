@@ -30,6 +30,11 @@ impl Tool for CronCreateTool {
     fn name(&self) -> &str {
         crate::tool_names::CRON_CREATE
     }
+
+    fn display_kind(&self) -> ToolDisplayKind {
+        ToolDisplayKind::Generic
+    }
+
     fn description(&self) -> &str {
         "Schedule a recurring or one-shot prompt to run on a cron schedule."
     }
@@ -90,6 +95,11 @@ impl Tool for CronListTool {
     fn name(&self) -> &str {
         crate::tool_names::CRON_LIST
     }
+
+    fn display_kind(&self) -> ToolDisplayKind {
+        ToolDisplayKind::Generic
+    }
+
     fn description(&self) -> &str {
         "List all scheduled cron jobs."
     }
@@ -131,6 +141,11 @@ impl Tool for CronDeleteTool {
     fn name(&self) -> &str {
         crate::tool_names::CRON_DELETE
     }
+
+    fn display_kind(&self) -> ToolDisplayKind {
+        ToolDisplayKind::Generic
+    }
+
     fn description(&self) -> &str {
         "Delete a scheduled cron job by ID."
     }

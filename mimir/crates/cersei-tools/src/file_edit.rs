@@ -11,6 +11,11 @@ impl Tool for FileEditTool {
     fn name(&self) -> &str {
         crate::tool_names::EDIT
     }
+
+    fn display_kind(&self) -> ToolDisplayKind {
+        ToolDisplayKind::FileChange
+    }
+
     fn description(&self) -> &str {
         "Perform exact string replacements in files."
     }

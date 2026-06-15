@@ -8,6 +8,7 @@
 //! ```
 
 use cersei::prelude::*;
+use cersei::tools::ToolDisplayKind;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -23,10 +24,15 @@ struct WordCountTool;
 
 #[async_trait]
 impl Tool for WordCountTool {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "word_count"
     }
-    fn description(&self) -> &str {
+
+    fn display_kind(&self) -> ToolDisplayKind {
+        ToolDisplayKind::Generic
+    }
+
+    fn description(&self) -> &'static str {
         "Count the number of words, lines, and characters in the given text."
     }
     fn permission_level(&self) -> PermissionLevel {
@@ -57,7 +63,7 @@ impl Tool for WordCountTool {
 
         let input: Input = match serde_json::from_value(input) {
             Ok(i) => i,
-            Err(e) => return ToolResult::error(format!("Invalid input: {}", e)),
+            Err(e) => return ToolResult::error(format!("Invalid input: {e}")),
         };
 
         let words = input.text.split_whitespace().count();
@@ -65,8 +71,7 @@ impl Tool for WordCountTool {
         let chars = input.text.chars().count();
 
         ToolResult::success(format!(
-            "Words: {}\nLines: {}\nCharacters: {}",
-            words, lines, chars
+            "Words: {words}\nLines: {lines}\nCharacters: {chars}"
         ))
     }
 }
@@ -78,10 +83,15 @@ struct KvLookupTool {
 
 #[async_trait]
 impl Tool for KvLookupTool {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "kv_lookup"
     }
-    fn description(&self) -> &str {
+
+    fn display_kind(&self) -> ToolDisplayKind {
+        ToolDisplayKind::Generic
+    }
+
+    fn description(&self) -> &'static str {
         "Look up a value by key from the key-value store. Returns the value or 'not found'."
     }
     fn permission_level(&self) -> PermissionLevel {
@@ -106,13 +116,13 @@ impl Tool for KvLookupTool {
 
         let input: Input = match serde_json::from_value(input) {
             Ok(i) => i,
-            Err(e) => return ToolResult::error(format!("Invalid input: {}", e)),
+            Err(e) => return ToolResult::error(format!("Invalid input: {e}")),
         };
 
         let store = self.store.lock();
         match store.get(&input.key) {
-            Some(value) => ToolResult::success(format!("{} = {}", input.key, value)),
-            None => ToolResult::success(format!("Key '{}' not found", input.key)),
+            Some(value) => ToolResult::success(format!("{key} = {value}", key = input.key)),
+            None => ToolResult::success(format!("Key '{key}' not found", key = input.key)),
         }
     }
 }

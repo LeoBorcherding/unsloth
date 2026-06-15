@@ -94,35 +94,6 @@ pub enum ToolDisplayKind {
     Codebase,
 }
 
-impl ToolDisplayKind {
-    /// Returns the built-in display kind for a tool name.
-    #[must_use]
-    pub fn for_tool_name(name: &str) -> Self {
-        match name {
-            crate::tool_names::BASH | crate::tool_names::POWERSHELL => Self::Shell,
-            crate::tool_names::READ => Self::FileOpen,
-            crate::tool_names::APPLY_PATCH
-            | crate::tool_names::EDIT
-            | crate::tool_names::WRITE
-            | crate::tool_names::NOTEBOOK_EDIT => Self::FileChange,
-            crate::tool_names::GREP
-            | crate::tool_names::CODE_SEARCH
-            | crate::tool_names::TOOL_SEARCH => Self::FileContentSearch,
-            crate::tool_names::GLOB => Self::FilePathSearch,
-            crate::tool_names::TODO_WRITE => Self::Todo,
-            crate::tool_names::SUBMIT_PLAN => Self::Plan,
-            crate::tool_names::WEB_SEARCH
-            | crate::tool_names::WEB_FETCH
-            | crate::tool_names::EXA_SEARCH => Self::Web,
-            crate::tool_names::CODEBASE_FIND_CODE
-            | crate::tool_names::CODEBASE_SEARCH_TEXT
-            | crate::tool_names::CODEBASE_OPEN_SYMBOL
-            | crate::tool_names::CODEBASE_TRACE_SYMBOL => Self::Codebase,
-            _ => Self::Generic,
-        }
-    }
-}
-
 /// Stable result state for transcript rendering.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -156,42 +127,5 @@ impl ToolPreviewPolicy {
     #[must_use]
     pub const fn is_auto(&self) -> bool {
         matches!(self, Self::Auto)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn built_in_tool_names_map_to_display_kinds() {
-        assert_eq!(
-            ToolDisplayKind::for_tool_name(crate::tool_names::BASH),
-            ToolDisplayKind::Shell
-        );
-        assert_eq!(
-            ToolDisplayKind::for_tool_name(crate::tool_names::READ),
-            ToolDisplayKind::FileOpen
-        );
-        assert_eq!(
-            ToolDisplayKind::for_tool_name(crate::tool_names::GREP),
-            ToolDisplayKind::FileContentSearch
-        );
-        assert_eq!(
-            ToolDisplayKind::for_tool_name(crate::tool_names::GLOB),
-            ToolDisplayKind::FilePathSearch
-        );
-        assert_eq!(
-            ToolDisplayKind::for_tool_name(crate::tool_names::SUBMIT_PLAN),
-            ToolDisplayKind::Plan
-        );
-        assert_eq!(
-            ToolDisplayKind::for_tool_name(crate::tool_names::CODEBASE_SEARCH_TEXT),
-            ToolDisplayKind::Codebase
-        );
-        assert_eq!(
-            ToolDisplayKind::for_tool_name("CustomInternal"),
-            ToolDisplayKind::Generic
-        );
     }
 }

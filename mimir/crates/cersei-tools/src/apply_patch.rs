@@ -12,6 +12,10 @@ impl Tool for ApplyPatchTool {
         crate::tool_names::APPLY_PATCH
     }
 
+    fn display_kind(&self) -> ToolDisplayKind {
+        ToolDisplayKind::FileChange
+    }
+
     fn description(&self) -> &str {
         "Apply a unified diff patch to one or more files. The patch should be in standard \
          unified diff format (as produced by `diff -u` or `git diff`). Supports creating \

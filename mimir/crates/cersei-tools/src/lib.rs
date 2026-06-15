@@ -63,9 +63,7 @@ pub trait Tool: Send + Sync {
     fn name(&self) -> &str;
 
     /// Mimir-facing display category for transcript rendering.
-    fn display_kind(&self) -> ToolDisplayKind {
-        ToolDisplayKind::for_tool_name(self.name())
-    }
+    fn display_kind(&self) -> ToolDisplayKind;
 
     /// Human-readable description shown to the model.
     fn description(&self) -> &str;

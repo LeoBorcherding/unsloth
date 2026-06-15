@@ -33,6 +33,10 @@ impl Tool for BashTool {
         crate::tool_names::BASH
     }
 
+    fn display_kind(&self) -> ToolDisplayKind {
+        ToolDisplayKind::Shell
+    }
+
     fn description(&self) -> &str {
         "Execute a bash command and return its output. The working directory persists between commands."
     }

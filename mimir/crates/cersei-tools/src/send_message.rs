@@ -29,6 +29,11 @@ impl Tool for SendMessageTool {
     fn name(&self) -> &str {
         crate::tool_names::SEND_MESSAGE
     }
+
+    fn display_kind(&self) -> ToolDisplayKind {
+        ToolDisplayKind::Generic
+    }
+
     fn description(&self) -> &str {
         "Send a message to another agent or session by ID."
     }

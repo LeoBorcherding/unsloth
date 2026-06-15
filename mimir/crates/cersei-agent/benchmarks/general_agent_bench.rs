@@ -334,6 +334,11 @@ impl Tool for EchoTool {
     fn name(&self) -> &str {
         "echo"
     }
+
+    fn display_kind(&self) -> cersei_tools::ToolDisplayKind {
+        cersei_tools::ToolDisplayKind::Generic
+    }
+
     fn description(&self) -> &str {
         "Return the input text unchanged."
     }

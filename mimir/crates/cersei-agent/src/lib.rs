@@ -811,6 +811,10 @@ impl Tool for McpToolAdapter {
         &self.definition.name
     }
 
+    fn display_kind(&self) -> cersei_tools::ToolDisplayKind {
+        cersei_tools::ToolDisplayKind::Generic
+    }
+
     fn description(&self) -> &str {
         &self.definition.description
     }

@@ -104,6 +104,10 @@ mod tests {
             "TestWrite"
         }
 
+        fn display_kind(&self) -> cersei_tools::ToolDisplayKind {
+            cersei_tools::ToolDisplayKind::Generic
+        }
+
         fn description(&self) -> &'static str {
             "Write test tool"
         }
@@ -125,6 +129,10 @@ mod tests {
     impl Tool for TestReadTool {
         fn name(&self) -> &'static str {
             "TestRead"
+        }
+
+        fn display_kind(&self) -> cersei_tools::ToolDisplayKind {
+            cersei_tools::ToolDisplayKind::Generic
         }
 
         fn description(&self) -> &'static str {

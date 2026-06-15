@@ -106,6 +106,10 @@ impl cersei_tools::Tool for UnavailableReadTool {
         "UnavailableRead"
     }
 
+    fn display_kind(&self) -> cersei_tools::ToolDisplayKind {
+        cersei_tools::ToolDisplayKind::FileOpen
+    }
+
     fn description(&self) -> &'static str {
         "Read-only test tool that is not configured."
     }
@@ -135,6 +139,10 @@ impl cersei_tools::Tool for UnavailableReadTool {
 impl cersei_tools::Tool for SlowTool {
     fn name(&self) -> &'static str {
         "SlowTool"
+    }
+
+    fn display_kind(&self) -> cersei_tools::ToolDisplayKind {
+        cersei_tools::ToolDisplayKind::Generic
     }
 
     fn description(&self) -> &'static str {

@@ -11,6 +11,11 @@ impl Tool for PowerShellTool {
     fn name(&self) -> &str {
         crate::tool_names::POWERSHELL
     }
+
+    fn display_kind(&self) -> ToolDisplayKind {
+        ToolDisplayKind::Shell
+    }
+
     fn description(&self) -> &str {
         "Execute a PowerShell command. Available on Windows; on macOS/Linux uses pwsh if installed."
     }

@@ -403,9 +403,8 @@ mod tests {
         reason = "test helper accepts inline json! values for readable fixtures"
     )]
     fn finished_tool(id: &str, name: &str, input: serde_json::Value, output: &str) -> ToolCall {
-        let presentation = cersei::tools::ToolPresentation::new(
-            cersei::tools::ToolDisplayKind::for_tool_name(name),
-        );
+        let presentation =
+            cersei::tools::ToolPresentation::new(cersei::tools::ToolDisplayKind::Generic);
         let mut tool = ToolCall::running(id, name, &input, presentation.clone());
         tool.finish(
             ToolStatus::Done,

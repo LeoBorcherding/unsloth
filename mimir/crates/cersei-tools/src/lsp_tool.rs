@@ -72,6 +72,10 @@ impl Tool for LspTool {
         crate::tool_names::LSP
     }
 
+    fn display_kind(&self) -> ToolDisplayKind {
+        ToolDisplayKind::Generic
+    }
+
     fn description(&self) -> &str {
         "Query a language server for code intelligence. Supports hover (type info), \
          definition (go-to-def), references (find usages), symbols (file outline), \

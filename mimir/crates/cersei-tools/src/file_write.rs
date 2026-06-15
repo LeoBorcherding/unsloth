@@ -11,6 +11,11 @@ impl Tool for FileWriteTool {
     fn name(&self) -> &str {
         crate::tool_names::WRITE
     }
+
+    fn display_kind(&self) -> ToolDisplayKind {
+        ToolDisplayKind::FileChange
+    }
+
     fn description(&self) -> &str {
         "Write content to a file, creating it if it doesn't exist."
     }

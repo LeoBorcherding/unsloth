@@ -191,6 +191,11 @@ impl Tool for TaskCreateTool {
     fn name(&self) -> &str {
         crate::tool_names::TASK_CREATE
     }
+
+    fn display_kind(&self) -> crate::ToolDisplayKind {
+        crate::ToolDisplayKind::Generic
+    }
+
     fn description(&self) -> &str {
         "Create a new task for tracking sub-agent work."
     }
@@ -244,6 +249,11 @@ impl Tool for TaskGetTool {
     fn name(&self) -> &str {
         crate::tool_names::TASK_GET
     }
+
+    fn display_kind(&self) -> crate::ToolDisplayKind {
+        crate::ToolDisplayKind::Generic
+    }
+
     fn description(&self) -> &str {
         "Get the status and output of a task by ID."
     }
@@ -297,6 +307,11 @@ impl Tool for TaskUpdateTool {
     fn name(&self) -> &str {
         crate::tool_names::TASK_UPDATE
     }
+
+    fn display_kind(&self) -> crate::ToolDisplayKind {
+        crate::ToolDisplayKind::Generic
+    }
+
     fn description(&self) -> &str {
         "Update a task's status and/or output."
     }
@@ -351,6 +366,11 @@ impl Tool for TaskListTool {
     fn name(&self) -> &str {
         crate::tool_names::TASK_LIST
     }
+
+    fn display_kind(&self) -> crate::ToolDisplayKind {
+        crate::ToolDisplayKind::Generic
+    }
+
     fn description(&self) -> &str {
         "List all tasks with their status."
     }
@@ -390,6 +410,11 @@ impl Tool for TaskStopTool {
     fn name(&self) -> &str {
         crate::tool_names::TASK_STOP
     }
+
+    fn display_kind(&self) -> crate::ToolDisplayKind {
+        crate::ToolDisplayKind::Generic
+    }
+
     fn description(&self) -> &str {
         "Stop/cancel a running task."
     }
@@ -437,6 +462,11 @@ impl Tool for TaskOutputTool {
     fn name(&self) -> &str {
         crate::tool_names::TASK_OUTPUT
     }
+
+    fn display_kind(&self) -> crate::ToolDisplayKind {
+        crate::ToolDisplayKind::Generic
+    }
+
     fn description(&self) -> &str {
         "Get the full output of a completed task."
     }
