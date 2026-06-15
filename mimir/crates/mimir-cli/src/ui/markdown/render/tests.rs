@@ -5,7 +5,10 @@ use crate::ui::theme;
 
 use super::{
     MarkdownCacheKey, cached_markdown,
-    mermaid::{COMPACT_FLOWCHART_GAPS, MAX_MERMAID_RENDER_WIDTH, render_width_for_terminal},
+    mermaid::{
+        COMPACT_FLOWCHART_GAPS, MAX_MERMAID_RENDER_WIDTH, TIGHT_MERMAID_RENDER_WIDTH,
+        render_width_for_terminal, tight_render_width,
+    },
     render_markdown,
 };
 
@@ -14,6 +17,14 @@ fn line_text(line: &Line<'_>) -> String {
         .iter()
         .map(|span| span.content.as_ref())
         .collect()
+}
+
+fn max_rendered_line_width(rendered: &str) -> usize {
+    rendered
+        .lines()
+        .map(|line| line.chars().count())
+        .max()
+        .unwrap_or_default()
 }
 
 #[test]
@@ -299,9 +310,75 @@ fn mermaid_fences_use_compact_flowchart_spacing() {
 }
 
 #[test]
+fn wide_mermaid_fences_use_tight_native_fallback_when_narrower() {
+    let source = r#"flowchart LR
+    User([End User]) --> CDN[CDN / Edge Cache]
+    CDN --> LB[Load Balancer]
+
+    subgraph Core["Core Services"]
+        LB --> Auth[Auth Service]
+        LB --> API[API Gateway]
+        Auth --> API
+    end
+
+    API --> Orders[Orders Service]
+    API --> Catalog[Catalog Service]
+    API --> Cart[Cart Service]
+
+    Orders --> DB1[(Orders DB)]
+    Catalog --> DB2[(Catalog DB)]
+    Catalog --> Cache[(Redis Cache)]
+    Cart --> Cache
+
+    Orders -->|publish| MQ{{Event Bus}}
+    MQ --> Notify[Notification Service]
+    MQ --> Analytics[Analytics Service]
+    MQ --> Search[Search Indexer]
+
+    Notify --> Email[Email Provider]
+    Notify --> Push[Push Provider]
+
+    Search --> SearchDB[(Search Index)]
+
+    Analytics --> Warehouse[(Data Warehouse)]
+
+    User -.->|track events| Analytics
+    User -->|view results| Search"#;
+    let lines = render_markdown(&format!("```mermaid\n{source}\n```"), 240);
+    let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+    let body = rendered[1..rendered.len() - 1].join("\n");
+    let default = mermaid_text::render_with_options(
+        source,
+        &mermaid_text::RenderOptions {
+            max_width: Some(MAX_MERMAID_RENDER_WIDTH),
+            ..mermaid_text::RenderOptions::default()
+        },
+    )
+    .expect("default mermaid should render");
+    let tight_native = mermaid_text::render_with_options(
+        source,
+        &mermaid_text::RenderOptions {
+            max_width: Some(TIGHT_MERMAID_RENDER_WIDTH),
+            backend: mermaid_text::layout::LayoutBackend::Native,
+            ..mermaid_text::RenderOptions::default()
+        },
+    )
+    .expect("native mermaid should render");
+
+    assert_eq!(body, tight_native.trim_end_matches('\n'));
+    assert!(max_rendered_line_width(&body) < max_rendered_line_width(&default));
+}
+
+#[test]
 fn mermaid_render_width_is_capped_for_large_terminals() {
     assert_eq!(render_width_for_terminal(80), 80);
     assert_eq!(render_width_for_terminal(240), MAX_MERMAID_RENDER_WIDTH);
+}
+
+#[test]
+fn tight_mermaid_render_width_does_not_exceed_terminal_width() {
+    assert_eq!(tight_render_width(240), TIGHT_MERMAID_RENDER_WIDTH);
+    assert_eq!(tight_render_width(40), 40);
 }
 
 #[test]
