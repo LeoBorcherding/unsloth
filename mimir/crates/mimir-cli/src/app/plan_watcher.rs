@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
 
+use notify::EventKind;
+use notify::event::{AccessKind, AccessMode};
 use notify::{RecursiveMode, Watcher};
 use tokio::sync::mpsc;
 
@@ -89,6 +91,10 @@ fn send_app_event(sender: &mpsc::UnboundedSender<Event>, app_event: AppEvent) {
 }
 
 fn event_touches_path(event: &notify::Event, target: &Path) -> bool {
+    if !is_plan_artifact_change(event.kind) {
+        return false;
+    }
+
     event.paths.iter().any(|path| {
         path == target
             || path
@@ -97,8 +103,21 @@ fn event_touches_path(event: &notify::Event, target: &Path) -> bool {
     })
 }
 
+fn is_plan_artifact_change(kind: EventKind) -> bool {
+    matches!(
+        kind,
+        EventKind::Any
+            | EventKind::Other
+            | EventKind::Create(_)
+            | EventKind::Modify(_)
+            | EventKind::Remove(_)
+            | EventKind::Access(AccessKind::Close(AccessMode::Write))
+    )
+}
+
 #[cfg(test)]
 mod tests {
+    use notify::event::{CreateKind, DataChange, ModifyKind, RemoveKind};
     use notify::{Event, EventKind};
 
     use super::*;
@@ -115,5 +134,36 @@ mod tests {
         assert!(event_touches_path(&exact, &target));
         assert!(event_touches_path(&renamed, &target));
         assert!(!event_touches_path(&replacement, &target));
+    }
+
+    #[test]
+    fn ignores_plan_file_read_access_events() {
+        let target = PathBuf::from("/tmp/plan.md");
+        let opened_for_read = Event::new(EventKind::Access(AccessKind::Open(AccessMode::Read)))
+            .add_path(target.clone());
+        let read = Event::new(EventKind::Access(AccessKind::Read)).add_path(target.clone());
+        let closed_after_read = Event::new(EventKind::Access(AccessKind::Close(AccessMode::Read)))
+            .add_path(target.clone());
+
+        assert!(!event_touches_path(&opened_for_read, &target));
+        assert!(!event_touches_path(&read, &target));
+        assert!(!event_touches_path(&closed_after_read, &target));
+    }
+
+    #[test]
+    fn accepts_plan_file_content_change_events() {
+        let target = PathBuf::from("/tmp/plan.md");
+        let created = Event::new(EventKind::Create(CreateKind::File)).add_path(target.clone());
+        let modified = Event::new(EventKind::Modify(ModifyKind::Data(DataChange::Content)))
+            .add_path(target.clone());
+        let removed = Event::new(EventKind::Remove(RemoveKind::File)).add_path(target.clone());
+        let closed_after_write =
+            Event::new(EventKind::Access(AccessKind::Close(AccessMode::Write)))
+                .add_path(target.clone());
+
+        assert!(event_touches_path(&created, &target));
+        assert!(event_touches_path(&modified, &target));
+        assert!(event_touches_path(&removed, &target));
+        assert!(event_touches_path(&closed_after_write, &target));
     }
 }
