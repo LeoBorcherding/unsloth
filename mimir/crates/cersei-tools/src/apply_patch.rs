@@ -2,9 +2,12 @@
 
 use super::*;
 use serde::Deserialize;
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 pub struct ApplyPatchTool;
+
+const FILE_CHANGE_CONTEXT_LINES: usize = 3;
 
 #[async_trait]
 impl Tool for ApplyPatchTool {
@@ -91,21 +94,23 @@ impl Tool for ApplyPatchTool {
             Err(e) => return ToolResult::error(format!("Invalid input: {e}")),
         };
 
+        let targets = patch_target_paths(&input.patch, &ctx.working_dir);
+        let before = match capture_patch_before(&targets) {
+            Ok(before) => before,
+            Err(e) => return ToolResult::error(format!("Failed to apply patch: {e}")),
+        };
+
         match apply_unified_patch(&input.patch, &ctx.working_dir) {
             Ok(files) => {
-                if files.is_empty() {
-                    ToolResult::success("Patch applied (no files changed).")
-                } else {
-                    ToolResult::success(format!(
-                        "Patch applied to {} file(s):\n{}",
-                        files.len(),
-                        files
-                            .iter()
-                            .map(|f| format!("  {}", f.display()))
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                    ))
-                }
+                let profile =
+                    match file_change_profile_from_paths(&files, &before, &ctx.working_dir) {
+                        Ok(profile) => profile,
+                        Err(e) => {
+                            return ToolResult::error(format!("Failed to summarize patch: {e}"));
+                        }
+                    };
+                ToolResult::success(patch_success_content(&profile))
+                    .with_output_profile(ToolOutputProfile::FileChange(profile))
             }
             Err(e) => ToolResult::error(format!("Failed to apply patch: {e}")),
         }
@@ -160,6 +165,91 @@ fn resolve_patch_path(path: &str, working_dir: &std::path::Path) -> PathBuf {
     } else {
         working_dir.join(path)
     }
+}
+
+fn capture_patch_before(
+    paths: &[PathBuf],
+) -> std::result::Result<HashMap<PathBuf, Option<String>>, String> {
+    let mut before = HashMap::new();
+    for path in paths {
+        let content = if path.exists() {
+            Some(
+                std::fs::read_to_string(path)
+                    .map_err(|e| format!("Cannot read {} before patch: {e}", path.display()))?,
+            )
+        } else {
+            None
+        };
+        before.insert(path.clone(), content);
+    }
+    Ok(before)
+}
+
+fn file_change_profile_from_paths(
+    paths: &[PathBuf],
+    before: &HashMap<PathBuf, Option<String>>,
+    working_dir: &Path,
+) -> std::result::Result<FileChangeProfile, String> {
+    let mut files = Vec::new();
+    for path in paths {
+        let old = before.get(path).and_then(|content| content.as_deref());
+        let new = if path.exists() {
+            Some(
+                std::fs::read_to_string(path)
+                    .map_err(|e| format!("Cannot read {} after patch: {e}", path.display()))?,
+            )
+        } else {
+            None
+        };
+        let status = match (old, new.as_deref()) {
+            (None, Some(_)) => FileChangeStatus::Created,
+            (Some(_), None) => FileChangeStatus::Deleted,
+            (Some(_), Some(_)) => FileChangeStatus::Updated,
+            (None, None) => continue,
+        };
+        files.push(FileChangeFile::from_text_diff(
+            display_patch_path(path, working_dir),
+            status,
+            old.unwrap_or_default(),
+            new.as_deref().unwrap_or_default(),
+            None,
+            FILE_CHANGE_CONTEXT_LINES,
+        ));
+    }
+
+    Ok(FileChangeProfile { files })
+}
+
+fn display_patch_path(path: &Path, working_dir: &Path) -> String {
+    path.strip_prefix(working_dir)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+fn patch_success_content(profile: &FileChangeProfile) -> String {
+    if profile.files.is_empty() {
+        return "Patch applied (no files changed).".to_string();
+    }
+
+    let additions: u64 = profile.files.iter().map(|file| file.additions).sum();
+    let deletions: u64 = profile.files.iter().map(|file| file.deletions).sum();
+    let paths = profile
+        .files
+        .iter()
+        .map(|file| file.path.as_str())
+        .take(5)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let suffix = if profile.files.len() > 5 { ", ..." } else { "" };
+    format!(
+        "Patch applied to {} file(s): {}{} (+{} -{}).",
+        profile.files.len(),
+        paths,
+        suffix,
+        additions,
+        deletions
+    )
 }
 
 /// Apply a unified diff patch. Returns list of modified files.
@@ -219,24 +309,24 @@ fn apply_unified_patch(
             continue;
         }
 
-        if line.starts_with("@@ ") {
-            if let Some(hunk) = parse_hunk_header(line) {
-                let mut hunk_lines = Vec::new();
+        if line.starts_with("@@ ")
+            && let Some(hunk) = parse_hunk_header(line)
+        {
+            let mut hunk_lines = Vec::new();
+            i += 1;
+            while i < lines.len()
+                && !lines[i].starts_with("@@ ")
+                && !lines[i].starts_with("--- ")
+                && !lines[i].starts_with("diff ")
+            {
+                hunk_lines.push(lines[i].to_string());
                 i += 1;
-                while i < lines.len()
-                    && !lines[i].starts_with("@@ ")
-                    && !lines[i].starts_with("--- ")
-                    && !lines[i].starts_with("diff ")
-                {
-                    hunk_lines.push(lines[i].to_string());
-                    i += 1;
-                }
-                hunks.push(Hunk {
-                    old_start: hunk.0,
-                    lines: hunk_lines,
-                });
-                continue;
             }
+            hunks.push(Hunk {
+                old_start: hunk.0,
+                lines: hunk_lines,
+            });
+            continue;
         }
 
         i += 1;
@@ -354,5 +444,42 @@ mod tests {
         );
 
         assert_eq!(paths, vec![working_dir.join("src/old.rs")]);
+    }
+
+    #[tokio::test]
+    async fn apply_patch_success_emits_file_change_profile() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let path = temp.path().join("README.md");
+        std::fs::write(&path, "old\n").expect("fixture should be written");
+        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
+
+        let result = ApplyPatchTool
+            .execute(
+                serde_json::json!({
+                    "patch": "--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-old\n+new\n"
+                }),
+                &ctx,
+            )
+            .await;
+
+        assert!(!result.is_error);
+        assert!(result.content.contains("Patch applied to 1 file(s)"));
+        let ToolOutputProfile::FileChange(profile) = result.output_profile else {
+            panic!("apply patch should emit file-change profile");
+        };
+        let file = profile
+            .files
+            .first()
+            .expect("changed file should be present");
+        assert_eq!(file.path, "README.md");
+        assert_eq!(file.status, FileChangeStatus::Updated);
+        assert_eq!(file.additions, 1);
+        assert_eq!(file.deletions, 1);
+        assert!(
+            file.hunks
+                .iter()
+                .flat_map(|hunk| &hunk.lines)
+                .any(|line| line.kind == FileChangeLineKind::Added && line.content.contains("new"))
+        );
     }
 }

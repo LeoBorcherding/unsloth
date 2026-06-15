@@ -6,6 +6,8 @@ use serde::Deserialize;
 
 pub struct FileEditTool;
 
+const FILE_CHANGE_CONTEXT_LINES: usize = 3;
+
 #[async_trait]
 impl Tool for FileEditTool {
     fn name(&self) -> &str {
@@ -119,7 +121,6 @@ impl Tool for FileEditTool {
         .await
         {
             Ok(result) => {
-                // Generate a compact inline diff
                 let after_content = match tokio::fs::read_to_string(&path).await {
                     Ok(content) => content,
                     Err(e) => {
@@ -133,24 +134,22 @@ impl Tool for FileEditTool {
                         ));
                     }
                 };
-                let diff =
-                    crate::tool_primitives::diff::unified_diff(&before_content, &after_content, 2);
+                let replacements = u64::try_from(result.replacements_made).unwrap_or(u64::MAX);
+                let file = FileChangeFile::from_text_diff(
+                    input.file_path.clone(),
+                    FileChangeStatus::Updated,
+                    &before_content,
+                    &after_content,
+                    Some(replacements),
+                    FILE_CHANGE_CONTEXT_LINES,
+                );
+                let content = format!(
+                    "Edited {}: {} replacement(s), +{} -{}.",
+                    input.file_path, replacements, file.additions, file.deletions
+                );
 
-                // Include diff in result (truncated for large changes)
-                let diff_preview = if diff.lines().count() > 30 {
-                    let truncated: String = diff.lines().take(25).collect::<Vec<_>>().join("\n");
-                    format!(
-                        "{}\n... ({} more lines)",
-                        truncated,
-                        diff.lines().count() - 25
-                    )
-                } else {
-                    diff
-                };
-
-                ToolResult::success(format!(
-                    "The file {} has been updated. {} replacement(s) made.\n{}",
-                    input.file_path, result.replacements_made, diff_preview
+                ToolResult::success(content).with_output_profile(ToolOutputProfile::FileChange(
+                    FileChangeProfile::single(file),
                 ))
             }
             Err(pfs::EditError::NotFound) => ToolResult::error(format!(
@@ -200,5 +199,47 @@ mod tests {
         );
         assert!(result.content.contains("Resolved path:"));
         assert!(result.content.contains("copy the exact returned path"));
+    }
+
+    #[tokio::test]
+    async fn edit_success_emits_file_change_profile() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let path = temp.path().join("sample.txt");
+        tokio::fs::write(&path, "old\nsame\n")
+            .await
+            .expect("fixture should be written");
+        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
+
+        let result = FileEditTool
+            .execute(
+                serde_json::json!({
+                    "file_path": "sample.txt",
+                    "old_string": "old",
+                    "new_string": "new"
+                }),
+                &ctx,
+            )
+            .await;
+
+        assert!(!result.is_error);
+        assert!(result.content.contains("Edited sample.txt"));
+        let ToolOutputProfile::FileChange(profile) = result.output_profile else {
+            panic!("edit should emit file-change profile");
+        };
+        let file = profile
+            .files
+            .first()
+            .expect("changed file should be present");
+        assert_eq!(file.path, "sample.txt");
+        assert_eq!(file.status, FileChangeStatus::Updated);
+        assert_eq!(file.additions, 1);
+        assert_eq!(file.deletions, 1);
+        assert_eq!(file.replacements, Some(1));
+        assert!(
+            file.hunks
+                .iter()
+                .flat_map(|hunk| &hunk.lines)
+                .any(|line| line.kind == FileChangeLineKind::Added && line.content.contains("new"))
+        );
     }
 }

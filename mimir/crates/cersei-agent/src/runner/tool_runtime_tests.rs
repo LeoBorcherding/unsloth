@@ -239,9 +239,30 @@ mod tests {
             &mut repeated_first_path,
         );
 
-        assert!(first_path.content.contains("failed 1 time(s)"));
-        assert!(second_path.content.contains("failed 1 time(s)"));
-        assert!(repeated_first_path.content.contains("failed 2 time(s)"));
+        assert_eq!(first_path.content, "File not found: src/missing.rs");
+        assert_eq!(second_path.content, "File not found: src/other.rs");
+        assert_eq!(
+            repeated_first_path.content,
+            "File not found: src/missing.rs"
+        );
+        assert!(
+            first_path
+                .model_guidance
+                .as_deref()
+                .is_some_and(|guidance| guidance.contains("failed 1 time(s)"))
+        );
+        assert!(
+            second_path
+                .model_guidance
+                .as_deref()
+                .is_some_and(|guidance| guidance.contains("failed 1 time(s)"))
+        );
+        assert!(
+            repeated_first_path
+                .model_guidance
+                .as_deref()
+                .is_some_and(|guidance| guidance.contains("failed 2 time(s)"))
+        );
     }
 
     #[test]
@@ -271,12 +292,23 @@ mod tests {
             &mut policy_error,
         );
 
-        assert!(contract_error.content.contains("rejected the arguments"));
+        assert_eq!(contract_error.content, "path is invalid");
+        assert!(
+            contract_error
+                .model_guidance
+                .as_deref()
+                .is_some_and(|guidance| guidance.contains("rejected the call contract"))
+        );
         assert!(!contract_error.content.contains("failed 1 time(s)"));
+        assert_eq!(
+            policy_error.content,
+            "Tool 'Bash' is not visible in Plan mode"
+        );
         assert!(
             policy_error
-                .content
-                .contains("unavailable in the current mode")
+                .model_guidance
+                .as_deref()
+                .is_some_and(|guidance| guidance.contains("unavailable in the current mode"))
         );
         assert!(!policy_error.content.contains("attempts remaining"));
 
@@ -287,7 +319,13 @@ mod tests {
             &json!({ "query": "x", "path": [] }),
             &mut retryable,
         );
-        assert!(retryable.content.contains("failed 1 time(s)"));
+        assert_eq!(retryable.content, "temporary failure");
+        assert!(
+            retryable
+                .model_guidance
+                .as_deref()
+                .is_some_and(|guidance| guidance.contains("failed 1 time(s)"))
+        );
     }
 
     #[test]
@@ -360,7 +398,22 @@ mod tests {
 
         assert_eq!(results.len(), 1);
         assert!(results[0].3.is_error);
-        assert!(results[0].3.content.contains("You must Read"));
+        assert_eq!(results[0].3.content, "Read src/lib.rs before editing it.");
+        assert_eq!(
+            results[0]
+                .3
+                .presentation
+                .as_ref()
+                .and_then(|presentation| { presentation.labels.error.as_deref() }),
+            Some("Edit needs a read first")
+        );
+        assert!(
+            results[0]
+                .3
+                .model_guidance
+                .as_deref()
+                .is_some_and(|guidance| guidance.contains("Call Read on `src/lib.rs`"))
+        );
         assert!(matches!(
             results[0].3.retry_policy,
             ToolRetryPolicy::ContractRejected
@@ -419,7 +472,14 @@ mod tests {
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].2, modified_input);
         assert!(results[0].3.is_error);
-        assert!(results[0].3.content.contains("You must Read"));
+        assert_eq!(results[0].3.content, "Read src/lib.rs before editing it.");
+        assert!(
+            results[0]
+                .3
+                .model_guidance
+                .as_deref()
+                .is_some_and(|guidance| guidance.contains("Call Read on `src/lib.rs`"))
+        );
         assert_eq!(
             std::fs::read_to_string(&file).expect("fixture should still be readable"),
             "fn main() {}\n"

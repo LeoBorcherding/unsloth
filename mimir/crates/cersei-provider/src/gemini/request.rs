@@ -1,7 +1,7 @@
 //! Gemini request construction helpers.
 
 use crate::CompletionRequest;
-use cersei_types::{ContentBlock, Message, MessageContent, ToolResultContent};
+use cersei_types::{ContentBlock, Message, MessageContent};
 use std::collections::HashMap;
 
 pub(crate) fn build_body(request: &CompletionRequest) -> serde_json::Value {
@@ -24,7 +24,7 @@ pub(crate) fn build_body(request: &CompletionRequest) -> serde_json::Value {
                         "functionResponse": {
                             "name": func_name,
                             "response": {
-                                "content": tool_result_content_text(&tool_result.content),
+                                "content": tool_result.model_content_text(),
                             },
                         },
                     }],
@@ -177,21 +177,4 @@ fn function_call_part(
         );
     }
     serde_json::Value::Object(part_obj)
-}
-
-fn tool_result_content_text(content: &ToolResultContent) -> String {
-    match content {
-        ToolResultContent::Text(text) => text.clone(),
-        ToolResultContent::Blocks(blocks) => blocks
-            .iter()
-            .filter_map(|block| {
-                if let ContentBlock::Text { text } = block {
-                    Some(text.as_str())
-                } else {
-                    None
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
-    }
 }

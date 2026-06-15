@@ -1,5 +1,5 @@
 use cersei::tools::todo_write::TodoStatus;
-use cersei::tools::{ToolDisplayKind, ToolPreviewPolicy};
+use cersei::tools::{ToolDisplayKind, ToolOutputProfile, ToolPreviewPolicy};
 
 use crate::state::{ToolCall, ToolStatus};
 
@@ -72,6 +72,14 @@ fn source_text(tool: &ToolCall, kind: ToolDisplayKind) -> String {
     }
 
     let output = tool.output_full().unwrap_or_default();
+    if kind == ToolDisplayKind::FileChange
+        && matches!(
+            tool.output_profile.as_ref(),
+            Some(ToolOutputProfile::FileChange(_))
+        )
+    {
+        return output.to_string();
+    }
     if kind == ToolDisplayKind::FileChange
         && let Some(patch) = tool.input.patch.as_deref()
     {

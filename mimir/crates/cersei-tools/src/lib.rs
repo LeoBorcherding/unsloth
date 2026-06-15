@@ -43,7 +43,7 @@ pub mod worktree;
 
 use async_trait::async_trait;
 use cersei_mcp::McpManager;
-use cersei_types::{PlanProposal, ToolDefinition};
+use cersei_types::{PlanProposal, TOOL_RESULT_MODEL_GUIDANCE_KEY, ToolDefinition};
 use permissions::PermissionTarget;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -279,7 +279,127 @@ pub struct RetrievalProfile {
     pub anchors: Vec<RetrievalAnchor>,
 }
 
-/// Typed compaction profile for a tool result.
+/// Structured summary of file changes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct FileChangeProfile {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<FileChangeFile>,
+}
+
+impl FileChangeProfile {
+    /// Creates a profile for one changed file.
+    #[must_use]
+    pub fn single(file: FileChangeFile) -> Self {
+        Self { files: vec![file] }
+    }
+}
+
+/// Structured summary of one changed file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileChangeFile {
+    pub path: String,
+    pub status: FileChangeStatus,
+    pub additions: u64,
+    pub deletions: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replacements: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hunks: Vec<FileChangeHunk>,
+}
+
+impl FileChangeFile {
+    /// Builds a file-change summary from old and new text.
+    #[must_use]
+    pub fn from_text_diff(
+        path: impl Into<String>,
+        status: FileChangeStatus,
+        old: &str,
+        new: &str,
+        replacements: Option<u64>,
+        context_lines: usize,
+    ) -> Self {
+        let hunks = crate::tool_primitives::diff::hunked_line_diff(old, new, context_lines)
+            .into_iter()
+            .map(|lines| FileChangeHunk {
+                lines: lines.into_iter().map(FileChangeLine::from).collect(),
+            })
+            .collect::<Vec<_>>();
+        let additions = hunks
+            .iter()
+            .flat_map(|hunk| &hunk.lines)
+            .filter(|line| line.kind == FileChangeLineKind::Added)
+            .count();
+        let deletions = hunks
+            .iter()
+            .flat_map(|hunk| &hunk.lines)
+            .filter(|line| line.kind == FileChangeLineKind::Removed)
+            .count();
+
+        Self {
+            path: path.into(),
+            status,
+            additions: u64::try_from(additions).unwrap_or(u64::MAX),
+            deletions: u64::try_from(deletions).unwrap_or(u64::MAX),
+            replacements,
+            hunks,
+        }
+    }
+}
+
+/// Final state of a changed file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileChangeStatus {
+    Created,
+    Updated,
+    Deleted,
+}
+
+/// Structured hunk in a file change.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct FileChangeHunk {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lines: Vec<FileChangeLine>,
+}
+
+/// One line in a file-change hunk.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileChangeLine {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old_line: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub new_line: Option<u64>,
+    pub kind: FileChangeLineKind,
+    pub content: String,
+}
+
+impl From<crate::tool_primitives::diff::DiffLine> for FileChangeLine {
+    fn from(line: crate::tool_primitives::diff::DiffLine) -> Self {
+        let kind = match line.tag {
+            crate::tool_primitives::diff::ChangeTag::Added => FileChangeLineKind::Added,
+            crate::tool_primitives::diff::ChangeTag::Removed => FileChangeLineKind::Removed,
+            crate::tool_primitives::diff::ChangeTag::Unchanged => FileChangeLineKind::Context,
+        };
+
+        Self {
+            old_line: line.old_line_u64(),
+            new_line: line.new_line_u64(),
+            kind,
+            content: line.content,
+        }
+    }
+}
+
+/// Kind of line in a file-change hunk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileChangeLineKind {
+    Context,
+    Added,
+    Removed,
+}
+
+/// Typed output profile for a tool result.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(tag = "profile", rename_all = "snake_case")]
 pub enum ToolOutputProfile {
@@ -300,6 +420,7 @@ pub enum ToolOutputProfile {
         #[serde(skip_serializing_if = "Option::is_none")]
         requested_limit: Option<u64>,
     },
+    FileChange(FileChangeProfile),
     Retrieval(RetrievalProfile),
 }
 
@@ -344,6 +465,7 @@ impl ToolOutputProfile {
                 end_line,
                 ..
             } => Some(compact_file_read(path, *start_line, *end_line)),
+            Self::FileChange(profile) => Some(compact_file_change(profile)),
             Self::Retrieval(profile) => Some(compact_retrieval(tool_name, profile, max_anchors)),
         }
     }
@@ -354,6 +476,7 @@ impl ToolOutputProfile {
         match self {
             Self::Generic => "generic",
             Self::FileRead { .. } => "file_read",
+            Self::FileChange(_) => "file_change",
             Self::Retrieval(_) => "retrieval",
         }
     }
@@ -371,6 +494,26 @@ fn compact_file_read(path: &str, start_line: Option<u64>, end_line: Option<u64>)
     .unwrap_or_else(|| path.to_string());
     format!(
         "Read compacted: {anchor}.\nRecovery: use Read with this file path/range if the contents are needed again."
+    )
+}
+
+fn compact_file_change(profile: &FileChangeProfile) -> String {
+    let changed = profile.files.len();
+    let paths = profile
+        .files
+        .iter()
+        .map(|file| file.path.as_str())
+        .take(5)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let suffix = if changed > 5 { ", ..." } else { "" };
+    let target = if paths.is_empty() {
+        "no file paths".to_string()
+    } else {
+        format!("{paths}{suffix}")
+    };
+    format!(
+        "File changes compacted: {changed} file(s), {target}.\nRecovery: use Read on the changed file paths if the contents are needed again."
     )
 }
 
@@ -431,6 +574,7 @@ pub struct ToolResult {
     pub presentation: Option<ToolPresentation>,
     pub signal: Option<ToolResultSignal>,
     pub retry_policy: ToolRetryPolicy,
+    pub model_guidance: Option<String>,
 }
 
 /// A typed runtime signal produced by a tool result.
@@ -474,6 +618,7 @@ impl ToolResult {
             presentation: None,
             signal: None,
             retry_policy: ToolRetryPolicy::Retryable,
+            model_guidance: None,
         }
     }
 
@@ -486,6 +631,7 @@ impl ToolResult {
             presentation: None,
             signal: None,
             retry_policy: ToolRetryPolicy::Retryable,
+            model_guidance: None,
         }
     }
 
@@ -546,6 +692,16 @@ impl ToolResult {
         self
     }
 
+    /// Stores model-only guidance for retry and recovery behavior.
+    #[must_use]
+    pub fn with_model_guidance(mut self, guidance: impl Into<String>) -> Self {
+        let guidance = guidance.into();
+        if !guidance.trim().is_empty() {
+            self.model_guidance = Some(guidance);
+        }
+        self
+    }
+
     #[must_use]
     pub fn details(&self) -> Value {
         let mut details = self.metadata.clone().unwrap_or(Value::Null);
@@ -561,6 +717,21 @@ impl ToolResult {
                 map.insert(
                     "retry_policy".to_string(),
                     Value::String(self.retry_policy.as_str().to_string()),
+                );
+            }
+        }
+        if let Some(guidance) = self
+            .model_guidance
+            .as_deref()
+            .filter(|guidance| !guidance.trim().is_empty())
+        {
+            if !details.is_object() {
+                details = serde_json::json!({});
+            }
+            if let Some(map) = details.as_object_mut() {
+                map.insert(
+                    TOOL_RESULT_MODEL_GUIDANCE_KEY.to_string(),
+                    Value::String(guidance.to_string()),
                 );
             }
         }

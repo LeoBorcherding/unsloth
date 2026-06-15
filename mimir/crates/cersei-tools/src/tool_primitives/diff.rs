@@ -37,6 +37,22 @@ impl fmt::Display for PatchError {
 
 impl std::error::Error for PatchError {}
 
+impl DiffLine {
+    /// Returns the old-side line number as `u64`.
+    #[must_use]
+    pub fn old_line_u64(&self) -> Option<u64> {
+        self.line_number_old
+            .map(|line| u64::try_from(line).unwrap_or(u64::MAX))
+    }
+
+    /// Returns the new-side line number as `u64`.
+    #[must_use]
+    pub fn new_line_u64(&self) -> Option<u64> {
+        self.line_number_new
+            .map(|line| u64::try_from(line).unwrap_or(u64::MAX))
+    }
+}
+
 /// Produce a unified diff string (standard format with @@ hunk headers).
 ///
 /// ```rust,ignore
@@ -55,47 +71,49 @@ pub fn unified_diff(old: &str, new: &str, context_lines: usize) -> String {
 /// Return a structured per-line diff.
 ///
 /// Each line includes the change tag, old/new line numbers, and content.
+#[must_use]
 pub fn line_diff(old: &str, new: &str) -> Vec<DiffLine> {
     let diff = TextDiff::from_lines(old, new);
     let mut result = Vec::new();
-    let mut old_line: usize = 1;
-    let mut new_line: usize = 1;
 
     for change in diff.iter_all_changes() {
-        let tag = match change.tag() {
-            SimilarTag::Equal => ChangeTag::Unchanged,
-            SimilarTag::Insert => ChangeTag::Added,
-            SimilarTag::Delete => ChangeTag::Removed,
-        };
-
-        let (ln_old, ln_new) = match tag {
-            ChangeTag::Unchanged => {
-                let r = (Some(old_line), Some(new_line));
-                old_line += 1;
-                new_line += 1;
-                r
-            }
-            ChangeTag::Removed => {
-                let r = (Some(old_line), None);
-                old_line += 1;
-                r
-            }
-            ChangeTag::Added => {
-                let r = (None, Some(new_line));
-                new_line += 1;
-                r
-            }
-        };
-
-        result.push(DiffLine {
-            tag,
-            line_number_old: ln_old,
-            line_number_new: ln_new,
-            content: change.to_string_lossy().to_string(),
-        });
+        result.push(diff_line_from_change(change));
     }
 
     result
+}
+
+/// Return a structured per-line diff grouped into hunks.
+///
+/// The `context_lines` value controls unchanged context around each change.
+#[must_use]
+pub fn hunked_line_diff(old: &str, new: &str, context_lines: usize) -> Vec<Vec<DiffLine>> {
+    let diff = TextDiff::from_lines(old, new);
+    diff.grouped_ops(context_lines)
+        .iter()
+        .map(|group| {
+            group
+                .iter()
+                .flat_map(|op| diff.iter_changes(op))
+                .map(diff_line_from_change)
+                .collect()
+        })
+        .collect()
+}
+
+fn diff_line_from_change(change: similar::Change<&str>) -> DiffLine {
+    let tag = match change.tag() {
+        SimilarTag::Equal => ChangeTag::Unchanged,
+        SimilarTag::Insert => ChangeTag::Added,
+        SimilarTag::Delete => ChangeTag::Removed,
+    };
+
+    DiffLine {
+        tag,
+        line_number_old: change.old_index().map(|line| line.saturating_add(1)),
+        line_number_new: change.new_index().map(|line| line.saturating_add(1)),
+        content: change.to_string_lossy().to_string(),
+    }
 }
 
 /// Apply a unified diff patch to the original text.

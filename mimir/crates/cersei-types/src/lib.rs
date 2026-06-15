@@ -362,6 +362,9 @@ pub enum ToolResultContent {
     Blocks(Vec<ContentBlock>),
 }
 
+/// Details key for guidance that is sent to models only.
+pub const TOOL_RESULT_MODEL_GUIDANCE_KEY: &str = "model_guidance";
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ImageSource {
     #[serde(rename = "type")]
@@ -440,6 +443,20 @@ pub struct ToolResultMessage {
     pub is_error: bool,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub details: Value,
+}
+
+impl ToolResultMessage {
+    /// Collects the visible text content of this tool result.
+    #[must_use]
+    pub fn display_content_text(&self) -> String {
+        tool_result_content_text(&self.content)
+    }
+
+    /// Collects text content plus model-only guidance.
+    #[must_use]
+    pub fn model_content_text(&self) -> String {
+        append_model_guidance(self.display_content_text(), &self.details)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -612,7 +629,7 @@ impl Message {
     #[must_use]
     pub fn get_all_text(&self) -> String {
         match self {
-            Self::ToolResult(message) => tool_result_content_text(&message.content),
+            Self::ToolResult(message) => message.display_content_text(),
             _ => match self.content() {
                 Some(MessageContent::Text(text)) => text.clone(),
                 Some(MessageContent::Blocks(blocks)) => blocks
@@ -675,6 +692,22 @@ fn tool_result_content_text(content: &ToolResultContent) -> String {
             .collect::<Vec<_>>()
             .join(""),
     }
+}
+
+fn append_model_guidance(mut content: String, details: &Value) -> String {
+    let Some(guidance) = details
+        .get(TOOL_RESULT_MODEL_GUIDANCE_KEY)
+        .and_then(Value::as_str)
+        .filter(|guidance| !guidance.trim().is_empty())
+    else {
+        return content;
+    };
+
+    if !content.trim().is_empty() {
+        content.push_str("\n\n");
+    }
+    content.push_str(guidance);
+    content
 }
 
 // ─── Usage / Cost ────────────────────────────────────────────────────────────

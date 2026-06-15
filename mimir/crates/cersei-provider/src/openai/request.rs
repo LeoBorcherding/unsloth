@@ -2,7 +2,7 @@
 
 use crate::Auth;
 use crate::CompletionRequest;
-use cersei_types::{ContentBlock, Message, MessageContent, ToolResultContent};
+use cersei_types::{ContentBlock, Message, MessageContent};
 
 pub(crate) fn build_body(
     request: &CompletionRequest,
@@ -64,7 +64,7 @@ pub(crate) fn build_body(
                 api_messages.push(serde_json::json!({
                     "role": "tool",
                     "tool_call_id": message.tool_call_id,
-                    "content": tool_result_content_text(&message.content),
+                    "content": message.model_content_text(),
                 }));
             }
         }
@@ -167,23 +167,6 @@ fn assistant_reasoning(content: &MessageContent) -> String {
         .join("")
 }
 
-fn tool_result_content_text(content: &ToolResultContent) -> String {
-    match content {
-        ToolResultContent::Text(text) => text.clone(),
-        ToolResultContent::Blocks(blocks) => blocks
-            .iter()
-            .filter_map(|block| {
-                if let ContentBlock::Text { text } = block {
-                    Some(text.as_str())
-                } else {
-                    None
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -224,5 +207,31 @@ mod tests {
 
         assert_eq!(body["messages"][0]["content"], "Hello");
         assert!(body["messages"][0]["reasoning_content"].is_null());
+    }
+
+    #[test]
+    fn tool_result_model_guidance_is_sent_to_model() {
+        let mut request = CompletionRequest::new("local");
+        request.messages.push(Message::tool_result_with_details(
+            "tool-1",
+            "Edit",
+            cersei_types::ToolResultContent::Text("Read src/lib.rs before editing it.".to_string()),
+            true,
+            serde_json::json!({
+                cersei_types::TOOL_RESULT_MODEL_GUIDANCE_KEY:
+                    "Call Read on `src/lib.rs` before retrying Edit.",
+            }),
+        ));
+
+        let body = build_body(&request, "local", false);
+
+        assert_eq!(
+            body["messages"][0]["content"],
+            "Read src/lib.rs before editing it.\n\nCall Read on `src/lib.rs` before retrying Edit."
+        );
+        assert_eq!(
+            request.messages[0].get_all_text(),
+            "Read src/lib.rs before editing it."
+        );
     }
 }

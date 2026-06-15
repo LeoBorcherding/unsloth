@@ -6,7 +6,9 @@ use cersei::tools::todo_write::{TodoItem, TodoStatus};
 use crate::state::{ToolCall, ToolStatus};
 
 use super::super::formatting::{normalize_tool_output_line, parse_numbered_line};
-use super::metadata::{file_read_view, format_count, tool_path};
+use super::metadata::{
+    file_change_profile, file_change_profile_lead, file_read_view, format_count, tool_path,
+};
 
 pub(super) struct ToolHeading {
     pub(super) title: String,
@@ -227,6 +229,12 @@ fn argument_line_range(tool: &ToolCall) -> Option<(usize, usize)> {
 }
 
 fn file_change_lead(tool: &ToolCall) -> Option<String> {
+    if let Some(profile) = file_change_profile(tool)
+        && let Some(lead) = file_change_profile_lead(profile)
+    {
+        return Some(lead);
+    }
+
     if tool.input.patch.is_some() {
         return match tool.input.patch_paths.len() {
             0 => non_empty_summary(tool),

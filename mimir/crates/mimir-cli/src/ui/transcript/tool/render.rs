@@ -1,6 +1,9 @@
 use std::path::Path;
 
-use cersei::tools::{RetrievalKind, ToolDisplayKind, ToolOutputProfile};
+use cersei::tools::{
+    FileChangeFile, FileChangeHunk, FileChangeLine, FileChangeLineKind, RetrievalKind,
+    ToolDisplayKind, ToolOutputProfile,
+};
 use ratatui::{
     buffer::CellWidth,
     style::{Modifier, Style},
@@ -22,7 +25,7 @@ use super::super::formatting::{
     normalize_tool_output_line, parse_numbered_line, parse_pipe_numbered_line, prefixed_line,
     tool_body_continuation_indent,
 };
-use super::metadata::tool_path;
+use super::metadata::{file_change_body_summary, file_change_profile, tool_path};
 use super::presentation::ToolHeading;
 
 const ASSISTANT_CONTINUATION_MARKER: &str = "  ";
@@ -46,6 +49,9 @@ pub(super) fn tool_output_lines(
         return read_output_lines(content, tool_path(tool), width);
     }
     if kind == ToolDisplayKind::FileChange {
+        if let Some(lines) = file_change_profile_output_lines(tool, width) {
+            return lines;
+        }
         let lang = diff_language(tool, content);
         return diff_output_lines(content, lang.as_deref(), width);
     }
@@ -131,10 +137,90 @@ fn codebase_source_language(tool: &ToolCall) -> Option<&str> {
 
 fn diff_output_lines(content: &str, lang: Option<&str>, width: u16) -> Vec<Line<'static>> {
     let lines = parse_diff_render_lines(content);
-    let gutter_width = diff_line_number_width(&lines);
+    render_diff_lines(&lines, lang, width)
+}
+
+fn file_change_profile_output_lines(tool: &ToolCall, width: u16) -> Option<Vec<Line<'static>>> {
+    let profile = file_change_profile(tool)?;
+    let multi_file = profile.files.len() > 1;
+    let mut rendered = Vec::new();
+
+    for file in &profile.files {
+        if multi_file {
+            rendered.extend(styled_body_lines(
+                &Line::from(Span::styled(
+                    file_change_body_summary(file),
+                    theme::muted_style(),
+                )),
+                width,
+                Some(0),
+            ));
+        }
+        rendered.extend(file_change_file_output_lines(file, width));
+    }
+
+    Some(rendered)
+}
+
+fn file_change_file_output_lines(file: &FileChangeFile, width: u16) -> Vec<Line<'static>> {
+    let lang = lang_for_path(&file.path);
+    let mut rendered = Vec::new();
+    for (index, hunk) in file.hunks.iter().enumerate() {
+        if index > 0 {
+            rendered.push(diff_hunk_gap_line());
+        }
+        rendered.extend(file_change_hunk_output_lines(hunk, lang, width));
+    }
+    rendered
+}
+
+fn file_change_hunk_output_lines(
+    hunk: &FileChangeHunk,
+    lang: Option<&str>,
+    width: u16,
+) -> Vec<Line<'static>> {
+    let lines = hunk
+        .lines
+        .iter()
+        .map(diff_render_line_from_profile)
+        .collect::<Vec<_>>();
+    render_diff_lines(&lines, lang, width)
+}
+
+fn diff_render_line_from_profile(line: &FileChangeLine) -> DiffRenderLine {
+    let (kind, prefix) = match line.kind {
+        FileChangeLineKind::Context => (DiffLineKind::Context, " "),
+        FileChangeLineKind::Added => (DiffLineKind::Insert, "+"),
+        FileChangeLineKind::Removed => (DiffLineKind::Delete, "-"),
+    };
+    DiffRenderLine {
+        text: format!("{prefix}{}", line.content.trim_end_matches('\n')),
+        kind,
+        old_line: line.old_line.and_then(u64_to_usize),
+        new_line: line.new_line.and_then(u64_to_usize),
+    }
+}
+
+fn u64_to_usize(value: u64) -> Option<usize> {
+    usize::try_from(value).ok()
+}
+
+fn diff_hunk_gap_line() -> Line<'static> {
+    Line::from(vec![
+        Span::styled(TOOL_BODY_PREFIX, theme::block_border_style()),
+        Span::styled("...", theme::muted_style()),
+    ])
+}
+
+fn render_diff_lines(
+    lines: &[DiffRenderLine],
+    lang: Option<&str>,
+    width: u16,
+) -> Vec<Line<'static>> {
+    let gutter_width = diff_line_number_width(lines);
     if width >= DIFF_SPLIT_MIN_WIDTH
-        && has_replacement_change(&lines)
-        && let Some(split_lines) = split_diff_output_lines(&lines, gutter_width, width)
+        && has_replacement_change(lines)
+        && let Some(split_lines) = split_diff_output_lines(lines, gutter_width, width)
     {
         return split_lines;
     }
@@ -225,7 +311,7 @@ fn split_diff_output_lines(
     width: u16,
 ) -> Option<Vec<Line<'static>>> {
     let layout = SplitDiffLayout::new(gutter_width, width)?;
-    let mut rendered = Vec::new();
+    let mut rendered = vec![split_diff_header_line(layout)];
     let mut index = 0usize;
     while index < lines.len() {
         match lines[index].kind {
@@ -274,6 +360,24 @@ fn split_diff_output_lines(
     Some(rendered)
 }
 
+fn split_diff_header_line(layout: SplitDiffLayout) -> Line<'static> {
+    let meta_width = split_meta_width(layout.line_number_width);
+    Line::from(vec![
+        Span::styled(TOOL_BODY_PREFIX, theme::block_border_style()),
+        Span::styled(" ".repeat(meta_width), theme::muted_style()),
+        Span::styled(
+            pad_or_truncate("old", layout.side_width),
+            theme::muted_style().add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(DIFF_SPLIT_SEPARATOR, theme::block_border_style()),
+        Span::styled(" ".repeat(meta_width), theme::muted_style()),
+        Span::styled(
+            pad_or_truncate("new", layout.side_width),
+            theme::muted_style().add_modifier(Modifier::BOLD),
+        ),
+    ])
+}
+
 fn has_replacement_change(lines: &[DiffRenderLine]) -> bool {
     let mut index = 0usize;
     while index < lines.len() {
@@ -320,15 +424,6 @@ enum DiffSide {
     New,
 }
 
-impl DiffSide {
-    const fn label(self) -> &'static str {
-        match self {
-            Self::Old => "old",
-            Self::New => "new",
-        }
-    }
-}
-
 fn split_diff_side(
     line: Option<&DiffRenderLine>,
     side: DiffSide,
@@ -363,14 +458,21 @@ fn split_diff_side(
 
 fn split_diff_meta(line_number: Option<usize>, side: DiffSide, width: usize) -> String {
     let number = line_number.map_or_else(String::new, |line| line.to_string());
-    format!("{number:>width$} {} │ ", side.label())
+    let sign = match side {
+        DiffSide::Old => '-',
+        DiffSide::New => '+',
+    };
+    if line_number.is_some() {
+        format!("{sign}{number:>width$} │ ")
+    } else {
+        format!(" {number:>width$} │ ")
+    }
 }
 
 fn split_meta_width(line_number_width: usize) -> usize {
     line_number_width
-        .saturating_add(1)
-        .saturating_add("old".chars().count())
         .saturating_add(" │ ".chars().count())
+        .saturating_add(1)
 }
 
 fn split_diff_meta_style(kind: DiffLineKind) -> Style {
@@ -465,16 +567,10 @@ fn diff_line(
         DiffLineKind::Insert | DiffLineKind::Delete if line.text.len() > 1 => {
             let style = diff_line_style(line.kind);
             let (sign, content) = line.text.split_at(1);
-            let action = match line.kind {
-                DiffLineKind::Insert => "new ",
-                DiffLineKind::Delete => "old ",
-                DiffLineKind::Header
-                | DiffLineKind::Hunk
-                | DiffLineKind::Context
-                | DiffLineKind::Plain => "",
-            };
-            spans.push(Span::styled(action, style.add_modifier(Modifier::BOLD)));
-            spans.push(Span::styled(sign.to_string(), style));
+            spans.push(Span::styled(
+                sign.to_string(),
+                style.add_modifier(Modifier::BOLD),
+            ));
             spans.push(Span::styled(" ", style));
             if let Some(highlighted) = highlighted_single_line(content, lang) {
                 spans.extend(highlighted);

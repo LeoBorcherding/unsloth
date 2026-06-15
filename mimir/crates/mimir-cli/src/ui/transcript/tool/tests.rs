@@ -1,8 +1,8 @@
 use cersei::events::{ToolResultCompaction, ToolResultCompactionStage};
 use cersei::tools::{
-    RetrievalAnchor, RetrievalKind, RetrievalProfile, ToolDisplayKind, ToolDisplayLabels,
-    ToolOutputProfile, ToolPresentation as RuntimeToolPresentation, ToolPreviewPolicy,
-    ToolResultState,
+    FileChangeFile, FileChangeProfile, FileChangeStatus, RetrievalAnchor, RetrievalKind,
+    RetrievalProfile, ToolDisplayKind, ToolDisplayLabels, ToolOutputProfile,
+    ToolPresentation as RuntimeToolPresentation, ToolPreviewPolicy, ToolResultState,
 };
 use ratatui::text::Line;
 use serde_json::json;
@@ -69,6 +69,31 @@ fn tool_with_input_presentation(
 fn no_match_tool(mut tool: ToolCall, display_kind: ToolDisplayKind) -> ToolCall {
     let defaults = tool.presentation.clone();
     tool.presentation = RuntimeToolPresentation::no_matches(display_kind).merge_defaults(defaults);
+    tool
+}
+
+fn edit_tool_with_file_change_profile(
+    path: &str,
+    old: &str,
+    new: &str,
+    replacements: u64,
+) -> ToolCall {
+    let mut tool = tool_with_input_kind(
+        "Edit",
+        ToolDisplayKind::FileChange,
+        json!({ "file_path": path }),
+        Some("Edited file."),
+    );
+    tool.output_profile = Some(ToolOutputProfile::FileChange(FileChangeProfile::single(
+        FileChangeFile::from_text_diff(
+            path,
+            FileChangeStatus::Updated,
+            old,
+            new,
+            Some(replacements),
+            3,
+        ),
+    )));
     tool
 }
 
@@ -459,30 +484,26 @@ fn numbered_read_output_wraps_under_content_column() {
 }
 
 #[test]
-fn edit_output_uses_diff_styles() {
-    let diff =
-        "The file src/main.rs has been updated.\n--- old\n+++ new\n@@ -1 +1 @@\n-removed\n+added";
-    let tool = tool_with_input_kind(
-        "Edit",
-        ToolDisplayKind::FileChange,
-        json!({ "file_path": "src/main.rs" }),
-        Some(diff),
-    );
+fn edit_profile_uses_semantic_diff_styles() {
+    let tool = edit_tool_with_file_change_profile("src/main.rs", "removed\n", "added\n", 1);
 
     let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
     let removed = lines
         .iter()
-        .find(|line| line_text(line).contains("old - removed"))
+        .find(|line| line_text(line).contains("- removed"))
         .expect("deletion line should render");
     let added = lines
         .iter()
-        .find(|line| line_text(line).contains("new + added"))
+        .find(|line| line_text(line).contains("+ added"))
         .expect("addition line should render");
 
-    assert_eq!(rendered[1], "  src/main.rs");
-    assert!(rendered.iter().any(|line| line.contains("old - removed")));
-    assert!(rendered.iter().any(|line| line.contains("new + added")));
+    assert_eq!(rendered[1], "  src/main.rs · +1 -1 · 1 replacement");
+    assert!(!rendered.iter().any(|line| line.contains("--- old")));
+    assert!(!rendered.iter().any(|line| line.contains("+++ new")));
+    assert!(!rendered.iter().any(|line| line.contains("@@")));
+    assert!(!rendered.iter().any(|line| line.contains("old -")));
+    assert!(!rendered.iter().any(|line| line.contains("new +")));
     assert_eq!(
         removed
             .spans
@@ -506,7 +527,7 @@ fn edit_output_uses_diff_styles() {
 }
 
 #[test]
-fn wide_diff_output_adds_old_and_new_line_gutters() {
+fn wide_diff_output_uses_sign_line_gutters() {
     let diff = "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -9,2 +9,3 @@\n context\n-old\n+new\n+more";
     let tool = tool_with_input_kind(
         "Edit",
@@ -521,9 +542,11 @@ fn wide_diff_output_adds_old_and_new_line_gutters() {
         .collect::<Vec<_>>();
 
     assert!(rendered.iter().any(|line| line == "  │  9  9 │  context"));
-    assert!(rendered.iter().any(|line| line == "  │ 10    │ old - old"));
-    assert!(rendered.iter().any(|line| line == "  │    10 │ new + new"));
-    assert!(rendered.iter().any(|line| line == "  │    11 │ new + more"));
+    assert!(rendered.iter().any(|line| line == "  │ 10    │ - old"));
+    assert!(rendered.iter().any(|line| line == "  │    10 │ + new"));
+    assert!(rendered.iter().any(|line| line == "  │    11 │ + more"));
+    assert!(!rendered.iter().any(|line| line.contains("old -")));
+    assert!(!rendered.iter().any(|line| line.contains("new +")));
 }
 
 #[test]
@@ -541,8 +564,10 @@ fn narrow_diff_output_keeps_plain_unified_lines() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert!(rendered.iter().any(|line| line == "  │ old - old"));
-    assert!(rendered.iter().any(|line| line == "  │ new + new"));
+    assert!(rendered.iter().any(|line| line == "  │ - old"));
+    assert!(rendered.iter().any(|line| line == "  │ + new"));
+    assert!(!rendered.iter().any(|line| line.contains("old -")));
+    assert!(!rendered.iter().any(|line| line.contains("new +")));
 }
 
 #[test]
@@ -563,13 +588,16 @@ fn wide_diff_output_uses_split_old_new_layout() {
     assert!(
         rendered
             .iter()
-            .any(|line| line.contains("10 old │ - old") && line.contains("10 new │ + new"))
+            .any(|line| line.contains("old") && line.contains("new"))
     );
     assert!(
         rendered
             .iter()
-            .any(|line| !line.contains("old │") && line.contains("11 new │ + more"))
+            .any(|line| line.contains("-10 │ - old") && line.contains("+10 │ + new"))
     );
+    assert!(rendered.iter().any(|line| line.contains("+11 │ + more")));
+    assert!(!rendered.iter().any(|line| line.contains("10 old │")));
+    assert!(!rendered.iter().any(|line| line.contains("10 new │")));
 }
 
 #[test]
@@ -590,7 +618,7 @@ fn wide_insert_only_diff_stays_unified() {
     assert!(
         rendered
             .iter()
-            .any(|line| line == "  │    14 │ new + ## Section 3")
+            .any(|line| line == "  │    14 │ + ## Section 3")
     );
     assert!(!rendered.iter().any(|line| line.contains("old │")));
     assert!(!rendered.iter().any(|line| line.contains("new │")));
@@ -652,8 +680,8 @@ fn failed_file_change_uses_error_lifecycle_label() {
 }
 
 #[test]
-fn apply_patch_renders_patch_argument_as_diff() {
-    let tool = tool_with_input_kind(
+fn apply_patch_profile_renders_semantic_file_change() {
+    let mut tool = tool_with_input_kind(
         "ApplyPatch",
         ToolDisplayKind::FileChange,
         json!({
@@ -661,15 +689,28 @@ fn apply_patch_renders_patch_argument_as_diff() {
         }),
         Some("Patch applied to 1 file(s):\n  README.md"),
     );
+    tool.output_profile = Some(ToolOutputProfile::FileChange(FileChangeProfile::single(
+        FileChangeFile::from_text_diff(
+            "README.md",
+            FileChangeStatus::Updated,
+            "old\n",
+            "new\n",
+            None,
+            3,
+        ),
+    )));
 
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert!(rendered.iter().any(|line| line.contains("--- a/README.md")));
-    assert!(rendered.iter().any(|line| line.contains("new + new")));
-    assert!(rendered.iter().any(|line| line.contains("Patch applied")));
+    assert_eq!(rendered[1], "  README.md · +1 -1");
+    assert!(rendered.iter().any(|line| line.contains("- old")));
+    assert!(rendered.iter().any(|line| line.contains("+ new")));
+    assert!(!rendered.iter().any(|line| line.contains("--- a/README.md")));
+    assert!(!rendered.iter().any(|line| line.contains("@@")));
+    assert!(!rendered.iter().any(|line| line.contains("Patch applied")));
 }
 
 #[test]

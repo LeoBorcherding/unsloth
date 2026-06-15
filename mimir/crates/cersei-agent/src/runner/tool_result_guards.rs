@@ -1,6 +1,8 @@
 use std::path::Path;
 
-use cersei_tools::{ToolResult, ToolRetryPolicy};
+use cersei_tools::{
+    ToolDisplayKind, ToolDisplayLabels, ToolPresentation, ToolResult, ToolRetryPolicy,
+};
 
 use super::tool_state::ToolExecutionState;
 
@@ -26,10 +28,16 @@ pub(super) fn read_before_edit_preflight(
 
     let resolved_path = cersei_tools::permissions::resolve_path(path, working_dir);
     resolved_path.exists().then(|| {
-        ToolResult::error(format!(
-            "You must Read '{path}' before editing it. Read the file first to understand its current contents."
-        ))
-        .with_retry_policy(ToolRetryPolicy::ContractRejected)
+        ToolResult::error(format!("Read {path} before editing it."))
+            .with_retry_policy(ToolRetryPolicy::ContractRejected)
+            .with_model_guidance(format!(
+                "Call Read on `{path}` before retrying Edit. Do not retry the same Edit call unchanged."
+            ))
+            .with_presentation(
+                ToolPresentation::new(ToolDisplayKind::FileChange)
+                    .with_labels(ToolDisplayLabels::new().error("Edit needs a read first"))
+                    .with_summary(path),
+            )
     })
 }
 
@@ -71,26 +79,39 @@ pub(super) fn annotate_tool_error_counts(
             let count = state.tool_error_counts.entry(key).or_insert(0);
             *count = count.saturating_add(1);
             let remaining = MAX_TOOL_ERRORS_PER_TOOL.saturating_sub(*count);
-            result.content = format!(
-                "{}\n\n[Tool '{}' failed {} time(s). {} attempts remaining. Analyze the error and try a different approach.]",
-                result.content, tool_name, count, remaining
+            append_model_guidance(
+                result,
+                format!(
+                    "Tool '{tool_name}' failed {count} time(s). {remaining} attempts remaining. Analyze the error and try a different approach."
+                ),
             );
         }
         ToolRetryPolicy::ContractRejected => {
             state.tool_error_counts.remove(&key);
-            result.content = format!(
-                "{}\n\n[Tool '{}' rejected the arguments. Change the input; do not retry the same call.]",
-                result.content, tool_name
+            append_model_guidance(
+                result,
+                format!(
+                    "Tool '{tool_name}' rejected the call contract. Use the tool's requested prerequisite or corrected arguments; do not retry the same call unchanged."
+                ),
             );
         }
         ToolRetryPolicy::PolicyDenied => {
             state.tool_error_counts.remove(&key);
-            result.content = format!(
-                "{}\n\n[Tool '{}' is unavailable in the current mode or policy. Use a visible allowed tool instead.]",
-                result.content, tool_name
+            append_model_guidance(
+                result,
+                format!(
+                    "Tool '{tool_name}' is unavailable in the current mode or policy. Use a visible allowed tool instead."
+                ),
             );
         }
     }
+}
+
+fn append_model_guidance(result: &mut ToolResult, guidance: String) {
+    result.model_guidance = match result.model_guidance.take() {
+        Some(existing) if !existing.trim().is_empty() => Some(format!("{existing}\n{guidance}")),
+        _ => Some(guidance),
+    };
 }
 
 fn tool_error_count_key(

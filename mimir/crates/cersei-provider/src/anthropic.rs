@@ -239,7 +239,7 @@ fn anthropic_message(message: &Message) -> Option<serde_json::Value> {
             "content": [{
                 "type": "tool_result",
                 "tool_use_id": tool_result.tool_call_id,
-                "content": tool_result_content_text(&tool_result.content),
+                "content": tool_result.model_content_text(),
                 "is_error": tool_result.is_error,
             }],
         })),
@@ -313,23 +313,6 @@ fn anthropic_content_block(block: &ContentBlock) -> Option<serde_json::Value> {
             Some(value)
         }
         _ => None,
-    }
-}
-
-fn tool_result_content_text(content: &ToolResultContent) -> String {
-    match content {
-        ToolResultContent::Text(text) => text.clone(),
-        ToolResultContent::Blocks(blocks) => blocks
-            .iter()
-            .filter_map(|block| {
-                if let ContentBlock::Text { text } = block {
-                    Some(text.as_str())
-                } else {
-                    None
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
     }
 }
 
