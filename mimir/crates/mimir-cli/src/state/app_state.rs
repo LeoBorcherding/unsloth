@@ -96,8 +96,12 @@ impl AppState {
         if !self.view.is_streaming {
             self.begin_stream();
         }
-        self.transcript
-            .start_tool(id, name, arguments, presentation);
+        if !self
+            .transcript
+            .start_tool(id, name, arguments, presentation)
+        {
+            return;
+        }
         self.stats.record_tool();
         self.view.dirty = true;
     }
@@ -119,9 +123,12 @@ impl AppState {
         if !self.view.is_streaming {
             self.begin_stream();
         }
-        self.transcript
-            .finish_tool(id, name, result, is_error, details, presentation, duration);
-        self.view.dirty = true;
+        if self
+            .transcript
+            .finish_tool(id, name, result, is_error, details, presentation, duration)
+        {
+            self.view.dirty = true;
+        }
     }
 
     pub fn apply_tool_result_compaction(&mut self, compaction: ToolResultCompaction) {

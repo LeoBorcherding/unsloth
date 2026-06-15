@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::time::Duration;
 
 use cersei::events::{ContextCompactionResult, ToolResultCompaction};
@@ -28,6 +29,8 @@ pub struct TranscriptState {
 #[derive(Debug, Clone, Default)]
 struct ProgressingTranscript {
     parts: Vec<TurnPart>,
+    known_tool_ids: HashSet<String>,
+    completed_tool_ids: HashSet<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -154,10 +157,14 @@ impl TranscriptState {
         name: impl Into<String>,
         arguments: &Value,
         presentation: ToolPresentation,
-    ) {
-        self.progressing
+    ) -> bool {
+        let changed = self
+            .progressing
             .start_tool(id, name, arguments, presentation);
-        self.mark_progressing_changed();
+        if changed {
+            self.mark_progressing_changed();
+        }
+        changed
     }
 
     #[expect(
@@ -173,10 +180,20 @@ impl TranscriptState {
         details: &Value,
         presentation: ToolPresentation,
         duration: Option<Duration>,
-    ) {
-        self.progressing
-            .finish_tool(id, name, result, is_error, details, presentation, duration);
-        self.mark_progressing_changed();
+    ) -> bool {
+        let changed = self.progressing.finish_tool(
+            id,
+            name,
+            result,
+            is_error,
+            details,
+            presentation,
+            duration,
+        );
+        if changed {
+            self.mark_progressing_changed();
+        }
+        changed
     }
 
     pub(crate) fn apply_tool_result_compaction(
@@ -305,7 +322,7 @@ impl Default for TranscriptState {
     fn default() -> Self {
         Self {
             turns: Vec::new(),
-            progressing: ProgressingTranscript::new(),
+            progressing: ProgressingTranscript::default(),
             transcript_scroll: TranscriptScroll::new(),
             latest_transcript_scroll: TranscriptScroll::new(),
             full_transcript_scroll: TranscriptScroll::new(),
@@ -317,10 +334,6 @@ impl Default for TranscriptState {
 }
 
 impl ProgressingTranscript {
-    const fn new() -> Self {
-        Self { parts: Vec::new() }
-    }
-
     fn is_empty(&self) -> bool {
         self.parts.is_empty()
     }
@@ -343,13 +356,19 @@ impl ProgressingTranscript {
         name: impl Into<String>,
         arguments: &Value,
         presentation: ToolPresentation,
-    ) {
+    ) -> bool {
+        let id = id.into();
+        if self.has_seen_tool_id(&id) {
+            return false;
+        }
+        self.track_tool_id(&id);
         self.parts.push(TurnPart::Tool(ToolCall::running(
             id,
             name,
             arguments,
             presentation,
         )));
+        true
     }
 
     #[expect(
@@ -365,7 +384,10 @@ impl ProgressingTranscript {
         details: &Value,
         presentation: ToolPresentation,
         duration: Option<Duration>,
-    ) {
+    ) -> bool {
+        if self.completed_tool_ids.contains(id) {
+            return false;
+        }
         let duration_ms =
             duration.map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX));
         let status = if is_error {
@@ -376,10 +398,15 @@ impl ProgressingTranscript {
 
         if let Some(tool) = find_tool_mut(&mut self.parts, id, name) {
             tool.finish(status, result, details, presentation, duration_ms);
+            self.complete_tool_id(id);
+            true
         } else {
+            self.track_tool_id(id);
             let mut tool = ToolCall::running(id, name, &Value::Null, presentation.clone());
             tool.finish(status, result, details, presentation, duration_ms);
             self.parts.push(TurnPart::Tool(tool));
+            self.complete_tool_id(id);
+            true
         }
     }
 
@@ -396,11 +423,31 @@ impl ProgressingTranscript {
     }
 
     fn take_parts(&mut self) -> Vec<TurnPart> {
+        self.known_tool_ids.clear();
+        self.completed_tool_ids.clear();
         std::mem::take(&mut self.parts)
     }
 
     fn clear(&mut self) {
         self.parts.clear();
+        self.known_tool_ids.clear();
+        self.completed_tool_ids.clear();
+    }
+
+    fn has_seen_tool_id(&self, id: &str) -> bool {
+        !id.is_empty() && self.known_tool_ids.contains(id)
+    }
+
+    fn track_tool_id(&mut self, id: &str) {
+        if !id.is_empty() {
+            self.known_tool_ids.insert(id.to_string());
+        }
+    }
+
+    fn complete_tool_id(&mut self, id: &str) {
+        if !id.is_empty() {
+            self.completed_tool_ids.insert(id.to_string());
+        }
     }
 }
 
@@ -494,5 +541,63 @@ mod tests {
                 .len(),
             2
         );
+    }
+
+    #[test]
+    fn duplicate_tool_start_by_id_is_ignored() {
+        let mut transcript = TranscriptState::default();
+
+        transcript.start_tool(
+            "tool-1",
+            "Read",
+            &serde_json::json!({ "file_path": "src/main.rs" }),
+            ToolPresentation::default(),
+        );
+        transcript.start_tool(
+            "tool-1",
+            "Read",
+            &serde_json::json!({ "file_path": "src/lib.rs" }),
+            ToolPresentation::default(),
+        );
+
+        assert_eq!(transcript.progressing_parts().len(), 1);
+        let tool = tool_part(&transcript.progressing_parts()[0]);
+        assert_eq!(tool.id, "tool-1");
+        assert_eq!(tool.input.path.as_deref(), Some("src/main.rs"));
+    }
+
+    #[test]
+    fn duplicate_tool_finish_by_id_is_ignored() {
+        let mut transcript = TranscriptState::default();
+
+        transcript.start_tool(
+            "tool-1",
+            "Bash",
+            &serde_json::json!({ "command": "echo ok" }),
+            ToolPresentation::default(),
+        );
+        transcript.finish_tool(
+            "tool-1",
+            "Bash",
+            "first",
+            false,
+            &Value::Null,
+            ToolPresentation::default(),
+            None,
+        );
+        transcript.finish_tool(
+            "tool-1",
+            "Bash",
+            "second",
+            true,
+            &Value::Null,
+            ToolPresentation::default(),
+            None,
+        );
+
+        assert_eq!(transcript.progressing_parts().len(), 1);
+        let tool = tool_part(&transcript.progressing_parts()[0]);
+        assert_eq!(tool.status, ToolStatus::Done);
+        assert_eq!(tool.output_full(), Some("first"));
     }
 }

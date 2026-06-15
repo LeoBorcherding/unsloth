@@ -78,6 +78,27 @@ fn tool_finish_matches_by_id() {
 }
 
 #[test]
+fn duplicate_tool_start_by_id_does_not_increment_stats() {
+    let mut state = AppState::new();
+
+    state.start_tool(
+        "tool-1",
+        "Read",
+        &serde_json::json!({ "file_path": "src/main.rs" }),
+        ToolPresentation::default(),
+    );
+    state.start_tool(
+        "tool-1",
+        "Read",
+        &serde_json::json!({ "file_path": "src/lib.rs" }),
+        ToolPresentation::default(),
+    );
+
+    assert_eq!(state.transcript.progressing_parts().len(), 1);
+    assert_eq!(state.stats.tool_count, 1);
+}
+
+#[test]
 fn progressing_parts_preserve_text_tool_text_order() {
     let mut state = AppState::new();
 

@@ -386,4 +386,47 @@ mod tests {
         assert_eq!(tool.duration_ms, Some(12));
         assert_eq!(tool.output_full(), Some("done"));
     }
+
+    #[test]
+    fn duplicate_tool_events_by_id_do_not_duplicate_progressing_blocks() {
+        let mut app = app();
+
+        app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
+            id: "tool-1".to_string(),
+            name: "Read".to_string(),
+            input: serde_json::json!({ "file_path": "src/main.rs" }),
+            presentation: ToolPresentation::default(),
+        })));
+        app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
+            id: "tool-1".to_string(),
+            name: "Read".to_string(),
+            input: serde_json::json!({ "file_path": "src/lib.rs" }),
+            presentation: ToolPresentation::default(),
+        })));
+        app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Finished {
+            id: "tool-1".to_string(),
+            name: "Read".to_string(),
+            result: "first".to_string(),
+            is_error: false,
+            details: serde_json::Value::Null,
+            presentation: ToolPresentation::default(),
+            duration: Duration::from_millis(12),
+        })));
+        app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Finished {
+            id: "tool-1".to_string(),
+            name: "Read".to_string(),
+            result: "second".to_string(),
+            is_error: true,
+            details: serde_json::Value::Null,
+            presentation: ToolPresentation::default(),
+            duration: Duration::from_millis(20),
+        })));
+
+        assert_eq!(app.state.transcript.progressing_parts().len(), 1);
+        assert_eq!(app.state.stats.tool_count, 1);
+        let tool = tool_part(&app.state.transcript.progressing_parts()[0]);
+        assert_eq!(tool.status, ToolStatus::Done);
+        assert_eq!(tool.duration_ms, Some(12));
+        assert_eq!(tool.output_full(), Some("first"));
+    }
 }
