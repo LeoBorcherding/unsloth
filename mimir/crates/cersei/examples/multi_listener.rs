@@ -11,15 +11,12 @@
 
 use cersei::events::{SessionEvent, ToolEvent, TurnEvent, UsageEvent};
 use cersei::prelude::*;
-use cersei::reporters::{AgentMetrics, CollectorReporter, ConsoleReporter, MetricsReporter};
-use std::sync::Arc;
+use cersei::reporters::{AgentMetrics, ConsoleReporter, MetricsReporter};
 use std::time::Duration;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     // Build agent with broadcast + multiple reporters
-    let collector = Arc::new(CollectorReporter::new());
-
     let agent = Agent::builder()
         .provider(Anthropic::from_env()?)
         .tools(cersei::tools::coding())

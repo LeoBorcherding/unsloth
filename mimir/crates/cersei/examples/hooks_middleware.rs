@@ -62,10 +62,6 @@ impl AuditLogger {
             call_count: Arc::new(AtomicU32::new(0)),
         }
     }
-
-    fn total_calls(&self) -> u32 {
-        self.call_count.load(Ordering::Relaxed)
-    }
 }
 
 #[async_trait]
@@ -141,9 +137,6 @@ impl Hook for ToolBlocker {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let audit = Arc::new(AuditLogger::new());
-    let audit_clone = Arc::clone(&audit);
-
     let agent = Agent::builder()
         .provider(Anthropic::from_env()?)
         .tools(cersei::tools::coding())
