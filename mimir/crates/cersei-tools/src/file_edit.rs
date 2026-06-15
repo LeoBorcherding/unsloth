@@ -19,9 +19,9 @@ impl Tool for FileEditTool {
     fn presentation(&self) -> ToolPresentation {
         ToolPresentation::new(self.display_kind()).with_labels(
             ToolDisplayLabels::new()
-                .running("Editing file")
-                .success("Edited file")
-                .error("File edit failed"),
+                .running("Editing files")
+                .success("Edited files")
+                .error("Editing failed"),
         )
     }
 

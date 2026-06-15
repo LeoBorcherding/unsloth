@@ -566,8 +566,32 @@ fn wide_diff_output_uses_split_old_new_layout() {
     assert!(
         rendered
             .iter()
-            .any(|line| line.contains("old │") && line.contains("11 new │ + more"))
+            .any(|line| !line.contains("old │") && line.contains("11 new │ + more"))
     );
+}
+
+#[test]
+fn wide_insert_only_diff_stays_unified() {
+    let diff = "--- old\n+++ new\n@@ -11,2 +11,6 @@\n ## Section 2\n text\n+\n+## Section 3\n+new content\n+more";
+    let tool = tool_with_input_kind(
+        "Edit",
+        ToolDisplayKind::FileChange,
+        json!({ "file_path": "sample.txt" }),
+        Some(diff),
+    );
+
+    let rendered = tool_lines(&tool, 140, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert!(
+        rendered
+            .iter()
+            .any(|line| line == "  │    14 │ new + ## Section 3")
+    );
+    assert!(!rendered.iter().any(|line| line.contains("old │")));
+    assert!(!rendered.iter().any(|line| line.contains("new │")));
 }
 
 #[test]
@@ -603,8 +627,8 @@ fn failed_file_change_uses_error_lifecycle_label() {
         "Edit",
         RuntimeToolPresentation::new(ToolDisplayKind::FileChange).with_labels(
             ToolDisplayLabels::new()
-                .success("Edited file")
-                .error("File edit failed"),
+                .success("Edited files")
+                .error("Editing failed"),
         ),
         json!({ "file_path": "sample.txt" }),
         Some("You must Read 'sample.txt' before editing it."),
@@ -616,7 +640,7 @@ fn failed_file_change_uses_error_lifecycle_label() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● File edit failed");
+    assert_eq!(rendered[0], "● Editing failed");
     assert_eq!(rendered[1], "  sample.txt");
     assert!(
         rendered

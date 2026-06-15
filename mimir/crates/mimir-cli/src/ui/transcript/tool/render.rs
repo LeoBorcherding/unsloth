@@ -133,6 +133,7 @@ fn diff_output_lines(content: &str, lang: Option<&str>, width: u16) -> Vec<Line<
     let lines = parse_diff_render_lines(content);
     let gutter_width = diff_line_number_width(&lines);
     if width >= DIFF_SPLIT_MIN_WIDTH
+        && has_replacement_change(&lines)
         && let Some(split_lines) = split_diff_output_lines(&lines, gutter_width, width)
     {
         return split_lines;
@@ -273,6 +274,31 @@ fn split_diff_output_lines(
     Some(rendered)
 }
 
+fn has_replacement_change(lines: &[DiffRenderLine]) -> bool {
+    let mut index = 0usize;
+    while index < lines.len() {
+        if lines[index].kind != DiffLineKind::Delete {
+            index = index.saturating_add(1);
+            continue;
+        }
+
+        let delete_start = index;
+        while index < lines.len() && lines[index].kind == DiffLineKind::Delete {
+            index = index.saturating_add(1);
+        }
+        let insert_start = index;
+        while index < lines.len() && lines[index].kind == DiffLineKind::Insert {
+            index = index.saturating_add(1);
+        }
+
+        if insert_start > delete_start && index > insert_start {
+            return true;
+        }
+    }
+
+    false
+}
+
 fn split_diff_body_line(
     layout: SplitDiffLayout,
     old_line: Option<&DiffRenderLine>,
@@ -308,11 +334,20 @@ fn split_diff_side(
     side: DiffSide,
     layout: SplitDiffLayout,
 ) -> Vec<Span<'static>> {
+    let Some(line) = line else {
+        return vec![
+            Span::styled(
+                " ".repeat(split_meta_width(layout.line_number_width)),
+                theme::muted_style(),
+            ),
+            Span::styled(" ".repeat(layout.side_width), theme::body_style()),
+        ];
+    };
+
     let mut spans = Vec::new();
-    let (line_number, text, kind) = match (line, side) {
-        (Some(line), DiffSide::Old) => (line.old_line, split_diff_text(line), line.kind),
-        (Some(line), DiffSide::New) => (line.new_line, split_diff_text(line), line.kind),
-        (None, _) => (None, String::new(), DiffLineKind::Plain),
+    let (line_number, text, kind) = match side {
+        DiffSide::Old => (line.old_line, split_diff_text(line), line.kind),
+        DiffSide::New => (line.new_line, split_diff_text(line), line.kind),
     };
 
     spans.push(Span::styled(

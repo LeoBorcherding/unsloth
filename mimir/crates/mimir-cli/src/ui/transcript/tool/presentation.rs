@@ -47,7 +47,7 @@ pub(super) fn tool_presentation(tool: &ToolCall, kind: ToolDisplayKind) -> ToolR
         },
         ToolDisplayKind::FileChange => ToolRenderPresentation {
             heading: ToolHeading {
-                title: lifecycle_title(tool, "Edited file"),
+                title: lifecycle_title(tool, "Edited files"),
                 inline_summary: None,
             },
             lead: file_change_lead(tool),
