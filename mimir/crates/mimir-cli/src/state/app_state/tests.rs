@@ -194,7 +194,7 @@ fn committed_turns_increment_transcript_generation() {
 }
 
 #[test]
-fn replace_history_maps_sdk_messages_to_turns() {
+fn replace_history_maps_runtime_messages_to_turns() {
     let mut state = AppState::new();
     let generation = state.transcript.transcript_generation();
 

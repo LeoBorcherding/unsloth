@@ -133,7 +133,7 @@ async fn main() -> anyhow::Result<()> {
     let store = Arc::new(parking_lot::Mutex::new(HashMap::new()));
     {
         let mut s = store.lock();
-        s.insert("project".into(), "Cersei SDK".into());
+        s.insert("project".into(), "Mimir runtime".into());
         s.insert("version".into(), "0.1.0".into());
         s.insert("language".into(), "Rust".into());
         s.insert("author".into(), "The Cersei Contributors".into());

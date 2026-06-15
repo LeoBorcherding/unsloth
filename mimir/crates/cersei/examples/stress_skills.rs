@@ -232,20 +232,20 @@ Deploy serverless functions to Cloudflare Workers.
         )
         .unwrap();
 
-        // Create agents-sdk skill
-        let skill_dir2 = tmp.path().join(".mimir/skills/agents-sdk");
+        // Create mimir-runtime skill
+        let skill_dir2 = tmp.path().join(".mimir/skills/mimir-runtime");
         std::fs::create_dir_all(&skill_dir2).unwrap();
         std::fs::write(
             skill_dir2.join("SKILL.md"),
             "\
 ---
-name: agents-sdk
-description: Build AI agents with the Agents SDK
+name: mimir-runtime
+description: Work on Mimir runtime internals
 ---
 
-# Agents SDK Skill
+# Mimir Runtime Skill
 
-Build durable AI agents that survive restarts.
+Work on Mimir runtime sessions that survive restarts.
 ",
         )
         .unwrap();
@@ -258,8 +258,8 @@ Build durable AI agents that survive restarts.
             cf.unwrap().format == cersei_tools::skills::SkillFormat::Skills
         );
 
-        let agents = skills.iter().find(|s| s.name == "agents-sdk");
-        check!("discover agents-sdk SKILL.md", agents.is_some());
+        let runtime = skills.iter().find(|s| s.name == "mimir-runtime");
+        check!("discover mimir-runtime SKILL.md", runtime.is_some());
 
         // Load
         let loaded = load_skill("cloudflare", Some(tmp.path()), &[]);

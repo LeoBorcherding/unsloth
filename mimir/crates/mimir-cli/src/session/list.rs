@@ -40,7 +40,7 @@ mod tests {
     use serde_json::json;
 
     #[tokio::test]
-    async fn loads_sessions_from_sdk_metadata() {
+    async fn loads_sessions_from_runtime_metadata() {
         let tempdir = tempfile::tempdir().expect("tempdir should be created");
         std::fs::write(
             tempdir.path().join("session-a.jsonl"),

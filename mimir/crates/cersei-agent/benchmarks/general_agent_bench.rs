@@ -1,4 +1,4 @@
-//! General Agent Framework Benchmark — Cersei harness
+//! Mimir agent runtime benchmark.
 //!
 //! Five axes:
 //!   1. Instantiation (μs) — Agent::builder().build_sync()
@@ -703,7 +703,7 @@ fn write_report(report: &Report) -> PathBuf {
 #[tokio::main(flavor = "multi_thread")]
 async fn main() {
     println!("\x1b[36;1m╔═══════════════════════════════════════════════════════════╗\x1b[0m");
-    println!("\x1b[36;1m║  Cersei — General-Agent Framework Benchmark               ║\x1b[0m");
+    println!("\x1b[36;1m║  Mimir Agent Runtime Benchmark                            ║\x1b[0m");
     println!("\x1b[36;1m╚═══════════════════════════════════════════════════════════╝\x1b[0m");
 
     let axes = parse_axes();

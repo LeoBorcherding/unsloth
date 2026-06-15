@@ -1,10 +1,10 @@
 //! # Cersei
 //!
-//! A modular Rust SDK for building coding agents programmatically.
+//! Internal Mimir runtime crates for coding-agent sessions.
 //!
-//! Cersei provides a high-level `Agent` builder that combines LLM providers,
-//! tools, memory, permissions, and hooks into a complete agentic system.
-//! Every component is modular and replaceable.
+//! Cersei provides Mimir's `Agent` runtime, combining LLM providers, tools,
+//! memory, permissions, and hooks into a session engine used by the TUI and
+//! headless runner.
 //!
 //! ## Quick Start
 //!

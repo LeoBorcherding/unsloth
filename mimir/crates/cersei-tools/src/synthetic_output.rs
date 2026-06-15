@@ -1,4 +1,4 @@
-//! SyntheticOutput tool: return structured JSON data for SDK/coordinator sessions.
+//! SyntheticOutput tool: return structured JSON data for headless coordinator sessions.
 
 use super::*;
 
@@ -15,7 +15,7 @@ impl Tool for SyntheticOutputTool {
     }
 
     fn description(&self) -> &str {
-        "Return structured JSON output for programmatic consumption. Used by coordinator mode and SDK integrations."
+        "Return structured JSON output for programmatic consumption. Used by coordinator and headless Mimir runs."
     }
     fn permission_level(&self) -> PermissionLevel {
         PermissionLevel::None

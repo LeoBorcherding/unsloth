@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "Tool trait, built-in tools, and permission system for the Cersei SDK"
+description = "Mimir tool runtime primitives, built-in tools, and permission policy"
 
 [dependencies]
 cersei-types = { workspace = true }

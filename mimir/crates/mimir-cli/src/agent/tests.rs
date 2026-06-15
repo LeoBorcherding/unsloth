@@ -169,7 +169,7 @@ fn codebase_mode_keeps_exact_file_and_edit_tools() {
 }
 
 #[test]
-fn normal_mode_uses_sdk_runtime_defaults() {
+fn normal_mode_uses_mimir_runtime_defaults() {
     let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
 
     let options = mimir_runtime_options(&session);
@@ -179,7 +179,7 @@ fn normal_mode_uses_sdk_runtime_defaults() {
 }
 
 #[test]
-fn codebase_mode_uses_sdk_runtime_defaults() {
+fn codebase_mode_uses_mimir_runtime_defaults() {
     let mut session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
     session.codebase.enabled = true;
 

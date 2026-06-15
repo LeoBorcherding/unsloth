@@ -1,6 +1,6 @@
 use crate::session::SessionConfig;
 
-const SDK_DEFAULT_TOOL_RESULT_BUDGET: usize = 50_000;
+const MIMIR_RUNTIME_DEFAULT_TOOL_RESULT_BUDGET: usize = 50_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct MimirRuntimeOptions {
@@ -23,7 +23,7 @@ impl MimirRuntimeOptions {
 
     pub(super) fn effective_tool_result_budget(self) -> usize {
         self.tool_result_budget
-            .unwrap_or(SDK_DEFAULT_TOOL_RESULT_BUDGET)
+            .unwrap_or(MIMIR_RUNTIME_DEFAULT_TOOL_RESULT_BUDGET)
     }
 
 }

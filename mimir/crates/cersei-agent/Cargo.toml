@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "Agent builder, agentic loop, streaming, and reporters for the Cersei SDK"
+description = "Mimir agent runtime, streaming loop, and session event protocol"
 
 [dependencies]
 cersei-types = { workspace = true }

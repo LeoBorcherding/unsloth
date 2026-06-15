@@ -43,7 +43,7 @@ impl Tool for AskUserQuestionTool {
             Err(e) => return ToolResult::error(format!("Invalid input: {}", e)),
         };
 
-        // In headless/SDK mode, return the question as-is for the caller to
+        // In Mimir headless mode, return the question as-is for the caller to
         // handle at the application boundary. A real interactive protocol
         // should add request ids, decision delivery, and cancellation handling.
         ToolResult::success(format!(

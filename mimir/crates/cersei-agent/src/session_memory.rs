@@ -279,7 +279,7 @@ MEMORY: invalid | 5 | this category won't parse
                 confidence: 0.9,
             },
             ExtractedMemory {
-                content: "Project uses Cersei SDK".into(),
+                content: "Project uses the Mimir runtime".into(),
                 category: MemoryCategory::ProjectFact,
                 confidence: 0.95,
             },
@@ -289,7 +289,7 @@ MEMORY: invalid | 5 | this category won't parse
         let content = std::fs::read_to_string(&path).unwrap();
         assert!(content.contains("Auto-extracted memories"));
         assert!(content.contains("dark mode"));
-        assert!(content.contains("Cersei SDK"));
+        assert!(content.contains("Mimir runtime"));
         assert!(content.contains("preference"));
         assert!(content.contains("90%"));
 

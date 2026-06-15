@@ -777,19 +777,19 @@ async fn plan_mode_instructions_are_request_local_system_text() {
         !requests[0]
             .system
             .as_deref()
-            .is_some_and(|system| system.contains("SDK Plan Mode"))
+            .is_some_and(|system| system.contains("Mimir Plan Mode"))
     );
     assert!(
         requests[1]
             .system
             .as_deref()
-            .is_some_and(|system| system.contains("SDK Plan Mode"))
+            .is_some_and(|system| system.contains("Mimir Plan Mode"))
     );
     assert!(
         agent
             .messages()
             .iter()
-            .all(|message| { !message.get_all_text().contains("SDK Plan Mode") })
+            .all(|message| { !message.get_all_text().contains("Mimir Plan Mode") })
     );
 }
 

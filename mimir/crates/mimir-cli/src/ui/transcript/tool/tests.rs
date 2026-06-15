@@ -1,7 +1,7 @@
 use cersei::events::{ToolResultCompaction, ToolResultCompactionStage};
 use cersei::tools::{
-    ToolDisplayKind, ToolDisplayLabels, ToolOutputProfile, ToolPresentation as SdkToolPresentation,
-    ToolResultState,
+    ToolDisplayKind, ToolDisplayLabels, ToolOutputProfile,
+    ToolPresentation as RuntimeToolPresentation, ToolResultState,
 };
 use ratatui::text::Line;
 use serde_json::json;
@@ -39,7 +39,12 @@ fn tool_with_input_kind(
     input: serde_json::Value,
     output: Option<&str>,
 ) -> ToolCall {
-    tool_with_input_presentation(name, SdkToolPresentation::new(display_kind), input, output)
+    tool_with_input_presentation(
+        name,
+        RuntimeToolPresentation::new(display_kind),
+        input,
+        output,
+    )
 }
 
 #[expect(
@@ -48,7 +53,7 @@ fn tool_with_input_kind(
 )]
 fn tool_with_input_presentation(
     name: &str,
-    presentation: SdkToolPresentation,
+    presentation: RuntimeToolPresentation,
     input: serde_json::Value,
     output: Option<&str>,
 ) -> ToolCall {
@@ -62,7 +67,7 @@ fn tool_with_input_presentation(
 
 fn no_match_tool(mut tool: ToolCall, display_kind: ToolDisplayKind) -> ToolCall {
     let defaults = tool.presentation.clone();
-    tool.presentation = SdkToolPresentation::no_matches(display_kind).merge_defaults(defaults);
+    tool.presentation = RuntimeToolPresentation::no_matches(display_kind).merge_defaults(defaults);
     tool
 }
 
@@ -79,8 +84,8 @@ fn labeled_presentation(
     kind: ToolDisplayKind,
     success: &'static str,
     no_matches: Option<&'static str>,
-) -> SdkToolPresentation {
-    SdkToolPresentation::new(kind).with_labels(labels(success, no_matches))
+) -> RuntimeToolPresentation {
+    RuntimeToolPresentation::new(kind).with_labels(labels(success, no_matches))
 }
 
 #[test]
@@ -190,7 +195,7 @@ fn submit_plan_output_is_compact() {
 fn failed_submit_plan_uses_error_label_and_output() {
     let mut tool = tool_with_input_presentation(
         "SubmitPlan",
-        SdkToolPresentation::new(ToolDisplayKind::Plan).with_labels(
+        RuntimeToolPresentation::new(ToolDisplayKind::Plan).with_labels(
             ToolDisplayLabels::new()
                 .success("Submitted plan")
                 .error("Plan submit failed"),
@@ -595,7 +600,7 @@ fn grep_no_matches_text_without_metadata_uses_normal_heading() {
 }
 
 #[test]
-fn sdk_display_kind_drives_search_rendering_for_unknown_tool_name() {
+fn runtime_display_kind_drives_search_rendering_for_unknown_tool_name() {
     let tool = no_match_tool(
         tool_with_input_presentation(
             "SearchInternal",

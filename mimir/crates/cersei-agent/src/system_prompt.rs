@@ -71,8 +71,8 @@ impl FromStr for OutputStyle {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum SystemPromptPrefix {
     Interactive,
-    Sdk,
-    SdkPreset,
+    Headless,
+    HeadlessPreset,
     SubAgent,
 }
 
@@ -81,9 +81,9 @@ impl SystemPromptPrefix {
     pub fn detect(is_non_interactive: bool, has_append_system_prompt: bool) -> Self {
         if is_non_interactive {
             if has_append_system_prompt {
-                return Self::SdkPreset;
+                return Self::HeadlessPreset;
             }
-            return Self::Sdk;
+            return Self::Headless;
         }
         Self::Interactive
     }
@@ -92,8 +92,10 @@ impl SystemPromptPrefix {
     pub fn attribution_text(self) -> &'static str {
         match self {
             Self::Interactive => "You are Mimir, a coding agent running inside a terminal UI.",
-            Self::SdkPreset => "You are Mimir, a coding agent running with custom instructions.",
-            Self::Sdk => "You are Mimir, an agent built on the Cersei SDK.",
+            Self::HeadlessPreset => {
+                "You are Mimir, a coding agent running headlessly with custom instructions."
+            }
+            Self::Headless => "You are Mimir, a coding agent running in headless mode.",
             Self::SubAgent => "You are a specialized sub-agent.",
         }
     }
@@ -516,15 +518,15 @@ mod tests {
     }
 
     #[test]
-    fn test_sdk_prefix() {
+    fn test_headless_prefix() {
         let prefix = SystemPromptPrefix::detect(true, false);
-        assert_eq!(prefix, SystemPromptPrefix::Sdk);
+        assert_eq!(prefix, SystemPromptPrefix::Headless);
     }
 
     #[test]
-    fn test_sdk_preset_prefix() {
+    fn test_headless_preset_prefix() {
         let prefix = SystemPromptPrefix::detect(true, true);
-        assert_eq!(prefix, SystemPromptPrefix::SdkPreset);
+        assert_eq!(prefix, SystemPromptPrefix::HeadlessPreset);
     }
 
     #[test]

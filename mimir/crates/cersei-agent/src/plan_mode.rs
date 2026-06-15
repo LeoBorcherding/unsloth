@@ -1,4 +1,4 @@
-//! Owns the SDK plan-mode contract.
+//! Owns the Mimir runtime plan-mode contract.
 //!
 //! Plan mode is intentionally opinionated: the model may investigate with
 //! read-only tools, maintain planning todos, and must finish by invoking
@@ -9,7 +9,7 @@ use cersei_tools::{PermissionLevel, Tool, ToolContext, ToolUseScope};
 
 use crate::{Agent, SessionMode, ToolCallRecord};
 
-const PLAN_MODE_SYSTEM_INSTRUCTIONS: &str = r#"You are in SDK Plan Mode.
+const PLAN_MODE_SYSTEM_INSTRUCTIONS: &str = r#"You are in Mimir Plan Mode.
 
 Goal: produce a decision-complete implementation plan before changing files.
 
@@ -38,7 +38,7 @@ SubmitPlan requirements:
 // Plan mode should not silently loop in prose when the model stops without a SubmitPlan call.
 pub(crate) const MAX_PLAN_SUBMIT_NUDGES: u32 = 2;
 
-/// Enforces the SDK plan-mode rules.
+/// Enforces the Mimir runtime plan-mode rules.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct PlanModeContract;
 

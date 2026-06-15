@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "Cersei: A modular Rust SDK for building coding agents"
+description = "Cersei: internal Mimir runtime crates for coding-agent sessions"
 keywords.workspace = true
 categories.workspace = true
 

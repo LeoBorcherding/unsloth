@@ -118,7 +118,7 @@ async fn main() -> anyhow::Result<()> {
         |name: &str| -> &dyn Tool { tools.iter().find(|t| t.name() == name).unwrap().as_ref() };
 
     println!("╔══════════════════════════════════════════════════════════════╗");
-    println!("║           Cersei SDK — Tool I/O Benchmark                   ║");
+    println!("║           Mimir Runtime — Tool I/O Benchmark                ║");
     println!("╠══════════════════════════════════════════════════════════════╣");
     println!("║  {ITERATIONS} iterations per test, --release recommended              ║");
     println!("║  Working dir: {:<42}║", tmp.path().display());
