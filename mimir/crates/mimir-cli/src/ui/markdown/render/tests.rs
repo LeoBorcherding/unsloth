@@ -295,6 +295,29 @@ fn mermaid_fences_use_compact_flowchart_spacing() {
 }
 
 #[test]
+fn mermaid_fences_stay_within_render_width() {
+    let lines = render_markdown(
+        "```mermaid\n\
+         graph LR\n\
+         A[End User] --> B[CDN / Edge Cache]\n\
+         B --> C[Load Balancer]\n\
+         C --> D[API Gateway]\n\
+         D --> E[Orders Service]\n\
+         E --> F[Notification Service]\n\
+         F --> G[Email Provider]\n\
+         ```",
+        32,
+    );
+    let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+
+    assert!(
+        lines.iter().all(|line| line.width() <= 32),
+        "Mermaid lines should fit the render width:\n{}",
+        rendered.join("\n")
+    );
+}
+
+#[test]
 fn falls_back_to_source_for_invalid_mermaid() {
     let lines = render_markdown("```mermaid\nnotADiagramType\n  foo\n```", 80);
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
