@@ -1,4 +1,7 @@
-use std::time::{Duration, Instant};
+use std::{
+    collections::HashSet,
+    time::{Duration, Instant},
+};
 
 use cersei_tools::{
     ToolContext, ToolDisplayKind, ToolPresentation, ToolResult, ToolRetryPolicy,
@@ -10,19 +13,26 @@ use crate::Agent;
 use super::{
     tool_hooks::{run_post_tool_hooks, run_pre_tool_hooks},
     tool_policy::{self, ToolInvocationOrigin},
+    tool_result_guards::read_before_edit_preflight,
 };
 
 pub(super) type ToolUseBlock = (String, String, serde_json::Value);
 pub(super) type ToolExecutionResult = (String, String, serde_json::Value, ToolResult, Duration);
 
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ToolBatchMetadata<'a> {
+    pub(super) turn: u32,
+    pub(super) cumulative_cost_usd: f64,
+    pub(super) message_count: usize,
+    pub(super) files_read: &'a HashSet<String>,
+    pub(super) origin: ToolInvocationOrigin,
+}
+
 pub(super) async fn run_tools_parallel(
     agent: &Agent,
     tool_ctx: &ToolContext,
     tool_use_blocks: &[ToolUseBlock],
-    turn: u32,
-    cumulative_cost_usd: f64,
-    message_count: usize,
-    origin: ToolInvocationOrigin,
+    metadata: ToolBatchMetadata<'_>,
 ) -> Vec<ToolExecutionResult> {
     let futures = tool_use_blocks
         .iter()
@@ -33,10 +43,11 @@ pub(super) async fn run_tools_parallel(
                 tool_input: tool_input.clone(),
                 presentation: tool_presentation(agent, tool_name),
                 tool_ctx: tool_ctx.clone(),
-                turn,
-                cumulative_cost_usd,
-                message_count,
-                origin,
+                turn: metadata.turn,
+                cumulative_cost_usd: metadata.cumulative_cost_usd,
+                message_count: metadata.message_count,
+                files_read: metadata.files_read.clone(),
+                origin: metadata.origin,
             };
 
             async move { run_single_tool(agent, request).await }
@@ -55,6 +66,7 @@ pub(super) struct ToolRunRequest {
     pub(super) turn: u32,
     pub(super) cumulative_cost_usd: f64,
     pub(super) message_count: usize,
+    files_read: HashSet<String>,
     pub(super) origin: ToolInvocationOrigin,
 }
 
@@ -126,6 +138,15 @@ async fn run_single_tool(agent: &Agent, request: ToolRunRequest) -> ToolExecutio
         Err(result) => return finish_tool_execution(request, executed_input, result, start),
     };
     executed_input = final_input.clone();
+
+    if let Some(result) = read_before_edit_preflight(
+        &request.files_read,
+        &request.tool_ctx.working_dir,
+        &request.tool_name,
+        &final_input,
+    ) {
+        return finish_tool_execution(request, executed_input, result, start);
+    }
 
     let result = invoke_permitted_tool(agent, &request, tool, final_input).await;
     run_post_tool_hooks(agent, &request, &executed_input, &result).await;

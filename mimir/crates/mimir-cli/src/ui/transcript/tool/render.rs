@@ -1,8 +1,9 @@
 use std::path::Path;
 
-use cersei::tools::ToolDisplayKind;
+use cersei::tools::{RetrievalKind, ToolDisplayKind, ToolOutputProfile};
 use ratatui::{
-    style::Style,
+    buffer::CellWidth,
+    style::{Modifier, Style},
     text::{Line, Span},
 };
 
@@ -32,6 +33,8 @@ const TOOL_FOOTER_PREFIX: &str = "  └ ";
 const TOOL_LEAD_RESERVED_COLS: u16 = 2;
 const TOOL_BODY_RESERVED_COLS: u16 = 4;
 const DIFF_GUTTER_MIN_WIDTH: u16 = 56;
+const DIFF_SPLIT_MIN_WIDTH: u16 = 120;
+const DIFF_SPLIT_SEPARATOR: &str = " │ ";
 
 pub(super) fn tool_output_lines(
     tool: &ToolCall,
@@ -47,7 +50,7 @@ pub(super) fn tool_output_lines(
         return diff_output_lines(content, lang.as_deref(), width);
     }
     if kind == ToolDisplayKind::Codebase {
-        return codebase_output_lines(content, width);
+        return codebase_output_lines(tool, content, width);
     }
     plain_output_lines(content, width)
 }
@@ -106,144 +109,35 @@ fn highlighted_code_body_lines(
     lines
 }
 
-fn codebase_output_lines(content: &str, width: u16) -> Vec<Line<'static>> {
-    let mut lines = Vec::new();
-    let mut source = Vec::new();
-    let mut in_source = false;
-    let mut source_path: Option<String> = None;
-
-    for raw_line in content.lines() {
-        let normalized = normalize_tool_output_line(raw_line);
-        if in_source {
-            source.push(normalized);
-            continue;
-        }
-        if normalized == "source:" {
-            lines.extend(semantic_body_lines("source", "", width));
-            in_source = true;
-            continue;
-        }
-        if let Some(file_span) = normalized.strip_prefix("file: ") {
-            source_path = Some(path_from_file_span(file_span).to_string());
-        }
-        lines.extend(codebase_semantic_line(&normalized, width));
+fn codebase_output_lines(tool: &ToolCall, content: &str, width: u16) -> Vec<Line<'static>> {
+    if let Some(lang) = codebase_source_language(tool) {
+        return source_output_lines(content, Some(lang), width);
     }
-
-    if !source.is_empty() {
-        let source = source.join("\n");
-        let lang = source_path.as_deref().and_then(lang_for_path);
-        lines.extend(source_output_lines(&source, lang, width));
-    }
-    lines
+    plain_output_lines(content, width)
 }
 
-fn codebase_semantic_line(line: &str, width: u16) -> Vec<Line<'static>> {
-    if let Some((label, value)) = semantic_field(line) {
-        return semantic_body_lines(label, value, width);
-    }
-    if matches!(line, "Callers:" | "Callees:") {
-        return styled_body_lines(
-            &Line::from(Span::styled(line.to_string(), semantic_label_style())),
-            width,
-            Some(line.chars().count()),
-        );
-    }
-    if line.ends_with('.')
-        && line[..line.len().saturating_sub(1)]
-            .chars()
-            .all(|ch| ch.is_ascii_digit())
-    {
-        return styled_body_lines(
-            &Line::from(Span::styled(line.to_string(), semantic_label_style())),
-            width,
-            Some(line.chars().count()),
-        );
-    }
-    styled_body_lines(
-        &Line::from(Span::styled(line.to_string(), theme::body_style())),
-        width,
-        Some(tool_body_continuation_indent(line)),
-    )
-}
-
-fn semantic_field(line: &str) -> Option<(&str, &str)> {
-    let (label, value) = line.split_once(": ")?;
-    is_semantic_label(label).then_some((label, value))
-}
-
-fn is_semantic_label(label: &str) -> bool {
-    matches!(
-        label,
-        "name"
-            | "kind"
-            | "file"
-            | "read"
-            | "open"
-            | "query"
-            | "name_pattern"
-            | "qn_pattern"
-            | "pattern"
-            | "file_pattern"
-            | "path_filter"
-            | "semantic_query"
-            | "mode"
-            | "total"
-            | "shown"
-            | "total_grep_matches"
-            | "raw_match_count"
-            | "function"
-            | "direction"
-            | "callers"
-            | "callees"
-            | "hop"
-            | "match"
-            | "source"
-    )
-}
-
-fn semantic_body_lines(label: &str, value: &str, width: u16) -> Vec<Line<'static>> {
-    let mut spans = vec![Span::styled(format!("{label}:"), semantic_label_style())];
-    if !value.is_empty() {
-        spans.push(Span::raw(" "));
-        spans.extend(semantic_value_spans(label, value));
-    }
-    styled_body_lines(
-        &Line::from(spans),
-        width,
-        Some(label.chars().count().saturating_add(2)),
-    )
-}
-
-fn semantic_value_spans(label: &str, value: &str) -> Vec<Span<'static>> {
-    if matches!(label, "read" | "open") {
-        return command_value_spans(value);
-    }
-    vec![Span::styled(value.to_string(), theme::body_style())]
-}
-
-fn command_value_spans(value: &str) -> Vec<Span<'static>> {
-    let mut spans = Vec::new();
-    for (index, token) in value.split(' ').enumerate() {
-        if index > 0 {
-            spans.push(Span::raw(" "));
-        }
-        if let Some((param, rest)) = token.split_once('=') {
-            spans.push(Span::styled(format!("{param}="), semantic_label_style()));
-            spans.push(Span::styled(rest.to_string(), theme::body_style()));
-        } else {
-            spans.push(Span::styled(token.to_string(), theme::body_style()));
-        }
-    }
-    spans
-}
-
-fn semantic_label_style() -> Style {
-    Style::default().fg(theme::ORANGE)
+fn codebase_source_language(tool: &ToolCall) -> Option<&str> {
+    let ToolOutputProfile::Retrieval(profile) = tool.output_profile.as_ref()? else {
+        return None;
+    };
+    (profile.kind == RetrievalKind::Source).then_some(())?;
+    profile
+        .anchors
+        .first()?
+        .read_path
+        .as_deref()
+        .and_then(lang_for_path)
 }
 
 fn diff_output_lines(content: &str, lang: Option<&str>, width: u16) -> Vec<Line<'static>> {
     let lines = parse_diff_render_lines(content);
     let gutter_width = diff_line_number_width(&lines);
+    if width >= DIFF_SPLIT_MIN_WIDTH
+        && let Some(split_lines) = split_diff_output_lines(&lines, gutter_width, width)
+    {
+        return split_lines;
+    }
+
     let show_gutter = gutter_width > 0 && width >= DIFF_GUTTER_MIN_WIDTH;
 
     lines
@@ -255,6 +149,29 @@ fn diff_output_lines(content: &str, lang: Option<&str>, width: u16) -> Vec<Line<
             styled_body_lines(&rendered, width, Some(continuation_indent))
         })
         .collect()
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SplitDiffLayout {
+    line_number_width: usize,
+    side_width: usize,
+}
+
+impl SplitDiffLayout {
+    fn new(line_number_width: usize, width: u16) -> Option<Self> {
+        let content_width = usable_content_width(width, TOOL_BODY_RESERVED_COLS)?;
+        let line_number_width = line_number_width.max(2);
+        let meta_width = split_meta_width(line_number_width);
+        let fixed_width = meta_width
+            .saturating_mul(2)
+            .saturating_add(DIFF_SPLIT_SEPARATOR.chars().count());
+        let remaining = content_width.checked_sub(fixed_width)?;
+        let side_width = remaining / 2;
+        (side_width >= 16).then_some(Self {
+            line_number_width,
+            side_width,
+        })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -299,6 +216,161 @@ fn parse_diff_render_lines(content: &str) -> Vec<DiffRenderLine> {
             }
         })
         .collect()
+}
+
+fn split_diff_output_lines(
+    lines: &[DiffRenderLine],
+    gutter_width: usize,
+    width: u16,
+) -> Option<Vec<Line<'static>>> {
+    let layout = SplitDiffLayout::new(gutter_width, width)?;
+    let mut rendered = Vec::new();
+    let mut index = 0usize;
+    while index < lines.len() {
+        match lines[index].kind {
+            DiffLineKind::Header | DiffLineKind::Hunk | DiffLineKind::Plain => {
+                rendered.extend(styled_body_lines(
+                    &diff_line(&lines[index], None, gutter_width, false),
+                    width,
+                    Some(diff_continuation_indent(&lines[index].text)),
+                ));
+                index = index.saturating_add(1);
+            }
+            DiffLineKind::Context => {
+                rendered.push(split_diff_body_line(
+                    layout,
+                    Some(&lines[index]),
+                    Some(&lines[index]),
+                ));
+                index = index.saturating_add(1);
+            }
+            DiffLineKind::Delete => {
+                let delete_start = index;
+                while index < lines.len() && lines[index].kind == DiffLineKind::Delete {
+                    index = index.saturating_add(1);
+                }
+                let insert_start = index;
+                while index < lines.len() && lines[index].kind == DiffLineKind::Insert {
+                    index = index.saturating_add(1);
+                }
+                let deletes = &lines[delete_start..insert_start];
+                let inserts = &lines[insert_start..index];
+                let pair_count = deletes.len().max(inserts.len());
+                for pair_index in 0..pair_count {
+                    rendered.push(split_diff_body_line(
+                        layout,
+                        deletes.get(pair_index),
+                        inserts.get(pair_index),
+                    ));
+                }
+            }
+            DiffLineKind::Insert => {
+                rendered.push(split_diff_body_line(layout, None, Some(&lines[index])));
+                index = index.saturating_add(1);
+            }
+        }
+    }
+    Some(rendered)
+}
+
+fn split_diff_body_line(
+    layout: SplitDiffLayout,
+    old_line: Option<&DiffRenderLine>,
+    new_line: Option<&DiffRenderLine>,
+) -> Line<'static> {
+    let mut spans = vec![Span::styled(TOOL_BODY_PREFIX, theme::block_border_style())];
+    spans.extend(split_diff_side(old_line, DiffSide::Old, layout));
+    spans.push(Span::styled(
+        DIFF_SPLIT_SEPARATOR,
+        theme::block_border_style(),
+    ));
+    spans.extend(split_diff_side(new_line, DiffSide::New, layout));
+    Line::from(spans).style(theme::body_style())
+}
+
+#[derive(Debug, Clone, Copy)]
+enum DiffSide {
+    Old,
+    New,
+}
+
+impl DiffSide {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Old => "old",
+            Self::New => "new",
+        }
+    }
+}
+
+fn split_diff_side(
+    line: Option<&DiffRenderLine>,
+    side: DiffSide,
+    layout: SplitDiffLayout,
+) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    let (line_number, text, kind) = match (line, side) {
+        (Some(line), DiffSide::Old) => (line.old_line, split_diff_text(line), line.kind),
+        (Some(line), DiffSide::New) => (line.new_line, split_diff_text(line), line.kind),
+        (None, _) => (None, String::new(), DiffLineKind::Plain),
+    };
+
+    spans.push(Span::styled(
+        split_diff_meta(line_number, side, layout.line_number_width),
+        split_diff_meta_style(kind),
+    ));
+    spans.push(Span::styled(
+        pad_or_truncate(&text, layout.side_width),
+        diff_line_style(kind),
+    ));
+    spans
+}
+
+fn split_diff_meta(line_number: Option<usize>, side: DiffSide, width: usize) -> String {
+    let number = line_number.map_or_else(String::new, |line| line.to_string());
+    format!("{number:>width$} {} │ ", side.label())
+}
+
+fn split_meta_width(line_number_width: usize) -> usize {
+    line_number_width
+        .saturating_add(1)
+        .saturating_add("old".chars().count())
+        .saturating_add(" │ ".chars().count())
+}
+
+fn split_diff_meta_style(kind: DiffLineKind) -> Style {
+    match kind {
+        DiffLineKind::Insert | DiffLineKind::Delete => diff_line_style(kind),
+        DiffLineKind::Header | DiffLineKind::Hunk | DiffLineKind::Context | DiffLineKind::Plain => {
+            theme::muted_style()
+        }
+    }
+}
+
+fn split_diff_text(line: &DiffRenderLine) -> String {
+    match line.kind {
+        DiffLineKind::Insert => format!("+ {}", line.text.trim_start_matches('+')),
+        DiffLineKind::Delete => format!("- {}", line.text.trim_start_matches('-')),
+        DiffLineKind::Context => format!("  {}", line.text.strip_prefix(' ').unwrap_or(&line.text)),
+        DiffLineKind::Header | DiffLineKind::Hunk | DiffLineKind::Plain => line.text.clone(),
+    }
+}
+
+fn pad_or_truncate(text: &str, target_width: usize) -> String {
+    let mut value = String::new();
+    let mut current_width = 0usize;
+    for ch in text.chars() {
+        let character_width = usize::from(ch.to_string().cell_width());
+        if current_width.saturating_add(character_width) > target_width {
+            break;
+        }
+        value.push(ch);
+        current_width = current_width.saturating_add(character_width);
+    }
+    if current_width < target_width {
+        value.push_str(&" ".repeat(target_width - current_width));
+    }
+    value
 }
 
 fn parse_hunk_start(line: &str) -> Option<(usize, usize)> {
@@ -358,7 +430,17 @@ fn diff_line(
         DiffLineKind::Insert | DiffLineKind::Delete if line.text.len() > 1 => {
             let style = diff_line_style(line.kind);
             let (sign, content) = line.text.split_at(1);
+            let action = match line.kind {
+                DiffLineKind::Insert => "new ",
+                DiffLineKind::Delete => "old ",
+                DiffLineKind::Header
+                | DiffLineKind::Hunk
+                | DiffLineKind::Context
+                | DiffLineKind::Plain => "",
+            };
+            spans.push(Span::styled(action, style.add_modifier(Modifier::BOLD)));
             spans.push(Span::styled(sign.to_string(), style));
+            spans.push(Span::styled(" ", style));
             if let Some(highlighted) = highlighted_single_line(content, lang) {
                 spans.extend(highlighted);
             } else {
@@ -560,15 +642,4 @@ fn diff_language(tool: &ToolCall, content: &str) -> Option<String> {
 
 fn lang_for_path(path: &str) -> Option<&str> {
     Path::new(path).extension()?.to_str()
-}
-
-fn path_from_file_span(file_span: &str) -> &str {
-    let Some((path, suffix)) = file_span.rsplit_once(':') else {
-        return file_span;
-    };
-    if suffix.chars().all(|ch| ch.is_ascii_digit() || ch == '-') {
-        path
-    } else {
-        file_span
-    }
 }

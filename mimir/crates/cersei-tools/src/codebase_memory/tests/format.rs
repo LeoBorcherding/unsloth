@@ -281,27 +281,28 @@ fn formats_code_snippet_as_source_block() {
     );
 
     assert!(!result.is_error);
+    assert!(result.content.contains("  10 | pub struct Widget;\n"));
+    assert!(!result.content.contains("name: Widget"));
+    assert!(!result.content.contains("file: /repo/src/widget.rs"));
     assert!(
-        result
-            .content
-            .contains("Opened symbol\nname: Widget\nkind: Class\nfile: /repo/src/widget.rs:10-12")
-    );
-    assert!(
-        result
-            .content
-            .contains("read: Read file_path=\"/repo/src/widget.rs\" offset=9 limit=3")
-    );
-    assert!(
-        result
+        !result
             .content
             .contains("open: open_symbol qualified_name=\"project.src.widget.Widget\"")
     );
-    assert!(
-        result
-            .content
-            .contains("source:\n  10 | pub struct Widget;\n")
-    );
     assert!(!result.content.contains("```"));
+    let presentation = result
+        .presentation
+        .as_ref()
+        .expect("source result should carry presentation metadata");
+    assert_eq!(presentation.display_kind, ToolDisplayKind::Codebase);
+    assert_eq!(
+        presentation.summary.as_deref(),
+        Some("project.src.widget.Widget")
+    );
+    assert_eq!(
+        presentation.primary_anchor.as_deref(),
+        Some("/repo/src/widget.rs:10-12")
+    );
     assert!(matches!(
         result.output_profile,
         ToolOutputProfile::Retrieval(RetrievalProfile {

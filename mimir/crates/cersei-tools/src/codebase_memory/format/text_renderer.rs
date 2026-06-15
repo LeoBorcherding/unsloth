@@ -1,15 +1,16 @@
 use super::super::kind::CodebaseToolKind;
 use super::anchors::{
     anchor_from_node, append_file_match_block, append_raw_match_block, append_search_result_block,
-    append_trace_section, file_anchor, node_file_span, open_symbol_command, raw_match_anchor,
-    read_command_from_node, search_anchor_from_node, trace_anchors,
+    append_trace_section, file_anchor, node_file_span, raw_match_anchor, search_anchor_from_node,
+    trace_anchors,
 };
 use super::retrieval_profile::{
     append_search_subject_fields, codebase_result_metadata, copy_arg_field, extra_metadata,
     search_subject_label,
 };
 use crate::{
-    RetrievalKind, RetrievalProfile, ToolDisplayKind, ToolOutputProfile, ToolPresentation,
+    RetrievalAnchor, RetrievalKind, RetrievalProfile, ToolDisplayKind, ToolOutputProfile,
+    ToolPresentation,
 };
 use serde_json::{Value, json};
 
@@ -261,34 +262,18 @@ fn format_code_snippet(_public_tool: &str, value: &Value) -> Option<FormattedOut
         .unwrap_or("<unknown file>");
     let qualified_name = value.get("qualified_name").and_then(Value::as_str);
     let span = node_file_span(value);
-    let numbered_source =
-        line_numbered_source(source, value.get("start_line").and_then(Value::as_u64));
-
-    let mut content = String::from("Opened symbol\n");
-    content.push_str("name: ");
-    content.push_str(name);
-    content.push('\n');
-    content.push_str("kind: ");
-    content.push_str(label);
-    content.push('\n');
-    content.push_str("file: ");
-    content.push_str(&span);
-    content.push('\n');
-    if let Some(read_hint) = read_command_from_node(value) {
-        content.push_str("read: ");
-        content.push_str(&read_hint);
+    let mut content = line_numbered_source(source, value.get("start_line").and_then(Value::as_u64));
+    if !content.ends_with('\n') {
         content.push('\n');
     }
-    if let Some(qualified_name) = qualified_name {
-        content.push_str("open: ");
-        content.push_str(&open_symbol_command(qualified_name));
-        content.push('\n');
-    }
-    content.push_str("source:\n");
-    content.push_str(&numbered_source);
-    if !numbered_source.ends_with('\n') {
-        content.push('\n');
-    }
+    let anchor = anchor_from_node(value, name, label, &span);
+    let presentation = with_primary_anchor_if_present(
+        with_summary_if_present(
+            ToolPresentation::new(ToolDisplayKind::Codebase),
+            qualified_name.unwrap_or(name),
+        ),
+        &anchor,
+    );
 
     Some(FormattedOutput {
         content,
@@ -310,12 +295,9 @@ fn format_code_snippet(_public_tool: &str, value: &Value) -> Option<FormattedOut
             subject: qualified_name.unwrap_or(name).to_string(),
             total: Some(1),
             shown: Some(1),
-            anchors: vec![anchor_from_node(value, name, label, &span)],
+            anchors: vec![anchor],
         })),
-        presentation: with_summary_if_present(
-            ToolPresentation::new(ToolDisplayKind::Codebase),
-            qualified_name.unwrap_or(name),
-        ),
+        presentation,
     })
 }
 
@@ -425,5 +407,20 @@ fn with_summary_if_present(
         presentation
     } else {
         presentation.with_summary(summary)
+    }
+}
+
+fn with_primary_anchor_if_present(
+    presentation: ToolPresentation,
+    anchor: &RetrievalAnchor,
+) -> ToolPresentation {
+    if let Some(primary_anchor) = anchor
+        .read_hint()
+        .or_else(|| anchor.label.clone())
+        .or_else(|| anchor.open_handle.clone())
+    {
+        presentation.with_primary_anchor(primary_anchor)
+    } else {
+        presentation
     }
 }

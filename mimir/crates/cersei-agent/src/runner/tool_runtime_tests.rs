@@ -5,10 +5,12 @@ use crate::{
 
 use super::{
     tool_hooks::run_post_tool_batch_hooks,
-    tool_invocation::run_tools_parallel,
+    tool_invocation::{ToolBatchMetadata, run_tools_parallel},
     tool_plan_events::plan_event_after_tool_end,
     tool_policy::ToolInvocationOrigin,
-    tool_result_guards::{annotate_tool_error_counts, apply_read_before_edit_guard},
+    tool_result_guards::{
+        annotate_tool_error_counts, read_before_edit_preflight, record_read_before_edit_observation,
+    },
     tool_state::ToolExecutionState,
 };
 
@@ -49,6 +51,19 @@ mod tests {
 
     fn tool_state(agent: &Agent) -> ToolExecutionState {
         ToolExecutionState::new(agent, CancellationToken::new())
+    }
+
+    fn tool_batch_metadata(
+        state: &ToolExecutionState,
+        origin: ToolInvocationOrigin,
+    ) -> ToolBatchMetadata<'_> {
+        ToolBatchMetadata {
+            turn: 1,
+            cumulative_cost_usd: 0.0,
+            message_count: 1,
+            files_read: &state.files_read,
+            origin,
+        }
     }
 
     fn plan_mode_agent() -> Agent {
@@ -291,24 +306,124 @@ mod tests {
             .expect("agent should build");
         let mut state = tool_state(&agent);
 
-        let mut read_result = ToolResult::success("file contents");
-        apply_read_before_edit_guard(
+        let read_result = ToolResult::success("file contents");
+        record_read_before_edit_observation(
             &mut state,
             "Read",
             &json!({ "file_path": file.display().to_string() }),
-            &mut read_result,
+            &read_result,
         );
 
-        let mut edit_result = ToolResult::success("edit ok");
-        apply_read_before_edit_guard(
-            &mut state,
+        let edit_preflight = read_before_edit_preflight(
+            &state.files_read,
+            &state.tool_ctx.working_dir,
             "Edit",
             &json!({ "file_path": "src/lib.rs" }),
-            &mut edit_result,
         );
 
-        assert!(!edit_result.is_error);
-        assert_eq!(edit_result.content, "edit ok");
+        assert!(edit_preflight.is_none());
+    }
+
+    #[tokio::test]
+    async fn unread_edit_guard_rejects_before_file_mutation() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let src = temp.path().join("src");
+        std::fs::create_dir(&src).expect("src dir should be created");
+        let file = src.join("lib.rs");
+        std::fs::write(&file, "fn main() {}\n").expect("fixture should be written");
+
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool(cersei_tools::file_edit::FileEditTool)
+            .working_dir(temp.path())
+            .auto_compact(false)
+            .build_sync()
+            .expect("agent should build");
+        let state = tool_state(&agent);
+        let blocks = vec![(
+            "tool-1".to_string(),
+            cersei_tools::tool_names::EDIT.to_string(),
+            json!({
+                "file_path": "src/lib.rs",
+                "old_string": "fn main() {}",
+                "new_string": "fn changed() {}",
+            }),
+        )];
+
+        let results = run_tools_parallel(
+            &agent,
+            &state.tool_ctx,
+            &blocks,
+            tool_batch_metadata(&state, ToolInvocationOrigin::Model),
+        )
+        .await;
+
+        assert_eq!(results.len(), 1);
+        assert!(results[0].3.is_error);
+        assert!(results[0].3.content.contains("You must Read"));
+        assert!(matches!(
+            results[0].3.retry_policy,
+            ToolRetryPolicy::ContractRejected
+        ));
+        assert_eq!(
+            std::fs::read_to_string(&file).expect("fixture should still be readable"),
+            "fn main() {}\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn unread_edit_guard_rechecks_hook_modified_input() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let src = temp.path().join("src");
+        std::fs::create_dir(&src).expect("src dir should be created");
+        let file = src.join("lib.rs");
+        std::fs::write(&file, "fn main() {}\n").expect("fixture should be written");
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let modified_input = json!({
+            "file_path": "src/lib.rs",
+            "old_string": "fn main() {}",
+            "new_string": "fn changed() {}",
+        });
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool(cersei_tools::file_edit::FileEditTool)
+            .hook(CountingHook {
+                calls: Arc::clone(&calls),
+                action: HookAction::ModifyInput(modified_input.clone()),
+            })
+            .working_dir(temp.path())
+            .auto_compact(false)
+            .build_sync()
+            .expect("agent should build");
+        let state = tool_state(&agent);
+        let blocks = vec![(
+            "tool-1".to_string(),
+            cersei_tools::tool_names::EDIT.to_string(),
+            json!({
+                "file_path": "missing.rs",
+                "old_string": "missing",
+                "new_string": "still missing",
+            }),
+        )];
+
+        let results = run_tools_parallel(
+            &agent,
+            &state.tool_ctx,
+            &blocks,
+            tool_batch_metadata(&state, ToolInvocationOrigin::Model),
+        )
+        .await;
+
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].2, modified_input);
+        assert!(results[0].3.is_error);
+        assert!(results[0].3.content.contains("You must Read"));
+        assert_eq!(
+            std::fs::read_to_string(&file).expect("fixture should still be readable"),
+            "fn main() {}\n"
+        );
     }
 
     #[tokio::test]
@@ -333,10 +448,7 @@ mod tests {
             &agent,
             &state.tool_ctx,
             &blocks,
-            1,
-            0.0,
-            1,
-            ToolInvocationOrigin::Model,
+            tool_batch_metadata(&state, ToolInvocationOrigin::Model),
         )
         .await;
 
@@ -372,10 +484,7 @@ mod tests {
             &agent,
             &state.tool_ctx,
             &blocks,
-            1,
-            0.0,
-            1,
-            ToolInvocationOrigin::Model,
+            tool_batch_metadata(&state, ToolInvocationOrigin::Model),
         )
         .await;
 
@@ -426,10 +535,7 @@ mod tests {
             &agent,
             &state.tool_ctx,
             &blocks,
-            1,
-            0.0,
-            1,
-            ToolInvocationOrigin::Model,
+            tool_batch_metadata(&state, ToolInvocationOrigin::Model),
         )
         .await;
         run_post_tool_batch_hooks(&agent, &results, 1, 0.0, 1).await;
@@ -467,10 +573,7 @@ mod tests {
             &agent,
             &state.tool_ctx,
             &blocks,
-            1,
-            0.0,
-            1,
-            ToolInvocationOrigin::Model,
+            tool_batch_metadata(&state, ToolInvocationOrigin::Model),
         )
         .await;
 

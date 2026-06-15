@@ -1,5 +1,5 @@
-use cersei::tools::ToolDisplayKind;
 use cersei::tools::todo_write::TodoStatus;
+use cersei::tools::{ToolDisplayKind, ToolPreviewPolicy};
 
 use crate::state::{ToolCall, ToolStatus};
 
@@ -30,6 +30,15 @@ pub(super) fn display_text(
     let raw = source_text(tool, kind);
     match output_mode {
         ToolOutputMode::Preview => {
+            if tool.presentation.preview == ToolPreviewPolicy::Compact
+                && tool.status != ToolStatus::Error
+            {
+                return DisplayText {
+                    content: String::new(),
+                    truncated: false,
+                    clipped: false,
+                };
+            }
             let (max_chars, max_lines) = preview_bounds(kind);
             bounded_text(&raw, max_chars, max_lines, false)
         }

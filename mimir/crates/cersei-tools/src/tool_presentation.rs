@@ -69,6 +69,13 @@ impl ToolPresentation {
         self
     }
 
+    /// Stores the preview policy requested by the tool runtime.
+    #[must_use]
+    pub const fn with_preview(mut self, preview: ToolPreviewPolicy) -> Self {
+        self.preview = preview;
+        self
+    }
+
     /// Reads presentation metadata previously stored in tool-result details.
     #[must_use]
     pub fn from_details(details: &Value) -> Option<Self> {

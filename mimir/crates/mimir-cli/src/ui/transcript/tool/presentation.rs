@@ -1,4 +1,5 @@
 use cersei::tools::ToolDisplayKind;
+use cersei::tools::ToolOutputProfile;
 use cersei::tools::ToolResultState;
 use cersei::tools::todo_write::{TodoItem, TodoStatus};
 
@@ -35,7 +36,7 @@ pub(super) fn tool_presentation(tool: &ToolCall, kind: ToolDisplayKind) -> ToolR
         }
         ToolDisplayKind::Codebase => ToolRenderPresentation {
             heading: labeled_heading(tool, "Codebase tool"),
-            lead: None,
+            lead: codebase_lead(tool),
         },
         ToolDisplayKind::FileOpen => ToolRenderPresentation {
             heading: ToolHeading {
@@ -236,6 +237,24 @@ fn search_scope_lead(tool: &ToolCall) -> Option<String> {
     }
 
     (!parts.is_empty()).then(|| parts.join(" • "))
+}
+
+fn codebase_lead(tool: &ToolCall) -> Option<String> {
+    tool.presentation
+        .primary_anchor
+        .clone()
+        .or_else(|| codebase_profile_anchor(tool))
+}
+
+fn codebase_profile_anchor(tool: &ToolCall) -> Option<String> {
+    let ToolOutputProfile::Retrieval(profile) = tool.output_profile.as_ref()? else {
+        return None;
+    };
+    let anchor = profile.anchors.first()?;
+    anchor
+        .read_hint()
+        .or_else(|| anchor.label.clone())
+        .or_else(|| anchor.open_handle.clone())
 }
 
 fn todo_inline_summary(tool: &ToolCall) -> Option<String> {

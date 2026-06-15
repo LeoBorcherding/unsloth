@@ -6,48 +6,51 @@ use super::tool_state::ToolExecutionState;
 
 const MAX_TOOL_ERRORS_PER_TOOL: u32 = 3;
 
-pub(super) fn apply_read_before_edit_guard(
+pub(super) fn read_before_edit_preflight(
+    files_read: &std::collections::HashSet<String>,
+    working_dir: &Path,
+    tool_name: &str,
+    tool_input: &serde_json::Value,
+) -> Option<ToolResult> {
+    if !tool_name.eq_ignore_ascii_case(cersei_tools::tool_names::EDIT) {
+        return None;
+    }
+
+    let path = tool_input
+        .get("file_path")
+        .and_then(serde_json::Value::as_str)?;
+    let path_key = tool_path_key(path, working_dir);
+    if files_read.contains(&path_key) {
+        return None;
+    }
+
+    let resolved_path = cersei_tools::permissions::resolve_path(path, working_dir);
+    resolved_path.exists().then(|| {
+        ToolResult::error(format!(
+            "You must Read '{path}' before editing it. Read the file first to understand its current contents."
+        ))
+        .with_retry_policy(ToolRetryPolicy::ContractRejected)
+    })
+}
+
+pub(super) fn record_read_before_edit_observation(
     state: &mut ToolExecutionState,
     tool_name: &str,
     tool_input: &serde_json::Value,
-    result: &mut ToolResult,
+    result: &ToolResult,
 ) {
     if result.is_error {
         return;
     }
 
-    if tool_name.eq_ignore_ascii_case(cersei_tools::tool_names::READ) {
-        if let Some(path) = tool_input
+    if tool_name.eq_ignore_ascii_case(cersei_tools::tool_names::READ)
+        && let Some(path) = tool_input
             .get("file_path")
             .and_then(serde_json::Value::as_str)
-        {
-            state
-                .files_read
-                .insert(tool_path_key(path, &state.tool_ctx.working_dir));
-        }
-        return;
-    }
-
-    if !tool_name.eq_ignore_ascii_case(cersei_tools::tool_names::EDIT) {
-        return;
-    }
-
-    let Some(path) = tool_input
-        .get("file_path")
-        .and_then(serde_json::Value::as_str)
-    else {
-        return;
-    };
-    let path_key = tool_path_key(path, &state.tool_ctx.working_dir);
-    if state.files_read.contains(&path_key) {
-        return;
-    }
-
-    let resolved_path = cersei_tools::permissions::resolve_path(path, &state.tool_ctx.working_dir);
-    if resolved_path.exists() {
-        *result = ToolResult::error(format!(
-            "You must Read '{path}' before editing it. Read the file first to understand its current contents."
-        ));
+    {
+        state
+            .files_read
+            .insert(tool_path_key(path, &state.tool_ctx.working_dir));
     }
 }
 

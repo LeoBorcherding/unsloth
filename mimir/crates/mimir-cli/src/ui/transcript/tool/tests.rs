@@ -1,7 +1,8 @@
 use cersei::events::{ToolResultCompaction, ToolResultCompactionStage};
 use cersei::tools::{
-    ToolDisplayKind, ToolDisplayLabels, ToolOutputProfile,
-    ToolPresentation as RuntimeToolPresentation, ToolResultState,
+    RetrievalAnchor, RetrievalKind, RetrievalProfile, ToolDisplayKind, ToolDisplayLabels,
+    ToolOutputProfile, ToolPresentation as RuntimeToolPresentation, ToolPreviewPolicy,
+    ToolResultState,
 };
 use ratatui::text::Line;
 use serde_json::json;
@@ -470,14 +471,16 @@ fn edit_output_uses_diff_styles() {
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
     let removed = lines
         .iter()
-        .find(|line| line_text(line).contains("-removed"))
+        .find(|line| line_text(line).contains("old - removed"))
         .expect("deletion line should render");
     let added = lines
         .iter()
-        .find(|line| line_text(line).contains("+added"))
+        .find(|line| line_text(line).contains("new + added"))
         .expect("addition line should render");
 
     assert_eq!(rendered[1], "  src/main.rs");
+    assert!(rendered.iter().any(|line| line.contains("old - removed")));
+    assert!(rendered.iter().any(|line| line.contains("new + added")));
     assert_eq!(
         removed
             .spans
@@ -516,9 +519,9 @@ fn wide_diff_output_adds_old_and_new_line_gutters() {
         .collect::<Vec<_>>();
 
     assert!(rendered.iter().any(|line| line == "  │  9  9 │  context"));
-    assert!(rendered.iter().any(|line| line == "  │ 10    │ -old"));
-    assert!(rendered.iter().any(|line| line == "  │    10 │ +new"));
-    assert!(rendered.iter().any(|line| line == "  │    11 │ +more"));
+    assert!(rendered.iter().any(|line| line == "  │ 10    │ old - old"));
+    assert!(rendered.iter().any(|line| line == "  │    10 │ new + new"));
+    assert!(rendered.iter().any(|line| line == "  │    11 │ new + more"));
 }
 
 #[test]
@@ -536,8 +539,90 @@ fn narrow_diff_output_keeps_plain_unified_lines() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert!(rendered.iter().any(|line| line == "  │ -old"));
-    assert!(rendered.iter().any(|line| line == "  │ +new"));
+    assert!(rendered.iter().any(|line| line == "  │ old - old"));
+    assert!(rendered.iter().any(|line| line == "  │ new + new"));
+}
+
+#[test]
+fn wide_diff_output_uses_split_old_new_layout() {
+    let diff = "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -9,2 +9,3 @@\n context\n-old\n+new\n+more";
+    let tool = tool_with_input_kind(
+        "Edit",
+        ToolDisplayKind::FileChange,
+        json!({ "file_path": "src/lib.rs" }),
+        Some(diff),
+    );
+
+    let rendered = tool_lines(&tool, 140, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert!(
+        rendered
+            .iter()
+            .any(|line| line.contains("10 old │ - old") && line.contains("10 new │ + new"))
+    );
+    assert!(
+        rendered
+            .iter()
+            .any(|line| line.contains("old │") && line.contains("11 new │ + more"))
+    );
+}
+
+#[test]
+fn compact_file_write_preview_uses_header_and_lead_only() {
+    let tool = tool_with_input_presentation(
+        "Write",
+        RuntimeToolPresentation::new(ToolDisplayKind::FileChange)
+            .with_labels(ToolDisplayLabels::new().success("Wrote file"))
+            .with_preview(ToolPreviewPolicy::Compact),
+        json!({ "file_path": "sample.txt" }),
+        Some("File created successfully at: /home/alice/code/cersei/sample.txt"),
+    );
+
+    let preview = tool_lines(&tool, 80, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    let full = tool_lines(&tool, 80, ToolOutputMode::Full)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(preview, vec!["● Wrote file", "  sample.txt"]);
+    assert!(
+        full.iter()
+            .any(|line| line.contains("File created successfully at:"))
+    );
+}
+
+#[test]
+fn failed_file_change_uses_error_lifecycle_label() {
+    let mut tool = tool_with_input_presentation(
+        "Edit",
+        RuntimeToolPresentation::new(ToolDisplayKind::FileChange).with_labels(
+            ToolDisplayLabels::new()
+                .success("Edited file")
+                .error("File edit failed"),
+        ),
+        json!({ "file_path": "sample.txt" }),
+        Some("You must Read 'sample.txt' before editing it."),
+    );
+    tool.status = ToolStatus::Error;
+
+    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(rendered[0], "● File edit failed");
+    assert_eq!(rendered[1], "  sample.txt");
+    assert!(
+        rendered
+            .iter()
+            .any(|line| line.contains("You must Read 'sample.txt'"))
+    );
 }
 
 #[test]
@@ -557,7 +642,7 @@ fn apply_patch_renders_patch_argument_as_diff() {
         .collect::<Vec<_>>();
 
     assert!(rendered.iter().any(|line| line.contains("--- a/README.md")));
-    assert!(rendered.iter().any(|line| line.contains("+new")));
+    assert!(rendered.iter().any(|line| line.contains("new + new")));
     assert!(rendered.iter().any(|line| line.contains("Patch applied")));
 }
 
@@ -913,28 +998,41 @@ fn codebase_tools_get_specific_titles() {
 
 #[test]
 fn codebase_open_symbol_renders_source_without_fences() {
-    let tool = tool_with_input_kind(
+    let mut tool = tool_with_input_presentation(
         "open_symbol",
-        ToolDisplayKind::Codebase,
+        RuntimeToolPresentation::new(ToolDisplayKind::Codebase)
+            .with_labels(labels("Opened symbol", None))
+            .with_summary("project.src.widget.Widget")
+            .with_primary_anchor("/repo/src/widget.rs:10-11"),
         json!({ "qualified_name": "project.src.widget.Widget" }),
-        Some(
-            "Opened symbol\nname: Widget\nkind: Function\nfile: /repo/src/widget.rs:10-11\nread: Read file_path=\"/repo/src/widget.rs\" offset=9 limit=2\nopen: open_symbol qualified_name=\"project.src.widget.Widget\"\nsource:\n  10 | pub fn widget() {}\n  11 | ",
-        ),
+        Some("  10 | pub fn widget() {}\n  11 | "),
     );
+    tool.output_profile = Some(ToolOutputProfile::Retrieval(RetrievalProfile {
+        kind: RetrievalKind::Source,
+        subject: "project.src.widget.Widget".to_string(),
+        total: Some(1),
+        shown: Some(1),
+        anchors: vec![RetrievalAnchor {
+            label: Some("Widget [Function] /repo/src/widget.rs:10-11".to_string()),
+            read_path: Some("/repo/src/widget.rs".to_string()),
+            start_line: Some(10),
+            end_line: Some(11),
+            open_handle: Some("project.src.widget.Widget".to_string()),
+        }],
+    }));
 
     let lines = tool_lines(&tool, 100, ToolOutputMode::Preview);
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
-    let name_line = lines
-        .iter()
-        .find(|line| line_text(line).contains("name: Widget"))
-        .expect("semantic name line should render");
     let source_line = lines
         .iter()
         .find(|line| line_text(line).contains("pub fn widget"))
         .expect("source line should render");
 
+    assert_eq!(rendered[0], "● Opened symbol:  project.src.widget.Widget");
+    assert_eq!(rendered[1], "  /repo/src/widget.rs:10-11");
     assert!(!rendered.iter().any(|line| line.contains("```")));
-    assert_eq!(name_line.spans[1].style.fg, Some(theme::ORANGE));
+    assert!(!rendered.iter().any(|line| line.contains("name: Widget")));
+    assert!(!rendered.iter().any(|line| line.contains("file: ")));
     assert_eq!(source_line.spans[1].style.fg, Some(theme::MUTED_TEXT));
     assert!(
         source_line
@@ -946,15 +1044,30 @@ fn codebase_open_symbol_renders_source_without_fences() {
 }
 
 #[test]
-fn codebase_search_renders_semantic_rows() {
-    let tool = tool_with_input_kind(
+fn codebase_search_renders_plain_rows_with_typed_anchor() {
+    let mut tool = tool_with_input_presentation(
         "find_code",
-        ToolDisplayKind::Codebase,
+        RuntimeToolPresentation::new(ToolDisplayKind::Codebase)
+            .with_labels(labels("Searched code graph", None))
+            .with_summary("query=\"widget builder\""),
         json!({ "query": "widget builder" }),
         Some(
             "find_code results\nquery: \"widget builder\"\nmode: bm25\ntotal: 2\nshown: 1\n1.\nname: build_widget\nkind: Function\nfile: /repo/src/widget.rs:24-31\nread: Read file_path=\"/repo/src/widget.rs\" offset=23 limit=8\nopen: open_symbol qualified_name=\"project.src.widget.build_widget\"",
         ),
     );
+    tool.output_profile = Some(ToolOutputProfile::Retrieval(RetrievalProfile {
+        kind: RetrievalKind::Search,
+        subject: "query=\"widget builder\"".to_string(),
+        total: Some(2),
+        shown: Some(1),
+        anchors: vec![RetrievalAnchor {
+            label: Some("build_widget [Function] /repo/src/widget.rs:24-31".to_string()),
+            read_path: Some("/repo/src/widget.rs".to_string()),
+            start_line: Some(24),
+            end_line: Some(31),
+            open_handle: Some("project.src.widget.build_widget".to_string()),
+        }],
+    }));
 
     let lines = tool_lines(&tool, 100, ToolOutputMode::Preview);
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
@@ -973,9 +1086,10 @@ fn codebase_search_renders_semantic_rows() {
             .iter()
             .any(|line| line.contains("name: build_widget"))
     );
-    assert_eq!(query_line.spans[1].style.fg, Some(theme::ORANGE));
+    assert_eq!(rendered[1], "  /repo/src/widget.rs:24-31");
+    assert_eq!(query_line.spans[1].style.fg, Some(theme::TEXT));
     assert!(
-        open_line
+        !open_line
             .spans
             .iter()
             .any(|span| span.content.as_ref() == "qualified_name="

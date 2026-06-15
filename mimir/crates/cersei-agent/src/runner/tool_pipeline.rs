@@ -9,7 +9,7 @@ use crate::{Agent, ToolCallRecord, events::SessionEvent};
 use super::{
     tool_events::{emit_tool_starts, tool_use_blocks},
     tool_hooks::run_post_tool_batch_hooks,
-    tool_invocation::run_tools_parallel,
+    tool_invocation::{ToolBatchMetadata, run_tools_parallel},
     tool_policy::ToolInvocationOrigin,
     tool_results::record_tool_results,
     tool_state::ToolExecutionState,
@@ -32,10 +32,13 @@ pub(super) async fn execute_tool_calls(
         agent,
         &state.tool_ctx,
         &tool_use_blocks,
-        turn,
-        cumulative_cost_usd,
-        msg_count,
-        ToolInvocationOrigin::Model,
+        ToolBatchMetadata {
+            turn,
+            cumulative_cost_usd,
+            message_count: msg_count,
+            files_read: &state.files_read,
+            origin: ToolInvocationOrigin::Model,
+        },
     )
     .await;
     run_post_tool_batch_hooks(agent, &results, turn, cumulative_cost_usd, msg_count).await;
@@ -64,10 +67,13 @@ pub(super) async fn execute_tool_once(
         agent,
         &state.tool_ctx,
         &blocks,
-        0,
-        cumulative_cost_usd,
-        message_count,
-        ToolInvocationOrigin::User,
+        ToolBatchMetadata {
+            turn: 0,
+            cumulative_cost_usd,
+            message_count,
+            files_read: &state.files_read,
+            origin: ToolInvocationOrigin::User,
+        },
     )
     .await;
 

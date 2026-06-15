@@ -1,8 +1,12 @@
 //! File write tool.
 
-use super::*;
-use crate::tool_primitives::fs as pfs;
+use crate::{
+    PermissionLevel, Tool, ToolCategory, ToolContext, ToolDisplayKind, ToolDisplayLabels,
+    ToolPresentation, ToolPreviewPolicy, ToolResult, tool_primitives::fs as pfs,
+};
+use async_trait::async_trait;
 use serde::Deserialize;
+use serde_json::Value;
 
 pub struct FileWriteTool;
 
@@ -17,15 +21,17 @@ impl Tool for FileWriteTool {
     }
 
     fn presentation(&self) -> ToolPresentation {
-        ToolPresentation::new(self.display_kind()).with_labels(
-            ToolDisplayLabels::new()
-                .running("Writing file")
-                .success("Wrote file")
-                .error("File write failed"),
-        )
+        ToolPresentation::new(self.display_kind())
+            .with_labels(
+                ToolDisplayLabels::new()
+                    .running("Writing file")
+                    .success("Wrote file")
+                    .error("File write failed"),
+            )
+            .with_preview(ToolPreviewPolicy::Compact)
     }
 
-    fn description(&self) -> &str {
+    fn description(&self) -> &'static str {
         "Write content to a file, creating it if it doesn't exist."
     }
     fn permission_level(&self) -> PermissionLevel {

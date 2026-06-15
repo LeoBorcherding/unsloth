@@ -14,7 +14,7 @@ use super::{
     tool_invocation::ToolExecutionResult,
     tool_output,
     tool_plan_events::plan_event_after_tool_end,
-    tool_result_guards::{annotate_tool_error_counts, apply_read_before_edit_guard},
+    tool_result_guards::{annotate_tool_error_counts, record_read_before_edit_observation},
     tool_state::ToolExecutionState,
 };
 
@@ -27,7 +27,7 @@ pub(super) async fn record_tool_results(
 ) {
     let mut result_blocks = Vec::new();
     for (tool_id, tool_name, tool_input, mut result, duration) in results {
-        apply_read_before_edit_guard(state, &tool_name, &tool_input, &mut result);
+        record_read_before_edit_observation(state, &tool_name, &tool_input, &result);
         annotate_tool_error_counts(state, &tool_name, &tool_input, &mut result);
         let capped =
             tool_output::cap::cap_tool_result(agent, &tool_id, &tool_name, &tool_input, &result);
