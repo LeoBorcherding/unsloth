@@ -3,10 +3,9 @@ use crate::{Agent, events::SessionEvent};
 use super::{
     tool_hooks::run_post_tool_batch_hooks,
     tool_invocation::run_tools_parallel,
+    tool_plan_events::plan_event_after_tool_end,
     tool_policy::ToolInvocationOrigin,
-    tool_results::{
-        annotate_tool_error_counts, apply_read_before_edit_guard, plan_event_after_tool_end,
-    },
+    tool_result_guards::{annotate_tool_error_counts, apply_read_before_edit_guard},
     tool_state::ToolExecutionState,
 };
 

@@ -15,7 +15,9 @@ mod tool_hooks;
 mod tool_invocation;
 mod tool_output;
 mod tool_pipeline;
+mod tool_plan_events;
 mod tool_policy;
+mod tool_result_guards;
 mod tool_results;
 #[cfg(test)]
 mod tool_runtime_tests;
