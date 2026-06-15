@@ -2,15 +2,6 @@ use serde_json::Value;
 
 const MAX_RAW_JSON_CHARS: usize = 4_000;
 
-/// Parses the final JSON line from codebase-memory output.
-#[must_use]
-pub fn parse_last_json_line(output: &str) -> Option<Value> {
-    output
-        .lines()
-        .rev()
-        .find_map(|line| serde_json::from_str(line.trim()).ok())
-}
-
 pub(super) fn compact_summary_value(value: &str) -> String {
     const MAX_SUMMARY_CHARS: usize = 120;
     let mut summary = value.split_whitespace().collect::<Vec<_>>().join(" ");

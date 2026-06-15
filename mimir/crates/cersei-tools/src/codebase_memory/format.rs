@@ -1,3 +1,4 @@
+use super::protocol::parse_last_json_line;
 use super::{GET_CODE_SNIPPET_TOOL, TRACE_PATH_TOOL};
 use crate::{ToolResult, tool_names};
 use serde_json::{Value, json};
@@ -7,7 +8,6 @@ mod retrieval_profile;
 mod schema;
 mod text_renderer;
 
-pub(super) use schema::parse_last_json_line;
 use schema::{compact_raw_json_capped, regex_escape, set_metadata_field, with_metadata_fields};
 use text_renderer::format_codebase_output;
 

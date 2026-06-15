@@ -1,3 +1,4 @@
+mod cache;
 mod cell;
 mod formatting;
 mod tool;
@@ -14,155 +15,14 @@ use crate::{
     state::{TranscriptExpansion, Turn, TurnPart, TurnRole},
 };
 
+pub(crate) use self::cache::TranscriptRenderCache;
+use self::cache::shared_lines;
 use self::cell::{ThinkingState, TranscriptCell};
 use self::tool::ToolOutputMode;
 use super::theme;
 
-#[derive(Debug, Default)]
-pub(crate) struct TranscriptRenderCache {
-    committed_preview: Option<CachedTranscriptLines>,
-    committed_full: Option<CachedTranscriptLines>,
-    latest_assistant: Option<CachedTranscriptLines>,
-    streaming_preview: Option<CachedTranscriptLines>,
-    streaming_full: Option<CachedTranscriptLines>,
-    #[cfg(test)]
-    rebuild_count: usize,
-    #[cfg(test)]
-    expanded_rebuild_count: usize,
-}
-
-#[derive(Debug, Clone)]
-struct CachedTranscriptLines {
-    key: TranscriptLinesKey,
-    lines: Arc<[Line<'static>]>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct TranscriptLinesKey {
-    width: u16,
-    generation: u64,
-    output_mode: ToolOutputMode,
-}
 // A small forward overscan keeps wrapped lines stable when the user scrolls one row.
 const VISIBLE_OVERSCAN_ROWS: usize = 2;
-
-impl TranscriptRenderCache {
-    fn committed_lines(&mut self, app: &App, width: u16) -> Arc<[Line<'static>]> {
-        self.committed_lines_with_mode(app, width, ToolOutputMode::Preview)
-    }
-
-    fn committed_full_lines(&mut self, app: &App, width: u16) -> Arc<[Line<'static>]> {
-        self.committed_lines_with_mode(app, width, ToolOutputMode::Full)
-    }
-
-    fn committed_lines_with_mode(
-        &mut self,
-        app: &App,
-        width: u16,
-        output_mode: ToolOutputMode,
-    ) -> Arc<[Line<'static>]> {
-        let key = transcript_lines_key(width, app.state.transcript_generation(), output_mode);
-        let slot = match output_mode {
-            ToolOutputMode::Preview => &mut self.committed_preview,
-            ToolOutputMode::Full => &mut self.committed_full,
-        };
-        if let Some(committed) = slot
-            && committed.key == key
-        {
-            return committed.lines.clone();
-        }
-
-        let lines = shared_lines(committed_turn_lines(app, width, output_mode));
-        *slot = Some(CachedTranscriptLines {
-            key,
-            lines: lines.clone(),
-        });
-        #[cfg(test)]
-        {
-            match output_mode {
-                ToolOutputMode::Preview => {
-                    self.rebuild_count = self.rebuild_count.saturating_add(1);
-                }
-                ToolOutputMode::Full => {
-                    self.expanded_rebuild_count = self.expanded_rebuild_count.saturating_add(1);
-                }
-            }
-        }
-        lines
-    }
-
-    fn latest_assistant_lines(&mut self, app: &App, width: u16) -> Arc<[Line<'static>]> {
-        if app.state.view.is_streaming && !app.state.transcript.streaming_parts.is_empty() {
-            return shared_lines(latest_assistant_streaming_lines(app, width, self));
-        }
-
-        let key = transcript_lines_key(
-            width,
-            app.state.transcript_generation(),
-            ToolOutputMode::Full,
-        );
-        if let Some(latest) = &self.latest_assistant
-            && latest.key == key
-        {
-            return latest.lines.clone();
-        }
-
-        let lines = shared_lines(latest_assistant_transcript_lines(app, width));
-        self.latest_assistant = Some(CachedTranscriptLines {
-            key,
-            lines: lines.clone(),
-        });
-        #[cfg(test)]
-        {
-            self.expanded_rebuild_count = self.expanded_rebuild_count.saturating_add(1);
-        }
-        lines
-    }
-
-    fn full_session_lines(&mut self, app: &App, width: u16) -> Arc<[Line<'static>]> {
-        shared_lines(full_session_transcript_lines(app, width, self))
-    }
-
-    fn streaming_lines(
-        &mut self,
-        app: &App,
-        width: u16,
-        output_mode: ToolOutputMode,
-    ) -> Arc<[Line<'static>]> {
-        let key = transcript_lines_key(width, app.state.streaming_generation(), output_mode);
-        let slot = match output_mode {
-            ToolOutputMode::Preview => &mut self.streaming_preview,
-            ToolOutputMode::Full => &mut self.streaming_full,
-        };
-        if let Some(streaming) = slot
-            && streaming.key == key
-        {
-            return streaming.lines.clone();
-        }
-
-        let lines = shared_lines(render_parts(
-            &app.state.transcript.streaming_parts,
-            width,
-            output_mode,
-            ThinkingState::Streaming,
-        ));
-        *slot = Some(CachedTranscriptLines {
-            key,
-            lines: lines.clone(),
-        });
-        lines
-    }
-
-    #[cfg(test)]
-    fn rebuild_count(&self) -> usize {
-        self.rebuild_count
-    }
-
-    #[cfg(test)]
-    fn expanded_rebuild_count(&self) -> usize {
-        self.expanded_rebuild_count
-    }
-}
 
 pub(crate) fn transcript_lines(
     app: &App,
@@ -355,10 +215,6 @@ fn full_session_transcript_lines(
     lines
 }
 
-fn shared_lines(lines: Vec<Line<'static>>) -> Arc<[Line<'static>]> {
-    Arc::from(lines.into_boxed_slice())
-}
-
 fn latest_compaction_result(app: &App) -> Option<&ContextCompactionResult> {
     app.state
         .transcript
@@ -518,18 +374,6 @@ fn render_parts(
 fn push_blank_if_needed(lines: &mut Vec<Line<'static>>) {
     if lines.last().is_some_and(|line| !line.spans.is_empty()) {
         lines.push(Line::default());
-    }
-}
-
-const fn transcript_lines_key(
-    width: u16,
-    generation: u64,
-    output_mode: ToolOutputMode,
-) -> TranscriptLinesKey {
-    TranscriptLinesKey {
-        width,
-        generation,
-        output_mode,
     }
 }
 

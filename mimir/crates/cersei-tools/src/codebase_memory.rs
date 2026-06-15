@@ -11,6 +11,7 @@ use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 
 mod format;
+pub mod protocol;
 
 const SEARCH_GRAPH_TOOL: &str = "search_graph";
 const SEARCH_CODE_TOOL: &str = "search_code";
@@ -733,7 +734,8 @@ fn absolute_display_path(path: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::format::{parse_last_json_line, tool_result_from_output};
+    use super::format::tool_result_from_output;
+    use super::protocol::parse_last_json_line;
     use super::*;
     use crate::{RetrievalKind, RetrievalProfile, Tool, ToolOutputProfile};
 

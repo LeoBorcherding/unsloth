@@ -6,6 +6,7 @@ use std::sync::Arc;
 use color_eyre::eyre::{Result, eyre};
 use serde_json::{Value, json};
 
+use cersei::tools::codebase_memory::protocol::parse_last_json_line;
 use cersei::tools::tool_primitives::git;
 
 const SIDECAR_NAME: &str = "codebase-memory";
@@ -512,7 +513,7 @@ async fn run_cli_tool(
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     let combined = format!("{stdout}\n{stderr}");
-    let parsed = cersei::tools::codebase_memory::parse_last_json_line(&combined);
+    let parsed = parse_last_json_line(&combined);
 
     if output.status.success() {
         let value =
@@ -710,7 +711,7 @@ mod tests {
 
     #[test]
     fn parses_last_json_line_after_logs() {
-        let parsed = cersei::tools::codebase_memory::parse_last_json_line(
+        let parsed = parse_last_json_line(
             "level=info msg=mem.init\n{\"project\":\"home-alice-code-cersei\",\"status\":\"ready\"}",
         )
         .expect("json line should parse");
