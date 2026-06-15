@@ -275,12 +275,12 @@ impl ToolStartedUpdate {
 }
 
 impl ToolFinishedUpdate {
-    pub(crate) fn from_result(
+    pub(crate) fn from_event(
         id: impl Into<String>,
         name: impl Into<String>,
         output: impl Into<String>,
         is_error: bool,
-        details: &Value,
+        output_profile: ToolOutputProfile,
         presentation: ToolPresentation,
         duration: Option<Duration>,
     ) -> Self {
@@ -293,7 +293,7 @@ impl ToolFinishedUpdate {
             } else {
                 ToolStatus::Done
             },
-            output_profile: ToolOutputProfile::from_details(details),
+            output_profile: Some(output_profile),
             presentation,
             duration_ms: duration.map(duration_millis),
         }

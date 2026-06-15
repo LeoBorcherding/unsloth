@@ -1,6 +1,7 @@
 use ratatui::text::Line;
 
 use cersei::events::{ContextCompactionResult, ContextCompactionStrategy};
+use cersei::tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
 
 use crate::{
     app::App,
@@ -25,15 +26,14 @@ fn line_text(line: &Line<'_>) -> String {
 }
 
 fn finished_tool(id: &str, name: &str, input: &serde_json::Value, output: &str) -> ToolCall {
-    let presentation =
-        cersei::tools::ToolPresentation::new(cersei::tools::ToolDisplayKind::Generic);
+    let presentation = ToolPresentation::new(ToolDisplayKind::Generic);
     let mut tool = ToolCall::running(id, name, input, presentation.clone());
-    tool.finish(&ToolFinishedUpdate::from_result(
+    tool.finish(&ToolFinishedUpdate::from_event(
         id,
         name,
         output,
         false,
-        &serde_json::Value::Null,
+        ToolOutputProfile::default(),
         presentation,
         None,
     ));
@@ -54,10 +54,17 @@ fn finished(
     name: &str,
     output: &str,
     is_error: bool,
-    details: &serde_json::Value,
-    presentation: cersei::tools::ToolPresentation,
+    presentation: ToolPresentation,
 ) -> ToolFinishedUpdate {
-    ToolFinishedUpdate::from_result(id, name, output, is_error, details, presentation, None)
+    ToolFinishedUpdate::from_event(
+        id,
+        name,
+        output,
+        is_error,
+        ToolOutputProfile::default(),
+        presentation,
+        None,
+    )
 }
 
 fn compaction_result() -> ContextCompactionResult {
@@ -156,7 +163,6 @@ async fn active_user_request_remains_visible_after_stream_finishes() {
         "AskUserQuestion",
         "User response requested.",
         false,
-        &serde_json::json!({ "question": "Which file should I edit?" }),
         presentation,
     ));
     app.state.view.finish_stream("Ready");
@@ -344,7 +350,6 @@ async fn progressing_lines_preserve_tool_call_location() {
         "Bash",
         "ok",
         false,
-        &serde_json::Value::Null,
         cersei::tools::ToolPresentation::default(),
     ));
     app.state.push_text_delta("after");
@@ -392,7 +397,6 @@ async fn latest_assistant_transcript_expands_tool_output_inline() {
         "Bash",
         &output,
         false,
-        &serde_json::Value::Null,
         cersei::tools::ToolPresentation::default(),
     ));
     app.state.commit_assistant();

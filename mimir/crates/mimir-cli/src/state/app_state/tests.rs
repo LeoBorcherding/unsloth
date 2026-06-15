@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use cersei::prelude::{ContentBlock, Message};
-use cersei::tools::ToolPresentation;
+use cersei::tools::{ToolOutputProfile, ToolPresentation};
 use cersei::types::ToolResultContent;
 
 use super::AppState;
@@ -33,11 +33,18 @@ fn finished(
     name: &str,
     output: &str,
     is_error: bool,
-    details: &serde_json::Value,
     presentation: ToolPresentation,
     duration: Option<Duration>,
 ) -> ToolFinishedUpdate {
-    ToolFinishedUpdate::from_result(id, name, output, is_error, details, presentation, duration)
+    ToolFinishedUpdate::from_event(
+        id,
+        name,
+        output,
+        is_error,
+        ToolOutputProfile::default(),
+        presentation,
+        duration,
+    )
 }
 
 #[test]
@@ -89,7 +96,6 @@ fn tool_finish_matches_by_id() {
         "OtherName",
         "done",
         false,
-        &serde_json::Value::Null,
         ToolPresentation::default(),
         Some(Duration::from_millis(12)),
     ));
@@ -138,7 +144,6 @@ fn progressing_parts_preserve_text_tool_text_order() {
         "Bash",
         "ok",
         false,
-        &serde_json::Value::Null,
         ToolPresentation::default(),
         None,
     ));

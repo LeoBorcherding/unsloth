@@ -350,6 +350,7 @@ mod tests {
             result: String::new(),
             is_error,
             details: serde_json::Value::Null,
+            output_profile: cersei_tools::ToolOutputProfile::default(),
             presentation: cersei_tools::ToolPresentation::new(
                 cersei_tools::ToolDisplayKind::Generic,
             ),

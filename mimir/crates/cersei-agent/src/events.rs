@@ -1,6 +1,6 @@
 //! Session events: the runtime event enum, `AgentStream`, and control messages.
 
-use cersei_tools::ToolPresentation;
+use cersei_tools::{ToolOutputProfile, ToolPresentation};
 use cersei_types::{CerseiError, PlanProposal, StopReason, Usage};
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -81,6 +81,7 @@ pub enum ToolEvent {
         result: String,
         is_error: bool,
         details: serde_json::Value,
+        output_profile: ToolOutputProfile,
         presentation: ToolPresentation,
         duration: Duration,
     },

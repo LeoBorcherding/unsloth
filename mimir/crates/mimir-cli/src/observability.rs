@@ -273,6 +273,7 @@ mod tests {
             result: "hello".to_string(),
             is_error: false,
             details: json!({ "duration_ms": 12 }),
+            output_profile: cersei::tools::ToolOutputProfile::default(),
             presentation: cersei::tools::ToolPresentation::new(
                 cersei::tools::ToolDisplayKind::FileOpen,
             ),
@@ -309,6 +310,7 @@ mod tests {
                 "path_filter": "^studio/frontend(/|$)",
                 "anchor_count": 0
             }),
+            output_profile: cersei::tools::ToolOutputProfile::default(),
             presentation: cersei::tools::ToolPresentation::new(
                 cersei::tools::ToolDisplayKind::Codebase,
             ),

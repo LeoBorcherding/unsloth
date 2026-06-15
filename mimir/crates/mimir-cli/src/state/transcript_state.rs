@@ -494,7 +494,7 @@ impl ToolIdTracker {
 #[cfg(test)]
 mod tests {
     use cersei::events::{ToolResultCompaction, ToolResultCompactionStage};
-    use cersei::tools::{ToolDisplayKind, ToolDisplayLabels, ToolPresentation};
+    use cersei::tools::{ToolDisplayKind, ToolDisplayLabels, ToolOutputProfile, ToolPresentation};
 
     use crate::state::ToolStatus;
 
@@ -526,10 +526,17 @@ mod tests {
         name: &str,
         output: &str,
         is_error: bool,
-        details: &serde_json::Value,
         presentation: ToolPresentation,
     ) -> ToolFinishedUpdate {
-        ToolFinishedUpdate::from_result(id, name, output, is_error, details, presentation, None)
+        ToolFinishedUpdate::from_event(
+            id,
+            name,
+            output,
+            is_error,
+            ToolOutputProfile::default(),
+            presentation,
+            None,
+        )
     }
 
     #[test]
@@ -548,7 +555,6 @@ mod tests {
             "Bash",
             "ok",
             false,
-            &serde_json::Value::Null,
             ToolPresentation::default(),
         ));
         transcript.push_text_delta("after");
@@ -642,7 +648,6 @@ mod tests {
             "Bash",
             "first",
             false,
-            &serde_json::Value::Null,
             ToolPresentation::default(),
         ));
         transcript.finish_tool(&finished(
@@ -650,7 +655,6 @@ mod tests {
             "Bash",
             "second",
             true,
-            &serde_json::Value::Null,
             ToolPresentation::default(),
         ));
 
@@ -697,7 +701,6 @@ mod tests {
             "AskUserQuestion",
             "User response requested.",
             false,
-            &serde_json::json!({ "question": "Which file should I edit?" }),
             presentation,
         )));
 

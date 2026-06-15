@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use cersei_tools::ToolPresentation;
+use cersei_tools::{ToolOutputProfile, ToolPresentation};
 use cersei_types::Message;
 use tokio::sync::mpsc;
 
@@ -85,6 +85,7 @@ pub(super) async fn execute_tool_once(
             result: "Tool execution did not produce a result".to_string(),
             is_error: true,
             details: serde_json::Value::Null,
+            output_profile: ToolOutputProfile::default(),
             presentation: ToolPresentation::default(),
             duration: Duration::default(),
         };
@@ -99,6 +100,7 @@ pub(super) async fn execute_tool_once(
         result: result.content,
         is_error: result.is_error,
         details,
+        output_profile: result.output_profile,
         presentation,
         duration,
     }

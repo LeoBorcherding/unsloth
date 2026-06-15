@@ -8,7 +8,7 @@ use cersei::{
         UsageEvent,
     },
     provider::router::RegistryAuth,
-    tools::{ToolDisplayKind, ToolPresentation},
+    tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation},
     types::{Message, StopReason, Usage},
 };
 use serde_json::{Value, json};
@@ -65,6 +65,7 @@ fn run_summary_exposes_behavior_metrics_from_events() {
             result: "a".repeat(100),
             is_error: false,
             details: json!({ "anchor_count": 3 }),
+            output_profile: ToolOutputProfile::default(),
             presentation: ToolPresentation::new(ToolDisplayKind::Codebase),
             duration: Duration::from_millis(12),
         }),
@@ -74,6 +75,7 @@ fn run_summary_exposes_behavior_metrics_from_events() {
             result: "not allowed".to_string(),
             is_error: true,
             details: Value::Null,
+            output_profile: ToolOutputProfile::default(),
             presentation: ToolPresentation::new(ToolDisplayKind::Shell),
             duration: Duration::from_millis(2),
         }),
@@ -182,6 +184,7 @@ fn run_summary_uses_observed_metrics_when_run_errors_before_complete() {
             result: "abc".to_string(),
             is_error: false,
             details: Value::Null,
+            output_profile: ToolOutputProfile::default(),
             presentation: ToolPresentation::new(ToolDisplayKind::FileOpen),
             duration: Duration::from_millis(1),
         }),

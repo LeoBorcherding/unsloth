@@ -53,6 +53,7 @@ pub(super) async fn record_tool_results(
             result: content.clone(),
             is_error: result.is_error,
             details: details.clone(),
+            output_profile: result.output_profile.clone(),
             presentation: result.presentation_or(ToolPresentation::default()),
             duration,
         });
@@ -89,6 +90,7 @@ async fn emit_tool_end(
         result: result_content.to_string(),
         is_error: result.is_error,
         details: details.clone(),
+        output_profile: result.output_profile.clone(),
         presentation: result.presentation_or(ToolPresentation::default()),
         duration,
     });

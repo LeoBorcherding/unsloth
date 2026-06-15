@@ -62,17 +62,18 @@ impl App {
                 id,
                 result,
                 is_error,
-                details,
+                details: _,
+                output_profile,
                 presentation,
                 duration,
             } => {
                 let refresh_todos = presentation.display_kind == ToolDisplayKind::Todo;
-                self.state.finish_tool(&ToolFinishedUpdate::from_result(
+                self.state.finish_tool(&ToolFinishedUpdate::from_event(
                     id,
                     name,
                     result,
                     is_error,
-                    &details,
+                    output_profile,
                     presentation,
                     Some(duration),
                 ));
@@ -164,7 +165,7 @@ mod tests {
         ContextCompactionResult, ContextCompactionStart, ContextEvent, ContextSnapshot,
         SessionEvent, StreamEvent, ToolEvent, ToolResultCompaction, TurnEvent, UsageEvent,
     };
-    use cersei::tools::ToolPresentation;
+    use cersei::tools::{ToolOutputProfile, ToolPresentation};
     use cersei::types::{StopReason, Usage};
 
     use super::super::events::EventHandler;
@@ -201,11 +202,18 @@ mod tests {
         name: &str,
         output: &str,
         is_error: bool,
-        details: &serde_json::Value,
         presentation: ToolPresentation,
         duration: Option<Duration>,
     ) -> ToolFinishedUpdate {
-        ToolFinishedUpdate::from_result(id, name, output, is_error, details, presentation, duration)
+        ToolFinishedUpdate::from_event(
+            id,
+            name,
+            output,
+            is_error,
+            ToolOutputProfile::default(),
+            presentation,
+            duration,
+        )
     }
 
     #[test]
@@ -361,7 +369,6 @@ mod tests {
             "Read",
             "1  fn main() {}",
             false,
-            &serde_json::Value::Null,
             ToolPresentation::default(),
             None,
         ));
@@ -403,6 +410,7 @@ mod tests {
             result: "done".to_string(),
             is_error: false,
             details: serde_json::Value::Null,
+            output_profile: ToolOutputProfile::default(),
             presentation: ToolPresentation::default(),
             duration: Duration::from_millis(12),
         })));
@@ -412,6 +420,40 @@ mod tests {
         assert_eq!(tool.status, ToolStatus::Done);
         assert_eq!(tool.duration_ms, Some(12));
         assert_eq!(tool.output_full(), Some("done"));
+    }
+
+    #[test]
+    fn tool_finished_event_uses_typed_output_profile() {
+        let mut app = app();
+        let output_profile = ToolOutputProfile::FileRead {
+            path: "src/main.rs".to_string(),
+            start_line: Some(1),
+            end_line: Some(2),
+            total_lines: Some(10),
+            lines_returned: Some(2),
+            requested_offset: None,
+            requested_limit: None,
+        };
+
+        app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
+            id: "tool-1".to_string(),
+            name: "Read".to_string(),
+            input: serde_json::json!({ "file_path": "src/main.rs" }),
+            presentation: ToolPresentation::default(),
+        })));
+        app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Finished {
+            id: "tool-1".to_string(),
+            name: "Read".to_string(),
+            result: "file body".to_string(),
+            is_error: false,
+            details: serde_json::Value::Null,
+            output_profile: output_profile.clone(),
+            presentation: ToolPresentation::default(),
+            duration: Duration::from_millis(3),
+        })));
+
+        let tool = tool_part(&app.state.transcript.progressing_parts()[0]);
+        assert_eq!(tool.output_profile.as_ref(), Some(&output_profile));
     }
 
     #[test]
@@ -436,6 +478,7 @@ mod tests {
             result: "first".to_string(),
             is_error: false,
             details: serde_json::Value::Null,
+            output_profile: ToolOutputProfile::default(),
             presentation: ToolPresentation::default(),
             duration: Duration::from_millis(12),
         })));
@@ -445,6 +488,7 @@ mod tests {
             result: "second".to_string(),
             is_error: true,
             details: serde_json::Value::Null,
+            output_profile: ToolOutputProfile::default(),
             presentation: ToolPresentation::default(),
             duration: Duration::from_millis(20),
         })));

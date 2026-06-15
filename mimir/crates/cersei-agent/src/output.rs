@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use cersei_tools::{ToolOutputProfile, ToolPresentation};
 use cersei_types::{Message, StopReason, Usage};
 
 #[derive(Debug, Clone)]
@@ -26,7 +27,8 @@ pub struct ToolCallRecord {
     pub result: String,
     pub is_error: bool,
     pub details: serde_json::Value,
-    pub presentation: cersei_tools::ToolPresentation,
+    pub output_profile: ToolOutputProfile,
+    pub presentation: ToolPresentation,
     pub duration: Duration,
 }
 
