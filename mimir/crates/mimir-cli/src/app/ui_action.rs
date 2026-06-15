@@ -1,5 +1,5 @@
 use crate::state::{
-    InputSurface,
+    InputSurface, OverlayInputAction,
     prompt::{TextEdit, TextEditKey, TextEditModifiers},
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -18,18 +18,6 @@ pub(crate) enum UiAction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GlobalAction {
     TogglePlanView,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum OverlayInputAction {
-    Activate,
-    Back,
-    BackTab,
-    EditText(TextEdit),
-    MoveLeft,
-    MoveRight,
-    Next,
-    Previous,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

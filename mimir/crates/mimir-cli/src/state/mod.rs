@@ -1,6 +1,7 @@
 mod app_state;
 mod conversation;
 mod input_mode;
+mod overlay_input;
 mod plan;
 mod stats_state;
 mod todo;
@@ -19,6 +20,7 @@ pub use overlay::{
     CodebaseOverlay, CodebaseOverlayItem, LoginConnectionOption, LoginField, LoginOverlay,
     LoginStage, ModelOverlay, ModelOverlayItem, Overlay, ProviderStatus, SessionsOverlay,
 };
+pub(crate) use overlay_input::{OverlayEffect, OverlayInputAction};
 pub use plan::{PlanAction, PlanActionChooser, PlanProtocolState, PlanState};
 pub use prompt::PromptEditor;
 pub use stats_state::StatsState;
