@@ -95,15 +95,19 @@ fn codebase_heading(tool: &ToolCall) -> ToolHeading {
 }
 
 fn codebase_title(tool: &ToolCall) -> &'static str {
-    match tool.name.to_ascii_lowercase().as_str() {
-        "find_code" if tool.status == ToolStatus::Running => "Searching code graph",
-        "find_code" => "Searched code graph",
-        "search_text" if tool.status == ToolStatus::Running => "Searching text",
-        "search_text" => "Searched text",
-        "open_symbol" if tool.status == ToolStatus::Running => "Opening symbol",
-        "open_symbol" => "Opened symbol",
-        "trace_symbol" if tool.status == ToolStatus::Running => "Tracing symbol",
-        "trace_symbol" => "Traced symbol",
+    let name = tool.name.to_ascii_lowercase();
+    match (name.as_str(), tool.status, tool_result_is_no_matches(tool)) {
+        ("find_code", ToolStatus::Running, _) => "Searching code graph",
+        ("find_code", _, true) => "No code graph matches",
+        ("find_code", _, false) => "Searched code graph",
+        ("search_text", ToolStatus::Running, _) => "Searching text",
+        ("search_text", _, true) => "No text matches",
+        ("search_text", _, false) => "Searched text",
+        ("open_symbol", ToolStatus::Running, _) => "Opening symbol",
+        ("open_symbol", _, _) => "Opened symbol",
+        ("trace_symbol", ToolStatus::Running, _) => "Tracing symbol",
+        ("trace_symbol", _, true) => "No trace results",
+        ("trace_symbol", _, false) => "Traced symbol",
         _ => "Codebase tool",
     }
 }

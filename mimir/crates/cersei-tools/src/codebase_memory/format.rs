@@ -39,7 +39,9 @@ pub(super) fn tool_result_from_output(
 
     if let Some(formatted) = format_codebase_output(public_tool, mcp_tool, &parsed, args) {
         metadata = with_metadata_fields(metadata, &formatted.metadata);
-        let mut result = ToolResult::success(formatted.content).with_metadata(metadata);
+        let mut result = ToolResult::success(formatted.content)
+            .with_metadata(metadata)
+            .with_presentation(formatted.presentation);
         if let Some(profile) = formatted.profile {
             result = result.with_output_profile(profile);
         }

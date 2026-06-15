@@ -8,7 +8,9 @@ use super::retrieval_profile::{
     append_search_subject_fields, codebase_result_metadata, copy_arg_field, extra_metadata,
     search_subject_label,
 };
-use crate::{RetrievalKind, RetrievalProfile, ToolOutputProfile};
+use crate::{
+    RetrievalKind, RetrievalProfile, ToolDisplayKind, ToolOutputProfile, ToolPresentation,
+};
 use serde_json::{Value, json};
 
 const MAX_RAW_TEXT_MATCH_LINES: usize = 6;
@@ -18,6 +20,7 @@ pub(super) struct FormattedOutput {
     pub(super) content: String,
     pub(super) metadata: Value,
     pub(super) profile: Option<ToolOutputProfile>,
+    pub(super) presentation: ToolPresentation,
 }
 
 pub(super) fn format_codebase_output(
@@ -90,6 +93,7 @@ fn format_search_graph(public_tool: &str, value: &Value, args: &Value) -> Option
         .map(search_anchor_from_node)
         .collect::<Vec<_>>();
     let shown = u64::try_from(results.len()).unwrap_or(u64::MAX);
+    let presentation = codebase_presentation(args, total == 0);
     Some(FormattedOutput {
         content: lines.join("\n"),
         metadata: codebase_result_metadata(
@@ -108,6 +112,7 @@ fn format_search_graph(public_tool: &str, value: &Value, args: &Value) -> Option
             shown: Some(shown),
             anchors,
         })),
+        presentation,
     })
 }
 
@@ -236,6 +241,7 @@ fn format_search_code(public_tool: &str, value: &Value, args: &Value) -> Formatt
             shown: Some(shown),
             anchors,
         })),
+        presentation: codebase_presentation(args, total_results == 0 && shown == 0),
     }
 }
 
@@ -307,6 +313,10 @@ fn format_code_snippet(_public_tool: &str, value: &Value) -> Option<FormattedOut
             shown: Some(1),
             anchors: vec![anchor_from_node(value, name, label, &span)],
         })),
+        presentation: with_summary_if_present(
+            ToolPresentation::new(ToolDisplayKind::Codebase),
+            qualified_name.unwrap_or(name),
+        ),
     })
 }
 
@@ -386,5 +396,35 @@ fn format_trace_path(public_tool: &str, value: &Value) -> Option<FormattedOutput
             shown: Some(shown),
             anchors,
         })),
+        presentation: with_summary_if_present(
+            if shown == 0 {
+                ToolPresentation::no_matches(ToolDisplayKind::Codebase)
+            } else {
+                ToolPresentation::new(ToolDisplayKind::Codebase)
+            },
+            function,
+        ),
     })
+}
+
+fn codebase_presentation(args: &Value, no_matches: bool) -> ToolPresentation {
+    let presentation = if no_matches {
+        ToolPresentation::no_matches(ToolDisplayKind::Codebase)
+    } else {
+        ToolPresentation::new(ToolDisplayKind::Codebase)
+    };
+
+    with_summary_if_present(presentation, search_subject_label(args))
+}
+
+fn with_summary_if_present(
+    presentation: ToolPresentation,
+    summary: impl Into<String>,
+) -> ToolPresentation {
+    let summary = summary.into();
+    if summary.is_empty() {
+        presentation
+    } else {
+        presentation.with_summary(summary)
+    }
 }

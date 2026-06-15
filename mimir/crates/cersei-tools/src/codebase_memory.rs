@@ -737,7 +737,9 @@ mod tests {
     use super::format::tool_result_from_output;
     use super::protocol::parse_last_json_line;
     use super::*;
-    use crate::{RetrievalKind, RetrievalProfile, Tool, ToolOutputProfile};
+    use crate::{
+        RetrievalKind, RetrievalProfile, Tool, ToolDisplayKind, ToolOutputProfile, ToolResultState,
+    };
 
     #[test]
     fn curated_tools_use_distinct_names_and_read_only_permissions() {
@@ -1094,6 +1096,12 @@ mod tests {
         assert_eq!(metadata["shown"], 1);
         assert_eq!(metadata["zero_result"], false);
         assert_eq!(metadata["anchor_count"], 1);
+        let presentation = result
+            .presentation
+            .as_ref()
+            .expect("formatted result should carry presentation metadata");
+        assert_eq!(presentation.display_kind, ToolDisplayKind::Codebase);
+        assert_eq!(presentation.result_state, ToolResultState::Normal);
         assert!(matches!(
             result.output_profile,
             ToolOutputProfile::Retrieval(RetrievalProfile {
@@ -1101,6 +1109,44 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn graph_search_no_matches_sets_presentation_state() {
+        let output = serde_json::to_string(&json!({
+            "total": 0,
+            "search_mode": "bm25",
+            "results": [],
+            "has_more": false
+        }))
+        .expect("fixture should serialize");
+
+        let result = tool_result_from_output(
+            tool_names::CODEBASE_FIND_CODE,
+            SEARCH_GRAPH_TOOL,
+            "home-alice-code-cersei",
+            &json!({"query": "missing provider"}),
+            &output,
+        );
+
+        assert!(!result.is_error);
+        let presentation = result
+            .presentation
+            .as_ref()
+            .expect("no-match result should carry presentation metadata");
+        assert_eq!(presentation.display_kind, ToolDisplayKind::Codebase);
+        assert_eq!(presentation.result_state, ToolResultState::NoMatches);
+        assert_eq!(
+            presentation.summary.as_deref(),
+            Some("query=\"missing provider\"")
+        );
+        assert_eq!(
+            result
+                .metadata
+                .as_ref()
+                .expect("metadata should be present")["zero_result"],
+            true
+        );
     }
 
     #[test]
@@ -1206,6 +1252,12 @@ mod tests {
             metadata["path_filter"],
             "^crates/cersei-tools/src/codebase_memory\\.rs$"
         );
+        let presentation = result
+            .presentation
+            .as_ref()
+            .expect("formatted result should carry presentation metadata");
+        assert_eq!(presentation.display_kind, ToolDisplayKind::Codebase);
+        assert_eq!(presentation.result_state, ToolResultState::Normal);
         assert!(matches!(
             result.output_profile,
             ToolOutputProfile::Retrieval(RetrievalProfile {
@@ -1213,6 +1265,43 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn text_search_no_matches_sets_presentation_state() {
+        let output = serde_json::to_string(&json!({
+            "results": [],
+            "raw_matches": [],
+            "files": [],
+            "total_grep_matches": 0,
+            "total_results": 0,
+            "raw_match_count": 0
+        }))
+        .expect("fixture should serialize");
+
+        let result = tool_result_from_output(
+            tool_names::CODEBASE_SEARCH_TEXT,
+            SEARCH_CODE_TOOL,
+            "home-alice-code-cersei",
+            &json!({
+                "pattern": "missing symbol",
+                "path_filter": "^crates/",
+                "regex": false
+            }),
+            &output,
+        );
+
+        assert!(!result.is_error);
+        let presentation = result
+            .presentation
+            .as_ref()
+            .expect("no-match result should carry presentation metadata");
+        assert_eq!(presentation.display_kind, ToolDisplayKind::Codebase);
+        assert_eq!(presentation.result_state, ToolResultState::NoMatches);
+        assert_eq!(
+            presentation.summary.as_deref(),
+            Some("pattern=\"missing symbol\"; path_filter=\"^crates/\"")
+        );
     }
 
     #[test]
@@ -1306,6 +1395,12 @@ mod tests {
         assert_eq!(metadata["format"], "codebase_trace");
         assert_eq!(metadata["mcp_tool"], TRACE_PATH_TOOL);
         assert_eq!(metadata["anchor_count"], 1);
+        let presentation = result
+            .presentation
+            .as_ref()
+            .expect("formatted result should carry presentation metadata");
+        assert_eq!(presentation.display_kind, ToolDisplayKind::Codebase);
+        assert_eq!(presentation.result_state, ToolResultState::Normal);
         assert!(matches!(
             result.output_profile,
             ToolOutputProfile::Retrieval(RetrievalProfile {
@@ -1313,6 +1408,35 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn trace_no_matches_sets_presentation_state() {
+        let output = serde_json::to_string(&json!({
+            "function": "project.src.missing",
+            "direction": "both",
+            "mode": "calls",
+            "callers": [],
+            "callees": []
+        }))
+        .expect("fixture should serialize");
+
+        let result = tool_result_from_output(
+            tool_names::CODEBASE_TRACE_SYMBOL,
+            TRACE_PATH_TOOL,
+            "project",
+            &json!({"function_name": "project.src.missing"}),
+            &output,
+        );
+
+        assert!(!result.is_error);
+        let presentation = result
+            .presentation
+            .as_ref()
+            .expect("no-match result should carry presentation metadata");
+        assert_eq!(presentation.display_kind, ToolDisplayKind::Codebase);
+        assert_eq!(presentation.result_state, ToolResultState::NoMatches);
+        assert_eq!(presentation.summary.as_deref(), Some("project.src.missing"));
     }
 
     #[test]

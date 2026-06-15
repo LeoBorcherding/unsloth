@@ -1,5 +1,7 @@
 use cersei::events::{ToolResultCompaction, ToolResultCompactionStage};
-use cersei::tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation as SdkToolPresentation};
+use cersei::tools::{
+    ToolDisplayKind, ToolOutputProfile, ToolPresentation as SdkToolPresentation, ToolResultState,
+};
 use ratatui::text::Line;
 use serde_json::json;
 
@@ -538,6 +540,64 @@ fn sdk_display_kind_drives_search_rendering_for_unknown_tool_name() {
         .collect::<Vec<_>>();
 
     assert_eq!(rendered[0], "● No matches for \"auto dream\"");
+}
+
+#[test]
+fn codebase_graph_no_matches_uses_presentation_state() {
+    let tool = no_match_tool(
+        tool_with_input(
+            "find_code",
+            json!({ "query": "missing provider" }),
+            Some("No indexed symbols matched."),
+        ),
+        ToolDisplayKind::Codebase,
+    );
+
+    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(tool.presentation.result_state, ToolResultState::NoMatches);
+    assert_eq!(rendered[0], "● No code graph matches:  missing provider");
+}
+
+#[test]
+fn codebase_text_no_matches_uses_presentation_state() {
+    let tool = no_match_tool(
+        tool_with_input(
+            "search_text",
+            json!({ "pattern": "missing symbol" }),
+            Some("No exact text matches found."),
+        ),
+        ToolDisplayKind::Codebase,
+    );
+
+    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(rendered[0], "● No text matches:  missing symbol");
+}
+
+#[test]
+fn codebase_trace_no_matches_uses_presentation_state() {
+    let tool = no_match_tool(
+        tool_with_input(
+            "trace_symbol",
+            json!({ "function_name": "project.src.missing" }),
+            Some("No callers found.\nNo callees found."),
+        ),
+        ToolDisplayKind::Codebase,
+    );
+
+    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(rendered[0], "● No trace results:  project.src.missing");
 }
 
 #[test]
