@@ -515,6 +515,16 @@ fn edit_profile_uses_semantic_diff_styles() {
         Some(theme::RED)
     );
     assert_eq!(
+        removed
+            .spans
+            .iter()
+            .find(|span| span.content.as_ref() == "-")
+            .expect("deletion sign should render")
+            .style
+            .bg,
+        Some(theme::DIFF_DELETION_BG)
+    );
+    assert_eq!(
         added
             .spans
             .iter()
@@ -523,6 +533,25 @@ fn edit_profile_uses_semantic_diff_styles() {
             .style
             .fg,
         Some(theme::GREEN)
+    );
+    assert_eq!(
+        added
+            .spans
+            .iter()
+            .find(|span| span.content.as_ref() == "+")
+            .expect("addition sign should render")
+            .style
+            .bg,
+        Some(theme::DIFF_ADDITION_BG)
+    );
+    assert_eq!(
+        added
+            .spans
+            .last()
+            .expect("addition line should have padded background")
+            .style
+            .bg,
+        Some(theme::DIFF_ADDITION_BG)
     );
 }
 
@@ -542,9 +571,21 @@ fn wide_diff_output_uses_sign_line_gutters() {
         .collect::<Vec<_>>();
 
     assert!(rendered.iter().any(|line| line == "  │  9  9 │  context"));
-    assert!(rendered.iter().any(|line| line == "  │ 10    │ - old"));
-    assert!(rendered.iter().any(|line| line == "  │    10 │ + new"));
-    assert!(rendered.iter().any(|line| line == "  │    11 │ + more"));
+    assert!(
+        rendered
+            .iter()
+            .any(|line| line.trim_end() == "  │ 10    │ - old")
+    );
+    assert!(
+        rendered
+            .iter()
+            .any(|line| line.trim_end() == "  │    10 │ + new")
+    );
+    assert!(
+        rendered
+            .iter()
+            .any(|line| line.trim_end() == "  │    11 │ + more")
+    );
     assert!(!rendered.iter().any(|line| line.contains("old -")));
     assert!(!rendered.iter().any(|line| line.contains("new +")));
 }
@@ -564,8 +605,8 @@ fn narrow_diff_output_keeps_plain_unified_lines() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert!(rendered.iter().any(|line| line == "  │ - old"));
-    assert!(rendered.iter().any(|line| line == "  │ + new"));
+    assert!(rendered.iter().any(|line| line.trim_end() == "  │ - old"));
+    assert!(rendered.iter().any(|line| line.trim_end() == "  │ + new"));
     assert!(!rendered.iter().any(|line| line.contains("old -")));
     assert!(!rendered.iter().any(|line| line.contains("new +")));
 }
@@ -618,7 +659,7 @@ fn wide_insert_only_diff_stays_unified() {
     assert!(
         rendered
             .iter()
-            .any(|line| line == "  │    14 │ + ## Section 3")
+            .any(|line| line.trim_end() == "  │    14 │ + ## Section 3")
     );
     assert!(!rendered.iter().any(|line| line.contains("old │")));
     assert!(!rendered.iter().any(|line| line.contains("new │")));
@@ -808,7 +849,8 @@ fn grep_no_matches_uses_no_matches_heading() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● No matches for \"auto dream\"");
+    assert_eq!(rendered[0], "● No text matches");
+    assert_eq!(rendered[1], "  \"auto dream\"");
 }
 
 #[test]
@@ -832,7 +874,8 @@ fn runtime_display_kind_drives_search_rendering_for_unknown_tool_name() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● No matches for \"auto dream\"");
+    assert_eq!(rendered[0], "● No text matches");
+    assert_eq!(rendered[1], "  \"auto dream\"");
 }
 
 #[test]
@@ -950,8 +993,9 @@ fn content_search_header_describes_no_match_result() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● No matches for \"auto dream\"");
-    assert_eq!(rendered[1], "  │ No matches found.");
+    assert_eq!(rendered[0], "● No text matches");
+    assert_eq!(rendered[1], "  \"auto dream\"");
+    assert_eq!(rendered[2], "  │ No matches found.");
 }
 
 #[test]
@@ -972,8 +1016,8 @@ fn grep_search_lead_shows_path_and_glob_metadata() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● Searched \"AutoDream\"");
-    assert_eq!(rendered[1], "  in crates • *.rs");
+    assert_eq!(rendered[0], "● Searched text");
+    assert_eq!(rendered[1], "  \"AutoDream\" in crates · *.rs");
 }
 
 #[test]
@@ -987,7 +1031,7 @@ fn glob_header_describes_pattern_matching() {
                 Some("No files matched"),
             ),
             json!({ "pattern": "**/*.rs" }),
-            Some("No files matched the pattern."),
+            Some("No files matched."),
         ),
         ToolDisplayKind::FilePathSearch,
     );
@@ -997,8 +1041,9 @@ fn glob_header_describes_pattern_matching() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● No files matched \"**/*.rs\"");
-    assert_eq!(rendered[1], "  │ No files matched the pattern.");
+    assert_eq!(rendered[0], "● No files matched");
+    assert_eq!(rendered[1], "  \"**/*.rs\"");
+    assert_eq!(rendered[2], "  │ No files matched.");
 }
 
 #[test]

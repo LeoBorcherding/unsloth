@@ -93,8 +93,9 @@ impl Tool for GlobTool {
             Ok(mut paths) => {
                 paths.sort();
                 if paths.is_empty() {
-                    ToolResult::success(format!(
-                        "No files matched pattern: {}\nSearch directory: {}\nHint: Adjust the glob or search from the workspace root, then copy any returned path exactly.",
+                    ToolResult::success("No files matched.")
+                    .with_model_guidance(format!(
+                        "Matched files for pattern `{}` in `{}`. Adjust the glob or search from the workspace root, then copy any returned path exactly.",
                         input.pattern,
                         base_dir.display()
                     ))
@@ -185,6 +186,12 @@ mod tests {
             .await;
 
         assert!(!result.is_error);
+        assert_eq!(result.content, "No files matched.");
+        assert!(
+            result.details()["model_guidance"]
+                .as_str()
+                .is_some_and(|guidance| guidance.contains("*.rs"))
+        );
         assert_eq!(
             result
                 .presentation

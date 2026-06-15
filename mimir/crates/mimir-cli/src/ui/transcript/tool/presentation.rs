@@ -56,17 +56,17 @@ pub(super) fn tool_presentation(tool: &ToolCall, kind: ToolDisplayKind) -> ToolR
         },
         ToolDisplayKind::FileContentSearch => ToolRenderPresentation {
             heading: ToolHeading {
-                title: quoted_summary_title(tool, "Searched", content_search_summary(tool)),
+                title: search_lifecycle_title(tool, SearchPresentationKind::Content),
                 inline_summary: None,
             },
-            lead: search_scope_lead(tool),
+            lead: search_query_scope_lead(tool, content_search_summary(tool)),
         },
         ToolDisplayKind::FilePathSearch => ToolRenderPresentation {
             heading: ToolHeading {
-                title: quoted_summary_title(tool, "Matched files for", path_search_summary(tool)),
+                title: search_lifecycle_title(tool, SearchPresentationKind::Path),
                 inline_summary: None,
             },
-            lead: search_scope_lead(tool),
+            lead: search_query_scope_lead(tool, path_search_summary(tool)),
         },
         ToolDisplayKind::Todo => ToolRenderPresentation {
             heading: ToolHeading {
@@ -148,6 +148,28 @@ fn path_search_summary(tool: &ToolCall) -> Option<&str> {
 fn quoted_summary_title(tool: &ToolCall, fallback: &str, summary: Option<&str>) -> String {
     let label = lifecycle_title(tool, fallback);
     summary.map_or(label.clone(), |summary| format!("{label} \"{summary}\""))
+}
+
+#[derive(Debug, Clone, Copy)]
+enum SearchPresentationKind {
+    Content,
+    Path,
+}
+
+fn search_lifecycle_title(tool: &ToolCall, kind: SearchPresentationKind) -> String {
+    let fallback = match kind {
+        SearchPresentationKind::Content => "Searched text",
+        SearchPresentationKind::Path => "Matched files",
+    };
+    let title = lifecycle_title(tool, fallback);
+    match (kind, title.as_str()) {
+        (SearchPresentationKind::Content, "Searching") => "Searching text".to_string(),
+        (SearchPresentationKind::Content, "Searched") => "Searched text".to_string(),
+        (SearchPresentationKind::Content, "No matches for") => "No text matches".to_string(),
+        (SearchPresentationKind::Path, "Matching files for") => "Matching files".to_string(),
+        (SearchPresentationKind::Path, "Matched files for") => "Matched files".to_string(),
+        _ => title,
+    }
 }
 
 fn lifecycle_title(tool: &ToolCall, fallback: &str) -> String {
@@ -246,16 +268,31 @@ fn file_change_lead(tool: &ToolCall) -> Option<String> {
     tool_path(tool).map(ToOwned::to_owned)
 }
 
-fn search_scope_lead(tool: &ToolCall) -> Option<String> {
-    let mut parts = Vec::new();
+fn search_query_scope_lead(tool: &ToolCall, query: Option<&str>) -> Option<String> {
+    let mut lead = query
+        .filter(|query| !query.is_empty())
+        .map(|query| format!("\"{query}\""))
+        .unwrap_or_default();
+
     if let Some(path) = tool.input.search_path.as_deref() {
-        parts.push(format!("in {path}"));
+        if lead.is_empty() {
+            lead.push_str("in ");
+            lead.push_str(path);
+        } else {
+            lead.push_str(" in ");
+            lead.push_str(path);
+        }
+    }
+
+    let mut parts = Vec::new();
+    if !lead.is_empty() {
+        parts.push(lead);
     }
     if let Some(glob) = tool.input.glob.as_deref() {
         parts.push(glob.to_string());
     }
 
-    (!parts.is_empty()).then(|| parts.join(" • "))
+    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 fn codebase_lead(tool: &ToolCall) -> Option<String> {

@@ -53,6 +53,8 @@ pub(super) const ERROR: Color = RED;
 pub(super) const MODAL_BG: Color = BACKGROUND;
 pub(super) const HIGHLIGHT_BG: Color = SELECTION;
 pub(super) const PROMPT_BG: Color = Color::Rgb(0x2B, 0x29, 0x37);
+pub(super) const DIFF_ADDITION_BG: Color = Color::Rgb(0x2A, 0x3B, 0x34);
+pub(super) const DIFF_DELETION_BG: Color = Color::Rgb(0x3D, 0x2B, 0x34);
 
 pub(super) fn prompt_style() -> Style {
     Style::default().fg(TEXT).bg(PROMPT_BG)
@@ -192,6 +194,8 @@ mod tests {
         assert_eq!(PINK, MAGENTA);
         assert_eq!(PURPLE, BLUE);
         assert_eq!(PROMPT_BG, Color::Rgb(0x2B, 0x29, 0x37));
+        assert_eq!(DIFF_ADDITION_BG, Color::Rgb(0x2A, 0x3B, 0x34));
+        assert_eq!(DIFF_DELETION_BG, Color::Rgb(0x3D, 0x2B, 0x34));
     }
 
     #[test]

@@ -6,7 +6,7 @@ use cersei::tools::{
 };
 use ratatui::{
     buffer::CellWidth,
-    style::{Modifier, Style},
+    style::{Color, Modifier, Style},
     text::{Line, Span},
 };
 
@@ -233,7 +233,7 @@ fn render_diff_lines(
             let rendered = diff_line(line, lang, gutter_width, show_gutter);
             let continuation_indent =
                 diff_render_continuation_indent(line, gutter_width, show_gutter);
-            styled_body_lines(&rendered, width, Some(continuation_indent))
+            styled_diff_body_lines(&rendered, width, Some(continuation_indent), line.kind)
         })
         .collect()
 }
@@ -559,7 +559,7 @@ fn diff_line(
     if show_gutter && (line.old_line.is_some() || line.new_line.is_some()) {
         spans.push(Span::styled(
             diff_gutter(line.old_line, line.new_line, gutter_width),
-            theme::muted_style(),
+            diff_gutter_style(line.kind),
         ));
     }
 
@@ -573,7 +573,7 @@ fn diff_line(
             ));
             spans.push(Span::styled(" ", style));
             if let Some(highlighted) = highlighted_single_line(content, lang) {
-                spans.extend(highlighted);
+                spans.extend(with_diff_background(highlighted, line.kind));
             } else {
                 spans.push(Span::styled(content.to_string(), style));
             }
@@ -582,6 +582,39 @@ fn diff_line(
     }
 
     Line::from(spans)
+}
+
+fn styled_diff_body_lines(
+    line: &Line<'_>,
+    width: u16,
+    continuation_indent: Option<usize>,
+    kind: DiffLineKind,
+) -> Vec<Line<'static>> {
+    let Some(background) = diff_line_background(kind) else {
+        return styled_body_lines(line, width, continuation_indent);
+    };
+    let Some(content_width) = usable_content_width(width, TOOL_BODY_RESERVED_COLS) else {
+        return Vec::new();
+    };
+
+    styled_body_lines(line, width, continuation_indent)
+        .into_iter()
+        .map(|mut line| {
+            let body_width = line
+                .spans
+                .iter()
+                .skip(1)
+                .map(|span| usize::from(span.content.as_ref().cell_width()))
+                .sum::<usize>();
+            if body_width < content_width {
+                line.spans.push(Span::styled(
+                    " ".repeat(content_width - body_width),
+                    Style::default().bg(background),
+                ));
+            }
+            line
+        })
+        .collect()
 }
 
 fn diff_render_continuation_indent(
@@ -624,9 +657,41 @@ fn diff_line_style(kind: DiffLineKind) -> Style {
     match kind {
         DiffLineKind::Header => theme::muted_style(),
         DiffLineKind::Hunk => Style::default().fg(theme::CYAN),
-        DiffLineKind::Insert => Style::default().fg(theme::GREEN),
-        DiffLineKind::Delete => Style::default().fg(theme::RED),
+        DiffLineKind::Insert => Style::default()
+            .fg(theme::GREEN)
+            .bg(theme::DIFF_ADDITION_BG),
+        DiffLineKind::Delete => Style::default().fg(theme::RED).bg(theme::DIFF_DELETION_BG),
         DiffLineKind::Context | DiffLineKind::Plain => theme::body_style(),
+    }
+}
+
+fn diff_gutter_style(kind: DiffLineKind) -> Style {
+    match diff_line_background(kind) {
+        Some(background) => theme::muted_style().bg(background),
+        None => theme::muted_style(),
+    }
+}
+
+fn with_diff_background(spans: Vec<Span<'static>>, kind: DiffLineKind) -> Vec<Span<'static>> {
+    let Some(background) = diff_line_background(kind) else {
+        return spans;
+    };
+    spans
+        .into_iter()
+        .map(|mut span| {
+            span.style = span.style.bg(background);
+            span
+        })
+        .collect()
+}
+
+fn diff_line_background(kind: DiffLineKind) -> Option<Color> {
+    match kind {
+        DiffLineKind::Insert => Some(theme::DIFF_ADDITION_BG),
+        DiffLineKind::Delete => Some(theme::DIFF_DELETION_BG),
+        DiffLineKind::Header | DiffLineKind::Hunk | DiffLineKind::Context | DiffLineKind::Plain => {
+            None
+        }
     }
 }
 

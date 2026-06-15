@@ -131,7 +131,7 @@ fn tool_error_count_key(
     format!("{tool_name}:input:{input}")
 }
 
-fn tool_path_key(path: &str, working_dir: &Path) -> String {
+pub(super) fn tool_path_key(path: &str, working_dir: &Path) -> String {
     let resolved = cersei_tools::permissions::resolve_path(path, working_dir);
     let canonical = resolved.canonicalize().unwrap_or(resolved);
     canonical.to_string_lossy().replace('\\', "/")

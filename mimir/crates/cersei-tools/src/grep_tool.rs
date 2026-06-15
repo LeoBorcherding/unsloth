@@ -96,8 +96,9 @@ impl Tool for GrepTool {
         match psearch::grep(&input.pattern, &search_path, opts).await {
             Ok(matches) => {
                 if matches.is_empty() {
-                    ToolResult::success(format!(
-                        "No matches found for pattern: {}\nSearch path: {}\nHint: Try a broader regex or use Glob to locate candidate files, then copy returned paths exactly.",
+                    ToolResult::success("No matches found.")
+                    .with_model_guidance(format!(
+                        "Searched for pattern `{}` in `{}`. Try a broader regex or use Glob to locate candidate files, then copy returned paths exactly.",
                         input.pattern,
                         search_path.display()
                     ))
@@ -113,18 +114,18 @@ impl Tool for GrepTool {
                             format!("{}:{}:{}", m.file.display(), m.line_number, m.line_content)
                         })
                         .collect();
-                    let summary = format!(
-                        "Grep: pattern=\"{}\"; {} matches; search path: {}",
-                        input.pattern,
-                        matches.len(),
-                        search_path.display()
-                    );
-                    ToolResult::success(format!("{summary}\n{}", output.join("\n")))
+                    ToolResult::success(output.join("\n"))
                         .with_output_profile(grep_output_profile(
                             &input.pattern,
                             requested_path,
                             &ctx.working_dir,
                             &matches,
+                        ))
+                        .with_model_guidance(format!(
+                            "Search completed for pattern `{}` in `{}` with {} matches.",
+                            input.pattern,
+                            search_path.display(),
+                            matches.len()
                         ))
                         .with_presentation(
                             ToolPresentation::new(ToolDisplayKind::FileContentSearch)
@@ -220,12 +221,12 @@ mod tests {
             .await;
 
         assert!(!result.is_error);
+        assert_eq!(result.content, "No matches found.");
         assert!(
-            result
-                .content
-                .contains("No matches found for pattern: missing_symbol")
+            result.details()["model_guidance"]
+                .as_str()
+                .is_some_and(|guidance| guidance.contains("missing_symbol"))
         );
-        assert!(result.content.contains("Search path:"));
         assert_eq!(
             result
                 .presentation
@@ -256,7 +257,7 @@ mod tests {
             .await;
 
         assert!(!result.is_error);
-        assert!(result.content.contains("Grep: pattern=\"^pub\""));
+        assert!(!result.content.contains("Grep: pattern=\"^pub\""));
         assert!(result.content.contains("lib.rs:1:pub struct Usage;"));
         assert!(!result.content.contains("No matches found"));
         assert!(

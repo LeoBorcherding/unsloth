@@ -1,13 +1,16 @@
 use std::{
     collections::{HashMap, HashSet},
+    path::Path,
     sync::Arc,
 };
 
 use cersei_tools::ToolContext;
-use cersei_types::{Message, PlanProposal};
+use cersei_types::{ContentBlock, Message, PlanProposal};
 use tokio_util::sync::CancellationToken;
 
 use crate::Agent;
+
+use super::tool_result_guards::tool_path_key;
 
 pub(super) struct ToolExecutionState {
     pub(super) tool_ctx: ToolContext,
@@ -18,10 +21,15 @@ pub(super) struct ToolExecutionState {
 
 impl ToolExecutionState {
     pub(super) fn new(agent: &Agent, cancel_token: CancellationToken) -> Self {
-        let plan_submitted = has_prior_plan_submission(&agent.conversation.messages.lock());
+        let working_dir = agent.runtime.working_dir.clone();
+        let messages = agent.conversation.messages.lock();
+        let plan_submitted = has_prior_plan_submission(&messages);
+        let files_read = files_read_from_history(&messages, &working_dir);
+        drop(messages);
+
         Self {
             tool_ctx: ToolContext {
-                working_dir: agent.runtime.working_dir.clone(),
+                working_dir,
                 session_id: agent
                     .conversation
                     .session_id
@@ -36,7 +44,7 @@ impl ToolExecutionState {
                 mcp_manager: agent.integrations.mcp_manager.clone(),
                 extensions: cersei_tools::Extensions::default(),
             },
-            files_read: HashSet::new(),
+            files_read,
             tool_error_counts: HashMap::new(),
             plan_submitted,
         }
@@ -59,4 +67,45 @@ fn plan_from_tool_details(details: &serde_json::Value) -> Option<PlanProposal> {
         .ok()?
         .normalized();
     plan.is_reviewable().then_some(plan)
+}
+
+fn files_read_from_history(messages: &[Message], working_dir: &Path) -> HashSet<String> {
+    let read_calls = read_tool_calls_by_id(messages);
+    messages
+        .iter()
+        .filter_map(Message::as_tool_result)
+        .filter(|result| !result.is_error)
+        .filter(|result| {
+            result
+                .tool_name
+                .eq_ignore_ascii_case(cersei_tools::tool_names::READ)
+        })
+        .filter_map(|result| read_calls.get(&result.tool_call_id))
+        .map(|path| tool_path_key(path, working_dir))
+        .collect()
+}
+
+fn read_tool_calls_by_id(messages: &[Message]) -> HashMap<String, String> {
+    let mut calls = HashMap::new();
+    for message in messages {
+        for block in message.get_tool_call_blocks() {
+            let ContentBlock::ToolCall {
+                id,
+                name,
+                arguments,
+                ..
+            } = block
+            else {
+                continue;
+            };
+            if name.eq_ignore_ascii_case(cersei_tools::tool_names::READ)
+                && let Some(path) = arguments
+                    .get("file_path")
+                    .and_then(serde_json::Value::as_str)
+            {
+                calls.insert(id.clone(), path.to_owned());
+            }
+        }
+    }
+    calls
 }

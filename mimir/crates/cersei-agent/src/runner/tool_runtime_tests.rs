@@ -20,7 +20,7 @@ mod tests {
     use cersei_hooks::{Hook, HookAction, HookContext, HookEvent};
     use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
     use cersei_tools::{PermissionLevel, Tool, ToolContext, ToolResult, ToolRetryPolicy};
-    use cersei_types::PlanProposal;
+    use cersei_types::{ContentBlock, Message, PlanProposal};
     use serde_json::json;
     use std::sync::{
         Arc,
@@ -360,6 +360,83 @@ mod tests {
         );
 
         assert!(edit_preflight.is_none());
+    }
+
+    #[test]
+    fn read_before_edit_guard_uses_successful_read_from_history() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let src = temp.path().join("src");
+        std::fs::create_dir(&src).expect("src dir should be created");
+        std::fs::write(src.join("lib.rs"), "fn main() {}\n").expect("fixture should be written");
+
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .working_dir(temp.path())
+            .auto_compact(false)
+            .build_sync()
+            .expect("agent should build");
+        agent
+            .conversation
+            .messages
+            .lock()
+            .extend(prior_read_messages("read-1", "src/lib.rs", false));
+
+        let state = tool_state(&agent);
+        let edit_preflight = read_before_edit_preflight(
+            &state.files_read,
+            &state.tool_ctx.working_dir,
+            "Edit",
+            &json!({ "file_path": src.join("lib.rs").display().to_string() }),
+        );
+
+        assert!(edit_preflight.is_none());
+    }
+
+    #[test]
+    fn read_before_edit_guard_ignores_failed_read_from_history() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let src = temp.path().join("src");
+        std::fs::create_dir(&src).expect("src dir should be created");
+        std::fs::write(src.join("lib.rs"), "fn main() {}\n").expect("fixture should be written");
+
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .working_dir(temp.path())
+            .auto_compact(false)
+            .build_sync()
+            .expect("agent should build");
+        agent
+            .conversation
+            .messages
+            .lock()
+            .extend(prior_read_messages("read-1", "src/lib.rs", true));
+
+        let state = tool_state(&agent);
+        let edit_preflight = read_before_edit_preflight(
+            &state.files_read,
+            &state.tool_ctx.working_dir,
+            "Edit",
+            &json!({ "file_path": "src/lib.rs" }),
+        );
+
+        assert!(edit_preflight.is_some());
+    }
+
+    fn prior_read_messages(tool_call_id: &str, path: &str, is_error: bool) -> Vec<Message> {
+        vec![
+            Message::assistant_blocks(vec![ContentBlock::ToolCall {
+                id: tool_call_id.to_string(),
+                name: cersei_tools::tool_names::READ.to_string(),
+                arguments: json!({ "file_path": path }),
+                provider_data: serde_json::Value::Null,
+            }]),
+            Message::tool_result(
+                tool_call_id,
+                cersei_tools::tool_names::READ,
+                "file contents",
+                is_error,
+            ),
+        ]
     }
 
     #[tokio::test]
