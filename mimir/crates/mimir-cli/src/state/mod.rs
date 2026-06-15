@@ -2,7 +2,6 @@ mod app_state;
 mod conversation;
 mod input_mode;
 mod plan;
-mod session_event;
 mod stats_state;
 mod todo;
 mod transcript_state;

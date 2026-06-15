@@ -1,3 +1,4 @@
+mod agent_event;
 mod bash_flow;
 mod codebase_flow;
 pub mod events;
@@ -228,24 +229,6 @@ impl App {
                 self.state.cancel_stream();
             }
             AppEvent::Quit => self.state.quit(),
-        }
-    }
-
-    fn handle_agent_event(&mut self, event: Option<SessionEvent>) {
-        if let Some(event) = event {
-            let applied = self.state.apply_session_event(event);
-            if let Some(plan_proposal) = applied.plan_proposal {
-                self.handle_plan_proposal(&plan_proposal.session_id, &plan_proposal.plan);
-            }
-            if applied.todos_changed {
-                self.refresh_todos_from_session();
-            }
-            if applied.completed {
-                self.handle_assistant_completion();
-            }
-        } else if self.state.view.is_streaming {
-            self.state.commit_assistant();
-            self.handle_assistant_completion();
         }
     }
 
