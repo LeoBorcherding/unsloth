@@ -43,8 +43,8 @@ fn tool_with_input(name: &str, input: serde_json::Value, output: Option<&str>) -
     tool
 }
 
-fn no_match_tool(mut tool: ToolCall) -> ToolCall {
-    tool.presentation = SdkToolPresentation::no_matches(ToolDisplayKind::FileSearch);
+fn no_match_tool(mut tool: ToolCall, display_kind: ToolDisplayKind) -> ToolCall {
+    tool.presentation = SdkToolPresentation::no_matches(display_kind);
     tool
 }
 
@@ -488,11 +488,14 @@ fn shell_preview_uses_tighter_line_cap() {
 
 #[test]
 fn grep_no_matches_uses_no_matches_heading() {
-    let tool = no_match_tool(tool_with_input(
-        "Grep",
-        json!({ "pattern": "auto dream" }),
-        Some("No matches found."),
-    ));
+    let tool = no_match_tool(
+        tool_with_input(
+            "Grep",
+            json!({ "pattern": "auto dream" }),
+            Some("No matches found."),
+        ),
+        ToolDisplayKind::FileContentSearch,
+    );
 
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
         .iter()
@@ -520,11 +523,14 @@ fn grep_no_matches_text_without_metadata_uses_normal_heading() {
 
 #[test]
 fn sdk_display_kind_drives_search_rendering_for_unknown_tool_name() {
-    let tool = no_match_tool(tool_with_input(
-        "SearchInternal",
-        json!({ "pattern": "auto dream" }),
-        Some("No matches found."),
-    ));
+    let tool = no_match_tool(
+        tool_with_input(
+            "SearchInternal",
+            json!({ "pattern": "auto dream" }),
+            Some("No matches found."),
+        ),
+        ToolDisplayKind::FileContentSearch,
+    );
 
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
         .iter()
@@ -556,8 +562,11 @@ fn shell_full_output_keeps_lines_beyond_preview_cap() {
 }
 
 #[test]
-fn file_search_header_describes_no_match_result() {
-    let tool = no_match_tool(tool("Grep", "auto dream", Some("No matches found.")));
+fn content_search_header_describes_no_match_result() {
+    let tool = no_match_tool(
+        tool("Grep", "auto dream", Some("No matches found.")),
+        ToolDisplayKind::FileContentSearch,
+    );
 
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
         .iter()
@@ -591,11 +600,14 @@ fn grep_search_lead_shows_path_and_glob_metadata() {
 
 #[test]
 fn glob_header_describes_pattern_matching() {
-    let tool = no_match_tool(tool_with_input(
-        "Glob",
-        json!({ "pattern": "**/*.rs" }),
-        Some("No files matched the pattern."),
-    ));
+    let tool = no_match_tool(
+        tool_with_input(
+            "Glob",
+            json!({ "pattern": "**/*.rs" }),
+            Some("No files matched the pattern."),
+        ),
+        ToolDisplayKind::FilePathSearch,
+    );
 
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
         .iter()

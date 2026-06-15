@@ -1,17 +1,22 @@
 //! Glob tool: find files by pattern.
 
-use super::*;
 use crate::tool_primitives::search as psearch;
+use crate::{
+    PermissionLevel, Tool, ToolCategory, ToolContext, ToolDisplayKind, ToolPresentation, ToolResult,
+};
+use async_trait::async_trait;
 use serde::Deserialize;
+use serde_json::Value;
+use std::fmt::Write as _;
 
 pub struct GlobTool;
 
 #[async_trait]
 impl Tool for GlobTool {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         crate::tool_names::GLOB
     }
-    fn description(&self) -> &str {
+    fn description(&self) -> &'static str {
         "Find files matching a glob pattern. Searches from the workspace by default; copy returned paths exactly for later file tools."
     }
     fn permission_level(&self) -> PermissionLevel {
@@ -43,16 +48,15 @@ impl Tool for GlobTool {
 
         let input: Input = match serde_json::from_value(input) {
             Ok(i) => i,
-            Err(e) => return ToolResult::error(format!("Invalid input: {}", e)),
+            Err(e) => return ToolResult::error(format!("Invalid input: {e}")),
         };
 
         let max_results = input.limit.unwrap_or(200);
 
-        let base_dir = input
-            .path
-            .as_ref()
-            .map(|path| crate::permissions::resolve_path(path, &ctx.working_dir))
-            .unwrap_or_else(|| ctx.working_dir.clone());
+        let base_dir = input.path.as_ref().map_or_else(
+            || ctx.working_dir.clone(),
+            |path| crate::permissions::resolve_path(path, &ctx.working_dir),
+        );
         if !base_dir.exists() {
             let requested = input.path.as_deref().unwrap_or(".");
             return ToolResult::error(crate::path_guidance::missing_path_error(
@@ -74,7 +78,7 @@ impl Tool for GlobTool {
                         base_dir.display()
                     ))
                     .with_presentation(
-                        ToolPresentation::no_matches(ToolDisplayKind::FileSearch)
+                        ToolPresentation::no_matches(ToolDisplayKind::FilePathSearch)
                             .with_summary(input.pattern)
                             .with_primary_anchor(base_dir.display().to_string()),
                     )
@@ -88,12 +92,14 @@ impl Tool for GlobTool {
                         .collect();
                     let mut result = output.join("\n");
                     if truncated {
-                        result.push_str(&format!(
+                        write!(
+                            result,
                             "\n\n[Showing {max_results} of {total} matches. Use a more specific pattern to narrow results.]"
-                        ));
+                        )
+                        .expect("writing to String should not fail");
                     }
                     ToolResult::success(result).with_presentation(
-                        ToolPresentation::new(ToolDisplayKind::FileSearch)
+                        ToolPresentation::new(ToolDisplayKind::FilePathSearch)
                             .with_summary(input.pattern)
                             .with_primary_anchor(base_dir.display().to_string()),
                     )
@@ -111,6 +117,7 @@ impl Tool for GlobTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ToolResultState;
 
     #[tokio::test]
     async fn relative_search_path_resolves_from_working_dir() {

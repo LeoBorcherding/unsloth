@@ -48,12 +48,19 @@ pub(super) fn tool_presentation(tool: &ToolCall, kind: ToolDisplayKind) -> ToolR
             },
             lead: file_change_lead(tool),
         },
-        ToolDisplayKind::FileSearch => ToolRenderPresentation {
+        ToolDisplayKind::FileContentSearch => ToolRenderPresentation {
             heading: ToolHeading {
-                title: file_search_title(tool),
+                title: file_content_search_title(tool),
                 inline_summary: None,
             },
-            lead: file_search_lead(tool),
+            lead: search_scope_lead(tool),
+        },
+        ToolDisplayKind::FilePathSearch => ToolRenderPresentation {
+            heading: ToolHeading {
+                title: file_path_search_title(tool),
+                inline_summary: None,
+            },
+            lead: search_scope_lead(tool),
         },
         ToolDisplayKind::Todo => ToolRenderPresentation {
             heading: ToolHeading {
@@ -154,11 +161,7 @@ fn web_search_title(tool: &ToolCall) -> String {
         .map_or_else(|| verb.to_string(), |query| format!("{verb} \"{query}\""))
 }
 
-fn file_search_title(tool: &ToolCall) -> String {
-    if is_glob_tool(&tool.name) {
-        return glob_title(tool);
-    }
-
+fn file_content_search_title(tool: &ToolCall) -> String {
     let summary = tool
         .input
         .pattern
@@ -178,7 +181,7 @@ fn file_search_title(tool: &ToolCall) -> String {
     )
 }
 
-fn glob_title(tool: &ToolCall) -> String {
+fn file_path_search_title(tool: &ToolCall) -> String {
     let pattern = tool
         .input
         .pattern
@@ -268,7 +271,7 @@ fn file_change_lead(tool: &ToolCall) -> Option<String> {
     tool_path(tool).map(ToOwned::to_owned)
 }
 
-fn file_search_lead(tool: &ToolCall) -> Option<String> {
+fn search_scope_lead(tool: &ToolCall) -> Option<String> {
     let mut parts = Vec::new();
     if let Some(path) = tool.input.search_path.as_deref() {
         parts.push(format!("in {path}"));
@@ -296,10 +299,6 @@ fn todo_inline_summary(tool: &ToolCall) -> Option<String> {
 
 fn first_todo_with_status(todos: &[TodoItem], status: TodoStatus) -> Option<&TodoItem> {
     todos.iter().find(|todo| todo.status == status)
-}
-
-fn is_glob_tool(name: &str) -> bool {
-    name.eq_ignore_ascii_case("glob")
 }
 
 fn tool_result_is_no_matches(tool: &ToolCall) -> bool {

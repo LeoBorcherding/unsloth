@@ -81,7 +81,7 @@ impl Tool for GrepTool {
                         search_path.display()
                     ))
                     .with_presentation(
-                        ToolPresentation::no_matches(ToolDisplayKind::FileSearch)
+                        ToolPresentation::no_matches(ToolDisplayKind::FileContentSearch)
                             .with_summary(input.pattern)
                             .with_primary_anchor(search_path.display().to_string()),
                     )
@@ -106,7 +106,7 @@ impl Tool for GrepTool {
                             &matches,
                         ))
                         .with_presentation(
-                            ToolPresentation::new(ToolDisplayKind::FileSearch)
+                            ToolPresentation::new(ToolDisplayKind::FileContentSearch)
                                 .with_summary(input.pattern)
                                 .with_primary_anchor(search_path.display().to_string()),
                         )

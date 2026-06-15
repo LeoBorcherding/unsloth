@@ -86,7 +86,8 @@ pub enum ToolDisplayKind {
     Shell,
     FileOpen,
     FileChange,
-    FileSearch,
+    FileContentSearch,
+    FilePathSearch,
     Todo,
     Plan,
     Web,
@@ -105,9 +106,9 @@ impl ToolDisplayKind {
             | crate::tool_names::WRITE
             | crate::tool_names::NOTEBOOK_EDIT => Self::FileChange,
             crate::tool_names::GREP
-            | crate::tool_names::GLOB
             | crate::tool_names::CODE_SEARCH
-            | crate::tool_names::TOOL_SEARCH => Self::FileSearch,
+            | crate::tool_names::TOOL_SEARCH => Self::FileContentSearch,
+            crate::tool_names::GLOB => Self::FilePathSearch,
             crate::tool_names::TODO_WRITE => Self::Todo,
             crate::tool_names::SUBMIT_PLAN => Self::Plan,
             crate::tool_names::WEB_SEARCH
@@ -174,7 +175,11 @@ mod tests {
         );
         assert_eq!(
             ToolDisplayKind::for_tool_name(crate::tool_names::GREP),
-            ToolDisplayKind::FileSearch
+            ToolDisplayKind::FileContentSearch
+        );
+        assert_eq!(
+            ToolDisplayKind::for_tool_name(crate::tool_names::GLOB),
+            ToolDisplayKind::FilePathSearch
         );
         assert_eq!(
             ToolDisplayKind::for_tool_name(crate::tool_names::SUBMIT_PLAN),
