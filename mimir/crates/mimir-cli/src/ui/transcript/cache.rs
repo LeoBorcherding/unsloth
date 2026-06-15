@@ -6,7 +6,7 @@ use crate::app::App;
 
 use super::{
     cell::ThinkingState, committed_turn_lines, full_session_transcript_lines,
-    latest_assistant_streaming_lines, latest_assistant_transcript_lines, render_parts,
+    latest_assistant_progressing_lines, latest_assistant_transcript_lines, render_parts,
     tool::ToolOutputMode,
 };
 
@@ -15,8 +15,8 @@ pub(crate) struct TranscriptRenderCache {
     committed_preview: Option<CachedTranscriptLines>,
     committed_full: Option<CachedTranscriptLines>,
     latest_assistant: Option<CachedTranscriptLines>,
-    streaming_preview: Option<CachedTranscriptLines>,
-    streaming_full: Option<CachedTranscriptLines>,
+    progressing_preview: Option<CachedTranscriptLines>,
+    progressing_full: Option<CachedTranscriptLines>,
     #[cfg(test)]
     rebuild_count: usize,
     #[cfg(test)]
@@ -82,8 +82,8 @@ impl TranscriptRenderCache {
     }
 
     pub(super) fn latest_assistant_lines(&mut self, app: &App, width: u16) -> Arc<[Line<'static>]> {
-        if app.state.view.is_streaming && !app.state.transcript.streaming_parts.is_empty() {
-            return shared_lines(latest_assistant_streaming_lines(app, width, self));
+        if app.state.view.is_streaming && app.state.transcript.has_progressing_parts() {
+            return shared_lines(latest_assistant_progressing_lines(app, width, self));
         }
 
         let key = transcript_lines_key(
@@ -113,25 +113,25 @@ impl TranscriptRenderCache {
         shared_lines(full_session_transcript_lines(app, width, self))
     }
 
-    pub(super) fn streaming_lines(
+    pub(super) fn progressing_lines(
         &mut self,
         app: &App,
         width: u16,
         output_mode: ToolOutputMode,
     ) -> Arc<[Line<'static>]> {
-        let key = transcript_lines_key(width, app.state.streaming_generation(), output_mode);
+        let key = transcript_lines_key(width, app.state.progressing_generation(), output_mode);
         let slot = match output_mode {
-            ToolOutputMode::Preview => &mut self.streaming_preview,
-            ToolOutputMode::Full => &mut self.streaming_full,
+            ToolOutputMode::Preview => &mut self.progressing_preview,
+            ToolOutputMode::Full => &mut self.progressing_full,
         };
-        if let Some(streaming) = slot
-            && streaming.key == key
+        if let Some(progressing) = slot
+            && progressing.key == key
         {
-            return streaming.lines.clone();
+            return progressing.lines.clone();
         }
 
         let lines = shared_lines(render_parts(
-            &app.state.transcript.streaming_parts,
+            app.state.transcript.progressing_parts(),
             width,
             output_mode,
             ThinkingState::Streaming,

@@ -129,8 +129,8 @@ mod tests {
 
         assert!(state.view.is_streaming);
         assert_eq!(
-            state.transcript.streaming_parts,
-            vec![TurnPart::Text("hello".to_string())]
+            state.transcript.progressing_parts(),
+            [TurnPart::Text("hello".to_string())]
         );
         assert_eq!(state.view.status, "Streaming");
     }
@@ -266,7 +266,7 @@ mod tests {
     }
 
     #[test]
-    fn tool_result_compaction_attaches_to_streaming_tool_by_id() {
+    fn tool_result_compaction_attaches_to_progressing_tool_by_id() {
         let mut state = AppState::new();
         state.start_tool(
             "tool-1",
@@ -287,7 +287,7 @@ mod tests {
             .with_tool_call_id("tool-1"),
         ));
 
-        let tool = tool_part(&state.transcript.streaming_parts[0]);
+        let tool = tool_part(&state.transcript.progressing_parts()[0]);
         assert_eq!(tool.model_compactions.len(), 1);
         assert_eq!(
             tool.model_compactions[0].tool_call_id.as_deref(),
@@ -355,8 +355,8 @@ mod tests {
             duration: Duration::from_millis(12),
         });
 
-        assert_eq!(state.transcript.streaming_parts.len(), 1);
-        let tool = tool_part(&state.transcript.streaming_parts[0]);
+        assert_eq!(state.transcript.progressing_parts().len(), 1);
+        let tool = tool_part(&state.transcript.progressing_parts()[0]);
         assert_eq!(tool.status, ToolStatus::Done);
         assert_eq!(tool.duration_ms, Some(12));
         assert_eq!(tool.output_full(), Some("done"));

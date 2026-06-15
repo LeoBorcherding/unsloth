@@ -171,7 +171,7 @@ impl AppState {
 
     pub fn finish_context_compaction(&mut self, result: ContextCompactionResult) {
         let stream_started_at = self.view.stream_started_at;
-        if self.transcript.has_streaming_parts() {
+        if self.transcript.has_progressing_parts() {
             self.commit_assistant();
         }
         self.transcript.push_context_compaction(result);
@@ -271,8 +271,8 @@ impl AppState {
         self.transcript.transcript_generation()
     }
 
-    pub const fn streaming_generation(&self) -> u64 {
-        self.transcript.streaming_generation()
+    pub const fn progressing_generation(&self) -> u64 {
+        self.transcript.progressing_generation()
     }
 
     pub const fn transcript_expansion(&self) -> TranscriptExpansion {

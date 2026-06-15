@@ -58,7 +58,7 @@ fn streaming_text_commits_to_assistant_turn() {
             TurnPart::Thinking("thinking".to_string())
         ]
     );
-    assert!(state.transcript.streaming_parts.is_empty());
+    assert!(state.transcript.progressing_parts().is_empty());
 }
 
 #[test]
@@ -81,15 +81,15 @@ fn tool_finish_matches_by_id() {
         Some(Duration::from_millis(12)),
     );
 
-    assert_eq!(state.transcript.streaming_parts.len(), 1);
-    let tool = tool_part(&state.transcript.streaming_parts[0]);
+    assert_eq!(state.transcript.progressing_parts().len(), 1);
+    let tool = tool_part(&state.transcript.progressing_parts()[0]);
     assert_eq!(tool.status, ToolStatus::Done);
     assert_eq!(tool.duration_ms, Some(12));
     assert_eq!(tool.output_full(), Some("done"));
 }
 
 #[test]
-fn streaming_parts_preserve_text_tool_text_order() {
+fn progressing_parts_preserve_text_tool_text_order() {
     let mut state = AppState::new();
 
     state.push_text_delta("before");

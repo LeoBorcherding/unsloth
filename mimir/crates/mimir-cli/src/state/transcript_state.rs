@@ -16,13 +16,18 @@ use super::{
 #[derive(Debug, Clone)]
 pub struct TranscriptState {
     pub turns: Vec<Turn>,
-    pub streaming_parts: Vec<TurnPart>,
+    progressing: ProgressingTranscript,
     pub(crate) transcript_scroll: TranscriptScroll,
     latest_transcript_scroll: TranscriptScroll,
     full_transcript_scroll: TranscriptScroll,
     transcript_expansion: TranscriptExpansion,
     transcript_generation: u64,
-    streaming_generation: u64,
+    progressing_generation: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+struct ProgressingTranscript {
+    parts: Vec<TurnPart>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -38,8 +43,8 @@ impl TranscriptState {
         self.transcript_generation
     }
 
-    pub const fn streaming_generation(&self) -> u64 {
-        self.streaming_generation
+    pub const fn progressing_generation(&self) -> u64 {
+        self.progressing_generation
     }
 
     pub const fn transcript_expansion(&self) -> TranscriptExpansion {
@@ -50,8 +55,12 @@ impl TranscriptState {
         !matches!(self.transcript_expansion, TranscriptExpansion::None)
     }
 
-    pub fn has_streaming_parts(&self) -> bool {
-        !self.streaming_parts.is_empty()
+    pub fn has_progressing_parts(&self) -> bool {
+        !self.progressing.is_empty()
+    }
+
+    pub fn progressing_parts(&self) -> &[TurnPart] {
+        self.progressing.parts()
     }
 
     pub fn assistant_turn_count(&self) -> usize {
@@ -130,13 +139,13 @@ impl TranscriptState {
     }
 
     pub(crate) fn push_text_delta(&mut self, text: &str) {
-        push_text_part(&mut self.streaming_parts, text);
-        self.mark_streaming_changed();
+        self.progressing.push_text_delta(text);
+        self.mark_progressing_changed();
     }
 
     pub(crate) fn push_thinking_delta(&mut self, text: &str) {
-        push_thinking_part(&mut self.streaming_parts, text);
-        self.mark_streaming_changed();
+        self.progressing.push_thinking_delta(text);
+        self.mark_progressing_changed();
     }
 
     pub(crate) fn start_tool(
@@ -146,13 +155,9 @@ impl TranscriptState {
         arguments: &Value,
         presentation: ToolPresentation,
     ) {
-        self.streaming_parts.push(TurnPart::Tool(ToolCall::running(
-            id,
-            name,
-            arguments,
-            presentation,
-        )));
-        self.mark_streaming_changed();
+        self.progressing
+            .start_tool(id, name, arguments, presentation);
+        self.mark_progressing_changed();
     }
 
     #[expect(
@@ -169,22 +174,9 @@ impl TranscriptState {
         presentation: ToolPresentation,
         duration: Option<Duration>,
     ) {
-        let duration_ms =
-            duration.map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX));
-        let status = if is_error {
-            ToolStatus::Error
-        } else {
-            ToolStatus::Done
-        };
-
-        if let Some(tool) = find_tool_mut(&mut self.streaming_parts, id, name) {
-            tool.finish(status, result, details, presentation, duration_ms);
-        } else {
-            let mut tool = ToolCall::running(id, name, &Value::Null, presentation.clone());
-            tool.finish(status, result, details, presentation, duration_ms);
-            self.streaming_parts.push(TurnPart::Tool(tool));
-        }
-        self.mark_streaming_changed();
+        self.progressing
+            .finish_tool(id, name, result, is_error, details, presentation, duration);
+        self.mark_progressing_changed();
     }
 
     pub(crate) fn apply_tool_result_compaction(
@@ -199,9 +191,11 @@ impl TranscriptState {
             return false;
         };
 
-        if let Some(tool) = find_tool_by_id_mut(&mut self.streaming_parts, &tool_call_id) {
-            tool.add_model_compaction(compaction);
-            self.mark_streaming_changed();
+        if self
+            .progressing
+            .apply_tool_result_compaction(&tool_call_id, compaction.clone())
+        {
+            self.mark_progressing_changed();
             return true;
         }
 
@@ -221,24 +215,24 @@ impl TranscriptState {
     }
 
     pub(crate) fn commit_assistant(&mut self) -> bool {
-        if self.streaming_parts.is_empty() {
+        if self.progressing.is_empty() {
             return false;
         }
 
         self.turns.push(Turn {
             role: TurnRole::Assistant,
-            parts: std::mem::take(&mut self.streaming_parts),
+            parts: self.progressing.take_parts(),
         });
         self.mark_transcript_changed();
-        self.mark_streaming_changed();
+        self.mark_progressing_changed();
         true
     }
 
     pub(crate) fn replace_history(&mut self, messages: &[Message]) {
         self.turns = turns_from_messages(messages);
-        self.streaming_parts.clear();
+        self.progressing.clear();
         self.mark_transcript_changed();
-        self.mark_streaming_changed();
+        self.mark_progressing_changed();
         self.close_expansion();
         self.reset_scrolls_to_bottom();
     }
@@ -247,8 +241,8 @@ impl TranscriptState {
         self.transcript_generation = self.transcript_generation.saturating_add(1);
     }
 
-    pub(crate) const fn mark_streaming_changed(&mut self) {
-        self.streaming_generation = self.streaming_generation.saturating_add(1);
+    pub(crate) const fn mark_progressing_changed(&mut self) {
+        self.progressing_generation = self.progressing_generation.saturating_add(1);
     }
 
     pub(crate) fn reset_scrolls_to_bottom(&mut self) {
@@ -311,14 +305,102 @@ impl Default for TranscriptState {
     fn default() -> Self {
         Self {
             turns: Vec::new(),
-            streaming_parts: Vec::new(),
+            progressing: ProgressingTranscript::new(),
             transcript_scroll: TranscriptScroll::new(),
             latest_transcript_scroll: TranscriptScroll::new(),
             full_transcript_scroll: TranscriptScroll::new(),
             transcript_expansion: TranscriptExpansion::None,
             transcript_generation: 0,
-            streaming_generation: 0,
+            progressing_generation: 0,
         }
+    }
+}
+
+impl ProgressingTranscript {
+    const fn new() -> Self {
+        Self { parts: Vec::new() }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.parts.is_empty()
+    }
+
+    fn parts(&self) -> &[TurnPart] {
+        &self.parts
+    }
+
+    fn push_text_delta(&mut self, text: &str) {
+        push_text_part(&mut self.parts, text);
+    }
+
+    fn push_thinking_delta(&mut self, text: &str) {
+        push_thinking_part(&mut self.parts, text);
+    }
+
+    fn start_tool(
+        &mut self,
+        id: impl Into<String>,
+        name: impl Into<String>,
+        arguments: &Value,
+        presentation: ToolPresentation,
+    ) {
+        self.parts.push(TurnPart::Tool(ToolCall::running(
+            id,
+            name,
+            arguments,
+            presentation,
+        )));
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "state transition mirrors SessionEvent::ToolFinished fields"
+    )]
+    fn finish_tool(
+        &mut self,
+        id: &str,
+        name: &str,
+        result: &str,
+        is_error: bool,
+        details: &Value,
+        presentation: ToolPresentation,
+        duration: Option<Duration>,
+    ) {
+        let duration_ms =
+            duration.map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX));
+        let status = if is_error {
+            ToolStatus::Error
+        } else {
+            ToolStatus::Done
+        };
+
+        if let Some(tool) = find_tool_mut(&mut self.parts, id, name) {
+            tool.finish(status, result, details, presentation, duration_ms);
+        } else {
+            let mut tool = ToolCall::running(id, name, &Value::Null, presentation.clone());
+            tool.finish(status, result, details, presentation, duration_ms);
+            self.parts.push(TurnPart::Tool(tool));
+        }
+    }
+
+    fn apply_tool_result_compaction(
+        &mut self,
+        tool_call_id: &str,
+        compaction: ToolResultCompaction,
+    ) -> bool {
+        let Some(tool) = find_tool_by_id_mut(&mut self.parts, tool_call_id) else {
+            return false;
+        };
+        tool.add_model_compaction(compaction);
+        true
+    }
+
+    fn take_parts(&mut self) -> Vec<TurnPart> {
+        std::mem::take(&mut self.parts)
+    }
+
+    fn clear(&mut self) {
+        self.parts.clear();
     }
 }
 
@@ -342,7 +424,7 @@ mod tests {
     }
 
     #[test]
-    fn commit_assistant_moves_streaming_parts_to_ready_turn() {
+    fn commit_assistant_moves_progressing_parts_to_ready_turn() {
         let mut transcript = TranscriptState::default();
 
         transcript.push_text_delta("before");
@@ -365,7 +447,7 @@ mod tests {
 
         assert!(transcript.commit_assistant());
 
-        assert!(transcript.streaming_parts.is_empty());
+        assert!(transcript.progressing_parts().is_empty());
         assert_eq!(transcript.assistant_turn_count(), 1);
         assert_eq!(transcript.tool_count(), 1);
         assert_eq!(transcript.turns[0].role, TurnRole::Assistant);
@@ -378,7 +460,7 @@ mod tests {
     }
 
     #[test]
-    fn tool_compaction_updates_streaming_then_committed_tool_by_id() {
+    fn tool_compaction_updates_progressing_then_ready_tool_by_id() {
         let mut transcript = TranscriptState::default();
         transcript.start_tool(
             "tool-1",
@@ -398,7 +480,7 @@ mod tests {
 
         assert!(transcript.apply_tool_result_compaction(compaction.clone()));
         assert_eq!(
-            tool_part(&transcript.streaming_parts[0])
+            tool_part(&transcript.progressing_parts()[0])
                 .model_compactions
                 .len(),
             1

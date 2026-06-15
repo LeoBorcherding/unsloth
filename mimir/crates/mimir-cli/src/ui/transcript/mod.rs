@@ -62,10 +62,10 @@ fn normal_transcript_lines(
         return committed;
     }
 
-    let streaming = cache.streaming_lines(app, width, ToolOutputMode::Preview);
-    let mut lines = Vec::with_capacity(committed.len().saturating_add(streaming.len()));
+    let progressing = cache.progressing_lines(app, width, ToolOutputMode::Preview);
+    let mut lines = Vec::with_capacity(committed.len().saturating_add(progressing.len()));
     lines.extend(committed.iter().cloned());
-    lines.extend(streaming.iter().cloned());
+    lines.extend(progressing.iter().cloned());
     shared_lines(lines)
 }
 
@@ -167,7 +167,7 @@ fn latest_assistant_transcript_lines(app: &App, width: u16) -> Vec<Line<'static>
     lines
 }
 
-fn latest_assistant_streaming_lines(
+fn latest_assistant_progressing_lines(
     app: &App,
     width: u16,
     cache: &mut TranscriptRenderCache,
@@ -180,7 +180,7 @@ fn latest_assistant_streaming_lines(
     lines.push(Line::default());
     lines.extend(
         cache
-            .streaming_lines(app, width, ToolOutputMode::Full)
+            .progressing_lines(app, width, ToolOutputMode::Full)
             .iter()
             .cloned(),
     );
@@ -207,7 +207,7 @@ fn full_session_transcript_lines(
     if app.state.view.is_streaming {
         lines.extend(
             cache
-                .streaming_lines(app, width, ToolOutputMode::Full)
+                .progressing_lines(app, width, ToolOutputMode::Full)
                 .iter()
                 .cloned(),
         );
@@ -639,7 +639,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn streaming_lines_preserve_tool_call_location() {
+    async fn progressing_lines_preserve_tool_call_location() {
         let mut app = App::new();
         let mut cache = TranscriptRenderCache::default();
 
