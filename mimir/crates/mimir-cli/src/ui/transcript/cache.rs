@@ -11,7 +11,7 @@ use super::{
         latest_assistant_transcript_lines,
     },
     tool::ToolOutputMode,
-    turn::{committed_turn_lines, render_parts},
+    turn::{committed_turn_lines, render_live_parts},
 };
 
 #[derive(Debug, Default)]
@@ -86,7 +86,7 @@ impl TranscriptRenderCache {
     }
 
     pub(super) fn latest_assistant_lines(&mut self, app: &App, width: u16) -> Arc<[Line<'static>]> {
-        if app.state.view.is_streaming && app.state.transcript.has_progressing_parts() {
+        if app.state.transcript.has_live_parts() {
             return shared_lines(latest_assistant_progressing_lines(app, width, self));
         }
 
@@ -134,8 +134,9 @@ impl TranscriptRenderCache {
             return progressing.lines.clone();
         }
 
-        let lines = shared_lines(render_parts(
+        let lines = shared_lines(render_live_parts(
             app.state.transcript.progressing_parts(),
+            app.state.transcript.active_requests(),
             width,
             output_mode,
             ThinkingState::Streaming,

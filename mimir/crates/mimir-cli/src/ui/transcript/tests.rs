@@ -119,6 +119,53 @@ async fn transcript_lines_render_streaming_thinking_disclosure() {
     );
 }
 
+#[tokio::test]
+async fn active_user_request_remains_visible_after_stream_finishes() {
+    let mut app = App::new();
+    let mut cache = TranscriptRenderCache::default();
+    let presentation =
+        cersei::tools::ToolPresentation::new(cersei::tools::ToolDisplayKind::UserRequest)
+            .with_labels(cersei::tools::ToolDisplayLabels::new().running("Awaiting user response"));
+
+    app.state.start_tool(
+        "ask-1",
+        "AskUserQuestion",
+        &serde_json::json!({ "question": "Which file should I edit?" }),
+        presentation.clone(),
+    );
+    app.state.finish_tool(
+        "ask-1",
+        "AskUserQuestion",
+        "User response requested.",
+        false,
+        &serde_json::json!({ "question": "Which file should I edit?" }),
+        presentation,
+        None,
+    );
+    app.state.view.finish_stream("Ready");
+
+    let rendered = transcript_lines(&app, 80, &mut cache)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert!(
+        rendered
+            .iter()
+            .any(|line| line.contains("Awaiting user response"))
+    );
+    assert!(
+        rendered
+            .iter()
+            .any(|line| line.contains("Which file should I edit?"))
+    );
+    assert!(
+        !rendered
+            .iter()
+            .any(|line| line.contains("User response requested."))
+    );
+}
+
 #[test]
 fn turn_lines_render_committed_thinking_disclosure() {
     let turn = Turn {

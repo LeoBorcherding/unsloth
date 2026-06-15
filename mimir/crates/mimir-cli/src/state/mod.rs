@@ -14,7 +14,9 @@ pub(crate) mod scroll;
 pub(crate) mod selection;
 
 pub use app_state::AppState;
-pub use conversation::{BashTranscript, ToolCall, ToolStatus, Turn, TurnPart, TurnRole};
+pub use conversation::{
+    ActiveRequest, BashTranscript, ToolCall, ToolStatus, Turn, TurnPart, TurnRole,
+};
 pub use input_mode::InputMode;
 pub use overlay::{
     CodebaseOverlay, CodebaseOverlayItem, LoginConnectionOption, LoginField, LoginOverlay,

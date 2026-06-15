@@ -56,7 +56,7 @@ fn normal_transcript_lines(
 ) -> Arc<[Line<'static>]> {
     let committed = cache.committed_lines(app, width);
 
-    if !app.state.view.is_streaming {
+    if !app.state.view.is_streaming && !app.state.transcript.has_live_parts() {
         return committed;
     }
 

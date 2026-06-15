@@ -127,6 +127,7 @@ pub enum ToolDisplayKind {
     FilePathSearch,
     Todo,
     Plan,
+    UserRequest,
     Web,
     Codebase,
 }

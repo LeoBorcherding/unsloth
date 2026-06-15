@@ -79,7 +79,7 @@ pub(super) fn full_session_transcript_lines(
     lines.push(Line::default());
 
     lines.extend(cache.committed_full_lines(app, width).iter().cloned());
-    if app.state.view.is_streaming {
+    if app.state.transcript.has_live_parts() {
         lines.extend(
             cache
                 .progressing_lines(app, width, ToolOutputMode::Full)

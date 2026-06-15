@@ -3,11 +3,11 @@ use std::time::Duration;
 
 use cersei::events::{ContextCompactionResult, ToolResultCompaction};
 use cersei::prelude::Message;
-use cersei::tools::ToolPresentation;
+use cersei::tools::{ToolDisplayKind, ToolPresentation};
 use serde_json::Value;
 
 use super::{
-    BashTranscript, ToolCall, ToolStatus, Turn, TurnPart, TurnRole,
+    ActiveRequest, BashTranscript, ToolCall, ToolStatus, Turn, TurnPart, TurnRole,
     conversation::{
         find_tool_by_id_mut, find_tool_mut, push_text_part, push_thinking_part, turns_from_messages,
     },
@@ -18,6 +18,7 @@ use super::{
 pub struct TranscriptState {
     pub turns: Vec<Turn>,
     progressing: ProgressingTranscript,
+    active_requests: ActiveRequests,
     pub(crate) transcript_scroll: TranscriptScroll,
     latest_transcript_scroll: TranscriptScroll,
     full_transcript_scroll: TranscriptScroll,
@@ -29,6 +30,17 @@ pub struct TranscriptState {
 #[derive(Debug, Clone, Default)]
 struct ProgressingTranscript {
     parts: Vec<TurnPart>,
+    ids: ToolIdTracker,
+}
+
+#[derive(Debug, Clone, Default)]
+struct ActiveRequests {
+    requests: Vec<ActiveRequest>,
+    ids: ToolIdTracker,
+}
+
+#[derive(Debug, Clone, Default)]
+struct ToolIdTracker {
     known_tool_ids: HashSet<String>,
     completed_tool_ids: HashSet<String>,
 }
@@ -62,8 +74,16 @@ impl TranscriptState {
         !self.progressing.is_empty()
     }
 
+    pub fn has_live_parts(&self) -> bool {
+        self.has_progressing_parts() || !self.active_requests.is_empty()
+    }
+
     pub fn progressing_parts(&self) -> &[TurnPart] {
         self.progressing.parts()
+    }
+
+    pub fn active_requests(&self) -> &[ActiveRequest] {
+        self.active_requests.requests()
     }
 
     pub fn assistant_turn_count(&self) -> usize {
@@ -116,7 +136,11 @@ impl TranscriptState {
     }
 
     pub(crate) fn push_user(&mut self, content: impl Into<String>) {
+        let cleared_requests = self.active_requests.clear();
         self.push_turn(TurnRole::User, vec![TurnPart::Text(content.into())]);
+        if cleared_requests {
+            self.mark_progressing_changed();
+        }
     }
 
     pub(crate) fn push_system(&mut self, content: impl Into<String>) {
@@ -158,9 +182,13 @@ impl TranscriptState {
         arguments: &Value,
         presentation: ToolPresentation,
     ) -> bool {
-        let changed = self
-            .progressing
-            .start_tool(id, name, arguments, presentation);
+        let changed = if presentation.display_kind == ToolDisplayKind::UserRequest {
+            self.active_requests
+                .start_tool(id, name, arguments, presentation)
+        } else {
+            self.progressing
+                .start_tool(id, name, arguments, presentation)
+        };
         if changed {
             self.mark_progressing_changed();
         }
@@ -181,6 +209,16 @@ impl TranscriptState {
         presentation: ToolPresentation,
         duration: Option<Duration>,
     ) -> bool {
+        if presentation.display_kind == ToolDisplayKind::UserRequest
+            || self.active_requests.has_seen_tool_id(id)
+        {
+            let changed = self.active_requests.finish_tool(id);
+            if changed {
+                self.mark_progressing_changed();
+            }
+            return changed;
+        }
+
         let changed = self.progressing.finish_tool(
             id,
             name,
@@ -248,6 +286,7 @@ impl TranscriptState {
     pub(crate) fn replace_history(&mut self, messages: &[Message]) {
         self.turns = turns_from_messages(messages);
         self.progressing.clear();
+        self.active_requests.clear();
         self.mark_transcript_changed();
         self.mark_progressing_changed();
         self.close_expansion();
@@ -323,6 +362,7 @@ impl Default for TranscriptState {
         Self {
             turns: Vec::new(),
             progressing: ProgressingTranscript::default(),
+            active_requests: ActiveRequests::default(),
             transcript_scroll: TranscriptScroll::new(),
             latest_transcript_scroll: TranscriptScroll::new(),
             full_transcript_scroll: TranscriptScroll::new(),
@@ -330,6 +370,61 @@ impl Default for TranscriptState {
             transcript_generation: 0,
             progressing_generation: 0,
         }
+    }
+}
+
+impl ActiveRequests {
+    fn is_empty(&self) -> bool {
+        self.requests.is_empty()
+    }
+
+    fn requests(&self) -> &[ActiveRequest] {
+        &self.requests
+    }
+
+    fn start_tool(
+        &mut self,
+        id: impl Into<String>,
+        name: impl Into<String>,
+        arguments: &Value,
+        presentation: ToolPresentation,
+    ) -> bool {
+        let id = id.into();
+        if self.ids.has_seen(&id) {
+            return false;
+        }
+
+        self.ids.track(&id);
+        self.requests.push(ActiveRequest::from_tool_start(
+            id,
+            name,
+            arguments,
+            presentation,
+        ));
+        true
+    }
+
+    fn finish_tool(&mut self, id: &str) -> bool {
+        if !self.ids.has_seen(id) || self.ids.is_completed(id) {
+            return false;
+        }
+
+        self.ids.complete(id);
+        true
+    }
+
+    fn clear(&mut self) -> bool {
+        if self.requests.is_empty() && self.ids.is_empty() {
+            return false;
+        }
+
+        self.requests.clear();
+        self.ids.clear();
+        true
+    }
+
+    fn has_seen_tool_id(&self, id: &str) -> bool {
+        self.ids.has_seen(id)
     }
 }
 
@@ -358,10 +453,10 @@ impl ProgressingTranscript {
         presentation: ToolPresentation,
     ) -> bool {
         let id = id.into();
-        if self.has_seen_tool_id(&id) {
+        if self.ids.has_seen(&id) {
             return false;
         }
-        self.track_tool_id(&id);
+        self.ids.track(&id);
         self.parts.push(TurnPart::Tool(ToolCall::running(
             id,
             name,
@@ -385,7 +480,7 @@ impl ProgressingTranscript {
         presentation: ToolPresentation,
         duration: Option<Duration>,
     ) -> bool {
-        if self.completed_tool_ids.contains(id) {
+        if self.ids.is_completed(id) {
             return false;
         }
         let duration_ms =
@@ -398,14 +493,14 @@ impl ProgressingTranscript {
 
         if let Some(tool) = find_tool_mut(&mut self.parts, id, name) {
             tool.finish(status, result, details, presentation, duration_ms);
-            self.complete_tool_id(id);
+            self.ids.complete(id);
             true
         } else {
-            self.track_tool_id(id);
+            self.ids.track(id);
             let mut tool = ToolCall::running(id, name, &Value::Null, presentation.clone());
             tool.finish(status, result, details, presentation, duration_ms);
             self.parts.push(TurnPart::Tool(tool));
-            self.complete_tool_id(id);
+            self.ids.complete(id);
             true
         }
     }
@@ -423,38 +518,51 @@ impl ProgressingTranscript {
     }
 
     fn take_parts(&mut self) -> Vec<TurnPart> {
-        self.known_tool_ids.clear();
-        self.completed_tool_ids.clear();
+        self.ids.clear();
         std::mem::take(&mut self.parts)
     }
 
     fn clear(&mut self) {
         self.parts.clear();
-        self.known_tool_ids.clear();
-        self.completed_tool_ids.clear();
+        self.ids.clear();
+    }
+}
+
+impl ToolIdTracker {
+    fn is_empty(&self) -> bool {
+        self.known_tool_ids.is_empty() && self.completed_tool_ids.is_empty()
     }
 
-    fn has_seen_tool_id(&self, id: &str) -> bool {
+    fn has_seen(&self, id: &str) -> bool {
         !id.is_empty() && self.known_tool_ids.contains(id)
     }
 
-    fn track_tool_id(&mut self, id: &str) {
+    fn is_completed(&self, id: &str) -> bool {
+        !id.is_empty() && self.completed_tool_ids.contains(id)
+    }
+
+    fn track(&mut self, id: &str) {
         if !id.is_empty() {
             self.known_tool_ids.insert(id.to_string());
         }
     }
 
-    fn complete_tool_id(&mut self, id: &str) {
+    fn complete(&mut self, id: &str) {
         if !id.is_empty() {
             self.completed_tool_ids.insert(id.to_string());
         }
+    }
+
+    fn clear(&mut self) {
+        self.known_tool_ids.clear();
+        self.completed_tool_ids.clear();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use cersei::events::{ToolResultCompaction, ToolResultCompactionStage};
-    use cersei::tools::ToolPresentation;
+    use cersei::tools::{ToolDisplayKind, ToolDisplayLabels, ToolPresentation};
 
     use super::*;
 
@@ -599,5 +707,99 @@ mod tests {
         let tool = tool_part(&transcript.progressing_parts()[0]);
         assert_eq!(tool.status, ToolStatus::Done);
         assert_eq!(tool.output_full(), Some("first"));
+    }
+
+    fn user_request_presentation() -> ToolPresentation {
+        ToolPresentation::new(ToolDisplayKind::UserRequest).with_labels(
+            ToolDisplayLabels::new()
+                .running("Awaiting user response")
+                .success("Asked user"),
+        )
+    }
+
+    #[test]
+    fn user_request_stays_active_and_out_of_ready_transcript() {
+        let mut transcript = TranscriptState::default();
+        let presentation = user_request_presentation();
+
+        assert!(transcript.start_tool(
+            "ask-1",
+            "AskUserQuestion",
+            &serde_json::json!({ "question": "Which file should I edit?" }),
+            presentation.clone(),
+        ));
+
+        assert!(transcript.progressing_parts().is_empty());
+        assert_eq!(transcript.active_requests().len(), 1);
+        assert_eq!(transcript.active_requests()[0].id(), "ask-1");
+        assert_eq!(
+            transcript.active_requests()[0]
+                .tool()
+                .input
+                .question
+                .as_deref(),
+            Some("Which file should I edit?")
+        );
+
+        assert!(transcript.finish_tool(
+            "ask-1",
+            "AskUserQuestion",
+            "User response requested.",
+            false,
+            &serde_json::json!({ "question": "Which file should I edit?" }),
+            presentation,
+            None,
+        ));
+
+        assert_eq!(transcript.active_requests().len(), 1);
+        assert!(!transcript.commit_assistant());
+        assert!(transcript.turns.is_empty());
+    }
+
+    #[test]
+    fn user_reply_clears_active_requests() {
+        let mut transcript = TranscriptState::default();
+
+        transcript.start_tool(
+            "ask-1",
+            "AskUserQuestion",
+            &serde_json::json!({ "question": "Proceed?" }),
+            user_request_presentation(),
+        );
+        transcript.push_user("yes");
+
+        assert!(transcript.active_requests().is_empty());
+        assert_eq!(transcript.turns.len(), 1);
+        assert_eq!(transcript.turns[0].role, TurnRole::User);
+        assert_eq!(transcript.turns[0].text_content(), "yes");
+    }
+
+    #[test]
+    fn duplicate_user_request_start_by_id_is_ignored() {
+        let mut transcript = TranscriptState::default();
+
+        transcript.start_tool(
+            "ask-1",
+            "AskUserQuestion",
+            &serde_json::json!({ "question": "First?" }),
+            user_request_presentation(),
+        );
+        assert!(!transcript.start_tool(
+            "ask-1",
+            "AskUserQuestion",
+            &serde_json::json!({ "question": "Second?" }),
+            user_request_presentation(),
+        ));
+
+        assert_eq!(transcript.active_requests().len(), 1);
+        assert_eq!(
+            transcript.active_requests()[0]
+                .tool()
+                .input
+                .question
+                .as_deref(),
+            Some("First?")
+        );
+        assert!(transcript.progressing_parts().is_empty());
     }
 }

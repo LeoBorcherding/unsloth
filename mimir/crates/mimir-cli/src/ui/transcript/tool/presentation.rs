@@ -84,6 +84,17 @@ pub(super) fn tool_presentation(tool: &ToolCall, kind: ToolDisplayKind) -> ToolR
             },
             lead: None,
         },
+        ToolDisplayKind::UserRequest => ToolRenderPresentation {
+            heading: ToolHeading {
+                title: lifecycle_title(tool, "Asked user"),
+                inline_summary: tool
+                    .input
+                    .question
+                    .clone()
+                    .or_else(|| non_empty_summary(tool)),
+            },
+            lead: tool.input.question.clone(),
+        },
     }
 }
 

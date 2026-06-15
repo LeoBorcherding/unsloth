@@ -125,7 +125,8 @@ impl RunStats {
             | ToolDisplayKind::Web
             | ToolDisplayKind::FileChange
             | ToolDisplayKind::Todo
-            | ToolDisplayKind::Plan => {}
+            | ToolDisplayKind::Plan
+            | ToolDisplayKind::UserRequest => {}
         }
     }
 

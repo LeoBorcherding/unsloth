@@ -2,7 +2,7 @@ use ratatui::text::Line;
 
 use crate::{
     app::App,
-    state::{Turn, TurnPart, TurnRole},
+    state::{ActiveRequest, Turn, TurnPart, TurnRole},
 };
 
 use super::{
@@ -127,6 +127,21 @@ pub(super) fn render_parts(
         {
             push_blank_if_needed(&mut lines);
         }
+    }
+    lines
+}
+
+pub(super) fn render_live_parts(
+    parts: &[TurnPart],
+    active_requests: &[ActiveRequest],
+    width: u16,
+    output_mode: ToolOutputMode,
+    thinking_state: ThinkingState,
+) -> Vec<Line<'static>> {
+    let mut lines = render_parts(parts, width, output_mode, thinking_state);
+    for request in active_requests {
+        push_blank_if_needed(&mut lines);
+        lines.extend(TranscriptCell::ActiveRequest { request }.display_lines(width));
     }
     lines
 }

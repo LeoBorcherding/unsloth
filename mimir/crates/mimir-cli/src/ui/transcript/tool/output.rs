@@ -67,6 +67,9 @@ fn source_text(tool: &ToolCall, kind: ToolDisplayKind) -> String {
     if kind == ToolDisplayKind::Plan && tool.status != ToolStatus::Error {
         return String::new();
     }
+    if kind == ToolDisplayKind::UserRequest {
+        return String::new();
+    }
 
     let output = tool.output_full().unwrap_or_default();
     if kind == ToolDisplayKind::FileChange

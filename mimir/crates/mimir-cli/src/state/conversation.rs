@@ -58,6 +58,7 @@ pub struct ToolCall {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ToolInput {
     pub summary: String,
+    pub question: Option<String>,
     pub path: Option<String>,
     pub search_path: Option<String>,
     pub glob: Option<String>,
@@ -154,9 +155,36 @@ impl ToolCall {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveRequest {
+    tool: ToolCall,
+}
+
+impl ActiveRequest {
+    pub(crate) fn from_tool_start(
+        id: impl Into<String>,
+        name: impl Into<String>,
+        arguments: &Value,
+        presentation: ToolPresentation,
+    ) -> Self {
+        Self {
+            tool: ToolCall::running(id, name, arguments, presentation),
+        }
+    }
+
+    pub fn id(&self) -> &str {
+        &self.tool.id
+    }
+
+    pub fn tool(&self) -> &ToolCall {
+        &self.tool
+    }
+}
+
 impl ToolInput {
     pub(crate) fn from_arguments(arguments: &Value) -> Self {
         let patch = string_argument(arguments, "patch");
+        let question = string_argument(arguments, "question");
         let tool_path_arg =
             string_argument(arguments, "file_path").or_else(|| string_argument(arguments, "path"));
         let search_path = string_argument(arguments, "path");
@@ -182,6 +210,7 @@ impl ToolInput {
                     "url",
                     "glob",
                     "name",
+                    "question",
                 ]
                 .iter()
                 .find_map(|key| string_argument(arguments, key))
@@ -192,6 +221,7 @@ impl ToolInput {
 
         Self {
             summary,
+            question,
             path: tool_path_arg,
             search_path,
             glob,
