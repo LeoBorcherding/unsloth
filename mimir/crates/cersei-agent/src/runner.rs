@@ -14,10 +14,12 @@ mod tool_events;
 mod tool_hooks;
 mod tool_invocation;
 mod tool_output;
+mod tool_pipeline;
 mod tool_policy;
 mod tool_results;
+#[cfg(test)]
+mod tool_runtime_tests;
 mod tool_state;
-mod tools;
 
 use crate::{Agent, ToolCallRecord};
 
@@ -29,5 +31,5 @@ pub(crate) async fn execute_tool_once(
     tool_name: String,
     tool_input: serde_json::Value,
 ) -> ToolCallRecord {
-    tools::execute_tool_once(agent, tool_name, tool_input).await
+    tool_pipeline::execute_tool_once(agent, tool_name, tool_input).await
 }

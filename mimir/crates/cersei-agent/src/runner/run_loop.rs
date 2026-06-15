@@ -21,9 +21,8 @@ use super::{
     output::build_output_and_report,
     request,
     stop::{EndTurnContext, StopDecision, StopPolicy, TerminalStopContext},
-    tool_output,
+    tool_output, tool_pipeline,
     tool_state::ToolExecutionState,
-    tools,
 };
 
 /// Run the agent without streaming (blocking until complete).
@@ -310,7 +309,7 @@ async fn handle_stop_reason(
         }
         StopReason::ToolUse => {
             state.stop_policy.reset_max_tokens();
-            tools::execute_tool_calls(
+            tool_pipeline::execute_tool_calls(
                 agent,
                 &mut state.tool_state,
                 &response.message,

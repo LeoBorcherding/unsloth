@@ -1,109 +1,15 @@
-use std::time::Duration;
-
-use cersei_tools::{ToolDisplayKind, ToolPresentation};
-use cersei_types::Message;
-use tokio::sync::mpsc;
-
-use crate::{Agent, ToolCallRecord, events::SessionEvent};
+use crate::{Agent, events::SessionEvent};
 
 use super::{
-    tool_events::{emit_tool_starts, tool_use_blocks},
     tool_hooks::run_post_tool_batch_hooks,
     tool_invocation::run_tools_parallel,
     tool_policy::ToolInvocationOrigin,
-    tool_results::record_tool_results,
+    tool_results::{
+        annotate_tool_error_counts, apply_read_before_edit_guard, plan_event_after_tool_end,
+    },
     tool_state::ToolExecutionState,
 };
 
-#[cfg(test)]
-use super::tool_results::{
-    annotate_tool_error_counts, apply_read_before_edit_guard, plan_event_after_tool_end,
-};
-
-pub(super) async fn execute_tool_calls(
-    agent: &Agent,
-    state: &mut ToolExecutionState,
-    response_message: &Message,
-    turn: u32,
-    cumulative_cost_usd: f64,
-    event_tx: &mpsc::Sender<SessionEvent>,
-    tool_calls: &mut Vec<ToolCallRecord>,
-) {
-    let tool_use_blocks = tool_use_blocks(response_message);
-    emit_tool_starts(agent, event_tx, &tool_use_blocks).await;
-
-    let msg_count = agent.conversation.messages.lock().len();
-    let results = run_tools_parallel(
-        agent,
-        &state.tool_ctx,
-        &tool_use_blocks,
-        turn,
-        cumulative_cost_usd,
-        msg_count,
-        ToolInvocationOrigin::Model,
-    )
-    .await;
-    run_post_tool_batch_hooks(agent, &results, turn, cumulative_cost_usd, msg_count).await;
-    record_tool_results(agent, state, event_tx, tool_calls, results).await;
-}
-
-pub(super) async fn execute_tool_once(
-    agent: &Agent,
-    tool_name: String,
-    tool_input: serde_json::Value,
-) -> ToolCallRecord {
-    let state = ToolExecutionState::new(agent, agent.runtime.cancel_token.clone());
-    let blocks = vec![(
-        format!("user-{}", uuid::Uuid::new_v4()),
-        tool_name,
-        tool_input,
-    )];
-    let message_count = agent.conversation.messages.lock().len();
-    let cumulative_cost_usd = agent
-        .conversation
-        .cumulative_usage
-        .lock()
-        .cost_usd
-        .unwrap_or(0.0);
-    let mut results = run_tools_parallel(
-        agent,
-        &state.tool_ctx,
-        &blocks,
-        0,
-        cumulative_cost_usd,
-        message_count,
-        ToolInvocationOrigin::User,
-    )
-    .await;
-
-    let Some((tool_id, tool_name, tool_input, result, duration)) = results.pop() else {
-        return ToolCallRecord {
-            name: String::new(),
-            id: String::new(),
-            input: serde_json::Value::Null,
-            result: "Tool execution did not produce a result".to_string(),
-            is_error: true,
-            details: serde_json::Value::Null,
-            presentation: ToolPresentation::default(),
-            duration: Duration::default(),
-        };
-    };
-
-    let details = result.details();
-    let presentation = result.presentation_or(ToolDisplayKind::Generic);
-    ToolCallRecord {
-        name: tool_name,
-        id: tool_id,
-        input: tool_input,
-        result: result.content,
-        is_error: result.is_error,
-        details,
-        presentation,
-        duration,
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use async_trait::async_trait;
