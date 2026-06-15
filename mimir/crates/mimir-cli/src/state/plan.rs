@@ -1,34 +1,31 @@
-mod artifact;
 mod protocol;
-
-use std::time::SystemTime;
+mod session;
 
 use crate::plan::PlanDocument;
 
-use self::artifact::PlanArtifactState;
 pub use self::protocol::{PlanAction, PlanActionChooser, PlanProtocolState};
+use self::session::PlanSessionState;
+pub(crate) use self::session::TrackedPlanArtifact;
 
 use super::scroll::TranscriptScroll;
 
 #[derive(Debug, Clone)]
 pub struct PlanState {
-    document: Option<PlanDocument>,
+    session: PlanSessionState,
     view_open: bool,
     selected_tab: usize,
     scroll: TranscriptScroll,
     protocol: PlanProtocolState,
-    artifact: PlanArtifactState,
 }
 
 impl PlanState {
     pub fn new() -> Self {
         Self {
-            document: None,
+            session: PlanSessionState::default(),
             view_open: false,
             selected_tab: 0,
             scroll: TranscriptScroll::new(),
             protocol: PlanProtocolState::Idle,
-            artifact: PlanArtifactState::default(),
         }
     }
 
@@ -83,11 +80,11 @@ impl PlanState {
     }
 
     pub fn document(&self) -> Option<&PlanDocument> {
-        self.document.as_ref()
+        self.session.document()
     }
 
     pub fn has_document(&self) -> bool {
-        self.document.is_some()
+        self.session.has_document()
     }
 
     pub const fn is_view_open(&self) -> bool {
@@ -98,32 +95,26 @@ impl PlanState {
         self.selected_tab
     }
 
-    pub fn artifact_slug(&self) -> Option<&str> {
-        self.artifact.slug()
+    pub(crate) fn tracked_artifact(&self) -> Option<&TrackedPlanArtifact> {
+        self.session.tracked_artifact()
     }
 
-    pub fn artifact_modified(&self) -> Option<SystemTime> {
-        self.artifact.modified()
+    pub(crate) fn artifact_needs_reload(&self, modified_at: Option<std::time::SystemTime>) -> bool {
+        self.session.artifact_needs_reload(modified_at)
     }
 
     pub fn set_document(&mut self, document: PlanDocument) {
-        if let Some(modified_at) = document.modified_at {
-            self.artifact.track(document.slug.clone(), modified_at);
-        } else {
-            self.artifact.clear();
-        }
-        self.document = Some(document);
+        self.session.set_document(document);
         self.selected_tab = self.selected_tab.min(self.max_tab_index());
         self.scroll.scroll_to_top();
     }
 
     pub fn clear_document(&mut self) {
-        self.document = None;
+        self.session.clear();
         self.view_open = false;
         self.selected_tab = 0;
         self.scroll.scroll_to_top();
         self.protocol.finish_planning();
-        self.artifact.clear();
     }
 
     pub fn open_view(&mut self) {
@@ -169,10 +160,7 @@ impl PlanState {
     }
 
     pub fn tab_count(&self) -> usize {
-        self.document
-            .as_ref()
-            .map(|document| document.sections.len())
-            .unwrap_or_default()
+        self.session.section_count()
     }
 
     pub fn scroll_offset(&self) -> u16 {
@@ -218,9 +206,11 @@ impl Default for PlanState {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+    use std::time::SystemTime;
+
     use super::*;
     use crate::plan::PlanDocument;
-    use std::path::PathBuf;
 
     #[test]
     fn tab_selection_wraps() {
@@ -307,13 +297,17 @@ mod tests {
             "# One\nA".to_string(),
         ));
 
-        assert_eq!(state.artifact_slug(), Some("plan"));
-        assert_eq!(state.artifact_modified(), Some(modified_at));
+        let artifact = state
+            .tracked_artifact()
+            .expect("document with mtime should track its artifact");
+        assert_eq!(artifact.slug(), "plan");
+        assert!(!state.artifact_needs_reload(Some(modified_at)));
+        assert!(state.artifact_needs_reload(None));
 
         state.clear_document();
 
-        assert_eq!(state.artifact_slug(), None);
-        assert_eq!(state.artifact_modified(), None);
+        assert!(state.tracked_artifact().is_none());
+        assert!(!state.artifact_needs_reload(Some(modified_at)));
         assert!(matches!(state.protocol_state(), PlanProtocolState::Idle));
     }
 }

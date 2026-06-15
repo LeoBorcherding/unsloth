@@ -814,8 +814,7 @@ fn tick_clears_missing_current_plan_artifact() {
     app.tick();
 
     assert!(app.state.plan.document().is_none());
-    assert!(app.state.plan.artifact_slug().is_none());
-    assert!(app.state.plan.artifact_modified().is_none());
+    assert!(app.state.plan.tracked_artifact().is_none());
     assert_eq!(app.state.view.status, "No plan yet");
 }
 
@@ -1023,7 +1022,7 @@ fn slash_plan_with_prompt_enters_plan_mode_and_submits_seed() {
         app.state.plan.protocol_state(),
         crate::state::PlanProtocolState::Planning
     ));
-    assert_eq!(app.state.plan.artifact_slug(), None);
+    assert!(app.state.plan.tracked_artifact().is_none());
     assert_eq!(
         app.state
             .transcript

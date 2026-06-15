@@ -59,11 +59,14 @@ impl App {
     }
 
     pub(super) fn reload_current_plan(&mut self) -> bool {
-        let Some(slug) = self.state.plan.artifact_slug().map(ToOwned::to_owned) else {
+        let Some(artifact) = self.state.plan.tracked_artifact().cloned() else {
             return self.state.plan.has_document();
         };
 
-        match self.plan_store.load(&self.session_config.id, &slug) {
+        match self
+            .plan_store
+            .load(&self.session_config.id, artifact.slug())
+        {
             Ok(Some(document)) => {
                 self.state.plan.set_document(document);
                 true
@@ -83,12 +86,12 @@ impl App {
     }
 
     pub(super) fn poll_current_plan_artifact(&mut self) {
-        let Some(slug) = self.state.plan.artifact_slug().map(ToOwned::to_owned) else {
+        let Some(artifact) = self.state.plan.tracked_artifact().cloned() else {
             return;
         };
 
-        match self.plan_store.modified_at(&slug) {
-            Ok(modified) if modified != self.state.plan.artifact_modified() => {
+        match self.plan_store.modified_at(artifact.slug()) {
+            Ok(modified) if self.state.plan.artifact_needs_reload(modified) => {
                 self.reload_current_plan();
                 self.state.request_redraw();
             }
