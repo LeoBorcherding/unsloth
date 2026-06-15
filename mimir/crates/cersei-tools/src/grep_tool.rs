@@ -4,7 +4,7 @@ use crate::tool_primitives::search as psearch;
 use crate::{
     PermissionLevel, RetrievalAnchor, RetrievalKind, RetrievalProfile, Tool, ToolCategory,
     ToolContext, ToolDisplayKind, ToolDisplayLabels, ToolOutputProfile, ToolPresentation,
-    ToolResult,
+    ToolResult, ToolUseScope,
 };
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -38,6 +38,11 @@ impl Tool for GrepTool {
     fn permission_level(&self) -> PermissionLevel {
         PermissionLevel::ReadOnly
     }
+
+    fn use_scope(&self) -> ToolUseScope {
+        ToolUseScope::DefaultModeOnly
+    }
+
     fn category(&self) -> ToolCategory {
         ToolCategory::FileSystem
     }

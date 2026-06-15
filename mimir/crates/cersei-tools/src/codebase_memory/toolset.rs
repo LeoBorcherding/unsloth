@@ -1,5 +1,6 @@
 use crate::{
-    PermissionLevel, Tool, ToolCategory, ToolContext, ToolDisplayKind, ToolPresentation, ToolResult,
+    PermissionLevel, Tool, ToolCategory, ToolContext, ToolDisplayKind, ToolPresentation,
+    ToolResult, ToolUseScope,
 };
 use async_trait::async_trait;
 use serde_json::Value;
@@ -60,6 +61,10 @@ macro_rules! impl_codebase_tool {
 
             fn permission_level(&self) -> PermissionLevel {
                 PermissionLevel::ReadOnly
+            }
+
+            fn use_scope(&self) -> ToolUseScope {
+                ToolUseScope::CodebaseModeOnly
             }
 
             fn category(&self) -> ToolCategory {

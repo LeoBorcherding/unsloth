@@ -5,7 +5,7 @@
 //! `SubmitPlan`.
 
 use cersei_tools::permissions::PermissionRequest;
-use cersei_tools::{PermissionLevel, Tool, ToolContext, ToolUseScope};
+use cersei_tools::{PermissionLevel, Tool, ToolContext};
 
 use crate::{Agent, SessionMode, ToolCallRecord};
 
@@ -63,7 +63,7 @@ impl PlanModeContract {
         }
 
         match mode {
-            SessionMode::Build => tool.use_scope() == ToolUseScope::AllModes,
+            SessionMode::Build => tool.use_scope().visible_in_build_mode(),
             SessionMode::Plan => Self::plan_tool_visible(tool),
         }
     }
@@ -316,8 +316,8 @@ mod tests {
             PermissionLevel::ReadOnly
         }
 
-        fn use_scope(&self) -> ToolUseScope {
-            ToolUseScope::PlanOnly
+        fn use_scope(&self) -> cersei_tools::ToolUseScope {
+            cersei_tools::ToolUseScope::PlanOnly
         }
 
         async fn execute(&self, _input: serde_json::Value, _ctx: &ToolContext) -> ToolResult {

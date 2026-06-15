@@ -12,9 +12,7 @@ pub(super) async fn build_system_prompt(
     let memory_content = memory.build_context();
     let tools_available = tools
         .iter()
-        .filter(|tool| {
-            tool.is_available() && tool.use_scope() == cersei::tools::ToolUseScope::AllModes
-        })
+        .filter(|tool| tool.is_available() && tool.use_scope().visible_in_build_mode())
         .map(|tool| tool.name().to_string())
         .collect::<Vec<_>>();
     let git_status = git_snapshot(&session.cwd).await;

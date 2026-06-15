@@ -3,7 +3,7 @@
 use crate::tool_primitives::search as psearch;
 use crate::{
     PermissionLevel, Tool, ToolCategory, ToolContext, ToolDisplayKind, ToolDisplayLabels,
-    ToolPresentation, ToolResult,
+    ToolPresentation, ToolResult, ToolUseScope,
 };
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -38,6 +38,11 @@ impl Tool for GlobTool {
     fn permission_level(&self) -> PermissionLevel {
         PermissionLevel::ReadOnly
     }
+
+    fn use_scope(&self) -> ToolUseScope {
+        ToolUseScope::DefaultModeOnly
+    }
+
     fn category(&self) -> ToolCategory {
         ToolCategory::FileSystem
     }

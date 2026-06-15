@@ -23,13 +23,5 @@ pub(super) fn available_tool_names(tools: &[Box<dyn cersei::tools::Tool>]) -> Ve
 }
 
 fn codebase_mode_tools() -> Vec<Box<dyn cersei::tools::Tool>> {
-    let mut tools = cersei::tools::codebase_memory::tools();
-    tools.extend(
-        cersei::tools::filesystem()
-            .into_iter()
-            .filter(|tool| !cersei::tools::tool_names::is_broad_code_discovery_tool(tool.name())),
-    );
-    tools.extend(cersei::tools::shell());
-    tools.extend(cersei::tools::web());
-    tools
+    cersei::tools::codebase_coding()
 }

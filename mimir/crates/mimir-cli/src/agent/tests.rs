@@ -1,4 +1,5 @@
 use cersei::provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
+use cersei::tools::ToolUseScope;
 
 use crate::session::SessionConfig;
 
@@ -71,12 +72,19 @@ fn normal_mode_keeps_broad_code_discovery_tools() {
     let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
     let tools = mimir_tools(&session);
 
-    assert!(tools.iter().any(|tool| tool.name() == "Grep"));
-    assert!(tools.iter().any(|tool| tool.name() == "Glob"));
+    assert!(tools.iter().any(|tool| {
+        tool.name() == cersei::tools::tool_names::GREP
+            && tool.use_scope() == ToolUseScope::DefaultModeOnly
+    }));
+    assert!(tools.iter().any(|tool| {
+        tool.name() == cersei::tools::tool_names::GLOB
+            && tool.use_scope() == ToolUseScope::DefaultModeOnly
+    }));
     assert!(
         tools
             .iter()
-            .any(|tool| tool.name() == cersei::tools::tool_names::CODE_SEARCH)
+            .any(|tool| tool.name() == cersei::tools::tool_names::CODE_SEARCH
+                && tool.use_scope() == ToolUseScope::DefaultModeOnly)
     );
 }
 
@@ -125,7 +133,7 @@ fn codebase_mode_uses_graph_tools_for_discovery() {
     assert_eq!(
         tools
             .iter()
-            .filter(|tool| cersei::tools::tool_names::is_codebase_tool(tool.name()))
+            .filter(|tool| tool.use_scope() == ToolUseScope::CodebaseModeOnly)
             .count(),
         4
     );

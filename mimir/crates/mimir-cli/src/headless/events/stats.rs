@@ -2,6 +2,7 @@ use cersei::events::{
     ContextEvent, PlanEvent, RunEvent, SessionEvent, ToolEvent, ToolResultCompactionStage,
     TurnEvent,
 };
+use cersei::tools::ToolDisplayKind;
 
 use super::util::evidence_anchor_count;
 
@@ -30,6 +31,7 @@ impl RunStats {
                 result,
                 is_error,
                 details,
+                presentation,
                 ..
             }) => {
                 let bytes = result.len();
@@ -46,13 +48,7 @@ impl RunStats {
                 if *is_error {
                     self.tool_error_count = self.tool_error_count.saturating_add(1);
                 }
-                if cersei::tools::tool_names::is_codebase_tool(name) {
-                    self.codebase_tool_usage_count =
-                        self.codebase_tool_usage_count.saturating_add(1);
-                } else if cersei::tools::tool_names::is_classic_codebase_fallback_tool(name) {
-                    self.fallback_classic_tool_usage_count =
-                        self.fallback_classic_tool_usage_count.saturating_add(1);
-                }
+                self.record_tool_family(presentation.display_kind);
                 self.evidence_anchor_count = self
                     .evidence_anchor_count
                     .saturating_add(evidence_anchor_count(details));
@@ -110,6 +106,26 @@ impl RunStats {
             | SessionEvent::Run(RunEvent::Status(_) | RunEvent::Error(_)) => {
                 self.record_turn(event_turn(event));
             }
+        }
+    }
+
+    fn record_tool_family(&mut self, display_kind: ToolDisplayKind) {
+        match display_kind {
+            ToolDisplayKind::Codebase => {
+                self.codebase_tool_usage_count = self.codebase_tool_usage_count.saturating_add(1);
+            }
+            ToolDisplayKind::Shell
+            | ToolDisplayKind::FileOpen
+            | ToolDisplayKind::FileContentSearch
+            | ToolDisplayKind::FilePathSearch => {
+                self.fallback_classic_tool_usage_count =
+                    self.fallback_classic_tool_usage_count.saturating_add(1);
+            }
+            ToolDisplayKind::Generic
+            | ToolDisplayKind::Web
+            | ToolDisplayKind::FileChange
+            | ToolDisplayKind::Todo
+            | ToolDisplayKind::Plan => {}
         }
     }
 

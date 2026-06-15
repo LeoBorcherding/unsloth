@@ -5,7 +5,7 @@
 //! 2. BM25 + Vector: BM25 candidates merged with HNSW vector k-NN search
 //!    backed by the `cersei-embeddings` crate (Gemini / OpenAI / custom).
 
-use crate::{PermissionLevel, Tool, ToolCategory, ToolContext, ToolResult};
+use crate::{PermissionLevel, Tool, ToolCategory, ToolContext, ToolResult, ToolUseScope};
 use async_trait::async_trait;
 use cersei_embeddings::{EmbeddingProvider, Metric, VectorIndex};
 use once_cell::sync::Lazy;
@@ -401,6 +401,11 @@ impl Tool for CodeSearchTool {
     fn permission_level(&self) -> PermissionLevel {
         PermissionLevel::ReadOnly
     }
+
+    fn use_scope(&self) -> ToolUseScope {
+        ToolUseScope::DefaultModeOnly
+    }
+
     fn category(&self) -> ToolCategory {
         ToolCategory::FileSystem
     }

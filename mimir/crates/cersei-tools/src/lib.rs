@@ -144,10 +144,34 @@ pub enum PermissionLevel {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolUseScope {
-    /// The tool can be used in all session modes.
+    /// Visible in default and Codebase Mode toolsets.
     AllModes,
+    /// Visible only when Codebase Mode is disabled.
+    DefaultModeOnly,
+    /// Visible only when Codebase Mode is enabled.
+    CodebaseModeOnly,
     /// The tool is only visible while plan mode is active.
     PlanOnly,
+}
+
+impl ToolUseScope {
+    /// Returns whether this scope can be exposed during normal build turns.
+    #[must_use]
+    pub const fn visible_in_build_mode(self) -> bool {
+        !matches!(self, Self::PlanOnly)
+    }
+
+    /// Returns whether this scope belongs in the default Mimir toolset.
+    #[must_use]
+    pub const fn visible_in_default_mode(self) -> bool {
+        matches!(self, Self::AllModes | Self::DefaultModeOnly)
+    }
+
+    /// Returns whether this scope belongs in the Codebase Mode toolset.
+    #[must_use]
+    pub const fn visible_in_codebase_mode(self) -> bool {
+        matches!(self, Self::AllModes | Self::CodebaseModeOnly)
+    }
 }
 
 // ─── Tool categories ─────────────────────────────────────────────────────────
@@ -608,30 +632,6 @@ pub mod tool_names {
     pub const SANDBOX_SNAPSHOT: &str = "SandboxSnapshot";
 
     pub const DIRECT_USER_MESSAGE_TOOLS: &[&str] = &[SEND_MESSAGE, ASK_USER, SYNTHETIC_OUTPUT];
-    pub const BROAD_CODE_DISCOVERY_TOOLS: &[&str] = &[GREP, GLOB, CODE_SEARCH];
-    pub const CODEBASE_TOOLS: &[&str] = &[
-        CODEBASE_FIND_CODE,
-        CODEBASE_TRACE_SYMBOL,
-        CODEBASE_OPEN_SYMBOL,
-        CODEBASE_SEARCH_TEXT,
-    ];
-    pub const CLASSIC_CODEBASE_FALLBACK_TOOLS: &[&str] =
-        &[BASH, POWERSHELL, READ, GREP, GLOB, CODE_SEARCH];
-
-    #[must_use]
-    pub fn is_broad_code_discovery_tool(name: &str) -> bool {
-        BROAD_CODE_DISCOVERY_TOOLS.contains(&name)
-    }
-
-    #[must_use]
-    pub fn is_codebase_tool(name: &str) -> bool {
-        CODEBASE_TOOLS.contains(&name)
-    }
-
-    #[must_use]
-    pub fn is_classic_codebase_fallback_tool(name: &str) -> bool {
-        CLASSIC_CODEBASE_FALLBACK_TOOLS.contains(&name)
-    }
 }
 
 /// Type-map for injecting custom data into the tool context.
@@ -861,7 +861,7 @@ pub fn all() -> Vec<Box<dyn Tool>> {
     tools
 }
 
-/// All coding-oriented tools (filesystem + shell + web).
+/// Default coding-oriented tools (filesystem + shell + web).
 #[must_use]
 pub fn coding() -> Vec<Box<dyn Tool>> {
     let mut tools: Vec<Box<dyn Tool>> = Vec::new();
@@ -869,9 +869,24 @@ pub fn coding() -> Vec<Box<dyn Tool>> {
     tools.extend(shell());
     tools.extend(web());
     tools
+        .into_iter()
+        .filter(|tool| tool.use_scope().visible_in_default_mode())
+        .collect()
 }
 
-/// File system tools: `Read`, `Write`, `Edit`, `Glob`, `Grep`, `NotebookEdit`.
+/// Codebase Mode coding tools.
+#[must_use]
+pub fn codebase_coding() -> Vec<Box<dyn Tool>> {
+    let mut tools = codebase_memory::tools();
+    tools.extend(
+        coding()
+            .into_iter()
+            .filter(|tool| tool.use_scope().visible_in_codebase_mode()),
+    );
+    tools
+}
+
+/// File system tools: `Read`, `Write`, `Edit`, `Glob`, `Grep`, `CodeSearch`, `NotebookEdit`.
 #[must_use]
 pub fn filesystem() -> Vec<Box<dyn Tool>> {
     vec![

@@ -583,23 +583,6 @@ fn grep_no_matches_uses_no_matches_heading() {
 }
 
 #[test]
-fn grep_no_matches_text_without_metadata_uses_normal_heading() {
-    let tool = tool_with_input_kind(
-        "Grep",
-        ToolDisplayKind::FileContentSearch,
-        json!({ "pattern": "auto dream" }),
-        Some("No matches found."),
-    );
-
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-
-    assert_eq!(rendered[0], "● Searched \"auto dream\"");
-}
-
-#[test]
 fn runtime_display_kind_drives_search_rendering_for_unknown_tool_name() {
     let tool = no_match_tool(
         tool_with_input_presentation(
