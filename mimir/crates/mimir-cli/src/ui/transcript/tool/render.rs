@@ -19,8 +19,8 @@ use super::super::super::{
 };
 use super::super::formatting::{
     DiffLineKind, classify_diff_line, diff_continuation_indent, first_diff_path,
-    looks_like_unified_diff, normalize_tool_output_line, parse_numbered_line,
-    parse_pipe_numbered_line, prefixed_line, tool_body_continuation_indent,
+    normalize_tool_output_line, parse_numbered_line, parse_pipe_numbered_line, prefixed_line,
+    tool_body_continuation_indent,
 };
 use super::metadata::tool_path;
 use super::presentation::ToolHeading;
@@ -45,7 +45,7 @@ pub(super) fn tool_output_lines(
     if kind == ToolDisplayKind::FileOpen {
         return read_output_lines(content, tool_path(tool), width);
     }
-    if kind == ToolDisplayKind::FileChange || looks_like_unified_diff(content) {
+    if kind == ToolDisplayKind::FileChange {
         let lang = diff_language(tool, content);
         return diff_output_lines(content, lang.as_deref(), width);
     }

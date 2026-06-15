@@ -706,6 +706,25 @@ fn plain_bash_output_does_not_use_diff_kind_for_plus_text() {
 }
 
 #[test]
+fn generic_unified_diff_text_stays_plain_without_file_change_kind() {
+    let tool = tool_with_kind(
+        "Synthetic",
+        ToolDisplayKind::Generic,
+        "diff-shaped text",
+        Some("--- old\n+++ new\n@@ -1 +1 @@\n-old\n+new"),
+    );
+
+    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert!(rendered.iter().any(|line| line == "  │ -old"));
+    assert!(!rendered.iter().any(|line| line.contains("old - old")));
+    assert!(!rendered.iter().any(|line| line.contains("new + new")));
+}
+
+#[test]
 fn shell_preview_uses_tighter_line_cap() {
     let output = (0..30)
         .map(|index| format!("line-{index}"))

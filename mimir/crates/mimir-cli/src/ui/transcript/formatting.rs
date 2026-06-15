@@ -107,21 +107,6 @@ pub(super) fn clean_diff_path(path: &str) -> &str {
         .unwrap_or(path)
 }
 
-pub(super) fn looks_like_unified_diff(content: &str) -> bool {
-    let mut has_hunk = false;
-    let mut has_change = false;
-    for line in content.lines().take(80) {
-        let trimmed = line.trim_start();
-        has_hunk |= trimmed.starts_with("@@ ");
-        has_change |= (trimmed.starts_with('+') && !trimmed.starts_with("+++"))
-            || (trimmed.starts_with('-') && !trimmed.starts_with("---"));
-        if has_hunk && has_change {
-            return true;
-        }
-    }
-    false
-}
-
 pub(super) fn classify_diff_line(line: &str) -> DiffLineKind {
     let trimmed = line.trim_start();
     if trimmed.starts_with("@@") {
