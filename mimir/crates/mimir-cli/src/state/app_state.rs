@@ -378,6 +378,47 @@ impl AppState {
         self.view.dirty = true;
     }
 
+    pub fn toggle_plan_view(&mut self) {
+        self.plan.toggle_view();
+        self.view.dirty = true;
+    }
+
+    pub fn close_plan_view(&mut self) {
+        self.plan.close_view();
+        self.view.dirty = true;
+    }
+
+    pub fn select_plan_tab(&mut self, index: usize) {
+        self.plan.select_tab(index);
+        self.view.dirty = true;
+    }
+
+    pub fn select_next_plan_tab(&mut self) {
+        self.plan.select_next_tab();
+        self.view.dirty = true;
+    }
+
+    pub fn select_previous_plan_tab(&mut self) {
+        self.plan.select_previous_tab();
+        self.view.dirty = true;
+    }
+
+    pub fn select_previous_plan_review_action(&mut self) {
+        let Some(action) = self.plan.review_action_mut() else {
+            return;
+        };
+        action.select_previous();
+        self.view.dirty = true;
+    }
+
+    pub fn select_next_plan_review_action(&mut self) {
+        let Some(action) = self.plan.review_action_mut() else {
+            return;
+        };
+        action.select_next();
+        self.view.dirty = true;
+    }
+
     pub fn update_transcript_scroll_dimensions(
         &mut self,
         content_height: usize,

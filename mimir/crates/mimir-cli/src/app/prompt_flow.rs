@@ -71,7 +71,7 @@ impl App {
 
     pub(super) fn toggle_plan_mode(&mut self) {
         let mode = self.state.toggle_plan_mode();
-        self.state.plan.close_view();
+        self.state.close_plan_view();
         self.sync_agent_mode();
         match mode {
             InputMode::Plan => {

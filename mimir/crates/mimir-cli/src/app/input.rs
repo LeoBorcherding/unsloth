@@ -75,8 +75,7 @@ impl App {
                     && let Some(tab) =
                         plan_tab_at(&self.state.plan, area, mouse_event.column, mouse_event.row)
                 {
-                    self.state.plan.select_tab(tab);
-                    self.state.view.dirty = true;
+                    self.state.select_plan_tab(tab);
                 }
             }
             MouseEventKind::ScrollUp if self.state.plan.is_view_open() => {

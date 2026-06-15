@@ -500,7 +500,7 @@ async fn plan_submitted_event_saves_and_ctrl_p_opens_during_streaming() {
             .exists()
     );
 
-    app.state.plan.close_view();
+    app.state.close_plan_view();
     app.handle_key_events(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
         .await
         .unwrap();
@@ -1001,7 +1001,7 @@ fn mouse_click_selects_visible_plan_tab() {
         None,
         "# Requirements\nNeed it\n# Testing\nRun tests".to_string(),
     ));
-    app.state.plan.open_view();
+    app.state.toggle_plan_view();
     app.state.view.messages_area = Some(ratatui::layout::Rect::new(1, 0, 80, 12));
 
     app.handle_mouse_event(crossterm::event::MouseEvent {

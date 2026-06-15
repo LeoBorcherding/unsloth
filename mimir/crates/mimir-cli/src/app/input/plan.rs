@@ -6,12 +6,11 @@ impl App {
         self.disarm_quit();
         self.reload_current_plan();
         if self.state.plan.has_document() || self.state.is_plan_mode() {
-            self.state.plan.toggle_view();
+            self.state.toggle_plan_view();
             self.refresh_plan_status();
         } else {
             self.state.set_status("No plan yet");
         }
-        self.state.view.dirty = true;
     }
 
     #[expect(
@@ -28,18 +27,14 @@ impl App {
 
         match ui_action {
             UiAction::Back => {
-                self.state.plan.close_view();
+                self.state.close_plan_view();
                 self.refresh_plan_status();
             }
             UiAction::Previous => {
-                if let Some(action) = self.state.plan.review_action_mut() {
-                    action.select_previous();
-                }
+                self.state.select_previous_plan_review_action();
             }
             UiAction::Next => {
-                if let Some(action) = self.state.plan.review_action_mut() {
-                    action.select_next();
-                }
+                self.state.select_next_plan_review_action();
             }
             UiAction::Activate => {
                 let Some(selected) = self.state.plan.selected_review_action() else {
@@ -49,7 +44,6 @@ impl App {
             }
             _ => return Ok(true),
         }
-        self.state.view.dirty = true;
         Ok(true)
     }
 
@@ -61,11 +55,11 @@ impl App {
         let review_is_pending = self.state.plan.review_is_pending();
         match action {
             UiAction::Back if allow_actions && !review_is_pending => {
-                self.state.plan.close_view();
+                self.state.close_plan_view();
                 self.refresh_plan_status();
             }
-            UiAction::MoveRight => self.state.plan.select_next_tab(),
-            UiAction::MoveLeft => self.state.plan.select_previous_tab(),
+            UiAction::MoveRight => self.state.select_next_plan_tab(),
+            UiAction::MoveLeft => self.state.select_previous_plan_tab(),
             UiAction::Previous if !review_is_pending || !allow_actions => {
                 self.state.plan_scroll_up(1);
             }
@@ -80,7 +74,6 @@ impl App {
             UiAction::SavePlan if allow_actions => self.save_current_plan(),
             _ => return false,
         }
-        self.state.view.dirty = true;
         true
     }
 }
