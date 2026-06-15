@@ -255,6 +255,29 @@ fn renders_code_block_body_without_gutter_prefix() {
 }
 
 #[test]
+fn renders_mermaid_fences_as_diagrams() {
+    let lines = render_markdown("```mermaid\ngraph LR; A[Build] --> B[Test]\n```", 80);
+    let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+    let text = rendered.join("\n");
+
+    assert_eq!(rendered[0], "┌─ Mermaid");
+    assert!(text.contains("Build"));
+    assert!(text.contains("Test"));
+    assert!(!text.contains("graph LR"));
+}
+
+#[test]
+fn falls_back_to_source_for_invalid_mermaid() {
+    let lines = render_markdown("```mermaid\nnotADiagramType\n  foo\n```", 80);
+    let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+    let text = rendered.join("\n");
+
+    assert_eq!(rendered[0], "┌─ Mermaid");
+    assert!(text.contains("Mermaid diagram unavailable"));
+    assert!(text.contains("notADiagramType"));
+}
+
+#[test]
 fn renders_markdown_links_with_visible_target() {
     let lines = render_markdown("Read [the docs](https://example.com/docs).", 80);
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();

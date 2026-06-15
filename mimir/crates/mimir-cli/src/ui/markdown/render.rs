@@ -9,6 +9,7 @@ use ratatui::text::{Line, Span};
 use crate::ui::{highlight, markdown::table, text::wrap, theme};
 
 mod cache;
+mod mermaid;
 
 #[cfg(test)]
 mod tests;
@@ -17,6 +18,7 @@ use self::cache::{MarkdownCacheKey, cache_markdown, cached_markdown};
 
 #[derive(Clone, Copy, Debug)]
 struct MarkdownStyles {
+    body: Style,
     h1: Style,
     h2: Style,
     h3: Style,
@@ -33,6 +35,7 @@ struct MarkdownStyles {
 impl Default for MarkdownStyles {
     fn default() -> Self {
         Self {
+            body: theme::body_style(),
             h1: theme::heading_style(1),
             h2: theme::heading_style(2),
             h3: theme::heading_style(3),
@@ -221,7 +224,9 @@ impl RenderState {
                 .to_string(),
             CodeBlockKind::Indented => String::new(),
         };
-        let label = if self.code_lang.is_empty() {
+        let label = if mermaid::is_mermaid_language(&self.code_lang) {
+            "Mermaid"
+        } else if self.code_lang.is_empty() {
             "code"
         } else {
             &self.code_lang
@@ -232,15 +237,12 @@ impl RenderState {
         )));
     }
 
-    fn finish_code_block(&mut self) {
-        self.lines.extend(
-            highlight::highlight_code_to_lines(&self.code_buffer, &self.code_lang)
-                .into_iter()
-                .map(|line| MarkdownLine {
-                    line,
-                    kind: MarkdownLineKind::Preformatted,
-                }),
-        );
+    fn finish_code_block(&mut self, width: u16) {
+        if mermaid::is_mermaid_language(&self.code_lang) {
+            self.push_mermaid_body(width);
+        } else {
+            self.push_highlighted_code_body();
+        }
         self.push_preformatted(Line::from(Span::styled(
             "└─",
             self.styles.code_block_border,
@@ -249,6 +251,30 @@ impl RenderState {
         self.in_code_block = false;
         self.code_buffer.clear();
         self.code_lang.clear();
+    }
+
+    fn push_highlighted_code_body(&mut self) {
+        self.lines.extend(
+            highlight::highlight_code_to_lines(&self.code_buffer, &self.code_lang)
+                .into_iter()
+                .map(|line| MarkdownLine {
+                    line,
+                    kind: MarkdownLineKind::Preformatted,
+                }),
+        );
+    }
+
+    fn push_mermaid_body(&mut self, width: u16) {
+        match mermaid::render_body(&self.code_buffer, width, self.styles.body) {
+            Ok(lines) => self.lines.extend(lines),
+            Err(error) => {
+                self.push_preformatted(Line::from(Span::styled(
+                    format!("Mermaid diagram unavailable: {error}"),
+                    self.styles.code_block_border,
+                )));
+                self.push_highlighted_code_body();
+            }
+        }
     }
 
     fn current_line_kind(&self) -> MarkdownLineKind {
@@ -386,7 +412,7 @@ impl RenderState {
             }
             TagEnd::TableCell => self.finish_table_cell(),
             TagEnd::Heading(_) => self.push_heading(),
-            TagEnd::CodeBlock => self.finish_code_block(),
+            TagEnd::CodeBlock => self.finish_code_block(width),
             TagEnd::Link => self.finish_link(),
             TagEnd::Strong => self.bold = false,
             TagEnd::Emphasis => self.italic = false,
