@@ -5,7 +5,7 @@ use tokio::sync::mpsc;
 use crate::{Agent, events::SessionEvent};
 
 use super::{
-    emit_agent_event,
+    context_events::emit_agent_event,
     tool_invocation::{ToolUseBlock, tool_display_kind},
 };
 
