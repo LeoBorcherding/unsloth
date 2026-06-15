@@ -3,7 +3,7 @@ use ratatui::text::Line;
 
 use crate::ui::theme;
 
-use super::{MarkdownCacheKey, cached_markdown, render_markdown};
+use super::{MarkdownCacheKey, cached_markdown, mermaid::COMPACT_FLOWCHART_GAPS, render_markdown};
 
 fn line_text(line: &Line<'_>) -> String {
     line.spans
@@ -264,6 +264,34 @@ fn renders_mermaid_fences_as_diagrams() {
     assert!(text.contains("Build"));
     assert!(text.contains("Test"));
     assert!(!text.contains("graph LR"));
+}
+
+#[test]
+fn mermaid_fences_use_compact_flowchart_spacing() {
+    let source = "graph TD\nA[Start] --> B[Middle]\nB --> C[End]";
+    let lines = render_markdown(
+        "```mermaid\ngraph TD\nA[Start] --> B[Middle]\nB --> C[End]\n```",
+        120,
+    );
+    let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+
+    assert!(rendered.len() > 2);
+
+    let body = rendered[1..rendered.len() - 1].join("\n");
+    let compact = mermaid_text::render_with_options(
+        source,
+        &mermaid_text::RenderOptions {
+            max_width: Some(120),
+            gaps_override: Some(COMPACT_FLOWCHART_GAPS),
+            ..mermaid_text::RenderOptions::default()
+        },
+    )
+    .expect("compact mermaid should render");
+    let default =
+        mermaid_text::render_with_width(source, Some(120)).expect("default mermaid should render");
+
+    assert_eq!(body, compact.trim_end_matches('\n'));
+    assert_ne!(body, default.trim_end_matches('\n'));
 }
 
 #[test]
