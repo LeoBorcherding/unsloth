@@ -7,7 +7,10 @@ use ratatui::{
 };
 
 use crate::app::App;
-use crate::state::{InputMode, Overlay, PlanActionChooser, PromptEditor, TranscriptExpansion};
+use crate::state::{
+    InputMode, Overlay, PendingPermissionRequest, PermissionApprovalAction, PlanActionChooser,
+    PromptEditor, TranscriptExpansion,
+};
 
 use super::{
     layout::{pad_to_width, prompt_layout_with_gutter},
@@ -27,6 +30,18 @@ pub(super) fn render_prompt_area(app: &App, area: Rect, buf: &mut Buffer) {
 
     if app.state.transcript.transcript_expansion_is_open() {
         render_transcript_controls(app.state.transcript.transcript_expansion(), area, buf);
+        return;
+    }
+
+    if let Some(request) = app.state.permissions.current()
+        && !app.state.view.overlay.is_open()
+    {
+        render_permission_action_chooser(
+            request,
+            app.state.permissions.selected_action(),
+            area,
+            buf,
+        );
         return;
     }
 
@@ -74,6 +89,70 @@ pub(super) fn render_prompt_area(app: &App, area: Rect, buf: &mut Buffer) {
     }
 
     render_prompt_editor(&app.state.prompt, editor_area, cursor_visible, buf);
+}
+
+fn render_permission_action_chooser(
+    request: &PendingPermissionRequest,
+    selected: PermissionApprovalAction,
+    area: Rect,
+    buf: &mut Buffer,
+) {
+    Paragraph::new(Span::styled(
+        pad_to_width(request.title().to_string(), area.width),
+        prompt_style().fg(ACCENT).add_modifier(Modifier::BOLD),
+    ))
+    .render(Rect::new(area.x, area.y, area.width, 1), buf);
+
+    if area.height > 1 {
+        Paragraph::new(permission_action_line(selected, area.width)).render(
+            Rect::new(area.x, area.y.saturating_add(1), area.width, 1),
+            buf,
+        );
+    }
+
+    if area.height > 2 {
+        let hint = request
+            .detail_lines()
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| "Enter to confirm selection".to_string());
+        Paragraph::new(Span::styled(
+            pad_to_width(hint, area.width),
+            prompt_style().fg(SUBTLE_TEXT),
+        ))
+        .render(
+            Rect::new(area.x, area.y.saturating_add(2), area.width, 1),
+            buf,
+        );
+    }
+}
+
+fn permission_action_line(selected: PermissionApprovalAction, width: u16) -> Line<'static> {
+    let mut spans = Vec::new();
+    for (index, action) in PermissionApprovalAction::actions().iter().enumerate() {
+        if index > 0 {
+            spans.push(Span::styled("  ", prompt_style()));
+        }
+        let marker = if *action == selected { "→ " } else { "  " };
+        let label = format!("{marker}{}", action.label());
+        let style = if *action == selected {
+            prompt_style()
+                .fg(TEXT)
+                .bg(HIGHLIGHT_BG)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            prompt_style().fg(SUBTLE_TEXT)
+        };
+        spans.push(Span::styled(label, style));
+    }
+
+    let visible_width = spans
+        .iter()
+        .map(|span| span.content.chars().count())
+        .sum::<usize>();
+    let padding = usize::from(width).saturating_sub(visible_width);
+    spans.push(Span::styled(" ".repeat(padding), prompt_style()));
+    Line::from(spans)
 }
 
 fn render_plan_action_chooser(action: &PlanActionChooser, area: Rect, buf: &mut Buffer) {
@@ -317,5 +396,43 @@ mod tests {
         assert!(text.contains("→ Revise plan"));
         assert!(!text.contains("Plan >"));
         assert!(!text.contains("What are we planning?"));
+    }
+
+    #[tokio::test]
+    async fn permission_request_replaces_streaming_prompt_controls() {
+        let mut app = App::new();
+        app.state.begin_stream();
+        let (respond_to, _response) = tokio::sync::oneshot::channel();
+        app.state.enqueue_permission_request(
+            cersei::tools::permissions::PermissionRequest {
+                id: "call-1".to_string(),
+                session_id: "session-a".to_string(),
+                permission_scope_id: "scope-a".to_string(),
+                working_dir: std::env::current_dir().unwrap_or_default(),
+                tool_name: "Edit".to_string(),
+                tool_category: cersei::tools::ToolCategory::FileSystem,
+                permission_level: cersei::tools::PermissionLevel::Write,
+                tool_input: serde_json::json!({ "file_path": "sample.txt" }),
+                targets: vec![cersei::tools::permissions::PermissionTarget::path(
+                    "sample.txt",
+                    cersei::tools::permissions::PathAccess::Write,
+                )],
+                description: "edit file".to_string(),
+            },
+            respond_to,
+        );
+        let area = Rect::new(0, 0, 80, 3);
+        let mut buffer = Buffer::empty(area);
+
+        render_prompt_area(&app, area, &mut buffer);
+
+        let text = buffer
+            .content
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect::<String>();
+        assert!(text.contains("Allow changes in this file?"));
+        assert!(text.contains("→ Allow once"));
+        assert!(!text.contains("Ctrl-C to cancel"));
     }
 }

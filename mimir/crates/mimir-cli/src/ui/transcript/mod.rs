@@ -17,6 +17,7 @@ use crate::{app::App, state::TranscriptExpansion};
 
 pub(crate) use self::cache::TranscriptRenderCache;
 use self::cache::shared_lines;
+use self::cell::TranscriptCell;
 use self::tool::ToolOutputMode;
 
 // A small forward overscan keeps wrapped lines stable when the user scrolls one row.
@@ -56,7 +57,10 @@ fn normal_transcript_lines(
 ) -> Arc<[Line<'static>]> {
     let committed = cache.committed_lines(app, width);
 
-    if !app.state.view.is_streaming && !app.state.transcript.has_live_parts() {
+    if !app.state.view.is_streaming
+        && !app.state.transcript.has_live_parts()
+        && !app.state.permissions.has_pending()
+    {
         return committed;
     }
 
@@ -64,5 +68,15 @@ fn normal_transcript_lines(
     let mut lines = Vec::with_capacity(committed.len().saturating_add(progressing.len()));
     lines.extend(committed.iter().cloned());
     lines.extend(progressing.iter().cloned());
+    for request in app.state.permissions.pending_requests() {
+        push_blank_if_needed(&mut lines);
+        lines.extend(TranscriptCell::PermissionRequest { request }.display_lines(width));
+    }
     shared_lines(lines)
+}
+
+fn push_blank_if_needed(lines: &mut Vec<Line<'static>>) {
+    if lines.last().is_some_and(|line| !line.spans.is_empty()) {
+        lines.push(Line::default());
+    }
 }

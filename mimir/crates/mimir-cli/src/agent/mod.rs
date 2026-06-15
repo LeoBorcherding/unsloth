@@ -8,9 +8,11 @@ mod tests;
 
 use std::sync::Arc;
 
+use crate::app::events::Event;
 use crate::llm::connection::Connection;
 use crate::observability::AgentTraceRecorder;
 use crate::session::SessionConfig;
+use tokio::sync::mpsc;
 
 use self::prompt::build_system_prompt;
 use self::provider::provider_for_session;
@@ -22,6 +24,7 @@ pub async fn build_agent(
     session: &SessionConfig,
     codebase_mcp_manager: Option<Arc<cersei::mcp::McpManager>>,
     trace_recorder: Option<AgentTraceRecorder>,
+    permission_events: Option<mpsc::UnboundedSender<Event>>,
 ) -> color_eyre::Result<cersei::Agent> {
     let provider = provider_for_session(connection, session)?;
     let model = connection.model();
@@ -38,7 +41,7 @@ pub async fn build_agent(
         .model(model)
         .tools(tools)
         .system_prompt(system_prompt)
-        .permission_policy(mimir_permission_policy())
+        .permission_policy_arc(mimir_permission_policy(permission_events))
         .working_dir(session.cwd.clone())
         .memory(memory)
         .inherited_tool_runtime(tool_runtime)

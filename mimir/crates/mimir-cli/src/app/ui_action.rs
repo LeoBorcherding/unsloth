@@ -8,6 +8,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 pub(crate) enum UiAction {
     Global(GlobalAction),
     Overlay(OverlayInputAction),
+    Permission(PermissionInputAction),
     PlanReview(PlanReviewInputAction),
     PlanView(PlanViewInputAction),
     TranscriptExpansion(TranscriptExpansionInputAction),
@@ -18,6 +19,16 @@ pub(crate) enum UiAction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GlobalAction {
     TogglePlanView,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PermissionInputAction {
+    Activate,
+    AllowForSession,
+    AllowOnce,
+    Deny,
+    Next,
+    Previous,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,12 +98,26 @@ impl UiAction {
 
         match surface {
             InputSurface::Overlay => overlay_action(key_event),
+            InputSurface::PermissionRequest => permission_action(key_event),
             InputSurface::PlanReview => plan_review_action(key_event),
             InputSurface::PlanView { allow_actions } => plan_view_action(key_event, allow_actions),
             InputSurface::TranscriptExpansion => transcript_expansion_action(key_event),
             InputSurface::Prompt => prompt_action(key_event),
         }
     }
+}
+
+fn permission_action(key_event: KeyEvent) -> UiAction {
+    let action = match key_event.code {
+        KeyCode::Enter => PermissionInputAction::Activate,
+        KeyCode::Char('y' | 'Y') => PermissionInputAction::AllowOnce,
+        KeyCode::Char('a' | 'A') => PermissionInputAction::AllowForSession,
+        KeyCode::Esc | KeyCode::Char('n' | 'N') => PermissionInputAction::Deny,
+        KeyCode::Down | KeyCode::Right | KeyCode::Tab => PermissionInputAction::Next,
+        KeyCode::Up | KeyCode::Left | KeyCode::BackTab => PermissionInputAction::Previous,
+        _ => return UiAction::Ignore,
+    };
+    UiAction::Permission(action)
 }
 
 fn overlay_action(key_event: KeyEvent) -> UiAction {
@@ -253,6 +278,22 @@ mod tests {
         );
 
         assert_eq!(action, UiAction::Global(GlobalAction::TogglePlanView));
+    }
+
+    #[test]
+    fn permission_request_keys_are_semantic_actions() {
+        assert_eq!(
+            UiAction::from_key(InputSurface::PermissionRequest, key(KeyCode::Char('y'))),
+            UiAction::Permission(PermissionInputAction::AllowOnce)
+        );
+        assert_eq!(
+            UiAction::from_key(InputSurface::PermissionRequest, key(KeyCode::Esc)),
+            UiAction::Permission(PermissionInputAction::Deny)
+        );
+        assert_eq!(
+            UiAction::from_key(InputSurface::PermissionRequest, key(KeyCode::Tab)),
+            UiAction::Permission(PermissionInputAction::Next)
+        );
     }
 
     #[test]

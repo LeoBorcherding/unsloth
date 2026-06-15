@@ -226,6 +226,13 @@ impl App {
                 self.disarm_quit();
                 self.submit_prompt(&prompt);
             }
+            AppEvent::PermissionRequested {
+                request,
+                respond_to,
+            } => {
+                self.disarm_quit();
+                self.state.enqueue_permission_request(*request, respond_to);
+            }
             AppEvent::ModelsFetched { request_id, result } => {
                 self.handle_models_fetched(request_id, result);
             }
@@ -241,6 +248,7 @@ impl App {
             }
             AppEvent::Cancel => {
                 self.disarm_quit();
+                self.state.deny_pending_permissions("Operation aborted");
                 self.session.cancel();
                 self.state.cancel_stream();
             }

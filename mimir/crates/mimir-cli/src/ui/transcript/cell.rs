@@ -1,6 +1,6 @@
 use ratatui::text::{Line, Span};
 
-use crate::state::{ActiveRequest, BashTranscript, ToolCall};
+use crate::state::{ActiveRequest, BashTranscript, PendingPermissionRequest, ToolCall};
 
 use super::super::{
     markdown,
@@ -48,6 +48,9 @@ pub(super) enum TranscriptCell<'a> {
     ActiveRequest {
         request: &'a ActiveRequest,
     },
+    PermissionRequest {
+        request: &'a PendingPermissionRequest,
+    },
     Bash {
         transcript: &'a BashTranscript,
     },
@@ -69,6 +72,7 @@ impl TranscriptCell<'_> {
             Self::System { content } => system_message_lines(content, width),
             Self::Tool { tool, output_mode } => tool_lines(tool, width, *output_mode),
             Self::ActiveRequest { request } => active_request_lines(request, width),
+            Self::PermissionRequest { request } => permission_request_lines(request, width),
             Self::Bash { transcript } => bash_transcript_lines(transcript, width),
             Self::Thinking {
                 content,
@@ -77,6 +81,35 @@ impl TranscriptCell<'_> {
             } => thinking_lines(content, width, *state, *expanded),
         }
     }
+}
+
+fn permission_request_lines(request: &PendingPermissionRequest, width: u16) -> Vec<Line<'static>> {
+    let Some(content_width) = usable_content_width(width, 2) else {
+        return vec![Line::from(Span::styled("?", theme::tool_name_style()))];
+    };
+
+    let header = Line::from(Span::styled(
+        request.title().to_string(),
+        theme::tool_name_style(),
+    ));
+    let mut lines = wrap::adaptive_wrap_line(&header, &WrapOptions::new(content_width))
+        .into_iter()
+        .enumerate()
+        .map(|(index, line)| {
+            let prefix = if index == 0 {
+                Span::styled(ACTIVE_REQUEST_MARKER, theme::tool_name_style())
+            } else {
+                Span::raw("  ")
+            };
+            prefixed_line(prefix, line)
+        })
+        .collect::<Vec<_>>();
+
+    for detail in request.detail_lines() {
+        lines.extend(block_body_lines(&detail, width, |_| theme::body_style()));
+    }
+
+    lines
 }
 
 fn active_request_lines(request: &ActiveRequest, width: u16) -> Vec<Line<'static>> {

@@ -1,11 +1,15 @@
 use cersei::provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
-use cersei::tools::ToolUseScope;
+use cersei::tools::permissions::{PathAccess, PermissionDecision, PermissionTarget};
+use cersei::tools::{PermissionLevel, ToolCategory, ToolUseScope};
 
+use crate::app::events::{AppEvent, Event};
 use crate::session::SessionConfig;
 
 use super::{
-    prompt::build_system_prompt, provider::ContextWindowOverrideProvider,
-    runtime::mimir_runtime_options, tools::mimir_tools,
+    prompt::build_system_prompt,
+    provider::ContextWindowOverrideProvider,
+    runtime::{mimir_permission_policy, mimir_runtime_options},
+    tools::mimir_tools,
 };
 
 struct TestProvider;
@@ -195,6 +199,42 @@ fn codebase_mode_uses_mimir_runtime_defaults() {
 
     assert_eq!(options.tool_result_budget, None);
     assert_eq!(options.effective_tool_result_budget(), 50_000);
+}
+
+#[tokio::test]
+async fn mimir_permission_policy_sends_typed_approval_request() {
+    let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    let policy = mimir_permission_policy(Some(sender));
+    let request = cersei::tools::permissions::PermissionRequest {
+        id: "call-1".to_string(),
+        session_id: "session-a".to_string(),
+        permission_scope_id: "scope-a".to_string(),
+        working_dir: std::env::current_dir().unwrap_or_default(),
+        tool_name: "Edit".to_string(),
+        tool_category: ToolCategory::FileSystem,
+        permission_level: PermissionLevel::Write,
+        tool_input: serde_json::json!({ "file_path": "sample.txt" }),
+        targets: vec![PermissionTarget::path("sample.txt", PathAccess::Write)],
+        description: "edit file".to_string(),
+    };
+
+    let decision_task = tokio::spawn(async move { policy.check(&request).await });
+    let Event::App(AppEvent::PermissionRequested {
+        request,
+        respond_to,
+    }) = receiver.recv().await.expect("permission request event")
+    else {
+        panic!("expected permission request event");
+    };
+
+    assert_eq!(request.tool_name, "Edit");
+    respond_to
+        .send(PermissionDecision::AllowForSession)
+        .unwrap();
+    assert!(matches!(
+        decision_task.await.unwrap(),
+        PermissionDecision::AllowForSession
+    ));
 }
 
 #[test]

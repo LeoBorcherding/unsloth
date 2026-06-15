@@ -57,6 +57,7 @@ impl App {
             &self.session_config,
             codebase_mcp_manager,
             trace_recorder,
+            Some(self.events.sender()),
         )
         .await
     }

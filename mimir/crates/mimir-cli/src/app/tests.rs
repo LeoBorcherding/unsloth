@@ -5,6 +5,10 @@ use crate::session::load_sessions;
 use cersei::events::{PlanEvent, SessionEvent, ToolEvent};
 use cersei::prelude::Message;
 use cersei::provider::router::RegistryAuth;
+use cersei::tools::permissions::{
+    PathAccess, PermissionDecision, PermissionRequest, PermissionTarget,
+};
+use cersei::tools::{PermissionLevel, ToolCategory};
 use cersei::types::{PlanDeliveryStage, PlanProposal, PlanTab, ToolResultContent};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
 use serde_json::json;
@@ -49,6 +53,21 @@ fn submitted_plan_details(name: &str) -> serde_json::Value {
         "proposal_tabs": plan.tabs.len(),
         "delivery_stages": plan.delivery_steps.len()
     })
+}
+
+fn permission_request() -> PermissionRequest {
+    PermissionRequest {
+        id: "call-1".to_string(),
+        session_id: "session-a".to_string(),
+        permission_scope_id: "scope-a".to_string(),
+        working_dir: std::env::current_dir().unwrap_or_default(),
+        tool_name: "Edit".to_string(),
+        tool_category: ToolCategory::FileSystem,
+        permission_level: PermissionLevel::Write,
+        tool_input: json!({ "file_path": "sample.txt" }),
+        targets: vec![PermissionTarget::path("sample.txt", PathAccess::Write)],
+        description: "edit file".to_string(),
+    }
 }
 
 fn printed_submit_plan_text() -> String {
@@ -215,6 +234,51 @@ fn cancel_app_event_adds_operation_aborted_message() {
         .expect("abort message should be added");
     assert_eq!(turn.role, crate::state::TurnRole::System);
     assert_eq!(turn.text_content(), "Operation aborted");
+}
+
+#[tokio::test]
+async fn permission_request_resolves_from_semantic_input() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let (respond_to, response) = tokio::sync::oneshot::channel();
+
+    app.handle_app_event(AppEvent::PermissionRequested {
+        request: Box::new(permission_request()),
+        respond_to,
+    });
+
+    assert!(app.state.permissions.has_pending());
+    assert_eq!(
+        app.state.input_surface(),
+        crate::state::InputSurface::PermissionRequest
+    );
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert!(matches!(
+        response.await.unwrap(),
+        PermissionDecision::AllowForSession
+    ));
+    assert!(!app.state.permissions.has_pending());
+}
+
+#[tokio::test]
+async fn cancel_denies_pending_permission_request() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let (respond_to, response) = tokio::sync::oneshot::channel();
+    app.handle_app_event(AppEvent::PermissionRequested {
+        request: Box::new(permission_request()),
+        respond_to,
+    });
+
+    app.handle_app_event(AppEvent::Cancel);
+
+    assert!(matches!(
+        response.await.unwrap(),
+        PermissionDecision::Deny { .. }
+    ));
+    assert!(!app.state.permissions.has_pending());
 }
 
 #[tokio::test]

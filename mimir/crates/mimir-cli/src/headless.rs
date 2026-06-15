@@ -87,6 +87,7 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
         &session_config,
         codebase_mcp_manager,
         Some(trace_recorder.clone()),
+        None,
     )
     .await?;
 

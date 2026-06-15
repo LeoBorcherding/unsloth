@@ -3,21 +3,24 @@ use std::time::Duration;
 use cersei::events::{ContextCompactionResult, ToolResultCompaction};
 use cersei::prelude::Message;
 use cersei::tools::ToolPresentation;
+use cersei::tools::permissions::{PermissionDecision, PermissionRequest};
 use serde_json::Value;
+use tokio::sync::oneshot;
 
 use super::{
-    InputMode, InputSurface, PlanState, StatsState, TranscriptExpansion, TranscriptState,
-    ViewState,
+    InputMode, InputSurface, PermissionApprovalAction, PermissionState, PlanState, StatsState,
+    TranscriptExpansion, TranscriptState, ViewState,
     input_mode::InputModeState,
     prompt::{PromptEditor, TextEdit},
     todo::TodoState,
 };
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct AppState {
     pub transcript: TranscriptState,
     pub prompt: PromptEditor,
     input: InputModeState,
+    pub permissions: PermissionState,
     pub plan: PlanState,
     pub todos: TodoState,
     pub stats: StatsState,
@@ -30,6 +33,7 @@ impl AppState {
             transcript: TranscriptState::default(),
             prompt: PromptEditor::new(),
             input: InputModeState::new(),
+            permissions: PermissionState::new(),
             plan: PlanState::new(),
             todos: TodoState::new(),
             stats: StatsState::default(),
@@ -147,6 +151,37 @@ impl AppState {
         self.view.set_status(status);
     }
 
+    pub fn enqueue_permission_request(
+        &mut self,
+        request: PermissionRequest,
+        respond_to: oneshot::Sender<PermissionDecision>,
+    ) {
+        self.permissions.enqueue(request, respond_to);
+        self.view.set_status("Approval required");
+        self.scroll_to_bottom();
+    }
+
+    pub fn approve_selected_permission(&mut self) {
+        if self.permissions.resolve_selected() {
+            self.view.set_status("Approved tool request");
+            self.view.dirty = true;
+        }
+    }
+
+    pub(crate) fn approve_permission_action(&mut self, action: PermissionApprovalAction) {
+        if self.permissions.resolve(action) {
+            self.view.set_status("Resolved tool request");
+            self.view.dirty = true;
+        }
+    }
+
+    pub fn deny_pending_permissions(&mut self, reason: impl Into<String>) {
+        if self.permissions.deny_all(reason) > 0 {
+            self.view.set_status("Denied tool request");
+            self.view.dirty = true;
+        }
+    }
+
     pub fn begin_context_compaction(&mut self) {
         self.view.begin_context_compaction();
         self.scroll_to_bottom();
@@ -209,7 +244,8 @@ impl AppState {
     }
 
     pub(crate) fn input_surface(&self) -> InputSurface {
-        self.view.input_surface(&self.plan, &self.transcript)
+        self.view
+            .input_surface(&self.permissions, &self.plan, &self.transcript)
     }
 
     pub const fn is_bash_mode(&self) -> bool {

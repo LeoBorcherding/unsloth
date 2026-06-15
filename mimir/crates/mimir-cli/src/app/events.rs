@@ -1,22 +1,27 @@
+use cersei::tools::permissions::{PermissionDecision, PermissionRequest};
 use color_eyre::eyre::OptionExt;
 use crossterm::event::Event as CrosstermEvent;
 use futures::{FutureExt, StreamExt};
 use std::path::PathBuf;
 use std::time::Duration;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 const TICK_FPS: f64 = 30.0;
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub enum Event {
     Tick,
     Crossterm(CrosstermEvent),
     App(AppEvent),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub enum AppEvent {
     SubmitInput(String),
+    PermissionRequested {
+        request: Box<PermissionRequest>,
+        respond_to: oneshot::Sender<PermissionDecision>,
+    },
     ModelsFetched {
         request_id: u64,
         result: Result<Vec<String>, String>,
