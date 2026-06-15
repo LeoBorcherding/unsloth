@@ -28,7 +28,7 @@ pub enum PlanRunIntent {
     },
 }
 
-const IMPLEMENT_ACCEPTED_PLAN_PROMPT: &str = "Implement accepted plan";
+const IMPLEMENT_ACCEPTED_PLAN_USER_TURN: &str = "Implement the suggested plan";
 const CURRENT_SESSION_ACCEPTED_PLAN_PREFIX: &str =
     "[system] The user accepted the saved plan. Implement it now.";
 const FRESH_SESSION_ACCEPTED_PLAN_PREFIX: &str = concat!(
@@ -63,7 +63,7 @@ impl RunInput {
     /// Creates run input for implementing an accepted plan.
     #[must_use]
     pub fn accepted_plan(plan_markdown: impl Into<String>, context: AcceptedPlanContext) -> Self {
-        Self::new(IMPLEMENT_ACCEPTED_PLAN_PROMPT)
+        Self::new(IMPLEMENT_ACCEPTED_PLAN_USER_TURN)
             .with_plan_intent(PlanRunIntent::accepted(plan_markdown, context))
     }
 
@@ -139,7 +139,7 @@ mod tests {
             AcceptedPlanContext::CurrentSession,
         );
 
-        assert_eq!(input.visible_text(), "Implement accepted plan");
+        assert_eq!(input.visible_text(), "Implement the suggested plan");
         assert_eq!(
             input.plan_intent(),
             Some(&PlanRunIntent::Implement {
