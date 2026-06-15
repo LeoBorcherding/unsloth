@@ -2,14 +2,12 @@ use tokio::sync::mpsc;
 
 use crate::{
     Agent, ToolCallRecord,
+    benchmark::{BenchmarkVerification, check_tests, is_verification_tool_call},
     events::{PlanModeNudgeEvent, PlanModeNudgeKind, SessionEvent},
     plan_mode::{MAX_PLAN_SUBMIT_NUDGES, PlanModeContract, PlanModeStopAction},
 };
 
-use super::{
-    benchmark::{self, BenchmarkVerification, is_verification_tool_call},
-    guidance::GuidanceQueue,
-};
+use super::guidance::GuidanceQueue;
 
 const MAX_TOKENS_RETRY_LIMIT: u32 = 3;
 const BENCHMARK_MAX_RETRIES: u32 = 4;
@@ -201,7 +199,7 @@ impl StopPolicy {
             return None;
         }
 
-        match benchmark::check_tests(tool_calls) {
+        match check_tests(tool_calls) {
             BenchmarkVerification::NotRun => {
                 if self.benchmark_retries == 0 {
                     self.benchmark_retries = self.benchmark_retries.saturating_add(1);

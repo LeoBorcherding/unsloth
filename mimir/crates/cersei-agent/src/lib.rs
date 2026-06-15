@@ -2,6 +2,7 @@
 //! realtime event streaming, broadcast channels, and reporters.
 
 pub mod auto_dream;
+mod benchmark;
 pub mod compact;
 pub mod context_analyzer;
 mod conversation;
@@ -28,7 +29,7 @@ use cersei_provider::Provider;
 use cersei_tools::permissions::{AllowAll, PermissionGrantStore, PermissionPolicy};
 use cersei_tools::todo_write::TodoItem;
 use cersei_tools::{Tool, ToolContext, ToolResult};
-use cersei_types::*;
+use cersei_types::{CerseiError, Message, StopReason, ToolDefinition, Usage};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -264,17 +265,16 @@ impl Agent {
         }
 
         let should_load_history = self.conversation.messages.lock().is_empty();
-        if should_load_history {
-            if let (Some(memory), Some(session_id)) =
+        if should_load_history
+            && let (Some(memory), Some(session_id)) =
                 (&self.integrations.memory, &self.conversation.session_id)
-            {
-                let history = memory.load(session_id).await?;
-                if !history.is_empty() {
-                    let mut history = history;
-                    conversation::normalize_consecutive_assistant_messages(&mut history);
-                    self.restore_todo_state(&history);
-                    self.conversation.messages.lock().extend(history);
-                }
+        {
+            let history = memory.load(session_id).await?;
+            if !history.is_empty() {
+                let mut history = history;
+                conversation::normalize_consecutive_assistant_messages(&mut history);
+                self.restore_todo_state(&history);
+                self.conversation.messages.lock().extend(history);
             }
         }
 
@@ -335,10 +335,10 @@ impl Agent {
     /// Emit an event to all listeners.
     pub(crate) fn emit(&self, event: &SessionEvent) {
         // Apply filter
-        if let Some(filter) = &self.integrations.event_filter {
-            if !filter(event) {
-                return;
-            }
+        if let Some(filter) = &self.integrations.event_filter
+            && !filter(event)
+        {
+            return;
         }
 
         // Callback handler

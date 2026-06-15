@@ -1,6 +1,5 @@
 //! Agent runner: the core agentic loop.
 
-mod benchmark;
 mod compaction;
 mod context_events;
 mod guidance;

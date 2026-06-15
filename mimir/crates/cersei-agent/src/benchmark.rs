@@ -1,15 +1,17 @@
+//! Benchmark-mode verification policy.
+
 use cersei_tools::{tool_names, tool_primitives::bash_safety::analyze_command};
 
 use crate::ToolCallRecord;
 
 #[derive(Debug)]
-pub(super) enum BenchmarkVerification {
+pub(crate) enum BenchmarkVerification {
     NotRun,
     Failed(String),
     Passed,
 }
 
-pub(super) fn check_tests(tool_calls: &[ToolCallRecord]) -> BenchmarkVerification {
+pub(crate) fn check_tests(tool_calls: &[ToolCallRecord]) -> BenchmarkVerification {
     for tool_call in tool_calls.iter().rev().take(30) {
         let Some(run) = BashRun::from_tool_call(tool_call) else {
             continue;
@@ -72,7 +74,7 @@ fn bash_command_performs_verification(command: &str) -> bool {
     analyze_command(command).performs_verification()
 }
 
-pub(super) fn is_verification_tool_call(tool_call: &ToolCallRecord) -> bool {
+pub(crate) fn is_verification_tool_call(tool_call: &ToolCallRecord) -> bool {
     BashRun::from_tool_call(tool_call)
         .is_some_and(|run| bash_command_performs_verification(run.command))
 }
