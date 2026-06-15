@@ -1,9 +1,10 @@
 use std::collections::HashMap;
+use std::time::Duration;
 
 use cersei::events::{ContextCompactionResult, ToolResultCompaction};
 use cersei::prelude::{ContentBlock, Message, Role};
 use cersei::tools::todo_write::TodoItem;
-use cersei::tools::{ToolOutputProfile, ToolPresentation};
+use cersei::tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
 use serde_json::Value;
 
 const TOOL_INPUT_PREVIEW_CHARS: usize = 80;
@@ -73,6 +74,25 @@ pub struct ToolInput {
     pub limit: Option<usize>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ToolStartedUpdate {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) input: ToolInput,
+    pub(crate) presentation: ToolPresentation,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ToolFinishedUpdate {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) output: String,
+    pub(crate) status: ToolStatus,
+    pub(crate) output_profile: Option<ToolOutputProfile>,
+    pub(crate) presentation: ToolPresentation,
+    pub(crate) duration_ms: Option<u64>,
+}
+
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
 pub enum ToolStatus {
     Running,
@@ -117,33 +137,34 @@ impl ToolCall {
         arguments: &Value,
         presentation: ToolPresentation,
     ) -> Self {
-        let input = ToolInput::from_arguments(arguments);
+        Self::from_started(ToolStartedUpdate::from_arguments(
+            id,
+            name,
+            arguments,
+            presentation,
+        ))
+    }
+
+    pub(crate) fn from_started(update: ToolStartedUpdate) -> Self {
         Self {
-            id: id.into(),
-            name: name.into(),
-            input,
+            id: update.id,
+            name: update.name,
+            input: update.input,
             status: ToolStatus::Running,
             output_full: None,
             output_profile: None,
-            presentation,
+            presentation: update.presentation,
             model_compactions: Vec::new(),
             duration_ms: None,
         }
     }
 
-    pub(crate) fn finish(
-        &mut self,
-        status: ToolStatus,
-        output: &str,
-        details: &Value,
-        presentation: ToolPresentation,
-        duration_ms: Option<u64>,
-    ) {
-        self.status = status;
-        self.output_full = Some(output.to_string());
-        self.output_profile = ToolOutputProfile::from_details(details);
-        self.presentation = presentation;
-        self.duration_ms = duration_ms;
+    pub(crate) fn finish(&mut self, update: &ToolFinishedUpdate) {
+        self.status = update.status;
+        self.output_full = Some(update.output.clone());
+        self.output_profile.clone_from(&update.output_profile);
+        self.presentation.clone_from(&update.presentation);
+        self.duration_ms = update.duration_ms;
     }
 
     pub(crate) fn add_model_compaction(&mut self, compaction: ToolResultCompaction) {
@@ -161,14 +182,9 @@ pub struct ActiveRequest {
 }
 
 impl ActiveRequest {
-    pub(crate) fn from_tool_start(
-        id: impl Into<String>,
-        name: impl Into<String>,
-        arguments: &Value,
-        presentation: ToolPresentation,
-    ) -> Self {
+    pub(crate) fn from_tool_start(update: ToolStartedUpdate) -> Self {
         Self {
-            tool: ToolCall::running(id, name, arguments, presentation),
+            tool: ToolCall::from_started(update),
         }
     }
 
@@ -235,6 +251,56 @@ impl ToolInput {
             offset: usize_argument(arguments, "offset"),
             limit: usize_argument(arguments, "limit"),
         }
+    }
+}
+
+impl ToolStartedUpdate {
+    pub(crate) fn from_arguments(
+        id: impl Into<String>,
+        name: impl Into<String>,
+        arguments: &Value,
+        presentation: ToolPresentation,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            input: ToolInput::from_arguments(arguments),
+            presentation,
+        }
+    }
+
+    pub(crate) const fn display_kind(&self) -> ToolDisplayKind {
+        self.presentation.display_kind
+    }
+}
+
+impl ToolFinishedUpdate {
+    pub(crate) fn from_result(
+        id: impl Into<String>,
+        name: impl Into<String>,
+        output: impl Into<String>,
+        is_error: bool,
+        details: &Value,
+        presentation: ToolPresentation,
+        duration: Option<Duration>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            output: output.into(),
+            status: if is_error {
+                ToolStatus::Error
+            } else {
+                ToolStatus::Done
+            },
+            output_profile: ToolOutputProfile::from_details(details),
+            presentation,
+            duration_ms: duration.map(duration_millis),
+        }
+    }
+
+    pub(crate) const fn display_kind(&self) -> ToolDisplayKind {
+        self.presentation.display_kind
     }
 }
 
@@ -389,13 +455,15 @@ fn apply_tool_result_message(
     } else {
         ToolStatus::Done
     };
-    tool.finish(
+    tool.finish(&ToolFinishedUpdate {
+        id: tool_result.tool_call_id.clone(),
+        name: tool.name.clone(),
+        output: message.get_all_text(),
         status,
-        &message.get_all_text(),
-        &tool_result.details,
-        ToolPresentation::from_details(&tool_result.details).unwrap_or_default(),
-        duration_ms_from_details(&tool_result.details),
-    );
+        output_profile: ToolOutputProfile::from_details(&tool_result.details),
+        presentation: ToolPresentation::from_details(&tool_result.details).unwrap_or_default(),
+        duration_ms: duration_ms_from_details(&tool_result.details),
+    });
 }
 
 fn duration_ms_from_details(details: &Value) -> Option<u64> {
@@ -404,6 +472,10 @@ fn duration_ms_from_details(details: &Value) -> Option<u64> {
     DURATION_KEYS
         .iter()
         .find_map(|key| details.get(*key).and_then(Value::as_u64))
+}
+
+fn duration_millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
 fn summarize_patch_input(patch: &str) -> Option<String> {

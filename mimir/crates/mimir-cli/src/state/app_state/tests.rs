@@ -5,7 +5,10 @@ use cersei::tools::ToolPresentation;
 use cersei::types::ToolResultContent;
 
 use super::AppState;
-use crate::state::{ToolCall, ToolStatus, TranscriptExpansion, TurnPart, TurnRole};
+use crate::state::{
+    ToolCall, ToolFinishedUpdate, ToolStartedUpdate, ToolStatus, TranscriptExpansion, TurnPart,
+    TurnRole,
+};
 
 fn tool_part(part: &TurnPart) -> &ToolCall {
     match part {
@@ -14,6 +17,27 @@ fn tool_part(part: &TurnPart) -> &ToolCall {
             panic!("expected tool part");
         }
     }
+}
+
+fn started(
+    id: &str,
+    name: &str,
+    input: &serde_json::Value,
+    presentation: ToolPresentation,
+) -> ToolStartedUpdate {
+    ToolStartedUpdate::from_arguments(id, name, input, presentation)
+}
+
+fn finished(
+    id: &str,
+    name: &str,
+    output: &str,
+    is_error: bool,
+    details: &serde_json::Value,
+    presentation: ToolPresentation,
+    duration: Option<Duration>,
+) -> ToolFinishedUpdate {
+    ToolFinishedUpdate::from_result(id, name, output, is_error, details, presentation, duration)
 }
 
 #[test]
@@ -54,13 +78,13 @@ fn streaming_text_commits_to_assistant_turn() {
 fn tool_finish_matches_by_id() {
     let mut state = AppState::new();
 
-    state.start_tool(
+    state.start_tool(started(
         "tool-1",
         "Read",
         &serde_json::json!({ "file_path": "src/main.rs" }),
         ToolPresentation::default(),
-    );
-    state.finish_tool(
+    ));
+    state.finish_tool(&finished(
         "tool-1",
         "OtherName",
         "done",
@@ -68,7 +92,7 @@ fn tool_finish_matches_by_id() {
         &serde_json::Value::Null,
         ToolPresentation::default(),
         Some(Duration::from_millis(12)),
-    );
+    ));
 
     assert_eq!(state.transcript.progressing_parts().len(), 1);
     let tool = tool_part(&state.transcript.progressing_parts()[0]);
@@ -81,18 +105,18 @@ fn tool_finish_matches_by_id() {
 fn duplicate_tool_start_by_id_does_not_increment_stats() {
     let mut state = AppState::new();
 
-    state.start_tool(
+    state.start_tool(started(
         "tool-1",
         "Read",
         &serde_json::json!({ "file_path": "src/main.rs" }),
         ToolPresentation::default(),
-    );
-    state.start_tool(
+    ));
+    state.start_tool(started(
         "tool-1",
         "Read",
         &serde_json::json!({ "file_path": "src/lib.rs" }),
         ToolPresentation::default(),
-    );
+    ));
 
     assert_eq!(state.transcript.progressing_parts().len(), 1);
     assert_eq!(state.stats.tool_count, 1);
@@ -103,13 +127,13 @@ fn progressing_parts_preserve_text_tool_text_order() {
     let mut state = AppState::new();
 
     state.push_text_delta("before");
-    state.start_tool(
+    state.start_tool(started(
         "tool-1",
         "Bash",
         &serde_json::json!({ "command": "echo ok" }),
         ToolPresentation::default(),
-    );
-    state.finish_tool(
+    ));
+    state.finish_tool(&finished(
         "tool-1",
         "Bash",
         "ok",
@@ -117,7 +141,7 @@ fn progressing_parts_preserve_text_tool_text_order() {
         &serde_json::Value::Null,
         ToolPresentation::default(),
         None,
-    );
+    ));
     state.push_text_delta("after");
     state.commit_assistant();
 

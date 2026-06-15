@@ -18,6 +18,7 @@ pub use app_state::AppState;
 pub use conversation::{
     ActiveRequest, BashTranscript, ToolCall, ToolStatus, Turn, TurnPart, TurnRole,
 };
+pub(crate) use conversation::{ToolFinishedUpdate, ToolStartedUpdate};
 pub use input_mode::InputMode;
 pub use overlay::{
     CodebaseOverlay, CodebaseOverlayItem, LoginConnectionOption, LoginField, LoginOverlay,

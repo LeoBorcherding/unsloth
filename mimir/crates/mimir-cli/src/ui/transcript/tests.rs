@@ -4,7 +4,7 @@ use cersei::events::{ContextCompactionResult, ContextCompactionStrategy};
 
 use crate::{
     app::App,
-    state::{ToolCall, ToolStatus, Turn, TurnPart, TurnRole},
+    state::{ToolCall, ToolFinishedUpdate, ToolStartedUpdate, Turn, TurnPart, TurnRole},
 };
 
 use super::{TranscriptRenderCache, transcript_lines, turn::turn_lines, visible_transcript_lines};
@@ -24,22 +24,40 @@ fn line_text(line: &Line<'_>) -> String {
         .collect()
 }
 
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "test helper accepts inline json! values for readable fixtures"
-)]
-fn finished_tool(id: &str, name: &str, input: serde_json::Value, output: &str) -> ToolCall {
+fn finished_tool(id: &str, name: &str, input: &serde_json::Value, output: &str) -> ToolCall {
     let presentation =
         cersei::tools::ToolPresentation::new(cersei::tools::ToolDisplayKind::Generic);
-    let mut tool = ToolCall::running(id, name, &input, presentation.clone());
-    tool.finish(
-        ToolStatus::Done,
+    let mut tool = ToolCall::running(id, name, input, presentation.clone());
+    tool.finish(&ToolFinishedUpdate::from_result(
+        id,
+        name,
         output,
+        false,
         &serde_json::Value::Null,
         presentation,
         None,
-    );
+    ));
     tool
+}
+
+fn started(
+    id: &str,
+    name: &str,
+    input: &serde_json::Value,
+    presentation: cersei::tools::ToolPresentation,
+) -> ToolStartedUpdate {
+    ToolStartedUpdate::from_arguments(id, name, input, presentation)
+}
+
+fn finished(
+    id: &str,
+    name: &str,
+    output: &str,
+    is_error: bool,
+    details: &serde_json::Value,
+    presentation: cersei::tools::ToolPresentation,
+) -> ToolFinishedUpdate {
+    ToolFinishedUpdate::from_result(id, name, output, is_error, details, presentation, None)
 }
 
 fn compaction_result() -> ContextCompactionResult {
@@ -127,21 +145,20 @@ async fn active_user_request_remains_visible_after_stream_finishes() {
         cersei::tools::ToolPresentation::new(cersei::tools::ToolDisplayKind::UserRequest)
             .with_labels(cersei::tools::ToolDisplayLabels::new().running("Awaiting user response"));
 
-    app.state.start_tool(
+    app.state.start_tool(started(
         "ask-1",
         "AskUserQuestion",
         &serde_json::json!({ "question": "Which file should I edit?" }),
         presentation.clone(),
-    );
-    app.state.finish_tool(
+    ));
+    app.state.finish_tool(&finished(
         "ask-1",
         "AskUserQuestion",
         "User response requested.",
         false,
         &serde_json::json!({ "question": "Which file should I edit?" }),
         presentation,
-        None,
-    );
+    ));
     app.state.view.finish_stream("Ready");
 
     let rendered = transcript_lines(&app, 80, &mut cache)
@@ -242,7 +259,7 @@ fn turn_lines_preserves_text_tool_text_order() {
             TurnPart::Tool(finished_tool(
                 "tool-1",
                 "Bash",
-                serde_json::json!({ "command": "echo ok" }),
+                &serde_json::json!({ "command": "echo ok" }),
                 "ok",
             )),
             TurnPart::Text("after".to_string()),
@@ -281,13 +298,13 @@ fn turn_lines_insert_blank_between_consecutive_tools() {
             TurnPart::Tool(finished_tool(
                 "tool-1",
                 "Bash",
-                serde_json::json!({ "command": "one" }),
+                &serde_json::json!({ "command": "one" }),
                 "ok",
             )),
             TurnPart::Tool(finished_tool(
                 "tool-2",
                 "Bash",
-                serde_json::json!({ "command": "two" }),
+                &serde_json::json!({ "command": "two" }),
                 "ok",
             )),
         ],
@@ -316,21 +333,20 @@ async fn progressing_lines_preserve_tool_call_location() {
     let mut cache = TranscriptRenderCache::default();
 
     app.state.push_text_delta("before");
-    app.state.start_tool(
+    app.state.start_tool(started(
         "tool-1",
         "Bash",
         &serde_json::json!({ "command": "echo ok" }),
         cersei::tools::ToolPresentation::default(),
-    );
-    app.state.finish_tool(
+    ));
+    app.state.finish_tool(&finished(
         "tool-1",
         "Bash",
         "ok",
         false,
         &serde_json::Value::Null,
         cersei::tools::ToolPresentation::default(),
-        None,
-    );
+    ));
     app.state.push_text_delta("after");
 
     let rendered = transcript_lines(&app, 80, &mut cache)
@@ -365,21 +381,20 @@ async fn latest_assistant_transcript_expands_tool_output_inline() {
         .join("\n");
 
     app.state.push_user("run it");
-    app.state.start_tool(
+    app.state.start_tool(started(
         "tool-1",
         "Bash",
         &serde_json::json!({ "command": "printf" }),
         cersei::tools::ToolPresentation::default(),
-    );
-    app.state.finish_tool(
+    ));
+    app.state.finish_tool(&finished(
         "tool-1",
         "Bash",
         &output,
         false,
         &serde_json::Value::Null,
         cersei::tools::ToolPresentation::default(),
-        None,
-    );
+    ));
     app.state.commit_assistant();
 
     let normal = transcript_lines(&app, 80, &mut cache)

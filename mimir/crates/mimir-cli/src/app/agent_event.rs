@@ -5,6 +5,7 @@ use cersei::events::{
 use cersei::tools::ToolDisplayKind;
 
 use super::App;
+use crate::state::{ToolFinishedUpdate, ToolStartedUpdate};
 
 impl App {
     pub(super) fn handle_agent_event(&mut self, event: Option<SessionEvent>) {
@@ -49,7 +50,12 @@ impl App {
                 input,
                 presentation,
             } => {
-                self.state.start_tool(id, name, &input, presentation);
+                self.state.start_tool(ToolStartedUpdate::from_arguments(
+                    id,
+                    name,
+                    &input,
+                    presentation,
+                ));
             }
             ToolEvent::Finished {
                 name,
@@ -61,15 +67,15 @@ impl App {
                 duration,
             } => {
                 let refresh_todos = presentation.display_kind == ToolDisplayKind::Todo;
-                self.state.finish_tool(
-                    &id,
-                    &name,
-                    &result,
+                self.state.finish_tool(&ToolFinishedUpdate::from_result(
+                    id,
+                    name,
+                    result,
                     is_error,
                     &details,
                     presentation,
                     Some(duration),
-                );
+                ));
                 if refresh_todos {
                     self.refresh_todos_from_session();
                 }
@@ -179,6 +185,27 @@ mod tests {
                 panic!("expected tool part");
             }
         }
+    }
+
+    fn started(
+        id: &str,
+        name: &str,
+        input: &serde_json::Value,
+        presentation: ToolPresentation,
+    ) -> ToolStartedUpdate {
+        ToolStartedUpdate::from_arguments(id, name, input, presentation)
+    }
+
+    fn finished(
+        id: &str,
+        name: &str,
+        output: &str,
+        is_error: bool,
+        details: &serde_json::Value,
+        presentation: ToolPresentation,
+        duration: Option<Duration>,
+    ) -> ToolFinishedUpdate {
+        ToolFinishedUpdate::from_result(id, name, output, is_error, details, presentation, duration)
     }
 
     #[test]
@@ -293,12 +320,12 @@ mod tests {
     #[test]
     fn tool_result_compaction_attaches_to_progressing_tool_by_id() {
         let mut app = app();
-        app.state.start_tool(
+        app.state.start_tool(started(
             "tool-1",
             "Read",
             &serde_json::json!({ "file_path": "src/main.rs" }),
             ToolPresentation::default(),
-        );
+        ));
 
         app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::ResultCompacted(
             ToolResultCompaction::new(
@@ -323,13 +350,13 @@ mod tests {
     #[test]
     fn tool_result_compaction_attaches_to_committed_tool_by_id() {
         let mut app = app();
-        app.state.start_tool(
+        app.state.start_tool(started(
             "tool-1",
             "Read",
             &serde_json::json!({ "file_path": "src/main.rs" }),
             ToolPresentation::default(),
-        );
-        app.state.finish_tool(
+        ));
+        app.state.finish_tool(&finished(
             "tool-1",
             "Read",
             "1  fn main() {}",
@@ -337,7 +364,7 @@ mod tests {
             &serde_json::Value::Null,
             ToolPresentation::default(),
             None,
-        );
+        ));
         app.state.commit_assistant();
 
         app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::ResultCompacted(
@@ -364,12 +391,12 @@ mod tests {
     fn tool_finished_event_matches_by_id() {
         let mut app = app();
 
-        app.state.start_tool(
+        app.state.start_tool(started(
             "tool-1",
             "Read",
             &serde_json::json!({ "file_path": "src/main.rs" }),
             ToolPresentation::default(),
-        );
+        ));
         app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Finished {
             id: "tool-1".to_string(),
             name: "OtherName".to_string(),

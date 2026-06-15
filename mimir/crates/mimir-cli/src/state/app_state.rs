@@ -2,14 +2,12 @@ use std::time::Duration;
 
 use cersei::events::{ContextCompactionResult, ToolResultCompaction};
 use cersei::prelude::Message;
-use cersei::tools::ToolPresentation;
 use cersei::tools::permissions::{PermissionDecision, PermissionRequest};
-use serde_json::Value;
 use tokio::sync::oneshot;
 
 use super::{
     InputMode, InputSurface, PermissionApprovalAction, PermissionState, PlanState, StatsState,
-    TranscriptExpansion, TranscriptState, ViewState,
+    ToolFinishedUpdate, ToolStartedUpdate, TranscriptExpansion, TranscriptState, ViewState,
     input_mode::InputModeState,
     prompt::{PromptEditor, TextEdit},
     todo::TodoState,
@@ -96,47 +94,22 @@ impl AppState {
         self.view.dirty = true;
     }
 
-    pub fn start_tool(
-        &mut self,
-        id: impl Into<String>,
-        name: impl Into<String>,
-        arguments: &Value,
-        presentation: ToolPresentation,
-    ) {
+    pub(crate) fn start_tool(&mut self, update: ToolStartedUpdate) {
         if !self.view.is_streaming {
             self.begin_stream();
         }
-        if !self
-            .transcript
-            .start_tool(id, name, arguments, presentation)
-        {
+        if !self.transcript.start_tool(update) {
             return;
         }
         self.stats.record_tool();
         self.view.dirty = true;
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "state transition mirrors ToolEvent::Finished fields"
-    )]
-    pub fn finish_tool(
-        &mut self,
-        id: &str,
-        name: &str,
-        result: &str,
-        is_error: bool,
-        details: &Value,
-        presentation: ToolPresentation,
-        duration: Option<Duration>,
-    ) {
+    pub(crate) fn finish_tool(&mut self, update: &ToolFinishedUpdate) {
         if !self.view.is_streaming {
             self.begin_stream();
         }
-        if self
-            .transcript
-            .finish_tool(id, name, result, is_error, details, presentation, duration)
-        {
+        if self.transcript.finish_tool(update) {
             self.view.dirty = true;
         }
     }
