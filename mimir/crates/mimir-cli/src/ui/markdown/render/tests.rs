@@ -19,14 +19,6 @@ fn line_text(line: &Line<'_>) -> String {
         .collect()
 }
 
-fn max_rendered_line_width(rendered: &str) -> usize {
-    rendered
-        .lines()
-        .map(|line| line.chars().count())
-        .max()
-        .unwrap_or_default()
-}
-
 #[test]
 fn renders_heading_as_styled_line() {
     let lines = render_markdown("# Hello", 80);
@@ -310,7 +302,7 @@ fn mermaid_fences_use_compact_flowchart_spacing() {
 }
 
 #[test]
-fn wide_mermaid_fences_use_tight_native_fallback_when_narrower() {
+fn wide_mermaid_fences_fall_back_to_source_when_render_overflows() {
     let source = r#"flowchart LR
     User([End User]) --> CDN[CDN / Edge Cache]
     CDN --> LB[Load Balancer]
@@ -344,29 +336,15 @@ fn wide_mermaid_fences_use_tight_native_fallback_when_narrower() {
 
     User -.->|track events| Analytics
     User -->|view results| Search"#;
-    let lines = render_markdown(&format!("```mermaid\n{source}\n```"), 240);
+    let lines = render_markdown(&format!("```mermaid\n{source}\n```"), 85);
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
-    let body = rendered[1..rendered.len() - 1].join("\n");
-    let default = mermaid_text::render_with_options(
-        source,
-        &mermaid_text::RenderOptions {
-            max_width: Some(MAX_MERMAID_RENDER_WIDTH),
-            ..mermaid_text::RenderOptions::default()
-        },
-    )
-    .expect("default mermaid should render");
-    let tight_native = mermaid_text::render_with_options(
-        source,
-        &mermaid_text::RenderOptions {
-            max_width: Some(TIGHT_MERMAID_RENDER_WIDTH),
-            backend: mermaid_text::layout::LayoutBackend::Native,
-            ..mermaid_text::RenderOptions::default()
-        },
-    )
-    .expect("native mermaid should render");
+    let text = rendered.join("\n");
 
-    assert_eq!(body, tight_native.trim_end_matches('\n'));
-    assert!(max_rendered_line_width(&body) < max_rendered_line_width(&default));
+    assert_eq!(rendered[0], "┌─ Mermaid");
+    assert!(text.contains("Mermaid diagram unavailable"));
+    assert!(text.contains("rendered diagram exceeds available width (85 columns)"));
+    assert!(text.contains("flowchart LR"));
+    assert!(!text.contains("╭─\"Core Services\""));
 }
 
 #[test]

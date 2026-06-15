@@ -16,10 +16,34 @@ pub(super) const COMPACT_FLOWCHART_GAPS: (usize, usize) = (2, 1);
 // intact box-art rows instead of forcing geometry-breaking text wraps.
 pub(super) const MAX_MERMAID_RENDER_WIDTH: usize = 150;
 
-// Wide LR/RL diagrams need a much smaller target before `mermaid-text` starts
-// wrapping labels and packing columns. Keep this as a fallback, not the normal
-// path, because it can split labels aggressively on diagrams that already fit.
-pub(super) const TIGHT_MERMAID_RENDER_WIDTH: usize = 50;
+// Wide LR/RL diagrams need a smaller target before `mermaid-text` starts
+// wrapping labels and packing columns. 85 keeps labels readable while still
+// forcing native compaction before we give up and show the source.
+pub(super) const TIGHT_MERMAID_RENDER_WIDTH: usize = 85;
+
+#[derive(Debug)]
+pub(super) enum RenderError {
+    Mermaid(mermaid_text::Error),
+    TooWide { max_width: usize },
+}
+
+impl From<mermaid_text::Error> for RenderError {
+    fn from(error: mermaid_text::Error) -> Self {
+        Self::Mermaid(error)
+    }
+}
+
+impl std::fmt::Display for RenderError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Mermaid(error) => write!(formatter, "{error}"),
+            Self::TooWide { max_width } => write!(
+                formatter,
+                "rendered diagram exceeds available width ({max_width} columns)"
+            ),
+        }
+    }
+}
 
 #[must_use]
 pub(super) fn is_mermaid_language(language: &str) -> bool {
@@ -30,7 +54,7 @@ pub(super) fn render_body(
     source: &str,
     width: u16,
     style: Style,
-) -> Result<Vec<MarkdownLine>, mermaid_text::Error> {
+) -> Result<Vec<MarkdownLine>, RenderError> {
     let max_width = render_width_for_terminal(width);
     let rendered = render_best_fit(source, max_width)?;
 
@@ -53,7 +77,7 @@ pub(super) fn tight_render_width(max_width: usize) -> usize {
     max_width.min(TIGHT_MERMAID_RENDER_WIDTH)
 }
 
-fn render_best_fit(source: &str, max_width: usize) -> Result<String, mermaid_text::Error> {
+fn render_best_fit(source: &str, max_width: usize) -> Result<String, RenderError> {
     let mut rendered = render_compact(source, max_width)?;
     if rendered_fits_width(&rendered, max_width) {
         return Ok(rendered);
@@ -73,7 +97,11 @@ fn render_best_fit(source: &str, max_width: usize) -> Result<String, mermaid_tex
         render_width_compacted(source, tight_render_width(max_width), LayoutBackend::Native)?,
     );
 
-    Ok(rendered)
+    if rendered_fits_width(&rendered, max_width) {
+        Ok(rendered)
+    } else {
+        Err(RenderError::TooWide { max_width })
+    }
 }
 
 fn render_compact(source: &str, max_width: usize) -> Result<String, mermaid_text::Error> {
