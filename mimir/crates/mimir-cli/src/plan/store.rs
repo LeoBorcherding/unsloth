@@ -3,7 +3,7 @@ use std::time::SystemTime;
 
 use cersei::types::PlanProposal;
 
-use super::artifact::{PlanArtifactSnapshot, PlanArtifactStamp};
+use super::artifact::PlanArtifactSnapshot;
 use super::document::PlanDocument;
 use super::frontmatter::{
     frontmatter_session_id, normalize_markdown, slug_for_prompt, submitted_plan_slug,
@@ -82,26 +82,6 @@ impl PlanStore {
             artifact.slug(),
             artifact.path().to_path_buf(),
         )
-    }
-
-    pub fn artifact_has_changed(
-        &self,
-        artifact: &PlanArtifactSnapshot,
-    ) -> color_eyre::Result<bool> {
-        Ok(artifact.needs_reload(self.artifact_stamp(artifact)?))
-    }
-
-    pub fn artifact_stamp(
-        &self,
-        artifact: &PlanArtifactSnapshot,
-    ) -> color_eyre::Result<PlanArtifactStamp> {
-        match std::fs::metadata(artifact.path()) {
-            Ok(metadata) => Ok(PlanArtifactStamp::present(metadata.modified().ok())),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                Ok(PlanArtifactStamp::Missing)
-            }
-            Err(error) => Err(error.into()),
-        }
     }
 
     pub fn latest_for_session(&self, session_id: &str) -> color_eyre::Result<Option<PlanDocument>> {

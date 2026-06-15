@@ -1,6 +1,7 @@
 use color_eyre::eyre::OptionExt;
 use crossterm::event::Event as CrosstermEvent;
 use futures::{FutureExt, StreamExt};
+use std::path::PathBuf;
 use std::time::Duration;
 use tokio::sync::mpsc;
 
@@ -19,6 +20,15 @@ pub enum AppEvent {
     ModelsFetched {
         request_id: u64,
         result: Result<Vec<String>, String>,
+    },
+    PlanArtifactChanged {
+        generation: u64,
+        path: PathBuf,
+    },
+    PlanArtifactWatchFailed {
+        generation: u64,
+        path: PathBuf,
+        message: String,
     },
     Cancel,
     Quit,

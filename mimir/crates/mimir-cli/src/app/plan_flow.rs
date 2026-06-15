@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::sync::Arc;
 
 use cersei::types::PlanProposal;
@@ -68,6 +69,7 @@ impl App {
         match self.plan_store.load_artifact(&artifact) {
             Ok(Some(document)) => {
                 if self.state.plan.set_document(document) {
+                    self.sync_plan_artifact_watch();
                     true
                 } else {
                     self.state.set_status("Plan session mismatch");
@@ -88,28 +90,34 @@ impl App {
         }
     }
 
-    pub(super) fn poll_current_plan_artifact(&mut self) {
-        let Some(artifact) = self.state.plan.tracked_artifact().cloned() else {
+    pub(super) fn handle_plan_artifact_changed(&mut self, generation: u64, path: &Path) {
+        if !self.plan_watcher.accepts_event(generation, path) {
             return;
-        };
-
-        match self.plan_store.artifact_has_changed(&artifact) {
-            Ok(true) => {
-                self.reload_current_plan();
-                self.state.request_redraw();
-            }
-            Ok(false) => {}
-            Err(error) => {
-                self.state
-                    .push_system(format!("Error checking plan: {error}"));
-                self.state.set_status("Plan reload failed");
-                self.state.request_redraw();
-            }
         }
+
+        self.reload_current_plan();
+        self.state.request_redraw();
+    }
+
+    pub(super) fn handle_plan_artifact_watch_failed(
+        &mut self,
+        generation: u64,
+        path: &Path,
+        message: &str,
+    ) {
+        if !self.plan_watcher.accepts_event(generation, path) {
+            return;
+        }
+
+        self.state
+            .push_system(format!("Error watching plan: {message}"));
+        self.state.set_status("Plan watch failed");
+        self.state.request_redraw();
     }
 
     fn clear_current_plan(&mut self) {
         self.state.plan.clear_document();
+        self.plan_watcher.clear();
     }
 
     async fn start_fresh_session(&mut self) -> color_eyre::Result<()> {
@@ -162,6 +170,7 @@ impl App {
         {
             Ok(document) => {
                 self.state.plan.review_submitted_plan(document);
+                self.sync_plan_artifact_watch();
                 self.refresh_plan_status();
             }
             Err(error) => {
@@ -182,6 +191,7 @@ impl App {
                 self.state.set_status("Plan session mismatch");
                 return Ok(());
             }
+            self.sync_plan_artifact_watch();
             self.state.plan.close_view();
             self.state.request_redraw();
             self.state.plan.finish_planning();
@@ -215,6 +225,7 @@ impl App {
             Ok(document) => {
                 let path = document.path.display().to_string();
                 if self.state.plan.set_document(document) {
+                    self.sync_plan_artifact_watch();
                     self.state.set_status(format!("Plan saved · {path}"));
                 } else {
                     self.state.set_status("Plan session mismatch");
@@ -225,6 +236,19 @@ impl App {
                     .push_system(format!("Error saving plan: {error}"));
                 self.state.set_status("Plan save failed");
             }
+        }
+    }
+
+    fn sync_plan_artifact_watch(&mut self) {
+        let Some(artifact) = self.state.plan.tracked_artifact().cloned() else {
+            self.plan_watcher.clear();
+            return;
+        };
+
+        if let Err(error) = self.plan_watcher.watch(&artifact, self.events.sender()) {
+            self.state
+                .push_system(format!("Error watching plan: {error}"));
+            self.state.set_status("Plan watch failed");
         }
     }
 }

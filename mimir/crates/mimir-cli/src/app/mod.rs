@@ -5,6 +5,7 @@ pub mod events;
 mod input;
 mod model_flow;
 mod plan_flow;
+mod plan_watcher;
 mod prompt_flow;
 mod session_flow;
 #[cfg(test)]
@@ -12,6 +13,7 @@ mod tests;
 mod ui_action;
 
 use crate::app::events::{AppEvent, Event, EventHandler};
+use crate::app::plan_watcher::PlanArtifactWatcher;
 use crate::codebase::CodebaseStatus;
 use crate::llm::connection::Connection;
 use crate::observability::AgentTraceRecorder;
@@ -36,6 +38,7 @@ pub struct App {
     pub session: CerseiSession,
     session_config: SessionConfig,
     plan_store: PlanStore,
+    plan_watcher: PlanArtifactWatcher,
     connected_provider: Option<Connection>,
     provider_api_keys: HashMap<String, String>,
     codebase_status: CodebaseStatus,
@@ -53,6 +56,7 @@ impl App {
             state: AppState::for_session(&session_config.id),
             session: CerseiSession::new(),
             plan_store: PlanStore::for_cwd(&session_config.cwd),
+            plan_watcher: PlanArtifactWatcher::default(),
             session_config,
             connected_provider: None,
             provider_api_keys: HashMap::new(),
@@ -72,6 +76,7 @@ impl App {
             state: AppState::for_session(&session_config.id),
             session: CerseiSession::new(),
             plan_store: PlanStore::for_cwd(&session_config.cwd),
+            plan_watcher: PlanArtifactWatcher::default(),
             session_config,
             connected_provider: None,
             provider_api_keys: HashMap::new(),
@@ -90,6 +95,7 @@ impl App {
             state: AppState::for_session(&session_config.id),
             session: CerseiSession::new(),
             plan_store: PlanStore::for_cwd(&session_config.cwd),
+            plan_watcher: PlanArtifactWatcher::default(),
             session_config,
             connected_provider: None,
             provider_api_keys: HashMap::new(),
@@ -223,6 +229,16 @@ impl App {
             AppEvent::ModelsFetched { request_id, result } => {
                 self.handle_models_fetched(request_id, result);
             }
+            AppEvent::PlanArtifactChanged { generation, path } => {
+                self.handle_plan_artifact_changed(generation, &path);
+            }
+            AppEvent::PlanArtifactWatchFailed {
+                generation,
+                path,
+                message,
+            } => {
+                self.handle_plan_artifact_watch_failed(generation, &path, &message);
+            }
             AppEvent::Cancel => {
                 self.disarm_quit();
                 self.session.cancel();
@@ -245,7 +261,6 @@ impl App {
     }
 
     pub fn tick(&mut self) {
-        self.poll_current_plan_artifact();
         self.cursor_blink_ticks = self.cursor_blink_ticks.saturating_add(1);
         if self.cursor_blink_ticks >= CURSOR_BLINK_TICKS {
             self.cursor_blink_ticks = 0;

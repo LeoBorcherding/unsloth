@@ -225,11 +225,11 @@ impl Default for PlanState {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::time::SystemTime;
 
     use super::*;
-    use crate::plan::{PlanArtifactStamp, PlanDocument};
+    use crate::plan::PlanDocument;
 
     #[test]
     fn tab_selection_wraps() {
@@ -321,8 +321,7 @@ mod tests {
             .expect("document with mtime should track its artifact");
         assert_eq!(artifact.slug(), "plan");
         assert_eq!(artifact.session_id(), "session-a");
-        assert!(!artifact.needs_reload(PlanArtifactStamp::present(Some(modified_at))));
-        assert!(artifact.needs_reload(PlanArtifactStamp::Missing));
+        assert_eq!(artifact.path(), Path::new("plan.md"));
 
         state.clear_document();
 

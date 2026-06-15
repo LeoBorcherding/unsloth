@@ -752,7 +752,7 @@ async fn ctrl_p_reloads_current_plan_from_disk() {
 }
 
 #[test]
-fn tick_reloads_current_plan_from_disk() {
+fn plan_artifact_change_reloads_current_plan_from_disk() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
@@ -765,12 +765,13 @@ fn tick_reloads_current_plan_from_disk() {
             "# Requirements\nOriginal",
         )
         .expect("plan should save");
+    let path = document.path.clone();
     app.restore_plan_for_session()
         .expect("saved plan should restore");
     let stale_document = PlanDocument::new(
         "session-a".to_string(),
         "session-a-restored-plan".to_string(),
-        document.path.clone(),
+        path.clone(),
         Some(std::time::SystemTime::UNIX_EPOCH),
         document.markdown,
     );
@@ -783,7 +784,8 @@ fn tick_reloads_current_plan_from_disk() {
         .expect("edited plan should save");
     app.state.plan.set_document(stale_document);
 
-    app.tick();
+    let generation = app.plan_watcher.generation();
+    app.handle_plan_artifact_changed(generation, &path);
 
     let document = app
         .state
@@ -795,7 +797,7 @@ fn tick_reloads_current_plan_from_disk() {
 }
 
 #[test]
-fn tick_clears_missing_current_plan_artifact() {
+fn plan_artifact_change_clears_missing_current_plan_artifact() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
@@ -810,13 +812,50 @@ fn tick_clears_missing_current_plan_artifact() {
         .expect("plan should save");
     app.restore_plan_for_session()
         .expect("saved plan should restore");
-    std::fs::remove_file(document.path).expect("plan artifact should be removable");
+    let generation = app.plan_watcher.generation();
+    let path = document.path.clone();
+    std::fs::remove_file(&path).expect("plan artifact should be removable");
 
-    app.tick();
+    app.handle_plan_artifact_changed(generation, &path);
 
     assert!(app.state.plan.document().is_none());
     assert!(app.state.plan.tracked_artifact().is_none());
     assert_eq!(app.state.view.status, "No plan yet");
+}
+
+#[test]
+fn stale_plan_artifact_change_is_ignored() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+
+    let document = app
+        .plan_store
+        .save(
+            "session-a",
+            "session-a-restored-plan",
+            "# Requirements\nOriginal",
+        )
+        .expect("plan should save");
+    app.restore_plan_for_session()
+        .expect("saved plan should restore");
+    app.plan_store
+        .save(
+            "session-a",
+            "session-a-restored-plan",
+            "# Requirements\nEdited on disk",
+        )
+        .expect("edited plan should save");
+
+    let stale_generation = app.plan_watcher.generation().saturating_sub(1);
+    app.handle_plan_artifact_changed(stale_generation, &document.path);
+
+    let document = app
+        .state
+        .plan
+        .document()
+        .expect("plan should remain loaded");
+    assert!(document.markdown.contains("# Requirements\nOriginal"));
 }
 
 #[test]
