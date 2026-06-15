@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use cersei::events::{ContextCompactionResult, ContextSnapshot, ToolResultCompaction};
+use cersei::events::{ContextCompactionResult, ToolResultCompaction};
 use cersei::prelude::Message;
 use cersei::tools::ToolPresentation;
 use serde_json::Value;
@@ -98,7 +98,7 @@ impl AppState {
         }
         self.transcript
             .start_tool(id, name, arguments, presentation);
-        self.stats.tool_count = self.stats.tool_count.saturating_add(1);
+        self.stats.record_tool();
         self.view.dirty = true;
     }
 
@@ -134,36 +134,6 @@ impl AppState {
         self.view.set_status(status);
     }
 
-    pub const fn update_cumulative_usage(
-        &mut self,
-        input_tokens: u64,
-        output_tokens: u64,
-        cost_usd: f64,
-    ) {
-        self.stats.cumulative_input_tokens = input_tokens;
-        self.stats.cumulative_output_tokens = output_tokens;
-        self.stats.cost_usd = cost_usd;
-        self.view.dirty = true;
-    }
-
-    pub const fn update_last_turn_usage(&mut self, input_tokens: u64, output_tokens: u64) {
-        self.stats.last_input_tokens = input_tokens;
-        self.stats.last_output_tokens = output_tokens;
-        self.view.dirty = true;
-    }
-
-    pub(crate) fn update_context_snapshot(&mut self, snapshot: &ContextSnapshot) {
-        self.stats.context_token_estimate = snapshot.token_estimate;
-        self.stats.context_message_count = snapshot.message_count;
-        self.stats.context_window = snapshot.context_window;
-        self.stats.tool_result_chars = snapshot.tool_result_chars;
-        self.stats.tool_result_budget = snapshot.tool_result_budget;
-        self.stats
-            .compression_level
-            .clone_from(&snapshot.compression_level);
-        self.view.dirty = true;
-    }
-
     pub fn begin_context_compaction(&mut self) {
         self.view.begin_context_compaction();
         self.scroll_to_bottom();
@@ -186,7 +156,7 @@ impl AppState {
             return;
         }
 
-        self.stats.turn_count = self.stats.turn_count.saturating_add(1);
+        self.stats.record_assistant_turn();
         self.view.finish_stream("Ready");
     }
 
@@ -209,8 +179,10 @@ impl AppState {
     pub fn replace_history(&mut self, messages: &[Message]) {
         self.transcript.replace_history(messages);
         self.todos = TodoState::from_messages(messages);
-        self.stats.turn_count = bounded_count(self.transcript.assistant_turn_count());
-        self.stats.tool_count = bounded_count(self.transcript.tool_count());
+        self.stats.replace_transcript_counts(
+            self.transcript.assistant_turn_count(),
+            self.transcript.tool_count(),
+        );
         self.view.finish_stream("Ready");
         self.scroll_to_bottom();
     }
@@ -358,78 +330,12 @@ impl AppState {
         self.view.dirty = true;
     }
 
-    pub fn plan_scroll_up(&mut self, rows: u16) {
-        self.plan.scroll_up(rows);
-        self.view.dirty = true;
-    }
-
-    pub fn plan_scroll_down(&mut self, rows: u16) {
-        self.plan.scroll_down(rows);
-        self.view.dirty = true;
-    }
-
-    pub fn plan_scroll_to_top(&mut self) {
-        self.plan.scroll_to_top();
-        self.view.dirty = true;
-    }
-
-    pub fn plan_scroll_to_bottom(&mut self) {
-        self.plan.scroll_to_bottom();
-        self.view.dirty = true;
-    }
-
-    pub fn toggle_plan_view(&mut self) {
-        self.plan.toggle_view();
-        self.view.dirty = true;
-    }
-
-    pub fn close_plan_view(&mut self) {
-        self.plan.close_view();
-        self.view.dirty = true;
-    }
-
-    pub fn select_plan_tab(&mut self, index: usize) {
-        self.plan.select_tab(index);
-        self.view.dirty = true;
-    }
-
-    pub fn select_next_plan_tab(&mut self) {
-        self.plan.select_next_tab();
-        self.view.dirty = true;
-    }
-
-    pub fn select_previous_plan_tab(&mut self) {
-        self.plan.select_previous_tab();
-        self.view.dirty = true;
-    }
-
-    pub fn select_previous_plan_review_action(&mut self) {
-        let Some(action) = self.plan.review_action_mut() else {
-            return;
-        };
-        action.select_previous();
-        self.view.dirty = true;
-    }
-
-    pub fn select_next_plan_review_action(&mut self) {
-        let Some(action) = self.plan.review_action_mut() else {
-            return;
-        };
-        action.select_next();
-        self.view.dirty = true;
-    }
-
     pub fn update_transcript_scroll_dimensions(
         &mut self,
         content_height: usize,
         viewport_height: u16,
     ) {
         self.transcript
-            .update_scroll_dimensions(content_height, viewport_height);
-    }
-
-    pub fn update_plan_scroll_dimensions(&mut self, content_height: usize, viewport_height: u16) {
-        self.plan
             .update_scroll_dimensions(content_height, viewport_height);
     }
 
@@ -444,15 +350,6 @@ impl AppState {
     ) -> u16 {
         self.transcript
             .transcript_scroll_offset_for_dimensions(content_height, viewport_height)
-    }
-
-    pub fn plan_scroll_offset_for_dimensions(
-        &self,
-        content_height: usize,
-        viewport_height: u16,
-    ) -> u16 {
-        self.plan
-            .scroll_offset_for_dimensions(content_height, viewport_height)
     }
 
     pub fn is_sticky_bottom(&self) -> bool {
@@ -499,10 +396,6 @@ impl Default for AppState {
     fn default() -> Self {
         Self::new()
     }
-}
-
-fn bounded_count(count: usize) -> u32 {
-    u32::try_from(count).unwrap_or(u32::MAX)
 }
 
 #[cfg(test)]

@@ -96,7 +96,9 @@ impl App {
         match event {
             TurnEvent::Completed { usage, .. } => {
                 self.state
+                    .stats
                     .update_last_turn_usage(usage.input_tokens, usage.output_tokens);
+                self.state.request_redraw();
             }
             TurnEvent::Started { .. }
             | TurnEvent::ModelRequestStarted { .. }
@@ -106,7 +108,10 @@ impl App {
 
     fn handle_context_event(&mut self, event: ContextEvent) {
         match event {
-            ContextEvent::Snapshot(snapshot) => self.state.update_context_snapshot(&snapshot),
+            ContextEvent::Snapshot(snapshot) => {
+                self.state.stats.update_context_snapshot(&snapshot);
+                self.state.request_redraw();
+            }
             ContextEvent::CompactionStarted(_) => self.state.begin_context_compaction(),
             ContextEvent::CompactionFinished(result) => {
                 self.state.finish_context_compaction(result);
@@ -123,8 +128,12 @@ impl App {
                 output_tokens,
                 ..
             } => {
-                self.state
-                    .update_cumulative_usage(*input_tokens, *output_tokens, *cumulative_cost);
+                self.state.stats.update_cumulative_usage(
+                    *input_tokens,
+                    *output_tokens,
+                    *cumulative_cost,
+                );
+                self.state.request_redraw();
             }
         }
     }

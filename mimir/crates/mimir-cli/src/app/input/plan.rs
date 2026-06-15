@@ -6,7 +6,8 @@ impl App {
         self.disarm_quit();
         self.reload_current_plan();
         if self.state.plan.has_document() || self.state.is_plan_mode() {
-            self.state.toggle_plan_view();
+            self.state.plan.toggle_view();
+            self.state.request_redraw();
             self.refresh_plan_status();
         } else {
             self.state.set_status("No plan yet");
@@ -27,14 +28,21 @@ impl App {
 
         match action {
             PlanReviewInputAction::Back => {
-                self.state.close_plan_view();
+                self.state.plan.close_view();
+                self.state.request_redraw();
                 self.refresh_plan_status();
             }
             PlanReviewInputAction::Previous => {
-                self.state.select_previous_plan_review_action();
+                if let Some(action) = self.state.plan.review_action_mut() {
+                    action.select_previous();
+                    self.state.request_redraw();
+                }
             }
             PlanReviewInputAction::Next => {
-                self.state.select_next_plan_review_action();
+                if let Some(action) = self.state.plan.review_action_mut() {
+                    action.select_next();
+                    self.state.request_redraw();
+                }
             }
             PlanReviewInputAction::Activate => {
                 let Some(selected) = self.state.plan.selected_review_action() else {
@@ -50,17 +58,42 @@ impl App {
         let review_is_pending = self.state.plan.review_is_pending();
         match action {
             PlanViewInputAction::Back if !review_is_pending => {
-                self.state.close_plan_view();
+                self.state.plan.close_view();
+                self.state.request_redraw();
                 self.refresh_plan_status();
             }
-            PlanViewInputAction::MoveRight => self.state.select_next_plan_tab(),
-            PlanViewInputAction::MoveLeft => self.state.select_previous_plan_tab(),
-            PlanViewInputAction::Previous => self.state.plan_scroll_up(1),
-            PlanViewInputAction::Next => self.state.plan_scroll_down(1),
-            PlanViewInputAction::PageUp => self.state.plan_scroll_up(10),
-            PlanViewInputAction::PageDown => self.state.plan_scroll_down(10),
-            PlanViewInputAction::Home => self.state.plan_scroll_to_top(),
-            PlanViewInputAction::End => self.state.plan_scroll_to_bottom(),
+            PlanViewInputAction::MoveRight => {
+                self.state.plan.select_next_tab();
+                self.state.request_redraw();
+            }
+            PlanViewInputAction::MoveLeft => {
+                self.state.plan.select_previous_tab();
+                self.state.request_redraw();
+            }
+            PlanViewInputAction::Previous => {
+                self.state.plan.scroll_up(1);
+                self.state.request_redraw();
+            }
+            PlanViewInputAction::Next => {
+                self.state.plan.scroll_down(1);
+                self.state.request_redraw();
+            }
+            PlanViewInputAction::PageUp => {
+                self.state.plan.scroll_up(10);
+                self.state.request_redraw();
+            }
+            PlanViewInputAction::PageDown => {
+                self.state.plan.scroll_down(10);
+                self.state.request_redraw();
+            }
+            PlanViewInputAction::Home => {
+                self.state.plan.scroll_to_top();
+                self.state.request_redraw();
+            }
+            PlanViewInputAction::End => {
+                self.state.plan.scroll_to_bottom();
+                self.state.request_redraw();
+            }
             PlanViewInputAction::OpenPlanPath => self.show_plan_path(),
             PlanViewInputAction::SavePlan => self.save_current_plan(),
             PlanViewInputAction::Back => {}

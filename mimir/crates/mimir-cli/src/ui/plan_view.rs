@@ -33,10 +33,12 @@ pub(super) fn prepare_plan_view(app: &mut App, area: Rect) -> PreparedPlanView {
     let layout = plan_layout(area);
     let body_lines = body_lines(app, layout.body.width);
     app.state
-        .update_plan_scroll_dimensions(body_lines.len(), layout.body.height);
+        .plan
+        .update_scroll_dimensions(body_lines.len(), layout.body.height);
     let scroll_offset = app
         .state
-        .plan_scroll_offset_for_dimensions(body_lines.len(), layout.body.height);
+        .plan
+        .scroll_offset_for_dimensions(body_lines.len(), layout.body.height);
     PreparedPlanView {
         area,
         layout,
@@ -50,7 +52,8 @@ pub(super) fn prepare_plan_view_readonly(app: &App, area: Rect) -> PreparedPlanV
     let body_lines = body_lines(app, layout.body.width);
     let scroll_offset = app
         .state
-        .plan_scroll_offset_for_dimensions(body_lines.len(), layout.body.height);
+        .plan
+        .scroll_offset_for_dimensions(body_lines.len(), layout.body.height);
     PreparedPlanView {
         area,
         layout,

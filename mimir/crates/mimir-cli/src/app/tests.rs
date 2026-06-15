@@ -494,7 +494,7 @@ async fn plan_submitted_event_saves_and_ctrl_p_opens_during_streaming() {
             .exists()
     );
 
-    app.state.close_plan_view();
+    app.state.plan.close_view();
     app.handle_key_events(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
         .await
         .unwrap();
@@ -909,8 +909,8 @@ async fn streaming_plan_view_keeps_tab_navigation_enabled() {
         0
     );
 
-    app.state.update_plan_scroll_dimensions(20, 5);
-    app.state.plan_scroll_to_top();
+    app.state.plan.update_scroll_dimensions(20, 5);
+    app.state.plan.scroll_to_top();
 
     app.handle_key_events(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
         .await
@@ -998,7 +998,7 @@ fn mouse_click_selects_visible_plan_tab() {
         None,
         "# Requirements\nNeed it\n# Testing\nRun tests".to_string(),
     ));
-    app.state.toggle_plan_view();
+    app.state.plan.toggle_view();
     app.state.view.messages_area = Some(ratatui::layout::Rect::new(1, 0, 80, 12));
 
     app.handle_mouse_event(crossterm::event::MouseEvent {

@@ -1,3 +1,5 @@
+use cersei::events::ContextSnapshot;
+
 #[derive(Debug, Clone)]
 pub struct StatsState {
     pub cumulative_input_tokens: u64,
@@ -13,6 +15,47 @@ pub struct StatsState {
     pub compression_level: String,
     pub turn_count: u32,
     pub tool_count: u32,
+}
+
+impl StatsState {
+    pub const fn record_tool(&mut self) {
+        self.tool_count = self.tool_count.saturating_add(1);
+    }
+
+    pub const fn record_assistant_turn(&mut self) {
+        self.turn_count = self.turn_count.saturating_add(1);
+    }
+
+    pub const fn update_cumulative_usage(
+        &mut self,
+        input_tokens: u64,
+        output_tokens: u64,
+        cost_usd: f64,
+    ) {
+        self.cumulative_input_tokens = input_tokens;
+        self.cumulative_output_tokens = output_tokens;
+        self.cost_usd = cost_usd;
+    }
+
+    pub const fn update_last_turn_usage(&mut self, input_tokens: u64, output_tokens: u64) {
+        self.last_input_tokens = input_tokens;
+        self.last_output_tokens = output_tokens;
+    }
+
+    pub fn update_context_snapshot(&mut self, snapshot: &ContextSnapshot) {
+        self.context_token_estimate = snapshot.token_estimate;
+        self.context_message_count = snapshot.message_count;
+        self.context_window = snapshot.context_window;
+        self.tool_result_chars = snapshot.tool_result_chars;
+        self.tool_result_budget = snapshot.tool_result_budget;
+        self.compression_level
+            .clone_from(&snapshot.compression_level);
+    }
+
+    pub fn replace_transcript_counts(&mut self, assistant_turn_count: usize, tool_count: usize) {
+        self.turn_count = bounded_count(assistant_turn_count);
+        self.tool_count = bounded_count(tool_count);
+    }
 }
 
 impl Default for StatsState {
@@ -32,5 +75,24 @@ impl Default for StatsState {
             turn_count: 0,
             tool_count: 0,
         }
+    }
+}
+
+fn bounded_count(count: usize) -> u32 {
+    u32::try_from(count).unwrap_or(u32::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replace_transcript_counts_saturates_at_u32_max() {
+        let mut stats = StatsState::default();
+
+        stats.replace_transcript_counts(usize::MAX, usize::MAX);
+
+        assert_eq!(stats.turn_count, u32::MAX);
+        assert_eq!(stats.tool_count, u32::MAX);
     }
 }

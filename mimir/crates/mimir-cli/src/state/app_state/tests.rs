@@ -5,8 +5,7 @@ use cersei::tools::ToolPresentation;
 use cersei::types::ToolResultContent;
 
 use super::AppState;
-use crate::plan::PlanDocument;
-use crate::state::{PlanAction, ToolCall, ToolStatus, TranscriptExpansion, TurnPart, TurnRole};
+use crate::state::{ToolCall, ToolStatus, TranscriptExpansion, TurnPart, TurnRole};
 
 fn tool_part(part: &TurnPart) -> &ToolCall {
     match part {
@@ -15,16 +14,6 @@ fn tool_part(part: &TurnPart) -> &ToolCall {
             panic!("expected tool part");
         }
     }
-}
-
-fn plan_document() -> PlanDocument {
-    PlanDocument::new(
-        "session-a".to_string(),
-        "plan".to_string(),
-        "plan.md".into(),
-        None,
-        "# One\nA\n# Two\nB".to_string(),
-    )
 }
 
 #[test]
@@ -165,40 +154,6 @@ fn request_redraw_marks_state_dirty() {
 
     state.request_redraw();
 
-    assert!(state.view.dirty);
-}
-
-#[test]
-fn plan_view_methods_mark_state_dirty() {
-    let mut state = AppState::new();
-    state.plan.set_document(plan_document());
-    state.plan.open_view();
-    state.mark_clean();
-
-    state.select_next_plan_tab();
-
-    assert_eq!(state.plan.selected_tab(), 1);
-    assert!(state.view.dirty);
-
-    state.mark_clean();
-    state.close_plan_view();
-
-    assert!(!state.plan.is_view_open());
-    assert!(state.view.dirty);
-}
-
-#[test]
-fn plan_review_selection_marks_state_dirty() {
-    let mut state = AppState::new();
-    state.plan.review_submitted_plan(plan_document());
-    state.mark_clean();
-
-    state.select_next_plan_review_action();
-
-    assert_eq!(
-        state.plan.selected_review_action(),
-        Some(PlanAction::Implement)
-    );
     assert!(state.view.dirty);
 }
 

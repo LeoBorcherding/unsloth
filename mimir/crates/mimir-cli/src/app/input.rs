@@ -58,14 +58,17 @@ impl App {
                     && let Some(tab) =
                         plan_tab_at(&self.state.plan, area, mouse_event.column, mouse_event.row)
                 {
-                    self.state.select_plan_tab(tab);
+                    self.state.plan.select_tab(tab);
+                    self.state.request_redraw();
                 }
             }
             MouseEventKind::ScrollUp if self.state.plan.is_view_open() => {
-                self.state.plan_scroll_up(MOUSE_SCROLL_ROWS);
+                self.state.plan.scroll_up(MOUSE_SCROLL_ROWS);
+                self.state.request_redraw();
             }
             MouseEventKind::ScrollDown if self.state.plan.is_view_open() => {
-                self.state.plan_scroll_down(MOUSE_SCROLL_ROWS);
+                self.state.plan.scroll_down(MOUSE_SCROLL_ROWS);
+                self.state.request_redraw();
             }
             MouseEventKind::ScrollUp => self.state.scroll_up(MOUSE_SCROLL_ROWS),
             MouseEventKind::ScrollDown => self.state.scroll_down(MOUSE_SCROLL_ROWS),

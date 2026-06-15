@@ -18,7 +18,8 @@ impl App {
             PlanAction::ClearContextAndImplement => self.implement_current_plan(true).await,
             PlanAction::StayInPlan => {
                 self.state.plan.mark_refining();
-                self.state.close_plan_view();
+                self.state.plan.close_view();
+                self.state.request_redraw();
                 self.set_input_mode(InputMode::Plan);
                 self.state.set_status("Plan Mode");
                 Ok(())
@@ -41,7 +42,8 @@ impl App {
         } else {
             PlanAction::Implement
         });
-        self.state.close_plan_view();
+        self.state.plan.close_view();
+        self.state.request_redraw();
         self.set_input_mode(InputMode::Chat);
         self.state.plan.mark_implementing(clear_context);
 
@@ -174,7 +176,8 @@ impl App {
             .latest_for_session(&self.session_config.id)?
         {
             self.state.plan.set_document(document);
-            self.state.close_plan_view();
+            self.state.plan.close_view();
+            self.state.request_redraw();
             self.state.plan.finish_planning();
             return Ok(());
         }
