@@ -1,0 +1,279 @@
+use std::path::Path;
+
+use cersei::types::{PlanDeliveryStage, PlanProposal, PlanTab};
+
+use super::PlanStore;
+use super::frontmatter::{normalize_markdown, slug_for_prompt};
+use super::markdown::{parse_sections, submitted_plan_markdown};
+
+#[test]
+fn normalize_replaces_frontmatter_with_session_id() {
+    let markdown = "---\nsessionId: old\n---\n\n# Requirements\nBody";
+
+    let normalized = normalize_markdown("session-new", markdown);
+
+    assert!(normalized.starts_with("---\nsessionId: session-new\n---"));
+    assert!(normalized.contains("# Requirements\nBody"));
+    assert!(!normalized.contains("sessionId: old"));
+}
+
+#[test]
+fn parses_top_level_headings_into_sections() {
+    let sections = parse_sections("# Requirements\nA\n## Detail\nB\n# Testing\nC");
+
+    assert_eq!(sections.len(), 2);
+    assert_eq!(sections[0].title, "Requirements");
+    assert!(sections[0].body.contains("## Detail"));
+    assert_eq!(sections[1].title, "Testing");
+}
+
+#[test]
+fn normalize_keeps_proposed_plan_text_literal() {
+    let normalized = normalize_markdown(
+        "session-a",
+        "Intro\n<proposed_plan>\n# Requirements\nShip it\n</proposed_plan>\nOutro",
+    );
+
+    assert!(normalized.contains("Intro"));
+    assert!(normalized.contains("<proposed_plan>"));
+    assert!(normalized.contains("# Requirements\nShip it"));
+    assert!(normalized.contains("Outro"));
+}
+
+#[test]
+fn plain_section_labels_remain_one_plan_body() {
+    let plan = r"• Prior answer
+
+Requirements
+• Add configurable formatting.
+
+Technical Design
+Update FormatterOptions
+
+Integration Steps
+1. Register the tool.
+
+Testing
+• Schema test.
+
+Delivery Steps
+1. Verify compilation.";
+
+    let sections = parse_sections(plan);
+
+    assert_eq!(sections.len(), 1);
+    assert_eq!(sections[0].title, "Plan");
+    assert!(sections[0].body.contains("Technical Design"));
+    assert!(sections[0].body.contains("FormatterOptions"));
+}
+
+#[test]
+fn supports_headingless_plan_body() {
+    let sections = parse_sections("Do this first.");
+
+    assert_eq!(sections.len(), 1);
+    assert_eq!(sections[0].title, "Plan");
+    assert_eq!(sections[0].body, "Do this first.");
+}
+
+#[test]
+fn slug_uses_prompt_words() {
+    assert_eq!(
+        slug_for_prompt("Build Plan Mode + Bash Mode!"),
+        "build-plan-mode-bash-mode"
+    );
+    assert_eq!(slug_for_prompt("!!!"), "plan");
+}
+
+#[test]
+fn submitted_plan_markdown_uses_tabs_and_delivery_stages() {
+    let plan = PlanProposal {
+        name: "Structured plan".to_string(),
+        tabs: vec![
+            PlanTab {
+                title: "Requirements".to_string(),
+                body: "Need it.".to_string(),
+            },
+            PlanTab {
+                title: "Technical Design".to_string(),
+                body: "Update `App.handle_agent_event()`.".to_string(),
+            },
+            PlanTab {
+                title: "Testing".to_string(),
+                body: "Run focused tests.".to_string(),
+            },
+        ],
+        delivery_steps: vec![
+            PlanDeliveryStage {
+                title: "Wire tool".to_string(),
+                body: "Add the structured event path.".to_string(),
+            },
+            PlanDeliveryStage {
+                title: "Verify".to_string(),
+                body: "Run focused tests.".to_string(),
+            },
+        ],
+    };
+
+    let markdown = submitted_plan_markdown(&plan);
+
+    assert!(markdown.contains("# Requirements\n\nNeed it."));
+    assert!(markdown.contains("# Technical Design\n\nUpdate"));
+    assert!(markdown.contains("# Testing\n\nRun focused tests."));
+    assert!(markdown.contains("# Delivery Plan"));
+    assert!(markdown.contains("1. Wire tool\nAdd the structured event path."));
+    assert!(markdown.contains("2. Verify\nRun focused tests."));
+}
+
+#[test]
+fn save_writes_under_mimir_plans() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let store = PlanStore::for_cwd(tempdir.path());
+
+    let document = store
+        .save("session-a", "my-plan", "# Requirements\nShip it.")
+        .expect("plan should save");
+
+    assert!(
+        document
+            .path
+            .ends_with(Path::new(".mimir/plans/my-plan.md"))
+    );
+    assert!(document.markdown.contains("sessionId: session-a"));
+    assert!(document.path.exists());
+}
+
+#[test]
+fn save_submitted_writes_session_scoped_plan_file() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let store = PlanStore::for_cwd(tempdir.path());
+    let plan = PlanProposal {
+        name: "Structured plan".to_string(),
+        tabs: vec![
+            PlanTab {
+                title: "Requirements".to_string(),
+                body: "Need it.".to_string(),
+            },
+            PlanTab {
+                title: "Technical Design".to_string(),
+                body: "Update `PlanStore::save_submitted()`.".to_string(),
+            },
+            PlanTab {
+                title: "Testing".to_string(),
+                body: "Run focused tests.".to_string(),
+            },
+        ],
+        delivery_steps: vec![
+            PlanDeliveryStage {
+                title: "Save".to_string(),
+                body: "Write the file.".to_string(),
+            },
+            PlanDeliveryStage {
+                title: "Test".to_string(),
+                body: "Verify the file exists.".to_string(),
+            },
+        ],
+    };
+
+    let document = store
+        .save_submitted("session-a", &plan)
+        .expect("structured plan should save");
+    let other_session_document = store
+        .save_submitted("session-b", &plan)
+        .expect("second structured plan should save");
+
+    assert_eq!(document.slug, "session-a-structured-plan");
+    assert!(
+        document
+            .path
+            .ends_with(Path::new(".mimir/plans/session-a-structured-plan.md"))
+    );
+    assert!(
+        other_session_document
+            .path
+            .ends_with(Path::new(".mimir/plans/session-b-structured-plan.md"))
+    );
+    assert_ne!(document.path, other_session_document.path);
+    assert!(document.markdown.contains("sessionId: session-a"));
+    assert!(document.markdown.contains("# Delivery Plan"));
+    assert_eq!(document.proposal.as_ref(), Some(&plan));
+    assert_eq!(document.sections[0].title, "Requirements");
+    assert_eq!(document.sections[3].title, "Delivery Plan");
+    assert!(document.sections[3].body.contains("1. Save"));
+    assert!(document.path.exists());
+    assert!(other_session_document.path.exists());
+}
+
+#[test]
+fn latest_for_session_restores_newest_matching_frontmatter_plan() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let store = PlanStore::for_cwd(tempdir.path());
+
+    store
+        .save("session-a", "session-a-old-plan", "# Requirements\nOld")
+        .expect("old plan should save");
+    store
+        .save(
+            "session-b",
+            "session-a-wrong-frontmatter",
+            "# Requirements\nWrong",
+        )
+        .expect("wrong session plan should save");
+    store
+        .save("session-a", "session-a-z-new-plan", "# Requirements\nNew")
+        .expect("new plan should save");
+    store
+        .save("session-a", "unscoped-plan", "# Requirements\nUnscoped")
+        .expect("unscoped plan should save");
+
+    let document = store
+        .latest_for_session("session-a")
+        .expect("plan lookup should succeed")
+        .expect("matching plan should restore");
+
+    assert_eq!(document.slug, "session-a-z-new-plan");
+    assert!(document.markdown.contains("# Requirements\nNew"));
+    assert!(document.proposal.is_none());
+}
+
+#[test]
+fn load_restores_matching_session_slug() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let store = PlanStore::for_cwd(tempdir.path());
+
+    store
+        .save(
+            "session-a",
+            "session-a-current-plan",
+            "# Requirements\nCurrent",
+        )
+        .expect("plan should save");
+
+    let document = store
+        .load("session-a", "session-a-current-plan")
+        .expect("plan load should succeed")
+        .expect("plan should load");
+
+    assert_eq!(document.slug, "session-a-current-plan");
+    assert!(document.markdown.contains("# Requirements\nCurrent"));
+}
+
+#[test]
+fn load_ignores_slug_with_wrong_session_frontmatter() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let store = PlanStore::for_cwd(tempdir.path());
+
+    store
+        .save(
+            "session-b",
+            "session-a-current-plan",
+            "# Requirements\nWrong",
+        )
+        .expect("plan should save");
+
+    let document = store
+        .load("session-a", "session-a-current-plan")
+        .expect("plan load should succeed");
+
+    assert!(document.is_none());
+}
