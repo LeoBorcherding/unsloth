@@ -1,4 +1,4 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use cersei::events::{ContextCompactionResult, ContextSnapshot, ToolResultCompaction};
 use cersei::prelude::Message;
@@ -66,12 +66,8 @@ impl AppState {
     }
 
     pub fn begin_stream(&mut self) {
-        self.view.is_streaming = true;
-        self.view.compacting_context = false;
-        self.view.stream_started_at = Some(Instant::now());
-        self.view.status = "Streaming".to_string();
+        self.view.begin_stream();
         self.scroll_to_bottom();
-        self.view.dirty = true;
     }
 
     pub fn push_text_delta(&mut self, text: &str) {
@@ -135,8 +131,7 @@ impl AppState {
     }
 
     pub fn set_status(&mut self, status: impl Into<String>) {
-        self.view.status = status.into();
-        self.view.dirty = true;
+        self.view.set_status(status);
     }
 
     pub const fn update_cumulative_usage(
@@ -170,14 +165,8 @@ impl AppState {
     }
 
     pub fn begin_context_compaction(&mut self) {
-        self.view.is_streaming = true;
-        self.view.compacting_context = true;
-        if self.view.stream_started_at.is_none() {
-            self.view.stream_started_at = Some(Instant::now());
-        }
-        self.view.status = "Compacting context".to_string();
+        self.view.begin_context_compaction();
         self.scroll_to_bottom();
-        self.view.dirty = true;
     }
 
     pub fn finish_context_compaction(&mut self, result: ContextCompactionResult) {
@@ -186,66 +175,44 @@ impl AppState {
             self.commit_assistant();
         }
         self.transcript.push_context_compaction(result);
-        self.view.is_streaming = true;
-        self.view.compacting_context = false;
-        self.view.stream_started_at = stream_started_at.or_else(|| Some(Instant::now()));
-        self.view.status = "Streaming".to_string();
+        self.view
+            .resume_stream_after_context_compaction(stream_started_at);
         self.scroll_to_bottom();
-        self.view.dirty = true;
     }
 
     pub fn commit_assistant(&mut self) {
         if !self.transcript.commit_assistant() {
-            self.view.is_streaming = false;
-            self.view.compacting_context = false;
-            self.view.stream_started_at = None;
-            self.view.status = "Ready".to_string();
-            self.view.dirty = true;
+            self.view.finish_stream("Ready");
             return;
         }
 
         self.stats.turn_count = self.stats.turn_count.saturating_add(1);
-        self.view.is_streaming = false;
-        self.view.compacting_context = false;
-        self.view.stream_started_at = None;
-        self.view.status = "Ready".to_string();
-        self.view.dirty = true;
+        self.view.finish_stream("Ready");
     }
 
     pub fn fail_stream(&mut self, message: impl Into<String>) {
         self.commit_assistant();
         self.push_system(format!("Error: {}", message.into()));
-        self.view.status = "Error".to_string();
-        self.view.is_streaming = false;
-        self.view.compacting_context = false;
-        self.view.dirty = true;
+        self.view.finish_stream("Error");
     }
 
     pub fn cancel_stream(&mut self) {
         if self.view.is_streaming {
             self.commit_assistant();
             self.push_system("Operation aborted");
-            self.view.status = "Operation aborted".to_string();
+            self.view.finish_stream("Operation aborted");
         } else {
-            self.view.status = "Ready".to_string();
+            self.view.finish_stream("Ready");
         }
-        self.view.is_streaming = false;
-        self.view.compacting_context = false;
-        self.view.stream_started_at = None;
-        self.view.dirty = true;
     }
 
     pub fn replace_history(&mut self, messages: &[Message]) {
         self.transcript.replace_history(messages);
         self.todos = TodoState::from_messages(messages);
-        self.view.is_streaming = false;
-        self.view.compacting_context = false;
-        self.view.stream_started_at = None;
         self.stats.turn_count = bounded_count(self.transcript.assistant_turn_count());
         self.stats.tool_count = bounded_count(self.transcript.tool_count());
-        self.view.status = "Ready".to_string();
+        self.view.finish_stream("Ready");
         self.scroll_to_bottom();
-        self.view.dirty = true;
     }
 
     pub fn input_is_empty(&self) -> bool {

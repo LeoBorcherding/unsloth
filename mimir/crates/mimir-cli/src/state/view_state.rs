@@ -48,6 +48,48 @@ impl Default for ViewState {
 }
 
 impl ViewState {
+    pub(crate) fn set_status(&mut self, status: impl Into<String>) {
+        self.status = status.into();
+        self.dirty = true;
+    }
+
+    pub(crate) fn begin_stream(&mut self) {
+        self.is_streaming = true;
+        self.compacting_context = false;
+        self.stream_started_at = Some(Instant::now());
+        self.status = "Streaming".to_string();
+        self.dirty = true;
+    }
+
+    pub(crate) fn begin_context_compaction(&mut self) {
+        self.is_streaming = true;
+        self.compacting_context = true;
+        if self.stream_started_at.is_none() {
+            self.stream_started_at = Some(Instant::now());
+        }
+        self.status = "Compacting context".to_string();
+        self.dirty = true;
+    }
+
+    pub(crate) fn resume_stream_after_context_compaction(
+        &mut self,
+        stream_started_at: Option<Instant>,
+    ) {
+        self.is_streaming = true;
+        self.compacting_context = false;
+        self.stream_started_at = stream_started_at.or_else(|| Some(Instant::now()));
+        self.status = "Streaming".to_string();
+        self.dirty = true;
+    }
+
+    pub(crate) fn finish_stream(&mut self, status: impl Into<String>) {
+        self.is_streaming = false;
+        self.compacting_context = false;
+        self.stream_started_at = None;
+        self.status = status.into();
+        self.dirty = true;
+    }
+
     pub(crate) fn input_surface(
         &self,
         plan: &PlanState,
@@ -120,10 +162,8 @@ mod tests {
 
     #[test]
     fn input_surface_keeps_streaming_plan_review_on_plan_view_surface() {
-        let mut view = ViewState {
-            is_streaming: true,
-            ..ViewState::default()
-        };
+        let mut view = ViewState::default();
+        view.begin_stream();
         let mut plan = PlanState::new();
         plan.review_submitted_plan(plan_document());
         let transcript = TranscriptState::default();
@@ -135,7 +175,7 @@ mod tests {
             }
         );
 
-        view.is_streaming = false;
+        view.finish_stream("Ready");
         assert_eq!(
             view.input_surface(&plan, &transcript),
             InputSurface::PlanReview
@@ -161,5 +201,39 @@ mod tests {
                 allow_actions: true
             }
         );
+    }
+
+    #[test]
+    fn stream_lifecycle_keeps_flags_consistent() {
+        let mut view = ViewState::default();
+
+        view.begin_stream();
+        let started_at = view.stream_started_at;
+
+        assert!(view.is_streaming);
+        assert!(!view.compacting_context);
+        assert_eq!(view.status, "Streaming");
+        assert!(started_at.is_some());
+
+        view.begin_context_compaction();
+
+        assert!(view.is_streaming);
+        assert!(view.compacting_context);
+        assert_eq!(view.stream_started_at, started_at);
+        assert_eq!(view.status, "Compacting context");
+
+        view.resume_stream_after_context_compaction(started_at);
+
+        assert!(view.is_streaming);
+        assert!(!view.compacting_context);
+        assert_eq!(view.stream_started_at, started_at);
+        assert_eq!(view.status, "Streaming");
+
+        view.finish_stream("Ready");
+
+        assert!(!view.is_streaming);
+        assert!(!view.compacting_context);
+        assert_eq!(view.stream_started_at, None);
+        assert_eq!(view.status, "Ready");
     }
 }
