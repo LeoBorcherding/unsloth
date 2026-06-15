@@ -3,7 +3,11 @@ use ratatui::text::Line;
 
 use crate::ui::theme;
 
-use super::{MarkdownCacheKey, cached_markdown, mermaid::COMPACT_FLOWCHART_GAPS, render_markdown};
+use super::{
+    MarkdownCacheKey, cached_markdown,
+    mermaid::{COMPACT_FLOWCHART_GAPS, MAX_MERMAID_RENDER_WIDTH, render_width_for_terminal},
+    render_markdown,
+};
 
 fn line_text(line: &Line<'_>) -> String {
     line.spans
@@ -295,26 +299,9 @@ fn mermaid_fences_use_compact_flowchart_spacing() {
 }
 
 #[test]
-fn mermaid_fences_stay_within_render_width() {
-    let lines = render_markdown(
-        "```mermaid\n\
-         graph LR\n\
-         A[End User] --> B[CDN / Edge Cache]\n\
-         B --> C[Load Balancer]\n\
-         C --> D[API Gateway]\n\
-         D --> E[Orders Service]\n\
-         E --> F[Notification Service]\n\
-         F --> G[Email Provider]\n\
-         ```",
-        32,
-    );
-    let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
-
-    assert!(
-        lines.iter().all(|line| line.width() <= 32),
-        "Mermaid lines should fit the render width:\n{}",
-        rendered.join("\n")
-    );
+fn mermaid_render_width_is_capped_for_large_terminals() {
+    assert_eq!(render_width_for_terminal(80), 80);
+    assert_eq!(render_width_for_terminal(240), MAX_MERMAID_RENDER_WIDTH);
 }
 
 #[test]

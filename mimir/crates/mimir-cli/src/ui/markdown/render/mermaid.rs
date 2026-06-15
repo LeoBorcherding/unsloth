@@ -10,6 +10,11 @@ use super::{MarkdownLine, MarkdownLineKind};
 // keep the override only while it fits the active terminal width.
 pub(super) const COMPACT_FLOWCHART_GAPS: (usize, usize) = (2, 1);
 
+// Keep large diagrams inside a stable transcript-sized canvas. Wider terminals
+// should not let Mermaid consume the full screen, while narrower terminals clip
+// intact box-art rows instead of forcing geometry-breaking text wraps.
+pub(super) const MAX_MERMAID_RENDER_WIDTH: usize = 150;
+
 #[must_use]
 pub(super) fn is_mermaid_language(language: &str) -> bool {
     language.eq_ignore_ascii_case("mermaid")
@@ -20,7 +25,7 @@ pub(super) fn render_body(
     width: u16,
     style: Style,
 ) -> Result<Vec<MarkdownLine>, mermaid_text::Error> {
-    let max_width = usize::from(width.max(1));
+    let max_width = render_width_for_terminal(width);
     let compact = render_compact(source, max_width)?;
     let rendered = if rendered_fits_width(&compact, max_width) {
         compact
@@ -30,12 +35,16 @@ pub(super) fn render_body(
 
     Ok(rendered
         .lines()
-        .flat_map(|line| wrap_rendered_line(line, max_width))
         .map(|line| MarkdownLine {
-            line: Line::from(Span::styled(line, style)),
+            line: Line::from(Span::styled(line.to_owned(), style)),
             kind: MarkdownLineKind::Preformatted,
         })
         .collect())
+}
+
+#[must_use]
+pub(super) fn render_width_for_terminal(width: u16) -> usize {
+    usize::from(width.max(1)).min(MAX_MERMAID_RENDER_WIDTH)
 }
 
 fn render_compact(source: &str, max_width: usize) -> Result<String, mermaid_text::Error> {
@@ -72,34 +81,4 @@ fn rendered_line_width(line: &str) -> usize {
 fn char_width(ch: char) -> usize {
     let mut buffer = [0; 4];
     usize::from(ch.encode_utf8(&mut buffer).cell_width())
-}
-
-fn wrap_rendered_line(line: &str, max_width: usize) -> Vec<String> {
-    if rendered_line_width(line) <= max_width {
-        return vec![line.to_owned()];
-    }
-
-    let mut wrapped = Vec::new();
-    let mut current = String::new();
-    let mut current_width = 0usize;
-
-    for ch in line.chars() {
-        let width = char_width(ch);
-        if current_width > 0 && current_width.saturating_add(width) > max_width {
-            wrapped.push(std::mem::take(&mut current));
-            current_width = 0;
-        }
-
-        current.push(ch);
-        current_width = current_width.saturating_add(width);
-    }
-
-    if !current.is_empty() {
-        wrapped.push(current);
-    }
-    if wrapped.is_empty() {
-        wrapped.push(String::new());
-    }
-
-    wrapped
 }

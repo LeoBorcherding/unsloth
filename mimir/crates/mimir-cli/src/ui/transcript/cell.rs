@@ -191,19 +191,12 @@ fn assistant_message_lines(content: &str, width: u16, show_marker: bool) -> Vec<
             .into_iter()
             .enumerate()
     {
-        let continuation_indent = wrap::leading_whitespace(&line);
-        let wrapped = wrap::adaptive_wrap_line(
-            &line,
-            &WrapOptions::new(content_width).subsequent_indent(continuation_indent),
-        );
-        for (wrapped_index, wrapped_line) in wrapped.into_iter().enumerate() {
-            let prefix = if show_marker && source_index == 0 && wrapped_index == 0 {
-                Span::styled(ASSISTANT_MARKER, theme::assistant_marker_style())
-            } else {
-                Span::raw(ASSISTANT_CONTINUATION_MARKER)
-            };
-            output.push(prefixed_line(prefix, wrapped_line));
-        }
+        let prefix = if show_marker && source_index == 0 {
+            Span::styled(ASSISTANT_MARKER, theme::assistant_marker_style())
+        } else {
+            Span::raw(ASSISTANT_CONTINUATION_MARKER)
+        };
+        output.push(prefixed_line(prefix, line));
     }
     output
 }
@@ -480,6 +473,22 @@ mod tests {
         let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
         assert!(rendered.iter().any(|line| line.starts_with("    ")));
+    }
+
+    #[test]
+    fn assistant_message_keeps_preformatted_lines_intact() {
+        let lines = assistant_message_lines(
+            "```text\nabcdefghijklmnopqrstuvwxyz0123456789\n```",
+            16,
+            true,
+        );
+        let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+
+        assert!(
+            rendered
+                .iter()
+                .any(|line| line.contains("abcdefghijklmnopqrstuvwxyz0123456789"))
+        );
     }
 
     #[test]
