@@ -563,7 +563,7 @@ pub(super) fn tool_header_lines(
     ));
 
     if let Some(summary) = &heading.inline_summary {
-        spans.push(Span::styled(":  ", theme::muted_style()));
+        spans.push(Span::styled(": ", theme::muted_style()));
         spans.push(Span::styled(summary.clone(), theme::body_style()));
     }
 

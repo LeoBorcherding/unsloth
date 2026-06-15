@@ -99,7 +99,7 @@ fn tool_status_block_uses_mimir_header_and_body() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● Bash:  cargo test");
+    assert_eq!(rendered[0], "● Bash: cargo test");
     assert_eq!(rendered[1], "  │ ok");
     assert!(!rendered[0].contains('✓'));
     assert!(!rendered[0].contains("12ms"));
@@ -107,9 +107,10 @@ fn tool_status_block_uses_mimir_header_and_body() {
 
 #[test]
 fn todowrite_output_uses_active_todo_summary() {
-    let tool = tool_with_input_kind(
+    let tool = tool_with_input_presentation(
         "TodoWrite",
-        ToolDisplayKind::Todo,
+        RuntimeToolPresentation::new(ToolDisplayKind::Todo)
+            .with_labels(ToolDisplayLabels::new().success("Updated todos")),
         json!({
             "todos": [
                 {
@@ -132,16 +133,17 @@ fn todowrite_output_uses_active_todo_summary() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● TodoWrite:  → Inspect Python package");
+    assert_eq!(rendered[0], "● Updated todos: → Inspect Python package");
     assert_eq!(rendered[1], "  │ ◐ in progress");
     assert!(!rendered.iter().any(|line| line.contains("Todos updated")));
 }
 
 #[test]
 fn todowrite_completed_output_is_compact() {
-    let tool = tool_with_input_kind(
+    let tool = tool_with_input_presentation(
         "TodoWrite",
-        ToolDisplayKind::Todo,
+        RuntimeToolPresentation::new(ToolDisplayKind::Todo)
+            .with_labels(ToolDisplayLabels::new().success("Updated todos")),
         json!({
             "todos": [
                 {
@@ -159,7 +161,7 @@ fn todowrite_completed_output_is_compact() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● TodoWrite:  ✓ Summarize findings");
+    assert_eq!(rendered[0], "● Updated todos: ✓ Summarize findings");
     assert_eq!(rendered[1], "  │ ✓ completed");
 }
 
@@ -187,7 +189,7 @@ fn submit_plan_output_is_compact() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered, vec!["● Submitted plan:  Structured plan"]);
+    assert_eq!(rendered, vec!["● Submitted plan: Structured plan"]);
     assert!(!rendered.iter().any(|line| line.contains("Plan submitted")));
     assert!(!rendered.iter().any(|line| line.contains("requirements")));
 }
@@ -215,7 +217,7 @@ fn failed_submit_plan_uses_error_label_and_output() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● Plan submit failed:  Structured plan");
+    assert_eq!(rendered[0], "● Plan submit failed: Structured plan");
     assert!(
         rendered
             .iter()
@@ -795,7 +797,7 @@ fn codebase_graph_no_matches_uses_presentation_state() {
         .collect::<Vec<_>>();
 
     assert_eq!(tool.presentation.result_state, ToolResultState::NoMatches);
-    assert_eq!(rendered[0], "● No code graph matches:  missing provider");
+    assert_eq!(rendered[0], "● No code graph matches: missing provider");
 }
 
 #[test]
@@ -819,7 +821,7 @@ fn codebase_text_no_matches_uses_presentation_state() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● No text matches:  missing symbol");
+    assert_eq!(rendered[0], "● No text matches: missing symbol");
 }
 
 #[test]
@@ -843,7 +845,7 @@ fn codebase_trace_no_matches_uses_presentation_state() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● No trace results:  project.src.missing");
+    assert_eq!(rendered[0], "● No trace results: project.src.missing");
 }
 
 #[test]
@@ -963,7 +965,7 @@ fn web_tools_get_specific_titles() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(fetch_rendered[0], "● Fetched URL:  https://example.com");
+    assert_eq!(fetch_rendered[0], "● Fetched URL: https://example.com");
     assert_eq!(search_rendered[0], "● Searched web for \"rust tui\"");
 }
 
@@ -1011,13 +1013,10 @@ fn codebase_tools_get_specific_titles() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(find_rendered[0], "● Searched code graph:  provider routing");
-    assert_eq!(
-        open_rendered[0],
-        "● Opened symbol:  crate::provider::Router"
-    );
-    assert_eq!(trace_rendered[0], "● Traced symbol:  build_agent");
-    assert_eq!(search_rendered[0], "● Searched text:  connection refused");
+    assert_eq!(find_rendered[0], "● Searched code graph: provider routing");
+    assert_eq!(open_rendered[0], "● Opened symbol: crate::provider::Router");
+    assert_eq!(trace_rendered[0], "● Traced symbol: build_agent");
+    assert_eq!(search_rendered[0], "● Searched text: connection refused");
 }
 
 #[test]
@@ -1052,7 +1051,7 @@ fn codebase_open_symbol_renders_source_without_fences() {
         .find(|line| line_text(line).contains("pub fn widget"))
         .expect("source line should render");
 
-    assert_eq!(rendered[0], "● Opened symbol:  project.src.widget.Widget");
+    assert_eq!(rendered[0], "● Opened symbol: project.src.widget.Widget");
     assert_eq!(rendered[1], "  /repo/src/widget.rs:10-11");
     assert!(!rendered.iter().any(|line| line.contains("```")));
     assert!(!rendered.iter().any(|line| line.contains("name: Widget")));
