@@ -3,7 +3,7 @@ use std::sync::Arc;
 use cersei_tools::{
     Tool, ToolContext,
     permissions::{PermissionDecision, PermissionGrantStore, PermissionPolicy, PermissionRequest},
-    tool_primitives::bash_safety::{BashAnalysis, BashCommandInvocation, analyze_command},
+    tool_primitives::bash_safety::analyze_command,
 };
 
 use crate::SessionMode;
@@ -161,42 +161,21 @@ fn codebase_shell_fallback_decision(command: &str) -> ShellFallbackDecision {
     let mut all_discoveries_self_bounded = true;
 
     for invocation in &analysis.invocations {
-        if is_discovery_invocation(invocation) {
+        if invocation.performs_discovery() {
             discovery_count += 1;
-            all_discoveries_scoped &= has_specific_read_scope(invocation);
+            all_discoveries_scoped &= invocation.has_specific_read_scope();
             all_discoveries_self_bounded &= invocation.output_bound;
         }
     }
 
     if discovery_count == 0
         || all_discoveries_scoped
-            && (all_discoveries_self_bounded || discovery_count == 1 && has_output_bound(&analysis))
+            && (all_discoveries_self_bounded || discovery_count == 1 && analysis.has_output_bound())
     {
         ShellFallbackDecision::Allow
     } else {
         ShellFallbackDecision::DenyUnboundedDiscovery
     }
-}
-
-fn is_discovery_invocation(invocation: &BashCommandInvocation) -> bool {
-    matches!(
-        invocation.name.as_str(),
-        "rg" | "grep" | "ag" | "find" | "fd" | "ls" | "tree"
-    ) || invocation.name == "git" && invocation.args.first().is_some_and(|arg| arg == "grep")
-}
-
-fn has_specific_read_scope(invocation: &BashCommandInvocation) -> bool {
-    invocation.read_paths.iter().any(|path| {
-        let path = path.trim();
-        !matches!(path, "" | "." | "./" | "/" | "/*")
-    })
-}
-
-fn has_output_bound(analysis: &BashAnalysis) -> bool {
-    analysis
-        .invocations
-        .iter()
-        .any(|invocation| invocation.output_bound)
 }
 
 #[cfg(test)]

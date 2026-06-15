@@ -45,6 +45,56 @@ pub struct BashCommandInvocation {
     pub output_bound: bool,
 }
 
+/// Semantic role detected for a parsed command invocation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BashInvocationRole {
+    /// Command runs a test suite or test script.
+    Test,
+    /// Command verifies code or generated output.
+    Verification,
+    /// Command discovers files, symbols, or text.
+    Discovery,
+}
+
+impl BashCommandInvocation {
+    /// Checks whether this invocation has a semantic role.
+    #[must_use]
+    pub fn has_role(&self, role: BashInvocationRole) -> bool {
+        match role {
+            BashInvocationRole::Test => self.runs_tests(),
+            BashInvocationRole::Verification => self.performs_verification(),
+            BashInvocationRole::Discovery => self.performs_discovery(),
+        }
+    }
+
+    /// Returns true when this invocation runs tests.
+    #[must_use]
+    pub fn runs_tests(&self) -> bool {
+        is_test_invocation(self)
+    }
+
+    /// Returns true when this invocation verifies code or outputs.
+    #[must_use]
+    pub fn performs_verification(&self) -> bool {
+        is_verification_invocation(self)
+    }
+
+    /// Returns true when this invocation is shell discovery.
+    #[must_use]
+    pub fn performs_discovery(&self) -> bool {
+        is_discovery_invocation(self)
+    }
+
+    /// Returns true when read paths constrain discovery to specific paths.
+    #[must_use]
+    pub fn has_specific_read_scope(&self) -> bool {
+        self.read_paths.iter().any(|path| {
+            let path = path.trim();
+            !matches!(path, "" | "." | "./" | "/" | "/*")
+        })
+    }
+}
+
 /// Result of analyzing a bash command.
 #[derive(Debug, Clone)]
 pub struct BashAnalysis {
@@ -58,6 +108,40 @@ pub struct BashAnalysis {
     pub commands: Vec<String>,
     /// Commands and parsed arguments detected in the input.
     pub invocations: Vec<BashCommandInvocation>,
+}
+
+impl BashAnalysis {
+    /// Returns true when any parsed invocation runs tests.
+    #[must_use]
+    pub fn runs_tests(&self) -> bool {
+        self.invocations
+            .iter()
+            .any(BashCommandInvocation::runs_tests)
+    }
+
+    /// Returns true when any parsed invocation verifies code or outputs.
+    #[must_use]
+    pub fn performs_verification(&self) -> bool {
+        self.invocations
+            .iter()
+            .any(BashCommandInvocation::performs_verification)
+    }
+
+    /// Returns true when any parsed invocation performs discovery.
+    #[must_use]
+    pub fn performs_discovery(&self) -> bool {
+        self.invocations
+            .iter()
+            .any(BashCommandInvocation::performs_discovery)
+    }
+
+    /// Returns true when any parsed invocation bounds visible output.
+    #[must_use]
+    pub fn has_output_bound(&self) -> bool {
+        self.invocations
+            .iter()
+            .any(|invocation| invocation.output_bound)
+    }
 }
 
 /// Parse a bash command string into a tree-sitter AST.
@@ -476,6 +560,143 @@ fn is_read_path_candidate(path: &str) -> bool {
     !path.is_empty() && !path.starts_with('-') && !path.starts_with('$')
 }
 
+fn is_test_invocation(invocation: &BashCommandInvocation) -> bool {
+    let name = command_basename(&invocation.name);
+    let args = invocation.args.as_slice();
+
+    match name {
+        "pytest" | "jest" | "mocha" | "unittest" => true,
+        "cargo" => args
+            .first()
+            .is_some_and(|arg| matches!(arg.as_str(), "test" | "nextest")),
+        "go" => args.first().is_some_and(|arg| arg == "test"),
+        "python" | "python3" => python_runs_tests(args),
+        "npm" | "pnpm" | "yarn" => package_manager_runs_tests(args),
+        "make" => args.iter().any(|arg| is_test_script_name(arg)),
+        "bash" | "sh" | "zsh" => shell_runs_test_script(args),
+        "uv" => uv_runs_tests(args),
+        _ => is_test_script_name(name),
+    }
+}
+
+fn is_verification_invocation(invocation: &BashCommandInvocation) -> bool {
+    if is_test_invocation(invocation) {
+        return true;
+    }
+
+    let name = command_basename(&invocation.name);
+    let args = invocation.args.as_slice();
+
+    match name {
+        "cat" | "node" => true,
+        "cargo" => args
+            .first()
+            .is_some_and(|arg| matches!(arg.as_str(), "check" | "clippy" | "fmt")),
+        "python" | "python3" => args.iter().any(|arg| is_verification_script_name(arg)),
+        "bash" | "sh" | "zsh" => args.iter().any(|arg| is_verification_script_name(arg)),
+        "npm" | "pnpm" | "yarn" => package_manager_runs_verification(args),
+        _ => is_verification_script_name(name),
+    }
+}
+
+fn is_discovery_invocation(invocation: &BashCommandInvocation) -> bool {
+    let name = command_basename(&invocation.name);
+    matches!(name, "rg" | "grep" | "ag" | "find" | "fd" | "ls" | "tree")
+        || name == "git" && invocation.args.first().is_some_and(|arg| arg == "grep")
+}
+
+fn python_runs_tests(args: &[String]) -> bool {
+    args.first().is_some_and(|arg| {
+        matches!(arg.as_str(), "-m" | "-um")
+            && args
+                .get(1)
+                .is_some_and(|module| matches!(module.as_str(), "pytest" | "unittest"))
+    })
+}
+
+fn package_manager_runs_tests(args: &[String]) -> bool {
+    let Some((command_index, command)) = first_non_option_arg(args) else {
+        return false;
+    };
+
+    if is_test_script_name(command) {
+        return true;
+    }
+
+    command == "run"
+        && args
+            .iter()
+            .skip(command_index + 1)
+            .find(|arg| !arg.starts_with('-'))
+            .is_some_and(|script| is_test_script_name(script))
+}
+
+fn package_manager_runs_verification(args: &[String]) -> bool {
+    package_manager_runs_tests(args)
+        || first_non_option_arg(args)
+            .is_some_and(|(_, command)| is_verification_script_name(command))
+}
+
+fn shell_runs_test_script(args: &[String]) -> bool {
+    first_non_option_arg(args).is_some_and(|(_, script)| is_test_script_name(script))
+}
+
+fn uv_runs_tests(args: &[String]) -> bool {
+    args.first().is_some_and(|arg| arg == "run")
+        && args
+            .iter()
+            .skip(1)
+            .find(|arg| !arg.starts_with('-'))
+            .is_some_and(|command| {
+                let invocation = BashCommandInvocation {
+                    name: command.clone(),
+                    args: args.iter().skip(2).cloned().collect(),
+                    read_paths: Vec::new(),
+                    output_bound: false,
+                };
+                is_test_invocation(&invocation)
+            })
+}
+
+fn first_non_option_arg(args: &[String]) -> Option<(usize, &str)> {
+    args.iter()
+        .enumerate()
+        .find(|(_, arg)| !arg.starts_with('-'))
+        .map(|(index, arg)| (index, arg.as_str()))
+}
+
+fn is_test_script_name(name: &str) -> bool {
+    let name = command_basename(name);
+    matches!(
+        name,
+        "test"
+            | "test.sh"
+            | "test.py"
+            | "run-tests"
+            | "run-tests.sh"
+            | "run_tests"
+            | "run_tests.sh"
+    ) || name.starts_with("test:")
+        || name.starts_with("test-")
+        || name.starts_with("test_")
+}
+
+fn is_verification_script_name(name: &str) -> bool {
+    let name = command_basename(name);
+    is_test_script_name(name)
+        || matches!(name, "check.py" | "verify.py" | "test_outputs.py")
+        || name.starts_with("check:")
+        || name.starts_with("check-")
+        || name.starts_with("check_")
+        || name.starts_with("verify:")
+        || name.starts_with("verify-")
+        || name.starts_with("verify_")
+}
+
+fn command_basename(command: &str) -> &str {
+    command.rsplit(['/', '\\']).next().unwrap_or(command)
+}
+
 /// Extract command arguments from AST.
 fn extract_arguments(node: &tree_sitter::Node, bytes: &[u8]) -> Vec<String> {
     let mut args = Vec::new();
@@ -620,6 +841,59 @@ mod tests {
                     .contains(&"crates/cersei-agent".to_string())
                 && command.output_bound
         }));
+    }
+
+    #[test]
+    fn test_invocation_roles_for_verification() {
+        for command in [
+            "cargo test",
+            "python -m pytest tests",
+            "npm run test:unit",
+            "bash run-tests.sh",
+            "uv run pytest tests",
+        ] {
+            let analysis = analyze_command(command);
+
+            assert!(analysis.runs_tests(), "{command}");
+            assert!(analysis.performs_verification(), "{command}");
+            assert!(analysis.invocations.iter().any(|invocation| {
+                invocation.has_role(BashInvocationRole::Test)
+                    && invocation.has_role(BashInvocationRole::Verification)
+            }));
+        }
+
+        for command in ["cargo check", "cargo clippy", "python verify.py"] {
+            let analysis = analyze_command(command);
+
+            assert!(!analysis.runs_tests(), "{command}");
+            assert!(analysis.performs_verification(), "{command}");
+            assert!(analysis.invocations.iter().any(|invocation| {
+                invocation.has_role(BashInvocationRole::Verification)
+                    && !invocation.has_role(BashInvocationRole::Test)
+            }));
+        }
+
+        let analysis = analyze_command("echo verify.py");
+        assert!(!analysis.runs_tests());
+        assert!(!analysis.performs_verification());
+    }
+
+    #[test]
+    fn test_invocation_roles_for_discovery() {
+        let analysis = analyze_command("rg --max-count 3 needle crates/cersei-agent");
+
+        assert!(analysis.performs_discovery());
+        assert!(analysis.has_output_bound());
+        assert!(analysis.invocations.iter().any(|invocation| {
+            invocation.has_role(BashInvocationRole::Discovery)
+                && invocation.has_specific_read_scope()
+                && invocation.output_bound
+        }));
+
+        let analysis =
+            analyze_command("git grep --files-with-matches needle -- crates/cersei-agent");
+        assert!(analysis.performs_discovery());
+        assert!(analysis.has_output_bound());
     }
 
     #[test]
