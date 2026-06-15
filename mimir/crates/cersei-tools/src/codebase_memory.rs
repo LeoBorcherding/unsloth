@@ -12,8 +12,6 @@ use std::path::{Path, PathBuf};
 
 mod format;
 
-pub use format::parse_last_json_line;
-
 const SEARCH_GRAPH_TOOL: &str = "search_graph";
 const SEARCH_CODE_TOOL: &str = "search_code";
 const TRACE_PATH_TOOL: &str = "trace_path";
@@ -735,7 +733,7 @@ fn absolute_display_path(path: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::format::tool_result_from_output;
+    use super::format::{parse_last_json_line, tool_result_from_output};
     use super::*;
     use crate::{RetrievalKind, RetrievalProfile, Tool, ToolOutputProfile};
 
