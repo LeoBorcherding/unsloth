@@ -8,7 +8,7 @@ pub(super) struct PlanArtifactState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PlanArtifact {
     slug: String,
-    modified: Option<SystemTime>,
+    modified: SystemTime,
 }
 
 impl PlanArtifactState {
@@ -17,10 +17,10 @@ impl PlanArtifactState {
     }
 
     pub(super) fn modified(&self) -> Option<SystemTime> {
-        self.current.as_ref().and_then(|artifact| artifact.modified)
+        self.current.as_ref().map(|artifact| artifact.modified)
     }
 
-    pub(super) fn track(&mut self, slug: impl Into<String>, modified: Option<SystemTime>) {
+    pub(super) fn track(&mut self, slug: impl Into<String>, modified: SystemTime) {
         self.current = Some(PlanArtifact {
             slug: slug.into(),
             modified,

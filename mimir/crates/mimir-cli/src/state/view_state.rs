@@ -125,6 +125,7 @@ mod tests {
             "session-a".to_string(),
             "plan".to_string(),
             "plan.md".into(),
+            None,
             "# Plan\nDo it".to_string(),
         )
     }

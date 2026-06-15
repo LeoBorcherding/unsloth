@@ -425,6 +425,7 @@ mod tests {
                 "session-a".to_string(),
                 "ship-feature".to_string(),
                 "plan.md".into(),
+                None,
                 "# Requirements\nNeed it".to_string(),
             ));
 
@@ -448,6 +449,7 @@ mod tests {
             "session-a".to_string(),
             "ship-feature".to_string(),
             "plan.md".into(),
+            None,
             "# Requirements\nNeed it".to_string(),
         ));
         app.state.plan.open_view();

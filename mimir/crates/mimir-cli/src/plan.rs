@@ -17,6 +17,7 @@ pub struct PlanDocument {
     pub session_id: String,
     pub slug: String,
     pub path: PathBuf,
+    pub modified_at: Option<SystemTime>,
     pub markdown: String,
     pub proposal: Option<PlanProposal>,
     pub sections: Vec<PlanSection>,
@@ -54,10 +55,12 @@ impl PlanStore {
         let markdown = normalize_markdown(session_id, markdown);
         let path = self.path_for_slug(slug);
         std::fs::write(&path, &markdown)?;
+        let modified_at = file_modified_at(&path);
         Ok(PlanDocument::new(
             session_id.to_string(),
             slug.to_string(),
             path,
+            modified_at,
             markdown,
         ))
     }
@@ -73,10 +76,12 @@ impl PlanStore {
         let markdown = normalize_markdown(session_id, &submitted_plan_markdown(plan));
         let path = self.path_for_slug(&scoped_slug);
         std::fs::write(&path, &markdown)?;
+        let modified_at = file_modified_at(&path);
         Ok(PlanDocument::from_proposal(
             session_id.to_string(),
             scoped_slug,
             path,
+            modified_at,
             markdown,
             plan.clone(),
         ))
@@ -93,10 +98,12 @@ impl PlanStore {
             return Ok(None);
         }
 
+        let modified_at = file_modified_at(&path);
         Ok(Some(PlanDocument::new(
             session_id.to_string(),
             slug.to_string(),
             path,
+            modified_at,
             markdown,
         )))
     }
@@ -157,19 +164,32 @@ impl PlanStore {
             }
         }
 
-        Ok(latest.map(|(_, path, slug, markdown)| {
-            PlanDocument::new(session_id.to_string(), slug, path, markdown)
+        Ok(latest.map(|(modified_at, path, slug, markdown)| {
+            PlanDocument::new(
+                session_id.to_string(),
+                slug,
+                path,
+                Some(modified_at),
+                markdown,
+            )
         }))
     }
 }
 
 impl PlanDocument {
-    pub fn new(session_id: String, slug: String, path: PathBuf, markdown: String) -> Self {
+    pub fn new(
+        session_id: String,
+        slug: String,
+        path: PathBuf,
+        modified_at: Option<SystemTime>,
+        markdown: String,
+    ) -> Self {
         let sections = parse_sections(&markdown);
         Self {
             session_id,
             slug,
             path,
+            modified_at,
             markdown,
             proposal: None,
             sections,
@@ -180,6 +200,7 @@ impl PlanDocument {
         session_id: String,
         slug: String,
         path: PathBuf,
+        modified_at: Option<SystemTime>,
         markdown: String,
         proposal: PlanProposal,
     ) -> Self {
@@ -188,6 +209,7 @@ impl PlanDocument {
             session_id,
             slug,
             path,
+            modified_at,
             markdown,
             proposal: Some(proposal),
             sections,
@@ -199,6 +221,12 @@ impl PlanDocument {
             .get(selected)
             .or_else(|| self.sections.first())
     }
+}
+
+fn file_modified_at(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .ok()
 }
 
 pub fn normalize_markdown(session_id: &str, markdown: &str) -> String {

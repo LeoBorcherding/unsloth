@@ -269,6 +269,7 @@ mod tests {
             "session-a".to_string(),
             "ship-feature".to_string(),
             "plan.md".into(),
+            None,
             "# Requirements\nNeed it\n# Testing\nRun tests".to_string(),
         ));
         app.state.plan.open_view();

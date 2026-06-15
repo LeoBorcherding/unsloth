@@ -106,15 +106,12 @@ impl PlanState {
         self.artifact.modified()
     }
 
-    pub fn track_artifact(&mut self, slug: impl Into<String>, modified: Option<SystemTime>) {
-        self.artifact.track(slug, modified);
-    }
-
-    pub fn clear_artifact(&mut self) {
-        self.artifact.clear();
-    }
-
     pub fn set_document(&mut self, document: PlanDocument) {
+        if let Some(modified_at) = document.modified_at {
+            self.artifact.track(document.slug.clone(), modified_at);
+        } else {
+            self.artifact.clear();
+        }
         self.document = Some(document);
         self.selected_tab = self.selected_tab.min(self.max_tab_index());
         self.scroll.scroll_to_top();
@@ -126,7 +123,7 @@ impl PlanState {
         self.selected_tab = 0;
         self.scroll.scroll_to_top();
         self.protocol.finish_planning();
-        self.clear_artifact();
+        self.artifact.clear();
     }
 
     pub fn open_view(&mut self) {
@@ -232,6 +229,7 @@ mod tests {
             "session-a".to_string(),
             "plan".to_string(),
             PathBuf::from("plan.md"),
+            None,
             "# One\nA\n# Two\nB".to_string(),
         ));
 
@@ -262,6 +260,7 @@ mod tests {
             "session-a".to_string(),
             "plan".to_string(),
             PathBuf::from("plan.md"),
+            None,
             "# One\nA".to_string(),
         ));
 
@@ -277,6 +276,7 @@ mod tests {
             "session-a".to_string(),
             "plan".to_string(),
             PathBuf::from("plan.md"),
+            None,
             "# One\nA".to_string(),
         ));
 
@@ -296,15 +296,19 @@ mod tests {
     }
 
     #[test]
-    fn clearing_document_resets_artifact_and_protocol_state() {
+    fn current_document_tracks_artifact_and_clearing_resets_state() {
         let mut state = PlanState::new();
-        state.track_artifact("tracked-plan", None);
+        let modified_at = SystemTime::UNIX_EPOCH;
         state.review_submitted_plan(PlanDocument::new(
             "session-a".to_string(),
             "plan".to_string(),
             PathBuf::from("plan.md"),
+            Some(modified_at),
             "# One\nA".to_string(),
         ));
+
+        assert_eq!(state.artifact_slug(), Some("plan"));
+        assert_eq!(state.artifact_modified(), Some(modified_at));
 
         state.clear_document();
 

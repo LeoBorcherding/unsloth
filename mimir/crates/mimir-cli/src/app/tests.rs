@@ -91,6 +91,7 @@ fn open_plan_review(app: &mut App) {
         "session-a".to_string(),
         "ship-feature".to_string(),
         "plan.md".into(),
+        None,
         "# Requirements\nNeed it\n# Testing\nRun tests".to_string(),
     ));
     app.refresh_plan_status();
@@ -377,7 +378,6 @@ fn plan_progress_update_does_not_open_actions_or_save_plan() {
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
     app.state.set_input_mode(crate::state::InputMode::Plan);
-    app.state.plan.track_artifact("progress", None);
     app.state.transcript.turns.push(crate::state::Turn {
         role: crate::state::TurnRole::Assistant,
         parts: vec![crate::state::TurnPart::Text(
@@ -400,7 +400,6 @@ fn proposed_plan_text_does_not_save_or_open_actions() {
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
     app.state.set_input_mode(crate::state::InputMode::Plan);
-    app.state.plan.track_artifact("ship-feature", None);
     app.state.transcript.turns.push(crate::state::Turn {
         role: crate::state::TurnRole::Assistant,
         parts: vec![crate::state::TurnPart::Text(
@@ -763,7 +762,8 @@ fn tick_reloads_current_plan_from_disk() {
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
 
-    app.plan_store
+    let document = app
+        .plan_store
         .save(
             "session-a",
             "session-a-restored-plan",
@@ -772,6 +772,13 @@ fn tick_reloads_current_plan_from_disk() {
         .expect("plan should save");
     app.restore_plan_for_session()
         .expect("saved plan should restore");
+    let stale_document = PlanDocument::new(
+        "session-a".to_string(),
+        "session-a-restored-plan".to_string(),
+        document.path.clone(),
+        Some(std::time::SystemTime::UNIX_EPOCH),
+        document.markdown,
+    );
     app.plan_store
         .save(
             "session-a",
@@ -779,10 +786,7 @@ fn tick_reloads_current_plan_from_disk() {
             "# Requirements\nEdited on disk",
         )
         .expect("edited plan should save");
-    app.state.plan.track_artifact(
-        "session-a-restored-plan",
-        Some(std::time::SystemTime::UNIX_EPOCH),
-    );
+    app.state.plan.set_document(stale_document);
 
     app.tick();
 
@@ -852,6 +856,7 @@ async fn plan_view_tabs_keep_focus_when_action_chooser_is_open() {
         "session-a".to_string(),
         "ship-feature".to_string(),
         "plan.md".into(),
+        None,
         "# Requirements\nNeed it\n# Testing\nRun tests".to_string(),
     ));
 
@@ -892,6 +897,7 @@ async fn streaming_plan_view_keeps_tab_navigation_enabled() {
         "session-a".to_string(),
         "ship-feature".to_string(),
         "plan.md".into(),
+        None,
         "# Requirements\nNeed it\n# Testing\nRun tests".to_string(),
     ));
     app.state.view.is_streaming = true;
@@ -992,6 +998,7 @@ fn mouse_click_selects_visible_plan_tab() {
         "session-a".to_string(),
         "ship-feature".to_string(),
         "plan.md".into(),
+        None,
         "# Requirements\nNeed it\n# Testing\nRun tests".to_string(),
     ));
     app.state.plan.open_view();
@@ -1018,7 +1025,7 @@ fn slash_plan_with_prompt_enters_plan_mode_and_submits_seed() {
         app.state.plan.protocol_state(),
         crate::state::PlanProtocolState::Planning
     ));
-    assert_eq!(app.state.plan.artifact_slug(), Some("add-shell-context"));
+    assert_eq!(app.state.plan.artifact_slug(), None);
     assert_eq!(
         app.state
             .transcript

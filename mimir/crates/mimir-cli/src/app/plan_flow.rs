@@ -65,7 +65,6 @@ impl App {
 
         match self.plan_store.load(&self.session_config.id, &slug) {
             Ok(Some(document)) => {
-                self.track_current_plan(document.slug.clone());
                 self.state.plan.set_document(document);
                 true
             }
@@ -101,11 +100,6 @@ impl App {
                 self.state.request_redraw();
             }
         }
-    }
-
-    fn track_current_plan(&mut self, slug: String) {
-        let modified = self.plan_store.modified_at(&slug).ok().flatten();
-        self.state.plan.track_artifact(slug, modified);
     }
 
     fn clear_current_plan(&mut self) {
@@ -160,7 +154,6 @@ impl App {
             .save_submitted(&self.session_config.id, plan)
         {
             Ok(document) => {
-                self.track_current_plan(document.slug.clone());
                 self.state.plan.review_submitted_plan(document);
                 self.refresh_plan_status();
             }
@@ -177,7 +170,6 @@ impl App {
             .plan_store
             .latest_for_session(&self.session_config.id)?
         {
-            self.track_current_plan(document.slug.clone());
             self.state.plan.set_document(document);
             self.state.plan.close_view();
             self.state.plan.finish_planning();
@@ -210,7 +202,6 @@ impl App {
         {
             Ok(document) => {
                 let path = document.path.display().to_string();
-                self.track_current_plan(document.slug.clone());
                 self.state.plan.set_document(document);
                 self.state.set_status(format!("Plan saved · {path}"));
             }

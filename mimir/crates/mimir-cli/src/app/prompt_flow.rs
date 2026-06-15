@@ -1,4 +1,3 @@
-use crate::plan::slug_for_prompt;
 use crate::state::InputMode;
 
 use super::App;
@@ -33,11 +32,6 @@ impl App {
         }
 
         if self.state.is_plan_mode() {
-            if self.state.plan.artifact_slug().is_none() {
-                self.state
-                    .plan
-                    .track_artifact(slug_for_prompt(&prompt), None);
-            }
             self.state.plan.mark_submit_pending();
         }
         self.state.begin_stream();
@@ -70,9 +64,6 @@ impl App {
         } else {
             self.set_input_mode(InputMode::Plan);
             self.state.plan.begin_planning();
-            self.state
-                .plan
-                .track_artifact(slug_for_prompt(plan_prompt), None);
             self.start_agent_prompt(plan_prompt);
         }
         true
