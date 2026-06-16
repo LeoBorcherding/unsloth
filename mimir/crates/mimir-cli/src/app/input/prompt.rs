@@ -1,4 +1,7 @@
-use crate::state::{AppState, InputMode, prompt::TextEdit};
+use crate::{
+    file_reference::{FileReferenceSearchSession, checked_search_root},
+    state::{AppState, InputMode, prompt::TextEdit},
+};
 
 use super::super::App;
 use super::super::events::AppEvent;
@@ -10,6 +13,9 @@ impl App {
         reason = "prompt actions can run user bash while owning TUI state"
     )]
     pub(super) async fn handle_prompt_action(&mut self, action: PromptInputAction) {
+        if self.handle_file_reference_action(action) {
+            return;
+        }
         let effect = prompt_effect(DispatchState::from_app_state(&self.state), action);
         self.apply_prompt_effect(effect).await;
     }
@@ -22,7 +28,7 @@ impl App {
         self.disarm_quit();
         if let Some(prompt) = self.state.submit_input() {
             if self.state.is_bash_mode() {
-                self.run_user_bash(&prompt).await;
+                self.run_user_bash(prompt.text()).await;
             } else {
                 self.events.send(AppEvent::SubmitInput(prompt));
             }
@@ -48,6 +54,15 @@ impl App {
                 self.state.enter_bash_mode();
                 self.state.set_status("Bash Mode");
             }
+            Effect::ExitInputMode => {
+                self.disarm_quit();
+                if self.state.is_bash_mode() {
+                    self.state.exit_bash_mode();
+                    self.set_input_mode(self.state.input_mode());
+                } else if self.state.is_plan_mode() {
+                    self.toggle_plan_mode();
+                }
+            }
             Effect::CancelStream => {
                 self.disarm_quit();
                 self.events.send(AppEvent::Cancel);
@@ -65,6 +80,7 @@ impl App {
             Effect::InsertNewline => {
                 self.disarm_quit();
                 self.state.insert_prompt_newline();
+                self.state.file_references.close();
             }
             Effect::Submit => self.submit_current_input().await,
             Effect::HistoryPrevious => {
@@ -95,8 +111,94 @@ impl App {
             Effect::ApplyEdit(edit) => {
                 self.disarm_quit();
                 self.state.apply_prompt_edit(edit);
+                self.refresh_file_reference_picker();
             }
         }
+    }
+
+    fn handle_file_reference_action(&mut self, action: PromptInputAction) -> bool {
+        if !self.state.file_references.is_active() {
+            return false;
+        }
+
+        match action {
+            PromptInputAction::Next => self.state.file_references.select_next(),
+            PromptInputAction::Previous | PromptInputAction::BackTab => {
+                self.state.file_references.select_previous();
+            }
+            PromptInputAction::Submit => self.accept_file_reference_selection(),
+            PromptInputAction::Back => self.state.file_references.close(),
+            PromptInputAction::OpenCommandMenu => {
+                self.state.apply_prompt_edit(TextEdit::plain_char('/'));
+                self.refresh_file_reference_picker();
+            }
+            PromptInputAction::EnterBashMode => {
+                self.state.apply_prompt_edit(TextEdit::plain_char('!'));
+                self.refresh_file_reference_picker();
+            }
+            PromptInputAction::EditText(edit) if edit.is_tab() => {
+                self.accept_file_reference_selection();
+            }
+            PromptInputAction::EditText(edit) => {
+                self.state.apply_prompt_edit(edit);
+                self.refresh_file_reference_picker();
+            }
+            PromptInputAction::ClearInput => self.state.clear_input(),
+            PromptInputAction::InsertNewline => {
+                self.state.insert_prompt_newline();
+                self.state.file_references.close();
+            }
+            PromptInputAction::Interrupt
+            | PromptInputAction::OpenLatestTranscript
+            | PromptInputAction::PageDown
+            | PromptInputAction::PageUp
+            | PromptInputAction::Home
+            | PromptInputAction::End => return false,
+        }
+        self.disarm_quit();
+        self.state.request_redraw();
+        true
+    }
+
+    fn accept_file_reference_selection(&mut self) {
+        let Some(token) = self.state.file_references.active_token().cloned() else {
+            return;
+        };
+        let Some(selected) = self.state.file_references.selected_match().cloned() else {
+            self.state.file_references.close();
+            return;
+        };
+        let suffix = token.line_range_suffix().to_string();
+        self.state
+            .prompt
+            .insert_reference(&token, selected.path, selected.kind, &suffix);
+        self.state.file_references.close();
+    }
+
+    fn refresh_file_reference_picker(&mut self) {
+        if self.state.is_bash_mode() {
+            self.state.file_references.close();
+            self.file_reference_search = None;
+            return;
+        }
+        let Some(token) = self.state.prompt.active_reference_token() else {
+            self.state.file_references.close();
+            self.file_reference_search = None;
+            return;
+        };
+        let query_changed = self.state.file_references.open_or_update(token.clone());
+        if query_changed && let Some(search) = self.file_reference_search_session() {
+            search.update_query(&token.search_query);
+        }
+        self.state.request_redraw();
+    }
+
+    fn file_reference_search_session(&mut self) -> Option<&FileReferenceSearchSession> {
+        if self.file_reference_search.is_none() {
+            let root = checked_search_root(&self.session_config.cwd).ok()?;
+            self.file_reference_search = Some(FileReferenceSearchSession::new(root));
+        }
+        self.file_reference_search.as_ref()
     }
 
     fn handle_prompt_backtab(&mut self) {
@@ -158,6 +260,12 @@ impl DispatchState {
         matches!(self.mode, InputMode::Bash)
     }
 
+    const fn can_exit_mode(self) -> bool {
+        matches!(self.activity, Activity::Idle)
+            && self.prompt_is_empty()
+            && !matches!(self.mode, InputMode::Chat)
+    }
+
     const fn can_browse_history(self) -> bool {
         matches!(
             self.history,
@@ -202,6 +310,7 @@ enum Effect {
     ClearInput,
     DisarmQuit,
     EnterBashMode,
+    ExitInputMode,
     HistoryNext,
     HistoryPrevious,
     Ignore,
@@ -223,6 +332,10 @@ fn prompt_effect(state: DispatchState, action: PromptInputAction) -> Effect {
             if matches!(state.activity, Activity::Streaming) =>
         {
             Effect::CancelStream
+        }
+        PromptInputAction::Back if state.can_exit_mode() => Effect::ExitInputMode,
+        PromptInputAction::EditText(edit) if state.can_exit_mode() && edit.is_backspace() => {
+            Effect::ExitInputMode
         }
         PromptInputAction::Interrupt if state.prompt_is_empty() => Effect::ArmQuit,
         PromptInputAction::Interrupt | PromptInputAction::ClearInput => Effect::ClearInput,
@@ -373,6 +486,27 @@ mod tests {
             prompt_effect(streaming_empty(), PromptInputAction::ClearInput),
             Effect::ClearInput
         );
+    }
+
+    #[test]
+    fn empty_back_and_backspace_exit_bash_or_plan_mode() {
+        for mode in [InputMode::Bash, InputMode::Plan] {
+            let state = state(
+                Activity::Idle,
+                PromptText::Empty,
+                HistoryAccess::Unavailable,
+                mode,
+            );
+
+            assert_eq!(
+                prompt_effect(state, PromptInputAction::Back),
+                Effect::ExitInputMode
+            );
+            assert_eq!(
+                prompt_effect(state, PromptInputAction::EditText(TextEdit::backspace()),),
+                Effect::ExitInputMode
+            );
+        }
     }
 
     #[test]

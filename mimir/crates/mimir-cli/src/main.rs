@@ -15,6 +15,7 @@ pub mod agent;
 pub mod app;
 pub mod codebase;
 pub mod commands;
+pub mod file_reference;
 pub mod headless;
 pub mod llm;
 pub mod observability;

@@ -21,7 +21,10 @@ pub mod system_prompt;
 
 // Re-export runner utilities
 pub use output::{AgentOutput, SessionMode, ToolCallRecord};
-pub use run_input::{AcceptedPlanContext, PlanRunIntent, RunInput};
+pub use run_input::{
+    AcceptedPlanContext, LineRange, ParseLineRangeError, PlanRunIntent, RunInput, RunReference,
+    RunReferenceKind,
+};
 pub use runner::apply_tool_result_budget;
 
 use cersei_hooks::Hook;

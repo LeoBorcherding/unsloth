@@ -596,7 +596,7 @@ async fn accepted_plan_intent_is_request_local_system_text() {
     assert!(system.contains("# Plan\nShip the typed plan protocol"));
     assert!(agent.messages().iter().all(|message| {
         !message
-            .get_all_text()
+            .display_text()
             .contains("# Plan\nShip the typed plan protocol")
     }));
 }
@@ -647,7 +647,7 @@ async fn max_tokens_continuation_is_request_local_system_text() {
     );
     assert!(agent.messages().iter().all(|message| {
         !message
-            .get_all_text()
+            .display_text()
             .contains("Continue from exactly where you stopped.")
     }));
 }
@@ -789,7 +789,7 @@ async fn plan_mode_instructions_are_request_local_system_text() {
         agent
             .messages()
             .iter()
-            .all(|message| { !message.get_all_text().contains("Mimir Plan Mode") })
+            .all(|message| { !message.display_text().contains("Mimir Plan Mode") })
     );
 }
 

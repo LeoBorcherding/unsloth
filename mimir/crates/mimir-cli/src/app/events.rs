@@ -6,6 +6,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 
+use crate::state::SubmittedPrompt;
+
 const TICK_FPS: f64 = 30.0;
 
 #[derive(Debug)]
@@ -17,7 +19,7 @@ pub enum Event {
 
 #[derive(Debug)]
 pub enum AppEvent {
-    SubmitInput(String),
+    SubmitInput(SubmittedPrompt),
     PermissionRequested {
         request: Box<PermissionRequest>,
         respond_to: oneshot::Sender<PermissionDecision>,

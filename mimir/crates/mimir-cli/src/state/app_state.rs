@@ -5,11 +5,13 @@ use cersei::prelude::Message;
 use cersei::tools::permissions::{PermissionDecision, PermissionRequest};
 use tokio::sync::oneshot;
 
+use crate::file_reference::FileReferencePicker;
+
 use super::{
     InputMode, InputSurface, PermissionApprovalAction, PermissionState, PlanState, StatsState,
     ToolFinishedUpdate, ToolStartedUpdate, TranscriptExpansion, TranscriptState, ViewState,
     input_mode::InputModeState,
-    prompt::{PromptEditor, TextEdit},
+    prompt::{PromptEditor, SubmittedPrompt, TextEdit},
     todo::TodoState,
 };
 
@@ -17,6 +19,7 @@ use super::{
 pub struct AppState {
     pub transcript: TranscriptState,
     pub prompt: PromptEditor,
+    pub(crate) file_references: FileReferencePicker,
     input: InputModeState,
     pub permissions: PermissionState,
     pub plan: PlanState,
@@ -30,6 +33,7 @@ impl AppState {
         Self {
             transcript: TranscriptState::default(),
             prompt: PromptEditor::new(),
+            file_references: FileReferencePicker::default(),
             input: InputModeState::new(),
             permissions: PermissionState::new(),
             plan: PlanState::new(),
@@ -313,22 +317,26 @@ impl AppState {
 
     pub fn clear_input(&mut self) {
         self.prompt.clear();
+        self.file_references.close();
         self.view.dirty = true;
     }
 
-    pub fn submit_input(&mut self) -> Option<String> {
+    pub fn submit_input(&mut self) -> Option<SubmittedPrompt> {
         let submitted = self.prompt.submit();
+        self.file_references.close();
         self.view.dirty = true;
         submitted
     }
 
     pub fn history_previous(&mut self) {
         self.prompt.history_previous();
+        self.file_references.close();
         self.view.dirty = true;
     }
 
     pub fn history_next(&mut self) {
         self.prompt.history_next();
+        self.file_references.close();
         self.view.dirty = true;
     }
 

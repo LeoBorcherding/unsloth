@@ -3,10 +3,12 @@
 use std::{
     borrow::Cow,
     collections::{HashMap, VecDeque},
+    path::PathBuf,
 };
 
+use cersei::{LineRange, RunReference, RunReferenceKind};
 use ratatui::style::{Color, Modifier, Style};
-use ratatui_textarea::{Input, Key, TextArea};
+use ratatui_textarea::{CursorMove, DataCursor, Input, Key, TextArea};
 
 const CURSOR_GOLD: Color = Color::Rgb(201, 162, 77);
 /// Mirrors ChatGPT's threshold for hiding large pasted text behind a placeholder.
@@ -16,6 +18,62 @@ pub(crate) const LARGE_PASTE_CHAR_THRESHOLD: usize = 1000;
 struct PendingPaste {
     placeholder: String,
     text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubmittedPrompt {
+    text: String,
+    references: Vec<RunReference>,
+}
+
+impl SubmittedPrompt {
+    pub(crate) fn new(text: String, references: Vec<RunReference>) -> Self {
+        Self { text, references }
+    }
+
+    pub(crate) fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub(crate) fn into_agent_input(self) -> cersei::RunInput {
+        cersei::RunInput::new(self.text).with_references(self.references)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReferenceToken {
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+    pub(crate) raw_query: String,
+    pub(crate) search_query: String,
+}
+
+impl ReferenceToken {
+    pub(crate) fn new(start: usize, end: usize, raw_query: String) -> Self {
+        let search_query = raw_query
+            .split_once('#')
+            .map_or(raw_query.as_str(), |(query, _)| query)
+            .to_string();
+        Self {
+            start,
+            end,
+            raw_query,
+            search_query,
+        }
+    }
+
+    pub(crate) fn line_range_suffix(&self) -> &str {
+        self.raw_query
+            .split_once('#')
+            .map_or("", |(_, suffix)| suffix)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ReferenceBinding {
+    visible_path: String,
+    path: PathBuf,
+    kind: RunReferenceKind,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +94,13 @@ impl TextEdit {
         )
     }
 
+    pub(crate) const fn backspace() -> Self {
+        Self::new(
+            TextEditKey::Backspace,
+            TextEditModifiers::new(false, false, false),
+        )
+    }
+
     pub(crate) const fn is_backspace(self) -> bool {
         matches!(self.key, TextEditKey::Backspace)
     }
@@ -45,6 +110,10 @@ impl TextEdit {
             && !self.modifiers.ctrl
             && !self.modifiers.alt
             && !self.modifiers.shift
+    }
+
+    pub(crate) const fn is_tab(self) -> bool {
+        matches!(self.key, TextEditKey::Tab)
     }
 }
 
@@ -87,6 +156,7 @@ pub struct PromptEditor {
     history_index: Option<usize>,
     draft_before_history: Option<String>,
     pending_pastes: Vec<PendingPaste>,
+    reference_bindings: Vec<ReferenceBinding>,
 }
 
 impl PromptEditor {
@@ -109,6 +179,7 @@ impl PromptEditor {
             history_index: None,
             draft_before_history: None,
             pending_pastes: Vec::new(),
+            reference_bindings: Vec::new(),
         }
     }
 
@@ -150,6 +221,7 @@ impl PromptEditor {
         self.history_index = None;
         self.draft_before_history = None;
         self.pending_pastes.clear();
+        self.reference_bindings.clear();
     }
 
     pub fn insert_str(&mut self, text: &str) {
@@ -187,15 +259,43 @@ impl PromptEditor {
         handled
     }
 
-    pub fn submit(&mut self) -> Option<String> {
+    pub fn insert_reference(
+        &mut self,
+        token: &ReferenceToken,
+        path: PathBuf,
+        kind: RunReferenceKind,
+        suffix: &str,
+    ) {
+        self.leave_history_browse();
+        let visible_path = path.to_string_lossy().into_owned();
+        let replacement = if suffix.is_empty() {
+            format!("@{visible_path}")
+        } else {
+            format!("@{visible_path}#{suffix}")
+        };
+        self.replace_range(token.start, token.end, &replacement);
+        self.reference_bindings.push(ReferenceBinding {
+            visible_path,
+            path,
+            kind,
+        });
+    }
+
+    pub fn active_reference_token(&self) -> Option<ReferenceToken> {
+        active_reference_token(&self.text(), self.cursor_byte_offset()?)
+    }
+
+    pub fn submit(&mut self) -> Option<SubmittedPrompt> {
+        let visible_text = self.text();
         let submitted = self.expanded_text().trim().to_string();
+        let references = references_for_submission(&visible_text, &self.reference_bindings);
         self.clear();
         if submitted.is_empty() {
             return None;
         }
 
         self.history.push(submitted.clone());
-        Some(submitted)
+        Some(SubmittedPrompt::new(submitted, references))
     }
 
     pub fn history_previous(&mut self) {
@@ -234,6 +334,7 @@ impl PromptEditor {
         let mask = self.textarea.mask_char();
         self.textarea = configured_textarea(lines_from_text(text), mask);
         self.pending_pastes.clear();
+        self.reference_bindings.clear();
     }
 
     fn leave_history_browse(&mut self) {
@@ -243,6 +344,25 @@ impl PromptEditor {
 
     fn expanded_text(&self) -> String {
         expand_pending_pastes(&self.text(), &self.pending_pastes)
+    }
+
+    fn cursor_byte_offset(&self) -> Option<usize> {
+        let DataCursor(row, col) = self.textarea.cursor();
+        byte_offset_for_cursor(self.textarea.lines(), row, col)
+    }
+
+    fn replace_range(&mut self, start: usize, end: usize, replacement: &str) {
+        let Some((row, col)) = cursor_for_byte_offset(self.textarea.lines(), start) else {
+            return;
+        };
+        self.textarea.move_cursor(CursorMove::Jump(
+            u16::try_from(row).unwrap_or(u16::MAX),
+            u16::try_from(col).unwrap_or(u16::MAX),
+        ));
+        let delete_chars = self.text()[start..end].chars().count();
+        self.textarea.delete_str(delete_chars);
+        self.textarea.insert_str(replacement);
+        self.prune_missing_pending_pastes();
     }
 
     fn next_large_paste_placeholder(&self, char_count: usize) -> String {
@@ -362,6 +482,115 @@ fn expand_pending_pastes(text: &str, pending_pastes: &[PendingPaste]) -> String 
     expanded
 }
 
+fn active_reference_token(text: &str, cursor: usize) -> Option<ReferenceToken> {
+    if cursor > text.len() || !text.is_char_boundary(cursor) {
+        return None;
+    }
+    let token_start = text[..cursor]
+        .char_indices()
+        .rev()
+        .find_map(|(index, character)| {
+            character
+                .is_whitespace()
+                .then_some(index + character.len_utf8())
+        })
+        .unwrap_or(0);
+    let token_end = text[cursor..]
+        .char_indices()
+        .find_map(|(index, character)| character.is_whitespace().then_some(cursor + index))
+        .unwrap_or(text.len());
+    let token = &text[token_start..token_end];
+    let raw_query = token.strip_prefix('@')?;
+    if token_start > 0 {
+        let previous = text[..token_start].chars().next_back();
+        if previous.is_some_and(|character| !character.is_whitespace()) {
+            return None;
+        }
+    }
+    Some(ReferenceToken::new(
+        token_start,
+        token_end,
+        raw_query.to_string(),
+    ))
+}
+
+fn references_for_submission(
+    visible_text: &str,
+    bindings: &[ReferenceBinding],
+) -> Vec<RunReference> {
+    let mut references = Vec::new();
+    for token in reference_tokens(visible_text) {
+        let (visible_path, line_range) = token_path_and_range(&token.raw_query);
+        let Some(binding) = bindings
+            .iter()
+            .rev()
+            .find(|binding| binding.visible_path == visible_path)
+        else {
+            continue;
+        };
+        let visible_text = format!("@{}", token.raw_query);
+        let mut reference = RunReference::new(visible_text, binding.path.clone(), binding.kind);
+        if let Some(line_range) = line_range {
+            reference = reference.with_line_range(line_range);
+        }
+        references.push(reference);
+    }
+    references
+}
+
+fn reference_tokens(text: &str) -> Vec<ReferenceToken> {
+    let mut tokens = Vec::new();
+    let mut cursor = 0usize;
+    for word in text.split_whitespace() {
+        let Some(start_in_rest) = text[cursor..].find(word) else {
+            continue;
+        };
+        let start = cursor + start_in_rest;
+        let end = start + word.len();
+        if let Some(raw_query) = word.strip_prefix('@') {
+            tokens.push(ReferenceToken::new(start, end, raw_query.to_string()));
+        }
+        cursor = end;
+    }
+    tokens
+}
+
+fn token_path_and_range(raw_query: &str) -> (&str, Option<LineRange>) {
+    let Some((path, suffix)) = raw_query.split_once('#') else {
+        return (raw_query, None);
+    };
+    (path, suffix.parse().ok())
+}
+
+fn byte_offset_for_cursor(lines: &[String], row: usize, col: usize) -> Option<usize> {
+    let mut offset = 0usize;
+    for (line_index, line) in lines.iter().enumerate() {
+        if line_index == row {
+            return line_byte_for_char(line, col).map(|line_offset| offset + line_offset);
+        }
+        offset = offset.saturating_add(line.len()).saturating_add(1);
+    }
+    None
+}
+
+fn cursor_for_byte_offset(lines: &[String], offset: usize) -> Option<(usize, usize)> {
+    let mut remaining = offset;
+    for (row, line) in lines.iter().enumerate() {
+        if remaining <= line.len() {
+            return Some((row, line[..remaining].chars().count()));
+        }
+        remaining = remaining.checked_sub(line.len().saturating_add(1))?;
+    }
+    None
+}
+
+fn line_byte_for_char(line: &str, col: usize) -> Option<usize> {
+    if col == line.chars().count() {
+        return Some(line.len());
+    }
+    line.char_indices().nth(col).map(|(index, _)| index)
+}
+
 const fn input_from_text_edit(edit: TextEdit) -> Input {
     Input {
         key: key_from_text_edit_key(edit.key),
@@ -393,6 +622,8 @@ const fn key_from_text_edit_key(key: TextEditKey) -> Key {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
 
     #[test]
@@ -402,7 +633,10 @@ mod tests {
 
         let submitted = prompt.submit();
 
-        assert_eq!(submitted.as_deref(), Some("hello agent"));
+        assert_eq!(
+            submitted.as_ref().map(SubmittedPrompt::text),
+            Some("hello agent")
+        );
         assert!(prompt.is_empty());
         assert_eq!(prompt.history(), ["hello agent"]);
     }
@@ -416,7 +650,10 @@ mod tests {
 
         let submitted = prompt.submit();
 
-        assert_eq!(submitted.as_deref(), Some("first\nsecond"));
+        assert_eq!(
+            submitted.as_ref().map(SubmittedPrompt::text),
+            Some("first\nsecond")
+        );
     }
 
     #[test]
@@ -438,7 +675,10 @@ mod tests {
 
         assert_eq!(prompt.text(), placeholder);
         let submitted = prompt.submit();
-        assert_eq!(submitted.as_deref(), Some(large.as_str()));
+        assert_eq!(
+            submitted.as_ref().map(SubmittedPrompt::text),
+            Some(large.as_str())
+        );
     }
 
     #[test]
@@ -454,7 +694,10 @@ mod tests {
         assert_eq!(prompt.text(), format!("{base} {base} #2"));
         let submitted = prompt.submit();
         let expected = format!("{large} {large}");
-        assert_eq!(submitted.as_deref(), Some(expected.as_str()));
+        assert_eq!(
+            submitted.as_ref().map(SubmittedPrompt::text),
+            Some(expected.as_str())
+        );
     }
 
     #[test]
@@ -469,8 +712,8 @@ mod tests {
         ));
 
         let submitted = prompt.submit().expect("edited placeholder text remains");
-        assert_ne!(submitted, large);
-        assert!(submitted.contains("[Pasted Content"));
+        assert_ne!(submitted.text(), large);
+        assert!(submitted.text().contains("[Pasted Content"));
     }
 
     #[test]
@@ -493,6 +736,45 @@ mod tests {
         prompt.apply_edit(TextEdit::plain_char('é'));
 
         assert_eq!(prompt.text(), "é");
+    }
+
+    #[test]
+    fn active_reference_token_tracks_current_at_word() {
+        let mut prompt = PromptEditor::new();
+        prompt.insert_str("read @src/main.rs#2-8");
+
+        let token = prompt
+            .active_reference_token()
+            .expect("reference token should be active");
+
+        assert_eq!(token.raw_query, "src/main.rs#2-8");
+        assert_eq!(token.search_query, "src/main.rs");
+    }
+
+    #[test]
+    fn selected_reference_submits_typed_metadata() {
+        let mut prompt = PromptEditor::new();
+        prompt.insert_str("read @sam#2-3");
+        let token = prompt
+            .active_reference_token()
+            .expect("reference token should be active");
+        prompt.insert_reference(
+            &token,
+            PathBuf::from("sample.txt"),
+            RunReferenceKind::File,
+            "2-3",
+        );
+
+        let submitted = prompt.submit().expect("submitted prompt");
+        let input = submitted.into_agent_input();
+
+        assert_eq!(input.visible_text(), "read @sample.txt#2-3");
+        assert_eq!(input.references().len(), 1);
+        assert_eq!(input.references()[0].path(), Path::new("sample.txt"));
+        assert_eq!(
+            input.references()[0].line_range(),
+            Some(LineRange::new(2, 3))
+        );
     }
 
     #[test]

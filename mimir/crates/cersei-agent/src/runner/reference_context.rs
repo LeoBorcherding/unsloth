@@ -1,0 +1,434 @@
+use std::{
+    collections::HashSet,
+    fmt::Write as _,
+    fs::{self, File},
+    io::{self, BufRead, BufReader},
+    path::{Path, PathBuf},
+};
+
+use cersei_types::{CerseiError, ContentBlock, Message, Result};
+
+use crate::{LineRange, RunInput, RunReference, RunReferenceKind};
+
+// Mirrors the built-in Read tool's default range so `@file` context does not
+// give the model a larger first read than an explicit tool call would.
+const MAX_REFERENCE_LINES: usize = 2_000;
+// Match the runner's pre-context single-result cap to avoid bypassing
+// tool-output compaction with prompt references.
+const MAX_REFERENCE_CHARS: usize = 20_000;
+// Keep several selected references useful without letting them dominate the
+// first request.
+const MAX_TOTAL_REFERENCE_CHARS: usize = 50_000;
+// Folder references are navigational hints, not recursive project dumps.
+const MAX_DIRECTORY_ENTRIES: usize = 200;
+// Deep enough to show common docs/source nesting while keeping folder refs small.
+const MAX_DIRECTORY_DEPTH: usize = 3;
+
+pub(super) fn user_message_for_input(agent: &crate::Agent, input: &RunInput) -> Result<Message> {
+    if input.references().is_empty() {
+        return Ok(Message::user(input.visible_text()));
+    }
+
+    let model_context = resolve_references(&agent.runtime.working_dir, input.references())?;
+    if model_context.is_empty() {
+        return Ok(Message::user(input.visible_text()));
+    }
+
+    Ok(Message::user_blocks(vec![
+        ContentBlock::Text {
+            text: input.visible_text().to_string(),
+        },
+        ContentBlock::ModelContext {
+            text: model_context,
+        },
+    ]))
+}
+
+fn resolve_references(root: &Path, references: &[RunReference]) -> Result<String> {
+    let canonical_root = fs::canonicalize(root).map_err(|error| {
+        CerseiError::Io(io_error(
+            error.kind(),
+            format!(
+                "failed to resolve working directory {}: {error}",
+                root.display()
+            ),
+        ))
+    })?;
+    let mut rendered = String::new();
+    let mut seen = HashSet::new();
+
+    for reference in references {
+        let dedupe_key = reference_key(reference);
+        if !seen.insert(dedupe_key) {
+            continue;
+        }
+
+        if rendered.len() >= MAX_TOTAL_REFERENCE_CHARS {
+            rendered
+                .push_str("\n[reference context omitted: total @ reference budget was reached]\n");
+            break;
+        }
+
+        let remaining = MAX_TOTAL_REFERENCE_CHARS.saturating_sub(rendered.len());
+        let resolved = resolve_reference(&canonical_root, reference, remaining)?;
+        if resolved.is_empty() {
+            continue;
+        }
+        if !rendered.is_empty() {
+            rendered.push('\n');
+        }
+        rendered.push_str(&resolved);
+    }
+
+    Ok(rendered)
+}
+
+fn reference_key(reference: &RunReference) -> (PathBuf, RunReferenceKind, Option<LineRange>) {
+    (
+        reference.path().to_path_buf(),
+        reference.kind(),
+        reference.line_range(),
+    )
+}
+
+fn resolve_reference(root: &Path, reference: &RunReference, char_budget: usize) -> Result<String> {
+    let path = root.join(reference.path());
+    let Ok(canonical_path) = fs::canonicalize(&path) else {
+        return Ok(reference_error(reference, "path does not exist"));
+    };
+    if !canonical_path.starts_with(root) {
+        return Ok(reference_error(
+            reference,
+            "path is outside the working directory",
+        ));
+    }
+
+    match reference.kind() {
+        RunReferenceKind::File => render_file_reference(reference, &canonical_path, char_budget),
+        RunReferenceKind::Directory => render_directory_reference(reference, &canonical_path),
+    }
+}
+
+fn reference_error(reference: &RunReference, message: &str) -> String {
+    format!(
+        "<user_reference path=\"{}\">\n{message}\n</user_reference>\n",
+        reference.path().display()
+    )
+}
+
+fn render_file_reference(
+    reference: &RunReference,
+    path: &Path,
+    char_budget: usize,
+) -> Result<String> {
+    let file = File::open(path).map_err(|error| {
+        CerseiError::Io(io_error(
+            error.kind(),
+            format!("failed to open reference {}: {error}", path.display()),
+        ))
+    })?;
+    let mut reader = BufReader::new(file);
+    let line_range = reference.line_range();
+    let start_line = line_range.map_or(1, LineRange::start);
+    let end_line = line_range.map_or(usize::MAX, LineRange::end);
+    let mut current_line = 0usize;
+    let mut rendered_body = String::new();
+    let mut lines_rendered = 0usize;
+    let mut truncated = false;
+    let mut line = String::new();
+    let body_budget = char_budget
+        .saturating_sub(512)
+        .min(MAX_REFERENCE_CHARS.saturating_sub(512));
+
+    loop {
+        line.clear();
+        let read = reader.read_line(&mut line).map_err(|error| {
+            CerseiError::Io(io_error(
+                error.kind(),
+                format!("failed to read reference {}: {error}", path.display()),
+            ))
+        })?;
+        if read == 0 {
+            break;
+        }
+        current_line = current_line.saturating_add(1);
+        if current_line < start_line {
+            continue;
+        }
+        if current_line > end_line {
+            break;
+        }
+        if lines_rendered >= MAX_REFERENCE_LINES {
+            truncated = true;
+            break;
+        }
+
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        let next = format!("{current_line:>4} │ {trimmed}\n");
+        if rendered_body.len().saturating_add(next.len()) > body_budget {
+            truncated = true;
+            break;
+        }
+        rendered_body.push_str(&next);
+        lines_rendered = lines_rendered.saturating_add(1);
+    }
+
+    let mut output = format!(
+        "<user_reference path=\"{}\" type=\"file\"",
+        reference.path().display()
+    );
+    if let Some(range) = line_range {
+        let _ = write!(output, " lines=\"{}-{}\"", range.start(), range.end());
+    }
+    output.push_str(">\n");
+    output.push_str(&rendered_body);
+    if truncated {
+        let _ = writeln!(
+            output,
+            "[truncated: use Read with file_path=\"{}\" and a narrower offset/limit if more content is needed]",
+            reference.path().display()
+        );
+    }
+    output.push_str("</user_reference>\n");
+    Ok(output)
+}
+
+fn render_directory_reference(reference: &RunReference, path: &Path) -> Result<String> {
+    let mut entries = Vec::new();
+    let mut truncated = false;
+    collect_directory_entries(
+        path,
+        reference.path(),
+        0,
+        &mut entries,
+        &mut truncated,
+        true,
+    )?;
+
+    let mut output = format!(
+        "<user_reference path=\"{}\" type=\"directory\" format=\"repo-relative-tree\" max_depth=\"{}\" entries_shown=\"{}\" truncated=\"{}\">\n",
+        reference.path().display(),
+        MAX_DIRECTORY_DEPTH,
+        entries.len(),
+        truncated
+    );
+    output.push_str(
+        "contract: compact directory map for orientation. Omitted paths are expected; do not inspect more only because this map is truncated.\n",
+    );
+    output.push_str("tree:\n");
+    for entry in entries {
+        output.push_str(&entry);
+        output.push('\n');
+    }
+    if truncated {
+        output.push_str(
+            "[truncated: omitted additional paths to keep context small; do not inspect more just because of this line]\n",
+        );
+    }
+    output.push_str("</user_reference>\n");
+    Ok(output)
+}
+
+struct DirectoryEntry {
+    name: String,
+    path: PathBuf,
+    is_dir: bool,
+}
+
+fn collect_directory_entries(
+    path: &Path,
+    display_prefix: &Path,
+    depth: usize,
+    entries: &mut Vec<String>,
+    truncated: &mut bool,
+    require_read: bool,
+) -> Result<()> {
+    let children = match read_directory_entries(path) {
+        Ok(children) => children,
+        Err(error) if require_read => return Err(error),
+        Err(_) => return Ok(()),
+    };
+
+    for child in children {
+        if entries.len() >= MAX_DIRECTORY_ENTRIES {
+            *truncated = true;
+            break;
+        }
+
+        let child_display_path = join_display_path(display_prefix, &child.name);
+        entries.push(format_directory_entry(&child_display_path, child.is_dir));
+
+        if child.is_dir && depth + 1 < MAX_DIRECTORY_DEPTH {
+            collect_directory_entries(
+                &child.path,
+                &child_display_path,
+                depth + 1,
+                entries,
+                truncated,
+                false,
+            )?;
+        }
+        if *truncated {
+            break;
+        }
+    }
+
+    Ok(())
+}
+
+fn read_directory_entries(path: &Path) -> Result<Vec<DirectoryEntry>> {
+    let mut entries = fs::read_dir(path)
+        .map_err(|error| {
+            CerseiError::Io(io_error(
+                error.kind(),
+                format!(
+                    "failed to list reference directory {}: {error}",
+                    path.display()
+                ),
+            ))
+        })?
+        .filter_map(std::result::Result::ok)
+        .map(|entry| {
+            let is_dir = match entry.file_type() {
+                Ok(file_type) => file_type.is_dir(),
+                Err(_) => false,
+            };
+            DirectoryEntry {
+                name: entry.file_name().to_string_lossy().into_owned(),
+                path: entry.path(),
+                is_dir,
+            }
+        })
+        .collect::<Vec<_>>();
+    entries.sort_by(|left, right| match (left.is_dir, right.is_dir) {
+        (true, false) => std::cmp::Ordering::Less,
+        (false, true) => std::cmp::Ordering::Greater,
+        _ => left.name.cmp(&right.name),
+    });
+    Ok(entries)
+}
+
+fn format_directory_entry(path: &Path, is_dir: bool) -> String {
+    let mut rendered = path.to_string_lossy().replace('\\', "/");
+    if is_dir {
+        rendered.push('/');
+    }
+    rendered
+}
+
+fn join_display_path(prefix: &Path, name: &str) -> PathBuf {
+    if prefix.as_os_str().is_empty() || prefix == Path::new(".") {
+        PathBuf::from(name)
+    } else {
+        prefix.join(name)
+    }
+}
+
+fn io_error(kind: io::ErrorKind, message: String) -> io::Error {
+    io::Error::new(kind, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+
+    use tempfile::tempdir;
+
+    use super::*;
+
+    #[test]
+    fn reference_context_is_hidden_from_display_text() {
+        let temp = tempdir().expect("temp dir");
+        let path = temp.path().join("sample.txt");
+        fs::write(&path, "hello\nworld\n").expect("write sample");
+        let input = RunInput::new("@sample.txt whats in this file?").with_reference(
+            RunReference::new("@sample.txt", "sample.txt", RunReferenceKind::File),
+        );
+
+        let context = resolve_references(temp.path(), input.references()).expect("context");
+        let message = Message::user_blocks(vec![
+            ContentBlock::Text {
+                text: input.visible_text().to_string(),
+            },
+            ContentBlock::ModelContext { text: context },
+        ]);
+
+        assert_eq!(message.display_text(), "@sample.txt whats in this file?");
+        assert!(message.model_text().contains("hello"));
+    }
+
+    #[test]
+    fn file_reference_respects_line_range() {
+        let temp = tempdir().expect("temp dir");
+        fs::write(temp.path().join("sample.txt"), "one\ntwo\nthree\n").expect("write sample");
+        let reference = RunReference::new("@sample.txt#2-3", "sample.txt", RunReferenceKind::File)
+            .with_line_range(LineRange::new(2, 3));
+
+        let context = resolve_references(temp.path(), &[reference]).expect("context");
+
+        assert!(!context.contains("one"));
+        assert!(context.contains("two"));
+        assert!(context.contains("three"));
+    }
+
+    #[test]
+    fn file_reference_is_capped() {
+        let temp = tempdir().expect("temp dir");
+        let mut file = File::create(temp.path().join("large.txt")).expect("create file");
+        for _ in 0..10_000 {
+            writeln!(file, "{}", "x".repeat(120)).expect("write line");
+        }
+        let reference = RunReference::new("@large.txt", "large.txt", RunReferenceKind::File);
+
+        let context = resolve_references(temp.path(), &[reference]).expect("context");
+
+        assert!(context.len() <= MAX_REFERENCE_CHARS);
+        assert!(context.contains("[truncated:"));
+    }
+
+    #[test]
+    fn directory_reference_is_recursive_repo_relative_map() {
+        let temp = tempdir().expect("temp dir");
+        fs::create_dir_all(temp.path().join("docs/content/docs/nested")).expect("create dirs");
+        fs::write(temp.path().join("docs/README.md"), "readme").expect("write readme");
+        fs::write(
+            temp.path().join("docs/content/docs/api-types.mdx"),
+            "api types",
+        )
+        .expect("write api types");
+        fs::write(
+            temp.path().join("docs/content/docs/nested/deeper.md"),
+            "deep",
+        )
+        .expect("write deep file");
+        let reference = RunReference::new("@docs/", "docs", RunReferenceKind::Directory);
+
+        let context = resolve_references(temp.path(), &[reference]).expect("context");
+
+        assert!(context.contains("format=\"repo-relative-tree\""));
+        assert!(context.contains("contract: compact directory map"));
+        assert!(context.contains("docs/content/"));
+        assert!(context.contains("docs/content/docs/"));
+        assert!(context.contains("docs/content/docs/api-types.mdx"));
+        assert!(context.contains("docs/README.md"));
+        assert!(!context.contains("deeper.md"));
+        assert!(!context.contains("use Glob/Search"));
+    }
+
+    #[test]
+    fn directory_reference_truncation_is_not_exploration_instruction() {
+        let temp = tempdir().expect("temp dir");
+        let dir = temp.path().join("many");
+        fs::create_dir(&dir).expect("create dir");
+        for index in 0..MAX_DIRECTORY_ENTRIES + 1 {
+            fs::write(dir.join(format!("file-{index:03}.txt")), "").expect("write file");
+        }
+        let reference = RunReference::new("@many/", "many", RunReferenceKind::Directory);
+
+        let context = resolve_references(temp.path(), &[reference]).expect("context");
+
+        assert!(context.contains("truncated=\"true\""));
+        assert!(context.contains("do not inspect more just because of this line"));
+        assert!(!context.contains("use Glob/Search"));
+    }
+}

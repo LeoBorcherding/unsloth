@@ -578,7 +578,7 @@ fn title_from_message(message: &Message) -> Option<String> {
         return None;
     }
 
-    let title = message.get_all_text();
+    let title = message.display_text();
     let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
     (!title.is_empty()).then_some(title)
 }
@@ -754,8 +754,8 @@ mod tests {
         let messages = memory.load("session-a").await.unwrap();
 
         assert_eq!(messages.len(), 2);
-        assert_eq!(messages[0].get_all_text(), "root");
-        assert_eq!(messages[1].get_all_text(), "new");
+        assert_eq!(messages[0].display_text(), "root");
+        assert_eq!(messages[1].display_text(), "new");
         let transcript = memory.load_transcript("session-a").await.unwrap();
         assert_eq!(transcript.messages[0].id, "root");
         assert_eq!(transcript.messages[1].id, "old-leaf");
@@ -813,8 +813,8 @@ mod tests {
         let messages = memory.load("session-a").await.unwrap();
 
         assert_eq!(messages.len(), 2);
-        assert_eq!(messages[0].get_all_text(), "root");
-        assert_eq!(messages[1].get_all_text(), "old");
+        assert_eq!(messages[0].display_text(), "root");
+        assert_eq!(messages[1].display_text(), "old");
     }
 
     #[tokio::test]
@@ -843,8 +843,8 @@ mod tests {
         let messages = memory.load("target").await.unwrap();
 
         assert_eq!(messages.len(), 2);
-        assert_eq!(messages[0].get_all_text(), "root");
-        assert_eq!(messages[1].get_all_text(), "old");
+        assert_eq!(messages[0].display_text(), "root");
+        assert_eq!(messages[1].display_text(), "old");
     }
 
     #[tokio::test]
@@ -869,7 +869,7 @@ mod tests {
         assert!(error.to_string().contains("already exists"));
         let messages = memory.load("target").await.unwrap();
         assert_eq!(messages.len(), 1);
-        assert_eq!(messages[0].get_all_text(), "existing");
+        assert_eq!(messages[0].display_text(), "existing");
     }
 
     #[tokio::test]
@@ -1002,7 +1002,7 @@ mod tests {
         let messages = memory.load("session-a").await.unwrap();
 
         assert_eq!(messages.len(), 1);
-        assert_eq!(messages[0].get_all_text(), "new root");
+        assert_eq!(messages[0].display_text(), "new root");
     }
 
     #[tokio::test]

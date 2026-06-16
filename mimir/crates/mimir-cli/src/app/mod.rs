@@ -15,6 +15,7 @@ mod ui_action;
 use crate::app::events::{AppEvent, Event, EventHandler};
 use crate::app::plan_watcher::PlanArtifactWatcher;
 use crate::codebase::CodebaseStatus;
+use crate::file_reference::FileReferenceSearchSession;
 use crate::llm::connection::Connection;
 use crate::observability::AgentTraceRecorder;
 use crate::plan::PlanStore;
@@ -42,6 +43,7 @@ pub struct App {
     connected_provider: Option<Connection>,
     provider_api_keys: HashMap<String, String>,
     codebase_status: CodebaseStatus,
+    file_reference_search: Option<FileReferenceSearchSession>,
     trace_recorder: Option<AgentTraceRecorder>,
     pub events: EventHandler,
     next_login_request_id: u64,
@@ -61,6 +63,7 @@ impl App {
             connected_provider: None,
             provider_api_keys: HashMap::new(),
             codebase_status: CodebaseStatus::default(),
+            file_reference_search: None,
             trace_recorder: None,
             events: EventHandler::new(),
             next_login_request_id: 1,
@@ -81,6 +84,7 @@ impl App {
             connected_provider: None,
             provider_api_keys: HashMap::new(),
             codebase_status: CodebaseStatus::default(),
+            file_reference_search: None,
             trace_recorder: None,
             events,
             next_login_request_id: 1,
@@ -100,6 +104,7 @@ impl App {
             connected_provider: None,
             provider_api_keys: HashMap::new(),
             codebase_status: CodebaseStatus::default(),
+            file_reference_search: None,
             trace_recorder: None,
             events,
             next_login_request_id: 1,
@@ -224,7 +229,7 @@ impl App {
         match app_event {
             AppEvent::SubmitInput(prompt) => {
                 self.disarm_quit();
-                self.submit_prompt(&prompt);
+                self.submit_prompt(prompt);
             }
             AppEvent::PermissionRequested {
                 request,
@@ -273,6 +278,12 @@ impl App {
         if self.cursor_blink_ticks >= CURSOR_BLINK_TICKS {
             self.cursor_blink_ticks = 0;
             self.state.toggle_cursor();
+        }
+        if let Some(search) = &self.file_reference_search
+            && let Some(snapshot) = search.drain_latest()
+        {
+            self.state.file_references.update_snapshot(snapshot);
+            self.state.request_redraw();
         }
     }
 }

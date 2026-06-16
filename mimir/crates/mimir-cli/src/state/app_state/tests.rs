@@ -6,8 +6,8 @@ use cersei::types::ToolResultContent;
 
 use super::AppState;
 use crate::state::{
-    ToolCall, ToolFinishedUpdate, ToolStartedUpdate, ToolStatus, TranscriptExpansion, TurnPart,
-    TurnRole,
+    SubmittedPrompt, ToolCall, ToolFinishedUpdate, ToolStartedUpdate, ToolStatus,
+    TranscriptExpansion, TurnPart, TurnRole,
 };
 
 fn tool_part(part: &TurnPart) -> &ToolCall {
@@ -181,7 +181,10 @@ fn submit_input_trims_and_records_history() {
 
     let submitted = state.submit_input();
 
-    assert_eq!(submitted.as_deref(), Some("hello agent"));
+    assert_eq!(
+        submitted.as_ref().map(SubmittedPrompt::text),
+        Some("hello agent")
+    );
     assert!(state.input_is_empty());
     assert_eq!(state.prompt.history(), ["hello agent"]);
 }

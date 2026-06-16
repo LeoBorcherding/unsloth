@@ -55,6 +55,10 @@ fn submitted_plan_details(name: &str) -> serde_json::Value {
     })
 }
 
+fn prompt_submission(text: &str) -> crate::state::SubmittedPrompt {
+    crate::state::SubmittedPrompt::new(text.to_string(), Vec::new())
+}
+
 fn permission_request() -> PermissionRequest {
     PermissionRequest {
         id: "call-1".to_string(),
@@ -292,7 +296,7 @@ async fn enter_submits_buffered_input() {
         .unwrap();
 
     match app.events.next().await.unwrap() {
-        Event::App(AppEvent::SubmitInput(prompt)) => assert_eq!(prompt, "hello agent"),
+        Event::App(AppEvent::SubmitInput(prompt)) => assert_eq!(prompt.text(), "hello agent"),
         event => panic!("expected submit app event, got {event:?}"),
     }
 }
@@ -431,7 +435,7 @@ async fn shift_tab_toggles_chat_and_plan_modes() {
 fn slash_plan_toggles_plan_mode() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
 
-    app.submit_prompt("/plan");
+    app.submit_prompt(prompt_submission("/plan"));
 
     assert_eq!(app.state.input_mode(), crate::state::InputMode::Plan);
     assert!(!app.state.plan.is_view_open());
@@ -1136,7 +1140,7 @@ fn mouse_click_selects_visible_plan_tab() {
 fn slash_plan_with_prompt_enters_plan_mode_and_submits_seed() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
 
-    app.submit_prompt("/plan add shell context");
+    app.submit_prompt(prompt_submission("/plan add shell context"));
 
     assert_eq!(app.state.input_mode(), crate::state::InputMode::Plan);
     assert!(matches!(
@@ -1160,8 +1164,8 @@ fn slash_plan_with_prompt_enters_plan_mode_and_submits_seed() {
 fn plan_prompt_without_agent_does_not_mark_submit_pending() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
 
-    app.submit_prompt("/plan");
-    app.submit_prompt("add typed plan review");
+    app.submit_prompt(prompt_submission("/plan"));
+    app.submit_prompt(prompt_submission("add typed plan review"));
 
     assert!(matches!(
         app.state.plan.protocol_state(),
@@ -1207,6 +1211,40 @@ async fn bash_mode_returns_to_previous_plan_mode() {
         .unwrap();
 
     assert_eq!(app.state.input_mode(), crate::state::InputMode::Plan);
+}
+
+#[tokio::test]
+async fn empty_escape_or_backspace_exits_bash_and_plan_modes() {
+    for key in [KeyCode::Esc, KeyCode::Backspace] {
+        let mut app = App::new_with_events(EventHandler::new_for_test());
+
+        app.handle_key_events(KeyEvent::new(KeyCode::Char('!'), KeyModifiers::NONE))
+            .await
+            .unwrap();
+        app.handle_key_events(KeyEvent::new(key, KeyModifiers::NONE))
+            .await
+            .unwrap();
+
+        assert_eq!(app.state.input_mode(), crate::state::InputMode::Chat);
+
+        app.handle_key_events(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT))
+            .await
+            .unwrap();
+        app.handle_key_events(KeyEvent::new(KeyCode::Char('!'), KeyModifiers::NONE))
+            .await
+            .unwrap();
+        app.handle_key_events(KeyEvent::new(key, KeyModifiers::NONE))
+            .await
+            .unwrap();
+
+        assert_eq!(app.state.input_mode(), crate::state::InputMode::Plan);
+
+        app.handle_key_events(KeyEvent::new(key, KeyModifiers::NONE))
+            .await
+            .unwrap();
+
+        assert_eq!(app.state.input_mode(), crate::state::InputMode::Chat);
+    }
 }
 
 #[tokio::test]
@@ -1555,7 +1593,7 @@ async fn large_paste_displays_placeholder_and_submits_full_text() {
         .unwrap();
 
     match app.events.next().await.unwrap() {
-        Event::App(AppEvent::SubmitInput(prompt)) => assert_eq!(prompt, large),
+        Event::App(AppEvent::SubmitInput(prompt)) => assert_eq!(prompt.text(), large),
         event => panic!("expected submit app event, got {event:?}"),
     }
 }

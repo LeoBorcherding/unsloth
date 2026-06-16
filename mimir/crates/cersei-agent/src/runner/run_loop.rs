@@ -1,5 +1,5 @@
 use cersei_provider::CompletionResponse;
-use cersei_types::{CerseiError, Message, Result, StopReason, Usage};
+use cersei_types::{CerseiError, Result, StopReason, Usage};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -19,7 +19,7 @@ use super::{
     history,
     model_hooks::{run_post_model_hooks, run_pre_model_hooks, run_turns_elapsed_hooks},
     output::build_output_and_report,
-    request,
+    reference_context, request,
     stop::{EndTurnContext, StopDecision, StopPolicy, TerminalStopContext},
     tool_output, tool_pipeline,
     tool_state::ToolExecutionState,
@@ -53,11 +53,10 @@ pub async fn run_agent_streaming(
     event_tx: mpsc::Sender<SessionEvent>,
     mut control_rx: mpsc::Receiver<AgentControl>,
 ) -> Result<AgentOutput> {
-    let prompt = input.visible_text().to_string();
     let run_cancel = install_active_run_cancel(agent)?;
     let tool_cancel = combined_cancellation(agent.runtime.cancel_token.clone(), run_cancel.clone());
     let _active_run = ActiveRunGuard { agent };
-    load_context_for_run(agent, &event_tx, &prompt).await?;
+    load_context_for_run(agent, &event_tx, &input).await?;
     let mut state = StreamingRunState::new(agent, &input, tool_cancel);
 
     loop {
@@ -140,12 +139,12 @@ enum TurnAction {
 async fn load_context_for_run(
     agent: &Agent,
     event_tx: &mpsc::Sender<SessionEvent>,
-    prompt: &str,
+    input: &RunInput,
 ) -> Result<()> {
     history::load_session_history(agent, event_tx).await?;
     let mut messages = agent.conversation.messages.lock();
     crate::conversation::normalize_consecutive_assistant_messages(&mut messages);
-    messages.push(Message::user(prompt));
+    messages.push(reference_context::user_message_for_input(agent, input)?);
     Ok(())
 }
 

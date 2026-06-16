@@ -28,6 +28,7 @@ pub(crate) use overlay_input::{OverlayEffect, OverlayInputAction};
 pub(crate) use permission::{PendingPermissionRequest, PermissionApprovalAction, PermissionState};
 pub use plan::{PlanAction, PlanActionChooser, PlanProtocolState, PlanState};
 pub use prompt::PromptEditor;
+pub(crate) use prompt::{ReferenceToken, SubmittedPrompt};
 pub use stats_state::StatsState;
 pub use todo::TodoState;
 pub use transcript_state::{TranscriptExpansion, TranscriptState};

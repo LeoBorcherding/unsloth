@@ -1,17 +1,17 @@
-use crate::state::InputMode;
+use crate::state::{InputMode, SubmittedPrompt};
 
 use super::App;
 
 impl App {
-    pub(super) fn submit_prompt(&mut self, prompt: &str) {
-        if self.handle_inline_command(prompt) {
+    pub(super) fn submit_prompt(&mut self, prompt: SubmittedPrompt) {
+        if self.handle_inline_command(prompt.text()) {
             return;
         }
 
         self.start_agent_prompt(prompt);
     }
 
-    pub(super) fn start_agent_prompt(&mut self, prompt: &str) {
+    pub(super) fn start_agent_prompt(&mut self, prompt: SubmittedPrompt) {
         let input = self.agent_input_for_current_mode(prompt);
         self.start_agent_input(input);
     }
@@ -37,8 +37,8 @@ impl App {
         self.state.begin_stream();
     }
 
-    fn agent_input_for_current_mode(&self, prompt: &str) -> cersei::RunInput {
-        let input = cersei::RunInput::new(prompt);
+    fn agent_input_for_current_mode(&self, prompt: SubmittedPrompt) -> cersei::RunInput {
+        let input = prompt.into_agent_input();
         let Some(plan) = self.state.plan.document() else {
             return input;
         };
@@ -46,7 +46,7 @@ impl App {
             return input;
         }
 
-        cersei::RunInput::plan_refinement(prompt, plan.markdown.as_str())
+        input.with_plan_intent(cersei::PlanRunIntent::refinement(plan.markdown.as_str()))
     }
 
     fn handle_inline_command(&mut self, prompt: &str) -> bool {
@@ -64,7 +64,7 @@ impl App {
         } else {
             self.set_input_mode(InputMode::Plan);
             self.state.plan.begin_planning();
-            self.start_agent_prompt(plan_prompt);
+            self.start_agent_prompt(SubmittedPrompt::new(plan_prompt.to_string(), Vec::new()));
         }
         true
     }

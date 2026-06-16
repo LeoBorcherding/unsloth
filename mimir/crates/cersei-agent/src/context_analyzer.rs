@@ -144,7 +144,7 @@ fn estimate_tool_result_tokens(content: &ToolResultContent) -> u64 {
 
 fn estimate_content_block_tokens(block: &ContentBlock) -> u64 {
     match block {
-        ContentBlock::Text { text } => estimate_tokens(text),
+        ContentBlock::Text { text } | ContentBlock::ModelContext { text } => estimate_tokens(text),
         ContentBlock::ToolCall { arguments, .. } => {
             estimate_tokens(&serde_json::to_string(arguments).unwrap_or_default())
         }

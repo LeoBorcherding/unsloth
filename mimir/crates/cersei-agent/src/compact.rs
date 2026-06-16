@@ -96,7 +96,7 @@ pub fn estimate_tokens(text: &str) -> u64 {
 pub fn estimate_messages_tokens(messages: &[Message]) -> u64 {
     messages
         .iter()
-        .map(|m| estimate_tokens(&m.get_all_text()))
+        .map(|m| estimate_tokens(&m.model_text()))
         .sum()
 }
 
@@ -173,7 +173,7 @@ pub fn group_messages_for_compact(messages: &[Message]) -> Vec<MessageGroup> {
         current.push(msg.clone());
         // End group at assistant messages that don't have tool use (end of a "round")
         if msg.role() == Role::Assistant && !msg.has_tool_call() {
-            let token_est = current.iter().map(|m| m.get_all_text().len() / 4).sum();
+            let token_est = current.iter().map(|m| m.model_text().len() / 4).sum();
             let hint = extract_topic_hint(&current);
             groups.push(MessageGroup {
                 messages: std::mem::take(&mut current),
@@ -184,7 +184,7 @@ pub fn group_messages_for_compact(messages: &[Message]) -> Vec<MessageGroup> {
     }
     // Leftover messages
     if !current.is_empty() {
-        let token_est = current.iter().map(|m| m.get_all_text().len() / 4).sum();
+        let token_est = current.iter().map(|m| m.model_text().len() / 4).sum();
         let hint = extract_topic_hint(&current);
         groups.push(MessageGroup {
             messages: current,
@@ -246,7 +246,7 @@ fn trailing_tool_round_start(messages: &[Message]) -> Option<usize> {
 pub fn calculate_messages_to_keep_index(messages: &[Message], token_budget: u64) -> usize {
     let mut total: u64 = 0;
     for (i, msg) in messages.iter().rev().enumerate() {
-        total += estimate_tokens(&msg.get_all_text());
+        total += estimate_tokens(&msg.model_text());
         if total > token_budget {
             return messages.len() - i;
         }
@@ -396,7 +396,7 @@ pub async fn compact_conversation(
                 Role::System => "System",
                 Role::ToolResult => "ToolResult",
             };
-            format!("{}: {}", role, m.get_all_text())
+            format!("{}: {}", role, m.model_text())
         })
         .collect::<Vec<_>>()
         .join("\n\n");
@@ -426,7 +426,7 @@ pub async fn compact_conversation(
         accumulator.process_event(event);
     }
     let response = accumulator.into_response()?;
-    let summary_text = response.message.get_all_text();
+    let summary_text = response.message.display_text();
     let formatted_summary = format_compact_summary(&summary_text);
 
     // Build compacted messages: summary + recent

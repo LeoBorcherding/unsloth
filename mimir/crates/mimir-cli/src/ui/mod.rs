@@ -1,5 +1,7 @@
+mod file_reference;
 mod highlight;
 mod hyperlink;
+mod inline_menu;
 mod layout;
 mod markdown;
 mod overlays;
@@ -23,6 +25,7 @@ use ratatui::{
 
 use crate::app::App;
 
+use self::file_reference::render_file_reference_picker;
 use self::layout::{PROMPT_HEIGHT, STATUS_HEIGHT, inset_x};
 use self::overlays::render_overlay;
 use self::plan_view::{
@@ -129,6 +132,12 @@ fn render_app(app: &App, prepared: &PreparedAppFrame, buf: &mut Buffer) {
             render_optional_working_status(app, prepared.areas.working_status, buf);
             render_prompt_area(app, prepared.areas.input, buf);
             render_status_area(app, prepared.areas.status, buf);
+            render_file_reference_picker(
+                &app.state.file_references,
+                prepared.areas.root,
+                prepared.areas.input,
+                buf,
+            );
             render_overlay(
                 &app.state.view.overlay,
                 prepared.areas.root,
@@ -174,19 +183,16 @@ fn prepare_app_view_readonly(
 }
 
 fn render_app_parts(app: &App, messages: Vec<Line<'static>>, areas: AppAreas, buf: &mut Buffer) {
-    if should_render_startup_splash(app, &messages, areas) {
-        splash::render_startup_splash(areas.messages, app.footer_cwd(), buf);
-    } else {
-        Paragraph::new(messages)
-            .style(Style::default().fg(TEXT).bg(APP_BG))
-            .render(areas.messages, buf);
-        hyperlink::linkify_visible_urls(buf, areas.messages);
-    }
+    Paragraph::new(messages)
+        .style(Style::default().fg(TEXT).bg(APP_BG))
+        .render(areas.messages, buf);
+    hyperlink::linkify_visible_urls(buf, areas.messages);
 
     render_optional_todos(app, areas.todos, buf);
     render_optional_working_status(app, areas.working_status, buf);
     render_prompt_area(app, areas.input, buf);
     render_status_area(app, areas.status, buf);
+    render_file_reference_picker(&app.state.file_references, areas.root, areas.input, buf);
     render_overlay(
         &app.state.view.overlay,
         areas.root,
@@ -194,14 +200,6 @@ fn render_app_parts(app: &App, messages: Vec<Line<'static>>, areas: AppAreas, bu
         app.state.view.cursor_visible,
         buf,
     );
-}
-
-fn should_render_startup_splash(app: &App, messages: &[Line<'static>], areas: AppAreas) -> bool {
-    messages.is_empty()
-        && areas.todos.is_none()
-        && !app.state.view.is_streaming
-        && !app.state.transcript.has_live_parts()
-        && !app.state.permissions.has_pending()
 }
 
 fn render_optional_todos(app: &App, area: Option<Rect>, buf: &mut Buffer) {
@@ -393,7 +391,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn render_app_hides_startup_splash_after_transcript_content() {
+    async fn render_app_keeps_startup_splash_before_transcript_content() {
         let mut app = App::new();
         app.state.push_user("hello");
         let mut cache = TranscriptRenderCache::default();
@@ -404,8 +402,17 @@ mod tests {
 
         let text = buffer_text(&buffer);
         assert!(text.contains("hello"));
-        assert!(!text.contains("mimir coding agent"));
-        assert!(!text.contains("/ available commands"));
+        assert!(text.contains("mimir coding agent"));
+        assert!(text.contains("/ available commands"));
+        let commands_row = (0..area.height)
+            .find(|row| row_text(&buffer, area, *row).contains("? show help"))
+            .expect("commands row");
+        let user_row = (0..area.height)
+            .find(|row| row_text(&buffer, area, *row).contains("> hello"))
+            .expect("user row");
+        assert_eq!(user_row, commands_row + 3);
+        assert!(row_is_blank(&buffer, area, commands_row + 1));
+        assert!(row_is_blank(&buffer, area, commands_row + 2));
     }
 
     #[tokio::test]

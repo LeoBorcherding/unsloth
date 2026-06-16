@@ -104,12 +104,12 @@ fn push_user(message: &Message, contents: &mut Vec<serde_json::Value>) {
     let mut parts = Vec::new();
     if let Some(MessageContent::Blocks(blocks)) = message.content() {
         for block in blocks {
-            if let ContentBlock::Text { text } = block {
+            if let ContentBlock::Text { text } | ContentBlock::ModelContext { text } = block {
                 parts.push(serde_json::json!({ "text": text }));
             }
         }
     } else {
-        parts.push(serde_json::json!({ "text": message.get_all_text() }));
+        parts.push(serde_json::json!({ "text": message.model_text() }));
     }
 
     if !parts.is_empty() {
@@ -128,6 +128,9 @@ fn push_assistant(message: &Message, contents: &mut Vec<serde_json::Value>) {
                 ContentBlock::Text { text } => {
                     parts.push(serde_json::json!({ "text": text }));
                 }
+                ContentBlock::ModelContext { text } => {
+                    parts.push(serde_json::json!({ "text": text }));
+                }
                 ContentBlock::ToolCall {
                     name,
                     arguments,
@@ -138,7 +141,7 @@ fn push_assistant(message: &Message, contents: &mut Vec<serde_json::Value>) {
             }
         }
     } else {
-        parts.push(serde_json::json!({ "text": message.get_all_text() }));
+        parts.push(serde_json::json!({ "text": message.model_text() }));
     }
 
     if !parts.is_empty() {

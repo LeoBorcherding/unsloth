@@ -1,5 +1,5 @@
 use crate::session::load_sessions;
-use crate::state::{Overlay, OverlayEffect, OverlayInputAction};
+use crate::state::{Overlay, OverlayEffect, OverlayInputAction, SubmittedPrompt};
 
 use super::super::App;
 
@@ -37,7 +37,7 @@ impl App {
             OverlayEffect::ToggleCodebaseAutoIndex => self.toggle_codebase_auto_index().await,
             OverlayEffect::SubmitPlanPrompt(prompt) => {
                 self.state.view.overlay = Overlay::None;
-                self.submit_prompt(&format!("/plan {prompt}"));
+                self.submit_prompt(SubmittedPrompt::new(format!("/plan {prompt}"), Vec::new()));
             }
             OverlayEffect::TogglePlanMode => {
                 self.state.view.overlay = Overlay::None;

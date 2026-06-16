@@ -24,6 +24,7 @@ pub(super) fn tool_use_blocks(message: &Message) -> Vec<ToolUseBlock> {
             } => Some((id, name, arguments)),
             ContentBlock::Text { .. }
             | ContentBlock::Image { .. }
+            | ContentBlock::ModelContext { .. }
             | ContentBlock::Thinking { .. }
             | ContentBlock::RedactedThinking { .. }
             | ContentBlock::Document { .. }

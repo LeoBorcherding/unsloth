@@ -1,5 +1,7 @@
 use cersei::tools::PermissionPreview;
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
+use std::ops::Range;
 
 use crate::state::{ActiveRequest, BashTranscript, PendingPermissionRequest, ToolCall};
 
@@ -179,9 +181,72 @@ fn user_message_lines(content: &str, width: u16) -> Vec<Line<'static>> {
             } else {
                 Span::raw("  ")
             };
-            prefixed_line(prefix, line)
+            prefixed_line(prefix, style_reference_mentions(line))
         })
         .collect()
+}
+
+fn style_reference_mentions(mut line: Line<'static>) -> Line<'static> {
+    let mut previous = None;
+    let mut spans = Vec::new();
+    for span in line.spans {
+        let text = span.content.into_owned();
+        let ranges = reference_mention_ranges(&text, previous);
+        previous = text.chars().last().or(previous);
+        if ranges.is_empty() {
+            spans.push(Span::styled(text, span.style));
+            continue;
+        }
+
+        let mut cursor = 0;
+        for range in ranges {
+            if cursor < range.start {
+                spans.push(Span::styled(
+                    text[cursor..range.start].to_string(),
+                    span.style,
+                ));
+            }
+            spans.push(Span::styled(
+                text[range.clone()].to_string(),
+                Style::default()
+                    .fg(theme::DIM_CYAN)
+                    .add_modifier(Modifier::ITALIC),
+            ));
+            cursor = range.end;
+        }
+        if cursor < text.len() {
+            spans.push(Span::styled(text[cursor..].to_string(), span.style));
+        }
+    }
+    line.spans = spans;
+    line
+}
+
+fn reference_mention_ranges(text: &str, previous: Option<char>) -> Vec<Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut start = None;
+    let mut previous_char = previous;
+    for (index, character) in text.char_indices() {
+        if let Some(start_index) = start {
+            if character.is_whitespace() {
+                ranges.push(start_index..index);
+                start = None;
+            }
+        } else if character == '@'
+            && previous_char.is_none_or(char::is_whitespace)
+            && text[index + character.len_utf8()..]
+                .chars()
+                .next()
+                .is_some_and(|next| !next.is_whitespace())
+        {
+            start = Some(index);
+        }
+        previous_char = Some(character);
+    }
+    if let Some(start_index) = start {
+        ranges.push(start_index..text.len());
+    }
+    ranges
 }
 
 fn assistant_message_lines(content: &str, width: u16, show_marker: bool) -> Vec<Line<'static>> {
@@ -478,6 +543,27 @@ mod tests {
         assert_eq!(lines[0].style.bg, None);
         assert_eq!(lines[0].spans[0].style.fg, Some(theme::GREEN));
         assert_eq!(lines[0].spans[0].style.bg, None);
+    }
+
+    #[test]
+    fn user_message_styles_file_reference_mentions() {
+        let lines = user_message_lines(
+            "@docs/content/docs/api-types.mdx whats this file is about?",
+            100,
+        );
+
+        let mention = lines[0]
+            .spans
+            .iter()
+            .find(|span| span.content.as_ref() == "@docs/content/docs/api-types.mdx")
+            .expect("reference mention span");
+        assert_eq!(mention.style.fg, Some(theme::DIM_CYAN));
+        assert!(
+            mention
+                .style
+                .add_modifier
+                .contains(ratatui::style::Modifier::ITALIC)
+        );
     }
 
     #[test]

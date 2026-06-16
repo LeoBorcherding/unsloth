@@ -28,8 +28,9 @@ pub use cersei_agent::events::{
 pub use cersei_agent::reporters;
 pub use cersei_agent::system_prompt;
 pub use cersei_agent::{
-    AcceptedPlanContext, Agent, AgentBuilder, AgentOutput, PlanRunIntent,
-    Reporter, RunInput, SessionMode, ToolCallRecord,
+    AcceptedPlanContext, Agent, AgentBuilder, AgentOutput, LineRange,
+    ParseLineRangeError, PlanRunIntent, Reporter, RunInput, RunReference, RunReferenceKind,
+    SessionMode, ToolCallRecord,
 };
 pub use cersei_hooks as hooks;
 pub use cersei_mcp as mcp;

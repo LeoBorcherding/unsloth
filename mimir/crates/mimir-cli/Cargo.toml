@@ -13,9 +13,12 @@ path = "src/main.rs"
 [dependencies]
 cersei = { workspace = true }
 chrono = { workspace = true }
+crossbeam-channel = { workspace = true }
 crossterm = { version = "0.29.0", features = ["event-stream"] }
 futures = { workspace = true }
+ignore = { workspace = true }
 notify = "8"
+nucleo = { workspace = true }
 pulldown-cmark = "0.13"
 ratatui = "0.30.1"
 reqwest = { workspace = true }

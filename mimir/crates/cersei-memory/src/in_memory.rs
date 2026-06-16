@@ -83,7 +83,7 @@ fn title_from_message(message: &Message) -> Option<String> {
         return None;
     }
 
-    let title = message.get_all_text();
+    let title = message.display_text();
     let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
     (!title.is_empty()).then_some(title)
 }

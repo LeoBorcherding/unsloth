@@ -1,11 +1,43 @@
 // Mimir adapted part of the plan handoff text under Apache-2.0. See crates/mimir-cli/NOTICE.
 
+use std::{fmt, path::PathBuf, str::FromStr};
+
 /// Input for one agent run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunInput {
     visible_text: String,
+    references: Vec<RunReference>,
     plan_intent: Option<PlanRunIntent>,
 }
+
+/// A selected prompt reference resolved as model-only context.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunReference {
+    visible_text: String,
+    path: PathBuf,
+    kind: RunReferenceKind,
+    line_range: Option<LineRange>,
+}
+
+/// The filesystem kind selected by a prompt reference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RunReferenceKind {
+    /// A regular file reference.
+    File,
+    /// A directory reference.
+    Directory,
+}
+
+/// A one-based inclusive line range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LineRange {
+    start: usize,
+    end: usize,
+}
+
+/// Error returned when parsing a line range from prompt text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParseLineRangeError;
 
 /// Context for an accepted plan implementation run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,8 +81,23 @@ impl RunInput {
     pub fn new(visible_text: impl Into<String>) -> Self {
         Self {
             visible_text: visible_text.into(),
+            references: Vec::new(),
             plan_intent: None,
         }
+    }
+
+    /// Adds one selected prompt reference to this run.
+    #[must_use]
+    pub fn with_reference(mut self, reference: RunReference) -> Self {
+        self.references.push(reference);
+        self
+    }
+
+    /// Adds selected prompt references to this run.
+    #[must_use]
+    pub fn with_references(mut self, references: impl IntoIterator<Item = RunReference>) -> Self {
+        self.references.extend(references);
+        self
     }
 
     /// Adds a typed plan intent to this run.
@@ -82,12 +129,115 @@ impl RunInput {
         &self.visible_text
     }
 
+    /// Returns the selected prompt references for this run.
+    #[must_use]
+    pub fn references(&self) -> &[RunReference] {
+        &self.references
+    }
+
     /// Returns the plan intent attached to this run.
     #[must_use]
     pub fn plan_intent(&self) -> Option<&PlanRunIntent> {
         self.plan_intent.as_ref()
     }
 }
+
+impl RunReference {
+    /// Creates a selected prompt reference.
+    #[must_use]
+    pub fn new(
+        visible_text: impl Into<String>,
+        path: impl Into<PathBuf>,
+        kind: RunReferenceKind,
+    ) -> Self {
+        Self {
+            visible_text: visible_text.into(),
+            path: path.into(),
+            kind,
+            line_range: None,
+        }
+    }
+
+    /// Adds a one-based inclusive line range.
+    #[must_use]
+    pub fn with_line_range(mut self, line_range: LineRange) -> Self {
+        self.line_range = Some(line_range);
+        self
+    }
+
+    /// Returns the user-visible token that selected this reference.
+    #[must_use]
+    pub fn visible_text(&self) -> &str {
+        &self.visible_text
+    }
+
+    /// Returns the referenced path.
+    #[must_use]
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+
+    /// Returns the referenced filesystem kind.
+    #[must_use]
+    pub const fn kind(&self) -> RunReferenceKind {
+        self.kind
+    }
+
+    /// Returns the selected line range, when present.
+    #[must_use]
+    pub const fn line_range(&self) -> Option<LineRange> {
+        self.line_range
+    }
+}
+
+impl LineRange {
+    /// Creates a one-based inclusive line range.
+    #[must_use]
+    pub fn new(start: usize, end: usize) -> Self {
+        let start = start.max(1);
+        let end = end.max(start);
+        Self { start, end }
+    }
+
+    /// Returns the first selected line.
+    #[must_use]
+    pub const fn start(self) -> usize {
+        self.start
+    }
+
+    /// Returns the last selected line.
+    #[must_use]
+    pub const fn end(self) -> usize {
+        self.end
+    }
+}
+
+impl FromStr for LineRange {
+    type Err = ParseLineRangeError;
+
+    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
+        if value.is_empty() {
+            return Err(ParseLineRangeError);
+        }
+
+        if let Some((start, end)) = value.split_once('-') {
+            let start = start.parse().map_err(|_| ParseLineRangeError)?;
+            let end = end.parse().map_err(|_| ParseLineRangeError)?;
+            return Ok(Self::new(start, end));
+        }
+
+        let line = value.parse().map_err(|_| ParseLineRangeError)?;
+        Ok(Self::new(line, line))
+    }
+}
+
+impl fmt::Display for ParseLineRangeError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("invalid line range")
+    }
+}
+
+impl std::error::Error for ParseLineRangeError {}
 
 impl PlanRunIntent {
     /// Creates intent for implementing an accepted plan.
@@ -185,6 +335,28 @@ mod tests {
         let input = RunInput::new("explain the diff");
 
         assert_eq!(input.visible_text(), "explain the diff");
+        assert!(input.references().is_empty());
         assert_eq!(input.plan_intent(), None);
+    }
+
+    #[test]
+    fn input_records_selected_references() {
+        let reference = RunReference::new("@src/lib.rs", "src/lib.rs", RunReferenceKind::File)
+            .with_line_range(LineRange::new(3, 9));
+        let input = RunInput::new("inspect @src/lib.rs").with_reference(reference.clone());
+
+        assert_eq!(input.references(), &[reference]);
+        assert_eq!(
+            input.references()[0].line_range(),
+            Some(LineRange::new(3, 9))
+        );
+    }
+
+    #[test]
+    fn line_range_parses_prompt_suffixes() {
+        assert_eq!("7".parse::<LineRange>(), Ok(LineRange::new(7, 7)));
+        assert_eq!("2-8".parse::<LineRange>(), Ok(LineRange::new(2, 8)));
+        assert!("".parse::<LineRange>().is_err());
+        assert!("two".parse::<LineRange>().is_err());
     }
 }

@@ -87,7 +87,7 @@ mod tests {
 
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[1].role(), Role::Assistant);
-        assert_eq!(messages[1].get_all_text(), "first\n\nsecond");
+        assert_eq!(messages[1].display_text(), "first\n\nsecond");
     }
 
     #[test]
@@ -97,7 +97,7 @@ mod tests {
         push_message(&mut messages, Message::assistant(""));
 
         assert_eq!(messages.len(), 2);
-        assert_eq!(messages[1].get_all_text(), "first");
+        assert_eq!(messages[1].display_text(), "first");
     }
 
     #[test]
@@ -113,8 +113,8 @@ mod tests {
         normalize_consecutive_assistant_messages(&mut messages);
 
         assert_eq!(messages.len(), 4);
-        assert_eq!(messages[1].get_all_text(), "first\n\nsecond");
+        assert_eq!(messages[1].display_text(), "first\n\nsecond");
         assert_eq!(messages[2].role(), Role::User);
-        assert_eq!(messages[3].get_all_text(), "third");
+        assert_eq!(messages[3].display_text(), "third");
     }
 }

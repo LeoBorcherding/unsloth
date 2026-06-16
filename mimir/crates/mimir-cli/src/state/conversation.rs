@@ -400,7 +400,7 @@ fn find_tool_matching_mut(
 }
 
 fn push_text_message_turn(turns: &mut Vec<Turn>, role: TurnRole, message: &Message) {
-    let content = message.get_all_text();
+    let content = message.display_text();
     if !content.is_empty() {
         turns.push(Turn::text(role, content));
     }
@@ -424,6 +424,7 @@ fn assistant_parts_from_message(message: &Message) -> Vec<TurnPart> {
                 ToolPresentation::default(),
             ))),
             ContentBlock::Image { .. }
+            | ContentBlock::ModelContext { .. }
             | ContentBlock::RedactedThinking { .. }
             | ContentBlock::Document { .. }
             | ContentBlock::Unknown { .. } => {}
@@ -458,7 +459,7 @@ fn apply_tool_result_message(
     tool.finish(&ToolFinishedUpdate {
         id: tool_result.tool_call_id.clone(),
         name: tool.name.clone(),
-        output: message.get_all_text(),
+        output: message.display_text(),
         status,
         output_profile: ToolOutputProfile::from_details(&tool_result.details),
         presentation: ToolPresentation::from_details(&tool_result.details).unwrap_or_default(),

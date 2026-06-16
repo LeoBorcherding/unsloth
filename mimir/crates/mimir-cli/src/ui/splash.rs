@@ -1,11 +1,8 @@
 use std::{env, path::Path};
 
 use ratatui::{
-    buffer::Buffer,
-    layout::Rect,
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Paragraph, Widget},
 };
 
 use super::theme;
@@ -51,14 +48,12 @@ struct CommandHint {
     description: &'static str,
 }
 
-pub(super) fn render_startup_splash(area: Rect, cwd: &Path, buf: &mut Buffer) {
-    if area.width == 0 || area.height == 0 {
-        return;
-    }
-
-    Paragraph::new(startup_splash_lines(area.height, cwd))
-        .style(Style::default().fg(theme::TEXT).bg(theme::APP_BG))
-        .render(area, buf);
+pub(super) fn startup_splash_transcript_lines(cwd: &Path) -> Vec<Line<'static>> {
+    let height = TOP_GAP_ROWS
+        .saturating_add(banner_row_count())
+        .saturating_add(BANNER_GAP_ROWS)
+        .saturating_add(FULL_ROWS_AFTER_BANNER_GAP);
+    startup_splash_lines(u16::try_from(height).unwrap_or(u16::MAX), cwd)
 }
 
 fn startup_splash_lines(viewport_height: u16, cwd: &Path) -> Vec<Line<'static>> {

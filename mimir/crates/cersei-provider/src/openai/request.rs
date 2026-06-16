@@ -23,7 +23,7 @@ pub(crate) fn build_body(
             Message::User(_) => {
                 api_messages.push(serde_json::json!({
                     "role": "user",
-                    "content": msg.get_all_text(),
+                    "content": msg.model_text(),
                 }));
             }
             Message::Assistant(message) => {
@@ -33,7 +33,7 @@ pub(crate) fn build_body(
                 if tool_calls.is_empty() {
                     let mut assistant_message = serde_json::json!({
                         "role": "assistant",
-                        "content": msg.get_all_text(),
+                        "content": msg.model_text(),
                     });
                     if let Some(reasoning) = reasoning_content.filter(|text| !text.is_empty()) {
                         assistant_message["reasoning_content"] = serde_json::json!(reasoning);
@@ -44,7 +44,7 @@ pub(crate) fn build_body(
                         "role": "assistant",
                         "tool_calls": tool_calls,
                     });
-                    let text = msg.get_all_text();
+                    let text = msg.model_text();
                     if !text.is_empty() {
                         assistant_message["content"] = serde_json::json!(text);
                     }
@@ -57,7 +57,7 @@ pub(crate) fn build_body(
             Message::System(_) => {
                 api_messages.push(serde_json::json!({
                     "role": "system",
-                    "content": msg.get_all_text(),
+                    "content": msg.model_text(),
                 }));
             }
             Message::ToolResult(message) => {
@@ -230,8 +230,12 @@ mod tests {
             "Read src/lib.rs before editing it.\n\nCall Read on `src/lib.rs` before retrying Edit."
         );
         assert_eq!(
-            request.messages[0].get_all_text(),
+            request.messages[0].display_text(),
             "Read src/lib.rs before editing it."
+        );
+        assert_eq!(
+            request.messages[0].model_text(),
+            "Read src/lib.rs before editing it.\n\nCall Read on `src/lib.rs` before retrying Edit."
         );
     }
 }

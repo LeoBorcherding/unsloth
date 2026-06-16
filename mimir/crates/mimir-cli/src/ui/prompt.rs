@@ -15,8 +15,8 @@ use crate::state::{
 use super::{
     layout::{pad_to_width, prompt_layout_with_gutter},
     theme::{
-        ACCENT, APP_BG, HIGHLIGHT_BG, PROMPT_BG, SUBTLE_TEXT, TEXT, cursor_style,
-        input_border_style, prompt_marker_style, prompt_style,
+        ACCENT, APP_BG, HIGHLIGHT_BG, PROMPT_BG, SUBTLE_TEXT, TEXT, bash_prompt_marker_style,
+        cursor_style, input_border_style, prompt_marker_style, prompt_style,
     },
 };
 
@@ -62,12 +62,19 @@ pub(super) fn render_prompt_area(app: &App, area: Rect, buf: &mut Buffer) {
         _ => app.state.prompt.line_count(),
     };
     render_prompt_border(area, buf);
-    let marker = prompt_marker(app.state.input_mode());
+    let input_mode = app.state.input_mode();
+    let marker = prompt_marker(input_mode);
     let gutter_width = PROMPT_BORDER_WIDTH
         .saturating_add(PROMPT_LEFT_PADDING)
         .saturating_add(marker_width(marker));
     let (marker_y, editor_area) = prompt_layout_with_gutter(area, line_count, gutter_width);
-    render_prompt_marker(area, marker_y, marker, buf);
+    render_prompt_marker(
+        area,
+        marker_y,
+        marker,
+        prompt_marker_style_for(input_mode),
+        buf,
+    );
 
     if app.state.view.is_streaming {
         Paragraph::new(Span::styled("Ctrl-C to cancel", prompt_style)).render(editor_area, buf);
@@ -89,7 +96,7 @@ pub(super) fn render_prompt_area(app: &App, area: Rect, buf: &mut Buffer) {
         render_empty_prompt(
             editor_area,
             cursor_visible,
-            prompt_placeholder(app.state.input_mode()),
+            prompt_placeholder(input_mode),
             buf,
         );
         return;
@@ -214,12 +221,18 @@ fn render_prompt_border(area: Rect, buf: &mut Buffer) {
     }
 }
 
-fn render_prompt_marker(area: Rect, marker_y: u16, marker: &'static str, buf: &mut Buffer) {
+fn render_prompt_marker(
+    area: Rect,
+    marker_y: u16,
+    marker: &'static str,
+    style: Style,
+    buf: &mut Buffer,
+) {
     let x = area
         .x
         .saturating_add(PROMPT_BORDER_WIDTH)
         .saturating_add(PROMPT_LEFT_PADDING);
-    Paragraph::new(Span::styled(marker, prompt_marker_style())).render(
+    Paragraph::new(Span::styled(marker, style)).render(
         Rect::new(
             x,
             marker_y,
@@ -230,6 +243,13 @@ fn render_prompt_marker(area: Rect, marker_y: u16, marker: &'static str, buf: &m
         ),
         buf,
     );
+}
+
+fn prompt_marker_style_for(mode: InputMode) -> Style {
+    match mode {
+        InputMode::Bash => bash_prompt_marker_style(),
+        InputMode::Chat | InputMode::Plan => prompt_marker_style(),
+    }
 }
 
 fn render_prompt_editor(editor: &PromptEditor, area: Rect, cursor_visible: bool, buf: &mut Buffer) {
@@ -354,6 +374,19 @@ mod tests {
         assert_eq!(buffer[(1, 1)].symbol(), " ");
         assert_eq!(buffer[(2, 1)].symbol(), ">");
         assert_eq!(buffer[(4, 1)].bg, super::super::theme::ACCENT);
+    }
+
+    #[tokio::test]
+    async fn bash_prompt_marker_uses_orange() {
+        let mut app = App::new();
+        app.state.set_input_mode(InputMode::Bash);
+        let area = Rect::new(0, 0, 40, 3);
+        let mut buffer = Buffer::empty(area);
+
+        render_prompt_area(&app, area, &mut buffer);
+
+        assert_eq!(buffer[(2, 1)].symbol(), "B");
+        assert_eq!(buffer[(2, 1)].fg, super::super::theme::ORANGE);
     }
 
     #[tokio::test]

@@ -19,9 +19,11 @@ pub(crate) use self::cache::TranscriptRenderCache;
 use self::cache::shared_lines;
 use self::cell::TranscriptCell;
 use self::tool::ToolOutputMode;
+use super::splash::startup_splash_transcript_lines;
 
 // A small forward overscan keeps wrapped lines stable when the user scrolls one row.
 const VISIBLE_OVERSCAN_ROWS: usize = 2;
+const STARTUP_SPLASH_MESSAGE_GAP_ROWS: usize = 2;
 
 pub(crate) fn transcript_lines(
     app: &App,
@@ -61,7 +63,7 @@ fn normal_transcript_lines(
         && !app.state.transcript.has_live_parts()
         && !app.state.permissions.has_pending()
     {
-        return committed;
+        return with_startup_splash(app, committed.iter().cloned());
     }
 
     let progressing = cache.progressing_lines(app, width, ToolOutputMode::Preview);
@@ -72,7 +74,20 @@ fn normal_transcript_lines(
         push_blank_if_needed(&mut lines);
         lines.extend(TranscriptCell::PermissionRequest { request }.display_lines(width));
     }
-    shared_lines(lines)
+    with_startup_splash(app, lines)
+}
+
+fn with_startup_splash(
+    app: &App,
+    lines: impl IntoIterator<Item = Line<'static>>,
+) -> Arc<[Line<'static>]> {
+    let mut output = startup_splash_transcript_lines(app.footer_cwd());
+    let lines = lines.into_iter().collect::<Vec<_>>();
+    if !lines.is_empty() {
+        output.extend((0..STARTUP_SPLASH_MESSAGE_GAP_ROWS).map(|_| Line::default()));
+        output.extend(lines);
+    }
+    shared_lines(output)
 }
 
 fn push_blank_if_needed(lines: &mut Vec<Line<'static>>) {

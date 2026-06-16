@@ -55,7 +55,7 @@ pub trait Provider: Send + Sync {
     /// Count tokens for a message list. Returns an estimate if exact counting is unavailable.
     async fn count_tokens(&self, messages: &[Message], _model: &str) -> Result<u64> {
         // Default: rough estimate based on character count
-        let chars: usize = messages.iter().map(|m| m.get_all_text().len()).sum();
+        let chars: usize = messages.iter().map(|m| m.model_text().len()).sum();
         Ok((chars as u64) / 4) // ~4 chars per token
     }
 }

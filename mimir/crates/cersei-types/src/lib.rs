@@ -169,6 +169,9 @@ pub enum ContentBlock {
     Text {
         text: String,
     },
+    ModelContext {
+        text: String,
+    },
     Image {
         source: ImageSource,
     },
@@ -207,6 +210,10 @@ impl Serialize for ContentBlock {
         match self {
             Self::Text { text } => {
                 map.insert("type".into(), Value::String("text".into()));
+                map.insert("text".into(), Value::String(text.clone()));
+            }
+            Self::ModelContext { text } => {
+                map.insert("type".into(), Value::String("modelContext".into()));
                 map.insert("text".into(), Value::String(text.clone()));
             }
             Self::Image { source } => {
@@ -290,6 +297,9 @@ impl<'de> Deserialize<'de> for ContentBlock {
 
         match block_type.as_str() {
             "text" => Ok(Self::Text {
+                text: take_string(&mut map, "text")?,
+            }),
+            "modelContext" => Ok(Self::ModelContext {
                 text: take_string(&mut map, "text")?,
             }),
             "image" => Ok(Self::Image {
@@ -625,16 +635,33 @@ impl Message {
         }
     }
 
-    /// Collect all text content blocks into one concatenated string.
+    /// Collect visible transcript text into one concatenated string.
     #[must_use]
-    pub fn get_all_text(&self) -> String {
+    pub fn display_text(&self) -> String {
         match self {
             Self::ToolResult(message) => message.display_content_text(),
             _ => match self.content() {
                 Some(MessageContent::Text(text)) => text.clone(),
                 Some(MessageContent::Blocks(blocks)) => blocks
                     .iter()
-                    .filter_map(text_block)
+                    .filter_map(display_text_block)
+                    .collect::<Vec<_>>()
+                    .join(""),
+                None => String::new(),
+            },
+        }
+    }
+
+    /// Collect text sent to the model into one concatenated string.
+    #[must_use]
+    pub fn model_text(&self) -> String {
+        match self {
+            Self::ToolResult(message) => message.model_content_text(),
+            _ => match self.content() {
+                Some(MessageContent::Text(text)) => text.clone(),
+                Some(MessageContent::Blocks(blocks)) => blocks
+                    .iter()
+                    .filter_map(model_text_block)
                     .collect::<Vec<_>>()
                     .join(""),
                 None => String::new(),
@@ -677,8 +704,19 @@ impl Message {
 }
 
 fn text_block(block: &ContentBlock) -> Option<&str> {
+    display_text_block(block)
+}
+
+fn display_text_block(block: &ContentBlock) -> Option<&str> {
     match block {
         ContentBlock::Text { text } => Some(text.as_str()),
+        _ => None,
+    }
+}
+
+fn model_text_block(block: &ContentBlock) -> Option<&str> {
+    match block {
+        ContentBlock::Text { text } | ContentBlock::ModelContext { text } => Some(text.as_str()),
         _ => None,
     }
 }
@@ -994,6 +1032,26 @@ mod tests {
         assert_eq!(value["content"][1]["type"], "toolCall");
         assert_eq!(value["content"][1]["arguments"]["command"], "ls");
         assert!(value["content"][1].get("providerData").is_none());
+    }
+
+    #[test]
+    fn model_context_is_model_text_not_display_text() {
+        let message = Message::user_blocks(vec![
+            ContentBlock::Text {
+                text: "@sample.txt whats in this file?".to_string(),
+            },
+            ContentBlock::ModelContext {
+                text: "sample.txt hidden file body".to_string(),
+            },
+        ]);
+
+        assert_eq!(message.display_text(), "@sample.txt whats in this file?");
+        assert!(
+            message
+                .model_text()
+                .contains("@sample.txt whats in this file?")
+        );
+        assert!(message.model_text().contains("sample.txt hidden file body"));
     }
 
     #[test]

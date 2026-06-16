@@ -2,16 +2,16 @@ use ratatui::{
     buffer::{Buffer, CellWidth},
     layout::Rect,
     style::{Color, Modifier, Style},
-    symbols::border,
     text::{Line, Span},
-    widgets::{Block, Borders, Paragraph, Widget},
+    widgets::{Paragraph, Widget},
 };
 
 use crate::commands::{CommandItem, CommandPalette};
 
 use super::super::{
+    inline_menu::inline_menu_block,
     layout::pad_to_width,
-    theme::{ACCENT, MODAL_BG, SUBTLE_TEXT, TEXT, input_border_style},
+    theme::{ACCENT, MODAL_BG, SUBTLE_TEXT, TEXT},
 };
 use super::shell::{
     COMMAND_HEADER_RUNES, DialogLayout, dialog_layout, render_dialog_header, render_inline_editor,
@@ -131,17 +131,6 @@ fn command_menu_rows(command_count: usize, available_rows: u16) -> u16 {
     row_count.min(COMMAND_MENU_MAX_ROWS).min(available_rows)
 }
 
-fn inline_menu_block() -> Block<'static> {
-    Block::default()
-        .borders(Borders::LEFT)
-        .border_set(border::Set {
-            vertical_left: "▌",
-            ..border::PLAIN
-        })
-        .border_style(input_border_style())
-        .style(Style::default().fg(TEXT))
-}
-
 fn command_lines(
     commands: &[CommandItem],
     row_width: u16,
@@ -238,6 +227,7 @@ mod tests {
 
     use super::super::shell::{COMMAND_HEADER_RUNES, test_support::buffer_row};
     use super::*;
+    use crate::ui::theme::input_border_style;
 
     #[test]
     fn command_header_renders_inside_modal() {

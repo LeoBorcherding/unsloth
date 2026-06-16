@@ -260,10 +260,12 @@ fn anthropic_content(content: &MessageContent) -> serde_json::Value {
 
 fn anthropic_content_block(block: &ContentBlock) -> Option<serde_json::Value> {
     match block {
-        ContentBlock::Text { text } => Some(serde_json::json!({
-            "type": "text",
-            "text": text,
-        })),
+        ContentBlock::Text { text } | ContentBlock::ModelContext { text } => {
+            Some(serde_json::json!({
+                "type": "text",
+                "text": text,
+            }))
+        }
         ContentBlock::ToolCall {
             id,
             name,

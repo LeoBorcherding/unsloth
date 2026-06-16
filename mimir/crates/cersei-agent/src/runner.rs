@@ -6,6 +6,7 @@ mod guidance;
 mod history;
 mod model_hooks;
 mod output;
+mod reference_context;
 mod request;
 mod run_loop;
 mod stop;
