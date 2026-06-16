@@ -1,8 +1,8 @@
 use std::path::Path;
 
 use cersei::tools::{
-    FileChangeFile, FileChangeHunk, FileChangeLine, FileChangeLineKind, RetrievalKind,
-    ToolDisplayKind, ToolOutputProfile,
+    FileChangeFile, FileChangeHunk, FileChangeLine, FileChangeLineKind, FileChangeProfile,
+    FileChangeStatus, RetrievalKind, RetrievalProfile, ToolDisplayKind, ToolOutputProfile,
 };
 use ratatui::{
     buffer::CellWidth,
@@ -25,7 +25,8 @@ use super::super::formatting::{
     normalize_tool_output_line, parse_numbered_line, parse_pipe_numbered_line, prefixed_line,
     tool_body_continuation_indent,
 };
-use super::metadata::{file_change_body_summary, file_change_profile, tool_path};
+use super::ToolOutputMode;
+use super::metadata::{file_change_profile, format_count, tool_path};
 use super::presentation::ToolHeading;
 
 const ASSISTANT_CONTINUATION_MARKER: &str = "  ";
@@ -38,6 +39,12 @@ const TOOL_BODY_RESERVED_COLS: u16 = 4;
 const DIFF_GUTTER_MIN_WIDTH: u16 = 56;
 const DIFF_SPLIT_MIN_WIDTH: u16 = 120;
 const DIFF_SPLIT_SEPARATOR: &str = " │ ";
+const SEARCH_PREVIEW_MAX_ROWS: usize = 5;
+
+pub(super) struct SearchResultOutput {
+    pub(super) lines: Vec<Line<'static>>,
+    pub(super) preview_hidden: bool,
+}
 
 pub(super) fn tool_output_lines(
     tool: &ToolCall,
@@ -59,6 +66,172 @@ pub(super) fn tool_output_lines(
         return codebase_output_lines(tool, content, width);
     }
     plain_output_lines(content, width)
+}
+
+pub(super) fn search_result_output_lines(
+    tool: &ToolCall,
+    kind: ToolDisplayKind,
+    output_mode: ToolOutputMode,
+    width: u16,
+) -> Option<SearchResultOutput> {
+    let profile = search_result_profile(tool, kind)?;
+    if profile.anchors.is_empty() {
+        return None;
+    }
+
+    let rows = search_result_rows(profile, kind);
+    if rows.is_empty() {
+        return None;
+    }
+
+    let visible_count = match output_mode {
+        ToolOutputMode::Preview => rows.len().min(SEARCH_PREVIEW_MAX_ROWS),
+        ToolOutputMode::Full => rows.len(),
+    };
+    let total_count = search_result_total(profile, kind, rows.len());
+    let more_count = total_count.saturating_sub(visible_count as u64);
+    let preview_hidden =
+        matches!(output_mode, ToolOutputMode::Preview) && visible_count < rows.len();
+
+    let mut lines = rows
+        .iter()
+        .take(visible_count)
+        .flat_map(|row| styled_body_lines(&search_result_row_line(row), width, Some(0)))
+        .collect::<Vec<_>>();
+
+    if more_count > 0 {
+        lines.extend(styled_body_lines(
+            &Line::from(Span::styled("...", theme::muted_style())),
+            width,
+            Some(0),
+        ));
+        lines.extend(styled_body_lines(
+            &Line::from(Span::styled(
+                search_result_more_label(more_count),
+                theme::muted_style(),
+            )),
+            width,
+            Some(0),
+        ));
+    }
+
+    Some(SearchResultOutput {
+        lines,
+        preview_hidden,
+    })
+}
+
+fn search_result_profile(tool: &ToolCall, kind: ToolDisplayKind) -> Option<&RetrievalProfile> {
+    if !matches!(
+        kind,
+        ToolDisplayKind::FileContentSearch | ToolDisplayKind::FilePathSearch
+    ) {
+        return None;
+    }
+    let ToolOutputProfile::Retrieval(profile) = tool.output_profile.as_ref()? else {
+        return None;
+    };
+    (profile.kind == RetrievalKind::Search).then_some(profile)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SearchResultRow {
+    path: String,
+    start_line: Option<u64>,
+    end_line: Option<u64>,
+}
+
+fn search_result_rows(profile: &RetrievalProfile, kind: ToolDisplayKind) -> Vec<SearchResultRow> {
+    match kind {
+        ToolDisplayKind::FileContentSearch => grouped_content_search_rows(profile),
+        ToolDisplayKind::FilePathSearch => file_path_search_rows(profile),
+        _ => Vec::new(),
+    }
+}
+
+fn grouped_content_search_rows(profile: &RetrievalProfile) -> Vec<SearchResultRow> {
+    let mut rows: Vec<SearchResultRow> = Vec::new();
+    for anchor in &profile.anchors {
+        let Some(path) = search_anchor_path(anchor) else {
+            continue;
+        };
+        if let Some(row) = rows.iter_mut().find(|row| row.path == path) {
+            merge_search_row_range(row, anchor.start_line, anchor.end_line);
+        } else {
+            rows.push(SearchResultRow {
+                path: path.to_string(),
+                start_line: anchor.start_line,
+                end_line: anchor.end_line.or(anchor.start_line),
+            });
+        }
+    }
+    rows
+}
+
+fn file_path_search_rows(profile: &RetrievalProfile) -> Vec<SearchResultRow> {
+    profile
+        .anchors
+        .iter()
+        .filter_map(|anchor| {
+            Some(SearchResultRow {
+                path: search_anchor_path(anchor)?.to_string(),
+                start_line: None,
+                end_line: None,
+            })
+        })
+        .collect()
+}
+
+fn search_anchor_path(anchor: &cersei::tools::RetrievalAnchor) -> Option<&str> {
+    anchor
+        .read_path
+        .as_deref()
+        .or(anchor.label.as_deref())
+        .or(anchor.open_handle.as_deref())
+        .filter(|path| !path.is_empty())
+}
+
+fn merge_search_row_range(row: &mut SearchResultRow, start: Option<u64>, end: Option<u64>) {
+    if let Some(start) = start {
+        row.start_line = Some(row.start_line.map_or(start, |current| current.min(start)));
+    }
+    if let Some(end) = end.or(start) {
+        row.end_line = Some(row.end_line.map_or(end, |current| current.max(end)));
+    }
+}
+
+fn search_result_total(profile: &RetrievalProfile, kind: ToolDisplayKind, row_count: usize) -> u64 {
+    if kind == ToolDisplayKind::FilePathSearch {
+        return profile
+            .total
+            .unwrap_or(row_count as u64)
+            .max(row_count as u64);
+    }
+    row_count as u64
+}
+
+fn search_result_row_line(row: &SearchResultRow) -> Line<'static> {
+    let mut spans = vec![Span::styled(row.path.clone(), theme::body_style())];
+    if let Some(range) = search_result_line_range(row) {
+        spans.push(Span::styled(format!(" [{range}]"), theme::muted_style()));
+    }
+    Line::from(spans)
+}
+
+fn search_result_line_range(row: &SearchResultRow) -> Option<String> {
+    match (row.start_line, row.end_line) {
+        (Some(start), Some(end)) if start != end => Some(format!("{start}—{end}")),
+        (Some(line), _) | (_, Some(line)) => Some(line.to_string()),
+        (None, None) => None,
+    }
+}
+
+fn search_result_more_label(count: u64) -> String {
+    if count == 1 {
+        "1 file more".to_string()
+    } else {
+        format!("{} files more", format_count(count))
+    }
 }
 
 fn read_output_lines(content: &str, path: Option<&str>, width: u16) -> Vec<Line<'static>> {
@@ -142,16 +315,24 @@ fn diff_output_lines(content: &str, lang: Option<&str>, width: u16) -> Vec<Line<
 
 fn file_change_profile_output_lines(tool: &ToolCall, width: u16) -> Option<Vec<Line<'static>>> {
     let profile = file_change_profile(tool)?;
+    Some(file_change_profile_lines(profile, width))
+}
+
+pub(super) fn file_change_profile_lines(
+    profile: &cersei::tools::FileChangeProfile,
+    width: u16,
+) -> Vec<Line<'static>> {
     let multi_file = profile.files.len() > 1;
     let mut rendered = Vec::new();
 
     for file in &profile.files {
         if multi_file {
             rendered.extend(styled_body_lines(
-                &Line::from(Span::styled(
-                    file_change_body_summary(file),
+                &file_change_summary_line(
+                    file,
+                    FileChangeStatusDisplay::Always,
                     theme::muted_style(),
-                )),
+                ),
                 width,
                 Some(0),
             ));
@@ -159,7 +340,98 @@ fn file_change_profile_output_lines(tool: &ToolCall, width: u16) -> Option<Vec<L
         rendered.extend(file_change_file_output_lines(file, width));
     }
 
-    Some(rendered)
+    rendered
+}
+
+pub(super) fn file_change_lead_lines(
+    profile: &FileChangeProfile,
+    width: u16,
+) -> Option<Vec<Line<'static>>> {
+    let lead = file_change_lead_line(profile)?;
+    Some(styled_tool_lead_line(&lead, width, Some(0)))
+}
+
+fn file_change_lead_line(profile: &FileChangeProfile) -> Option<Line<'static>> {
+    match profile.files.as_slice() {
+        [] => None,
+        [file] => Some(file_change_summary_line(
+            file,
+            FileChangeStatusDisplay::CreatedDeletedOnly,
+            theme::body_style(),
+        )),
+        files => {
+            let additions: u64 = files.iter().map(|file| file.additions).sum();
+            let deletions: u64 = files.iter().map(|file| file.deletions).sum();
+            let mut spans = vec![Span::styled(
+                format!("{} files", files.len()),
+                theme::body_style(),
+            )];
+            push_separator(&mut spans, theme::body_style());
+            push_change_stats(&mut spans, additions, deletions);
+            Some(Line::from(spans))
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum FileChangeStatusDisplay {
+    Always,
+    CreatedDeletedOnly,
+}
+
+fn file_change_summary_line(
+    file: &FileChangeFile,
+    status_display: FileChangeStatusDisplay,
+    base_style: Style,
+) -> Line<'static> {
+    let mut spans = vec![Span::styled(file.path.clone(), base_style)];
+    if let Some(status) = file_change_status_label(file.status, status_display) {
+        push_separator(&mut spans, base_style);
+        spans.push(Span::styled(status, base_style));
+    }
+    push_separator(&mut spans, base_style);
+    push_change_stats(&mut spans, file.additions, file.deletions);
+    if let Some(replacements) = file.replacements {
+        push_separator(&mut spans, base_style);
+        spans.push(Span::styled(replacement_label(replacements), base_style));
+    }
+    Line::from(spans)
+}
+
+fn file_change_status_label(
+    status: FileChangeStatus,
+    display: FileChangeStatusDisplay,
+) -> Option<&'static str> {
+    match (status, display) {
+        (FileChangeStatus::Created, _) => Some("created"),
+        (FileChangeStatus::Updated, FileChangeStatusDisplay::Always) => Some("updated"),
+        (FileChangeStatus::Updated, FileChangeStatusDisplay::CreatedDeletedOnly) => None,
+        (FileChangeStatus::Deleted, _) => Some("deleted"),
+    }
+}
+
+fn push_separator(spans: &mut Vec<Span<'static>>, style: Style) {
+    spans.push(Span::styled(" · ", style));
+}
+
+fn push_change_stats(spans: &mut Vec<Span<'static>>, additions: u64, deletions: u64) {
+    spans.push(Span::styled(
+        format!("+{}", format_count(additions)),
+        Style::default().fg(theme::GREEN),
+    ));
+    spans.push(Span::styled(" ", theme::body_style()));
+    spans.push(Span::styled(
+        format!("-{}", format_count(deletions)),
+        Style::default().fg(theme::RED),
+    ));
+}
+
+fn replacement_label(replacements: u64) -> String {
+    if replacements == 1 {
+        "1 replacement".to_string()
+    } else {
+        format!("{} replacements", format_count(replacements))
+    }
 }
 
 fn file_change_file_output_lines(file: &FileChangeFile, width: u16) -> Vec<Line<'static>> {
@@ -311,7 +583,7 @@ fn split_diff_output_lines(
     width: u16,
 ) -> Option<Vec<Line<'static>>> {
     let layout = SplitDiffLayout::new(gutter_width, width)?;
-    let mut rendered = vec![split_diff_header_line(layout)];
+    let mut rendered = Vec::new();
     let mut index = 0usize;
     while index < lines.len() {
         match lines[index].kind {
@@ -358,24 +630,6 @@ fn split_diff_output_lines(
         }
     }
     Some(rendered)
-}
-
-fn split_diff_header_line(layout: SplitDiffLayout) -> Line<'static> {
-    let meta_width = split_meta_width(layout.line_number_width);
-    Line::from(vec![
-        Span::styled(TOOL_BODY_PREFIX, theme::block_border_style()),
-        Span::styled(" ".repeat(meta_width), theme::muted_style()),
-        Span::styled(
-            pad_or_truncate("old", layout.side_width),
-            theme::muted_style().add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(DIFF_SPLIT_SEPARATOR, theme::block_border_style()),
-        Span::styled(" ".repeat(meta_width), theme::muted_style()),
-        Span::styled(
-            pad_or_truncate("new", layout.side_width),
-            theme::muted_style().add_modifier(Modifier::BOLD),
-        ),
-    ])
 }
 
 fn has_replacement_change(lines: &[DiffRenderLine]) -> bool {
@@ -463,16 +717,14 @@ fn split_diff_meta(line_number: Option<usize>, side: DiffSide, width: usize) -> 
         DiffSide::New => '+',
     };
     if line_number.is_some() {
-        format!("{sign}{number:>width$} │ ")
+        format!("{sign}{number:>width$}  ")
     } else {
-        format!(" {number:>width$} │ ")
+        format!(" {number:>width$}  ")
     }
 }
 
 fn split_meta_width(line_number_width: usize) -> usize {
-    line_number_width
-        .saturating_add(" │ ".chars().count())
-        .saturating_add(1)
+    line_number_width.saturating_add(3)
 }
 
 fn split_diff_meta_style(kind: DiffLineKind) -> Style {
@@ -486,9 +738,13 @@ fn split_diff_meta_style(kind: DiffLineKind) -> Style {
 
 fn split_diff_text(line: &DiffRenderLine) -> String {
     match line.kind {
-        DiffLineKind::Insert => format!("+ {}", line.text.trim_start_matches('+')),
-        DiffLineKind::Delete => format!("- {}", line.text.trim_start_matches('-')),
-        DiffLineKind::Context => format!("  {}", line.text.strip_prefix(' ').unwrap_or(&line.text)),
+        DiffLineKind::Insert => line.text.trim_start_matches('+').to_string(),
+        DiffLineKind::Delete => line.text.trim_start_matches('-').to_string(),
+        DiffLineKind::Context => line
+            .text
+            .strip_prefix(' ')
+            .unwrap_or(&line.text)
+            .to_string(),
         DiffLineKind::Header | DiffLineKind::Hunk | DiffLineKind::Plain => line.text.clone(),
     }
 }
@@ -558,12 +814,28 @@ fn diff_line(
     let mut spans = Vec::new();
     if show_gutter && (line.old_line.is_some() || line.new_line.is_some()) {
         spans.push(Span::styled(
-            diff_gutter(line.old_line, line.new_line, gutter_width),
+            diff_gutter(line, gutter_width),
             diff_gutter_style(line.kind),
         ));
     }
 
     match line.kind {
+        DiffLineKind::Insert | DiffLineKind::Delete if show_gutter => {
+            let content = line.text.get(1..).unwrap_or_default();
+            let style = diff_line_style(line.kind);
+            if let Some(highlighted) = highlighted_single_line(content, lang) {
+                spans.extend(with_diff_background(highlighted, line.kind));
+            } else if !content.is_empty() {
+                spans.push(Span::styled(content.to_string(), style));
+            }
+        }
+        DiffLineKind::Context if show_gutter => {
+            let content = line.text.strip_prefix(' ').unwrap_or(&line.text);
+            spans.push(Span::styled(
+                content.to_string(),
+                diff_line_style(line.kind),
+            ));
+        }
         DiffLineKind::Insert | DiffLineKind::Delete if line.text.len() > 1 => {
             let style = diff_line_style(line.kind);
             let (sign, content) = line.text.split_at(1);
@@ -623,27 +895,27 @@ fn diff_render_continuation_indent(
     show_gutter: bool,
 ) -> usize {
     if show_gutter && (line.old_line.is_some() || line.new_line.is_some()) {
-        return diff_gutter_width(gutter_width).saturating_add(match line.kind {
-            DiffLineKind::Insert | DiffLineKind::Delete | DiffLineKind::Context => 1,
-            DiffLineKind::Header | DiffLineKind::Hunk | DiffLineKind::Plain => 0,
-        });
+        return diff_gutter_width(gutter_width);
     }
 
     diff_continuation_indent(&line.text)
 }
 
-fn diff_gutter(old_line: Option<usize>, new_line: Option<usize>, width: usize) -> String {
-    format!(
-        "{old:>width$} {new:>width$} │ ",
-        old = old_line.map_or_else(String::new, |line| line.to_string()),
-        new = new_line.map_or_else(String::new, |line| line.to_string()),
-    )
+fn diff_gutter(line: &DiffRenderLine, width: usize) -> String {
+    let (sign, number) = match line.kind {
+        DiffLineKind::Insert => ('+', line.new_line),
+        DiffLineKind::Delete => ('-', line.old_line),
+        DiffLineKind::Context => (' ', line.new_line.or(line.old_line)),
+        DiffLineKind::Header | DiffLineKind::Hunk | DiffLineKind::Plain => {
+            (' ', line.new_line.or(line.old_line))
+        }
+    };
+    let number = number.map_or_else(String::new, |line| line.to_string());
+    format!("{sign}{number:>width$}  ")
 }
 
 fn diff_gutter_width(line_number_width: usize) -> usize {
-    line_number_width
-        .saturating_mul(2)
-        .saturating_add("  │ ".chars().count())
+    line_number_width.saturating_add(3)
 }
 
 fn highlighted_single_line(code: &str, lang: Option<&str>) -> Option<Vec<Span<'static>>> {
@@ -736,9 +1008,9 @@ pub(super) fn tool_header_lines(
 }
 
 pub(super) fn tool_lead_lines(content: &str, width: u16) -> Vec<Line<'static>> {
-    let Some(content_width) = usable_content_width(width, TOOL_LEAD_RESERVED_COLS) else {
+    if usable_content_width(width, TOOL_LEAD_RESERVED_COLS).is_none() {
         return Vec::new();
-    };
+    }
 
     let mut lines = Vec::new();
     for source_line in content.lines() {
@@ -749,15 +1021,40 @@ pub(super) fn tool_lead_lines(content: &str, width: u16) -> Vec<Line<'static>> {
         }
 
         let continuation_indent = tool_body_continuation_indent(&normalized);
-        let wrapped = wrap::adaptive_wrap_line(
-            &Line::from(Span::styled(normalized, theme::body_style())),
-            &WrapOptions::new(content_width).subsequent_indent(" ".repeat(continuation_indent)),
-        );
-        for wrapped_line in wrapped {
-            lines.push(prefixed_line(Span::raw(TOOL_LEAD_PREFIX), wrapped_line));
-        }
+        let line = Line::from(Span::styled(normalized, theme::body_style()));
+        lines.extend(styled_tool_lead_line(
+            &line,
+            width,
+            Some(continuation_indent),
+        ));
     }
     lines
+}
+
+fn styled_tool_lead_line(
+    line: &Line<'_>,
+    width: u16,
+    continuation_indent: Option<usize>,
+) -> Vec<Line<'static>> {
+    let Some(content_width) = usable_content_width(width, TOOL_LEAD_RESERVED_COLS) else {
+        return Vec::new();
+    };
+    let indent = continuation_indent.unwrap_or_else(|| {
+        let text = line
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect::<String>();
+        tool_body_continuation_indent(&text)
+    });
+    let wrapped = wrap::adaptive_wrap_line(
+        line,
+        &WrapOptions::new(content_width).subsequent_indent(" ".repeat(indent)),
+    );
+    wrapped
+        .into_iter()
+        .map(|wrapped_line| prefixed_line(Span::raw(TOOL_LEAD_PREFIX), wrapped_line))
+        .collect()
 }
 
 fn styled_body_lines(
@@ -800,7 +1097,7 @@ fn styled_body_lines(
 }
 
 pub(super) fn tool_truncation_line() -> Line<'static> {
-    tool_footer_line("Ctrl+T to see the full transcript")
+    tool_footer_line("ctrl+t to see the full output")
 }
 
 pub(super) fn tool_clipped_line() -> Line<'static> {

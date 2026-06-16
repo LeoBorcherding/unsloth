@@ -11,7 +11,7 @@ use crate::commands::{CommandItem, CommandPalette};
 
 use super::super::{
     layout::pad_to_width,
-    theme::{ACCENT, MODAL_BG, MUTED_TEXT, SUBTLE_TEXT, TEXT},
+    theme::{ACCENT, MODAL_BG, SUBTLE_TEXT, TEXT, input_border_style},
 };
 use super::shell::{
     COMMAND_HEADER_RUNES, DialogLayout, dialog_layout, render_dialog_header, render_inline_editor,
@@ -138,7 +138,7 @@ fn inline_menu_block() -> Block<'static> {
             vertical_left: "▌",
             ..border::PLAIN
         })
-        .border_style(Style::default().fg(MUTED_TEXT))
+        .border_style(input_border_style())
         .style(Style::default().fg(TEXT))
 }
 
@@ -347,7 +347,7 @@ mod tests {
         let menu_y = prompt_area.y.saturating_sub(visible_rows);
         let top_left = &buffer[(prompt_area.x, menu_y)];
         assert_eq!(top_left.symbol(), "▌");
-        assert_eq!(top_left.fg, MUTED_TEXT);
+        assert_eq!(top_left.fg, input_border_style().fg.unwrap_or(Color::Reset));
         assert_eq!(top_left.bg, Color::Reset);
     }
 

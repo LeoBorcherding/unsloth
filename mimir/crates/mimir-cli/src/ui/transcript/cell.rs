@@ -1,3 +1,4 @@
+use cersei::tools::PermissionPreview;
 use ratatui::text::{Line, Span};
 
 use crate::state::{ActiveRequest, BashTranscript, PendingPermissionRequest, ToolCall};
@@ -11,7 +12,7 @@ use super::super::{
     theme,
 };
 use super::formatting::{normalize_tool_output_line, prefixed_line, tool_body_continuation_indent};
-use super::tool::{ToolOutputMode, tool_lines};
+use super::tool::{ToolOutputMode, file_change_preview_lines, tool_lines};
 
 const USER_MARKER: &str = "> ";
 const ASSISTANT_MARKER: &str = "• ";
@@ -89,7 +90,7 @@ fn permission_request_lines(request: &PendingPermissionRequest, width: u16) -> V
     };
 
     let header = Line::from(Span::styled(
-        request.title().to_string(),
+        request.title().clone(),
         theme::tool_name_style(),
     ));
     let mut lines = wrap::adaptive_wrap_line(&header, &WrapOptions::new(content_width))
@@ -108,8 +109,17 @@ fn permission_request_lines(request: &PendingPermissionRequest, width: u16) -> V
     for detail in request.detail_lines() {
         lines.extend(block_body_lines(&detail, width, |_| theme::body_style()));
     }
+    if let Some(preview) = request.preview() {
+        lines.extend(permission_preview_lines(preview, width));
+    }
 
     lines
+}
+
+fn permission_preview_lines(preview: &PermissionPreview, width: u16) -> Vec<Line<'static>> {
+    match preview {
+        PermissionPreview::FileChange(profile) => file_change_preview_lines(profile, width),
+    }
 }
 
 fn active_request_lines(request: &ActiveRequest, width: u16) -> Vec<Line<'static>> {
@@ -331,10 +341,6 @@ fn thinking_header_lines(
     } else {
         THINKING_CLOSED_PREFIX
     };
-    let header = title.map_or_else(
-        || label.to_string(),
-        |title| format!("{label}: {}", normalize_tool_output_line(title)),
-    );
 
     let Some(content_width) = usable_content_width(width, THINKING_RESERVED_COLS) else {
         return vec![Line::from(Span::styled(
@@ -343,10 +349,18 @@ fn thinking_header_lines(
         ))];
     };
 
-    let wrapped = wrap::adaptive_wrap_line(
-        &Line::from(Span::styled(header, theme::thinking_label_style())),
-        &WrapOptions::new(content_width),
-    );
+    let mut header_spans = vec![Span::styled(
+        label.to_string(),
+        theme::thinking_label_style(),
+    )];
+    if let Some(title) = title {
+        header_spans.push(Span::styled(
+            format!(": {}", normalize_tool_output_line(title)),
+            theme::thinking_label_style(),
+        ));
+    }
+    let wrapped =
+        wrap::adaptive_wrap_line(&Line::from(header_spans), &WrapOptions::new(content_width));
     wrapped
         .into_iter()
         .enumerate()
@@ -532,19 +546,76 @@ After"#;
         assert_eq!(rendered, ["+ Thinking"]);
         assert!(!rendered.iter().any(|line| line.contains("checking")));
         assert!(!rendered.iter().any(|line| line.contains("then editing")));
-        assert_eq!(lines[0].spans[0].style.fg, Some(theme::DIM_BLUE));
-        assert!(
-            lines[0].spans[0]
-                .style
+        assert!(lines[0].spans.iter().any(|span| {
+            span.style
                 .add_modifier
                 .contains(ratatui::style::Modifier::ITALIC)
-        );
+        }));
+    }
+
+    #[test]
+    fn completed_thinking_header_stays_static() {
+        let lines = thinking_lines("checked the plan", 80, ThinkingState::Complete, false);
+        let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+
+        assert_eq!(rendered, ["+ Thought"]);
         assert!(
-            lines[0].spans[0]
-                .style
-                .add_modifier
-                .contains(ratatui::style::Modifier::DIM)
+            lines[0]
+                .spans
+                .iter()
+                .all(|span| span.style.fg == Some(theme::DIM_BLUE))
         );
+    }
+
+    #[test]
+    fn permission_request_renders_file_change_preview() {
+        let profile = cersei::tools::FileChangeProfile::single(
+            cersei::tools::FileChangeFile::from_text_diff(
+                "sample.txt",
+                cersei::tools::FileChangeStatus::Updated,
+                "old\n",
+                "new\n",
+                Some(1),
+                3,
+            ),
+        );
+        let request = cersei::tools::permissions::PermissionRequest {
+            id: "call-1".to_string(),
+            session_id: "session-a".to_string(),
+            permission_scope_id: "scope-a".to_string(),
+            working_dir: std::env::current_dir().unwrap_or_default(),
+            tool_name: "Edit".to_string(),
+            tool_category: cersei::tools::ToolCategory::FileSystem,
+            permission_level: cersei::tools::PermissionLevel::Write,
+            tool_input: serde_json::json!({ "file_path": "sample.txt" }),
+            targets: vec![cersei::tools::permissions::PermissionTarget::path(
+                "sample.txt",
+                cersei::tools::permissions::PathAccess::Write,
+            )],
+            preview: Some(cersei::tools::PermissionPreview::FileChange(profile)),
+            description: "edit file".to_string(),
+        };
+        let (respond_to, _response) = tokio::sync::oneshot::channel();
+        let mut permissions = crate::state::PermissionState::new();
+        permissions.enqueue(request, respond_to);
+
+        let lines = permission_request_lines(
+            permissions
+                .current()
+                .expect("permission request should be pending"),
+            80,
+        );
+        let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+
+        assert!(
+            rendered
+                .iter()
+                .any(|line| line == "? Allow changes in sample.txt")
+        );
+        assert!(rendered.iter().any(|line| line.contains("-1  old")));
+        assert!(rendered.iter().any(|line| line.contains("+1  new")));
+        assert!(!rendered.iter().any(|line| line.contains("Tool:")));
+        assert!(!rendered.iter().any(|line| line.contains("Permission:")));
     }
 
     #[test]

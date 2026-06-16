@@ -1,5 +1,4 @@
 use std::time::Duration;
-use std::{env, path::Path};
 
 use ratatui::{
     buffer::Buffer,
@@ -79,36 +78,11 @@ fn footer_left_spans(app: &App, max_chars: usize) -> Vec<Span<'static>> {
         return Vec::new();
     }
 
-    let cwd = shorten_cwd(app.footer_cwd());
     let model_label = app.footer_model_label();
     let model = model_label.as_deref().map_or("no model", model_tail);
-    let cwd_width = text_width(&cwd);
-    let model_width = text_width(model);
-    let separator_width = 2;
-
-    if cwd_width + separator_width + model_width <= max_chars {
-        return vec![
-            Span::styled(cwd, Style::default().fg(ACCENT)),
-            Span::styled("  ", Style::default().fg(MUTED_TEXT)),
-            Span::styled(model.to_string(), Style::default().fg(MUTED_TEXT)),
-        ];
-    }
-
-    if cwd_width + separator_width < max_chars {
-        let model_max = max_chars.saturating_sub(cwd_width + separator_width);
-        return vec![
-            Span::styled(cwd, Style::default().fg(ACCENT)),
-            Span::styled("  ", Style::default().fg(MUTED_TEXT)),
-            Span::styled(
-                truncate_end(model, model_max),
-                Style::default().fg(MUTED_TEXT),
-            ),
-        ];
-    }
-
     vec![Span::styled(
-        truncate_start(&cwd, max_chars),
-        Style::default().fg(ACCENT),
+        truncate_end(model, max_chars),
+        Style::default().fg(MUTED_TEXT),
     )]
 }
 
@@ -190,19 +164,6 @@ fn compact_decimal(tokens: u64, unit: u64, suffix: &str) -> String {
     }
 }
 
-fn shorten_cwd(path: &Path) -> String {
-    let Some(home) = env::var_os("HOME").map(std::path::PathBuf::from) else {
-        return path.display().to_string();
-    };
-    if path == home {
-        return "~".to_string();
-    }
-    path.strip_prefix(&home).map_or_else(
-        |_| path.display().to_string(),
-        |relative| format!("~/{}", relative.display()),
-    )
-}
-
 fn model_tail(label: &str) -> &str {
     label.rsplit('/').next().unwrap_or(label)
 }
@@ -240,25 +201,6 @@ fn spans_width(spans: &[Span<'_>]) -> usize {
         .sum()
 }
 
-fn truncate_start(text: &str, max_chars: usize) -> String {
-    if text_width(text) <= max_chars {
-        return text.to_string();
-    }
-    if max_chars <= 3 {
-        return ".".repeat(max_chars);
-    }
-    let keep = max_chars.saturating_sub(3);
-    let suffix = text
-        .chars()
-        .rev()
-        .take(keep)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect::<String>();
-    format!("...{suffix}")
-}
-
 fn truncate_end(text: &str, max_chars: usize) -> String {
     if text_width(text) <= max_chars {
         return text.to_string();
@@ -283,7 +225,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn footer_line_renders_cwd_model_and_codebase_chip() {
+    async fn footer_line_renders_model_and_codebase_chip_without_cwd() {
         let app = App::new();
 
         let line = footer_line(&app, 120);
@@ -291,9 +233,11 @@ mod tests {
 
         assert!(text.contains("no model"));
         assert!(text.contains("[Codebase: Off]"));
+        assert!(!text.contains("cersei"));
+        assert!(!text.contains("~/"));
         assert!(!text.contains("ctx 0"));
         assert!(!text.contains("session 0"));
-        assert_eq!(line.spans[0].style.fg, Some(ACCENT));
+        assert_eq!(line.spans[0].style.fg, Some(MUTED_TEXT));
     }
 
     #[tokio::test]
@@ -366,13 +310,7 @@ mod tests {
     }
 
     #[test]
-    fn footer_helpers_shorten_cwd_and_model_tail() {
-        if let Some(home) = std::env::var_os("HOME") {
-            let cwd = Path::new(&home).join("code/cersei");
-            assert_eq!(shorten_cwd(&cwd), "~/code/cersei");
-        } else {
-            assert_eq!(shorten_cwd(Path::new("/tmp/cersei")), "/tmp/cersei");
-        }
+    fn footer_helpers_render_model_tail_and_codebase_chip() {
         assert_eq!(
             model_tail("openrouter/anthropic/claude-sonnet-4.5"),
             "claude-sonnet-4.5"

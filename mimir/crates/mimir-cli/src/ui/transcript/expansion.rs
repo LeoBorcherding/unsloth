@@ -15,7 +15,7 @@ use super::{
 pub(super) fn latest_assistant_transcript_lines(app: &App, width: u16) -> Vec<Line<'static>> {
     let mut lines = transcript_mode_header(
         "Transcript for the latest response",
-        "Showing latest assistant response • ctrl + n show more",
+        "Showing latest assistant response • Ctrl+N show more",
         width,
     );
     lines.push(Line::default());
@@ -49,7 +49,7 @@ pub(super) fn latest_assistant_progressing_lines(
 ) -> Vec<Line<'static>> {
     let mut lines = transcript_mode_header(
         "Transcript for the latest response",
-        "Showing latest assistant response • ctrl + n show more",
+        "Showing latest assistant response • Ctrl+N show more",
         width,
     );
     lines.push(Line::default());

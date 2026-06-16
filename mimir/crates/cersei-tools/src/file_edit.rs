@@ -7,6 +7,10 @@ use serde::Deserialize;
 pub struct FileEditTool;
 
 const FILE_CHANGE_CONTEXT_LINES: usize = 3;
+// Permission prompts should show enough proposed content to recognize the edit
+// without letting a large replacement dominate the live transcript.
+const PROPOSED_PREVIEW_MAX_LINES: usize = 80;
+const PROPOSED_PREVIEW_MAX_CHARS: usize = 4_000;
 
 #[async_trait]
 impl Tool for FileEditTool {
@@ -56,6 +60,37 @@ impl Tool for FileEditTool {
                 )]
             },
         )
+    }
+
+    fn permission_preview(&self, input: &Value, ctx: &ToolContext) -> Option<PermissionPreview> {
+        let input = edit_preview_input(input)?;
+        let path = crate::permissions::resolve_path(input.file_path, &ctx.working_dir);
+        let Ok(before) = std::fs::read_to_string(&path) else {
+            return proposed_content_preview(input.file_path, input.new_string);
+        };
+        let replacements = before.matches(input.old_string).count();
+        if replacements == 0 || (replacements > 1 && !input.replace_all) {
+            return proposed_content_preview(input.file_path, input.new_string);
+        }
+
+        let after = if input.replace_all {
+            before.replace(input.old_string, input.new_string)
+        } else {
+            before.replacen(input.old_string, input.new_string, 1)
+        };
+        let replacements =
+            u64::try_from(if input.replace_all { replacements } else { 1 }).unwrap_or(u64::MAX);
+
+        Some(PermissionPreview::FileChange(FileChangeProfile::single(
+            FileChangeFile::from_text_diff(
+                input.file_path,
+                FileChangeStatus::Updated,
+                &before,
+                &after,
+                Some(replacements),
+                FILE_CHANGE_CONTEXT_LINES,
+            ),
+        )))
     }
 
     fn input_schema(&self) -> Value {
@@ -172,6 +207,62 @@ impl Tool for FileEditTool {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct EditPreviewInput<'a> {
+    file_path: &'a str,
+    old_string: &'a str,
+    new_string: &'a str,
+    replace_all: bool,
+}
+
+fn edit_preview_input(input: &Value) -> Option<EditPreviewInput<'_>> {
+    Some(EditPreviewInput {
+        file_path: input.get("file_path")?.as_str()?,
+        old_string: input.get("old_string")?.as_str()?,
+        new_string: input.get("new_string")?.as_str()?,
+        replace_all: input
+            .get("replace_all")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    })
+}
+
+fn proposed_content_preview(path: &str, content: &str) -> Option<PermissionPreview> {
+    let compact = compact_preview_text(content);
+    (!compact.is_empty()).then(|| {
+        PermissionPreview::FileChange(FileChangeProfile::single(FileChangeFile::from_text_diff(
+            path.to_string(),
+            FileChangeStatus::Updated,
+            "",
+            &compact,
+            None,
+            FILE_CHANGE_CONTEXT_LINES,
+        )))
+    })
+}
+
+fn compact_preview_text(content: &str) -> String {
+    let mut compact = String::new();
+    let mut chars = 0usize;
+    for (line_index, line) in content.lines().enumerate() {
+        if line_index >= PROPOSED_PREVIEW_MAX_LINES || chars >= PROPOSED_PREVIEW_MAX_CHARS {
+            break;
+        }
+        if line_index > 0 {
+            compact.push('\n');
+            chars = chars.saturating_add(1);
+        }
+        for ch in line.chars() {
+            if chars >= PROPOSED_PREVIEW_MAX_CHARS {
+                break;
+            }
+            compact.push(ch);
+            chars = chars.saturating_add(1);
+        }
+    }
+    compact
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -230,6 +321,42 @@ mod tests {
             .files
             .first()
             .expect("changed file should be present");
+        assert_eq!(file.path, "sample.txt");
+        assert_eq!(file.status, FileChangeStatus::Updated);
+        assert_eq!(file.additions, 1);
+        assert_eq!(file.deletions, 1);
+        assert_eq!(file.replacements, Some(1));
+        assert!(
+            file.hunks
+                .iter()
+                .flat_map(|hunk| &hunk.lines)
+                .any(|line| line.kind == FileChangeLineKind::Added && line.content.contains("new"))
+        );
+    }
+
+    #[test]
+    fn edit_permission_preview_uses_current_file_diff() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let path = temp.path().join("sample.txt");
+        std::fs::write(&path, "old\nsame\n").expect("fixture should be written");
+        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
+
+        let preview = FileEditTool
+            .permission_preview(
+                &serde_json::json!({
+                    "file_path": "sample.txt",
+                    "old_string": "old",
+                    "new_string": "new"
+                }),
+                &ctx,
+            )
+            .expect("edit preview should be generated");
+
+        let PermissionPreview::FileChange(profile) = preview;
+        let file = profile
+            .files
+            .first()
+            .expect("preview should include changed file");
         assert_eq!(file.path, "sample.txt");
         assert_eq!(file.status, FileChangeStatus::Updated);
         assert_eq!(file.additions, 1);

@@ -66,6 +66,7 @@ fn permission_request() -> PermissionRequest {
         permission_level: PermissionLevel::Write,
         tool_input: json!({ "file_path": "sample.txt" }),
         targets: vec![PermissionTarget::path("sample.txt", PathAccess::Write)],
+        preview: None,
         description: "edit file".to_string(),
     }
 }

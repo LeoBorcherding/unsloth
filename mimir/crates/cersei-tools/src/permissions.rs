@@ -1,6 +1,6 @@
 //! Permission policies for tool execution.
 
-use super::{PermissionLevel, ToolCategory};
+use super::{PermissionLevel, PermissionPreview, ToolCategory};
 use async_trait::async_trait;
 use glob::Pattern;
 use serde::{Deserialize, Serialize};
@@ -25,6 +25,7 @@ pub struct PermissionRequest {
     pub permission_level: PermissionLevel,
     pub tool_input: serde_json::Value,
     pub targets: Vec<PermissionTarget>,
+    pub preview: Option<PermissionPreview>,
     pub description: String,
 }
 
@@ -456,6 +457,7 @@ mod tests {
             permission_level: PermissionLevel::Write,
             tool_input: serde_json::json!({ "file_path": "src/main.rs" }),
             targets,
+            preview: None,
             description: "write file".into(),
         }
     }

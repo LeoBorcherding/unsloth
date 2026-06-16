@@ -23,6 +23,7 @@ pub(super) fn permission_request(
     tool_ctx: &ToolContext,
 ) -> PermissionRequest {
     let permission_level = permission_level_for_invocation(tool, tool_name, &tool_input);
+    let preview = tool.permission_preview(&tool_input, tool_ctx);
     PermissionRequest {
         id: id.to_string(),
         session_id: tool_ctx.session_id.clone(),
@@ -33,6 +34,7 @@ pub(super) fn permission_request(
         permission_level,
         targets: tool.permission_targets(&tool_input, tool_ctx),
         tool_input,
+        preview,
         description: format!("Execute tool '{tool_name}'"),
     }
     .with_normalized_targets()
@@ -232,6 +234,7 @@ mod tests {
             permission_level: level,
             tool_input: serde_json::Value::Null,
             targets: vec![PermissionTarget::tool(tool_name)],
+            preview: None,
             description: tool_name.into(),
         }
     }
@@ -257,6 +260,32 @@ mod tests {
         assert_eq!(safe.permission_level, PermissionLevel::ReadOnly);
         assert_eq!(high.permission_level, PermissionLevel::Dangerous);
         assert_eq!(critical.permission_level, PermissionLevel::Forbidden);
+    }
+
+    #[test]
+    fn permission_request_includes_tool_preview() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        std::fs::write(temp.path().join("sample.txt"), "old\n").expect("fixture should be written");
+        let mut ctx = plan_mode_ctx();
+        ctx.working_dir = temp.path().to_path_buf();
+        let tool = cersei_tools::file_edit::FileEditTool;
+
+        let request = permission_request(
+            "edit-1",
+            &tool,
+            cersei_tools::tool_names::EDIT,
+            serde_json::json!({
+                "file_path": "sample.txt",
+                "old_string": "old",
+                "new_string": "new"
+            }),
+            &ctx,
+        );
+
+        assert!(matches!(
+            request.preview,
+            Some(cersei_tools::PermissionPreview::FileChange(_))
+        ));
     }
 
     #[test]

@@ -187,6 +187,7 @@ mod tests {
                 permission_level: cersei::tools::PermissionLevel::Write,
                 tool_input: serde_json::json!({ "file_path": "sample.txt" }),
                 targets: Vec::new(),
+                preview: None,
                 description: "edit file".to_string(),
             },
             respond_to,

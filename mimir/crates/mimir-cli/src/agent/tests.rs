@@ -215,6 +215,7 @@ async fn mimir_permission_policy_sends_typed_approval_request() {
         permission_level: PermissionLevel::Write,
         tool_input: serde_json::json!({ "file_path": "sample.txt" }),
         targets: vec![PermissionTarget::path("sample.txt", PathAccess::Write)],
+        preview: None,
         description: "edit file".to_string(),
     };
 

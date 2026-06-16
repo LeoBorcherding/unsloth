@@ -15,13 +15,16 @@ use crate::state::{
 use super::{
     layout::{pad_to_width, prompt_layout_with_gutter},
     theme::{
-        ACCENT, HIGHLIGHT_BG, SUBTLE_TEXT, TEXT, cursor_style, prompt_marker_style, prompt_style,
+        ACCENT, APP_BG, HIGHLIGHT_BG, PROMPT_BG, SUBTLE_TEXT, TEXT, cursor_style,
+        input_border_style, prompt_marker_style, prompt_style,
     },
 };
 
 const PROMPT_PLACEHOLDER: &str = "Type a prompt and press Enter";
 const PLAN_PLACEHOLDER: &str = "What are we planning?";
 const BASH_PLACEHOLDER: &str = "Type your command...";
+const PROMPT_BORDER_SYMBOL: &str = "▌";
+const PROMPT_BORDER_WIDTH: u16 = 1;
 const PROMPT_LEFT_PADDING: u16 = 1;
 
 pub(super) fn render_prompt_area(app: &App, area: Rect, buf: &mut Buffer) {
@@ -29,6 +32,7 @@ pub(super) fn render_prompt_area(app: &App, area: Rect, buf: &mut Buffer) {
     buf.set_style(area, prompt_style);
 
     if app.state.transcript.transcript_expansion_is_open() {
+        buf.set_style(area, Style::default().fg(TEXT).bg(APP_BG));
         render_transcript_controls(app.state.transcript.transcript_expansion(), area, buf);
         return;
     }
@@ -57,8 +61,11 @@ pub(super) fn render_prompt_area(app: &App, area: Rect, buf: &mut Buffer) {
         Overlay::CommandMenu(commands) => commands.filter.line_count(),
         _ => app.state.prompt.line_count(),
     };
+    render_prompt_border(area, buf);
     let marker = prompt_marker(app.state.input_mode());
-    let gutter_width = PROMPT_LEFT_PADDING.saturating_add(marker_width(marker));
+    let gutter_width = PROMPT_BORDER_WIDTH
+        .saturating_add(PROMPT_LEFT_PADDING)
+        .saturating_add(marker_width(marker));
     let (marker_y, editor_area) = prompt_layout_with_gutter(area, line_count, gutter_width);
     render_prompt_marker(area, marker_y, marker, buf);
 
@@ -97,8 +104,9 @@ fn render_permission_action_chooser(
     area: Rect,
     buf: &mut Buffer,
 ) {
+    let title = request.title();
     Paragraph::new(Span::styled(
-        pad_to_width(request.title().to_string(), area.width),
+        pad_to_width(title, area.width),
         prompt_style().fg(ACCENT).add_modifier(Modifier::BOLD),
     ))
     .render(Rect::new(area.x, area.y, area.width, 1), buf);
@@ -183,22 +191,40 @@ fn render_plan_action_chooser(action: &PlanActionChooser, area: Rect, buf: &mut 
         } else {
             prompt_style().fg(SUBTLE_TEXT)
         };
-        Paragraph::new(Span::styled(
-            pad_to_width(format!("{marker}{}", option.label()), area.width),
-            style,
-        ))
+        let label = format!("{marker}{}", option.label());
+        let visible_width = label.chars().count();
+        let padding = usize::from(area.width).saturating_sub(visible_width);
+        Paragraph::new(Line::from(vec![
+            Span::styled(label, style),
+            Span::styled(" ".repeat(padding), prompt_style()),
+        ]))
         .render(Rect::new(area.x, y, area.width, 1), buf);
     }
 }
 
+fn render_prompt_border(area: Rect, buf: &mut Buffer) {
+    if area.width == 0 {
+        return;
+    }
+
+    let style = input_border_style().bg(PROMPT_BG);
+    for y in area.y..area.bottom() {
+        buf[(area.x, y)].set_symbol(PROMPT_BORDER_SYMBOL);
+        buf[(area.x, y)].set_style(style);
+    }
+}
+
 fn render_prompt_marker(area: Rect, marker_y: u16, marker: &'static str, buf: &mut Buffer) {
-    let x = area.x.saturating_add(PROMPT_LEFT_PADDING);
+    let x = area
+        .x
+        .saturating_add(PROMPT_BORDER_WIDTH)
+        .saturating_add(PROMPT_LEFT_PADDING);
     Paragraph::new(Span::styled(marker, prompt_marker_style())).render(
         Rect::new(
             x,
             marker_y,
             area.width
-                .saturating_sub(PROMPT_LEFT_PADDING)
+                .saturating_sub(PROMPT_BORDER_WIDTH.saturating_add(PROMPT_LEFT_PADDING))
                 .min(marker_width(marker)),
             1,
         ),
@@ -258,15 +284,13 @@ fn marker_width(marker: &str) -> u16 {
 
 fn render_transcript_controls(mode: TranscriptExpansion, area: Rect, buf: &mut Buffer) {
     let rule = "─".repeat(usize::from(area.width));
-    Paragraph::new(Line::from(Span::styled(
-        rule,
-        prompt_style().fg(SUBTLE_TEXT),
-    )))
-    .render(Rect::new(area.x, area.y, area.width, 1), buf);
+    let control_style = Style::default().fg(SUBTLE_TEXT).bg(APP_BG);
+    Paragraph::new(Line::from(Span::styled(rule, control_style)))
+        .render(Rect::new(area.x, area.y, area.width, 1), buf);
 
-    render_centered_control("esc to exit", area, 1, buf);
+    render_centered_control("Esc to exit", area, 1, buf);
     let show_more = match mode {
-        TranscriptExpansion::LatestAssistant => "ctrl + n to show more",
+        TranscriptExpansion::LatestAssistant => "Ctrl+N to show more",
         TranscriptExpansion::FullSession | TranscriptExpansion::None => "full transcript",
     };
     render_centered_control(show_more, area, 2, buf);
@@ -282,7 +306,7 @@ fn render_centered_control(text: &str, area: Rect, row: u16, buf: &mut Buffer) {
         .saturating_add(area.width.saturating_sub(text_width) / 2);
     Paragraph::new(Span::styled(
         text.to_string(),
-        prompt_style().fg(SUBTLE_TEXT),
+        Style::default().fg(SUBTLE_TEXT).bg(APP_BG),
     ))
     .render(
         Rect::new(
@@ -324,9 +348,12 @@ mod tests {
 
         render_prompt_area(&app, area, &mut buffer);
 
-        assert_eq!(buffer[(0, 1)].symbol(), " ");
-        assert_eq!(buffer[(1, 1)].symbol(), ">");
-        assert_eq!(buffer[(3, 1)].bg, super::super::theme::ACCENT);
+        assert_eq!(buffer[(0, 1)].symbol(), PROMPT_BORDER_SYMBOL);
+        assert_eq!(buffer[(0, 1)].fg, super::super::theme::MUTED_TEXT);
+        assert_eq!(buffer[(0, 1)].bg, super::super::theme::PROMPT_BG);
+        assert_eq!(buffer[(1, 1)].symbol(), " ");
+        assert_eq!(buffer[(2, 1)].symbol(), ">");
+        assert_eq!(buffer[(4, 1)].bg, super::super::theme::ACCENT);
     }
 
     #[tokio::test]
@@ -363,9 +390,15 @@ mod tests {
             .iter()
             .map(ratatui::buffer::Cell::symbol)
             .collect::<String>();
-        assert!(text.contains("esc to exit"));
-        assert!(text.contains("ctrl + n to show more"));
+        assert!(text.contains("Esc to exit"));
+        assert!(text.contains("Ctrl+N to show more"));
         assert!(!text.contains("draft"));
+        assert!(
+            buffer
+                .content
+                .iter()
+                .all(|cell| cell.bg == super::super::theme::APP_BG)
+        );
     }
 
     #[tokio::test]
@@ -396,6 +429,7 @@ mod tests {
         assert!(text.contains("→ Revise plan"));
         assert!(!text.contains("Plan >"));
         assert!(!text.contains("What are we planning?"));
+        assert_eq!(buffer[(79, 1)].bg, super::super::theme::PROMPT_BG);
     }
 
     #[tokio::test]
@@ -417,6 +451,7 @@ mod tests {
                     "sample.txt",
                     cersei::tools::permissions::PathAccess::Write,
                 )],
+                preview: None,
                 description: "edit file".to_string(),
             },
             respond_to,
@@ -431,8 +466,9 @@ mod tests {
             .iter()
             .map(ratatui::buffer::Cell::symbol)
             .collect::<String>();
-        assert!(text.contains("Allow changes in this file?"));
+        assert!(text.contains("Allow changes in sample.txt"));
         assert!(text.contains("→ Allow once"));
         assert!(!text.contains("Ctrl-C to cancel"));
+        assert_eq!(buffer[(79, 1)].bg, super::super::theme::PROMPT_BG);
     }
 }

@@ -374,6 +374,7 @@ mod tests {
             permission_level: level,
             tool_input: serde_json::Value::Null,
             targets: vec![PermissionTarget::tool(tool_name)],
+            preview: None,
             description: tool_name.into(),
         }
     }

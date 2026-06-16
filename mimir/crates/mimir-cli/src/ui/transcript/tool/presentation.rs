@@ -1,3 +1,4 @@
+use cersei::tools::RetrievalKind;
 use cersei::tools::ToolDisplayKind;
 use cersei::tools::ToolOutputProfile;
 use cersei::tools::ToolResultState;
@@ -6,9 +7,7 @@ use cersei::tools::todo_write::{TodoItem, TodoStatus};
 use crate::state::{ToolCall, ToolStatus};
 
 use super::super::formatting::{normalize_tool_output_line, parse_numbered_line};
-use super::metadata::{
-    file_change_profile, file_change_profile_lead, file_read_view, format_count, tool_path,
-};
+use super::metadata::{file_read_view, format_count, tool_path};
 
 pub(super) struct ToolHeading {
     pub(super) title: String,
@@ -37,7 +36,7 @@ pub(super) fn tool_presentation(tool: &ToolCall, kind: ToolDisplayKind) -> ToolR
             }
         }
         ToolDisplayKind::Codebase => ToolRenderPresentation {
-            heading: labeled_heading(tool, "Codebase tool"),
+            heading: codebase_heading(tool),
             lead: codebase_lead(tool),
         },
         ToolDisplayKind::FileOpen => ToolRenderPresentation {
@@ -55,18 +54,12 @@ pub(super) fn tool_presentation(tool: &ToolCall, kind: ToolDisplayKind) -> ToolR
             lead: file_change_lead(tool),
         },
         ToolDisplayKind::FileContentSearch => ToolRenderPresentation {
-            heading: ToolHeading {
-                title: search_lifecycle_title(tool, SearchPresentationKind::Content),
-                inline_summary: None,
-            },
-            lead: search_query_scope_lead(tool, content_search_summary(tool)),
+            heading: search_heading(tool, SearchPresentationKind::Content),
+            lead: None,
         },
         ToolDisplayKind::FilePathSearch => ToolRenderPresentation {
-            heading: ToolHeading {
-                title: search_lifecycle_title(tool, SearchPresentationKind::Path),
-                inline_summary: None,
-            },
-            lead: search_query_scope_lead(tool, path_search_summary(tool)),
+            heading: search_heading(tool, SearchPresentationKind::Path),
+            lead: None,
         },
         ToolDisplayKind::Todo => ToolRenderPresentation {
             heading: ToolHeading {
@@ -104,6 +97,28 @@ fn labeled_heading(tool: &ToolCall, fallback: &str) -> ToolHeading {
     ToolHeading {
         title: lifecycle_title(tool, fallback),
         inline_summary: non_empty_summary(tool),
+    }
+}
+
+fn search_heading(tool: &ToolCall, kind: SearchPresentationKind) -> ToolHeading {
+    let query = match kind {
+        SearchPresentationKind::Content => content_search_summary(tool),
+        SearchPresentationKind::Path => path_search_summary(tool),
+    };
+    let inline_summary = search_query_scope_summary(tool, query);
+    if tool.status == ToolStatus::Done
+        && tool.presentation.result_state == ToolResultState::Normal
+        && let Some(summary) = inline_summary
+    {
+        return ToolHeading {
+            title: format!("{} {summary}", search_lifecycle_title(tool, kind)),
+            inline_summary: None,
+        };
+    }
+
+    ToolHeading {
+        title: search_lifecycle_title(tool, kind),
+        inline_summary,
     }
 }
 
@@ -157,19 +172,69 @@ enum SearchPresentationKind {
 }
 
 fn search_lifecycle_title(tool: &ToolCall, kind: SearchPresentationKind) -> String {
-    let fallback = match kind {
-        SearchPresentationKind::Content => "Searched text",
-        SearchPresentationKind::Path => "Matched files",
-    };
-    let title = lifecycle_title(tool, fallback);
-    match (kind, title.as_str()) {
-        (SearchPresentationKind::Content, "Searching") => "Searching text".to_string(),
-        (SearchPresentationKind::Content, "Searched") => "Searched text".to_string(),
-        (SearchPresentationKind::Content, "No matches for") => "No text matches".to_string(),
-        (SearchPresentationKind::Path, "Matching files for") => "Matching files".to_string(),
-        (SearchPresentationKind::Path, "Matched files for") => "Matched files".to_string(),
-        _ => title,
+    match (tool.status, tool.presentation.result_state, kind) {
+        (ToolStatus::Running, _, SearchPresentationKind::Content) => "Searching text".to_string(),
+        (ToolStatus::Running, _, SearchPresentationKind::Path) => "Matching files".to_string(),
+        (ToolStatus::Done, ToolResultState::Normal, _) => "Found".to_string(),
+        (
+            ToolStatus::Done,
+            ToolResultState::NoMatches | ToolResultState::Empty,
+            SearchPresentationKind::Content,
+        ) => "No text matches".to_string(),
+        (
+            ToolStatus::Done,
+            ToolResultState::NoMatches | ToolResultState::Empty,
+            SearchPresentationKind::Path,
+        ) => "No files matched".to_string(),
+        (ToolStatus::Error, _, _) => lifecycle_title(tool, "Search failed"),
     }
+}
+
+fn codebase_heading(tool: &ToolCall) -> ToolHeading {
+    if is_codebase_search(tool)
+        && let Some(summary) = codebase_search_summary(tool)
+    {
+        return ToolHeading {
+            title: codebase_search_lifecycle_title(tool),
+            inline_summary: Some(summary),
+        };
+    }
+
+    labeled_heading(tool, "Codebase tool")
+}
+
+fn is_codebase_search(tool: &ToolCall) -> bool {
+    matches!(tool.name.as_str(), "find_code" | "search_text")
+        || matches!(
+            tool.output_profile.as_ref(),
+            Some(ToolOutputProfile::Retrieval(profile)) if profile.kind == RetrievalKind::Search
+        )
+}
+
+fn codebase_search_lifecycle_title(tool: &ToolCall) -> String {
+    match tool.status {
+        ToolStatus::Running => "Searching codebase".to_string(),
+        ToolStatus::Error => lifecycle_title(tool, "Codebase search failed"),
+        ToolStatus::Done if tool.presentation.result_state == ToolResultState::NoMatches => {
+            "No codebase matches".to_string()
+        }
+        ToolStatus::Done => "Searched codebase".to_string(),
+    }
+}
+
+fn codebase_search_summary(tool: &ToolCall) -> Option<String> {
+    search_query_scope_summary(
+        tool,
+        tool.input
+            .query
+            .as_deref()
+            .or(tool.input.pattern.as_deref()),
+    )
+    .or_else(|| {
+        codebase_profile_subject(tool)
+            .or_else(|| summary_text(tool).map(ToOwned::to_owned))
+            .map(|subject| quote_summary(&subject))
+    })
 }
 
 fn lifecycle_title(tool: &ToolCall, fallback: &str) -> String {
@@ -251,12 +316,6 @@ fn argument_line_range(tool: &ToolCall) -> Option<(usize, usize)> {
 }
 
 fn file_change_lead(tool: &ToolCall) -> Option<String> {
-    if let Some(profile) = file_change_profile(tool)
-        && let Some(lead) = file_change_profile_lead(profile)
-    {
-        return Some(lead);
-    }
-
     if tool.input.patch.is_some() {
         return match tool.input.patch_paths.len() {
             0 => non_empty_summary(tool),
@@ -268,10 +327,10 @@ fn file_change_lead(tool: &ToolCall) -> Option<String> {
     tool_path(tool).map(ToOwned::to_owned)
 }
 
-fn search_query_scope_lead(tool: &ToolCall, query: Option<&str>) -> Option<String> {
+fn search_query_scope_summary(tool: &ToolCall, query: Option<&str>) -> Option<String> {
     let mut lead = query
         .filter(|query| !query.is_empty())
-        .map(|query| format!("\"{query}\""))
+        .map(quote_summary)
         .unwrap_or_default();
 
     if let Some(path) = tool.input.search_path.as_deref() {
@@ -295,6 +354,10 @@ fn search_query_scope_lead(tool: &ToolCall, query: Option<&str>) -> Option<Strin
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
+fn quote_summary(summary: &str) -> String {
+    format!("\"{summary}\"")
+}
+
 fn codebase_lead(tool: &ToolCall) -> Option<String> {
     tool.presentation
         .primary_anchor
@@ -311,6 +374,13 @@ fn codebase_profile_anchor(tool: &ToolCall) -> Option<String> {
         .read_hint()
         .or_else(|| anchor.label.clone())
         .or_else(|| anchor.open_handle.clone())
+}
+
+fn codebase_profile_subject(tool: &ToolCall) -> Option<String> {
+    let ToolOutputProfile::Retrieval(profile) = tool.output_profile.as_ref()? else {
+        return None;
+    };
+    (!profile.subject.trim().is_empty()).then(|| profile.subject.clone())
 }
 
 fn todo_inline_summary(tool: &ToolCall) -> Option<String> {

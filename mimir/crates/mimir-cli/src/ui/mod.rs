@@ -5,6 +5,7 @@ mod markdown;
 mod overlays;
 mod plan_view;
 mod prompt;
+mod splash;
 mod status;
 pub(crate) mod terminal;
 mod text;
@@ -173,10 +174,14 @@ fn prepare_app_view_readonly(
 }
 
 fn render_app_parts(app: &App, messages: Vec<Line<'static>>, areas: AppAreas, buf: &mut Buffer) {
-    Paragraph::new(messages)
-        .style(Style::default().fg(TEXT).bg(APP_BG))
-        .render(areas.messages, buf);
-    hyperlink::linkify_visible_urls(buf, areas.messages);
+    if should_render_startup_splash(app, &messages, areas) {
+        splash::render_startup_splash(areas.messages, app.footer_cwd(), buf);
+    } else {
+        Paragraph::new(messages)
+            .style(Style::default().fg(TEXT).bg(APP_BG))
+            .render(areas.messages, buf);
+        hyperlink::linkify_visible_urls(buf, areas.messages);
+    }
 
     render_optional_todos(app, areas.todos, buf);
     render_optional_working_status(app, areas.working_status, buf);
@@ -189,6 +194,14 @@ fn render_app_parts(app: &App, messages: Vec<Line<'static>>, areas: AppAreas, bu
         app.state.view.cursor_visible,
         buf,
     );
+}
+
+fn should_render_startup_splash(app: &App, messages: &[Line<'static>], areas: AppAreas) -> bool {
+    messages.is_empty()
+        && areas.todos.is_none()
+        && !app.state.view.is_streaming
+        && !app.state.transcript.has_live_parts()
+        && !app.state.permissions.has_pending()
 }
 
 fn render_optional_todos(app: &App, area: Option<Rect>, buf: &mut Buffer) {
@@ -312,6 +325,89 @@ mod tests {
         (area.x..area.right()).all(|column| buffer[(column, row)].symbol() == " ")
     }
 
+    fn buffer_text(buffer: &Buffer) -> String {
+        buffer
+            .content
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect::<String>()
+    }
+
+    fn has_cell_with_fg(buffer: &Buffer, symbol: &str, fg: ratatui::style::Color) -> bool {
+        buffer
+            .content
+            .iter()
+            .any(|cell| cell.symbol() == symbol && cell.fg == fg)
+    }
+
+    #[tokio::test]
+    async fn render_app_shows_startup_splash_for_empty_session() {
+        let mut app = App::new();
+        let mut cache = TranscriptRenderCache::default();
+        let area = Rect::new(0, 0, 100, 26);
+        let mut buffer = Buffer::empty(area);
+
+        render_app_for_test(&mut app, area, &mut buffer, &mut cache);
+
+        let text = buffer_text(&buffer);
+        let version = format!("version: v{}", env!("CARGO_PKG_VERSION"));
+        assert!(text.contains("mimir coding agent"));
+        assert!(text.contains(&version));
+        assert!(text.contains("dir:"));
+        assert!(text.contains("/ available commands"));
+        assert!(text.contains("@ search for a file or a folder"));
+        assert!(text.contains("! bash command"));
+        assert!(text.contains("? show help"));
+        assert!(text.contains("Type a prompt and press Enter"));
+        assert!(!text.contains("abhinand"));
+        assert!(!text.contains("other-setup"));
+        assert!(!text.contains("model:"));
+        for row in 0_u16..1 {
+            assert_eq!(buffer[(2, row)].symbol(), " ");
+        }
+        assert_eq!(buffer[(1, 1)].symbol(), " ");
+        assert_eq!(buffer[(2, 1)].symbol(), "█");
+        assert!(has_cell_with_fg(&buffer, "█", theme::PURPLE));
+        for symbol in ["/", "@", "!", "?"] {
+            assert!(has_cell_with_fg(&buffer, symbol, theme::CYAN));
+        }
+    }
+
+    #[tokio::test]
+    async fn render_app_keeps_startup_commands_visible_at_standard_height() {
+        let mut app = App::new();
+        let mut cache = TranscriptRenderCache::default();
+        let area = Rect::new(0, 0, 100, 24);
+        let mut buffer = Buffer::empty(area);
+
+        render_app_for_test(&mut app, area, &mut buffer, &mut cache);
+
+        let text = buffer_text(&buffer);
+        let version = format!("version: v{}", env!("CARGO_PKG_VERSION"));
+        assert!(text.contains(&version));
+        assert!(text.contains("dir:"));
+        assert!(text.contains("/ available commands"));
+        assert!(text.contains("@ search for a file or a folder"));
+        assert!(text.contains("! bash command"));
+        assert!(text.contains("? show help"));
+    }
+
+    #[tokio::test]
+    async fn render_app_hides_startup_splash_after_transcript_content() {
+        let mut app = App::new();
+        app.state.push_user("hello");
+        let mut cache = TranscriptRenderCache::default();
+        let area = Rect::new(0, 0, 100, 26);
+        let mut buffer = Buffer::empty(area);
+
+        render_app_for_test(&mut app, area, &mut buffer, &mut cache);
+
+        let text = buffer_text(&buffer);
+        assert!(text.contains("hello"));
+        assert!(!text.contains("mimir coding agent"));
+        assert!(!text.contains("/ available commands"));
+    }
+
     #[tokio::test]
     async fn render_app_paints_every_root_cell_with_app_background() {
         let mut app = App::new();
@@ -349,6 +445,7 @@ mod tests {
         assert!(text.contains("● Todos (0/1)"));
         assert!(text.contains("◐ #1 Map repository"));
         assert!(text.contains("Type a prompt and press Enter"));
+        assert!(!text.contains("mimir coding agent"));
     }
 
     #[tokio::test]

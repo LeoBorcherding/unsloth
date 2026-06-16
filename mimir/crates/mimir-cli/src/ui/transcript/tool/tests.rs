@@ -400,7 +400,7 @@ fn read_preview_shows_only_short_returned_snippet() {
     assert!(
         rendered
             .iter()
-            .any(|line| line.contains("Ctrl+T to see the full transcript"))
+            .any(|line| line.contains("ctrl+t to see the full output"))
     );
 }
 
@@ -491,14 +491,34 @@ fn edit_profile_uses_semantic_diff_styles() {
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
     let removed = lines
         .iter()
-        .find(|line| line_text(line).contains("- removed"))
+        .find(|line| line_text(line).contains("-1  removed"))
         .expect("deletion line should render");
     let added = lines
         .iter()
-        .find(|line| line_text(line).contains("+ added"))
+        .find(|line| line_text(line).contains("+1  added"))
         .expect("addition line should render");
 
     assert_eq!(rendered[1], "  src/main.rs · +1 -1 · 1 replacement");
+    assert_eq!(
+        lines[1]
+            .spans
+            .iter()
+            .find(|span| span.content.as_ref() == "+1")
+            .expect("addition count should render")
+            .style
+            .fg,
+        Some(theme::GREEN)
+    );
+    assert_eq!(
+        lines[1]
+            .spans
+            .iter()
+            .find(|span| span.content.as_ref() == "-1")
+            .expect("deletion count should render")
+            .style
+            .fg,
+        Some(theme::RED)
+    );
     assert!(!rendered.iter().any(|line| line.contains("--- old")));
     assert!(!rendered.iter().any(|line| line.contains("+++ new")));
     assert!(!rendered.iter().any(|line| line.contains("@@")));
@@ -508,18 +528,8 @@ fn edit_profile_uses_semantic_diff_styles() {
         removed
             .spans
             .iter()
-            .find(|span| span.content.as_ref() == "-")
-            .expect("deletion sign should render")
-            .style
-            .fg,
-        Some(theme::RED)
-    );
-    assert_eq!(
-        removed
-            .spans
-            .iter()
-            .find(|span| span.content.as_ref() == "-")
-            .expect("deletion sign should render")
+            .find(|span| span.content.as_ref().starts_with('-'))
+            .expect("deletion gutter should render")
             .style
             .bg,
         Some(theme::DIFF_DELETION_BG)
@@ -528,21 +538,20 @@ fn edit_profile_uses_semantic_diff_styles() {
         added
             .spans
             .iter()
-            .find(|span| span.content.as_ref() == "+")
-            .expect("addition sign should render")
-            .style
-            .fg,
-        Some(theme::GREEN)
-    );
-    assert_eq!(
-        added
-            .spans
-            .iter()
-            .find(|span| span.content.as_ref() == "+")
-            .expect("addition sign should render")
+            .find(|span| span.content.as_ref().starts_with('+'))
+            .expect("addition gutter should render")
             .style
             .bg,
         Some(theme::DIFF_ADDITION_BG)
+    );
+    assert_eq!(
+        removed
+            .spans
+            .last()
+            .expect("deletion line should have padded background")
+            .style
+            .bg,
+        Some(theme::DIFF_DELETION_BG)
     );
     assert_eq!(
         added
@@ -570,21 +579,21 @@ fn wide_diff_output_uses_sign_line_gutters() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert!(rendered.iter().any(|line| line == "  │  9  9 │  context"));
+    assert!(rendered.iter().any(|line| line == "  │   9  context"));
     assert!(
         rendered
             .iter()
-            .any(|line| line.trim_end() == "  │ 10    │ - old")
+            .any(|line| line.trim_end() == "  │ -10  old")
     );
     assert!(
         rendered
             .iter()
-            .any(|line| line.trim_end() == "  │    10 │ + new")
+            .any(|line| line.trim_end() == "  │ +10  new")
     );
     assert!(
         rendered
             .iter()
-            .any(|line| line.trim_end() == "  │    11 │ + more")
+            .any(|line| line.trim_end() == "  │ +11  more")
     );
     assert!(!rendered.iter().any(|line| line.contains("old -")));
     assert!(!rendered.iter().any(|line| line.contains("new +")));
@@ -626,17 +635,14 @@ fn wide_diff_output_uses_split_old_new_layout() {
         .map(line_text)
         .collect::<Vec<_>>();
 
+    assert!(!rendered.iter().any(|line| line.contains("before")));
+    assert!(!rendered.iter().any(|line| line.contains("after")));
     assert!(
         rendered
             .iter()
-            .any(|line| line.contains("old") && line.contains("new"))
+            .any(|line| line.contains("-10  old") && line.contains("+10  new"))
     );
-    assert!(
-        rendered
-            .iter()
-            .any(|line| line.contains("-10 │ - old") && line.contains("+10 │ + new"))
-    );
-    assert!(rendered.iter().any(|line| line.contains("+11 │ + more")));
+    assert!(rendered.iter().any(|line| line.contains("+11  more")));
     assert!(!rendered.iter().any(|line| line.contains("10 old │")));
     assert!(!rendered.iter().any(|line| line.contains("10 new │")));
 }
@@ -659,7 +665,7 @@ fn wide_insert_only_diff_stays_unified() {
     assert!(
         rendered
             .iter()
-            .any(|line| line.trim_end() == "  │    14 │ + ## Section 3")
+            .any(|line| line.trim_end() == "  │ +14  ## Section 3")
     );
     assert!(!rendered.iter().any(|line| line.contains("old │")));
     assert!(!rendered.iter().any(|line| line.contains("new │")));
@@ -747,8 +753,8 @@ fn apply_patch_profile_renders_semantic_file_change() {
         .collect::<Vec<_>>();
 
     assert_eq!(rendered[1], "  README.md · +1 -1");
-    assert!(rendered.iter().any(|line| line.contains("- old")));
-    assert!(rendered.iter().any(|line| line.contains("+ new")));
+    assert!(rendered.iter().any(|line| line.contains("-1  old")));
+    assert!(rendered.iter().any(|line| line.contains("+1  new")));
     assert!(!rendered.iter().any(|line| line.contains("--- a/README.md")));
     assert!(!rendered.iter().any(|line| line.contains("@@")));
     assert!(!rendered.iter().any(|line| line.contains("Patch applied")));
@@ -824,7 +830,7 @@ fn shell_preview_uses_tighter_line_cap() {
     assert!(
         rendered
             .iter()
-            .any(|line| line.contains("Ctrl+T to see the full transcript"))
+            .any(|line| line.contains("ctrl+t to see the full output"))
     );
 }
 
@@ -849,8 +855,7 @@ fn grep_no_matches_uses_no_matches_heading() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● No text matches");
-    assert_eq!(rendered[1], "  \"auto dream\"");
+    assert_eq!(rendered[0], "● No text matches: \"auto dream\"");
 }
 
 #[test]
@@ -874,8 +879,7 @@ fn runtime_display_kind_drives_search_rendering_for_unknown_tool_name() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● No text matches");
-    assert_eq!(rendered[1], "  \"auto dream\"");
+    assert_eq!(rendered[0], "● No text matches: \"auto dream\"");
 }
 
 #[test]
@@ -900,7 +904,7 @@ fn codebase_graph_no_matches_uses_presentation_state() {
         .collect::<Vec<_>>();
 
     assert_eq!(tool.presentation.result_state, ToolResultState::NoMatches);
-    assert_eq!(rendered[0], "● No code graph matches: missing provider");
+    assert_eq!(rendered[0], "● No codebase matches: \"missing provider\"");
 }
 
 #[test]
@@ -924,7 +928,7 @@ fn codebase_text_no_matches_uses_presentation_state() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● No text matches: missing symbol");
+    assert_eq!(rendered[0], "● No codebase matches: \"missing symbol\"");
 }
 
 #[test]
@@ -993,9 +997,8 @@ fn content_search_header_describes_no_match_result() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● No text matches");
-    assert_eq!(rendered[1], "  \"auto dream\"");
-    assert_eq!(rendered[2], "  │ No matches found.");
+    assert_eq!(rendered[0], "● No text matches: \"auto dream\"");
+    assert_eq!(rendered[1], "  │ No matches found.");
 }
 
 #[test]
@@ -1016,8 +1019,47 @@ fn grep_search_lead_shows_path_and_glob_metadata() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● Searched text");
-    assert_eq!(rendered[1], "  \"AutoDream\" in crates · *.rs");
+    assert_eq!(rendered[0], "● Found \"AutoDream\" in crates · *.rs");
+}
+
+#[test]
+fn grep_search_preview_groups_files_and_shows_more_count() {
+    let mut tool = tool_with_input_kind(
+        "Grep",
+        ToolDisplayKind::FileContentSearch,
+        json!({ "pattern": "def main" }),
+        Some("raw output is not parsed for preview rows"),
+    );
+    tool.output_profile = Some(ToolOutputProfile::Retrieval(RetrievalProfile {
+        kind: RetrievalKind::Search,
+        subject: "pattern=\"def main\"; path=\".\"".to_string(),
+        total: Some(7),
+        shown: Some(7),
+        anchors: (0..7)
+            .map(|index| RetrievalAnchor {
+                label: None,
+                read_path: Some(format!("scripts/file_{index}.py")),
+                start_line: Some(10 + index),
+                end_line: Some(10 + index),
+                open_handle: None,
+            })
+            .collect(),
+    }));
+
+    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(rendered[0], "● Found \"def main\"");
+    assert_eq!(rendered[1], "  │ scripts/file_0.py [10]");
+    assert!(rendered.iter().any(|line| line == "  │ ..."));
+    assert!(rendered.iter().any(|line| line == "  │ 2 files more"));
+    assert!(
+        rendered
+            .iter()
+            .any(|line| line.contains("ctrl+t to see the full output"))
+    );
 }
 
 #[test]
@@ -1041,9 +1083,48 @@ fn glob_header_describes_pattern_matching() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● No files matched");
-    assert_eq!(rendered[1], "  \"**/*.rs\"");
-    assert_eq!(rendered[2], "  │ No files matched.");
+    assert_eq!(rendered[0], "● No files matched: \"**/*.rs\"");
+    assert_eq!(rendered[1], "  │ No files matched.");
+}
+
+#[test]
+fn glob_search_preview_shows_ellipsis_and_more_files() {
+    let mut tool = tool_with_input_kind(
+        "Glob",
+        ToolDisplayKind::FilePathSearch,
+        json!({ "pattern": "**/*.md" }),
+        Some("raw output is not parsed for preview rows"),
+    );
+    tool.output_profile = Some(ToolOutputProfile::Retrieval(RetrievalProfile {
+        kind: RetrievalKind::Search,
+        subject: "pattern=\"**/*.md\"; path=\".\"".to_string(),
+        total: Some(9),
+        shown: Some(9),
+        anchors: (0..9)
+            .map(|index| RetrievalAnchor {
+                label: Some(format!("docs/page_{index}.md")),
+                read_path: Some(format!("docs/page_{index}.md")),
+                start_line: None,
+                end_line: None,
+                open_handle: None,
+            })
+            .collect(),
+    }));
+
+    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(rendered[0], "● Found \"**/*.md\"");
+    assert_eq!(rendered[1], "  │ docs/page_0.md");
+    assert!(rendered.iter().any(|line| line == "  │ ..."));
+    assert!(rendered.iter().any(|line| line == "  │ 4 files more"));
+    assert!(
+        rendered
+            .iter()
+            .any(|line| line.contains("ctrl+t to see the full output"))
+    );
 }
 
 #[test]
@@ -1118,10 +1199,43 @@ fn codebase_tools_get_specific_titles() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(find_rendered[0], "● Searched code graph: provider routing");
+    assert_eq!(
+        find_rendered[0],
+        "● Searched codebase: \"provider routing\""
+    );
     assert_eq!(open_rendered[0], "● Opened symbol: crate::provider::Router");
     assert_eq!(trace_rendered[0], "● Traced symbol: build_agent");
-    assert_eq!(search_rendered[0], "● Searched text: connection refused");
+    assert_eq!(
+        search_rendered[0],
+        "● Searched codebase: \"connection refused\""
+    );
+}
+
+#[test]
+fn codebase_search_header_uses_retrieval_subject() {
+    let mut tool = tool_with_input_presentation(
+        "find_code",
+        labeled_presentation(ToolDisplayKind::Codebase, "Searched code graph", None),
+        json!({}),
+        Some("find_code results\nquery: \"ignored output text\""),
+    );
+    tool.output_profile = Some(ToolOutputProfile::Retrieval(RetrievalProfile {
+        kind: RetrievalKind::Search,
+        subject: "how mermaid diagrams are rendered".to_string(),
+        total: Some(2),
+        shown: Some(2),
+        anchors: Vec::new(),
+    }));
+
+    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        rendered[0],
+        "● Searched codebase: \"how mermaid diagrams are rendered\""
+    );
 }
 
 #[test]
@@ -1242,7 +1356,7 @@ fn truncated_tool_preview_gets_footer_line() {
     assert!(
         rendered
             .iter()
-            .any(|line| line.contains("Ctrl+T to see the full transcript"))
+            .any(|line| line.contains("ctrl+t to see the full output"))
     );
 }
 

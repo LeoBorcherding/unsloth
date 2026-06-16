@@ -2,8 +2,9 @@
 
 use crate::tool_primitives::search as psearch;
 use crate::{
-    PermissionLevel, Tool, ToolCategory, ToolContext, ToolDisplayKind, ToolDisplayLabels,
-    ToolPresentation, ToolResult, ToolUseScope,
+    PermissionLevel, RetrievalAnchor, RetrievalKind, RetrievalProfile, Tool, ToolCategory,
+    ToolContext, ToolDisplayKind, ToolDisplayLabels, ToolOutputProfile, ToolPresentation,
+    ToolResult, ToolUseScope,
 };
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -120,11 +121,19 @@ impl Tool for GlobTool {
                         )
                         .expect("writing to String should not fail");
                     }
-                    ToolResult::success(result).with_presentation(
-                        ToolPresentation::new(ToolDisplayKind::FilePathSearch)
-                            .with_summary(input.pattern)
-                            .with_primary_anchor(base_dir.display().to_string()),
-                    )
+                    ToolResult::success(result)
+                        .with_output_profile(glob_output_profile(
+                            &input.pattern,
+                            &base_dir,
+                            &ctx.working_dir,
+                            &paths,
+                            output.len(),
+                        ))
+                        .with_presentation(
+                            ToolPresentation::new(ToolDisplayKind::FilePathSearch)
+                                .with_summary(input.pattern)
+                                .with_primary_anchor(base_dir.display().to_string()),
+                        )
                 }
             }
             Err(e) => ToolResult::error(format!(
@@ -134,6 +143,47 @@ impl Tool for GlobTool {
             )),
         }
     }
+}
+
+fn glob_output_profile(
+    pattern: &str,
+    base_dir: &std::path::Path,
+    working_dir: &std::path::Path,
+    paths: &[std::path::PathBuf],
+    shown: usize,
+) -> ToolOutputProfile {
+    let anchors = paths
+        .iter()
+        .take(shown)
+        .map(|path| {
+            let path = display_path_hint(path, working_dir);
+            RetrievalAnchor {
+                label: Some(path.clone()),
+                read_path: Some(path),
+                start_line: None,
+                end_line: None,
+                open_handle: None,
+            }
+        })
+        .collect();
+
+    ToolOutputProfile::Retrieval(RetrievalProfile {
+        kind: RetrievalKind::Search,
+        subject: format!(
+            "pattern=\"{pattern}\"; path=\"{}\"",
+            display_path_hint(base_dir, working_dir)
+        ),
+        total: Some(paths.len() as u64),
+        shown: Some(shown as u64),
+        anchors,
+    })
+}
+
+fn display_path_hint(path: &std::path::Path, working_dir: &std::path::Path) -> String {
+    path.strip_prefix(working_dir)
+        .unwrap_or(path)
+        .display()
+        .to_string()
 }
 
 #[cfg(test)]
@@ -202,6 +252,34 @@ mod tests {
         assert_eq!(
             result.details()["presentation"]["result_state"].as_str(),
             Some("no_matches")
+        );
+    }
+
+    #[tokio::test]
+    async fn matches_emit_retrieval_profile() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        std::fs::create_dir(temp.path().join("docs")).expect("docs dir should be created");
+        std::fs::write(temp.path().join("docs/a.md"), "# A\n").expect("fixture should be written");
+        std::fs::write(temp.path().join("docs/b.md"), "# B\n").expect("fixture should be written");
+
+        let result = GlobTool
+            .execute(
+                serde_json::json!({ "pattern": "**/*.md" }),
+                &crate::test_support::tool_context(temp.path().to_path_buf()),
+            )
+            .await;
+
+        assert!(!result.is_error);
+        assert_eq!(
+            result.details()["output_profile"]["kind"].as_str(),
+            Some("search")
+        );
+        assert_eq!(result.details()["output_profile"]["total"], 2);
+        assert_eq!(result.details()["output_profile"]["shown"], 2);
+        assert!(
+            result.details()["output_profile"]["anchors"]
+                .as_array()
+                .is_some_and(|anchors| anchors.len() == 2)
         );
     }
 }

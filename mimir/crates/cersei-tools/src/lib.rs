@@ -104,6 +104,11 @@ pub trait Tool: Send + Sync {
         ]
     }
 
+    /// Builds transient preview metadata for a permission prompt.
+    fn permission_preview(&self, _input: &Value, _ctx: &ToolContext) -> Option<PermissionPreview> {
+        None
+    }
+
     /// Execute the tool with the given JSON input.
     async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult;
 
@@ -292,6 +297,14 @@ impl FileChangeProfile {
     pub fn single(file: FileChangeFile) -> Self {
         Self { files: vec![file] }
     }
+}
+
+/// Transient metadata shown before a permission decision.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "preview", rename_all = "snake_case")]
+pub enum PermissionPreview {
+    /// Preview of proposed file changes.
+    FileChange(FileChangeProfile),
 }
 
 /// Structured summary of one changed file.

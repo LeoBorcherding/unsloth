@@ -1,10 +1,11 @@
 use std::collections::VecDeque;
 use std::fmt;
+use std::path::Path;
 
 use cersei::tools::permissions::{
     PathAccess, PermissionDecision, PermissionRequest, PermissionTarget,
 };
-use cersei::tools::{PermissionLevel, ToolCategory};
+use cersei::tools::{PermissionLevel, PermissionPreview, ToolCategory};
 use tokio::sync::oneshot;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -56,12 +57,16 @@ impl PendingPermissionRequest {
         &self.request
     }
 
-    pub fn title(&self) -> &'static str {
+    pub fn title(&self) -> String {
         approval_title(&self.request)
     }
 
     pub fn detail_lines(&self) -> Vec<String> {
         approval_detail_lines(&self.request)
+    }
+
+    pub fn preview(&self) -> Option<&PermissionPreview> {
+        self.request.preview.as_ref()
     }
 
     fn respond(mut self, decision: PermissionDecision) {
@@ -174,41 +179,69 @@ fn decision_for_action(action: PermissionApprovalAction) -> PermissionDecision {
     }
 }
 
-fn approval_title(request: &PermissionRequest) -> &'static str {
+fn approval_title(request: &PermissionRequest) -> String {
     let summary = PermissionTargetSummary::from_request(request);
     match request.tool_category {
-        ToolCategory::Mcp => "Allow running MCP?",
-        ToolCategory::Shell => "Allow running this command?",
-        ToolCategory::FileSystem if summary.write_paths == 1 => "Allow changes in this file?",
-        ToolCategory::FileSystem if summary.write_paths > 1 => "Allow changes in these files?",
-        ToolCategory::FileSystem if summary.read_paths > 0 => "Allow viewing files?",
-        ToolCategory::Web => "Allow web access?",
-        ToolCategory::Memory => "Allow updating memory?",
-        ToolCategory::Orchestration => "Allow coordinating agents?",
+        ToolCategory::Mcp => "Allow running MCP?".to_string(),
+        ToolCategory::Shell => "Allow running this command?".to_string(),
+        ToolCategory::FileSystem if summary.write_paths == 1 => single_write_path_label(request)
+            .map_or_else(
+                || "Allow changes in 1 file".to_string(),
+                |path| format!("Allow changes in {path}"),
+            ),
+        ToolCategory::FileSystem if summary.write_paths > 1 => {
+            format!("Allow changes in {} files", summary.write_paths)
+        }
+        ToolCategory::FileSystem if summary.read_paths > 0 => "Allow viewing files?".to_string(),
+        ToolCategory::Web => "Allow web access?".to_string(),
+        ToolCategory::Memory => "Allow updating memory?".to_string(),
+        ToolCategory::Orchestration => "Allow coordinating agents?".to_string(),
         ToolCategory::Custom | ToolCategory::FileSystem => match request.permission_level {
             PermissionLevel::None | PermissionLevel::ReadOnly => "Allow reading?",
             PermissionLevel::Write => "Allow editing?",
             PermissionLevel::Execute => "Allow running?",
             PermissionLevel::Dangerous => "Allow dangerous action?",
             PermissionLevel::Forbidden => "Allow forbidden action?",
-        },
+        }
+        .to_string(),
     }
 }
 
 fn approval_detail_lines(request: &PermissionRequest) -> Vec<String> {
     let mut lines = Vec::new();
-    lines.push(format!("Tool: {}", request.tool_name));
     if let Some(command) = first_command(request) {
         lines.push(format!("Command: {command}"));
     }
-    let paths = target_paths(request);
-    match paths.as_slice() {
-        [] => {}
-        [(path, access)] => lines.push(format!("{}: {path}", path_access_label(*access))),
-        _ => lines.push(format!("Targets: {} paths", paths.len())),
+    if request.tool_category == ToolCategory::Custom && !request.tool_name.is_empty() {
+        lines.push(format!("Tool: {}", request.tool_name));
     }
-    lines.push(format!("Permission: {:?}", request.permission_level));
+    let paths = target_paths(request);
+    if let [(path, access)] = paths.as_slice()
+        && (request.tool_category != ToolCategory::FileSystem || *access != PathAccess::Write)
+    {
+        lines.push(format!(
+            "{}: {}",
+            path_access_label(*access),
+            display_permission_path(path, &request.working_dir)
+        ));
+    }
     lines
+}
+
+fn single_write_path_label(request: &PermissionRequest) -> Option<String> {
+    request
+        .tool_input
+        .get("file_path")
+        .or_else(|| request.tool_input.get("path"))
+        .and_then(serde_json::Value::as_str)
+        .filter(|path| !path.trim().is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| {
+            target_paths(request)
+                .into_iter()
+                .find(|(_, access)| *access == PathAccess::Write)
+                .map(|(path, _)| display_permission_path(path, &request.working_dir))
+        })
 }
 
 fn first_command(request: &PermissionRequest) -> Option<&str> {
@@ -227,6 +260,14 @@ fn target_paths(request: &PermissionRequest) -> Vec<(&str, PathAccess)> {
             _ => None,
         })
         .collect()
+}
+
+fn display_permission_path(path: &str, working_dir: &Path) -> String {
+    let path = Path::new(path);
+    path.strip_prefix(working_dir)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/")
 }
 
 const fn path_access_label(access: PathAccess) -> &'static str {
@@ -278,19 +319,36 @@ mod tests {
             permission_level,
             tool_input: serde_json::json!({ "file_path": "sample.txt" }),
             targets,
+            preview: None,
             description: "edit file".to_string(),
         }
     }
 
     #[test]
-    fn file_write_request_uses_user_impact_title() {
+    fn file_write_request_uses_path_title_without_noisy_details() {
         let request = request(
             ToolCategory::FileSystem,
             PermissionLevel::Write,
             vec![PermissionTarget::path("sample.txt", PathAccess::Write)],
         );
 
-        assert_eq!(approval_title(&request), "Allow changes in this file?");
+        assert_eq!(approval_title(&request), "Allow changes in sample.txt");
+        assert!(approval_detail_lines(&request).is_empty());
+    }
+
+    #[test]
+    fn multi_file_write_request_uses_count_title() {
+        let request = request(
+            ToolCategory::FileSystem,
+            PermissionLevel::Write,
+            vec![
+                PermissionTarget::path("sample.txt", PathAccess::Write),
+                PermissionTarget::path("other.txt", PathAccess::Write),
+                PermissionTarget::path("third.txt", PathAccess::Write),
+            ],
+        );
+
+        assert_eq!(approval_title(&request), "Allow changes in 3 files");
     }
 
     #[test]

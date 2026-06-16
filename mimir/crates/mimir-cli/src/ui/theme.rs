@@ -64,6 +64,10 @@ pub(super) fn prompt_marker_style() -> Style {
     Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
 }
 
+pub(super) fn input_border_style() -> Style {
+    Style::default().fg(MUTED_TEXT)
+}
+
 pub(super) fn user_marker_style() -> Style {
     Style::default().fg(GREEN).add_modifier(Modifier::BOLD)
 }
@@ -203,6 +207,7 @@ mod tests {
         assert_eq!(prompt_style().fg, Some(FOREGROUND));
         assert_eq!(prompt_style().bg, Some(PROMPT_BG));
         assert_eq!(prompt_marker_style().fg, Some(YELLOW));
+        assert_eq!(input_border_style().fg, Some(MUTED_TEXT));
         assert_eq!(user_marker_style().fg, Some(GREEN));
         assert_eq!(assistant_marker_style().fg, Some(PURPLE));
         assert_eq!(system_marker_style().fg, Some(ORANGE));
