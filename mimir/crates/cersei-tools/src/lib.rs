@@ -35,8 +35,6 @@ pub mod todo_write;
 pub mod tool_presentation;
 pub mod tool_primitives;
 pub mod tool_search;
-#[cfg(feature = "vms")]
-pub mod vm_tools;
 pub mod web_fetch;
 pub mod web_search;
 pub mod worktree;
@@ -809,11 +807,6 @@ pub mod tool_names {
     pub const TASK_OUTPUT: &str = "TaskOutput";
     pub const ENTER_WORKTREE: &str = "EnterWorktree";
     pub const EXIT_WORKTREE: &str = "ExitWorktree";
-    pub const SEND_VM_MESSAGE: &str = "SendVmMessage";
-    pub const RECV_VM_MESSAGE: &str = "RecvVmMessage";
-    pub const SHARED_STATE_GET: &str = "SharedStateGet";
-    pub const SHARED_STATE_SET: &str = "SharedStateSet";
-    pub const SANDBOX_SNAPSHOT: &str = "SandboxSnapshot";
 
     pub const DIRECT_USER_MESSAGE_TOOLS: &[&str] = &[SEND_MESSAGE, ASK_USER, SYNTHETIC_OUTPUT];
 }

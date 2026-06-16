@@ -26,6 +26,7 @@
 //! ```
 
 pub mod bash_safety;
+#[cfg(feature = "local-code-intel")]
 pub mod code_intel;
 pub mod diff;
 pub mod fs;

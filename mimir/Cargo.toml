@@ -14,7 +14,6 @@ members = [
     "crates/cersei-lsp",
     "crates/cersei-embeddings",
     "crates/cersei-skills",
-    "crates/cersei-vms",
     "crates/cersei-test-support",
     "crates/mimir-cli",
 ]
@@ -103,7 +102,6 @@ cersei-mcp = { path = "crates/cersei-mcp", version = "0.1.9" }
 cersei-lsp = { path = "crates/cersei-lsp", version = "0.1.9" }
 cersei-embeddings = { path = "crates/cersei-embeddings", version = "0.1.9" }
 cersei-skills = { path = "crates/cersei-skills", version = "0.1.9" }
-cersei-vms = { path = "crates/cersei-vms", version = "0.1.9" }
 
 [profile.release]
 strip = true
