@@ -273,6 +273,9 @@ fn walker_worker(inner: Arc<SearchInner>, injector: Injector<Arc<str>>) {
                 return ignore::WalkState::Continue;
             };
             let path = entry.path();
+            if is_hidden_directory_path(path, &root) {
+                return ignore::WalkState::Skip;
+            }
             if let Some(relative_path) = relative_utf8_path(path, &root)
                 && let Some(full_path) = path.to_str()
             {
@@ -420,6 +423,10 @@ fn directory_snapshot(root: &Path, query: &str) -> Option<FileReferenceSnapshot>
         .ok()?
         .filter_map(std::result::Result::ok)
         .filter_map(|entry| {
+            let entry_path = entry.path();
+            if is_hidden_directory_path(&entry_path, root) {
+                return None;
+            }
             let file_name = entry.file_name().to_string_lossy().into_owned();
             if !prefix_lower.is_empty() && !file_name.to_lowercase().contains(&prefix_lower) {
                 return None;
@@ -431,7 +438,7 @@ fn directory_snapshot(root: &Path, query: &str) -> Option<FileReferenceSnapshot>
             };
             Some(FileReferenceMatch {
                 score: 0,
-                kind: path_kind(&entry.path()),
+                kind: path_kind(&entry_path),
                 root: root.to_path_buf(),
                 indices: Vec::new(),
                 path,
@@ -485,6 +492,21 @@ fn relative_utf8_path(path: &Path, root: &Path) -> Option<String> {
         return None;
     }
     relative.to_str().map(ToString::to_string)
+}
+
+fn is_hidden_directory_path(path: &Path, root: &Path) -> bool {
+    let Ok(relative) = path.strip_prefix(root) else {
+        return false;
+    };
+    let mut components = relative.components().peekable();
+    while let Some(component) = components.next() {
+        let is_last = components.peek().is_none();
+        let name = component.as_os_str().to_string_lossy();
+        if name.starts_with('.') && (!is_last || path.is_dir()) {
+            return true;
+        }
+    }
+    false
 }
 
 fn path_kind(path: &Path) -> RunReferenceKind {
@@ -603,6 +625,8 @@ mod tests {
     fn directory_query_lists_root_entries() {
         let temp = tempdir().expect("temp dir");
         fs::create_dir(temp.path().join("docs")).expect("create docs");
+        fs::create_dir(temp.path().join(".git")).expect("create git");
+        fs::write(temp.path().join(".gitignore"), "target\n").expect("write gitignore");
         fs::write(temp.path().join("c.sh"), "echo ok").expect("write script");
         let session =
             FileReferenceSearchSession::new(checked_search_root(temp.path()).expect("root"));
@@ -621,6 +645,18 @@ mod tests {
                 .matches
                 .iter()
                 .any(|file_match| file_match.display_path() == "c.sh")
+        );
+        assert!(
+            !snapshot
+                .matches
+                .iter()
+                .any(|file_match| file_match.display_path() == ".git")
+        );
+        assert!(
+            snapshot
+                .matches
+                .iter()
+                .any(|file_match| file_match.display_path() == ".gitignore")
         );
     }
 
@@ -718,6 +754,25 @@ mod tests {
                 .matches
                 .iter()
                 .any(|file_match| file_match.display_path() == ".hidden-sample")
+        );
+    }
+
+    #[test]
+    fn nucleo_session_skips_hidden_directories() {
+        let temp = tempdir().expect("temp dir");
+        fs::create_dir(temp.path().join(".cache")).expect("create hidden dir");
+        fs::write(temp.path().join(".cache/hidden-sample"), "hello").expect("write hidden sample");
+        let session =
+            FileReferenceSearchSession::new(checked_search_root(temp.path()).expect("root"));
+
+        session.update_query("hidden");
+        let snapshot = wait_for_snapshot(&session, |candidate| candidate.walk_complete);
+
+        assert!(
+            !snapshot
+                .matches
+                .iter()
+                .any(|file_match| file_match.display_path() == ".cache/hidden-sample")
         );
     }
 

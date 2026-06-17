@@ -1,6 +1,22 @@
 [workspace]
 resolver = "2"
 exclude = ["examples/benchmark"]
+default-members = [
+    "crates/cersei",
+    "crates/cersei-types",
+    "crates/cersei-provider",
+    "crates/cersei-tools",
+    "crates/cersei-tools-derive",
+    "crates/cersei-agent",
+    "crates/cersei-memory",
+    "crates/cersei-hooks",
+    "crates/cersei-mcp",
+    "crates/cersei-lsp",
+    "crates/cersei-embeddings",
+    "crates/cersei-skills",
+    "crates/cersei-test-support",
+    "crates/mimir-cli",
+]
 members = [
     "crates/cersei",
     "crates/cersei-types",
@@ -37,7 +53,6 @@ async-trait = "0.1"
 
 # HTTP
 reqwest = { version = "0.13", features = ["json", "query", "stream", "rustls", "webpki-roots"], default-features = false }
-reqwest-eventsource = "0.6"
 
 # Serialization
 serde = { version = "1", features = ["derive"] }
