@@ -1,6 +1,8 @@
 use std::{
     collections::HashMap,
-    fs, io,
+    fs,
+    fs::OpenOptions,
+    io::{self, Write},
     path::{Path, PathBuf},
 };
 
@@ -15,19 +17,255 @@ pub struct MimirSettings {
     pub model: ModelSettings,
     pub codebase: CodebaseSettings,
     pub session_dir: Option<PathBuf>,
+    pub default_provider: Option<String>,
+    pub default_model: Option<String>,
+    pub hidden_models: HashMap<String, Vec<String>>,
+    pub custom_providers: HashMap<String, CustomProvider>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustomProvider {
+    pub name: String,
+    pub base_url: String,
+    pub models: Vec<CustomModel>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustomModel {
+    pub id: String,
+    pub name: Option<String>,
+    pub context_window: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigStore {
+    agent_dir: PathBuf,
+}
+
+impl ConfigStore {
+    pub fn from_env() -> Self {
+        Self::from_agent_dir(default_agent_dir())
+    }
+
+    pub fn from_agent_dir(agent_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            agent_dir: agent_dir.into(),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn for_test() -> Self {
+        Self::from_agent_dir(std::env::temp_dir().join(format!(
+            "mimir-agent-test-{}-{}",
+            std::process::id(),
+            cersei::memory::new_session_id()
+        )))
+    }
+
+    pub fn agent_dir(&self) -> &Path {
+        &self.agent_dir
+    }
+
+    pub fn settings_path(&self) -> PathBuf {
+        self.agent_dir.join("settings.json")
+    }
+
+    pub fn auth_path(&self) -> PathBuf {
+        self.agent_dir.join("auth.json")
+    }
+
+    pub fn models_path(&self) -> PathBuf {
+        self.agent_dir.join("models.json")
+    }
+
+    pub fn load_settings(&self, cwd: &Path) -> (MimirSettings, Vec<String>) {
+        let mut settings = MimirSettings::default();
+        let mut warnings = Vec::new();
+
+        apply_settings_file(&self.settings_path(), &mut settings, &mut warnings);
+        apply_settings_file(&project_settings_path(cwd), &mut settings, &mut warnings);
+        apply_models_file(&self.models_path(), &mut settings, &mut warnings);
+
+        (settings, warnings)
+    }
+
+    pub fn save_global_model_settings(&self, model: &ModelSettings) -> io::Result<()> {
+        self.update_global_settings(|root| {
+            let model_json = object_field(root, "model");
+            model_json.insert(
+                "contextWindowTokens".to_string(),
+                model.context_window_tokens.map_or(Value::Null, Value::from),
+            );
+        })
+    }
+
+    pub fn save_global_codebase_settings(&self, codebase: &CodebaseSettings) -> io::Result<()> {
+        self.update_global_settings(|root| {
+            let codebase_json = object_field(root, "codebase");
+            codebase_json.insert("enabled".to_string(), Value::Bool(codebase.enabled));
+            codebase_json.insert("autoIndex".to_string(), Value::Bool(codebase.auto_index));
+        })
+    }
+
+    pub fn save_global_default_model(&self, provider_id: &str, model: &str) -> io::Result<()> {
+        self.update_global_settings(|root| {
+            root.insert(
+                "defaultProvider".to_string(),
+                Value::String(provider_id.to_string()),
+            );
+            root.insert("defaultModel".to_string(), Value::String(model.to_string()));
+        })
+    }
+
+    pub fn clear_global_default_model(&self) -> io::Result<()> {
+        self.update_global_settings(|root| {
+            root.remove("defaultProvider");
+            root.remove("defaultModel");
+        })
+    }
+
+    pub fn toggle_hidden_model(&self, provider_id: &str, model: &str) -> io::Result<bool> {
+        let path = self.settings_path();
+        let mut root = read_json_object_for_update(&path)?;
+        let hidden_models = object_field(&mut root, "hiddenModels");
+        let mut models = hidden_models
+            .get(provider_id)
+            .and_then(Value::as_array)
+            .map_or_else(Vec::new, |models| {
+                models
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
+            });
+
+        let hidden = if models.iter().any(|hidden_model| hidden_model == model) {
+            models.retain(|hidden_model| hidden_model != model);
+            false
+        } else {
+            models.push(model.to_string());
+            models.sort();
+            models.dedup();
+            true
+        };
+
+        if models.is_empty() {
+            hidden_models.remove(provider_id);
+        } else {
+            hidden_models.insert(
+                provider_id.to_string(),
+                Value::Array(models.into_iter().map(Value::String).collect()),
+            );
+        }
+        write_json(&path, &Value::Object(root))?;
+        Ok(hidden)
+    }
+
+    pub fn load_auth(&self) -> (HashMap<String, String>, Vec<String>) {
+        let path = self.auth_path();
+        let mut warnings = Vec::new();
+        let Some(value) = read_optional_json(&path, &mut warnings) else {
+            return (HashMap::new(), warnings);
+        };
+
+        let Some(providers) = value.as_object() else {
+            return (
+                HashMap::new(),
+                vec![format!("{} is not a JSON object", path.display())],
+            );
+        };
+
+        let keys = providers
+            .iter()
+            .filter_map(|(provider, auth)| {
+                let auth = auth.as_object()?;
+                let kind = auth.get("type")?.as_str()?;
+                let key = auth.get("key")?.as_str()?.trim();
+                (kind == "api_key" && !key.is_empty()).then(|| (provider.clone(), key.to_string()))
+            })
+            .collect();
+
+        (keys, Vec::new())
+    }
+
+    pub fn save_provider_api_key(&self, provider_id: &str, api_key: &str) -> io::Result<()> {
+        let path = self.auth_path();
+        let mut root = read_json_object_for_update(&path)?;
+
+        root.insert(
+            provider_id.to_string(),
+            json!({
+                "type": "api_key",
+                "key": api_key,
+            }),
+        );
+        write_private_json(&path, &Value::Object(root))
+    }
+
+    pub fn remove_provider_api_key(&self, provider_id: &str) -> io::Result<()> {
+        let path = self.auth_path();
+        let Some(Value::Object(mut root)) = read_optional_json_for_update(&path)? else {
+            return Ok(());
+        };
+        root.remove(provider_id);
+        write_private_json(&path, &Value::Object(root))
+    }
+
+    pub fn save_custom_provider(
+        &self,
+        provider_id: &str,
+        name: &str,
+        base_url: &str,
+        models: &[String],
+    ) -> io::Result<()> {
+        let path = self.models_path();
+        let mut root = read_json_object_for_update(&path)?;
+        let providers = object_field(&mut root, "providers");
+        let provider = object_field(providers, provider_id);
+        provider.insert("name".to_string(), Value::String(name.to_string()));
+        provider.insert("baseUrl".to_string(), Value::String(base_url.to_string()));
+        provider.insert(
+            "api".to_string(),
+            Value::String("openai-compatible".to_string()),
+        );
+        provider.insert(
+            "models".to_string(),
+            Value::Array(
+                models
+                    .iter()
+                    .map(|model| json!({ "id": model }))
+                    .collect::<Vec<_>>(),
+            ),
+        );
+        provider.remove("apiKey");
+        write_json(&path, &Value::Object(root))
+    }
+
+    fn update_global_settings(
+        &self,
+        update: impl FnOnce(&mut Map<String, Value>),
+    ) -> io::Result<()> {
+        let path = self.settings_path();
+        let mut root = read_json_object_for_update(&path)?;
+        update(&mut root);
+        write_json(&path, &Value::Object(root))
+    }
 }
 
 pub fn agent_dir() -> PathBuf {
-    std::env::var_os(AGENT_DIR_ENV)
-        .map_or_else(|| home_dir().join(".mimir").join("agent"), PathBuf::from)
+    ConfigStore::from_env().agent_dir().to_path_buf()
 }
 
 pub fn settings_path() -> PathBuf {
-    agent_dir().join("settings.json")
+    ConfigStore::from_env().settings_path()
 }
 
 pub fn auth_path() -> PathBuf {
-    agent_dir().join("auth.json")
+    ConfigStore::from_env().auth_path()
+}
+
+pub fn models_path() -> PathBuf {
+    ConfigStore::from_env().models_path()
 }
 
 pub fn project_settings_path(cwd: &Path) -> PathBuf {
@@ -35,80 +273,88 @@ pub fn project_settings_path(cwd: &Path) -> PathBuf {
 }
 
 pub fn load_settings(cwd: &Path) -> (MimirSettings, Vec<String>) {
-    let mut settings = MimirSettings::default();
-    let mut warnings = Vec::new();
-
-    apply_settings_file(&settings_path(), &mut settings, &mut warnings);
-    apply_settings_file(&project_settings_path(cwd), &mut settings, &mut warnings);
-
-    (settings, warnings)
+    ConfigStore::from_env().load_settings(cwd)
 }
 
 pub fn save_global_model_settings(model: &ModelSettings) -> io::Result<()> {
-    update_global_settings(|root| {
-        let model_json = object_field(root, "model");
-        model_json.insert(
-            "contextWindowTokens".to_string(),
-            model.context_window_tokens.map_or(Value::Null, Value::from),
-        );
-    })
+    ConfigStore::from_env().save_global_model_settings(model)
 }
 
 pub fn save_global_codebase_settings(codebase: &CodebaseSettings) -> io::Result<()> {
-    update_global_settings(|root| {
-        let codebase_json = object_field(root, "codebase");
-        codebase_json.insert("enabled".to_string(), Value::Bool(codebase.enabled));
-        codebase_json.insert("autoIndex".to_string(), Value::Bool(codebase.auto_index));
-    })
+    ConfigStore::from_env().save_global_codebase_settings(codebase)
 }
 
 pub fn load_auth() -> (HashMap<String, String>, Vec<String>) {
-    let path = auth_path();
-    let mut warnings = Vec::new();
-    let Some(value) = read_optional_json(&path, &mut warnings) else {
-        return (HashMap::new(), warnings);
-    };
-
-    let Some(providers) = value.as_object() else {
-        return (
-            HashMap::new(),
-            vec![format!("{} is not a JSON object", path.display())],
-        );
-    };
-
-    let keys = providers
-        .iter()
-        .filter_map(|(provider, auth)| {
-            let auth = auth.as_object()?;
-            let kind = auth.get("type")?.as_str()?;
-            let key = auth.get("key")?.as_str()?.trim();
-            (kind == "api_key" && !key.is_empty()).then(|| (provider.clone(), key.to_string()))
-        })
-        .collect();
-
-    (keys, Vec::new())
+    ConfigStore::from_env().load_auth()
 }
 
 pub fn save_provider_api_key(provider_id: &str, api_key: &str) -> io::Result<()> {
-    let path = auth_path();
-    let mut warnings = Vec::new();
-    let mut root = read_optional_json(&path, &mut warnings)
-        .and_then(|value| value.as_object().cloned())
-        .unwrap_or_default();
+    ConfigStore::from_env().save_provider_api_key(provider_id, api_key)
+}
 
-    root.insert(
-        provider_id.to_string(),
-        json!({
-            "type": "api_key",
-            "key": api_key,
-        }),
-    );
-    write_json(&path, &Value::Object(root))
+pub fn remove_provider_api_key(provider_id: &str) -> io::Result<()> {
+    ConfigStore::from_env().remove_provider_api_key(provider_id)
+}
+
+pub fn clear_global_default_model() -> io::Result<()> {
+    ConfigStore::from_env().clear_global_default_model()
+}
+
+pub fn toggle_hidden_model(provider_id: &str, model: &str) -> io::Result<bool> {
+    ConfigStore::from_env().toggle_hidden_model(provider_id, model)
 }
 
 fn apply_settings_file(path: &Path, settings: &mut MimirSettings, warnings: &mut Vec<String>) {
     if let Some(value) = read_optional_json(path, warnings) {
         apply_settings_json(settings, &value);
+    }
+}
+
+fn apply_models_file(path: &Path, settings: &mut MimirSettings, warnings: &mut Vec<String>) {
+    let Some(value) = read_optional_json(path, warnings) else {
+        return;
+    };
+    let Some(providers) = value.pointer("/providers").and_then(Value::as_object) else {
+        warnings.push(format!("{} is missing a providers object", path.display()));
+        return;
+    };
+
+    for (provider_id, provider) in providers {
+        let Some(provider) = provider.as_object() else {
+            continue;
+        };
+        let Some(base_url) = provider
+            .get("baseUrl")
+            .and_then(Value::as_str)
+            .filter(|base_url| !base_url.trim().is_empty())
+        else {
+            continue;
+        };
+        if !provider_api_is_supported(provider.get("api")) {
+            continue;
+        }
+
+        let models = provider
+            .get("models")
+            .and_then(Value::as_array)
+            .map_or_else(Vec::new, |models| parse_custom_models(models));
+        if models.is_empty() {
+            continue;
+        }
+
+        let name = provider
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or(provider_id);
+        settings.custom_providers.insert(
+            provider_id.clone(),
+            CustomProvider {
+                name: name.to_string(),
+                base_url: base_url.to_string(),
+                models,
+            },
+        );
     }
 }
 
@@ -132,15 +378,15 @@ fn apply_settings_json(settings: &mut MimirSettings, value: &Value) {
     if let Some(session_dir) = value.pointer("/sessionDir").and_then(Value::as_str) {
         settings.session_dir = Some(PathBuf::from(session_dir));
     }
-}
-
-fn update_global_settings(update: impl FnOnce(&mut Map<String, Value>)) -> io::Result<()> {
-    let path = settings_path();
-    let mut root = read_optional_json_for_update(&path)?
-        .and_then(|value| value.as_object().cloned())
-        .unwrap_or_default();
-    update(&mut root);
-    write_json(&path, &Value::Object(root))
+    if let Some(default_provider) = value.get("defaultProvider") {
+        settings.default_provider = non_empty_string(default_provider);
+    }
+    if let Some(default_model) = value.get("defaultModel") {
+        settings.default_model = non_empty_string(default_model);
+    }
+    if let Some(hidden_models) = value.get("hiddenModels").and_then(Value::as_object) {
+        settings.hidden_models = parse_hidden_models(hidden_models);
+    }
 }
 
 fn read_optional_json(path: &Path, warnings: &mut Vec<String>) -> Option<Value> {
@@ -150,6 +396,17 @@ fn read_optional_json(path: &Path, warnings: &mut Vec<String>) -> Option<Value> 
             warnings.push(error.to_string());
             None
         }
+    }
+}
+
+fn read_json_object_for_update(path: &Path) -> io::Result<Map<String, Value>> {
+    match read_optional_json_for_update(path)? {
+        Some(Value::Object(root)) => Ok(root),
+        Some(_) => Err(io::Error::other(format!(
+            "{} is not a JSON object",
+            path.display()
+        ))),
+        None => Ok(Map::new()),
     }
 }
 
@@ -166,6 +423,14 @@ fn read_optional_json_for_update(path: &Path) -> io::Result<Option<Value>> {
     }
 }
 
+fn non_empty_string(value: &Value) -> Option<String> {
+    value
+        .as_str()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
 fn object_field<'a>(root: &'a mut Map<String, Value>, key: &str) -> &'a mut Map<String, Value> {
     if !root.get(key).is_some_and(Value::is_object) {
         root.insert(key.to_string(), Value::Object(Map::new()));
@@ -176,13 +441,101 @@ fn object_field<'a>(root: &'a mut Map<String, Value>, key: &str) -> &'a mut Map<
 }
 
 fn write_json(path: &Path, value: &Value) -> io::Result<()> {
+    let json = json_bytes(value)?;
+    write_bytes(path, &json)
+}
+
+fn write_private_json(path: &Path, value: &Value) -> io::Result<()> {
+    let json = json_bytes(value)?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
 
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    file.write_all(&json)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
+fn json_bytes(value: &Value) -> io::Result<Vec<u8>> {
     let mut json = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
     json.push(b'\n');
-    fs::write(path, json)
+    Ok(json)
+}
+
+fn write_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, bytes)
+}
+
+fn provider_api_is_supported(api: Option<&Value>) -> bool {
+    matches!(
+        api.and_then(Value::as_str).unwrap_or("openai-completions"),
+        "openai-completions" | "openai-compatible" | "openai_compatible"
+    )
+}
+
+fn parse_custom_models(models: &[Value]) -> Vec<CustomModel> {
+    models
+        .iter()
+        .filter_map(|model| {
+            let model = model.as_object()?;
+            let id = model
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|id| !id.is_empty())?;
+            let name = model
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_string);
+            let context_window = model.get("contextWindow").and_then(Value::as_u64);
+            Some(CustomModel {
+                id: id.to_string(),
+                name,
+                context_window,
+            })
+        })
+        .collect()
+}
+
+fn parse_hidden_models(hidden_models: &Map<String, Value>) -> HashMap<String, Vec<String>> {
+    hidden_models
+        .iter()
+        .filter_map(|(provider_id, models)| {
+            let mut models = models
+                .as_array()?
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|model| !model.is_empty())
+                .map(str::to_string)
+                .collect::<Vec<_>>();
+            models.sort();
+            models.dedup();
+            (!models.is_empty()).then(|| (provider_id.clone(), models))
+        })
+        .collect()
+}
+
+fn default_agent_dir() -> PathBuf {
+    std::env::var_os(AGENT_DIR_ENV)
+        .map_or_else(|| home_dir().join(".mimir").join("agent"), PathBuf::from)
 }
 
 fn home_dir() -> PathBuf {
@@ -236,6 +589,7 @@ mod tests {
         assert_eq!(agent_dir(), tempdir.path());
         assert_eq!(settings_path(), tempdir.path().join("settings.json"));
         assert_eq!(auth_path(), tempdir.path().join("auth.json"));
+        assert_eq!(models_path(), tempdir.path().join("models.json"));
     }
 
     #[test]
@@ -285,6 +639,38 @@ mod tests {
     }
 
     #[test]
+    fn saved_default_and_models_json_provider_reload() {
+        let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+        let tempdir = tempfile::tempdir().expect("tempdir should be created");
+        let cwd = tempdir.path().join("repo");
+        fs::create_dir_all(&cwd).expect("repo should be created");
+        let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+        let store = ConfigStore::from_env();
+
+        fs::write(
+            models_path(),
+            r#"{"providers":{"ollama":{"name":"Ollama","baseUrl":"http://localhost:11434/v1","models":[{"id":"qwen2.5-coder:7b","name":"Qwen","contextWindow":128000}]}}}"#,
+        )
+        .expect("models should be written");
+        store
+            .save_global_default_model("ollama", "qwen2.5-coder:7b")
+            .expect("default model should save");
+        let (settings, warnings) = load_settings(&cwd);
+
+        assert!(warnings.is_empty());
+        assert_eq!(settings.default_provider.as_deref(), Some("ollama"));
+        assert_eq!(settings.default_model.as_deref(), Some("qwen2.5-coder:7b"));
+        let provider = settings
+            .custom_providers
+            .get("ollama")
+            .expect("provider should load");
+        assert_eq!(provider.base_url, "http://localhost:11434/v1");
+        assert_eq!(provider.models[0].id, "qwen2.5-coder:7b");
+        assert_eq!(provider.models[0].name.as_deref(), Some("Qwen"));
+        assert_eq!(provider.models[0].context_window, Some(128_000));
+    }
+
+    #[test]
     fn malformed_settings_fall_back_without_rewriting_file() {
         let _lock = ENV_LOCK.lock().expect("env lock should not poison");
         let tempdir = tempfile::tempdir().expect("tempdir should be created");
@@ -299,6 +685,23 @@ mod tests {
         assert_eq!(settings, MimirSettings::default());
         assert_eq!(fs::read_to_string(path).unwrap(), "{bad json");
         assert_eq!(warnings.len(), 1);
+    }
+
+    #[test]
+    fn malformed_auth_falls_back_and_is_not_rewritten_on_save() {
+        let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+        let tempdir = tempfile::tempdir().expect("tempdir should be created");
+        let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+        let path = auth_path();
+        fs::write(&path, "{bad json").expect("bad auth should be written");
+
+        let (auth, warnings) = load_auth();
+        let save_error = save_provider_api_key("openrouter", "sk-test").unwrap_err();
+
+        assert!(auth.is_empty());
+        assert_eq!(warnings.len(), 1);
+        assert!(save_error.to_string().contains("failed to parse"));
+        assert_eq!(fs::read_to_string(path).unwrap(), "{bad json");
     }
 
     #[test]
@@ -349,5 +752,145 @@ mod tests {
 
         assert!(warnings.is_empty());
         assert_eq!(auth.get("openrouter"), Some(&"sk-test".to_string()));
+    }
+
+    #[test]
+    fn auth_and_default_helpers_update_files() {
+        let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+        let tempdir = tempfile::tempdir().expect("tempdir should be created");
+        let cwd = tempdir.path().join("repo");
+        fs::create_dir_all(&cwd).expect("repo should be created");
+        let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+
+        let provider_id = "ollama";
+        save_provider_api_key(provider_id, "sk-test").expect("auth should save");
+        ConfigStore::from_env()
+            .save_global_default_model(provider_id, "model-a")
+            .expect("default should save");
+
+        remove_provider_api_key(provider_id).expect("auth should remove");
+        clear_global_default_model().expect("default should clear");
+
+        let (settings, setting_warnings) = load_settings(&cwd);
+        let (auth, auth_warnings) = load_auth();
+        assert!(setting_warnings.is_empty());
+        assert!(auth_warnings.is_empty());
+        assert!(!auth.contains_key(provider_id));
+        assert_eq!(settings.default_provider, None);
+        assert_eq!(settings.default_model, None);
+    }
+
+    #[test]
+    fn hidden_models_toggle_in_settings() {
+        let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+        let tempdir = tempfile::tempdir().expect("tempdir should be created");
+        let cwd = tempdir.path().join("repo");
+        fs::create_dir_all(&cwd).expect("repo should be created");
+        let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+
+        assert!(toggle_hidden_model("openrouter", "openrouter/auto").unwrap());
+        let (settings, warnings) = load_settings(&cwd);
+        assert!(warnings.is_empty());
+        assert_eq!(
+            settings.hidden_models.get("openrouter"),
+            Some(&vec!["openrouter/auto".to_string()])
+        );
+
+        assert!(!toggle_hidden_model("openrouter", "openrouter/auto").unwrap());
+        let (settings, warnings) = load_settings(&cwd);
+        assert!(warnings.is_empty());
+        assert!(settings.hidden_models.is_empty());
+    }
+
+    #[test]
+    fn save_custom_provider_writes_models_without_api_key() {
+        let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+        let tempdir = tempfile::tempdir().expect("tempdir should be created");
+        let cwd = tempdir.path().join("repo");
+        fs::create_dir_all(&cwd).expect("repo should be created");
+        let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+        fs::write(
+            models_path(),
+            r#"{"providers":{"custom-local":{"apiKey":"old-key"}}}"#,
+        )
+        .expect("old models should be written");
+
+        ConfigStore::from_env()
+            .save_custom_provider(
+                "custom-local",
+                "Local",
+                "http://localhost:11434/v1",
+                &["model-a".to_string()],
+            )
+            .expect("custom provider should save");
+        let (settings, warnings) = load_settings(&cwd);
+
+        assert!(warnings.is_empty());
+        let provider = settings.custom_providers.get("custom-local").unwrap();
+        assert_eq!(provider.name, "Local");
+        assert_eq!(provider.models[0].id, "model-a");
+        assert!(
+            !fs::read_to_string(models_path())
+                .unwrap()
+                .contains("apiKey")
+        );
+    }
+
+    #[test]
+    fn malformed_settings_and_auth_are_not_rewritten_by_new_mutators() {
+        let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+        let tempdir = tempfile::tempdir().expect("tempdir should be created");
+        let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+        fs::write(settings_path(), "{bad settings").expect("bad settings should be written");
+        fs::write(auth_path(), "{bad auth").expect("bad auth should be written");
+
+        assert!(clear_global_default_model().is_err());
+        assert!(toggle_hidden_model("openrouter", "openrouter/auto").is_err());
+        assert!(remove_provider_api_key("openrouter").is_err());
+
+        assert_eq!(
+            fs::read_to_string(settings_path()).unwrap(),
+            "{bad settings"
+        );
+        assert_eq!(fs::read_to_string(auth_path()).unwrap(), "{bad auth");
+    }
+
+    #[test]
+    fn malformed_models_warns_without_rewriting_file() {
+        let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+        let tempdir = tempfile::tempdir().expect("tempdir should be created");
+        let cwd = tempdir.path().join("repo");
+        fs::create_dir_all(&cwd).expect("repo should be created");
+        let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+        fs::write(models_path(), "{bad models").expect("bad models should be written");
+
+        let (settings, warnings) = load_settings(&cwd);
+        let save_error = ConfigStore::from_env()
+            .save_custom_provider("custom-local", "Local", "http://localhost:11434/v1", &[])
+            .unwrap_err();
+
+        assert!(settings.custom_providers.is_empty());
+        assert_eq!(warnings.len(), 1);
+        assert!(save_error.to_string().contains("failed to parse"));
+        assert_eq!(fs::read_to_string(models_path()).unwrap(), "{bad models");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn auth_file_is_user_only_on_unix() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+        let tempdir = tempfile::tempdir().expect("tempdir should be created");
+        let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+
+        save_provider_api_key("openrouter", "sk-test").expect("auth should save");
+
+        let mode = fs::metadata(auth_path())
+            .expect("auth metadata should load")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
     }
 }

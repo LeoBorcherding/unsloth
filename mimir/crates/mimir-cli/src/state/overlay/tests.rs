@@ -19,6 +19,7 @@ fn overlay_paste_updates_filter_overlays() {
 fn overlay_paste_updates_login_editing_stage() {
     let mut login = LoginOverlay::new(1);
     login.open_custom_connection();
+    login.next_field();
     let mut overlay = Overlay::Login(Box::new(login));
 
     assert!(overlay.insert_paste_text("http://localhost:11434"));

@@ -15,6 +15,7 @@ mod ui_action;
 use crate::app::events::{AppEvent, Event, EventHandler};
 use crate::app::plan_watcher::PlanArtifactWatcher;
 use crate::codebase::CodebaseStatus;
+use crate::config::ConfigStore;
 use crate::file_reference::FileReferenceSearchSession;
 use crate::llm::connection::Connection;
 use crate::observability::AgentTraceRecorder;
@@ -38,6 +39,7 @@ pub struct App {
     pub state: AppState,
     pub session: CerseiSession,
     session_config: SessionConfig,
+    config_store: ConfigStore,
     plan_store: PlanStore,
     plan_watcher: PlanArtifactWatcher,
     connected_provider: Option<Connection>,
@@ -46,7 +48,6 @@ pub struct App {
     file_reference_search: Option<FileReferenceSearchSession>,
     trace_recorder: Option<AgentTraceRecorder>,
     pub events: EventHandler,
-    next_login_request_id: u64,
     cursor_blink_ticks: u8,
     quit_armed: bool,
 }
@@ -60,9 +61,14 @@ impl App {
         #[cfg(not(test))]
         {
             let (session_config, mut warnings) = SessionConfig::new_with_config_warnings();
-            let (provider_api_keys, auth_warnings) = crate::config::load_auth();
+            let config_store = ConfigStore::from_env();
+            let (provider_api_keys, auth_warnings) = config_store.load_auth();
             warnings.extend(auth_warnings);
-            let mut app = Self::from_session_config(EventHandler::new(), session_config);
+            let mut app = Self::from_session_config_with_store(
+                EventHandler::new(),
+                session_config,
+                config_store,
+            );
             app.provider_api_keys = provider_api_keys;
             app.show_startup_warning(warnings);
             app
@@ -73,28 +79,32 @@ impl App {
     fn new_with_events(events: EventHandler) -> Self {
         let cwd = std::env::current_dir().unwrap_or_else(|_| ".".into());
         let session_config = SessionConfig::with_id(cwd, cersei::memory::new_session_id());
-        Self::from_session_config(events, session_config)
+        Self::from_session_config_with_store(events, session_config, ConfigStore::for_test())
     }
 
     #[cfg(test)]
     fn new_with_session_config(events: EventHandler, session_config: SessionConfig) -> Self {
-        Self::from_session_config(events, session_config)
+        Self::from_session_config_with_store(events, session_config, ConfigStore::for_test())
     }
 
-    fn from_session_config(events: EventHandler, session_config: SessionConfig) -> Self {
+    fn from_session_config_with_store(
+        events: EventHandler,
+        session_config: SessionConfig,
+        config_store: ConfigStore,
+    ) -> Self {
         Self {
             state: AppState::for_session(&session_config.id),
             session: CerseiSession::new(),
             plan_store: PlanStore::for_cwd(&session_config.cwd),
             plan_watcher: PlanArtifactWatcher::default(),
             session_config,
+            config_store,
             connected_provider: None,
             provider_api_keys: HashMap::new(),
             codebase_status: CodebaseStatus::default(),
             file_reference_search: None,
             trace_recorder: None,
             events,
-            next_login_request_id: 1,
             cursor_blink_ticks: 0,
             quit_armed: false,
         }
@@ -231,9 +241,6 @@ impl App {
             } => {
                 self.disarm_quit();
                 self.state.enqueue_permission_request(*request, respond_to);
-            }
-            AppEvent::ModelsFetched { request_id, result } => {
-                self.handle_models_fetched(request_id, result);
             }
             AppEvent::PlanArtifactChanged { generation, path } => {
                 self.handle_plan_artifact_changed(generation, &path);

@@ -1,43 +1,307 @@
-use crate::session::ModelSettings;
-use crate::state::{ModelOverlay, Overlay};
+use color_eyre::eyre::{Result, eyre};
+
+use crate::llm::connection::{self, Connection};
+use crate::state::{LoginOverlay, ModelChoice, ModelOverlay, Overlay};
 
 use super::App;
 
 impl App {
-    pub(super) fn open_model_settings(&mut self) {
-        self.state.view.overlay = Overlay::Model(Box::new(ModelOverlay::new(
-            self.session_config.model.clone(),
-        )));
-        self.state.set_status("Model settings");
-    }
+    pub(crate) async fn attach_saved_default_model(&mut self) {
+        let saved =
+            connection::saved_default_connection(&self.session_config, &self.provider_api_keys);
+        let saved_error = saved.as_ref().err().map(ToString::to_string);
+        let connection = saved.ok().flatten().or_else(|| {
+            connection::first_configured_connection(&self.session_config, &self.provider_api_keys)
+        });
 
-    pub(super) async fn apply_model_settings(&mut self, settings: ModelSettings) {
-        if self.session_config.model == settings {
-            self.state.set_status("Model settings");
-            self.sync_model_overlay();
+        let Some(connection) = connection else {
+            if let Some(error) = saved_error {
+                self.state
+                    .set_status(format!("Saved model unavailable: {error}"));
+            }
             return;
-        }
+        };
 
-        self.session_config.model = settings;
-        #[cfg(not(test))]
-        let save_result = crate::config::save_global_model_settings(&self.session_config.model);
-        #[cfg(test)]
-        let save_result: std::io::Result<()> = Ok(());
-        if let Err(error) = self.rebuild_connected_agent().await {
-            self.state
-                .set_status(format!("Model settings error: {error}"));
-        } else if let Err(error) = save_result {
-            self.state
-                .set_status(format!("Model settings save error: {error}"));
-        } else {
-            self.state.set_status("Model settings applied");
+        match self.attach_connection(connection.clone()).await {
+            Ok(()) => self
+                .state
+                .set_status(format!("Connected · {}", connection.display_label())),
+            Err(error) => self
+                .state
+                .set_status(format!("Saved model unavailable: {error}")),
         }
-        self.sync_model_overlay();
     }
 
-    fn sync_model_overlay(&mut self) {
-        if let Overlay::Model(overlay) = &mut self.state.view.overlay {
-            overlay.settings = self.session_config.model.clone();
+    pub(super) fn open_model_settings(&mut self) {
+        let warnings = self.reload_model_config();
+        let choices = self.configured_model_choices();
+        let selected_provider = self.session_config.default_provider.as_deref();
+        let selected_model = self.session_config.default_model.as_deref();
+        let mut overlay = ModelOverlay::new(
+            choices,
+            self.session_config.hidden_models.clone(),
+            selected_provider,
+            selected_model,
+        );
+        for warning in warnings {
+            overlay.add_error(warning);
         }
+        self.state.view.overlay = Overlay::Model(Box::new(overlay));
+        self.state.set_status("Select model");
+    }
+
+    pub(super) async fn connect_model_choice(
+        &mut self,
+        choice: ModelChoice,
+    ) -> color_eyre::Result<()> {
+        let connection = self
+            .connection_for_choice(&choice)
+            .map_err(|error| eyre!(error))?;
+
+        self.attach_connection(connection.clone()).await?;
+        self.state.view.overlay = Overlay::None;
+        self.save_default_choice(&choice, &connection);
+        Ok(())
+    }
+
+    fn reload_model_config(&mut self) -> Vec<String> {
+        let (settings, mut warnings) = self.config_store.load_settings(&self.session_config.cwd);
+        self.session_config.default_provider = settings.default_provider;
+        self.session_config.default_model = settings.default_model;
+        self.session_config.hidden_models = settings.hidden_models;
+        self.session_config.custom_providers = settings.custom_providers;
+        let (auth, auth_warnings) = self.config_store.load_auth();
+        self.provider_api_keys = auth;
+        warnings.extend(auth_warnings);
+        warnings
+    }
+
+    fn configured_model_choices(&self) -> Vec<ModelChoice> {
+        let mut choices = Vec::new();
+        for (provider_id, provider) in &self.session_config.custom_providers {
+            choices.extend(provider.models.iter().map(|model| {
+                ModelChoice::with_name(
+                    provider_id.clone(),
+                    provider.name.clone(),
+                    model.id.clone(),
+                    model.name.clone(),
+                )
+            }));
+        }
+
+        for entry in connection::configured_registry_providers(&self.provider_api_keys) {
+            if self.session_config.custom_providers.contains_key(entry.id) {
+                continue;
+            }
+            if let Ok(models) = connection::registry_model_ids(entry.id) {
+                choices.extend(models.into_iter().map(|model| {
+                    ModelChoice::new(entry.id.to_string(), entry.name.to_string(), model)
+                }));
+            }
+        }
+
+        choices.sort_by_key(ModelChoice::display_label);
+        choices
+    }
+
+    fn connection_for_choice(&self, choice: &ModelChoice) -> Result<Connection, String> {
+        connection::connection_for_saved_model(
+            &choice.provider_id,
+            &choice.model,
+            &self.session_config.custom_providers,
+            &self.provider_api_keys,
+        )
+    }
+
+    fn save_default_choice(&mut self, choice: &ModelChoice, connection: &Connection) {
+        self.session_config.default_provider = Some(choice.provider_id.clone());
+        self.session_config.default_model = Some(choice.model.clone());
+        let save_result = self
+            .config_store
+            .save_global_default_model(&choice.provider_id, &choice.model);
+        if let Err(error) = save_result {
+            self.state
+                .set_status(format!("Connected · save error: {error}"));
+        } else {
+            self.state
+                .set_status(format!("Connected · {}", connection.display_label()));
+        }
+    }
+
+    pub(super) fn open_provider_connector(&mut self) {
+        let mut login = LoginOverlay::with_provider_api_keys(0, self.provider_api_keys.clone());
+        login.open_provider_list();
+        self.state.view.overlay = Overlay::Login(Box::new(login));
+        self.state.set_status("Connect provider");
+    }
+
+    pub(super) async fn fetch_login_models(&mut self) {
+        let stage = match &self.state.view.overlay {
+            Overlay::Login(login) => login.stage,
+            _ => return,
+        };
+        let draft = match stage {
+            crate::state::LoginStage::ProviderList => match &mut self.state.view.overlay {
+                Overlay::Login(login) => match login.selected_provider_connection_draft() {
+                    Ok(draft) => draft,
+                    Err(error) => {
+                        login.show_error(error);
+                        self.state.set_status("Provider error");
+                        return;
+                    }
+                },
+                _ => return,
+            },
+            crate::state::LoginStage::ProviderApiKey => {
+                if self.save_entered_provider_key().is_err() {
+                    return;
+                }
+                match &mut self.state.view.overlay {
+                    Overlay::Login(login) => match login.selected_provider_connection_draft() {
+                        Ok(draft) => draft,
+                        Err(error) => {
+                            login.show_error(error);
+                            self.state.set_status("Provider error");
+                            return;
+                        }
+                    },
+                    _ => return,
+                }
+            }
+            crate::state::LoginStage::CustomCredentials => match &mut self.state.view.overlay {
+                Overlay::Login(login) => match login.custom_credentials() {
+                    Ok(credentials) => connection::ConnectionDraft::CustomOpenAi { credentials },
+                    Err(error) => {
+                        login.error = Some(error);
+                        self.state.set_status("Provider error");
+                        return;
+                    }
+                },
+                _ => return,
+            },
+            _ => return,
+        };
+
+        if let Overlay::Login(login) = &mut self.state.view.overlay {
+            login.begin_validating(login.request_id.saturating_add(1), draft.clone());
+        }
+
+        match connection::fetch_models(draft).await {
+            Ok(models) => {
+                if let Overlay::Login(login) = &mut self.state.view.overlay {
+                    login.show_models(models);
+                }
+                self.state.set_status("Select model");
+            }
+            Err(error) => {
+                if let Overlay::Login(login) = &mut self.state.view.overlay {
+                    login.show_error(error);
+                }
+                self.state.set_status("Provider error");
+            }
+        }
+    }
+
+    pub(super) fn toggle_model_visibility(&mut self, choice: &ModelChoice) {
+        match self
+            .config_store
+            .toggle_hidden_model(&choice.provider_id, &choice.model)
+        {
+            Ok(hidden) => {
+                if let Overlay::Model(model) = &mut self.state.view.overlay {
+                    model.set_hidden(choice, hidden);
+                }
+                let (settings, warnings) =
+                    self.config_store.load_settings(&self.session_config.cwd);
+                self.session_config.hidden_models = settings.hidden_models;
+                if let Some(warning) = warnings.into_iter().next() {
+                    self.state.set_status(format!("Config warning: {warning}"));
+                } else if hidden {
+                    self.state.set_status("Model hidden");
+                } else {
+                    self.state.set_status("Model shown");
+                }
+            }
+            Err(error) => {
+                if let Overlay::Model(model) = &mut self.state.view.overlay {
+                    model.add_error(error.to_string());
+                }
+                self.state.set_status("Model visibility error");
+            }
+        }
+    }
+
+    fn save_entered_provider_key(&mut self) -> std::result::Result<(), ()> {
+        let (provider_id, api_key) = match &mut self.state.view.overlay {
+            Overlay::Login(login) => match login.entered_provider_api_key() {
+                Ok(key) => key,
+                Err(error) => {
+                    login.error = Some(error);
+                    self.state.set_status("Provider error");
+                    return Err(());
+                }
+            },
+            _ => return Err(()),
+        };
+
+        match self
+            .config_store
+            .save_provider_api_key(&provider_id, &api_key)
+        {
+            Ok(()) => {
+                self.provider_api_keys
+                    .insert(provider_id.clone(), api_key.clone());
+                if let Overlay::Login(login) = &mut self.state.view.overlay {
+                    login.remember_provider_api_key(provider_id, api_key);
+                }
+                Ok(())
+            }
+            Err(error) => {
+                if let Overlay::Login(login) = &mut self.state.view.overlay {
+                    login.error = Some(error.to_string());
+                }
+                self.state.set_status("Provider save error");
+                Err(())
+            }
+        }
+    }
+
+    pub(super) fn save_custom_provider_from_login(
+        &mut self,
+        model: &str,
+    ) -> Result<Option<String>> {
+        let Overlay::Login(login) = &self.state.view.overlay else {
+            return Ok(None);
+        };
+        let Some(connection::ConnectionDraft::CustomOpenAi { credentials }) =
+            &login.pending_connection
+        else {
+            return Ok(None);
+        };
+        let provider_id = login.custom_provider_id().map_err(|error| eyre!(error))?;
+        let name = login.custom_provider_name().map_err(|error| eyre!(error))?;
+        let base_url = credentials.base_url.clone();
+        let api_key = login.custom_api_key();
+        let mut models = login.models.clone();
+        if !models.iter().any(|candidate| candidate == model) {
+            models.push(model.to_string());
+        }
+        models.sort();
+        models.dedup();
+
+        let saved_api_key = if let Some(api_key) = api_key {
+            self.config_store
+                .save_provider_api_key(&provider_id, &api_key)?;
+            Some(api_key)
+        } else {
+            None
+        };
+        self.config_store
+            .save_custom_provider(&provider_id, &name, &base_url, &models)?;
+        if let Some(api_key) = saved_api_key {
+            self.provider_api_keys.insert(provider_id.clone(), api_key);
+        }
+        self.reload_saved_connection_settings();
+        Ok(Some(provider_id))
     }
 }

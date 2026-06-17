@@ -1,9 +1,9 @@
 use crate::commands::{CommandId, CommandPalette};
-use crate::session::{ModelSettings, SessionListItem};
+use crate::session::SessionListItem;
 use crate::state::prompt::TextEdit;
 use crate::state::{
-    CodebaseOverlay, CodebaseOverlayItem, LoginConnectionOption, LoginOverlay, LoginStage,
-    ModelOverlay, ModelOverlayItem, Overlay, SessionsOverlay,
+    CodebaseOverlay, CodebaseOverlayItem, LoginOverlay, LoginStage, ModelChoice, ModelOverlay,
+    ModelOverlayAction, ModelOverlayMode, Overlay, SessionsOverlay,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,18 +23,18 @@ pub(crate) enum OverlayEffect {
     None,
     Close,
     OpenCommands,
-    OpenLogin,
     OpenSessions,
     ShowCodebase,
     OpenModel,
-    ApplyModelSettings(ModelSettings),
+    OpenProviderConnector,
+    ConnectModelChoice(ModelChoice),
+    ToggleModelVisibility(ModelChoice),
     ToggleCodebaseMode,
     ToggleCodebaseAutoIndex,
     SubmitPlanPrompt(String),
     TogglePlanMode,
     ShowHelp,
     SubmitLogin,
-    FetchProviderModels(String),
     ConnectModel(String),
     ResumeSession(SessionListItem),
 }
@@ -119,7 +119,6 @@ fn plan_prompt_from_filter(commands: &CommandPalette) -> Option<String> {
 
 const fn dispatch_command(command: Option<CommandId>) -> OverlayEffect {
     match command {
-        Some(CommandId::Login) => OverlayEffect::OpenLogin,
         Some(CommandId::Model) => OverlayEffect::OpenModel,
         Some(CommandId::Sessions) => OverlayEffect::OpenSessions,
         Some(CommandId::Codebase) => OverlayEffect::ShowCodebase,
@@ -160,21 +159,34 @@ const fn codebase_overlay_effect(item: CodebaseOverlayItem) -> OverlayEffect {
 
 fn handle_model_key(model: &mut ModelOverlay, action: OverlayInputAction) -> OverlayEffect {
     match action {
+        OverlayInputAction::Back if model.mode == ModelOverlayMode::Manage => {
+            model.show_selector();
+            OverlayEffect::None
+        }
         OverlayInputAction::Back => OverlayEffect::OpenCommands,
-        OverlayInputAction::MoveLeft => {
-            match model.selected_item() {
-                ModelOverlayItem::ContextWindow => model.decrease_context_window(),
-            }
+        OverlayInputAction::Previous | OverlayInputAction::BackTab => {
+            model.select_previous();
             OverlayEffect::None
         }
-        OverlayInputAction::MoveRight => {
-            match model.selected_item() {
-                ModelOverlayItem::ContextWindow => model.increase_context_window(),
-            }
+        OverlayInputAction::Next => {
+            model.select_next();
             OverlayEffect::None
         }
-        OverlayInputAction::Activate => OverlayEffect::ApplyModelSettings(model.settings.clone()),
-        _ => OverlayEffect::None,
+        OverlayInputAction::Activate => match model.selected_action() {
+            ModelOverlayAction::ConnectProvider => OverlayEffect::OpenProviderConnector,
+            ModelOverlayAction::SelectModel(choice) => OverlayEffect::ConnectModelChoice(choice),
+            ModelOverlayAction::ManageModels => {
+                model.show_manage();
+                OverlayEffect::None
+            }
+            ModelOverlayAction::ToggleModel(choice) => OverlayEffect::ToggleModelVisibility(choice),
+            ModelOverlayAction::None => OverlayEffect::None,
+        },
+        OverlayInputAction::EditText(edit) => {
+            model.apply_filter_edit(edit);
+            OverlayEffect::None
+        }
+        OverlayInputAction::MoveLeft | OverlayInputAction::MoveRight => OverlayEffect::None,
     }
 }
 
@@ -206,7 +218,6 @@ fn handle_sessions_key(
 
 fn handle_login_key(login: &mut LoginOverlay, action: OverlayInputAction) -> OverlayEffect {
     match login.stage {
-        LoginStage::ConnectionMenu => handle_login_connection_menu(login, action),
         LoginStage::ProviderList => handle_login_provider_list(login, action),
         LoginStage::ProviderApiKey => handle_login_api_key(login, action),
         LoginStage::CustomCredentials => handle_login_custom_credentials(login, action),
@@ -215,47 +226,12 @@ fn handle_login_key(login: &mut LoginOverlay, action: OverlayInputAction) -> Ove
     }
 }
 
-fn handle_login_connection_menu(
-    login: &mut LoginOverlay,
-    action: OverlayInputAction,
-) -> OverlayEffect {
-    match action {
-        OverlayInputAction::Back => OverlayEffect::OpenCommands,
-        OverlayInputAction::Previous | OverlayInputAction::BackTab => {
-            login.select_previous_connection_option();
-            OverlayEffect::None
-        }
-        OverlayInputAction::Next => {
-            login.select_next_connection_option();
-            OverlayEffect::None
-        }
-        OverlayInputAction::Activate => match login.selected_connection_option() {
-            LoginConnectionOption::Subscription => {
-                login.show_subscription_placeholder();
-                OverlayEffect::None
-            }
-            LoginConnectionOption::ApiKey => {
-                login.open_provider_list();
-                OverlayEffect::None
-            }
-            LoginConnectionOption::Custom => {
-                login.open_custom_connection();
-                OverlayEffect::None
-            }
-        },
-        _ => OverlayEffect::None,
-    }
-}
-
 fn handle_login_provider_list(
     login: &mut LoginOverlay,
     action: OverlayInputAction,
 ) -> OverlayEffect {
     match action {
-        OverlayInputAction::Back => {
-            login.return_to_connection_menu();
-            OverlayEffect::None
-        }
+        OverlayInputAction::Back => OverlayEffect::OpenModel,
         OverlayInputAction::Previous | OverlayInputAction::BackTab => {
             login.select_previous_provider();
             OverlayEffect::None
@@ -265,14 +241,18 @@ fn handle_login_provider_list(
             OverlayEffect::None
         }
         OverlayInputAction::Activate => {
-            let Some(entry) = login.selected_provider_entry() else {
-                return OverlayEffect::None;
-            };
-            if entry.requires_key() && !login.provider_configured(entry) {
-                login.open_provider_api_key();
+            if login.selected_provider_is_custom() {
+                login.open_custom_connection();
                 OverlayEffect::None
+            } else if let Some(entry) = login.selected_provider_entry() {
+                if entry.requires_key() && !login.provider_configured(entry) {
+                    login.open_provider_api_key();
+                    OverlayEffect::None
+                } else {
+                    OverlayEffect::SubmitLogin
+                }
             } else {
-                OverlayEffect::FetchProviderModels(entry.id.to_string())
+                OverlayEffect::None
             }
         }
         _ => OverlayEffect::None,
@@ -300,7 +280,7 @@ fn handle_login_custom_credentials(
 ) -> OverlayEffect {
     match action {
         OverlayInputAction::Back => {
-            login.return_to_connection_menu();
+            login.open_provider_list();
             OverlayEffect::None
         }
         OverlayInputAction::Next | OverlayInputAction::BackTab => {
@@ -351,7 +331,6 @@ fn handle_login_model_picker(
         _ => OverlayEffect::None,
     }
 }
-
 #[cfg(test)]
 mod tests {
     use crate::codebase::{CodebaseSettings, CodebaseStatus};
@@ -379,7 +358,7 @@ mod tests {
 
         let effect = overlay.handle_input(OverlayInputAction::Activate);
 
-        assert_eq!(effect, OverlayEffect::OpenLogin);
+        assert_eq!(effect, OverlayEffect::OpenModel);
     }
 
     #[test]
@@ -391,21 +370,6 @@ mod tests {
         let effect = overlay.handle_input(OverlayInputAction::EditText(TextEdit::plain_char(' ')));
 
         assert_eq!(effect, OverlayEffect::ToggleCodebaseMode);
-    }
-
-    #[test]
-    fn login_connection_menu_activate_opens_provider_list() {
-        let mut login = LoginOverlay::new(1);
-        login.select_next_connection_option();
-        let mut overlay = Overlay::Login(Box::new(login));
-
-        let effect = overlay.handle_input(OverlayInputAction::Activate);
-
-        assert_eq!(effect, OverlayEffect::None);
-        let Overlay::Login(login) = overlay else {
-            panic!("expected login overlay");
-        };
-        assert_eq!(login.stage, LoginStage::ProviderList);
     }
 
     #[test]

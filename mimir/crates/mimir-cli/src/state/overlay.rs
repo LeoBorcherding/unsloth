@@ -9,10 +9,8 @@ mod tests;
 use crate::commands::CommandPalette;
 
 pub use self::codebase::{CodebaseOverlay, CodebaseOverlayItem};
-pub use self::login::{
-    LoginConnectionOption, LoginField, LoginOverlay, LoginStage, ProviderStatus,
-};
-pub use self::model::{ModelOverlay, ModelOverlayItem};
+pub use self::login::{LoginField, LoginOverlay, LoginStage, ProviderStatus};
+pub use self::model::{ModelChoice, ModelOverlay, ModelOverlayAction, ModelOverlayMode};
 pub use self::sessions::SessionsOverlay;
 
 #[derive(Debug, Clone, Default)]
@@ -40,12 +38,13 @@ impl Overlay {
                 true
             }
             Self::Login(login) => login.insert_paste_text(text),
+            Self::Model(model) => model.insert_paste_text(text),
             Self::Sessions(sessions) => {
                 sessions.filter.insert_str(text);
                 sessions.clamp_selection();
                 true
             }
-            Self::None | Self::Codebase(_) | Self::Model(_) => false,
+            Self::None | Self::Codebase(_) => false,
         }
     }
 }

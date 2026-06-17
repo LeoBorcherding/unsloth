@@ -14,12 +14,12 @@ use crate::state::selection;
 
 #[derive(Debug, Clone)]
 pub struct LoginOverlay {
+    pub name: PromptEditor,
     pub base_url: PromptEditor,
     pub api_key: PromptEditor,
     pub active_field: LoginField,
     pub stage: LoginStage,
     pub request_id: u64,
-    pub selected_connection_option: usize,
     pub selected_provider: usize,
     pub model_filter: PromptEditor,
     pub models: Vec<String>,
@@ -52,12 +52,12 @@ impl LoginOverlay {
             .collect();
 
         Self {
+            name: PromptEditor::new(),
             base_url: PromptEditor::new(),
             api_key: PromptEditor::new(),
-            active_field: LoginField::BaseUrl,
-            stage: LoginStage::ConnectionMenu,
+            active_field: LoginField::Name,
+            stage: LoginStage::ProviderList,
             request_id,
-            selected_connection_option: 0,
             selected_provider: 0,
             model_filter: PromptEditor::new(),
             models: Vec::new(),
@@ -72,6 +72,7 @@ impl LoginOverlay {
 
     pub const fn active_editor_mut(&mut self) -> &mut PromptEditor {
         match self.active_field {
+            LoginField::Name => &mut self.name,
             LoginField::BaseUrl => &mut self.base_url,
             LoginField::ApiKey => &mut self.api_key,
         }
@@ -79,13 +80,54 @@ impl LoginOverlay {
 
     pub const fn next_field(&mut self) {
         self.active_field = match self.active_field {
+            LoginField::Name => LoginField::BaseUrl,
             LoginField::BaseUrl => LoginField::ApiKey,
-            LoginField::ApiKey => LoginField::BaseUrl,
+            LoginField::ApiKey => LoginField::Name,
         };
     }
 
     pub fn custom_credentials(&self) -> Result<openai_compatible::Credentials, String> {
+        self.custom_provider_id()?;
         openai_compatible::Credentials::new(self.base_url.text(), self.api_key.text())
+    }
+
+    pub fn custom_provider_name(&self) -> Result<String, String> {
+        let name_text = self.name.text();
+        let name = name_text.trim();
+        if name.is_empty() {
+            Err("Name is required".to_string())
+        } else {
+            Ok(name.to_string())
+        }
+    }
+
+    pub fn custom_provider_id(&self) -> Result<String, String> {
+        let slug = self
+            .custom_provider_name()?
+            .chars()
+            .filter_map(|ch| {
+                if ch.is_ascii_alphanumeric() {
+                    Some(ch.to_ascii_lowercase())
+                } else if ch.is_ascii_whitespace() || matches!(ch, '-' | '_') {
+                    Some('-')
+                } else {
+                    None
+                }
+            })
+            .collect::<String>()
+            .trim_matches('-')
+            .to_string();
+        if slug.is_empty() {
+            Err("Name needs letters or numbers".to_string())
+        } else {
+            Ok(format!("custom-{slug}"))
+        }
+    }
+
+    pub fn custom_api_key(&self) -> Option<String> {
+        let api_key_text = self.api_key.text();
+        let api_key = api_key_text.trim();
+        (!api_key.is_empty()).then(|| api_key.to_string())
     }
 
     pub fn begin_validating(&mut self, request_id: u64, draft: ConnectionDraft) {
@@ -109,28 +151,6 @@ impl LoginOverlay {
         self.error = Some(error.into());
     }
 
-    pub fn show_subscription_placeholder(&mut self) {
-        self.error = Some("Subscription login is coming soon".to_string());
-    }
-
-    pub const fn selected_connection_option(&self) -> LoginConnectionOption {
-        match self.selected_connection_option {
-            0 => LoginConnectionOption::Subscription,
-            1 => LoginConnectionOption::ApiKey,
-            _ => LoginConnectionOption::Custom,
-        }
-    }
-
-    pub fn select_previous_connection_option(&mut self) {
-        self.selected_connection_option =
-            selection::previous_index(self.selected_connection_option, LOGIN_CONNECTION_COUNT);
-    }
-
-    pub fn select_next_connection_option(&mut self) {
-        self.selected_connection_option =
-            selection::next_index(self.selected_connection_option, LOGIN_CONNECTION_COUNT);
-    }
-
     pub fn open_provider_list(&mut self) {
         self.stage = LoginStage::ProviderList;
         self.error = None;
@@ -138,7 +158,7 @@ impl LoginOverlay {
 
     pub fn open_custom_connection(&mut self) {
         self.stage = LoginStage::CustomCredentials;
-        self.active_field = LoginField::BaseUrl;
+        self.active_field = LoginField::Name;
         self.error = None;
     }
 
@@ -146,12 +166,6 @@ impl LoginOverlay {
         self.stage = LoginStage::ProviderApiKey;
         self.active_field = LoginField::ApiKey;
         self.api_key.clear();
-        self.error = None;
-    }
-
-    pub fn return_to_connection_menu(&mut self) {
-        self.stage = LoginStage::ConnectionMenu;
-        self.pending_connection = None;
         self.error = None;
     }
 
@@ -166,18 +180,30 @@ impl LoginOverlay {
         registry::all()
     }
 
+    pub fn provider_choice_count(&self) -> usize {
+        self.providers().len().saturating_add(1)
+    }
+
+    pub fn selected_provider_is_custom(&self) -> bool {
+        self.selected_provider >= self.providers().len()
+    }
+
     pub fn selected_provider_entry(&self) -> Option<&'static ProviderEntry> {
-        self.providers().get(self.selected_provider)
+        if self.selected_provider_is_custom() {
+            None
+        } else {
+            self.providers().get(self.selected_provider)
+        }
     }
 
     pub fn select_previous_provider(&mut self) {
         self.selected_provider =
-            selection::previous_index(self.selected_provider, self.providers().len());
+            selection::previous_index(self.selected_provider, self.provider_choice_count());
     }
 
     pub fn select_next_provider(&mut self) {
         self.selected_provider =
-            selection::next_index(self.selected_provider, self.providers().len());
+            selection::next_index(self.selected_provider, self.provider_choice_count());
     }
 
     pub fn selected_provider_connection_draft(&self) -> Result<ConnectionDraft, String> {
@@ -296,7 +322,7 @@ impl LoginOverlay {
                 self.clamp_model_selection();
                 true
             }
-            LoginStage::ConnectionMenu | LoginStage::ProviderList | LoginStage::Validating => false,
+            LoginStage::ProviderList | LoginStage::Validating => false,
         }
     }
 
@@ -333,25 +359,18 @@ impl LoginOverlay {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoginField {
+    Name,
     BaseUrl,
     ApiKey,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoginStage {
-    ConnectionMenu,
     ProviderList,
     ProviderApiKey,
     CustomCredentials,
     Validating,
     ModelPicker,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LoginConnectionOption {
-    Subscription,
-    ApiKey,
-    Custom,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -373,8 +392,6 @@ impl ProviderStatus {
     }
 }
 
-const LOGIN_CONNECTION_COUNT: usize = 3;
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -387,27 +404,10 @@ mod tests {
     }
 
     #[test]
-    fn connection_menu_is_default_stage() {
+    fn provider_list_is_default_stage() {
         let overlay = LoginOverlay::new(1);
 
-        assert_eq!(overlay.stage, LoginStage::ConnectionMenu);
-        assert_eq!(
-            overlay.selected_connection_option(),
-            LoginConnectionOption::Subscription
-        );
-    }
-
-    #[test]
-    fn subscription_placeholder_stays_in_connection_menu() {
-        let mut overlay = LoginOverlay::new(1);
-
-        overlay.show_subscription_placeholder();
-
-        assert_eq!(overlay.stage, LoginStage::ConnectionMenu);
-        assert_eq!(
-            overlay.error.as_deref(),
-            Some("Subscription login is coming soon")
-        );
+        assert_eq!(overlay.stage, LoginStage::ProviderList);
     }
 
     #[test]
@@ -459,6 +459,7 @@ mod tests {
     fn custom_connection_blank_key_uses_no_key() {
         let mut overlay = LoginOverlay::new(1);
         overlay.open_custom_connection();
+        overlay.name.insert_str("Local");
         overlay.base_url.insert_str("http://localhost:11434");
 
         let credentials = overlay.custom_credentials().unwrap();

@@ -24,10 +24,6 @@ pub enum AppEvent {
         request: Box<PermissionRequest>,
         respond_to: oneshot::Sender<PermissionDecision>,
     },
-    ModelsFetched {
-        request_id: u64,
-        result: Result<Vec<String>, String>,
-    },
     PlanArtifactChanged {
         generation: u64,
         path: PathBuf,

@@ -78,7 +78,13 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
     session_config.trace.enabled = true;
     session_config.trace.dir.clone_from(&args.trace_dir);
 
-    let connection = connection::environment_default_connection().map_err(|error| eyre!(error))?;
+    let (auth_keys, _) = crate::config::load_auth();
+    let connection = connection::saved_default_connection(&session_config, &auth_keys)
+        .ok()
+        .flatten()
+        .or_else(|| connection::first_configured_connection(&session_config, &auth_keys))
+        .map_or_else(connection::environment_default_connection, Ok)
+        .map_err(|error| eyre!(error))?;
     let (codebase_status, codebase_mcp_manager) =
         codebase::prepare_mcp_manager(&session_config.codebase, &session_config.cwd).await;
     let codebase_mcp_manager = codebase_mcp_manager?;

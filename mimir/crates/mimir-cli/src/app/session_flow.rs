@@ -1,24 +1,12 @@
 use std::sync::Arc;
 
-use crate::llm::connection::{self, ConnectionDraft};
+use crate::llm::connection::Connection;
 use crate::session::{SessionListItem, load_messages};
-use crate::state::{LoginOverlay, Overlay, SessionsOverlay};
+use crate::state::{Overlay, SessionsOverlay};
 
-use super::{
-    App, QUIT_CONFIRM_STATUS,
-    events::{AppEvent, Event},
-};
+use super::{App, QUIT_CONFIRM_STATUS, events::AppEvent};
 
 impl App {
-    pub(super) fn open_login(&mut self) {
-        let request_id = self.allocate_login_request_id();
-        self.state.view.overlay = Overlay::Login(Box::new(LoginOverlay::with_provider_api_keys(
-            request_id,
-            self.provider_api_keys.clone(),
-        )));
-        self.state.set_status("Login");
-    }
-
     pub(super) fn open_sessions(&mut self, sessions: color_eyre::Result<Vec<SessionListItem>>) {
         self.state.view.overlay = match sessions {
             Ok(sessions) => Overlay::Sessions(Box::new(SessionsOverlay::new(sessions))),
@@ -59,121 +47,8 @@ impl App {
         }
     }
 
-    pub(super) fn submit_login(&mut self) {
-        #[cfg(not(test))]
-        let mut auth_save_error = None;
-        #[cfg(test)]
-        let auth_save_error: Option<String> = None;
-        let draft = match &mut self.state.view.overlay {
-            Overlay::Login(login) => match login.stage {
-                crate::state::LoginStage::ProviderApiKey => {
-                    match login.entered_provider_api_key() {
-                        Ok((provider_id, api_key)) => {
-                            self.provider_api_keys
-                                .insert(provider_id.clone(), api_key.clone());
-                            login.remember_provider_api_key(provider_id.clone(), api_key.clone());
-                            #[cfg(not(test))]
-                            if let Err(error) =
-                                crate::config::save_provider_api_key(&provider_id, &api_key)
-                            {
-                                auth_save_error = Some(error.to_string());
-                            }
-                            ConnectionDraft::Registry {
-                                provider_id,
-                                auth: cersei::provider::router::RegistryAuth::ApiKey(api_key),
-                            }
-                        }
-                        Err(error) => {
-                            login.error = Some(error);
-                            self.state.set_status("Login error");
-                            return;
-                        }
-                    }
-                }
-                crate::state::LoginStage::CustomCredentials => match login.custom_credentials() {
-                    Ok(credentials) => ConnectionDraft::CustomOpenAi { credentials },
-                    Err(error) => {
-                        login.error = Some(error);
-                        self.state.set_status("Login error");
-                        return;
-                    }
-                },
-                _ => return,
-            },
-            _ => return,
-        };
-
-        if let Some(error) = auth_save_error {
-            self.state
-                .push_system(format!("Error saving auth: {error}"));
-        }
-        self.start_model_fetch(draft);
-    }
-
-    pub(super) fn fetch_provider_models(&mut self, provider_id: &str) {
-        let draft = match &self.state.view.overlay {
-            Overlay::Login(login) => login.selected_provider_connection_draft(),
-            _ => return,
-        };
-        let draft = match draft {
-            Ok(draft) => draft,
-            Err(error) => {
-                if let Overlay::Login(login) = &mut self.state.view.overlay {
-                    login.show_error(error);
-                }
-                self.state.set_status("Login error");
-                return;
-            }
-        };
-
-        if let ConnectionDraft::Registry {
-            provider_id: selected,
-            ..
-        } = &draft
-            && selected != provider_id
-        {
-            return;
-        }
-
-        self.start_model_fetch(draft);
-    }
-
-    fn start_model_fetch(&mut self, draft: ConnectionDraft) {
-        let request_id = self.allocate_login_request_id();
-        if let Overlay::Login(login) = &mut self.state.view.overlay {
-            login.begin_validating(request_id, draft.clone());
-        }
-        self.state.set_status("Fetching models");
-
-        let sender = self.events.sender();
-        tokio::spawn(async move {
-            let result = connection::fetch_models(draft).await;
-            let _ = sender.send(Event::App(AppEvent::ModelsFetched { request_id, result }));
-        });
-    }
-
-    pub(super) fn handle_models_fetched(
-        &mut self,
-        request_id: u64,
-        result: Result<Vec<String>, String>,
-    ) {
-        let Overlay::Login(login) = &mut self.state.view.overlay else {
-            return;
-        };
-        if login.request_id != request_id {
-            return;
-        }
-
-        match result {
-            Ok(models) => {
-                login.show_models(models);
-                self.state.set_status("Select model");
-            }
-            Err(error) => {
-                login.show_error(error);
-                self.state.set_status("Login error");
-            }
-        }
+    pub(super) async fn submit_login(&mut self) {
+        self.fetch_login_models().await;
     }
 
     pub(super) async fn connect_model(&mut self, model: &str) -> color_eyre::Result<()> {
@@ -184,15 +59,77 @@ impl App {
             _ => return Ok(()),
         };
 
-        let agent = self.build_agent_for_connection(&connection).await?;
+        let custom_provider_id = match self.save_custom_provider_from_login(model) {
+            Ok(provider_id) => provider_id,
+            Err(error) => {
+                if let Overlay::Login(login) = &mut self.state.view.overlay {
+                    login.error = Some(error.to_string());
+                }
+                self.state.set_status("Provider save error");
+                return Ok(());
+            }
+        };
 
+        self.attach_connection(connection.clone()).await?;
+        self.state.view.overlay = Overlay::None;
+        self.set_default_connection(&connection, custom_provider_id.as_deref());
+        Ok(())
+    }
+
+    pub(super) async fn attach_connection(
+        &mut self,
+        connection: Connection,
+    ) -> color_eyre::Result<()> {
+        let agent = self.build_agent_for_connection(&connection).await?;
         self.session.attach_agent(Arc::new(agent));
         self.sync_agent_mode();
-        self.connected_provider = Some(connection.clone());
-        self.state.view.overlay = Overlay::None;
-        self.state
-            .set_status(format!("Connected · {}", connection.display_label()));
+        self.connected_provider = Some(connection);
         Ok(())
+    }
+
+    pub(super) fn set_default_connection(
+        &mut self,
+        connection: &Connection,
+        custom_provider_id: Option<&str>,
+    ) {
+        let save_result = match connection {
+            Connection::Registry {
+                provider_id, model, ..
+            } => {
+                self.session_config.default_provider = Some(provider_id.clone());
+                self.session_config.default_model = Some(model.clone());
+                self.config_store
+                    .save_global_default_model(provider_id, model)
+            }
+            Connection::CustomOpenAi { model, .. } => {
+                if let Some(provider_id) = custom_provider_id {
+                    self.session_config.default_provider = Some(provider_id.to_string());
+                    self.session_config.default_model = Some(model.clone());
+                    self.config_store
+                        .save_global_default_model(provider_id, model)
+                } else {
+                    Err(std::io::Error::other(
+                        "custom provider must be defined in models.json",
+                    ))
+                }
+            }
+        };
+
+        if let Err(error) = save_result {
+            self.state
+                .set_status(format!("Connected · save error: {error}"));
+        } else {
+            self.state
+                .set_status(format!("Connected · {}", connection.display_label()));
+        }
+    }
+
+    pub(super) fn reload_saved_connection_settings(&mut self) {
+        let (settings, _) = self.config_store.load_settings(&self.session_config.cwd);
+        self.session_config.default_provider = settings.default_provider;
+        self.session_config.default_model = settings.default_model;
+        self.session_config.hidden_models = settings.hidden_models;
+        self.session_config.custom_providers = settings.custom_providers;
     }
 
     #[expect(
@@ -227,11 +164,5 @@ impl App {
 
     pub(super) fn refresh_todos_from_session(&mut self) {
         self.state.set_todos(self.session.todos());
-    }
-
-    const fn allocate_login_request_id(&mut self) -> u64 {
-        let request_id = self.next_login_request_id;
-        self.next_login_request_id = self.next_login_request_id.saturating_add(1);
-        request_id
     }
 }

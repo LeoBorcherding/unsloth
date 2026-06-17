@@ -2,7 +2,6 @@ use crate::state::{PromptEditor, selection};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandId {
-    Login,
     Model,
     Sessions,
     Codebase,
@@ -19,14 +18,9 @@ pub struct CommandItem {
 
 const COMMANDS: &[CommandItem] = &[
     CommandItem {
-        id: CommandId::Login,
-        name: "/login",
-        description: "Connect model",
-    },
-    CommandItem {
         id: CommandId::Model,
         name: "/model",
-        description: "Model settings",
+        description: "Select model",
     },
     CommandItem {
         id: CommandId::Sessions,
@@ -153,10 +147,10 @@ mod tests {
 
     #[test]
     fn filters_commands_without_slash() {
-        let commands = filtered_commands("log");
+        let commands = filtered_commands("model");
 
         assert_eq!(commands.len(), 1);
-        assert_eq!(commands[0].id, CommandId::Login);
+        assert_eq!(commands[0].id, CommandId::Model);
     }
 
     #[test]
@@ -179,9 +173,14 @@ mod tests {
     fn includes_model_command() {
         let commands = filtered_commands("model");
 
-        assert_eq!(commands.len(), 2);
+        assert_eq!(commands.len(), 1);
         assert_eq!(commands[0].id, CommandId::Model);
-        assert_eq!(commands[1].id, CommandId::Login);
+    }
+
+    #[test]
+    fn login_command_is_hidden() {
+        assert!(filtered_commands("login").is_empty());
+        assert!(filtered_commands("/login").is_empty());
     }
 
     #[test]

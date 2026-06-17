@@ -1,10 +1,8 @@
 use super::*;
-use crate::llm::connection::ConnectionDraft;
 use crate::plan::PlanDocument;
 use crate::session::load_sessions;
 use cersei::events::{PlanEvent, SessionEvent, ToolEvent};
 use cersei::prelude::Message;
-use cersei::provider::router::RegistryAuth;
 use cersei::tools::permissions::{
     PathAccess, PermissionDecision, PermissionRequest, PermissionTarget,
 };
@@ -301,32 +299,170 @@ async fn enter_submits_buffered_input() {
     }
 }
 
+#[test]
+fn model_selector_opens_without_credentials_ui() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.open_model_settings();
+
+    let Overlay::Model(model) = &app.state.view.overlay else {
+        panic!("expected model overlay");
+    };
+    assert!(model.choices.is_empty());
+    assert_eq!(model.filter.text(), "");
+    assert_eq!(app.state.view.status, "Select model");
+}
+
+#[test]
+fn model_selector_lists_builtin_provider_from_auth_file() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.config_store
+        .save_provider_api_key("openrouter", "sk-test")
+        .expect("auth should save");
+
+    app.open_model_settings();
+
+    let Overlay::Model(model) = &app.state.view.overlay else {
+        panic!("expected model overlay");
+    };
+    assert!(
+        model
+            .choices
+            .iter()
+            .any(|choice| choice.provider_id == "openrouter")
+    );
+}
+
+#[test]
+fn model_selector_excludes_hidden_models() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.config_store
+        .save_provider_api_key("openrouter", "sk-test")
+        .expect("auth should save");
+    app.config_store
+        .toggle_hidden_model("openrouter", "openrouter/auto")
+        .expect("model should hide");
+
+    app.open_model_settings();
+
+    let Overlay::Model(model) = &app.state.view.overlay else {
+        panic!("expected model overlay");
+    };
+    assert!(
+        model
+            .visible_choices()
+            .iter()
+            .all(|choice| choice.model != "openrouter/auto")
+    );
+    assert!(
+        model
+            .managed_choices()
+            .iter()
+            .any(|choice| choice.model == "openrouter/auto")
+    );
+}
+
+#[test]
+fn manage_models_toggles_visibility() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.view.overlay = Overlay::Model(Box::new(crate::state::ModelOverlay::new(
+        vec![crate::state::ModelChoice::new(
+            "openrouter".to_string(),
+            "OpenRouter".to_string(),
+            "openrouter/auto".to_string(),
+        )],
+        std::collections::HashMap::new(),
+        None,
+        None,
+    )));
+    if let Overlay::Model(model) = &mut app.state.view.overlay {
+        model.show_manage();
+    }
+
+    app.toggle_model_visibility(&crate::state::ModelChoice::new(
+        "openrouter".to_string(),
+        "OpenRouter".to_string(),
+        "openrouter/auto".to_string(),
+    ));
+
+    let (settings, warnings) = app.config_store.load_settings(&app.session_config.cwd);
+    assert!(warnings.is_empty());
+    assert_eq!(
+        settings.hidden_models.get("openrouter"),
+        Some(&vec!["openrouter/auto".to_string()])
+    );
+}
+
 #[tokio::test]
-async fn openrouter_connection_preserves_raw_selected_model() {
+async fn model_selector_uses_models_json_and_persists_default() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    std::fs::create_dir_all(app.config_store.agent_dir())
+        .expect("agent config dir should be created");
+    std::fs::write(
+        app.config_store.models_path(),
+        r#"{"providers":{"ollama":{"name":"Ollama","baseUrl":"http://localhost:11434/v1","api":"openai-completions","models":[{"id":"qwen2.5-coder:7b","name":"Qwen 2.5 Coder","contextWindow":128000}]}}}"#,
+    )
+    .expect("models config should be written");
+
+    app.open_model_settings();
+    let choice = {
+        let Overlay::Model(model) = &app.state.view.overlay else {
+            panic!("expected model overlay");
+        };
+        assert_eq!(model.choices.len(), 1);
+        assert_eq!(model.choices[0].display_label(), "Ollama/Qwen 2.5 Coder");
+        match model.selected_action() {
+            crate::state::ModelOverlayAction::SelectModel(choice) => choice,
+            action => panic!("expected selected model, got {action:?}"),
+        }
+    };
+
+    app.connect_model_choice(choice).await.unwrap();
+
+    let (settings, warnings) = app.config_store.load_settings(&app.session_config.cwd);
+    assert!(warnings.is_empty());
+    assert_eq!(
+        app.connected_provider
+            .as_ref()
+            .map(crate::llm::connection::Connection::display_label)
+            .as_deref(),
+        Some("custom/qwen2.5-coder:7b")
+    );
+    assert_eq!(settings.default_provider.as_deref(), Some("ollama"));
+    assert_eq!(settings.default_model.as_deref(), Some("qwen2.5-coder:7b"));
+}
+
+#[tokio::test]
+async fn custom_provider_selection_persists_split_config() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     let mut login = crate::state::LoginOverlay::new(1);
+    login.open_custom_connection();
+    login.name.insert_str("Local");
+    login.base_url.insert_str("http://localhost:11434");
+    login.api_key.insert_str("sk-test");
+    let credentials =
+        crate::llm::openai_compatible::Credentials::new("http://localhost:11434", "sk-test")
+            .unwrap();
     login.begin_validating(
         2,
-        ConnectionDraft::Registry {
-            provider_id: "openrouter".to_string(),
-            auth: RegistryAuth::ApiKey("key".to_string()),
-        },
+        crate::llm::connection::ConnectionDraft::CustomOpenAi { credentials },
     );
-    login.show_models(vec!["anthropic/claude-sonnet-4.5".to_string()]);
+    login.show_models(vec!["model-a".to_string(), "model-b".to_string()]);
     app.state.view.overlay = Overlay::Login(Box::new(login));
 
-    app.connect_model("anthropic/claude-sonnet-4.5")
-        .await
-        .unwrap();
+    app.connect_model("model-a").await.unwrap();
 
-    let connection = app
-        .connected_provider
-        .as_ref()
-        .expect("connection should be retained");
-    assert_eq!(connection.model(), "anthropic/claude-sonnet-4.5");
-    assert_eq!(
-        app.state.view.status,
-        "Connected · openrouter/anthropic/claude-sonnet-4.5"
+    let (settings, warnings) = app.config_store.load_settings(&app.session_config.cwd);
+    let (auth, auth_warnings) = app.config_store.load_auth();
+    assert!(warnings.is_empty());
+    assert!(auth_warnings.is_empty());
+    assert_eq!(settings.default_provider.as_deref(), Some("custom-local"));
+    assert_eq!(settings.default_model.as_deref(), Some("model-a"));
+    assert_eq!(auth.get("custom-local"), Some(&"sk-test".to_string()));
+    assert!(
+        !std::fs::read_to_string(app.config_store.models_path())
+            .unwrap()
+            .contains("apiKey")
     );
 }
 
@@ -1298,6 +1434,10 @@ async fn inline_sessions_command_opens_sessions_overlay() {
         cwd: PathBuf::from("/workspace/app"),
         model: crate::session::ModelSettings::default(),
         codebase: crate::codebase::CodebaseSettings::default(),
+        default_provider: None,
+        default_model: None,
+        hidden_models: std::collections::HashMap::new(),
+        custom_providers: std::collections::HashMap::new(),
         trace: crate::observability::AgentTraceSettings::disabled(),
     };
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
@@ -1356,32 +1496,11 @@ async fn inline_model_command_opens_model_overlay() {
         .await
         .unwrap();
 
-    assert!(matches!(app.state.view.overlay, Overlay::Model(_)));
-}
-
-#[tokio::test]
-async fn model_overlay_arrows_adjust_context_window_and_enter_applies() {
-    let tempdir = tempfile::tempdir().expect("tempdir should be created");
-    let session_config = SessionConfig::with_id(tempdir.path(), "fresh-session");
-    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
-
-    app.open_model_settings();
-    app.handle_key_events(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE))
-        .await
-        .unwrap();
-
     let Overlay::Model(model) = &app.state.view.overlay else {
         panic!("expected model overlay");
     };
-    assert_eq!(model.settings.context_window_tokens, Some(32_000));
-    assert_eq!(app.session_config.model.context_window_tokens, None);
-
-    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
-        .await
-        .unwrap();
-
-    assert_eq!(app.session_config.model.context_window_tokens, Some(32_000));
-    assert_eq!(app.state.view.status, "Model settings applied");
+    assert!(model.choices.is_empty());
+    assert_eq!(app.state.view.status, "Select model");
 }
 
 #[tokio::test]
@@ -1607,6 +1726,10 @@ async fn enter_on_session_resumes_full_transcript() {
         cwd: PathBuf::from("/workspace/app"),
         model: crate::session::ModelSettings::default(),
         codebase: crate::codebase::CodebaseSettings::default(),
+        default_provider: None,
+        default_model: None,
+        hidden_models: std::collections::HashMap::new(),
+        custom_providers: std::collections::HashMap::new(),
         trace: crate::observability::AgentTraceSettings::disabled(),
     };
     let content = [

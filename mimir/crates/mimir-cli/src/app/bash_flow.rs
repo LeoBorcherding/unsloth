@@ -16,7 +16,7 @@ impl App {
         if !self.session.has_agent() {
             self.state.push_bash_transcript(
                 command,
-                "No agent is connected yet. Type / and choose /login.",
+                "No agent is connected yet. Type / and choose /model.",
                 true,
                 None,
             );

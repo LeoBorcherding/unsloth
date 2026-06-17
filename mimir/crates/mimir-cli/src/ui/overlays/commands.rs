@@ -280,9 +280,9 @@ mod tests {
     fn command_rows_pad_to_available_width() {
         let rows = command_lines(
             &[CommandItem {
-                id: crate::commands::CommandId::Login,
-                name: "/login",
-                description: "Connect model",
+                id: crate::commands::CommandId::Model,
+                name: "/model",
+                description: "Select model",
             }],
             40,
             CommandRows::Inline,

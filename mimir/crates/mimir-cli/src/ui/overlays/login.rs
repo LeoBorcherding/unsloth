@@ -8,7 +8,7 @@ use ratatui::{
 
 use crate::{
     llm::{connection::ConnectionDraft, openai_compatible},
-    state::{LoginConnectionOption, LoginField, LoginOverlay, LoginStage},
+    state::{LoginField, LoginOverlay, LoginStage},
 };
 
 use super::super::{
@@ -22,23 +22,23 @@ use super::shell::{
 };
 
 const LOGIN_DIALOG_WIDTH: u16 = 64;
-const LOGIN_MENU_HEIGHT: u16 = 12;
-const LOGIN_CREDENTIALS_HEIGHT: u16 = 13;
+const LOGIN_CREDENTIALS_HEIGHT: u16 = 15;
 const LOGIN_VALIDATING_HEIGHT: u16 = 9;
 const PROVIDER_PICKER_HEIGHT: u16 = 18;
 const MODEL_PICKER_HEIGHT: u16 = 15;
-const LOGIN_HEADER_LABEL: &str = "Login";
-const MODEL_HEADER_LABEL: &str = "Models";
+const LOGIN_HEADER_LABEL: &str = "Connect provider";
+const CUSTOM_HEADER_LABEL: &str = "Custom provider";
+const MODEL_HEADER_LABEL: &str = "Select model";
 const CONTENT_INSET_X: u16 = 2;
-const MENU_LIST_ROW: u16 = 2;
-const MENU_VISIBLE_ROWS: u16 = 3;
 const PROVIDER_LIST_ROW: u16 = 2;
 const PROVIDER_VISIBLE_ROWS: u16 = 10;
-const BASE_URL_LABEL_ROW: u16 = 2;
-const BASE_URL_EDITOR_ROW: u16 = 3;
-const API_KEY_LABEL_ROW: u16 = 5;
-const API_KEY_EDITOR_ROW: u16 = 6;
-const ERROR_ROW: u16 = 8;
+const NAME_LABEL_ROW: u16 = 2;
+const NAME_EDITOR_ROW: u16 = 3;
+const BASE_URL_LABEL_ROW: u16 = 5;
+const BASE_URL_EDITOR_ROW: u16 = 6;
+const API_KEY_LABEL_ROW: u16 = 8;
+const API_KEY_EDITOR_ROW: u16 = 9;
+const ERROR_ROW: u16 = 11;
 const VALIDATING_ROW: u16 = 3;
 const MODEL_FILTER_ROW: u16 = 2;
 const MODEL_LIST_ROW: u16 = 4;
@@ -51,7 +51,6 @@ pub(super) fn render_login_overlay(
     buf: &mut Buffer,
 ) {
     match login.stage {
-        LoginStage::ConnectionMenu => render_connection_menu(login, area, buf),
         LoginStage::ProviderList => render_provider_picker(login, area, buf),
         LoginStage::ProviderApiKey => render_provider_api_key(login, area, cursor_visible, buf),
         LoginStage::CustomCredentials => {
@@ -60,35 +59,6 @@ pub(super) fn render_login_overlay(
         LoginStage::Validating => render_login_validating(login, area, buf),
         LoginStage::ModelPicker => render_model_picker(login, area, cursor_visible, buf),
     }
-}
-
-fn render_connection_menu(login: &LoginOverlay, area: Rect, buf: &mut Buffer) {
-    let inner = render_modal_shell(
-        area,
-        LOGIN_DIALOG_WIDTH,
-        LOGIN_MENU_HEIGHT,
-        LOGIN_HEADER_LABEL,
-        LOGIN_HEADER_RUNES,
-        buf,
-    );
-    let list_area = Rect::new(
-        inner.x + CONTENT_INSET_X,
-        inner.y + MENU_LIST_ROW,
-        inner.width.saturating_sub(CONTENT_INSET_X * 2),
-        MENU_VISIBLE_ROWS,
-    );
-
-    render_selectable_list(
-        connection_lines(list_area.width),
-        Some(login.selected_connection_option),
-        "",
-        list_area,
-        Style::default().fg(TEXT).bg(MODAL_BG),
-        selected_row_style(),
-        buf,
-    );
-    render_error(login, inner, ERROR_ROW, buf);
-    render_footer("↑/↓ choose · enter select · esc back", inner, buf);
 }
 
 fn render_provider_picker(login: &LoginOverlay, area: Rect, buf: &mut Buffer) {
@@ -156,7 +126,7 @@ fn render_provider_api_key(
         buf,
     );
     render_error(login, inner, ERROR_ROW, buf);
-    render_footer("enter continue · esc providers", inner, buf);
+    render_footer("enter save · esc providers", inner, buf);
 }
 
 fn render_custom_credentials(
@@ -169,8 +139,23 @@ fn render_custom_credentials(
         area,
         LOGIN_DIALOG_WIDTH,
         LOGIN_CREDENTIALS_HEIGHT,
-        LOGIN_HEADER_LABEL,
+        CUSTOM_HEADER_LABEL,
         LOGIN_HEADER_RUNES,
+        buf,
+    );
+
+    render_field_label(
+        "Name",
+        login.active_field == LoginField::Name,
+        content_row(inner, NAME_LABEL_ROW),
+        buf,
+    );
+    render_editor(
+        &login.name,
+        content_row(inner, NAME_EDITOR_ROW),
+        login.active_field == LoginField::Name,
+        cursor_visible,
+        Some("provider name"),
         buf,
     );
 
@@ -205,7 +190,7 @@ fn render_custom_credentials(
     );
 
     render_error(login, inner, ERROR_ROW, buf);
-    render_footer("tab next field · enter fetch models · esc back", inner, buf);
+    render_footer("tab next field · enter save · esc back", inner, buf);
 }
 
 fn render_login_validating(login: &LoginOverlay, area: Rect, buf: &mut Buffer) {
@@ -312,41 +297,24 @@ fn render_error(login: &LoginOverlay, inner: Rect, row: u16, buf: &mut Buffer) {
     }
 }
 
-fn connection_lines(row_width: u16) -> Vec<Line<'static>> {
-    [
-        (
-            LoginConnectionOption::Subscription,
-            "Use a subscription",
-            "coming soon",
-        ),
-        (LoginConnectionOption::ApiKey, "Use an API key", ""),
-        (LoginConnectionOption::Custom, "Use custom connection", ""),
-    ]
-    .into_iter()
-    .map(|(_, label, status)| {
-        let row = if status.is_empty() {
-            pad_to_width(label.to_string(), row_width)
-        } else {
-            justify_between(label, status, row_width)
-        };
-        Line::from(Span::styled(row, Style::default().fg(TEXT).bg(MODAL_BG)))
-    })
-    .collect()
-}
-
 fn provider_lines(login: &LoginOverlay, row_width: u16) -> Vec<Line<'static>> {
-    login
+    let mut lines = login
         .providers()
         .iter()
         .map(|entry| {
             let row = justify_between(entry.name, login.provider_status_label(entry), row_width);
             Line::from(Span::styled(row, Style::default().fg(TEXT).bg(MODAL_BG)))
         })
-        .collect()
+        .collect::<Vec<_>>();
+    lines.push(Line::from(Span::styled(
+        pad_to_width("+ Custom provider".to_string(), row_width),
+        Style::default().fg(TEXT).bg(MODAL_BG),
+    )));
+    lines
 }
 
 fn provider_footer(login: &LoginOverlay) -> String {
-    let total = login.providers().len();
+    let total = login.provider_choice_count();
     let selected = if total == 0 {
         0
     } else {
@@ -394,21 +362,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn connection_menu_renders_all_first_screen_choices() {
-        let login = LoginOverlay::new(1);
-        let area = Rect::new(0, 0, 90, 24);
-        let mut buffer = Buffer::empty(area);
-
-        render_connection_menu(&login, area, &mut buffer);
-
-        let text = buffer_text(&buffer);
-        assert!(text.contains("Use a subscription"));
-        assert!(text.contains("coming soon"));
-        assert!(text.contains("Use an API key"));
-        assert!(text.contains("Use custom connection"));
-    }
-
-    #[test]
     fn provider_rows_render_configuration_statuses_and_count() {
         let mut login = LoginOverlay::new(1);
         login.remember_provider_api_key("openrouter".to_string(), "key".to_string());
@@ -435,6 +388,7 @@ mod tests {
     fn custom_credentials_render_visible_optional_api_key() {
         let mut login = LoginOverlay::new(1);
         login.open_custom_connection();
+        login.name.insert_str("Local");
         login.api_key.insert_str("sk-visible-test");
         login.active_field = LoginField::ApiKey;
         let area = Rect::new(0, 0, 90, 24);
@@ -443,8 +397,9 @@ mod tests {
         render_custom_credentials(&login, area, true, &mut buffer);
 
         let text = buffer_text(&buffer);
-        assert!(text.contains(LOGIN_HEADER_LABEL));
+        assert!(text.contains(CUSTOM_HEADER_LABEL));
         assert!(text.contains(super::super::shell::LOGIN_HEADER_RUNES[0]));
+        assert!(text.contains("Name"));
         assert!(text.contains("Base URL"));
         assert!(text.contains("API Key"));
         assert!(text.contains("sk-visible-test"));
@@ -461,6 +416,7 @@ mod tests {
 
         let text = buffer_text(&buffer);
         assert!(login.base_url.is_empty());
+        assert!(text.contains("Name"));
         assert!(text.contains(openai_compatible::default_base_url()));
     }
 
@@ -470,9 +426,9 @@ mod tests {
         let area = Rect::new(0, 0, 90, 24);
         let mut buffer = Buffer::empty(area);
 
-        render_connection_menu(&login, area, &mut buffer);
+        render_provider_picker(&login, area, &mut buffer);
 
-        let modal = centered_rect(area, LOGIN_DIALOG_WIDTH, LOGIN_MENU_HEIGHT);
+        let modal = centered_rect(area, LOGIN_DIALOG_WIDTH, PROVIDER_PICKER_HEIGHT);
         let top_row = buffer_row(&buffer, area, modal.y);
         let header_row = buffer_row(&buffer, area, modal.y + 1);
         assert!(!top_row.contains(LOGIN_HEADER_LABEL));

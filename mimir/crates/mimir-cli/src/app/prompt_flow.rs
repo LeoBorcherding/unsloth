@@ -21,7 +21,7 @@ impl App {
         self.state.push_user(&prompt);
         if !self.session.has_agent() {
             self.state
-                .push_system("No agent is connected yet. Type / and choose /login.");
+                .push_system("No agent is connected yet. Type / and choose /model.");
             self.state.set_status("No agent attached");
             return;
         }

@@ -21,11 +21,9 @@ impl App {
 
     pub(super) async fn toggle_codebase_mode(&mut self) {
         self.session_config.codebase.enabled = !self.session_config.codebase.enabled;
-        #[cfg(not(test))]
-        let save_result =
-            crate::config::save_global_codebase_settings(&self.session_config.codebase);
-        #[cfg(test)]
-        let save_result: std::io::Result<()> = Ok(());
+        let save_result = self
+            .config_store
+            .save_global_codebase_settings(&self.session_config.codebase);
         self.codebase_status =
             crate::codebase::prepare(&self.session_config.codebase, &self.session_config.cwd).await;
         if let Err(error) = self.rebuild_connected_agent().await {
@@ -46,11 +44,9 @@ impl App {
 
     pub(super) async fn toggle_codebase_auto_index(&mut self) {
         self.session_config.codebase.auto_index = !self.session_config.codebase.auto_index;
-        #[cfg(not(test))]
-        let save_result =
-            crate::config::save_global_codebase_settings(&self.session_config.codebase);
-        #[cfg(test)]
-        let save_result: std::io::Result<()> = Ok(());
+        let save_result = self
+            .config_store
+            .save_global_codebase_settings(&self.session_config.codebase);
         self.codebase_status =
             crate::codebase::prepare(&self.session_config.codebase, &self.session_config.cwd).await;
         if let Err(error) = save_result {

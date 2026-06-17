@@ -1,6 +1,7 @@
-use std::path::PathBuf;
+use std::{collections::HashMap, path::PathBuf};
 
 use crate::codebase::CodebaseSettings;
+use crate::config::CustomProvider;
 use crate::observability::AgentTraceSettings;
 
 /// Model-related settings for a Mimir session.
@@ -45,6 +46,10 @@ pub struct SessionConfig {
     pub cwd: PathBuf,
     pub model: ModelSettings,
     pub codebase: CodebaseSettings,
+    pub default_provider: Option<String>,
+    pub default_model: Option<String>,
+    pub hidden_models: HashMap<String, Vec<String>>,
+    pub custom_providers: HashMap<String, CustomProvider>,
     pub trace: AgentTraceSettings,
 }
 
@@ -84,6 +89,10 @@ impl SessionConfig {
             cwd,
             model: ModelSettings::default(),
             codebase: CodebaseSettings::default(),
+            default_provider: None,
+            default_model: None,
+            hidden_models: HashMap::new(),
+            custom_providers: HashMap::new(),
             trace: AgentTraceSettings::from_env(),
         }
     }
@@ -105,6 +114,10 @@ impl SessionConfig {
     fn apply_settings(&mut self, settings: crate::config::MimirSettings) {
         self.model = settings.model;
         self.codebase = settings.codebase;
+        self.default_provider = settings.default_provider;
+        self.default_model = settings.default_model;
+        self.hidden_models = settings.hidden_models;
+        self.custom_providers = settings.custom_providers;
         if let Some(session_dir) = settings.session_dir {
             self.dir = session_dir;
         }

@@ -23,16 +23,17 @@ impl App {
             OverlayEffect::None => {}
             OverlayEffect::Close => self.close_overlay(),
             OverlayEffect::OpenCommands => self.open_commands(),
-            OverlayEffect::OpenLogin => self.open_login(),
             OverlayEffect::OpenSessions => {
                 let sessions = load_sessions(&self.session_config.dir).await;
                 self.open_sessions(sessions);
             }
             OverlayEffect::ShowCodebase => self.open_codebase_settings(),
             OverlayEffect::OpenModel => self.open_model_settings(),
-            OverlayEffect::ApplyModelSettings(settings) => {
-                self.apply_model_settings(settings).await;
+            OverlayEffect::OpenProviderConnector => self.open_provider_connector(),
+            OverlayEffect::ConnectModelChoice(choice) => {
+                self.connect_model_choice(choice).await?;
             }
+            OverlayEffect::ToggleModelVisibility(choice) => self.toggle_model_visibility(&choice),
             OverlayEffect::ToggleCodebaseMode => self.toggle_codebase_mode().await,
             OverlayEffect::ToggleCodebaseAutoIndex => self.toggle_codebase_auto_index().await,
             OverlayEffect::SubmitPlanPrompt(prompt) => {
@@ -44,10 +45,7 @@ impl App {
                 self.toggle_plan_mode();
             }
             OverlayEffect::ShowHelp => self.show_help(),
-            OverlayEffect::SubmitLogin => self.submit_login(),
-            OverlayEffect::FetchProviderModels(provider_id) => {
-                self.fetch_provider_models(&provider_id);
-            }
+            OverlayEffect::SubmitLogin => self.submit_login().await,
             OverlayEffect::ConnectModel(model) => self.connect_model(&model).await?,
             OverlayEffect::ResumeSession(session) => self.resume_session(session).await?,
         }
