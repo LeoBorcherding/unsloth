@@ -51,13 +51,27 @@ pub struct SessionConfig {
 impl SessionConfig {
     /// Creates a fresh session for the current working directory.
     pub fn new() -> Self {
+        Self::new_with_config_warnings().0
+    }
+
+    /// Creates a fresh session and returns non-fatal config load warnings.
+    pub fn new_with_config_warnings() -> (Self, Vec<String>) {
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        Self::for_cwd(cwd)
+        Self::for_cwd_with_config_warnings(cwd)
     }
 
     /// Creates a fresh session for `cwd`.
     pub fn for_cwd(cwd: impl Into<PathBuf>) -> Self {
-        Self::with_id(cwd, cersei::memory::new_session_id())
+        Self::for_cwd_with_config_warnings(cwd).0
+    }
+
+    /// Creates a fresh session for `cwd` and returns non-fatal config load warnings.
+    pub fn for_cwd_with_config_warnings(cwd: impl Into<PathBuf>) -> (Self, Vec<String>) {
+        let cwd = cwd.into();
+        let mut config = Self::with_id(&cwd, cersei::memory::new_session_id());
+        let (settings, warnings) = crate::config::load_settings(&cwd);
+        config.apply_settings(settings);
+        (config, warnings)
     }
 
     /// Creates a session config for `cwd` with a fixed id.
@@ -86,6 +100,14 @@ impl SessionConfig {
             .as_deref()
             .unwrap_or(&self.dir)
             .join(format!("{}.trace.jsonl", self.id))
+    }
+
+    fn apply_settings(&mut self, settings: crate::config::MimirSettings) {
+        self.model = settings.model;
+        self.codebase = settings.codebase;
+        if let Some(session_dir) = settings.session_dir {
+            self.dir = session_dir;
+        }
     }
 }
 

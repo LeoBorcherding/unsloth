@@ -60,6 +60,10 @@ impl App {
     }
 
     pub(super) fn submit_login(&mut self) {
+        #[cfg(not(test))]
+        let mut auth_save_error = None;
+        #[cfg(test)]
+        let auth_save_error: Option<String> = None;
         let draft = match &mut self.state.view.overlay {
             Overlay::Login(login) => match login.stage {
                 crate::state::LoginStage::ProviderApiKey => {
@@ -68,6 +72,12 @@ impl App {
                             self.provider_api_keys
                                 .insert(provider_id.clone(), api_key.clone());
                             login.remember_provider_api_key(provider_id.clone(), api_key.clone());
+                            #[cfg(not(test))]
+                            if let Err(error) =
+                                crate::config::save_provider_api_key(&provider_id, &api_key)
+                            {
+                                auth_save_error = Some(error.to_string());
+                            }
                             ConnectionDraft::Registry {
                                 provider_id,
                                 auth: cersei::provider::router::RegistryAuth::ApiKey(api_key),
@@ -93,6 +103,10 @@ impl App {
             _ => return,
         };
 
+        if let Some(error) = auth_save_error {
+            self.state
+                .push_system(format!("Error saving auth: {error}"));
+        }
         self.start_model_fetch(draft);
     }
 

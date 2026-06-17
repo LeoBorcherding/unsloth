@@ -53,28 +53,35 @@ pub struct App {
 
 impl App {
     pub fn new() -> Self {
-        let session_config = SessionConfig::new();
-        Self {
-            state: AppState::for_session(&session_config.id),
-            session: CerseiSession::new(),
-            plan_store: PlanStore::for_cwd(&session_config.cwd),
-            plan_watcher: PlanArtifactWatcher::default(),
-            session_config,
-            connected_provider: None,
-            provider_api_keys: HashMap::new(),
-            codebase_status: CodebaseStatus::default(),
-            file_reference_search: None,
-            trace_recorder: None,
-            events: EventHandler::new(),
-            next_login_request_id: 1,
-            cursor_blink_ticks: 0,
-            quit_armed: false,
+        #[cfg(test)]
+        {
+            Self::new_with_events(EventHandler::new())
+        }
+        #[cfg(not(test))]
+        {
+            let (session_config, mut warnings) = SessionConfig::new_with_config_warnings();
+            let (provider_api_keys, auth_warnings) = crate::config::load_auth();
+            warnings.extend(auth_warnings);
+            let mut app = Self::from_session_config(EventHandler::new(), session_config);
+            app.provider_api_keys = provider_api_keys;
+            app.show_startup_warning(warnings);
+            app
         }
     }
 
     #[cfg(test)]
     fn new_with_events(events: EventHandler) -> Self {
-        let session_config = SessionConfig::new();
+        let cwd = std::env::current_dir().unwrap_or_else(|_| ".".into());
+        let session_config = SessionConfig::with_id(cwd, cersei::memory::new_session_id());
+        Self::from_session_config(events, session_config)
+    }
+
+    #[cfg(test)]
+    fn new_with_session_config(events: EventHandler, session_config: SessionConfig) -> Self {
+        Self::from_session_config(events, session_config)
+    }
+
+    fn from_session_config(events: EventHandler, session_config: SessionConfig) -> Self {
         Self {
             state: AppState::for_session(&session_config.id),
             session: CerseiSession::new(),
@@ -93,23 +100,10 @@ impl App {
         }
     }
 
-    #[cfg(test)]
-    fn new_with_session_config(events: EventHandler, session_config: SessionConfig) -> Self {
-        Self {
-            state: AppState::for_session(&session_config.id),
-            session: CerseiSession::new(),
-            plan_store: PlanStore::for_cwd(&session_config.cwd),
-            plan_watcher: PlanArtifactWatcher::default(),
-            session_config,
-            connected_provider: None,
-            provider_api_keys: HashMap::new(),
-            codebase_status: CodebaseStatus::default(),
-            file_reference_search: None,
-            trace_recorder: None,
-            events,
-            next_login_request_id: 1,
-            cursor_blink_ticks: 0,
-            quit_armed: false,
+    #[cfg(not(test))]
+    fn show_startup_warning(&mut self, warnings: Vec<String>) {
+        if let Some(warning) = warnings.into_iter().next() {
+            self.state.set_status(format!("Config warning: {warning}"));
         }
     }
 

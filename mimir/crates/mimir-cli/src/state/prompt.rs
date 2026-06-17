@@ -94,6 +94,7 @@ impl TextEdit {
         )
     }
 
+    #[cfg(test)]
     pub(crate) const fn backspace() -> Self {
         Self::new(
             TextEditKey::Backspace,

@@ -43,7 +43,7 @@ pub(crate) enum Command {
 pub(crate) struct RunArgs {
     prompt: PromptSource,
     mode: SessionMode,
-    codebase_enabled: bool,
+    codebase_enabled: Option<bool>,
     output: OutputFormat,
     trace_dir: Option<PathBuf>,
 }
@@ -72,7 +72,9 @@ pub(crate) fn parse_env() -> Result<Command> {
 pub(crate) async fn run(args: RunArgs) -> Result<()> {
     let prompt = read_prompt(&args.prompt).await?;
     let mut session_config = SessionConfig::new();
-    session_config.codebase.enabled = args.codebase_enabled;
+    if let Some(codebase_enabled) = args.codebase_enabled {
+        session_config.codebase.enabled = codebase_enabled;
+    }
     session_config.trace.enabled = true;
     session_config.trace.dir.clone_from(&args.trace_dir);
 
@@ -158,7 +160,7 @@ where
 
 fn parse_run_args(args: &[String]) -> Result<Command> {
     let mut mode = SessionMode::Build;
-    let mut codebase_enabled = false;
+    let mut codebase_enabled = None;
     let mut output = OutputFormat::Text;
     let mut trace_dir = None;
     let mut prompt_parts = Vec::new();
@@ -175,7 +177,8 @@ fn parse_run_args(args: &[String]) -> Result<Command> {
             }
             "--codebase" => {
                 index += 1;
-                codebase_enabled = parse_codebase(required_value(args, index, "--codebase")?)?;
+                codebase_enabled =
+                    Some(parse_codebase(required_value(args, index, "--codebase")?)?);
             }
             "--output" => {
                 index += 1;
@@ -421,7 +424,7 @@ mod tests {
         };
         assert_eq!(args.prompt, PromptSource::Text("hello".to_string()));
         assert_eq!(args.mode, SessionMode::Build);
-        assert!(!args.codebase_enabled);
+        assert_eq!(args.codebase_enabled, None);
         assert_eq!(args.output, OutputFormat::Text);
         assert_eq!(args.trace_dir, None);
     }
@@ -448,7 +451,7 @@ mod tests {
         };
         assert_eq!(args.prompt, PromptSource::Stdin);
         assert_eq!(args.mode, SessionMode::Plan);
-        assert!(args.codebase_enabled);
+        assert_eq!(args.codebase_enabled, Some(true));
         assert_eq!(args.output, OutputFormat::Jsonl);
         assert_eq!(args.trace_dir, Some(PathBuf::from("/tmp/traces")));
     }

@@ -199,6 +199,7 @@ mod tests {
     fn trace_recorder_writes_ordered_jsonl_records() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         let mut session = SessionConfig::with_id(temp.path(), "session-a");
+        session.dir = temp.path().join("sessions");
         session.trace.enabled = true;
 
         let recorder = AgentTraceRecorder::start(&session)

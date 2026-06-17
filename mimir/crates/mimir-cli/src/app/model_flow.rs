@@ -19,9 +19,16 @@ impl App {
         }
 
         self.session_config.model = settings;
+        #[cfg(not(test))]
+        let save_result = crate::config::save_global_model_settings(&self.session_config.model);
+        #[cfg(test)]
+        let save_result: std::io::Result<()> = Ok(());
         if let Err(error) = self.rebuild_connected_agent().await {
             self.state
                 .set_status(format!("Model settings error: {error}"));
+        } else if let Err(error) = save_result {
+            self.state
+                .set_status(format!("Model settings save error: {error}"));
         } else {
             self.state.set_status("Model settings applied");
         }
