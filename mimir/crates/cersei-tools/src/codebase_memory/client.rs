@@ -16,9 +16,7 @@ pub(super) struct CodebaseMemoryClient<'a> {
 impl<'a> CodebaseMemoryClient<'a> {
     pub(super) async fn for_context(ctx: &'a ToolContext) -> Result<Self, String> {
         if ctx.mcp_manager.is_none() {
-            return Err(
-                "Codebase Mode is enabled, but the codebase sidecar is not connected".into(),
-            );
+            return Err("Graph Mode is enabled, but the graph sidecar is not connected".into());
         }
 
         let root = git::repo_root(&ctx.working_dir)
@@ -42,7 +40,7 @@ impl<'a> CodebaseMemoryClient<'a> {
     pub(super) async fn call(&self, kind: CodebaseToolKind, args: Value) -> ToolResult {
         let Some(manager) = &self.ctx.mcp_manager else {
             return ToolResult::error(
-                "Codebase Mode is enabled, but the codebase sidecar is not connected",
+                "Graph Mode is enabled, but the graph sidecar is not connected",
             );
         };
 

@@ -1,13 +1,33 @@
 use std::{collections::HashMap, path::PathBuf};
 
-use crate::codebase::CodebaseSettings;
 use crate::config::CustomProvider;
+use crate::graph::GraphSettings;
 use crate::observability::AgentTraceSettings;
 
 /// Model-related settings for a Mimir session.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ModelSettings {
     pub context_window_tokens: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ToolProfile {
+    #[default]
+    Default,
+    Graph,
+}
+
+impl ToolProfile {
+    pub const fn is_graph(self) -> bool {
+        matches!(self, Self::Graph)
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Graph => "graph",
+        }
+    }
 }
 
 const CONTEXT_WINDOW_TOKEN_OPTIONS: &[u64] = &[
@@ -45,7 +65,8 @@ pub struct SessionConfig {
     pub dir: PathBuf,
     pub cwd: PathBuf,
     pub model: ModelSettings,
-    pub codebase: CodebaseSettings,
+    pub tool_profile: ToolProfile,
+    pub graph: GraphSettings,
     pub default_provider: Option<String>,
     pub default_model: Option<String>,
     pub hidden_models: HashMap<String, Vec<String>>,
@@ -88,7 +109,8 @@ impl SessionConfig {
             dir,
             cwd,
             model: ModelSettings::default(),
-            codebase: CodebaseSettings::default(),
+            tool_profile: ToolProfile::default(),
+            graph: GraphSettings::default(),
             default_provider: None,
             default_model: None,
             hidden_models: HashMap::new(),
@@ -113,7 +135,8 @@ impl SessionConfig {
 
     fn apply_settings(&mut self, settings: crate::config::MimirSettings) {
         self.model = settings.model;
-        self.codebase = settings.codebase;
+        self.tool_profile = settings.tool_profile;
+        self.graph = settings.graph;
         self.default_provider = settings.default_provider;
         self.default_model = settings.default_model;
         self.hidden_models = settings.hidden_models;
@@ -141,7 +164,8 @@ mod tests {
 
         assert_eq!(config.id, "session-a");
         assert_eq!(config.model, ModelSettings::default());
-        assert_eq!(config.codebase, CodebaseSettings::default());
+        assert_eq!(config.tool_profile, ToolProfile::Default);
+        assert_eq!(config.graph, GraphSettings::default());
         assert!(config.dir.ends_with(Path::new(
             ".mimir/agent/sessions/--home-alice-code-unsloth--"
         )));

@@ -119,11 +119,9 @@ async fn run_single_tool(agent: &Agent, request: ToolRunRequest) -> ToolExecutio
             start,
         );
     }
-    if let Some(reason) = tool_policy::model_codebase_mode_denial(
-        request.origin,
-        &request.tool_ctx,
-        &pre_hook_request,
-    ) {
+    if let Some(reason) =
+        tool_policy::model_graph_mode_denial(request.origin, &request.tool_ctx, &pre_hook_request)
+    {
         return finish_tool_execution(
             request,
             executed_input,
@@ -188,7 +186,7 @@ async fn invoke_permitted_tool(
             .with_retry_policy(ToolRetryPolicy::PolicyDenied);
     }
     if let Some(reason) =
-        tool_policy::model_codebase_mode_denial(request.origin, &request.tool_ctx, &perm_req)
+        tool_policy::model_graph_mode_denial(request.origin, &request.tool_ctx, &perm_req)
     {
         return ToolResult::error(format!("Permission denied: {reason}"))
             .with_retry_policy(ToolRetryPolicy::PolicyDenied);

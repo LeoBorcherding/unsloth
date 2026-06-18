@@ -278,7 +278,7 @@ mod tests {
             .with_retry_policy(ToolRetryPolicy::ContractRejected);
         annotate_tool_error_counts(
             &mut state,
-            cersei_tools::tool_names::CODEBASE_FIND_CODE,
+            cersei_tools::tool_names::GRAPH_FIND_CODE,
             &json!({ "query": "x", "path": [] }),
             &mut contract_error,
         );
@@ -315,7 +315,7 @@ mod tests {
         let mut retryable = ToolResult::error("temporary failure");
         annotate_tool_error_counts(
             &mut state,
-            cersei_tools::tool_names::CODEBASE_FIND_CODE,
+            cersei_tools::tool_names::GRAPH_FIND_CODE,
             &json!({ "query": "x", "path": [] }),
             &mut retryable,
         );
@@ -683,10 +683,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn model_codebase_mode_rechecks_bash_after_hook_input_modification() {
+    async fn model_graph_mode_rechecks_bash_after_hook_input_modification() {
         let calls = Arc::new(AtomicUsize::new(0));
         let tool_runtime = cersei_tools::ToolRuntimeState::new();
-        tool_runtime.set_codebase_mode("codebase-session", true);
+        tool_runtime.set_graph_mode("graph-session", true);
         let agent = Agent::builder()
             .provider(NoopProvider)
             .tool(cersei_tools::bash::BashTool)
@@ -695,7 +695,7 @@ mod tests {
                 action: HookAction::ModifyInput(json!({ "command": "rg \"save_directory\"" })),
             })
             .inherited_tool_runtime(tool_runtime)
-            .session_id("codebase-session")
+            .session_id("graph-session")
             .auto_compact(false)
             .build_sync()
             .expect("agent should build");
@@ -721,7 +721,7 @@ mod tests {
             results[0]
                 .3
                 .content
-                .contains("Codebase Mode blocks unbounded shell discovery")
+                .contains("Graph Mode blocks unbounded shell discovery")
         );
     }
 

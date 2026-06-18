@@ -6,7 +6,7 @@ use ratatui::{
     widgets::{Paragraph, Widget},
 };
 
-use crate::state::CodebaseOverlay;
+use crate::state::GraphOverlay;
 
 use super::super::{
     layout::pad_to_width,
@@ -17,38 +17,30 @@ use super::shell::{
     render_selectable_list, selected_row_style,
 };
 
-const CODEBASE_DIALOG_WIDTH: u16 = 72;
-const CODEBASE_DIALOG_HEIGHT: u16 = 15;
-const CODEBASE_VISIBLE_ROWS: u16 = 2;
-const CODEBASE_HEADER_LABEL: &str = "Codebase";
-const CODEBASE_HEADER_RUNES: &[char] = &['ᚲ', 'ᛟ', 'ᛞ', 'ᛖ'];
-const CODEBASE_HIGHLIGHT_SYMBOL: &str = "→ ";
+const GRAPH_DIALOG_WIDTH: u16 = 72;
+const GRAPH_DIALOG_HEIGHT: u16 = 15;
+const GRAPH_VISIBLE_ROWS: u16 = 2;
+const GRAPH_HEADER_LABEL: &str = "Graph";
+const GRAPH_HEADER_RUNES: &[char] = &['ᚷ', 'ᚱ', 'ᚨ', 'ᛈ'];
+const GRAPH_HIGHLIGHT_SYMBOL: &str = "→ ";
 
-pub(super) fn render_codebase_overlay(codebase: &CodebaseOverlay, area: Rect, buf: &mut Buffer) {
-    let layout = codebase_dialog_layout(area);
+pub(super) fn render_graph_overlay(graph: &GraphOverlay, area: Rect, buf: &mut Buffer) {
+    let layout = graph_dialog_layout(area);
     render_modal_frame(layout.modal, buf);
 
-    render_dialog_header(
-        CODEBASE_HEADER_LABEL,
-        CODEBASE_HEADER_RUNES,
-        layout.header,
-        buf,
-    );
+    render_dialog_header(GRAPH_HEADER_LABEL, GRAPH_HEADER_RUNES, layout.header, buf);
 
     render_selectable_list(
-        setting_lines(
-            codebase,
-            row_width(layout.list.width, CODEBASE_HIGHLIGHT_SYMBOL),
-        ),
-        Some(codebase.selected),
-        CODEBASE_HIGHLIGHT_SYMBOL,
+        setting_lines(graph, row_width(layout.list.width, GRAPH_HIGHLIGHT_SYMBOL)),
+        Some(graph.selected),
+        GRAPH_HIGHLIGHT_SYMBOL,
         layout.list,
         Style::default().fg(TEXT).bg(MODAL_BG),
         selected_row_style(),
         buf,
     );
 
-    render_status_lines(codebase, layout.input, buf);
+    render_status_lines(graph, layout.input, buf);
     Paragraph::new(Span::styled(
         "↑/↓ choose · space toggle · esc back",
         Style::default().fg(SUBTLE_TEXT).bg(MODAL_BG),
@@ -56,36 +48,32 @@ pub(super) fn render_codebase_overlay(codebase: &CodebaseOverlay, area: Rect, bu
     .render(layout.footer, buf);
 }
 
-fn codebase_dialog_layout(area: Rect) -> DialogLayout {
+fn graph_dialog_layout(area: Rect) -> DialogLayout {
     let mut layout = dialog_layout(
         area,
-        CODEBASE_DIALOG_WIDTH,
-        CODEBASE_DIALOG_HEIGHT,
-        CODEBASE_VISIBLE_ROWS,
+        GRAPH_DIALOG_WIDTH,
+        GRAPH_DIALOG_HEIGHT,
+        GRAPH_VISIBLE_ROWS,
     );
     layout.input = Rect::new(layout.input.x, layout.input.y, layout.input.width, 4);
     layout.list = Rect::new(
         layout.list.x,
         layout.input.bottom().saturating_add(1),
         layout.list.width,
-        CODEBASE_VISIBLE_ROWS,
+        GRAPH_VISIBLE_ROWS,
     );
     layout
 }
 
-fn setting_lines(codebase: &CodebaseOverlay, row_width: u16) -> Vec<Line<'static>> {
+fn setting_lines(graph: &GraphOverlay, row_width: u16) -> Vec<Line<'static>> {
+    let graph_enabled = graph.profile.is_graph();
     vec![
-        setting_line(
-            "Codebase Mode",
-            codebase.settings.enabled,
-            row_width,
-            codebase.settings.enabled,
-        ),
+        setting_line("Graph Mode", graph_enabled, row_width, graph_enabled),
         setting_line(
             "Auto-index current git repo",
-            codebase.settings.auto_index,
+            graph.settings.auto_index,
             row_width,
-            codebase.settings.enabled,
+            graph_enabled,
         ),
     ]
 }
@@ -102,23 +90,19 @@ fn setting_line(label: &str, checked: bool, row_width: u16, active: bool) -> Lin
     Line::from(Span::styled(text, style))
 }
 
-fn render_status_lines(codebase: &CodebaseOverlay, area: Rect, buf: &mut Buffer) {
+fn render_status_lines(graph: &GraphOverlay, area: Rect, buf: &mut Buffer) {
     let width = area.width;
-    let sidecar = codebase.status.sidecar.to_string();
-    let index = codebase.status.index.to_string();
+    let sidecar = graph.status.sidecar.to_string();
+    let index = graph.status.index.to_string();
     let lines = [
         status_line("Sidecar", &sidecar, width),
         status_line("Index", &index, width),
         status_line(
             "Project",
-            codebase.status.project.as_deref().unwrap_or("-"),
+            graph.status.project.as_deref().unwrap_or("-"),
             width,
         ),
-        status_line(
-            "Error",
-            codebase.status.error.as_deref().unwrap_or("-"),
-            width,
-        ),
+        status_line("Error", graph.status.error.as_deref().unwrap_or("-"), width),
     ];
 
     for (offset, line) in lines.into_iter().enumerate() {

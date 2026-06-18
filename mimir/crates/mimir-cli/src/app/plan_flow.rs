@@ -122,9 +122,11 @@ impl App {
 
     async fn start_fresh_session(&mut self) -> color_eyre::Result<()> {
         self.session.cancel();
-        let codebase = self.session_config.codebase.clone();
+        let tool_profile = self.session_config.tool_profile;
+        let graph = self.session_config.graph.clone();
         self.session_config = SessionConfig::for_cwd(self.session_config.cwd.clone());
-        self.session_config.codebase = codebase;
+        self.session_config.tool_profile = tool_profile;
+        self.session_config.graph = graph;
         self.plan_store = PlanStore::for_cwd(&self.session_config.cwd);
         self.state.plan.start_session(&self.session_config.id);
         self.clear_current_plan();

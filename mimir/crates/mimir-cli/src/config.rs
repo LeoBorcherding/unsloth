@@ -8,14 +8,18 @@ use std::{
 
 use serde_json::{Map, Value, json};
 
-use crate::{codebase::CodebaseSettings, session::ModelSettings};
+use crate::{
+    graph::GraphSettings,
+    session::{ModelSettings, ToolProfile},
+};
 
 const AGENT_DIR_ENV: &str = "MIMIR_CODING_AGENT_DIR";
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MimirSettings {
     pub model: ModelSettings,
-    pub codebase: CodebaseSettings,
+    pub tool_profile: ToolProfile,
+    pub graph: GraphSettings,
     pub session_dir: Option<PathBuf>,
     pub default_provider: Option<String>,
     pub default_model: Option<String>,
@@ -99,11 +103,19 @@ impl ConfigStore {
         })
     }
 
-    pub fn save_global_codebase_settings(&self, codebase: &CodebaseSettings) -> io::Result<()> {
+    pub fn save_global_tool_profile(&self, profile: ToolProfile) -> io::Result<()> {
         self.update_global_settings(|root| {
-            let codebase_json = object_field(root, "codebase");
-            codebase_json.insert("enabled".to_string(), Value::Bool(codebase.enabled));
-            codebase_json.insert("autoIndex".to_string(), Value::Bool(codebase.auto_index));
+            root.insert(
+                "toolProfile".to_string(),
+                Value::String(profile.as_str().to_string()),
+            );
+        })
+    }
+
+    pub fn save_global_graph_settings(&self, graph: &GraphSettings) -> io::Result<()> {
+        self.update_global_settings(|root| {
+            let graph_json = object_field(root, "graph");
+            graph_json.insert("autoIndex".to_string(), Value::Bool(graph.auto_index));
         })
     }
 
@@ -280,8 +292,12 @@ pub fn save_global_model_settings(model: &ModelSettings) -> io::Result<()> {
     ConfigStore::from_env().save_global_model_settings(model)
 }
 
-pub fn save_global_codebase_settings(codebase: &CodebaseSettings) -> io::Result<()> {
-    ConfigStore::from_env().save_global_codebase_settings(codebase)
+pub fn save_global_tool_profile(profile: ToolProfile) -> io::Result<()> {
+    ConfigStore::from_env().save_global_tool_profile(profile)
+}
+
+pub fn save_global_graph_settings(graph: &GraphSettings) -> io::Result<()> {
+    ConfigStore::from_env().save_global_graph_settings(graph)
 }
 
 pub fn load_auth() -> (HashMap<String, String>, Vec<String>) {
@@ -366,14 +382,15 @@ fn apply_settings_json(settings: &mut MimirSettings, value: &Value) {
             settings.model.context_window_tokens = Some(tokens);
         }
     }
-    if let Some(enabled) = value.pointer("/codebase/enabled").and_then(Value::as_bool) {
-        settings.codebase.enabled = enabled;
-    }
-    if let Some(auto_index) = value
-        .pointer("/codebase/autoIndex")
-        .and_then(Value::as_bool)
+    if let Some(profile) = value
+        .get("toolProfile")
+        .and_then(Value::as_str)
+        .and_then(parse_tool_profile)
     {
-        settings.codebase.auto_index = auto_index;
+        settings.tool_profile = profile;
+    }
+    if let Some(auto_index) = value.pointer("/graph/autoIndex").and_then(Value::as_bool) {
+        settings.graph.auto_index = auto_index;
     }
     if let Some(session_dir) = value.pointer("/sessionDir").and_then(Value::as_str) {
         settings.session_dir = Some(PathBuf::from(session_dir));
@@ -429,6 +446,14 @@ fn non_empty_string(value: &Value) -> Option<String> {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_string)
+}
+
+fn parse_tool_profile(value: &str) -> Option<ToolProfile> {
+    match value {
+        "default" => Some(ToolProfile::Default),
+        "graph" => Some(ToolProfile::Graph),
+        _ => None,
+    }
 }
 
 fn object_field<'a>(root: &'a mut Map<String, Value>, key: &str) -> &'a mut Map<String, Value> {
@@ -621,21 +646,18 @@ mod tests {
 
         fs::write(
             settings_path(),
-            r#"{"model":{"contextWindowTokens":64000},"codebase":{"enabled":false,"autoIndex":true}}"#,
+            r#"{"model":{"contextWindowTokens":64000},"toolProfile":"default","graph":{"autoIndex":true}}"#,
         )
         .expect("global settings should be written");
-        fs::write(
-            project_settings_path(&cwd),
-            r#"{"codebase":{"enabled":true}}"#,
-        )
-        .expect("project settings should be written");
+        fs::write(project_settings_path(&cwd), r#"{"toolProfile":"graph"}"#)
+            .expect("project settings should be written");
 
         let (settings, warnings) = load_settings(&cwd);
 
         assert!(warnings.is_empty());
         assert_eq!(settings.model.context_window_tokens, Some(64_000));
-        assert!(settings.codebase.enabled);
-        assert!(settings.codebase.auto_index);
+        assert_eq!(settings.tool_profile, ToolProfile::Graph);
+        assert!(settings.graph.auto_index);
     }
 
     #[test]
@@ -722,23 +744,26 @@ mod tests {
     }
 
     #[test]
-    fn saved_codebase_settings_reload() {
+    fn saved_graph_settings_reload() {
         let _lock = ENV_LOCK.lock().expect("env lock should not poison");
         let tempdir = tempfile::tempdir().expect("tempdir should be created");
         let cwd = tempdir.path().join("repo");
         fs::create_dir_all(&cwd).expect("repo should be created");
         let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
 
-        save_global_codebase_settings(&CodebaseSettings {
-            enabled: true,
-            auto_index: false,
-        })
-        .expect("codebase settings should save");
+        save_global_tool_profile(ToolProfile::Graph).expect("tool profile should save");
+        save_global_graph_settings(&GraphSettings { auto_index: false })
+            .expect("graph settings should save");
         let (settings, warnings) = load_settings(&cwd);
 
         assert!(warnings.is_empty());
-        assert!(settings.codebase.enabled);
-        assert!(!settings.codebase.auto_index);
+        assert_eq!(settings.tool_profile, ToolProfile::Graph);
+        assert!(!settings.graph.auto_index);
+
+        let stored = fs::read_to_string(settings_path()).expect("settings should be readable");
+        assert!(stored.contains("\"toolProfile\": \"graph\""));
+        assert!(stored.contains("\"graph\""));
+        assert!(!stored.contains("\"codebase\""));
     }
 
     #[test]

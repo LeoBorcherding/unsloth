@@ -15,11 +15,11 @@ use tokio::io::AsyncReadExt;
 
 use crate::{
     agent,
-    codebase::{self, CodebaseStatus},
+    graph::{self, GraphStatus},
     llm::connection::{self, Connection},
     observability::AgentTraceRecorder,
     plan::PlanStore,
-    session::{CerseiSession, SessionConfig},
+    session::{CerseiSession, SessionConfig, ToolProfile},
 };
 
 mod events;
@@ -29,7 +29,7 @@ use events::{RunState, event_record, summary_record};
 const USAGE: &str = "\
 Usage:
   mimir
-  mimir run [--mode build|plan] [--codebase on|off] [--output text|json|jsonl] [--trace-dir <path>] [PROMPT|-]
+  mimir run [--mode build|plan] [--graph|--no-graph] [--output text|json|jsonl] [--trace-dir <path>] [PROMPT|-]
 ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,7 +43,7 @@ pub(crate) enum Command {
 pub(crate) struct RunArgs {
     prompt: PromptSource,
     mode: SessionMode,
-    codebase_enabled: Option<bool>,
+    graph_enabled: Option<bool>,
     output: OutputFormat,
     trace_dir: Option<PathBuf>,
 }
@@ -72,8 +72,12 @@ pub(crate) fn parse_env() -> Result<Command> {
 pub(crate) async fn run(args: RunArgs) -> Result<()> {
     let prompt = read_prompt(&args.prompt).await?;
     let mut session_config = SessionConfig::new();
-    if let Some(codebase_enabled) = args.codebase_enabled {
-        session_config.codebase.enabled = codebase_enabled;
+    if let Some(graph_enabled) = args.graph_enabled {
+        session_config.tool_profile = if graph_enabled {
+            ToolProfile::Graph
+        } else {
+            ToolProfile::Default
+        };
     }
     session_config.trace.enabled = true;
     session_config.trace.dir.clone_from(&args.trace_dir);
@@ -85,15 +89,19 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
         .or_else(|| connection::first_configured_connection(&session_config, &auth_keys))
         .map_or_else(connection::environment_default_connection, Ok)
         .map_err(|error| eyre!(error))?;
-    let (codebase_status, codebase_mcp_manager) =
-        codebase::prepare_mcp_manager(&session_config.codebase, &session_config.cwd).await;
-    let codebase_mcp_manager = codebase_mcp_manager?;
+    let (graph_status, graph_mcp_manager) = graph::prepare_mcp_manager(
+        session_config.tool_profile,
+        &session_config.graph,
+        &session_config.cwd,
+    )
+    .await;
+    let graph_mcp_manager = graph_mcp_manager?;
     let trace_recorder = AgentTraceRecorder::start(&session_config)?
         .ok_or_else(|| eyre!("agent trace did not start"))?;
     let agent = agent::build_agent(
         &connection,
         &session_config,
-        codebase_mcp_manager,
+        graph_mcp_manager,
         Some(trace_recorder.clone()),
         None,
     )
@@ -110,7 +118,7 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
         args.mode,
         &session_config,
         &connection,
-        &codebase_status,
+        &graph_status,
     );
     output.write_start()?;
 
@@ -125,7 +133,7 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
         &session_config,
         args.mode,
         &connection,
-        &codebase_status,
+        &graph_status,
         &state,
     );
     trace_recorder.record_run_complete(&summary);
@@ -166,7 +174,7 @@ where
 
 fn parse_run_args(args: &[String]) -> Result<Command> {
     let mut mode = SessionMode::Build;
-    let mut codebase_enabled = None;
+    let mut graph_enabled = None;
     let mut output = OutputFormat::Text;
     let mut trace_dir = None;
     let mut prompt_parts = Vec::new();
@@ -181,11 +189,8 @@ fn parse_run_args(args: &[String]) -> Result<Command> {
                 index += 1;
                 mode = parse_mode(required_value(args, index, "--mode")?)?;
             }
-            "--codebase" => {
-                index += 1;
-                codebase_enabled =
-                    Some(parse_codebase(required_value(args, index, "--codebase")?)?);
-            }
+            "--graph" => graph_enabled = Some(true),
+            "--no-graph" => graph_enabled = Some(false),
             "--output" => {
                 index += 1;
                 output = parse_output(required_value(args, index, "--output")?)?;
@@ -218,7 +223,7 @@ fn parse_run_args(args: &[String]) -> Result<Command> {
     Ok(Command::Run(RunArgs {
         prompt,
         mode,
-        codebase_enabled,
+        graph_enabled,
         output,
         trace_dir,
     }))
@@ -236,14 +241,6 @@ fn parse_mode(value: &str) -> Result<SessionMode> {
         "build" => Ok(SessionMode::Build),
         "plan" => Ok(SessionMode::Plan),
         _ => Err(eyre!("--mode must be build or plan\n\n{USAGE}")),
-    }
-}
-
-fn parse_codebase(value: &str) -> Result<bool> {
-    match value {
-        "on" => Ok(true),
-        "off" => Ok(false),
-        _ => Err(eyre!("--codebase must be on or off\n\n{USAGE}")),
     }
 }
 
@@ -286,7 +283,7 @@ struct RunOutput<'a> {
     mode: SessionMode,
     session: &'a SessionConfig,
     connection: &'a Connection,
-    codebase_status: &'a CodebaseStatus,
+    graph_status: &'a GraphStatus,
 }
 
 impl<'a> RunOutput<'a> {
@@ -295,14 +292,14 @@ impl<'a> RunOutput<'a> {
         mode: SessionMode,
         session: &'a SessionConfig,
         connection: &'a Connection,
-        codebase_status: &'a CodebaseStatus,
+        graph_status: &'a GraphStatus,
     ) -> Self {
         Self {
             format,
             mode,
             session,
             connection,
-            codebase_status,
+            graph_status,
         }
     }
 
@@ -317,7 +314,7 @@ impl<'a> RunOutput<'a> {
             "session_id": &self.session.id,
             "mode": mode_name(self.mode),
             "provider": self.connection.display_label(),
-            "codebase_enabled": self.session.codebase.enabled,
+            "graph_enabled": self.session.tool_profile.is_graph(),
             "trace_path": path_string(self.session.trace_path()),
         });
         Self::write_json_line(&record)
@@ -370,8 +367,8 @@ impl<'a> RunOutput<'a> {
         writeln!(stdout, "Mode: {}", mode_name(self.mode))?;
         writeln!(
             stdout,
-            "Codebase: {}",
-            if self.session.codebase.enabled {
+            "Graph: {}",
+            if self.session.tool_profile.is_graph() {
                 "on"
             } else {
                 "off"
@@ -389,7 +386,7 @@ impl<'a> RunOutput<'a> {
                 self.session,
                 self.mode,
                 self.connection,
-                self.codebase_status,
+                self.graph_status,
                 state,
             ),
         )?;
@@ -422,7 +419,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_run_defaults_to_build_text_without_codebase() {
+    fn parse_run_defaults_to_build_text_without_graph_override() {
         let command = parse_args(["mimir", "run", "hello"]).unwrap();
 
         let Command::Run(args) = command else {
@@ -430,7 +427,7 @@ mod tests {
         };
         assert_eq!(args.prompt, PromptSource::Text("hello".to_string()));
         assert_eq!(args.mode, SessionMode::Build);
-        assert_eq!(args.codebase_enabled, None);
+        assert_eq!(args.graph_enabled, None);
         assert_eq!(args.output, OutputFormat::Text);
         assert_eq!(args.trace_dir, None);
     }
@@ -442,8 +439,7 @@ mod tests {
             "run",
             "--mode",
             "plan",
-            "--codebase",
-            "on",
+            "--graph",
             "--output",
             "jsonl",
             "--trace-dir",
@@ -457,9 +453,19 @@ mod tests {
         };
         assert_eq!(args.prompt, PromptSource::Stdin);
         assert_eq!(args.mode, SessionMode::Plan);
-        assert_eq!(args.codebase_enabled, Some(true));
+        assert_eq!(args.graph_enabled, Some(true));
         assert_eq!(args.output, OutputFormat::Jsonl);
         assert_eq!(args.trace_dir, Some(PathBuf::from("/tmp/traces")));
+    }
+
+    #[test]
+    fn parse_run_supports_no_graph() {
+        let command = parse_args(["mimir", "run", "--no-graph", "hello"]).unwrap();
+
+        let Command::Run(args) = command else {
+            panic!("expected run command");
+        };
+        assert_eq!(args.graph_enabled, Some(false));
     }
 
     #[test]

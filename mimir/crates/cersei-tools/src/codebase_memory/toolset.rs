@@ -24,7 +24,7 @@ pub struct TraceSymbolTool;
 #[derive(Debug, Clone, Copy, Default)]
 pub struct OpenSymbolTool;
 
-/// Returns the complete Codebase Mode toolset.
+/// Returns the complete Graph Mode toolset.
 #[must_use]
 pub fn tools() -> Vec<Box<dyn Tool>> {
     vec![
@@ -44,7 +44,7 @@ macro_rules! impl_codebase_tool {
             }
 
             fn display_kind(&self) -> ToolDisplayKind {
-                ToolDisplayKind::Codebase
+                ToolDisplayKind::Graph
             }
 
             fn presentation(&self) -> ToolPresentation {
@@ -64,7 +64,7 @@ macro_rules! impl_codebase_tool {
             }
 
             fn use_scope(&self) -> ToolUseScope {
-                ToolUseScope::CodebaseModeOnly
+                ToolUseScope::GraphModeOnly
             }
 
             fn category(&self) -> ToolCategory {

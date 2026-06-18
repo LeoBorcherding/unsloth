@@ -147,12 +147,12 @@ pub enum PermissionLevel {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolUseScope {
-    /// Visible in default and Codebase Mode toolsets.
+    /// Visible in default and Graph Mode toolsets.
     AllModes,
-    /// Visible only when Codebase Mode is disabled.
+    /// Visible only when Graph Mode is disabled.
     DefaultModeOnly,
-    /// Visible only when Codebase Mode is enabled.
-    CodebaseModeOnly,
+    /// Visible only when Graph Mode is enabled.
+    GraphModeOnly,
     /// The tool is only visible while plan mode is active.
     PlanOnly,
 }
@@ -170,10 +170,10 @@ impl ToolUseScope {
         matches!(self, Self::AllModes | Self::DefaultModeOnly)
     }
 
-    /// Returns whether this scope belongs in the Codebase Mode toolset.
+    /// Returns whether this scope belongs in the Graph Mode toolset.
     #[must_use]
-    pub const fn visible_in_codebase_mode(self) -> bool {
-        matches!(self, Self::AllModes | Self::CodebaseModeOnly)
+    pub const fn visible_in_graph_mode(self) -> bool {
+        matches!(self, Self::AllModes | Self::GraphModeOnly)
     }
 }
 
@@ -775,10 +775,10 @@ pub mod tool_names {
     pub const GLOB: &str = "Glob";
     pub const GREP: &str = "Grep";
     pub const CODE_SEARCH: &str = "CodeSearch";
-    pub const CODEBASE_FIND_CODE: &str = "find_code";
-    pub const CODEBASE_SEARCH_TEXT: &str = "search_text";
-    pub const CODEBASE_TRACE_SYMBOL: &str = "trace_symbol";
-    pub const CODEBASE_OPEN_SYMBOL: &str = "open_symbol";
+    pub const GRAPH_FIND_CODE: &str = "find_code";
+    pub const GRAPH_SEARCH_TEXT: &str = "search_text";
+    pub const GRAPH_TRACE_SYMBOL: &str = "trace_symbol";
+    pub const GRAPH_OPEN_SYMBOL: &str = "open_symbol";
     pub const LSP: &str = "LSP";
     pub const TOOL_SEARCH: &str = "ToolSearch";
     pub const SKILL: &str = "Skill";
@@ -841,7 +841,7 @@ pub struct ShellState {
 /// Owned state shared by tools in one agent runtime.
 #[derive(Clone, Default)]
 pub struct ToolRuntimeState {
-    codebase_modes: Arc<dashmap::DashMap<String, bool>>,
+    graph_modes: Arc<dashmap::DashMap<String, bool>>,
     planning: PlanningRuntimeState,
     inboxes: Arc<dashmap::DashMap<String, Vec<send_message::InboxMessage>>>,
     triggers: Arc<dashmap::DashMap<String, Vec<remote_trigger::TriggerEvent>>>,
@@ -864,19 +864,19 @@ impl ToolRuntimeState {
         Self::default()
     }
 
-    /// Sets Codebase Mode state for a session.
-    pub fn set_codebase_mode(&self, session_id: &str, active: bool) {
+    /// Sets Graph Mode state for a session.
+    pub fn set_graph_mode(&self, session_id: &str, active: bool) {
         if active {
-            self.codebase_modes.insert(session_id.to_string(), true);
+            self.graph_modes.insert(session_id.to_string(), true);
         } else {
-            self.codebase_modes.remove(session_id);
+            self.graph_modes.remove(session_id);
         }
     }
 
-    /// Returns whether Codebase Mode is active for a session.
+    /// Returns whether Graph Mode is active for a session.
     #[must_use]
-    pub fn is_codebase_mode(&self, session_id: &str) -> bool {
-        self.codebase_modes
+    pub fn is_graph_mode(&self, session_id: &str) -> bool {
+        self.graph_modes
             .get(session_id)
             .is_some_and(|active| *active)
     }
@@ -1051,14 +1051,14 @@ pub fn coding() -> Vec<Box<dyn Tool>> {
         .collect()
 }
 
-/// Codebase Mode coding tools.
+/// Graph Mode coding tools.
 #[must_use]
-pub fn codebase_coding() -> Vec<Box<dyn Tool>> {
+pub fn graph_coding() -> Vec<Box<dyn Tool>> {
     let mut tools = codebase_memory::tools();
     tools.extend(
         coding()
             .into_iter()
-            .filter(|tool| tool.use_scope().visible_in_codebase_mode()),
+            .filter(|tool| tool.use_scope().visible_in_graph_mode()),
     );
     tools
 }

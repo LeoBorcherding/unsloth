@@ -4,7 +4,7 @@ use super::kind::CodebaseToolKind;
 
 #[expect(
     clippy::too_many_lines,
-    reason = "codebase mode JSON schemas are literal model-facing contracts"
+    reason = "Graph Mode JSON schemas are literal model-facing contracts"
 )]
 pub(super) fn input_schema(kind: CodebaseToolKind) -> Value {
     match kind {

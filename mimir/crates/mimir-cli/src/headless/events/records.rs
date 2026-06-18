@@ -4,7 +4,7 @@ use cersei::{
 };
 use serde_json::{Value, json};
 
-use crate::{codebase::CodebaseStatus, llm::connection::Connection, session::SessionConfig};
+use crate::{graph::GraphStatus, llm::connection::Connection, session::SessionConfig};
 
 use super::super::{mode_name, path_string};
 use super::{
@@ -162,7 +162,7 @@ pub(in crate::headless) fn summary_record(
     session: &SessionConfig,
     mode: SessionMode,
     connection: &Connection,
-    codebase_status: &CodebaseStatus,
+    graph_status: &GraphStatus,
     state: &RunState,
 ) -> Value {
     let final_text = state.final_text();
@@ -185,13 +185,13 @@ pub(in crate::headless) fn summary_record(
         "session_id": &session.id,
         "mode": mode_name(mode),
         "provider": connection.display_label(),
-        "codebase": {
-            "enabled": session.codebase.enabled,
-            "sidecar": codebase_status.sidecar.to_string(),
-            "index": codebase_status.index.to_string(),
-            "project": codebase_status.project.as_deref(),
-            "repo_root": codebase_status.repo_root.as_ref().map(path_string),
-            "error": codebase_status.error.as_deref(),
+        "graph": {
+            "enabled": session.tool_profile.is_graph(),
+            "sidecar": graph_status.sidecar.to_string(),
+            "index": graph_status.index.to_string(),
+            "project": graph_status.project.as_deref(),
+            "repo_root": graph_status.repo_root.as_ref().map(path_string),
+            "error": graph_status.error.as_deref(),
         },
         "trace_path": path_string(session.trace_path()),
         "plan_path": state.plan_path.as_ref().map(path_string),
@@ -209,7 +209,7 @@ pub(in crate::headless) fn summary_record(
         "compaction_count": run_stats.compaction_count,
         "plan_nudge_count": run_stats.plan_nudge_count,
         "tool_error_count": run_stats.tool_error_count,
-        "codebase_tool_usage_count": run_stats.codebase_tool_usage_count,
+        "graph_tool_usage_count": run_stats.graph_tool_usage_count,
         "fallback_classic_tool_usage_count": run_stats.fallback_classic_tool_usage_count,
         "evidence_anchor_count": run_stats.evidence_anchor_count,
         "largest_tool_result": run_stats.largest_tool_result.as_ref().map(largest_tool_result),

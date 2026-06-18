@@ -2,17 +2,13 @@ use std::fmt::{Display, Formatter};
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CodebaseSettings {
-    pub enabled: bool,
+pub struct GraphSettings {
     pub auto_index: bool,
 }
 
-impl Default for CodebaseSettings {
+impl Default for GraphSettings {
     fn default() -> Self {
-        Self {
-            enabled: false,
-            auto_index: true,
-        }
+        Self { auto_index: true }
     }
 }
 
@@ -65,7 +61,7 @@ impl Display for IndexState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CodebaseStatus {
+pub struct GraphStatus {
     pub sidecar: SidecarState,
     pub index: IndexState,
     pub project: Option<String>,
@@ -73,7 +69,7 @@ pub struct CodebaseStatus {
     pub error: Option<String>,
 }
 
-impl CodebaseStatus {
+impl GraphStatus {
     pub fn disabled() -> Self {
         Self {
             sidecar: SidecarState::Disabled,
@@ -99,7 +95,7 @@ impl CodebaseStatus {
     }
 }
 
-impl Default for CodebaseStatus {
+impl Default for GraphStatus {
     fn default() -> Self {
         Self::disabled()
     }

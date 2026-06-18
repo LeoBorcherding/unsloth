@@ -102,13 +102,13 @@ impl AgentTraceRecorder {
 
     pub fn record_agent_rebuilt(
         &self,
-        codebase_enabled: bool,
+        graph_enabled: bool,
         tool_result_budget: usize,
         compression_level: &str,
         available_tools: &[String],
     ) {
         let payload = json!({
-            "codebase_enabled": codebase_enabled,
+            "graph_enabled": graph_enabled,
             "tool_result_budget": tool_result_budget,
             "compression_level": compression_level,
             "available_tools": available_tools,
@@ -293,7 +293,7 @@ mod tests {
                 "limit": 10
             }),
             presentation: cersei::tools::ToolPresentation::new(
-                cersei::tools::ToolDisplayKind::Codebase,
+                cersei::tools::ToolDisplayKind::Graph,
             ),
         }));
         recorder.record(&SessionEvent::Tool(cersei::events::ToolEvent::Finished {
@@ -313,7 +313,7 @@ mod tests {
             }),
             output_profile: cersei::tools::ToolOutputProfile::default(),
             presentation: cersei::tools::ToolPresentation::new(
-                cersei::tools::ToolDisplayKind::Codebase,
+                cersei::tools::ToolDisplayKind::Graph,
             ),
             duration: Duration::from_millis(8),
         }));
@@ -331,7 +331,7 @@ mod tests {
     fn assert_trace_records(records: &[Value]) {
         assert_eq!(records.len(), 9);
         assert_eq!(records[0]["event"], "trace_start");
-        assert!(records[0]["payload"].get("codebase_enabled").is_none());
+        assert!(records[0]["payload"].get("graph_enabled").is_none());
         assert_eq!(
             records
                 .iter()
@@ -343,7 +343,7 @@ mod tests {
             assert_eq!(record["sequence"], u64::try_from(index + 1).unwrap());
         }
         assert_eq!(records[1]["event"], "agent_rebuilt");
-        assert_eq!(records[1]["payload"]["codebase_enabled"], true);
+        assert_eq!(records[1]["payload"]["graph_enabled"], true);
         assert_eq!(records[1]["payload"]["tool_result_budget"], 50_000);
         assert_eq!(records[1]["payload"]["compression_level"], "off");
         assert!(

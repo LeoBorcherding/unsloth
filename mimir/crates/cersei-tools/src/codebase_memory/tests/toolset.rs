@@ -11,10 +11,10 @@ fn curated_tools_use_distinct_names_and_read_only_permissions() {
         Box::new(SearchTextTool),
     ];
 
-    assert_eq!(tools[0].name(), tool_names::CODEBASE_FIND_CODE);
-    assert_eq!(tools[1].name(), tool_names::CODEBASE_TRACE_SYMBOL);
-    assert_eq!(tools[2].name(), tool_names::CODEBASE_OPEN_SYMBOL);
-    assert_eq!(tools[3].name(), tool_names::CODEBASE_SEARCH_TEXT);
+    assert_eq!(tools[0].name(), tool_names::GRAPH_FIND_CODE);
+    assert_eq!(tools[1].name(), tool_names::GRAPH_TRACE_SYMBOL);
+    assert_eq!(tools[2].name(), tool_names::GRAPH_OPEN_SYMBOL);
+    assert_eq!(tools[3].name(), tool_names::GRAPH_SEARCH_TEXT);
     assert!(
         tools
             .iter()

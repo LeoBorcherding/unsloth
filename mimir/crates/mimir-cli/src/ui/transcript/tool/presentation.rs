@@ -35,7 +35,7 @@ pub(super) fn tool_presentation(tool: &ToolCall, kind: ToolDisplayKind) -> ToolR
                 lead: None,
             }
         }
-        ToolDisplayKind::Codebase => ToolRenderPresentation {
+        ToolDisplayKind::Graph => ToolRenderPresentation {
             heading: codebase_heading(tool),
             lead: codebase_lead(tool),
         },
@@ -200,7 +200,7 @@ fn codebase_heading(tool: &ToolCall) -> ToolHeading {
         };
     }
 
-    labeled_heading(tool, "Codebase tool")
+    labeled_heading(tool, "Graph tool")
 }
 
 fn is_codebase_search(tool: &ToolCall) -> bool {
@@ -213,12 +213,12 @@ fn is_codebase_search(tool: &ToolCall) -> bool {
 
 fn codebase_search_lifecycle_title(tool: &ToolCall) -> String {
     match tool.status {
-        ToolStatus::Running => "Searching codebase".to_string(),
-        ToolStatus::Error => lifecycle_title(tool, "Codebase search failed"),
+        ToolStatus::Running => "Searching graph".to_string(),
+        ToolStatus::Error => lifecycle_title(tool, "Graph search failed"),
         ToolStatus::Done if tool.presentation.result_state == ToolResultState::NoMatches => {
-            "No codebase matches".to_string()
+            "No graph matches".to_string()
         }
-        ToolStatus::Done => "Searched codebase".to_string(),
+        ToolStatus::Done => "Searched graph".to_string(),
     }
 }
 

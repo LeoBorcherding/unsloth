@@ -485,7 +485,7 @@ mod tests {
         assert!(row_is_blank(&buffer, area, prompt_gap));
         assert!(row_text(&buffer, area, working_status.y).contains("Working"));
         assert!(!row_text(&buffer, area, prepared.areas.status.y).contains("Working"));
-        assert!(row_text(&buffer, area, prepared.areas.status.y).contains("[Codebase: Off]"));
+        assert!(row_text(&buffer, area, prepared.areas.status.y).contains("[Graph: Off]"));
         assert!(
             (prepared.areas.input.y..prepared.areas.input.bottom())
                 .any(|row| row_text(&buffer, area, row).contains("Ctrl-C to cancel"))

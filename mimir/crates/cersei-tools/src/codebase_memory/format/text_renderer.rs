@@ -269,7 +269,7 @@ fn format_code_snippet(_public_tool: &str, value: &Value) -> Option<FormattedOut
     let anchor = anchor_from_node(value, name, label, &span);
     let presentation = with_primary_anchor_if_present(
         with_summary_if_present(
-            ToolPresentation::new(ToolDisplayKind::Codebase),
+            ToolPresentation::new(ToolDisplayKind::Graph),
             qualified_name.unwrap_or(name),
         ),
         &anchor,
@@ -379,9 +379,9 @@ fn format_trace_path(public_tool: &str, value: &Value) -> Option<FormattedOutput
         })),
         presentation: with_summary_if_present(
             if shown == 0 {
-                ToolPresentation::no_matches(ToolDisplayKind::Codebase)
+                ToolPresentation::no_matches(ToolDisplayKind::Graph)
             } else {
-                ToolPresentation::new(ToolDisplayKind::Codebase)
+                ToolPresentation::new(ToolDisplayKind::Graph)
             },
             function,
         ),
@@ -390,9 +390,9 @@ fn format_trace_path(public_tool: &str, value: &Value) -> Option<FormattedOutput
 
 fn codebase_presentation(args: &Value, no_matches: bool) -> ToolPresentation {
     let presentation = if no_matches {
-        ToolPresentation::no_matches(ToolDisplayKind::Codebase)
+        ToolPresentation::no_matches(ToolDisplayKind::Graph)
     } else {
-        ToolPresentation::new(ToolDisplayKind::Codebase)
+        ToolPresentation::new(ToolDisplayKind::Graph)
     };
 
     with_summary_if_present(presentation, search_subject_label(args))

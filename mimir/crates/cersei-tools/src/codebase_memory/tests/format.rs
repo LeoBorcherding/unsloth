@@ -60,7 +60,7 @@ fn formats_search_graph_response_for_models() {
         .presentation
         .as_ref()
         .expect("formatted result should carry presentation metadata");
-    assert_eq!(presentation.display_kind, ToolDisplayKind::Codebase);
+    assert_eq!(presentation.display_kind, ToolDisplayKind::Graph);
     assert_eq!(presentation.result_state, ToolResultState::Normal);
     assert!(matches!(
         result.output_profile,
@@ -93,7 +93,7 @@ fn graph_search_no_matches_sets_presentation_state() {
         .presentation
         .as_ref()
         .expect("no-match result should carry presentation metadata");
-    assert_eq!(presentation.display_kind, ToolDisplayKind::Codebase);
+    assert_eq!(presentation.display_kind, ToolDisplayKind::Graph);
     assert_eq!(presentation.result_state, ToolResultState::NoMatches);
     assert_eq!(
         presentation.summary.as_deref(),
@@ -213,7 +213,7 @@ fn formats_search_code_response_for_models() {
         .presentation
         .as_ref()
         .expect("formatted result should carry presentation metadata");
-    assert_eq!(presentation.display_kind, ToolDisplayKind::Codebase);
+    assert_eq!(presentation.display_kind, ToolDisplayKind::Graph);
     assert_eq!(presentation.result_state, ToolResultState::Normal);
     assert!(matches!(
         result.output_profile,
@@ -252,7 +252,7 @@ fn text_search_no_matches_sets_presentation_state() {
         .presentation
         .as_ref()
         .expect("no-match result should carry presentation metadata");
-    assert_eq!(presentation.display_kind, ToolDisplayKind::Codebase);
+    assert_eq!(presentation.display_kind, ToolDisplayKind::Graph);
     assert_eq!(presentation.result_state, ToolResultState::NoMatches);
     assert_eq!(
         presentation.summary.as_deref(),
@@ -294,7 +294,7 @@ fn formats_code_snippet_as_source_block() {
         .presentation
         .as_ref()
         .expect("source result should carry presentation metadata");
-    assert_eq!(presentation.display_kind, ToolDisplayKind::Codebase);
+    assert_eq!(presentation.display_kind, ToolDisplayKind::Graph);
     assert_eq!(
         presentation.summary.as_deref(),
         Some("project.src.widget.Widget")
@@ -354,7 +354,7 @@ fn formats_trace_path_response_for_models() {
         .presentation
         .as_ref()
         .expect("formatted result should carry presentation metadata");
-    assert_eq!(presentation.display_kind, ToolDisplayKind::Codebase);
+    assert_eq!(presentation.display_kind, ToolDisplayKind::Graph);
     assert_eq!(presentation.result_state, ToolResultState::Normal);
     assert!(matches!(
         result.output_profile,
@@ -388,7 +388,7 @@ fn trace_no_matches_sets_presentation_state() {
         .presentation
         .as_ref()
         .expect("no-match result should carry presentation metadata");
-    assert_eq!(presentation.display_kind, ToolDisplayKind::Codebase);
+    assert_eq!(presentation.display_kind, ToolDisplayKind::Graph);
     assert_eq!(presentation.result_state, ToolResultState::NoMatches);
     assert_eq!(presentation.summary.as_deref(), Some("project.src.missing"));
 }
@@ -412,7 +412,7 @@ fn formats_codebase_error_as_tool_error() {
     assert!(
         result
             .content
-            .contains("Codebase tool failed: function not found")
+            .contains("Graph tool failed: function not found")
     );
     assert!(result.content.contains("Hint: Use search_graph first."));
     assert!(result.content.contains("Recovery: run find_code"));
@@ -425,7 +425,7 @@ fn formats_codebase_error_as_tool_error() {
         "error"
     );
     let metadata = result.metadata.expect("metadata should be present");
-    assert_eq!(metadata["recovery_tool"], tool_names::CODEBASE_FIND_CODE);
+    assert_eq!(metadata["recovery_tool"], tool_names::GRAPH_FIND_CODE);
     assert_eq!(metadata["recovery_name_pattern"], ".*missing.*");
 }
 
@@ -460,7 +460,7 @@ fn malformed_output_is_protocol_error() {
     assert!(result.is_error);
     assert_eq!(
         result.content,
-        "Codebase tool returned malformed protocol output"
+        "Graph tool returned malformed protocol output"
     );
     let metadata = result.metadata.expect("metadata should be present");
     assert_eq!(metadata["format"], "protocol_error");
@@ -469,5 +469,5 @@ fn malformed_output_is_protocol_error() {
     let presentation = result
         .presentation
         .expect("protocol errors should carry presentation metadata");
-    assert_eq!(presentation.display_kind, ToolDisplayKind::Codebase);
+    assert_eq!(presentation.display_kind, ToolDisplayKind::Graph);
 }

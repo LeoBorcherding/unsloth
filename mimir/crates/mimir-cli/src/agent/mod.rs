@@ -17,12 +17,12 @@ use tokio::sync::mpsc;
 use self::prompt::build_system_prompt;
 use self::provider::provider_for_session;
 use self::runtime::{mimir_permission_policy, mimir_runtime_options};
-use self::tools::{available_tool_names, mimir_tools};
+use self::tools::mimir_toolset;
 
 pub async fn build_agent(
     connection: &Connection,
     session: &SessionConfig,
-    codebase_mcp_manager: Option<Arc<cersei::mcp::McpManager>>,
+    graph_mcp_manager: Option<Arc<cersei::mcp::McpManager>>,
     trace_recorder: Option<AgentTraceRecorder>,
     permission_events: Option<mpsc::UnboundedSender<Event>>,
 ) -> color_eyre::Result<cersei::Agent> {
@@ -30,16 +30,16 @@ pub async fn build_agent(
     let model = connection.model();
     let memory = cersei::memory::JsonlMemory::with_cwd(session.dir.clone(), &session.cwd);
     let tool_runtime = cersei::tools::ToolRuntimeState::new();
-    tool_runtime.set_codebase_mode(&session.id, session.codebase.enabled);
-    let tools = mimir_tools(session);
-    let system_prompt = build_system_prompt(model, session, &tools).await;
+    let toolset = mimir_toolset(session);
+    tool_runtime.set_graph_mode(&session.id, toolset.profile.is_graph());
+    let system_prompt = build_system_prompt(model, session, &toolset.tools).await;
     let runtime_options = mimir_runtime_options(session);
-    let available_tools = available_tool_names(&tools);
+    let available_tools = toolset.active_names.clone();
 
     let mut builder = cersei::Agent::builder()
         .provider_boxed(provider)
         .model(model)
-        .tools(tools)
+        .tools(toolset.tools)
         .system_prompt(system_prompt)
         .permission_policy_arc(mimir_permission_policy(permission_events))
         .working_dir(session.cwd.clone())
@@ -49,14 +49,14 @@ pub async fn build_agent(
 
     builder = runtime_options.apply_to(builder);
 
-    if let Some(manager) = codebase_mcp_manager {
+    if let Some(manager) = graph_mcp_manager {
         builder = builder.mcp_manager(manager);
     }
 
     if let Some(trace) = &trace_recorder {
         let compression_level = "off".to_string();
         trace.record_agent_rebuilt(
-            session.codebase.enabled,
+            session.tool_profile.is_graph(),
             runtime_options.effective_tool_result_budget(),
             &compression_level,
             &available_tools,

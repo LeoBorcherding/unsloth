@@ -19,10 +19,10 @@ pub(super) enum CodebaseToolKind {
 impl CodebaseToolKind {
     pub(super) const fn name(self) -> &'static str {
         match self {
-            Self::FindCode => tool_names::CODEBASE_FIND_CODE,
-            Self::SearchText => tool_names::CODEBASE_SEARCH_TEXT,
-            Self::OpenSymbol => tool_names::CODEBASE_OPEN_SYMBOL,
-            Self::TraceSymbol => tool_names::CODEBASE_TRACE_SYMBOL,
+            Self::FindCode => tool_names::GRAPH_FIND_CODE,
+            Self::SearchText => tool_names::GRAPH_SEARCH_TEXT,
+            Self::OpenSymbol => tool_names::GRAPH_OPEN_SYMBOL,
+            Self::TraceSymbol => tool_names::GRAPH_TRACE_SYMBOL,
         }
     }
 
@@ -38,10 +38,10 @@ impl CodebaseToolKind {
     pub(super) const fn description(self) -> &'static str {
         match self {
             Self::FindCode => {
-                "First-choice Codebase Mode discovery for functions, methods, classes, routes, variables, concepts, and feature flows. Use before shell/file fallback. For trace recovery, pass the returned recovery name_pattern, then copy the exact qualified_name/open handle."
+                "First-choice Graph Mode discovery for functions, methods, classes, routes, variables, concepts, and feature flows. Use before shell/file fallback. For trace recovery, pass the returned recovery name_pattern, then copy the exact qualified_name/open handle."
             }
             Self::SearchText => {
-                "Codebase Mode exact-text search for strings, errors, config values, docs, and path-scoped text. Prefer over Bash/Grep for repository text discovery. Open/read returned anchors before broadening again."
+                "Graph Mode exact-text search for strings, errors, config values, docs, and path-scoped text. Prefer over Bash/Grep for repository text discovery. Open/read returned anchors before broadening again."
             }
             Self::OpenSymbol => {
                 "Open indexed source using an exact open handle from find_code or search_text. Do not construct handles. Use opened source as evidence for final answers and plans."
@@ -74,7 +74,7 @@ impl CodebaseToolKind {
                 .no_matches("No trace results")
                 .error("Symbol trace failed"),
         };
-        ToolPresentation::new(crate::ToolDisplayKind::Codebase).with_labels(labels)
+        ToolPresentation::new(crate::ToolDisplayKind::Graph).with_labels(labels)
     }
 
     pub(super) fn input_schema(self) -> Value {

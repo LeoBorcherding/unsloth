@@ -96,17 +96,16 @@ pub(super) fn model_plan_mode_denial(
     plan_mode_denial(ctx, request)
 }
 
-pub(super) fn model_codebase_mode_denial(
+pub(super) fn model_graph_mode_denial(
     origin: ToolInvocationOrigin,
     ctx: &ToolContext,
     request: &PermissionRequest,
 ) -> Option<String> {
-    if origin != ToolInvocationOrigin::Model || !ctx.tool_runtime.is_codebase_mode(&ctx.session_id)
-    {
+    if origin != ToolInvocationOrigin::Model || !ctx.tool_runtime.is_graph_mode(&ctx.session_id) {
         return None;
     }
 
-    codebase_mode_denial(request)
+    graph_mode_denial(request)
 }
 
 pub(super) async fn permission_decision(
@@ -125,7 +124,7 @@ fn plan_mode_denial(ctx: &ToolContext, request: &PermissionRequest) -> Option<St
     PlanModeContract::new().model_tool_denial(ctx, request)
 }
 
-fn codebase_mode_denial(request: &PermissionRequest) -> Option<String> {
+fn graph_mode_denial(request: &PermissionRequest) -> Option<String> {
     if request.tool_name != cersei_tools::tool_names::BASH {
         return None;
     }
@@ -135,7 +134,7 @@ fn codebase_mode_denial(request: &PermissionRequest) -> Option<String> {
         .get("command")
         .and_then(serde_json::Value::as_str)?;
 
-    codebase_shell_fallback_decision(command).denial_message()
+    graph_shell_fallback_decision(command).denial_message()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -149,14 +148,14 @@ impl ShellFallbackDecision {
         match self {
             Self::Allow => None,
             Self::DenyUnboundedDiscovery => Some(
-                "Codebase Mode blocks unbounded shell discovery. Use find_code for symbols/flows, search_text for exact strings, trace_symbol for callers/callees, or make the shell fallback both path-scoped and output-bounded."
+                "Graph Mode blocks unbounded shell discovery. Use find_code for symbols/flows, search_text for exact strings, trace_symbol for callers/callees, or make the shell fallback both path-scoped and output-bounded."
                     .to_string(),
             ),
         }
     }
 }
 
-fn codebase_shell_fallback_decision(command: &str) -> ShellFallbackDecision {
+fn graph_shell_fallback_decision(command: &str) -> ShellFallbackDecision {
     let analysis = analyze_command(command);
     let mut discovery_count = 0;
     let mut all_discoveries_scoped = true;
@@ -206,13 +205,13 @@ mod tests {
         }
     }
 
-    fn codebase_mode_ctx() -> ToolContext {
+    fn graph_mode_ctx() -> ToolContext {
         let tool_runtime = cersei_tools::ToolRuntimeState::new();
-        tool_runtime.set_codebase_mode("codebase-session", true);
+        tool_runtime.set_graph_mode("graph-session", true);
         ToolContext {
             working_dir: std::env::temp_dir(),
-            session_id: "codebase-session".into(),
-            permission_scope_id: "codebase-scope".into(),
+            session_id: "graph-session".into(),
+            permission_scope_id: "graph-scope".into(),
             cancel_token: tokio_util::sync::CancellationToken::new(),
             permissions: Arc::new(AllowAll),
             permission_grants: PermissionGrantStore::new(),
@@ -335,17 +334,17 @@ mod tests {
     }
 
     #[test]
-    fn codebase_mode_blocks_unscoped_shell_discovery() {
-        let ctx = codebase_mode_ctx();
+    fn graph_mode_blocks_unscoped_shell_discovery() {
+        let ctx = graph_mode_ctx();
         let broad = bash_request(&ctx, "rg", "rg \"save_directory\"");
 
-        assert!(model_codebase_mode_denial(ToolInvocationOrigin::Model, &ctx, &broad).is_some());
-        assert!(model_codebase_mode_denial(ToolInvocationOrigin::User, &ctx, &broad).is_none());
+        assert!(model_graph_mode_denial(ToolInvocationOrigin::Model, &ctx, &broad).is_some());
+        assert!(model_graph_mode_denial(ToolInvocationOrigin::User, &ctx, &broad).is_none());
     }
 
     #[test]
-    fn codebase_mode_requires_bounded_and_path_scoped_shell_discovery() {
-        let ctx = codebase_mode_ctx();
+    fn graph_mode_requires_bounded_and_path_scoped_shell_discovery() {
+        let ctx = graph_mode_ctx();
         for (command, denied) in [
             (
                 "grep -n \"save_directory\" studio/backend/routes/export.py | head -40",
@@ -375,7 +374,7 @@ mod tests {
         ] {
             let request = bash_request(&ctx, "bash", command);
             assert_eq!(
-                model_codebase_mode_denial(ToolInvocationOrigin::Model, &ctx, &request).is_some(),
+                model_graph_mode_denial(ToolInvocationOrigin::Model, &ctx, &request).is_some(),
                 denied,
                 "{command}"
             );

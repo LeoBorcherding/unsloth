@@ -883,19 +883,19 @@ fn runtime_display_kind_drives_search_rendering_for_unknown_tool_name() {
 }
 
 #[test]
-fn codebase_graph_no_matches_uses_presentation_state() {
+fn graph_graph_no_matches_uses_presentation_state() {
     let tool = no_match_tool(
         tool_with_input_presentation(
             "find_code",
             labeled_presentation(
-                ToolDisplayKind::Codebase,
+                ToolDisplayKind::Graph,
                 "Searched code graph",
                 Some("No code graph matches"),
             ),
             json!({ "query": "missing provider" }),
             Some("No indexed symbols matched."),
         ),
-        ToolDisplayKind::Codebase,
+        ToolDisplayKind::Graph,
     );
 
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
@@ -904,23 +904,23 @@ fn codebase_graph_no_matches_uses_presentation_state() {
         .collect::<Vec<_>>();
 
     assert_eq!(tool.presentation.result_state, ToolResultState::NoMatches);
-    assert_eq!(rendered[0], "● No codebase matches: \"missing provider\"");
+    assert_eq!(rendered[0], "● No graph matches: \"missing provider\"");
 }
 
 #[test]
-fn codebase_text_no_matches_uses_presentation_state() {
+fn graph_text_no_matches_uses_presentation_state() {
     let tool = no_match_tool(
         tool_with_input_presentation(
             "search_text",
             labeled_presentation(
-                ToolDisplayKind::Codebase,
+                ToolDisplayKind::Graph,
                 "Searched text",
                 Some("No text matches"),
             ),
             json!({ "pattern": "missing symbol" }),
             Some("No exact text matches found."),
         ),
-        ToolDisplayKind::Codebase,
+        ToolDisplayKind::Graph,
     );
 
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
@@ -928,23 +928,23 @@ fn codebase_text_no_matches_uses_presentation_state() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● No codebase matches: \"missing symbol\"");
+    assert_eq!(rendered[0], "● No graph matches: \"missing symbol\"");
 }
 
 #[test]
-fn codebase_trace_no_matches_uses_presentation_state() {
+fn graph_trace_no_matches_uses_presentation_state() {
     let tool = no_match_tool(
         tool_with_input_presentation(
             "trace_symbol",
             labeled_presentation(
-                ToolDisplayKind::Codebase,
+                ToolDisplayKind::Graph,
                 "Traced symbol",
                 Some("No trace results"),
             ),
             json!({ "function_name": "project.src.missing" }),
             Some("No callers found.\nNo callees found."),
         ),
-        ToolDisplayKind::Codebase,
+        ToolDisplayKind::Graph,
     );
 
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
@@ -1156,28 +1156,28 @@ fn web_tools_get_specific_titles() {
 }
 
 #[test]
-fn codebase_tools_get_specific_titles() {
+fn graph_tools_get_specific_titles() {
     let find = tool_with_input_presentation(
         "find_code",
-        labeled_presentation(ToolDisplayKind::Codebase, "Searched code graph", None),
+        labeled_presentation(ToolDisplayKind::Graph, "Searched code graph", None),
         json!({ "query": "provider routing" }),
         Some("find_code: query=\"provider routing\""),
     );
     let open = tool_with_input_presentation(
         "open_symbol",
-        labeled_presentation(ToolDisplayKind::Codebase, "Opened symbol", None),
+        labeled_presentation(ToolDisplayKind::Graph, "Opened symbol", None),
         json!({ "qualified_name": "crate::provider::Router" }),
         Some("open_symbol: Router [Struct] src/provider.rs:10-20"),
     );
     let trace = tool_with_input_presentation(
         "trace_symbol",
-        labeled_presentation(ToolDisplayKind::Codebase, "Traced symbol", None),
+        labeled_presentation(ToolDisplayKind::Graph, "Traced symbol", None),
         json!({ "function_name": "build_agent" }),
         Some("trace_symbol: build_agent (calls, both)."),
     );
     let search = tool_with_input_presentation(
         "search_text",
-        labeled_presentation(ToolDisplayKind::Codebase, "Searched text", None),
+        labeled_presentation(ToolDisplayKind::Graph, "Searched text", None),
         json!({ "pattern": "connection refused" }),
         Some("search_text: pattern=\"connection refused\""),
     );
@@ -1199,23 +1199,20 @@ fn codebase_tools_get_specific_titles() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(
-        find_rendered[0],
-        "● Searched codebase: \"provider routing\""
-    );
+    assert_eq!(find_rendered[0], "● Searched graph: \"provider routing\"");
     assert_eq!(open_rendered[0], "● Opened symbol: crate::provider::Router");
     assert_eq!(trace_rendered[0], "● Traced symbol: build_agent");
     assert_eq!(
         search_rendered[0],
-        "● Searched codebase: \"connection refused\""
+        "● Searched graph: \"connection refused\""
     );
 }
 
 #[test]
-fn codebase_search_header_uses_retrieval_subject() {
+fn graph_search_header_uses_retrieval_subject() {
     let mut tool = tool_with_input_presentation(
         "find_code",
-        labeled_presentation(ToolDisplayKind::Codebase, "Searched code graph", None),
+        labeled_presentation(ToolDisplayKind::Graph, "Searched code graph", None),
         json!({}),
         Some("find_code results\nquery: \"ignored output text\""),
     );
@@ -1234,15 +1231,15 @@ fn codebase_search_header_uses_retrieval_subject() {
 
     assert_eq!(
         rendered[0],
-        "● Searched codebase: \"how mermaid diagrams are rendered\""
+        "● Searched graph: \"how mermaid diagrams are rendered\""
     );
 }
 
 #[test]
-fn codebase_open_symbol_renders_source_without_fences() {
+fn graph_open_symbol_renders_source_without_fences() {
     let mut tool = tool_with_input_presentation(
         "open_symbol",
-        RuntimeToolPresentation::new(ToolDisplayKind::Codebase)
+        RuntimeToolPresentation::new(ToolDisplayKind::Graph)
             .with_labels(labels("Opened symbol", None))
             .with_summary("project.src.widget.Widget")
             .with_primary_anchor("/repo/src/widget.rs:10-11"),
@@ -1286,10 +1283,10 @@ fn codebase_open_symbol_renders_source_without_fences() {
 }
 
 #[test]
-fn codebase_search_renders_plain_rows_with_typed_anchor() {
+fn graph_search_renders_plain_rows_with_typed_anchor() {
     let mut tool = tool_with_input_presentation(
         "find_code",
-        RuntimeToolPresentation::new(ToolDisplayKind::Codebase)
+        RuntimeToolPresentation::new(ToolDisplayKind::Graph)
             .with_labels(labels("Searched code graph", None))
             .with_summary("query=\"widget builder\""),
         json!({ "query": "widget builder" }),

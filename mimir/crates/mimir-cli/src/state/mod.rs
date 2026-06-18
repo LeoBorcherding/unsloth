@@ -21,7 +21,7 @@ pub use conversation::{
 pub(crate) use conversation::{ToolFinishedUpdate, ToolStartedUpdate};
 pub use input_mode::InputMode;
 pub use overlay::{
-    CodebaseOverlay, CodebaseOverlayItem, LoginField, LoginOverlay, LoginStage, ModelChoice,
+    GraphOverlay, GraphOverlayItem, LoginField, LoginOverlay, LoginStage, ModelChoice,
     ModelOverlay, ModelOverlayAction, ModelOverlayMode, Overlay, ProviderStatus, SessionsOverlay,
 };
 pub(crate) use overlay_input::{OverlayEffect, OverlayInputAction};

@@ -16,7 +16,7 @@ pub(super) struct RunStats {
     compaction_count: u64,
     plan_nudge_count: u64,
     tool_error_count: u64,
-    codebase_tool_usage_count: u64,
+    graph_tool_usage_count: u64,
     fallback_classic_tool_usage_count: u64,
     evidence_anchor_count: u64,
     largest_tool_result: Option<LargestToolResult>,
@@ -111,8 +111,8 @@ impl RunStats {
 
     fn record_tool_family(&mut self, display_kind: ToolDisplayKind) {
         match display_kind {
-            ToolDisplayKind::Codebase => {
-                self.codebase_tool_usage_count = self.codebase_tool_usage_count.saturating_add(1);
+            ToolDisplayKind::Graph => {
+                self.graph_tool_usage_count = self.graph_tool_usage_count.saturating_add(1);
             }
             ToolDisplayKind::Shell
             | ToolDisplayKind::FileOpen
@@ -139,7 +139,7 @@ impl RunStats {
             compaction_count: self.compaction_count,
             plan_nudge_count: self.plan_nudge_count,
             tool_error_count: self.tool_error_count,
-            codebase_tool_usage_count: self.codebase_tool_usage_count,
+            graph_tool_usage_count: self.graph_tool_usage_count,
             fallback_classic_tool_usage_count: self.fallback_classic_tool_usage_count,
             evidence_anchor_count: self.evidence_anchor_count,
             largest_tool_result: self.largest_tool_result.clone(),
@@ -187,7 +187,7 @@ pub(super) struct RunStatsSummary {
     pub(super) compaction_count: u64,
     pub(super) plan_nudge_count: u64,
     pub(super) tool_error_count: u64,
-    pub(super) codebase_tool_usage_count: u64,
+    pub(super) graph_tool_usage_count: u64,
     pub(super) fallback_classic_tool_usage_count: u64,
     pub(super) evidence_anchor_count: u64,
     pub(super) largest_tool_result: Option<LargestToolResult>,

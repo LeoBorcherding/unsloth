@@ -25,7 +25,7 @@ pub(super) fn tool_result_from_output(
             project,
             args,
             "invalid_json",
-            "Codebase tool returned malformed protocol output",
+            "Graph tool returned malformed protocol output",
         );
     };
 
@@ -41,7 +41,7 @@ pub(super) fn tool_result_from_output(
             project,
             args,
             "invalid_shape",
-            "Codebase tool returned an unsupported protocol shape",
+            "Graph tool returned an unsupported protocol shape",
         );
     };
 
@@ -56,7 +56,7 @@ pub(super) fn tool_result_from_output(
 }
 
 pub(super) fn codebase_tool_error(kind: CodebaseToolKind, error: impl std::fmt::Display) -> String {
-    let mut message = format!("Codebase tool failed: {error}");
+    let mut message = format!("Graph tool failed: {error}");
     append_codebase_recovery_hint(kind, None, &mut message);
     message
 }
@@ -88,7 +88,7 @@ fn codebase_protocol_error(
 
 fn codebase_error_message(kind: CodebaseToolKind, value: &Value, args: &Value) -> Option<String> {
     let error = value.get("error").and_then(Value::as_str)?;
-    let mut message = format!("Codebase tool failed: {error}");
+    let mut message = format!("Graph tool failed: {error}");
     if let Some(hint) = value.get("hint").and_then(Value::as_str) {
         message.push_str("\nHint: ");
         message.push_str(hint);
@@ -130,7 +130,7 @@ fn append_codebase_error_metadata(metadata: &mut Value, kind: CodebaseToolKind, 
     set_metadata_field(
         metadata,
         "recovery_tool",
-        json!(tool_names::CODEBASE_FIND_CODE),
+        json!(tool_names::GRAPH_FIND_CODE),
     );
     if let Some(pattern) = trace_recovery_name_pattern(args) {
         set_metadata_field(metadata, "recovery_name_pattern", json!(pattern));

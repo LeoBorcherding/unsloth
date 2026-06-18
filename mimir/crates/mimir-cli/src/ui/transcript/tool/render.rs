@@ -62,7 +62,7 @@ pub(super) fn tool_output_lines(
         let lang = diff_language(tool, content);
         return diff_output_lines(content, lang.as_deref(), width);
     }
-    if kind == ToolDisplayKind::Codebase {
+    if kind == ToolDisplayKind::Graph {
         return codebase_output_lines(tool, content, width);
     }
     plain_output_lines(content, width)

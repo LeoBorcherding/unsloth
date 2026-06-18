@@ -252,9 +252,9 @@ mod tests {
     }
 
     #[test]
-    fn tool_result_budget_compacts_old_codebase_results_to_anchors() {
-        let mut messages = vec![Message::user("old codebase results")];
-        let codebase_output = format!(
+    fn tool_result_budget_compacts_old_graph_results_to_anchors() {
+        let mut messages = vec![Message::user("old graph results")];
+        let graph_output = format!(
             "find_code: query=\"provider\"; 30 total bm25 results; showing 10.\n{}\n{}",
             (1..=10)
                 .map(|i| format!(
@@ -264,7 +264,7 @@ mod tests {
                 .join("\n"),
             "source line\n".repeat(2_000)
         );
-        let mut codebase_details = json!({
+        let mut graph_details = json!({
             "source": "codebase_memory",
             "format": "codebase_graph_search",
             "arguments": {"query": "provider"},
@@ -278,13 +278,13 @@ mod tests {
             shown: Some(10),
             anchors: provider_anchors(10),
         })
-        .write_to_details(&mut codebase_details);
+        .write_to_details(&mut graph_details);
         messages.push(Message::tool_result_with_details(
-            "old_codebase",
-            cersei_tools::tool_names::CODEBASE_FIND_CODE,
-            ToolResultContent::Text(codebase_output),
+            "old_graph",
+            cersei_tools::tool_names::GRAPH_FIND_CODE,
+            ToolResultContent::Text(graph_output),
             false,
-            codebase_details,
+            graph_details,
         ));
         let mut read_details = serde_json::Value::Null;
         ToolOutputProfile::FileRead {
@@ -310,14 +310,14 @@ mod tests {
 
         let compactions = apply_tool_result_budget(&mut messages, 1_000);
 
-        let codebase = find_tool_result(&messages, "old_codebase");
-        let codebase_text = tool_result_content_text(&codebase.content);
-        assert!(codebase_text.contains("find_code compacted"));
-        assert!(codebase_text.contains("query=\"provider\""));
-        assert!(codebase_text.contains("read: crates/provider/1.rs:1"));
-        assert!(codebase_text.contains("open: project.provider.Provider1"));
-        assert!(codebase_text.contains("Recovery: use Read"));
-        assert!(!codebase_text.contains("[truncated"));
+        let graph = find_tool_result(&messages, "old_graph");
+        let graph_text = tool_result_content_text(&graph.content);
+        assert!(graph_text.contains("find_code compacted"));
+        assert!(graph_text.contains("query=\"provider\""));
+        assert!(graph_text.contains("read: crates/provider/1.rs:1"));
+        assert!(graph_text.contains("open: project.provider.Provider1"));
+        assert!(graph_text.contains("Recovery: use Read"));
+        assert!(!graph_text.contains("[truncated"));
 
         let read = find_tool_result(&messages, "old_read");
         let read_text = tool_result_content_text(&read.content);
@@ -350,7 +350,7 @@ mod tests {
         .write_to_details(&mut search_details);
         messages.push(Message::tool_result_with_details(
             "old_search",
-            cersei_tools::tool_names::CODEBASE_FIND_CODE,
+            cersei_tools::tool_names::GRAPH_FIND_CODE,
             ToolResultContent::Text(format!(
                 "find_code: query=\"provider\"\n{}",
                 "search result\n".repeat(2_000)
@@ -404,8 +404,8 @@ mod tests {
             anchors: provider_anchors(10),
         });
         let compacted = profile
-            .compact_replacement(cersei_tools::tool_names::CODEBASE_FIND_CODE, 6)
-            .expect("codebase profile should compact");
+            .compact_replacement(cersei_tools::tool_names::GRAPH_FIND_CODE, 6)
+            .expect("graph profile should compact");
         assert!(compacted.len() > 200);
 
         let mut details = json!({
@@ -414,10 +414,10 @@ mod tests {
         });
         profile.write_to_details(&mut details);
         let mut messages = vec![
-            Message::user("old codebase results"),
+            Message::user("old graph results"),
             Message::tool_result_with_details(
-                "old_codebase",
-                cersei_tools::tool_names::CODEBASE_FIND_CODE,
+                "old_graph",
+                cersei_tools::tool_names::GRAPH_FIND_CODE,
                 ToolResultContent::Text(compacted.clone()),
                 false,
                 details,
@@ -431,8 +431,8 @@ mod tests {
         apply_tool_result_budget(&mut messages, 1_000);
         apply_tool_result_budget(&mut messages, 1_000);
 
-        let codebase = find_tool_result(&messages, "old_codebase");
-        assert_eq!(tool_result_content_text(&codebase.content), compacted);
+        let graph = find_tool_result(&messages, "old_graph");
+        assert_eq!(tool_result_content_text(&graph.content), compacted);
 
         let generic = find_tool_result(&messages, "old_generic");
         assert_eq!(

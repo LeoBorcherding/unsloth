@@ -27,15 +27,15 @@ impl App {
                 let sessions = load_sessions(&self.session_config.dir).await;
                 self.open_sessions(sessions);
             }
-            OverlayEffect::ShowCodebase => self.open_codebase_settings(),
+            OverlayEffect::OpenGraph => self.open_graph_settings(),
             OverlayEffect::OpenModel => self.open_model_settings(),
             OverlayEffect::OpenProviderConnector => self.open_provider_connector(),
             OverlayEffect::ConnectModelChoice(choice) => {
                 self.connect_model_choice(choice).await?;
             }
             OverlayEffect::ToggleModelVisibility(choice) => self.toggle_model_visibility(&choice),
-            OverlayEffect::ToggleCodebaseMode => self.toggle_codebase_mode().await,
-            OverlayEffect::ToggleCodebaseAutoIndex => self.toggle_codebase_auto_index().await,
+            OverlayEffect::ToggleGraphMode => self.toggle_graph_mode().await,
+            OverlayEffect::ToggleGraphAutoIndex => self.toggle_graph_auto_index().await,
             OverlayEffect::SubmitPlanPrompt(prompt) => {
                 self.state.view.overlay = Overlay::None;
                 self.submit_prompt(SubmittedPrompt::new(format!("/plan {prompt}"), Vec::new()));

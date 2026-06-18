@@ -14,7 +14,8 @@ use cersei::tools::tool_primitives::git;
 
 use self::protocol::{CliIndexStatus, cli_index_repository, cli_index_status};
 use self::sidecar::{SidecarRuntime, missing_sidecar_message};
-pub use self::status::{CodebaseSettings, CodebaseStatus, IndexState, SidecarState};
+pub use self::status::{GraphSettings, GraphStatus, IndexState, SidecarState};
+use crate::session::ToolProfile;
 
 #[derive(Debug, Clone)]
 struct ResolvedRepo {
@@ -23,28 +24,32 @@ struct ResolvedRepo {
 }
 
 #[derive(Debug, Clone)]
-struct PreparedCodebase {
-    status: CodebaseStatus,
+struct PreparedGraph {
+    status: GraphStatus,
     sidecar: Option<SidecarRuntime>,
 }
 
-pub async fn prepare(settings: &CodebaseSettings, cwd: &Path) -> CodebaseStatus {
-    prepare_codebase(settings, cwd).await.status
+pub async fn prepare(profile: ToolProfile, settings: &GraphSettings, cwd: &Path) -> GraphStatus {
+    prepare_graph(profile, settings, cwd).await.status
 }
 
-async fn prepare_codebase(settings: &CodebaseSettings, cwd: &Path) -> PreparedCodebase {
-    if !settings.enabled {
-        return PreparedCodebase {
-            status: CodebaseStatus::disabled(),
+async fn prepare_graph(
+    profile: ToolProfile,
+    settings: &GraphSettings,
+    cwd: &Path,
+) -> PreparedGraph {
+    if !profile.is_graph() {
+        return PreparedGraph {
+            status: GraphStatus::disabled(),
             sidecar: None,
         };
     }
 
     let sidecar = SidecarRuntime::current();
-    let mut status = CodebaseStatus::enabled();
+    let mut status = GraphStatus::enabled();
     let Some(repo_root) = git::repo_root(cwd).await else {
         status.index = IndexState::NotGitRepo;
-        return PreparedCodebase {
+        return PreparedGraph {
             status,
             sidecar: Some(sidecar),
         };
@@ -59,7 +64,7 @@ async fn prepare_codebase(settings: &CodebaseSettings, cwd: &Path) -> PreparedCo
 
     if !settings.auto_index {
         status.index = IndexState::AutoIndexOff;
-        return PreparedCodebase {
+        return PreparedGraph {
             status,
             sidecar: Some(sidecar),
         };
@@ -67,8 +72,8 @@ async fn prepare_codebase(settings: &CodebaseSettings, cwd: &Path) -> PreparedCo
 
     if let Err(error) = sidecar.ensure_cache_dir().await {
         status.index = IndexState::Error;
-        status.error = Some(format!("Failed to create codebase cache: {error}"));
-        return PreparedCodebase {
+        status.error = Some(format!("Failed to create graph cache: {error}"));
+        return PreparedGraph {
             status,
             sidecar: Some(sidecar),
         };
@@ -78,7 +83,7 @@ async fn prepare_codebase(settings: &CodebaseSettings, cwd: &Path) -> PreparedCo
         status.sidecar = SidecarState::Missing;
         status.index = IndexState::NotChecked;
         status.error = Some(missing_sidecar_message(&sidecar.binary));
-        return PreparedCodebase {
+        return PreparedGraph {
             status,
             sidecar: Some(sidecar),
         };
@@ -105,21 +110,22 @@ async fn prepare_codebase(settings: &CodebaseSettings, cwd: &Path) -> PreparedCo
         }
     }
 
-    PreparedCodebase {
+    PreparedGraph {
         status,
         sidecar: Some(sidecar),
     }
 }
 
 pub async fn prepare_mcp_manager(
-    settings: &CodebaseSettings,
+    profile: ToolProfile,
+    settings: &GraphSettings,
     cwd: &Path,
-) -> (CodebaseStatus, Result<Option<Arc<cersei::mcp::McpManager>>>) {
-    let PreparedCodebase {
+) -> (GraphStatus, Result<Option<Arc<cersei::mcp::McpManager>>>) {
+    let PreparedGraph {
         mut status,
         sidecar,
-    } = prepare_codebase(settings, cwd).await;
-    if !settings.enabled {
+    } = prepare_graph(profile, settings, cwd).await;
+    if !profile.is_graph() {
         return (status, Ok(None));
     }
 

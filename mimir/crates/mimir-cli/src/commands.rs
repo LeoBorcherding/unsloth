@@ -4,7 +4,7 @@ use crate::state::{PromptEditor, selection};
 pub enum CommandId {
     Model,
     Sessions,
-    Codebase,
+    Graph,
     Plan,
     Help,
 }
@@ -28,9 +28,9 @@ const COMMANDS: &[CommandItem] = &[
         description: "Switch session",
     },
     CommandItem {
-        id: CommandId::Codebase,
-        name: "/codebase",
-        description: "Codebase Mode settings",
+        id: CommandId::Graph,
+        name: "/graph",
+        description: "Graph settings",
     },
     CommandItem {
         id: CommandId::Plan,
@@ -184,10 +184,16 @@ mod tests {
     }
 
     #[test]
-    fn includes_codebase_command() {
-        let commands = filtered_commands("code");
+    fn includes_graph_command() {
+        let commands = filtered_commands("graph");
 
         assert_eq!(commands.len(), 1);
-        assert_eq!(commands[0].id, CommandId::Codebase);
+        assert_eq!(commands[0].id, CommandId::Graph);
+    }
+
+    #[test]
+    fn codebase_command_is_removed() {
+        assert!(filtered_commands("codebase").is_empty());
+        assert!(filtered_commands("/codebase").is_empty());
     }
 }

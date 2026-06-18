@@ -1433,7 +1433,8 @@ async fn inline_sessions_command_opens_sessions_overlay() {
         dir: tempdir.path().to_path_buf(),
         cwd: PathBuf::from("/workspace/app"),
         model: crate::session::ModelSettings::default(),
-        codebase: crate::codebase::CodebaseSettings::default(),
+        tool_profile: crate::session::ToolProfile::Default,
+        graph: crate::graph::GraphSettings::default(),
         default_provider: None,
         default_model: None,
         hidden_models: std::collections::HashMap::new(),
@@ -1458,7 +1459,7 @@ async fn inline_sessions_command_opens_sessions_overlay() {
 }
 
 #[tokio::test]
-async fn inline_codebase_command_opens_codebase_overlay() {
+async fn inline_graph_command_opens_graph_overlay() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let session_config = SessionConfig::with_id(tempdir.path(), "fresh-session");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
@@ -1466,7 +1467,7 @@ async fn inline_codebase_command_opens_codebase_overlay() {
     app.handle_key_events(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE))
         .await
         .unwrap();
-    for character in ['c', 'o', 'd', 'e'] {
+    for character in ['g', 'r', 'a', 'p', 'h'] {
         app.handle_key_events(KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE))
             .await
             .unwrap();
@@ -1475,7 +1476,7 @@ async fn inline_codebase_command_opens_codebase_overlay() {
         .await
         .unwrap();
 
-    assert!(matches!(app.state.view.overlay, Overlay::Codebase(_)));
+    assert!(matches!(app.state.view.overlay, Overlay::Graph(_)));
 }
 
 #[tokio::test]
@@ -1504,40 +1505,46 @@ async fn inline_model_command_opens_model_overlay() {
 }
 
 #[tokio::test]
-async fn codebase_overlay_toggles_mode_without_connected_agent() {
+async fn graph_overlay_toggles_mode_without_connected_agent() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let session_config = SessionConfig::with_id(tempdir.path(), "fresh-session");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
 
-    app.open_codebase_settings();
+    app.open_graph_settings();
     app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
         .await
         .unwrap();
 
-    assert!(app.session_config.codebase.enabled);
-    let Overlay::Codebase(codebase) = &app.state.view.overlay else {
-        panic!("expected codebase overlay");
+    assert_eq!(
+        app.session_config.tool_profile,
+        crate::session::ToolProfile::Graph
+    );
+    let Overlay::Graph(graph) = &app.state.view.overlay else {
+        panic!("expected graph overlay");
     };
-    assert!(codebase.settings.enabled);
-    assert_eq!(codebase.status.index.to_string(), "not a git repo");
+    assert_eq!(graph.profile, crate::session::ToolProfile::Graph);
+    assert_eq!(graph.status.index.to_string(), "not a git repo");
 }
 
 #[tokio::test]
-async fn codebase_overlay_space_toggles_mode_without_connected_agent() {
+async fn graph_overlay_space_toggles_mode_without_connected_agent() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let session_config = SessionConfig::with_id(tempdir.path(), "fresh-session");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
 
-    app.open_codebase_settings();
+    app.open_graph_settings();
     app.handle_key_events(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE))
         .await
         .unwrap();
 
-    assert!(app.session_config.codebase.enabled);
-    let Overlay::Codebase(codebase) = &app.state.view.overlay else {
-        panic!("expected codebase overlay");
+    assert_eq!(
+        app.session_config.tool_profile,
+        crate::session::ToolProfile::Graph
+    );
+    let Overlay::Graph(graph) = &app.state.view.overlay else {
+        panic!("expected graph overlay");
     };
-    assert!(codebase.settings.enabled);
+    assert_eq!(graph.profile, crate::session::ToolProfile::Graph);
 }
 
 #[tokio::test]
@@ -1725,7 +1732,8 @@ async fn enter_on_session_resumes_full_transcript() {
         dir: tempdir.path().to_path_buf(),
         cwd: PathBuf::from("/workspace/app"),
         model: crate::session::ModelSettings::default(),
-        codebase: crate::codebase::CodebaseSettings::default(),
+        tool_profile: crate::session::ToolProfile::Default,
+        graph: crate::graph::GraphSettings::default(),
         default_provider: None,
         default_model: None,
         hidden_models: std::collections::HashMap::new(),

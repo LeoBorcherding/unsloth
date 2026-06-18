@@ -5,7 +5,7 @@ use std::sync::Arc;
 use color_eyre::eyre::{Result, eyre};
 
 pub(super) const SIDECAR_NAME: &str = "codebase-memory";
-pub(super) const SIDECAR_ENV: &str = "MIMIR_CODEBASE_MEMORY_MCP";
+pub(super) const SIDECAR_ENV: &str = "MIMIR_GRAPH_MEMORY_MCP";
 pub(super) const CBM_CACHE_ENV: &str = "CBM_CACHE_DIR";
 
 #[derive(Debug, Clone)]
@@ -40,7 +40,7 @@ impl SidecarRuntime {
         let manager = Arc::new(cersei::mcp::McpManager::connect(&[config]).await?);
         let statuses = manager.server_statuses().await;
         if !statuses.contains_key(SIDECAR_NAME) {
-            return Err(eyre!("codebase sidecar did not connect"));
+            return Err(eyre!("graph sidecar did not connect"));
         }
         Ok(manager)
     }
@@ -97,7 +97,7 @@ pub(super) async fn sidecar_exists(binary: &Path) -> bool {
 
 pub(super) fn missing_sidecar_message(binary: &Path) -> String {
     format!(
-        "Codebase sidecar not found at {}. Place codebase-memory-mcp beside mimir or set {SIDECAR_ENV}.",
+        "Graph sidecar not found at {}. Place codebase-memory-mcp beside mimir or set {SIDECAR_ENV}.",
         binary.display()
     )
 }

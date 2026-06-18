@@ -1,7 +1,8 @@
-use crate::codebase::{CodebaseSettings, CodebaseStatus};
 use crate::commands::CommandPalette;
+use crate::graph::{GraphSettings, GraphStatus};
+use crate::session::ToolProfile;
 
-use super::{CodebaseOverlay, LoginOverlay, Overlay};
+use super::{GraphOverlay, LoginOverlay, Overlay};
 
 #[test]
 fn overlay_paste_updates_filter_overlays() {
@@ -32,9 +33,10 @@ fn overlay_paste_updates_login_editing_stage() {
 
 #[test]
 fn overlay_paste_ignores_non_editing_stage() {
-    let mut overlay = Overlay::Codebase(Box::new(CodebaseOverlay::new(
-        CodebaseSettings::default(),
-        CodebaseStatus::disabled(),
+    let mut overlay = Overlay::Graph(Box::new(GraphOverlay::new(
+        ToolProfile::Default,
+        GraphSettings::default(),
+        GraphStatus::disabled(),
     )));
 
     assert!(!overlay.insert_paste_text("ignored"));

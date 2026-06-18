@@ -3,16 +3,20 @@ use cersei::tools::permissions::{PathAccess, PermissionDecision, PermissionTarge
 use cersei::tools::{PermissionLevel, ToolCategory, ToolUseScope};
 
 use crate::app::events::{AppEvent, Event};
-use crate::session::SessionConfig;
+use crate::session::{SessionConfig, ToolProfile};
 
 use super::{
     prompt::build_system_prompt,
     provider::ContextWindowOverrideProvider,
     runtime::{mimir_permission_policy, mimir_runtime_options},
-    tools::mimir_tools,
+    tools::mimir_toolset,
 };
 
 struct TestProvider;
+
+fn mimir_tools(session: &SessionConfig) -> Vec<Box<dyn cersei::tools::Tool>> {
+    mimir_toolset(session).tools
+}
 
 #[cersei::prelude::async_trait]
 impl Provider for TestProvider {
@@ -93,11 +97,18 @@ fn normal_mode_keeps_broad_code_discovery_tools() {
 }
 
 #[test]
-fn codebase_mode_uses_graph_tools_for_discovery() {
+fn graph_profile_uses_graph_tools_for_discovery() {
     let mut session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
-    session.codebase.enabled = true;
+    session.tool_profile = ToolProfile::Graph;
 
-    let tools = mimir_tools(&session);
+    let toolset = mimir_toolset(&session);
+    assert_eq!(toolset.profile, ToolProfile::Graph);
+    assert!(
+        toolset
+            .active_names
+            .contains(&cersei::tools::tool_names::GRAPH_FIND_CODE.to_string())
+    );
+    let tools = toolset.tools;
 
     assert!(
         !tools
@@ -117,44 +128,41 @@ fn codebase_mode_uses_graph_tools_for_discovery() {
     assert!(
         tools
             .iter()
-            .any(|tool| tool.name() == cersei::tools::tool_names::CODEBASE_FIND_CODE)
+            .any(|tool| tool.name() == cersei::tools::tool_names::GRAPH_FIND_CODE)
     );
     assert!(
         tools
             .iter()
-            .any(|tool| tool.name() == cersei::tools::tool_names::CODEBASE_SEARCH_TEXT)
+            .any(|tool| tool.name() == cersei::tools::tool_names::GRAPH_SEARCH_TEXT)
     );
     assert!(
         tools
             .iter()
-            .any(|tool| tool.name() == cersei::tools::tool_names::CODEBASE_TRACE_SYMBOL)
+            .any(|tool| tool.name() == cersei::tools::tool_names::GRAPH_TRACE_SYMBOL)
     );
     assert!(
         tools
             .iter()
-            .any(|tool| tool.name() == cersei::tools::tool_names::CODEBASE_OPEN_SYMBOL)
+            .any(|tool| tool.name() == cersei::tools::tool_names::GRAPH_OPEN_SYMBOL)
     );
     assert_eq!(
         tools
             .iter()
-            .filter(|tool| tool.use_scope() == ToolUseScope::CodebaseModeOnly)
+            .filter(|tool| tool.use_scope() == ToolUseScope::GraphModeOnly)
             .count(),
         4
     );
-    assert_eq!(
-        tools[0].name(),
-        cersei::tools::tool_names::CODEBASE_FIND_CODE
-    );
+    assert_eq!(tools[0].name(), cersei::tools::tool_names::GRAPH_FIND_CODE);
     assert_eq!(
         tools[1].name(),
-        cersei::tools::tool_names::CODEBASE_TRACE_SYMBOL
+        cersei::tools::tool_names::GRAPH_TRACE_SYMBOL
     );
 }
 
 #[test]
-fn codebase_mode_keeps_exact_file_and_edit_tools() {
+fn graph_profile_keeps_exact_file_and_edit_tools() {
     let mut session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
-    session.codebase.enabled = true;
+    session.tool_profile = ToolProfile::Graph;
 
     let tools = mimir_tools(&session);
 
@@ -191,9 +199,9 @@ fn normal_mode_uses_mimir_runtime_defaults() {
 }
 
 #[test]
-fn codebase_mode_uses_mimir_runtime_defaults() {
+fn graph_profile_uses_mimir_runtime_defaults() {
     let mut session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
-    session.codebase.enabled = true;
+    session.tool_profile = ToolProfile::Graph;
 
     let options = mimir_runtime_options(&session);
 
@@ -268,49 +276,49 @@ async fn system_prompt_uses_mimir_context() {
     assert!(prompt.contains("/<skill-name>"));
     assert!(!prompt.contains("GUIDES.md"));
     assert!(!prompt.contains(".other"));
-    assert!(!prompt.contains("Codebase Mode is enabled"));
+    assert!(!prompt.contains("Graph Mode is enabled"));
 }
 
 #[tokio::test]
-async fn system_prompt_includes_codebase_guidance_only_when_enabled() {
+async fn system_prompt_includes_graph_guidance_only_when_enabled() {
     let tmp = tempfile::tempdir().unwrap();
     let mut session = SessionConfig::with_id(tmp.path(), "session-a");
     let normal_tools = mimir_tools(&session);
 
     let normal_prompt = build_system_prompt("llama3.1", &session, &normal_tools).await;
 
-    assert!(!normal_prompt.contains("Codebase Mode is enabled"));
+    assert!(!normal_prompt.contains("Graph Mode is enabled"));
 
-    session.codebase.enabled = true;
-    let codebase_tools = mimir_tools(&session);
-    let codebase_prompt = build_system_prompt("llama3.1", &session, &codebase_tools).await;
+    session.tool_profile = ToolProfile::Graph;
+    let graph_tools = mimir_tools(&session);
+    let graph_prompt = build_system_prompt("llama3.1", &session, &graph_tools).await;
 
-    assert!(codebase_prompt.contains("Codebase Mode is enabled"));
-    assert!(codebase_prompt.contains("# Codebase Knowledge Graph (codebase-memory-mcp)"));
-    assert!(codebase_prompt.contains("## Priority Order"));
-    assert!(codebase_prompt.contains("find_code"));
-    assert!(codebase_prompt.contains("trace_symbol"));
-    assert!(codebase_prompt.contains("open_symbol"));
-    assert!(codebase_prompt.contains("search_text"));
-    assert!(codebase_prompt.contains("functions, classes, methods, routes"));
-    assert!(codebase_prompt.contains("error messages, config values"));
-    assert!(codebase_prompt.contains("do not invent file paths or qualified names"));
-    assert!(codebase_prompt.contains("`open:` or `read:`"));
-    assert!(codebase_prompt.contains("Grep, Glob, and CodeSearch are unavailable"));
-    assert!(codebase_prompt.contains("trace callers, callees"));
-    assert!(codebase_prompt.contains("recovery `name_pattern`"));
-    assert!(codebase_prompt.contains("observed code evidence"));
-    assert!(codebase_prompt.contains("Use Bash only for exact path-scoped inspection"));
-    assert!(codebase_prompt.contains("unscoped shell discovery is blocked"));
-    assert!(codebase_prompt.contains("Bash is available only for read-only"));
-    assert!(codebase_prompt.contains("Use `Read` for exact file/module paths"));
-    assert!(codebase_prompt.contains("find_code(name_pattern=\".*OrderHandler.*\")"));
+    assert!(graph_prompt.contains("Graph Mode is enabled"));
+    assert!(graph_prompt.contains("# Graph Knowledge Graph (codebase-memory-mcp)"));
+    assert!(graph_prompt.contains("## Priority Order"));
+    assert!(graph_prompt.contains("find_code"));
+    assert!(graph_prompt.contains("trace_symbol"));
+    assert!(graph_prompt.contains("open_symbol"));
+    assert!(graph_prompt.contains("search_text"));
+    assert!(graph_prompt.contains("functions, classes, methods, routes"));
+    assert!(graph_prompt.contains("error messages, config values"));
+    assert!(graph_prompt.contains("do not invent file paths or qualified names"));
+    assert!(graph_prompt.contains("`open:` or `read:`"));
+    assert!(graph_prompt.contains("Grep, Glob, and CodeSearch are unavailable"));
+    assert!(graph_prompt.contains("trace callers, callees"));
+    assert!(graph_prompt.contains("recovery `name_pattern`"));
+    assert!(graph_prompt.contains("observed code evidence"));
+    assert!(graph_prompt.contains("Use Bash only for exact path-scoped inspection"));
+    assert!(graph_prompt.contains("unscoped shell discovery is blocked"));
+    assert!(graph_prompt.contains("Bash is available only for read-only"));
+    assert!(graph_prompt.contains("Use `Read` for exact file/module paths"));
+    assert!(graph_prompt.contains("find_code(name_pattern=\".*OrderHandler.*\")"));
     assert!(
-        codebase_prompt
+        graph_prompt
             .contains("trace_symbol(function_name=\"OrderHandler\", direction=\"inbound\")")
     );
-    assert!(codebase_prompt.contains("open_symbol(qualified_name=\"pkg.orders.OrderHandler\")"));
-    assert!(!codebase_prompt.contains("Cypher"));
-    assert!(!codebase_prompt.contains("architecture overview"));
-    assert!(codebase_prompt.contains("Answer directly"));
+    assert!(graph_prompt.contains("open_symbol(qualified_name=\"pkg.orders.OrderHandler\")"));
+    assert!(!graph_prompt.contains("Cypher"));
+    assert!(!graph_prompt.contains("architecture overview"));
+    assert!(graph_prompt.contains("Answer directly"));
 }

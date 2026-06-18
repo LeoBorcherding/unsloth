@@ -1,4 +1,4 @@
-mod codebase;
+mod graph;
 mod login;
 mod model;
 mod sessions;
@@ -8,7 +8,7 @@ mod tests;
 
 use crate::commands::CommandPalette;
 
-pub use self::codebase::{CodebaseOverlay, CodebaseOverlayItem};
+pub use self::graph::{GraphOverlay, GraphOverlayItem};
 pub use self::login::{LoginField, LoginOverlay, LoginStage, ProviderStatus};
 pub use self::model::{ModelChoice, ModelOverlay, ModelOverlayAction, ModelOverlayMode};
 pub use self::sessions::SessionsOverlay;
@@ -19,7 +19,7 @@ pub enum Overlay {
     None,
     CommandMenu(Box<CommandPalette>),
     Commands(Box<CommandPalette>),
-    Codebase(Box<CodebaseOverlay>),
+    Graph(Box<GraphOverlay>),
     Login(Box<LoginOverlay>),
     Model(Box<ModelOverlay>),
     Sessions(Box<SessionsOverlay>),
@@ -44,7 +44,7 @@ impl Overlay {
                 sessions.clamp_selection();
                 true
             }
-            Self::None | Self::Codebase(_) => false,
+            Self::None | Self::Graph(_) => false,
         }
     }
 }

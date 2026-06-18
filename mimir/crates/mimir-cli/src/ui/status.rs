@@ -9,7 +9,7 @@ use ratatui::{
 };
 use tui_shimmer::shimmer_spans_with_style;
 
-use crate::app::{App, CodebaseFooterState};
+use crate::app::{App, GraphFooterState};
 
 use super::theme::{ACCENT, APP_BG, GREEN, MUTED_TEXT, ORANGE, RED, TEXT};
 
@@ -87,7 +87,7 @@ fn footer_left_spans(app: &App, max_chars: usize) -> Vec<Span<'static>> {
 }
 
 fn footer_right_spans(app: &App) -> Vec<Span<'static>> {
-    let chip = codebase_chip(app.codebase_footer_state());
+    let chip = graph_chip(app.graph_footer_state());
     let mut spans = Vec::new();
     if let Some(meter) = active_context_meter(app) {
         spans.push(Span::styled(meter.label, meter.style));
@@ -173,18 +173,18 @@ struct Chip {
     style: Style,
 }
 
-fn codebase_chip(state: CodebaseFooterState) -> Chip {
+fn graph_chip(state: GraphFooterState) -> Chip {
     match state {
-        CodebaseFooterState::On => Chip {
-            text: "[Codebase: On]".to_string(),
+        GraphFooterState::On => Chip {
+            text: "[Graph: On]".to_string(),
             style: Style::default().fg(GREEN).add_modifier(Modifier::BOLD),
         },
-        CodebaseFooterState::Off => Chip {
-            text: "[Codebase: Off]".to_string(),
+        GraphFooterState::Off => Chip {
+            text: "[Graph: Off]".to_string(),
             style: Style::default().fg(MUTED_TEXT),
         },
-        CodebaseFooterState::Error => Chip {
-            text: "[Codebase: Error]".to_string(),
+        GraphFooterState::Error => Chip {
+            text: "[Graph: Error]".to_string(),
             style: Style::default().fg(RED).add_modifier(Modifier::BOLD),
         },
     }
@@ -225,14 +225,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn footer_line_renders_model_and_codebase_chip_without_cwd() {
+    async fn footer_line_renders_model_and_graph_chip_without_cwd() {
         let app = App::new();
 
         let line = footer_line(&app, 120);
         let text = line_text(&line);
 
         assert!(text.contains("no model"));
-        assert!(text.contains("[Codebase: Off]"));
+        assert!(text.contains("[Graph: Off]"));
         assert!(!text.contains("cersei"));
         assert!(!text.contains("~/"));
         assert!(!text.contains("ctx 0"));
@@ -250,7 +250,7 @@ mod tests {
         let text = line_text(&line);
 
         assert!(text.contains("⛀ 49.8%/272k AC"));
-        assert!(text.contains("[Codebase: Off]"));
+        assert!(text.contains("[Graph: Off]"));
     }
 
     #[tokio::test]
@@ -310,22 +310,13 @@ mod tests {
     }
 
     #[test]
-    fn footer_helpers_render_model_tail_and_codebase_chip() {
+    fn footer_helpers_render_model_tail_and_graph_chip() {
         assert_eq!(
             model_tail("openrouter/anthropic/claude-sonnet-4.5"),
             "claude-sonnet-4.5"
         );
-        assert_eq!(
-            codebase_chip(CodebaseFooterState::On).text,
-            "[Codebase: On]"
-        );
-        assert_eq!(
-            codebase_chip(CodebaseFooterState::Off).text,
-            "[Codebase: Off]"
-        );
-        assert_eq!(
-            codebase_chip(CodebaseFooterState::Error).text,
-            "[Codebase: Error]"
-        );
+        assert_eq!(graph_chip(GraphFooterState::On).text, "[Graph: On]");
+        assert_eq!(graph_chip(GraphFooterState::Off).text, "[Graph: Off]");
+        assert_eq!(graph_chip(GraphFooterState::Error).text, "[Graph: Error]");
     }
 }

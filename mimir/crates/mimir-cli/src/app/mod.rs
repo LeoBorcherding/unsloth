@@ -1,7 +1,7 @@
 mod agent_event;
 mod bash_flow;
-mod codebase_flow;
 pub mod events;
+mod graph_flow;
 mod input;
 mod model_flow;
 mod plan_flow;
@@ -14,9 +14,9 @@ mod ui_action;
 
 use crate::app::events::{AppEvent, Event, EventHandler};
 use crate::app::plan_watcher::PlanArtifactWatcher;
-use crate::codebase::CodebaseStatus;
 use crate::config::ConfigStore;
 use crate::file_reference::FileReferenceSearchSession;
+use crate::graph::GraphStatus;
 use crate::llm::connection::Connection;
 use crate::observability::AgentTraceRecorder;
 use crate::plan::PlanStore;
@@ -44,7 +44,7 @@ pub struct App {
     plan_watcher: PlanArtifactWatcher,
     connected_provider: Option<Connection>,
     provider_api_keys: HashMap<String, String>,
-    codebase_status: CodebaseStatus,
+    graph_status: GraphStatus,
     file_reference_search: Option<FileReferenceSearchSession>,
     trace_recorder: Option<AgentTraceRecorder>,
     pub events: EventHandler,
@@ -101,7 +101,7 @@ impl App {
             config_store,
             connected_provider: None,
             provider_api_keys: HashMap::new(),
-            codebase_status: CodebaseStatus::default(),
+            graph_status: GraphStatus::default(),
             file_reference_search: None,
             trace_recorder: None,
             events,
@@ -139,13 +139,13 @@ impl App {
             .map(Connection::display_label)
     }
 
-    pub(crate) fn codebase_footer_state(&self) -> CodebaseFooterState {
-        if self.codebase_status.has_error() {
-            CodebaseFooterState::Error
-        } else if self.session_config.codebase.enabled {
-            CodebaseFooterState::On
+    pub(crate) fn graph_footer_state(&self) -> GraphFooterState {
+        if self.graph_status.has_error() {
+            GraphFooterState::Error
+        } else if self.session_config.tool_profile.is_graph() {
+            GraphFooterState::On
         } else {
-            CodebaseFooterState::Off
+            GraphFooterState::Off
         }
     }
 
@@ -290,7 +290,7 @@ impl App {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CodebaseFooterState {
+pub(crate) enum GraphFooterState {
     On,
     Off,
     Error,

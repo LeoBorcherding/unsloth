@@ -19,8 +19,8 @@ pub(super) async fn build_system_prompt(
     let has_memory = !memory_content.trim().is_empty();
 
     let mut extra_dynamic_sections = vec![("environment".into(), environment_section(model))];
-    if session.codebase.enabled {
-        extra_dynamic_sections.push(("codebase mode".into(), codebase_mode_section()));
+    if session.tool_profile.is_graph() {
+        extra_dynamic_sections.push(("graph mode".into(), graph_mode_section()));
     }
 
     cersei::system_prompt::build_system_prompt(&SystemPromptOptions {
@@ -72,11 +72,11 @@ fn environment_section(model: &str) -> String {
     )
 }
 
-fn codebase_mode_section() -> String {
+fn graph_mode_section() -> String {
     concat!(
-        "# Codebase Knowledge Graph (codebase-memory-mcp)\n\n",
-        "Codebase Mode is enabled. This project uses codebase-memory-mcp to maintain an indexed code graph. ",
-        "Always prefer Codebase Mode tools over grep/glob/file-search for code discovery.\n\n",
+        "# Graph Knowledge Graph (codebase-memory-mcp)\n\n",
+        "Graph Mode is enabled. This project uses codebase-memory-mcp to maintain an indexed code graph. ",
+        "Always prefer Graph Mode tools over grep/glob/file-search for code discovery.\n\n",
         "## Priority Order\n",
         "1. `find_code` - find functions, classes, methods, routes, variables, symbols, concepts, and feature flows.\n",
         "2. `trace_symbol` - trace callers, callees, data flow, and cross-service paths after search/open gives an exact qualified name or open handle.\n",

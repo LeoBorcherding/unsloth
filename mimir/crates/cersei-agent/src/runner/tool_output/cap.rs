@@ -209,7 +209,7 @@ mod tests {
     }
 
     #[test]
-    fn cap_tool_result_keeps_large_codebase_open_source_excerpt() {
+    fn cap_tool_result_keeps_large_graph_open_source_excerpt() {
         let content = format!(
             "open_symbol: Provider [Struct] crates/provider.rs:10-80\nread: crates/provider.rs:10-80\nopen: project.provider.Provider\n\n```rust\n{}\n```",
             "pub fn provider() {}\n".repeat(2_000)
@@ -230,7 +230,7 @@ mod tests {
 
         let capped = cap_profiled_text(
             "tool-open",
-            cersei_tools::tool_names::CODEBASE_OPEN_SYMBOL,
+            cersei_tools::tool_names::GRAPH_OPEN_SYMBOL,
             &profile,
             &content,
         );

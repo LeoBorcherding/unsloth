@@ -14,10 +14,10 @@ use cersei::{
 use serde_json::{Value, json};
 
 use crate::{
-    codebase::{CodebaseStatus, IndexState, SidecarState},
+    graph::{GraphStatus, IndexState, SidecarState},
     llm::connection::Connection,
     plan::PlanStore,
-    session::SessionConfig,
+    session::{SessionConfig, ToolProfile},
 };
 
 use super::{RunState, summary_record};
@@ -31,7 +31,7 @@ fn run_summary_exposes_behavior_metrics_from_events() {
     let temp = tempfile::tempdir().expect("tempdir should be created");
     let mut session = SessionConfig::with_id(temp.path(), "session-a");
     session.trace.enabled = true;
-    session.codebase.enabled = true;
+    session.tool_profile = ToolProfile::Graph;
     let plan_store = PlanStore::for_cwd(temp.path());
     let mut state = RunState::new();
 
@@ -66,7 +66,7 @@ fn run_summary_exposes_behavior_metrics_from_events() {
             is_error: false,
             details: json!({ "anchor_count": 3 }),
             output_profile: ToolOutputProfile::default(),
-            presentation: ToolPresentation::new(ToolDisplayKind::Codebase),
+            presentation: ToolPresentation::new(ToolDisplayKind::Graph),
             duration: Duration::from_millis(12),
         }),
         SessionEvent::Tool(ToolEvent::Finished {
@@ -122,7 +122,7 @@ fn run_summary_exposes_behavior_metrics_from_events() {
             auth: RegistryAuth::NoAuth,
             model: "model-a".to_string(),
         },
-        &CodebaseStatus {
+        &GraphStatus {
             sidecar: SidecarState::Connected,
             index: IndexState::Ready,
             project: Some("project-a".to_string()),
@@ -143,14 +143,14 @@ fn run_summary_exposes_behavior_metrics_from_events() {
     assert_eq!(summary["compaction_count"], 2);
     assert_eq!(summary["plan_nudge_count"], 1);
     assert_eq!(summary["tool_error_count"], 1);
-    assert_eq!(summary["codebase_tool_usage_count"], 1);
+    assert_eq!(summary["graph_tool_usage_count"], 1);
     assert_eq!(summary["fallback_classic_tool_usage_count"], 1);
     assert_eq!(summary["evidence_anchor_count"], 3);
     assert_eq!(summary["largest_tool_result"]["name"], "find_code");
     assert_eq!(summary["largest_tool_result"]["bytes"], 100);
     assert_eq!(summary["final_output_length"], 5);
-    assert_eq!(summary["codebase"]["enabled"], true);
-    assert_eq!(summary["codebase"]["project"], "project-a");
+    assert_eq!(summary["graph"]["enabled"], true);
+    assert_eq!(summary["graph"]["project"], "project-a");
     assert_eq!(summary["turns"], 2);
     assert_eq!(summary["tool_calls"], 2);
     assert_eq!(
@@ -206,7 +206,7 @@ fn run_summary_uses_observed_metrics_when_run_errors_before_complete() {
             auth: RegistryAuth::NoAuth,
             model: "model-a".to_string(),
         },
-        &CodebaseStatus::disabled(),
+        &GraphStatus::disabled(),
         &state,
     );
 
