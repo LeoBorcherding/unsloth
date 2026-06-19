@@ -8,6 +8,7 @@ use crate::observability::AgentTraceSettings;
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ModelSettings {
     pub context_window_tokens: Option<u64>,
+    pub context_window_tokens_manual: bool,
     pub thinking_effort: ThinkingEffort,
 }
 
@@ -89,6 +90,7 @@ impl ModelSettings {
                 .find(|candidate| *candidate > current)
                 .or(Some(current)),
         };
+        self.context_window_tokens_manual = true;
     }
 
     pub fn decrease_context_window(&mut self) {
@@ -100,6 +102,13 @@ impl ModelSettings {
                 .copied()
                 .find(|candidate| *candidate < current),
         };
+        self.context_window_tokens_manual = self.context_window_tokens.is_some();
+    }
+
+    pub fn apply_configured_context_window(&mut self, context_window_tokens: Option<u64>) {
+        if !self.context_window_tokens_manual {
+            self.context_window_tokens = context_window_tokens;
+        }
     }
 }
 
@@ -242,15 +251,32 @@ mod tests {
 
         settings.increase_context_window();
         assert_eq!(settings.context_window_tokens, Some(32_000));
+        assert!(settings.context_window_tokens_manual);
 
         settings.increase_context_window();
         assert_eq!(settings.context_window_tokens, Some(64_000));
+        assert!(settings.context_window_tokens_manual);
 
         settings.decrease_context_window();
         assert_eq!(settings.context_window_tokens, Some(32_000));
+        assert!(settings.context_window_tokens_manual);
 
         settings.decrease_context_window();
         assert_eq!(settings.context_window_tokens, None);
+        assert!(!settings.context_window_tokens_manual);
+    }
+
+    #[test]
+    fn model_settings_apply_configured_context_only_when_not_manual() {
+        let mut settings = ModelSettings::default();
+
+        settings.apply_configured_context_window(Some(1_000_000));
+        assert_eq!(settings.context_window_tokens, Some(1_000_000));
+
+        settings.increase_context_window();
+        assert_eq!(settings.context_window_tokens, Some(2_000_000));
+        settings.apply_configured_context_window(Some(128_000));
+        assert_eq!(settings.context_window_tokens, Some(2_000_000));
     }
 
     #[test]

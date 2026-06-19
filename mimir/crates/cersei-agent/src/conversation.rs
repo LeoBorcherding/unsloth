@@ -1,4 +1,23 @@
-use cersei_types::{AssistantMessage, ContentBlock, Message, MessageContent};
+use cersei_types::{AssistantMessage, ContentBlock, Message, MessageContent, Usage};
+
+#[must_use]
+pub fn persisted_usage_from_messages(messages: &[Message]) -> Usage {
+    let mut cumulative = Usage::default();
+    for message in messages {
+        let Message::Assistant(assistant) = message else {
+            continue;
+        };
+        let Some(usage) = &assistant.usage else {
+            continue;
+        };
+        let usage = assistant.model.as_deref().map_or_else(
+            || usage.clone(),
+            |model| crate::cost::usage_with_model_cost(usage, model),
+        );
+        cumulative.merge(&usage);
+    }
+    cumulative
+}
 
 pub(crate) fn normalize_consecutive_assistant_messages(messages: &mut Vec<Message>) {
     let mut normalized = Vec::with_capacity(messages.len());
@@ -75,7 +94,7 @@ fn has_visible_text(blocks: &[ContentBlock]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use cersei_types::{Message, Role};
+    use cersei_types::{Message, MessageContent, MessageMetadata, Role, Usage};
 
     use super::*;
 
@@ -116,5 +135,44 @@ mod tests {
         assert_eq!(messages[1].display_text(), "first\n\nsecond");
         assert_eq!(messages[2].role(), Role::User);
         assert_eq!(messages[3].display_text(), "third");
+    }
+
+    #[test]
+    fn persisted_usage_sums_assistant_usage_entries_with_costs() {
+        let messages = vec![
+            Message::user("start"),
+            Message::assistant_with_metadata(
+                MessageContent::Text("first".to_string()),
+                MessageMetadata {
+                    model: Some("claude-sonnet-4-6".to_string()),
+                    usage: Some(Usage {
+                        input_tokens: 10,
+                        output_tokens: 5,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            ),
+            Message::assistant_with_metadata(
+                MessageContent::Text("second".to_string()),
+                MessageMetadata {
+                    usage: Some(Usage {
+                        input_tokens: 7,
+                        output_tokens: 3,
+                        reasoning_tokens: 2,
+                        cost_usd: Some(0.5),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            ),
+        ];
+
+        let usage = persisted_usage_from_messages(&messages);
+
+        assert_eq!(usage.input_tokens, 17);
+        assert_eq!(usage.output_tokens, 8);
+        assert_eq!(usage.reasoning_tokens, 2);
+        assert!((usage.cost_usd.unwrap_or_default() - 0.500_105).abs() < 1e-12);
     }
 }

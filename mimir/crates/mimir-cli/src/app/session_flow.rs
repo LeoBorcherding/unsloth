@@ -80,6 +80,9 @@ impl App {
         &mut self,
         connection: Connection,
     ) -> color_eyre::Result<()> {
+        self.session_config
+            .model
+            .apply_configured_context_window(connection.configured_context_window_tokens());
         let supports_thinking = connection.model_supports_thinking().unwrap_or(false);
         let agent = self.build_agent_for_connection(&connection).await?;
         self.session.attach_agent(Arc::new(agent));
@@ -151,6 +154,9 @@ impl App {
 
         let status = if let Some(provider) = &self.connected_provider {
             let provider = provider.clone();
+            self.session_config
+                .model
+                .apply_configured_context_window(provider.configured_context_window_tokens());
             let agent = self.build_agent_for_connection(&provider).await?;
             agent.restore_status_state(&messages);
             self.session.attach_agent(Arc::new(agent));

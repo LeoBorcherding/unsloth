@@ -18,10 +18,13 @@ use crate::events::{ContextEvent, PlanEvent, TurnEvent, UsageEvent};
 
 use super::*;
 
+const TEST_CONTEXT_WINDOW: u64 = 128_000;
+
 #[derive(Clone)]
 struct CapturingProvider {
     requests: Arc<Mutex<Vec<CompletionRequest>>>,
     stop_reasons: Arc<Mutex<VecDeque<StopReason>>>,
+    context_window: u64,
 }
 
 #[derive(Clone, Default)]
@@ -58,6 +61,17 @@ impl CapturingProvider {
         Self {
             requests: Arc::new(Mutex::new(Vec::new())),
             stop_reasons: Arc::new(Mutex::new(stop_reasons.into_iter().collect())),
+            context_window: TEST_CONTEXT_WINDOW,
+        }
+    }
+
+    fn with_context_window(
+        stop_reasons: impl IntoIterator<Item = StopReason>,
+        context_window: u64,
+    ) -> Self {
+        Self {
+            context_window,
+            ..Self::new(stop_reasons)
         }
     }
 
@@ -169,7 +183,7 @@ impl Provider for CapturingProvider {
     }
 
     fn context_window(&self, _: &str) -> u64 {
-        4096
+        self.context_window
     }
 
     fn capabilities(&self, _: &str) -> ProviderCapabilities {
@@ -202,7 +216,7 @@ impl Provider for PendingProvider {
     }
 
     fn context_window(&self, _: &str) -> u64 {
-        4096
+        TEST_CONTEXT_WINDOW
     }
 
     fn capabilities(&self, _: &str) -> ProviderCapabilities {
@@ -226,7 +240,7 @@ impl Provider for SlowToolOnceProvider {
     }
 
     fn context_window(&self, _: &str) -> u64 {
-        4096
+        TEST_CONTEXT_WINDOW
     }
 
     fn capabilities(&self, _: &str) -> ProviderCapabilities {
@@ -257,7 +271,7 @@ impl Provider for SubmitPlanOnceProvider {
     }
 
     fn context_window(&self, _: &str) -> u64 {
-        4096
+        TEST_CONTEXT_WINDOW
     }
 
     fn capabilities(&self, _: &str) -> ProviderCapabilities {
@@ -289,7 +303,7 @@ impl Provider for SubmitPlanEveryProvider {
     }
 
     fn context_window(&self, _: &str) -> u64 {
-        4096
+        TEST_CONTEXT_WINDOW
     }
 
     fn capabilities(&self, _: &str) -> ProviderCapabilities {
@@ -312,7 +326,7 @@ impl Provider for RetryableStreamErrorProvider {
     }
 
     fn context_window(&self, _: &str) -> u64 {
-        4096
+        TEST_CONTEXT_WINDOW
     }
 
     fn capabilities(&self, _: &str) -> ProviderCapabilities {
@@ -706,6 +720,9 @@ async fn model_request_events_include_context_snapshot_and_token_estimate() {
             event,
             SessionEvent::Context(ContextEvent::Snapshot(snapshot))
                 if snapshot.token_estimate > 0
+                    && snapshot.input_token_estimate > 0
+                    && snapshot.input_token_estimate + snapshot.output_token_estimate
+                        == snapshot.token_estimate
                     && snapshot.message_count > 0
                     && snapshot.context_window > 0
         )
@@ -720,6 +737,76 @@ async fn model_request_events_include_context_snapshot_and_token_estimate() {
             }) if *token_estimate > 0 && *message_count > 0
         )
     }));
+}
+
+#[tokio::test]
+async fn full_request_pressure_triggers_preflight_compaction() {
+    let provider = CapturingProvider::with_context_window([StopReason::EndTurn], 128_000);
+    let captured = provider.clone();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider)
+            .compact_threshold(0.000_01)
+            .build()
+            .await
+            .expect("agent should build"),
+    );
+
+    let events = collect_stream_events(agent, "hi").await;
+
+    assert!(events.iter().any(|event| matches!(
+        event,
+        SessionEvent::Context(ContextEvent::CompactionStarted(_))
+    )));
+    assert_eq!(captured.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn guidance_nudges_survive_preflight_compaction() {
+    let provider = CapturingProvider::with_context_window(
+        [StopReason::MaxTokens, StopReason::EndTurn],
+        128_000,
+    );
+    let captured = provider.clone();
+    let agent = Agent::builder()
+        .provider(provider)
+        .max_turns(3)
+        .compact_threshold(0.000_01)
+        .build()
+        .await
+        .expect("agent should build");
+
+    run_agent(&agent, RunInput::new("continue after max tokens"))
+        .await
+        .expect("agent should complete");
+
+    let requests = captured.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(
+        requests[1]
+            .system
+            .as_deref()
+            .is_some_and(|system| system.contains("Continue from exactly where you stopped."))
+    );
+}
+
+#[tokio::test]
+async fn over_window_after_preflight_compaction_aborts_before_provider_call() {
+    let provider = CapturingProvider::with_context_window([StopReason::EndTurn], 1);
+    let captured = provider.clone();
+    let agent = Agent::builder()
+        .provider(provider)
+        .compact_threshold(0.0)
+        .build()
+        .await
+        .expect("agent should build");
+
+    let error = run_agent(&agent, RunInput::new("hi"))
+        .await
+        .expect_err("run should stop before provider call");
+
+    assert!(matches!(error, CerseiError::ContextOverflow { .. }));
+    assert!(captured.requests().is_empty());
 }
 
 #[tokio::test]

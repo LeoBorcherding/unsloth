@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use cersei::prelude::{ContentBlock, Message};
 use cersei::tools::{ToolOutputProfile, ToolPresentation};
-use cersei::types::ToolResultContent;
+use cersei::types::{MessageContent, MessageMetadata, ToolResultContent, Usage};
 
 use super::AppState;
 use crate::state::{
@@ -277,6 +277,45 @@ fn replace_history_maps_runtime_messages_to_turns() {
     assert_eq!(state.stats.turn_count, 1);
     assert!(state.is_sticky_bottom());
     assert!(state.transcript.transcript_generation() > generation);
+}
+
+#[test]
+fn replace_history_rebuilds_cumulative_usage_from_assistant_metadata() {
+    let mut state = AppState::new();
+    state.stats.update_cumulative_usage(999, 888, 777, 1.0);
+
+    state.replace_history(&[
+        Message::assistant_with_metadata(
+            MessageContent::Text("first".to_string()),
+            MessageMetadata {
+                model: Some("claude-sonnet-4-6".to_string()),
+                usage: Some(Usage {
+                    input_tokens: 10,
+                    output_tokens: 5,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        ),
+        Message::assistant_with_metadata(
+            MessageContent::Text("second".to_string()),
+            MessageMetadata {
+                usage: Some(Usage {
+                    input_tokens: 7,
+                    output_tokens: 3,
+                    reasoning_tokens: 2,
+                    cost_usd: Some(0.5),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        ),
+    ]);
+
+    assert_eq!(state.stats.cumulative_input_tokens, 17);
+    assert_eq!(state.stats.cumulative_output_tokens, 8);
+    assert_eq!(state.stats.cumulative_reasoning_tokens, 2);
+    assert!((state.stats.cost_usd - 0.500_105).abs() < 1e-12);
 }
 
 #[test]

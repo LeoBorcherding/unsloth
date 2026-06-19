@@ -246,6 +246,8 @@ mod tests {
                 turn: 1,
                 message_count: 4,
                 token_estimate: 120,
+                input_token_estimate: 100,
+                output_token_estimate: 20,
                 context_window: 200_000,
                 tool_result_chars: 32,
                 tool_result_budget: 50_000,

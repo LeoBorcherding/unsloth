@@ -4,6 +4,7 @@ use tokio::sync::mpsc;
 
 use crate::{
     Agent, compact,
+    context_analyzer::ContextAnalysis,
     events::{
         ContextCompactionResult, ContextCompactionStart, ContextCompactionStrategy, ContextEvent,
         SessionEvent, WarningState,
@@ -21,16 +22,26 @@ struct ContextPressure {
     pct_used: f64,
 }
 
-pub(super) async fn compact_if_needed(
+pub(super) async fn preflight_compact_if_needed(
     agent: &Agent,
     event_tx: &mpsc::Sender<SessionEvent>,
     turn: u32,
-) {
+    model: &str,
+    analysis: &ContextAnalysis,
+    message_count: usize,
+) -> bool {
     if !agent.runtime.auto_compact {
-        return;
+        return false;
     }
 
-    let pressure = context_pressure(agent);
+    let context_window = agent.provider.context_window(model);
+    let pressure = ContextPressure {
+        model_name: model.to_string(),
+        tokens_used: analysis.total_tokens,
+        messages_before: message_count,
+        context_window,
+        pct_used: context_pct(analysis.total_tokens, context_window),
+    };
     emit_token_warning_if_needed(agent, event_tx, pressure.pct_used).await;
 
     if !should_compact_at_threshold(
@@ -38,15 +49,17 @@ pub(super) async fn compact_if_needed(
         pressure.context_window,
         agent.runtime.compact_threshold,
     ) {
-        return;
+        return false;
     }
     if !run_compact_hook(agent, HookEvent::PreCompact, turn).await {
         tracing::warn!("PreCompact hook blocked context compaction");
-        return;
+        return false;
     }
 
     emit_compaction_started(agent, event_tx, turn, &pressure).await;
-    let result = compact_conversation_or_fallback(agent, turn, &pressure).await;
+    let mut result = compact_conversation_or_fallback(agent, turn, &pressure).await;
+    result.tokens_before = pressure.tokens_used;
+    result.messages_before = pressure.messages_before;
     emit_agent_event(
         agent,
         event_tx,
@@ -54,36 +67,19 @@ pub(super) async fn compact_if_needed(
     )
     .await;
     let _ = run_compact_hook(agent, HookEvent::PostCompact, turn).await;
+    true
 }
 
-fn context_pressure(agent: &Agent) -> ContextPressure {
-    let model_name = agent
-        .model
-        .model
-        .clone()
-        .unwrap_or_else(|| "claude-sonnet-4-6".to_string());
-    let (tokens_used, messages_before) = {
-        let messages = agent.conversation.messages.lock();
-        (compact::estimate_messages_tokens(&messages), messages.len())
-    };
-    let context_window = agent.provider.context_window(&model_name);
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "context windows are small estimates displayed as percentages"
-    )]
-    let pct = if context_window > 0 {
-        tokens_used as f64 / context_window as f64
+fn context_pct(tokens_used: u64, context_window: u64) -> f64 {
+    if context_window > 0 {
+        tokens_as_f64(tokens_used) / tokens_as_f64(context_window)
     } else {
         0.0
-    };
-
-    ContextPressure {
-        model_name,
-        tokens_used,
-        messages_before,
-        context_window,
-        pct_used: pct,
     }
+}
+
+fn tokens_as_f64(tokens: u64) -> f64 {
+    u32::try_from(tokens).map_or(f64::from(u32::MAX), f64::from)
 }
 
 async fn emit_token_warning_if_needed(
@@ -362,7 +358,25 @@ mod tests {
 
     async fn compact_events(agent: &Agent) -> Vec<SessionEvent> {
         let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(16);
-        compact_if_needed(agent, &event_tx, 2).await;
+        let (analysis, message_count) = {
+            let messages = agent.conversation.messages.lock();
+            (
+                ContextAnalysis {
+                    total_tokens: compact::estimate_messages_tokens(&messages),
+                    ..Default::default()
+                },
+                messages.len(),
+            )
+        };
+        preflight_compact_if_needed(
+            agent,
+            &event_tx,
+            2,
+            agent.model.model.as_deref().unwrap_or("claude-sonnet-4-6"),
+            &analysis,
+            message_count,
+        )
+        .await;
         drop(event_tx);
 
         let mut events = Vec::new();
@@ -383,7 +397,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn compact_if_needed_emits_llm_summary_events() {
+    async fn preflight_compaction_emits_llm_summary_events() {
         let provider = CompactingProvider::summary(100);
         let captured = provider.clone();
         let agent = Agent::builder()
@@ -418,7 +432,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn compact_if_needed_emits_fallback_snip_events() {
+    async fn preflight_compaction_emits_fallback_snip_events() {
         let provider = CompactingProvider::failing(100);
         let captured = provider.clone();
         let agent = Agent::builder()
@@ -439,7 +453,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn compact_if_needed_uses_provider_context_window() {
+    async fn preflight_compaction_uses_provider_context_window() {
         let provider = CompactingProvider::summary(u64::MAX);
         let captured = provider.clone();
         let agent = Agent::builder()

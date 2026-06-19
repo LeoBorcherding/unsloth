@@ -15,7 +15,9 @@ use crate::{
     plan_mode::PlanModeContract,
 };
 
-use super::{context_events::emit_agent_event, guidance::GuidanceQueue};
+use super::context_events::emit_agent_event;
+#[cfg(test)]
+use super::guidance::GuidanceQueue;
 
 const PROVIDER_MAX_RETRIES: u32 = 5;
 
@@ -25,11 +27,21 @@ pub(super) struct CompletionRequestBundle {
     pub(super) message_count: usize,
 }
 
+#[cfg(test)]
 pub(super) fn build_completion_request(
     agent: &Agent,
     turn: u32,
     messages: Vec<Message>,
     guidance: &mut GuidanceQueue,
+) -> CompletionRequestBundle {
+    build_completion_request_with_nudges(agent, turn, messages, guidance.drain_nudges())
+}
+
+pub(super) fn build_completion_request_with_nudges(
+    agent: &Agent,
+    turn: u32,
+    messages: Vec<Message>,
+    nudges: Vec<ContractNudge>,
 ) -> CompletionRequestBundle {
     let model = agent
         .model
@@ -53,7 +65,7 @@ pub(super) fn build_completion_request(
         .map(|tool| tool.contract())
         .collect::<Vec<_>>();
     let contract = render_agent_contract(
-        &contract_options_for_turn(agent, turn, guidance.drain_nudges()),
+        &contract_options_for_turn(agent, turn, nudges),
         tool_contracts,
     );
     let message_count = messages.len();

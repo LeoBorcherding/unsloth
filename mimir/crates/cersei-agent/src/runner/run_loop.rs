@@ -13,7 +13,7 @@ use super::{
     context_events::{
         emit_agent_event, emit_context_snapshot, emit_model_request_start,
         emit_model_response_start, emit_status, emit_turn_complete, emit_turn_start,
-        record_model_response, request_token_estimate,
+        record_model_response, request_context_analysis,
     },
     guidance::GuidanceQueue,
     history,
@@ -78,12 +78,9 @@ pub async fn run_agent_streaming(
         let cumulative = record_completed_model_turn(agent, &event_tx, turn, &response).await?;
 
         match handle_stop_reason(agent, &event_tx, &mut state, turn, &response, &cumulative).await {
-            TurnAction::ContinueImmediately => continue,
-            TurnAction::ContinueAfterCompact => {}
+            TurnAction::ContinueImmediately | TurnAction::ContinueAfterCompact => {}
             TurnAction::Break => break,
         }
-
-        compaction::compact_if_needed(agent, &event_tx, turn).await;
     }
 
     history::persist_session_history(agent, &event_tx).await?;
@@ -193,19 +190,45 @@ async fn stream_model_turn(
     turn: u32,
     guidance: &mut GuidanceQueue,
 ) -> Result<CompletionResponse> {
-    let request_bundle = request::build_completion_request(
+    let nudges = guidance.drain_nudges();
+    let mut request_bundle = request::build_completion_request_with_nudges(
         agent,
         turn,
         agent.conversation.messages.lock().clone(),
-        guidance,
+        nudges.clone(),
     );
-    let token_estimate = request_token_estimate(&request_bundle.request);
+    let mut analysis = request_context_analysis(&request_bundle.request);
+    if compaction::preflight_compact_if_needed(
+        agent,
+        event_tx,
+        turn,
+        &request_bundle.model,
+        &analysis,
+        request_bundle.message_count,
+    )
+    .await
+    {
+        request_bundle = request::build_completion_request_with_nudges(
+            agent,
+            turn,
+            agent.conversation.messages.lock().clone(),
+            nudges,
+        );
+        analysis = request_context_analysis(&request_bundle.request);
+    }
+    let context_window = agent.provider.context_window(&request_bundle.model);
+    if context_window > 0 && analysis.total_tokens > context_window {
+        return Err(CerseiError::ContextOverflow {
+            used: analysis.total_tokens,
+            limit: context_window,
+        });
+    }
     emit_context_snapshot(
         agent,
         event_tx,
         turn,
         &request_bundle.request.messages,
-        token_estimate,
+        &analysis,
         &request_bundle.model,
     )
     .await;
@@ -214,7 +237,7 @@ async fn stream_model_turn(
         event_tx,
         turn,
         request_bundle.message_count,
-        token_estimate,
+        analysis.total_tokens,
     )
     .await;
 

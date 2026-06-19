@@ -303,6 +303,8 @@ mod tests {
                 turn: 2,
                 message_count: 11,
                 token_estimate: 15_700,
+                input_token_estimate: 13_200,
+                output_token_estimate: 2_500,
                 context_window: 200_000,
                 tool_result_chars: 49_800,
                 tool_result_budget: 50_000,
@@ -312,6 +314,8 @@ mod tests {
         ))));
 
         assert_eq!(app.state.stats.context_token_estimate, 15_700);
+        assert_eq!(app.state.stats.context_input_token_estimate, 13_200);
+        assert_eq!(app.state.stats.context_output_token_estimate, 2_500);
         assert_eq!(app.state.stats.context_message_count, 11);
         assert_eq!(app.state.stats.context_window, 200_000);
         assert_eq!(app.state.stats.tool_result_chars, 49_800);

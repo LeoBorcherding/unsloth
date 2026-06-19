@@ -15,6 +15,8 @@ use super::theme::{ACCENT, APP_BG, GREEN, MAGENTA, MUTED_TEXT, ORANGE, PURPLE, R
 
 const RUNE_FRAMES: [&str; 6] = ["ᚠ ᚱ ᛟ", "ᛉ ᚨ ᚢ", "ᚦ ᛜ ᚲ", "ᛏ ᚹ ᛇ", "ᚺ ᛒ ᛞ", "ᚾ ᛟ ᛋ"];
 const RUNE_FRAME_MS: u128 = 140;
+// Nerd Font Octicon renders tighter than the Powerline branch glyph near text.
+const GIT_BRANCH_ICON: &str = "";
 
 pub(super) fn render_status_area(app: &App, area: Rect, buf: &mut Buffer) {
     Paragraph::new(footer_line(app, area.width))
@@ -84,14 +86,14 @@ fn footer_left_spans(app: &App) -> Vec<Span<'static>> {
         &mut spans,
         vec![
             Span::styled("↑", Style::default().fg(GREEN)),
-            value_span(compact_tokens(stats.cumulative_input_tokens)),
+            value_span(compact_tokens(stats.context_input_token_estimate)),
         ],
     );
     push_pipe_segment(
         &mut spans,
         vec![
             Span::styled("↓", Style::default().fg(RED)),
-            value_span(compact_tokens(stats.cumulative_output_tokens)),
+            value_span(compact_tokens(stats.context_output_token_estimate)),
         ],
     );
     push_pipe_segment(
@@ -140,7 +142,7 @@ fn footer_right_spans(app: &App) -> Vec<Span<'static>> {
     if let Some(branch) = app.footer_git_branch().filter(|branch| !branch.is_empty()) {
         push_dot_segment(
             &mut spans,
-            format!(" {branch}"),
+            format!("{GIT_BRANCH_ICON} {branch}"),
             Style::default().fg(GREEN),
         );
     }
@@ -328,6 +330,8 @@ mod tests {
         app.state.stats.cumulative_reasoning_tokens = 97;
         app.state.stats.cost_usd = 0.0;
         app.state.stats.context_token_estimate = 2_880;
+        app.state.stats.context_input_token_estimate = 2_800;
+        app.state.stats.context_output_token_estimate = 80;
         app.state.stats.context_window = 32_000;
         app.state.stats.last_tokens_per_second = Some(26);
         app.set_footer_model_for_test(model_connection("anthropic/claude-sonnet-4.5"), true);
@@ -337,16 +341,16 @@ mod tests {
         let text = line_text(&line);
 
         let expected_order = [
-            "↑3.2k",
+            "↑2.8k",
             "│",
-            "↓137",
+            "↓80",
             "$0.000",
             "9.0%/32.0k",
             "26 t/s",
             "openrouter/anthropic/claude-sonnet-4.5",
             "•",
             "● high",
-            " main",
+            " main",
         ];
         let mut position = 0;
         for needle in expected_order {
@@ -358,9 +362,11 @@ mod tests {
 
         assert!(!text.contains("[Graph:"));
         assert_eq!(span_exact(&line, "↑").style.fg, Some(GREEN));
-        assert_eq!(span_exact(&line, "3.2k").style.fg, Some(TEXT));
+        assert_eq!(span_exact(&line, "2.8k").style.fg, Some(TEXT));
         assert_eq!(span_exact(&line, "↓").style.fg, Some(RED));
-        assert_eq!(span_exact(&line, "137").style.fg, Some(TEXT));
+        assert_eq!(span_exact(&line, "80").style.fg, Some(TEXT));
+        assert!(!text.contains("3.2k"));
+        assert!(!text.contains("137"));
         assert!(!text.contains("R97"));
         assert_eq!(span_exact(&line, "$0.000").style.fg, Some(ORANGE));
         assert_eq!(span_exact(&line, "9.0%").style.fg, Some(GREEN));
@@ -368,7 +374,7 @@ mod tests {
         assert_eq!(span_exact(&line, "26").style.fg, Some(TEXT));
         assert_eq!(span_exact(&line, " t/s").style.fg, Some(MUTED_TEXT));
         assert_eq!(span_containing(&line, "● high").style.fg, Some(PURPLE));
-        assert_eq!(span_containing(&line, " main").style.fg, Some(GREEN));
+        assert_eq!(span_containing(&line, " main").style.fg, Some(GREEN));
     }
 
     #[tokio::test]
@@ -380,11 +386,11 @@ mod tests {
         let line = footer_line(&app, 120);
         let text = line_text(&line);
 
-        assert!(text.contains("↑999 │ ↓1.2k │ $0.000"));
+        assert!(text.contains("↑0 │ ↓0 │ $0.000"));
         assert!(text.contains("no model • ● off"));
         assert!(!text.contains('R'));
         assert!(!text.contains("t/s"));
-        assert!(!text.contains(""));
+        assert!(!text.contains(GIT_BRANCH_ICON));
     }
 
     #[tokio::test]
@@ -419,8 +425,8 @@ mod tests {
     #[tokio::test]
     async fn footer_truncates_to_rendered_width_without_panicking() {
         let mut app = App::new();
-        app.state.stats.cumulative_input_tokens = 1_234_567;
-        app.state.stats.cumulative_output_tokens = 9_876_543;
+        app.state.stats.context_input_token_estimate = 1_234_567;
+        app.state.stats.context_output_token_estimate = 9_876_543;
         app.set_footer_model_for_test(model_connection("anthropic/claude-sonnet-4.5"), true);
         app.set_footer_git_branch_for_test(Some("feature/usage-footer".to_string()));
 

@@ -45,6 +45,8 @@ fn run_summary_exposes_behavior_metrics_from_events() {
             turn: 1,
             message_count: 3,
             token_estimate: 1_500,
+            input_token_estimate: 1_200,
+            output_token_estimate: 300,
             context_window: 200_000,
             tool_result_chars: 30_000,
             tool_result_budget: 50_000,

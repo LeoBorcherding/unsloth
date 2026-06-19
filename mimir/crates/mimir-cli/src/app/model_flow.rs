@@ -86,6 +86,7 @@ impl App {
                     provider.name.clone(),
                     model.id.clone(),
                     model.name.clone(),
+                    model.context_window,
                 )
             }));
         }

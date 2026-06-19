@@ -6,6 +6,7 @@ use tokio::sync::mpsc;
 
 use crate::{
     Agent,
+    context_analyzer::ContextAnalysis,
     events::{
         ContextEvent, ContextSnapshot, RunEvent, SessionEvent, ToolResultStats, TurnEvent,
         UsageEvent,
@@ -45,14 +46,16 @@ pub(super) async fn emit_context_snapshot(
     event_tx: &mpsc::Sender<SessionEvent>,
     turn: u32,
     messages: &[Message],
-    token_estimate: u64,
+    analysis: &ContextAnalysis,
     model: &str,
 ) {
     let (tool_result_chars, tool_results_by_tool) = tool_result_stats(messages);
     let event = SessionEvent::Context(ContextEvent::Snapshot(ContextSnapshot {
         turn,
         message_count: messages.len(),
-        token_estimate,
+        token_estimate: analysis.total_tokens,
+        input_token_estimate: analysis.active_input_tokens,
+        output_token_estimate: analysis.active_output_tokens,
         context_window: agent.provider.context_window(model),
         tool_result_chars,
         tool_result_budget: agent.runtime.tool_result_budget,
@@ -62,14 +65,13 @@ pub(super) async fn emit_context_snapshot(
     emit_agent_event(agent, event_tx, event).await;
 }
 
-pub(super) fn request_token_estimate(request: &CompletionRequest) -> u64 {
+pub(super) fn request_context_analysis(request: &CompletionRequest) -> ContextAnalysis {
     let tool_defs = serde_json::to_string(&request.tools).ok();
     crate::context_analyzer::analyze_context(
         request.system.as_deref(),
         tool_defs.as_deref(),
         &request.messages,
     )
-    .total_tokens
 }
 
 fn tool_result_stats(messages: &[Message]) -> (usize, Vec<ToolResultStats>) {

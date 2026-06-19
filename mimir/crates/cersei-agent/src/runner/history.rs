@@ -29,6 +29,8 @@ pub(super) async fn load_session_history(
     normalize_consecutive_assistant_messages(&mut history);
     let count = history.len();
     agent.restore_status_state(&history);
+    *agent.conversation.cumulative_usage.lock() =
+        crate::conversation::persisted_usage_from_messages(&history);
     agent.conversation.messages.lock().extend(history);
     let event = SessionEvent::Lifecycle(LifecycleEvent::Loaded {
         session_id: session_id.clone(),

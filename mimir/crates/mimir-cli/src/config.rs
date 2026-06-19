@@ -96,10 +96,12 @@ impl ConfigStore {
     pub fn save_global_model_settings(&self, model: &ModelSettings) -> io::Result<()> {
         self.update_global_settings(|root| {
             let model_json = object_field(root, "model");
-            model_json.insert(
-                "contextWindowTokens".to_string(),
-                model.context_window_tokens.map_or(Value::Null, Value::from),
-            );
+            let context_window_tokens = if model.context_window_tokens_manual {
+                model.context_window_tokens.map_or(Value::Null, Value::from)
+            } else {
+                Value::Null
+            };
+            model_json.insert("contextWindowTokens".to_string(), context_window_tokens);
             model_json.insert(
                 "thinkingEffort".to_string(),
                 Value::String(model.thinking_effort.as_str().to_string()),
@@ -382,8 +384,10 @@ fn apply_settings_json(settings: &mut MimirSettings, value: &Value) {
     if let Some(tokens) = value.pointer("/model/contextWindowTokens") {
         if tokens.is_null() {
             settings.model.context_window_tokens = None;
+            settings.model.context_window_tokens_manual = false;
         } else if let Some(tokens) = tokens.as_u64() {
             settings.model.context_window_tokens = Some(tokens);
+            settings.model.context_window_tokens_manual = true;
         }
     }
     if let Some(effort) = value
@@ -748,6 +752,7 @@ mod tests {
 
         save_global_model_settings(&ModelSettings {
             context_window_tokens: Some(200_000),
+            context_window_tokens_manual: true,
             ..Default::default()
         })
         .expect("model settings should save");

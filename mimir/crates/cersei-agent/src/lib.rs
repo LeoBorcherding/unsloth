@@ -40,6 +40,7 @@ use tokio::sync::{broadcast, mpsc};
 
 // Re-exports
 pub use builder::AgentBuilder;
+pub use conversation::persisted_usage_from_messages;
 pub use events::{
     AgentStream, ContextCompactionResult, ContextCompactionStart, ContextCompactionStrategy,
     ContextEvent, LifecycleEvent, PlanEvent, RunEvent, SessionEvent, StreamEvent, ToolEvent,
@@ -250,6 +251,8 @@ impl Agent {
                 let mut history = history;
                 conversation::normalize_consecutive_assistant_messages(&mut history);
                 self.restore_status_state(&history);
+                *self.conversation.cumulative_usage.lock() =
+                    conversation::persisted_usage_from_messages(&history);
                 self.conversation.messages.lock().extend(history);
             }
         }

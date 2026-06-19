@@ -10,6 +10,8 @@ pub struct StatsState {
     pub last_tokens_per_second: Option<u64>,
     pub cost_usd: f64,
     pub context_token_estimate: u64,
+    pub context_input_token_estimate: u64,
+    pub context_output_token_estimate: u64,
     pub context_message_count: usize,
     pub context_window: u64,
     pub tool_result_chars: usize,
@@ -52,6 +54,8 @@ impl StatsState {
 
     pub fn update_context_snapshot(&mut self, snapshot: &ContextSnapshot) {
         self.context_token_estimate = snapshot.token_estimate;
+        self.context_input_token_estimate = snapshot.input_token_estimate;
+        self.context_output_token_estimate = snapshot.output_token_estimate;
         self.context_message_count = snapshot.message_count;
         self.context_window = snapshot.context_window;
         self.tool_result_chars = snapshot.tool_result_chars;
@@ -77,6 +81,8 @@ impl Default for StatsState {
             last_tokens_per_second: None,
             cost_usd: 0.0,
             context_token_estimate: 0,
+            context_input_token_estimate: 0,
+            context_output_token_estimate: 0,
             context_message_count: 0,
             context_window: 0,
             tool_result_chars: 0,

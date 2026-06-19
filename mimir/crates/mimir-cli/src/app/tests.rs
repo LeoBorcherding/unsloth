@@ -530,6 +530,7 @@ async fn model_selector_uses_models_json_and_persists_default() {
         };
         assert_eq!(model.choices.len(), 1);
         assert_eq!(model.choices[0].display_label(), "Ollama/Qwen 2.5 Coder");
+        assert_eq!(model.choices[0].context_window_tokens, Some(128_000));
         match model.selected_action() {
             crate::state::ModelOverlayAction::SelectModel(choice) => choice,
             action => panic!("expected selected model, got {action:?}"),
@@ -547,8 +548,61 @@ async fn model_selector_uses_models_json_and_persists_default() {
             .as_deref(),
         Some("custom/qwen2.5-coder:7b")
     );
+    assert_eq!(
+        app.session_config.model.context_window_tokens,
+        Some(128_000)
+    );
+    assert!(!app.session_config.model.context_window_tokens_manual);
     assert_eq!(settings.default_provider.as_deref(), Some("ollama"));
     assert_eq!(settings.default_model.as_deref(), Some("qwen2.5-coder:7b"));
+}
+
+#[tokio::test]
+async fn qwen_max_model_context_window_applies_from_models_json() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    std::fs::create_dir_all(app.config_store.agent_dir())
+        .expect("agent config dir should be created");
+    std::fs::write(
+        app.config_store.models_path(),
+        r#"{"providers":{"custom-qwen":{"name":"Qwen","baseUrl":"https://dashscope-intl.aliyuncs.com/compatible-mode/v1","api":"openai-compatible","models":[{"id":"qwen3.7-max","contextWindow":1000000}]}}}"#,
+    )
+    .expect("models config should be written");
+    std::fs::write(
+        app.config_store.settings_path(),
+        r#"{"defaultProvider":"custom-qwen","defaultModel":"qwen3.7-max"}"#,
+    )
+    .expect("settings config should be written");
+
+    app.open_model_settings();
+    let choice = {
+        let Overlay::Model(model) = &app.state.view.overlay else {
+            panic!("expected model overlay");
+        };
+        assert_eq!(model.choices[0].model, "qwen3.7-max");
+        assert_eq!(model.choices[0].context_window_tokens, Some(1_000_000));
+        match model.selected_action() {
+            crate::state::ModelOverlayAction::SelectModel(choice) => choice,
+            action => panic!("expected selected model, got {action:?}"),
+        }
+    };
+
+    app.connect_model_choice(choice).await.unwrap();
+    assert_eq!(
+        app.session_config.model.context_window_tokens,
+        Some(1_000_000)
+    );
+    assert!(!app.session_config.model.context_window_tokens_manual);
+
+    let mut resumed = App::new_with_events(EventHandler::new_for_test());
+    resumed.config_store = app.config_store.clone();
+    resumed.reload_saved_connection_settings();
+    resumed.attach_saved_default_model().await;
+
+    assert_eq!(
+        resumed.session_config.model.context_window_tokens,
+        Some(1_000_000)
+    );
+    assert!(!resumed.session_config.model.context_window_tokens_manual);
 }
 
 #[tokio::test]

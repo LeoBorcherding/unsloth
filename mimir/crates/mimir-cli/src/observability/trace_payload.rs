@@ -243,6 +243,8 @@ fn context_snapshot(snapshot: &ContextSnapshot) -> Value {
         "turn": snapshot.turn,
         "message_count": snapshot.message_count,
         "token_estimate": snapshot.token_estimate,
+        "input_token_estimate": snapshot.input_token_estimate,
+        "output_token_estimate": snapshot.output_token_estimate,
         "context_window": snapshot.context_window,
         "tool_result_chars": snapshot.tool_result_chars,
         "tool_result_budget": snapshot.tool_result_budget,

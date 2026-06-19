@@ -30,7 +30,7 @@ pub use cersei_agent::reporters;
 pub use cersei_agent::{
     AcceptedPlanContext, Agent, AgentBuilder, AgentOutput, LineRange,
     ParseLineRangeError, PlanRunIntent, Reporter, RunInput, RunReference, RunReferenceKind,
-    SessionMode, ToolCallRecord,
+    SessionMode, ToolCallRecord, persisted_usage_from_messages,
 };
 pub use cersei_agent::{contract, plan_mode};
 pub use cersei_hooks as hooks;

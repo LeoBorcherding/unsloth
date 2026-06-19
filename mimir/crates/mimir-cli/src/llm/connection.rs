@@ -37,6 +37,7 @@ pub enum Connection {
     CustomOpenAi {
         credentials: openai_compatible::Credentials,
         model: String,
+        context_window_tokens: Option<u64>,
     },
 }
 
@@ -52,6 +53,7 @@ impl ConnectionDraft {
             Self::CustomOpenAi { credentials } => Connection::CustomOpenAi {
                 credentials: credentials.clone(),
                 model,
+                context_window_tokens: None,
             },
         }
     }
@@ -81,6 +83,16 @@ impl Connection {
         }
     }
 
+    pub fn configured_context_window_tokens(&self) -> Option<u64> {
+        match self {
+            Self::CustomOpenAi {
+                context_window_tokens,
+                ..
+            } => *context_window_tokens,
+            Self::Registry { .. } => None,
+        }
+    }
+
     pub fn display_label(&self) -> String {
         match self {
             Self::Registry {
@@ -102,9 +114,9 @@ impl Connection {
                 })?;
                 router::build_registry_provider(entry, model, auth)
             }
-            Self::CustomOpenAi { credentials, model } => {
-                Ok(Box::new(credentials.build_provider(model)?))
-            }
+            Self::CustomOpenAi {
+                credentials, model, ..
+            } => Ok(Box::new(credentials.build_provider(model)?)),
         }
     }
 
@@ -208,9 +220,15 @@ pub fn connection_for_saved_model<SCustom: BuildHasher, SAuth: BuildHasher>(
             .cloned()
             .unwrap_or_else(|| "no-key".to_string());
         let credentials = openai_compatible::Credentials::new(&provider.base_url, api_key)?;
+        let context_window_tokens = provider
+            .models
+            .iter()
+            .find(|entry| entry.id == model)
+            .and_then(|entry| entry.context_window);
         return Ok(Connection::CustomOpenAi {
             credentials,
             model: model.to_string(),
+            context_window_tokens,
         });
     }
 

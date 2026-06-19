@@ -213,6 +213,13 @@ impl AppState {
     pub fn replace_history(&mut self, messages: &[Message]) {
         self.transcript.replace_history(messages);
         self.status = StatusState::from_messages(messages);
+        let usage = cersei::persisted_usage_from_messages(messages);
+        self.stats.update_cumulative_usage(
+            usage.input_tokens,
+            usage.output_tokens,
+            usage.reasoning_tokens,
+            usage.cost_usd.unwrap_or(0.0),
+        );
         self.stats.replace_transcript_counts(
             self.transcript.assistant_turn_count(),
             self.transcript.tool_count(),

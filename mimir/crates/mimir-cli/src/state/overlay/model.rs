@@ -196,6 +196,7 @@ pub struct ModelChoice {
     pub provider_name: String,
     pub model: String,
     pub model_name: Option<String>,
+    pub context_window_tokens: Option<u64>,
 }
 
 impl ModelChoice {
@@ -205,6 +206,7 @@ impl ModelChoice {
             provider_name,
             model,
             model_name: None,
+            context_window_tokens: None,
         }
     }
 
@@ -213,12 +215,14 @@ impl ModelChoice {
         provider_name: String,
         model: String,
         model_name: Option<String>,
+        context_window_tokens: Option<u64>,
     ) -> Self {
         Self {
             provider_id,
             provider_name,
             model,
             model_name,
+            context_window_tokens,
         }
     }
 

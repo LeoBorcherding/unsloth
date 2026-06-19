@@ -3,13 +3,16 @@ use cersei::tools::permissions::{
     PathAccess, PermissionDecision, PermissionRequest, PermissionTarget,
 };
 use cersei::tools::{PermissionLevel, ToolCategory, ToolUseScope};
+use std::collections::HashMap;
 
 use crate::app::events::{AppEvent, Event};
+use crate::config::{CustomModel, CustomProvider};
+use crate::llm::connection::connection_for_saved_model;
 use crate::session::{SessionConfig, ThinkingEffort, ToolProfile};
 
 use super::{
     permission_policy_for_session,
-    provider::ContextWindowOverrideProvider,
+    provider::{ContextWindowOverrideProvider, provider_for_session},
     runtime::{mimir_permission_policy, mimir_runtime_options},
     thinking_budget_for_capabilities,
     tools::mimir_toolset,
@@ -58,6 +61,39 @@ fn context_window_override_provider_returns_configured_window() {
     assert_eq!(provider.name(), "test");
     assert_eq!(provider.context_window("any-model"), 200_000);
     assert!(!provider.capabilities("any-model").streaming);
+}
+
+#[test]
+fn configured_custom_model_context_window_reaches_provider_construction() {
+    let mut session = SessionConfig::with_id(".", "qwen-session");
+    session.custom_providers.insert(
+        "custom-qwen".to_string(),
+        CustomProvider {
+            name: "Qwen".to_string(),
+            base_url: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1".to_string(),
+            models: vec![CustomModel {
+                id: "qwen3.7-max".to_string(),
+                name: None,
+                context_window: Some(1_000_000),
+            }],
+        },
+    );
+    let auth = HashMap::<String, String>::new();
+    let connection = connection_for_saved_model(
+        "custom-qwen",
+        "qwen3.7-max",
+        &session.custom_providers,
+        &auth,
+    )
+    .expect("configured model should resolve");
+
+    session
+        .model
+        .apply_configured_context_window(connection.configured_context_window_tokens());
+    let provider = provider_for_session(&connection, &session).expect("provider should build");
+
+    assert_eq!(session.model.context_window_tokens, Some(1_000_000));
+    assert_eq!(provider.context_window("qwen3.7-max"), 1_000_000);
 }
 
 #[test]
