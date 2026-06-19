@@ -1,7 +1,7 @@
 use std::{env, path::Path};
 
 use ratatui::{
-    style::{Modifier, Style},
+    style::{Color, Modifier, Style},
     text::{Line, Span},
 };
 
@@ -12,8 +12,11 @@ const PRODUCT_NAME: &str = "mimir";
 const PRODUCT_SUFFIX: &str = " coding agent";
 const VERSION_PREFIX: &str = "version: ";
 const DIR_PREFIX: &str = "dir: ";
+const MODEL_PREFIX: &str = "model: ";
 const LEFT_INSET: &str = " ";
 const SEPARATOR: &str = "  ●  ";
+const LOGO_COLUMNS: usize = 21;
+const LOGO_COLOR: Color = theme::CYAN;
 const TOP_GAP_ROWS: usize = 1;
 const COMMAND_HINTS: [CommandHint; 4] = [
     CommandHint {
@@ -37,7 +40,7 @@ const BANNER_GAP_ROWS: usize = 1;
 const COMMAND_GAP_ROWS: usize = 1;
 const FULL_INFO_ROWS: usize = 1;
 const COMPACT_INFO_ROWS: usize = 1;
-const COMMAND_ROWS: usize = 1;
+const COMMAND_ROWS: usize = COMMAND_HINTS.len();
 const FULL_ROWS_AFTER_BANNER_GAP: usize = FULL_INFO_ROWS + COMMAND_GAP_ROWS + COMMAND_ROWS;
 const COMPACT_ROWS_AFTER_BANNER_GAP: usize = COMPACT_INFO_ROWS + COMMAND_GAP_ROWS + COMMAND_ROWS;
 const FULL_METADATA_ROWS: usize = TOP_GAP_ROWS + BANNER_GAP_ROWS + FULL_ROWS_AFTER_BANNER_GAP;
@@ -49,15 +52,22 @@ struct CommandHint {
     description: &'static str,
 }
 
-pub(super) fn startup_splash_transcript_lines(cwd: &Path) -> Vec<Line<'static>> {
+pub(super) fn startup_splash_transcript_lines(
+    cwd: &Path,
+    model: Option<&str>,
+) -> Vec<Line<'static>> {
     let height = TOP_GAP_ROWS
         .saturating_add(banner_row_count())
         .saturating_add(BANNER_GAP_ROWS)
         .saturating_add(FULL_ROWS_AFTER_BANNER_GAP);
-    startup_splash_lines(u16::try_from(height).unwrap_or(u16::MAX), cwd)
+    startup_splash_lines(u16::try_from(height).unwrap_or(u16::MAX), cwd, model)
 }
 
-fn startup_splash_lines(viewport_height: u16, cwd: &Path) -> Vec<Line<'static>> {
+fn startup_splash_lines(
+    viewport_height: u16,
+    cwd: &Path,
+    model: Option<&str>,
+) -> Vec<Line<'static>> {
     let height = usize::from(viewport_height);
     let banner_rows = banner_row_count();
     let use_full_info = height >= banner_rows.saturating_add(FULL_METADATA_ROWS);
@@ -92,17 +102,20 @@ fn startup_splash_lines(viewport_height: u16, cwd: &Path) -> Vec<Line<'static>> 
     }
 
     if use_full_info {
-        lines.push(metadata_line(cwd));
+        lines.push(metadata_line(cwd, model));
     } else if height.saturating_sub(lines.len()) >= COMPACT_ROWS_AFTER_BANNER_GAP {
-        lines.extend(compact_info_lines(cwd));
+        lines.extend(compact_info_lines(cwd, model));
     }
 
     if lines.len() < height {
         lines.push(blank_line());
     }
 
-    if lines.len() < height {
-        lines.push(command_hints_line());
+    for hint in COMMAND_HINTS {
+        if lines.len() == height {
+            break;
+        }
+        lines.push(command_hint_line(hint));
     }
 
     lines
@@ -120,15 +133,18 @@ fn push_blank_lines(lines: &mut Vec<Line<'static>>, count: usize, height: usize)
 
 fn push_banner_lines(lines: &mut Vec<Line<'static>>, limit: usize) {
     for row in BANNER.trim_end_matches('\n').lines().take(limit) {
-        lines.push(Line::from(Span::styled(
-            format!("{LEFT_INSET}{row}"),
-            banner_style(),
-        )));
+        let logo_columns = LOGO_COLUMNS.min(row.len());
+        let (logo, wordmark) = row.split_at(logo_columns);
+        lines.push(Line::from(vec![
+            Span::styled(LEFT_INSET, banner_style()),
+            Span::styled(logo, logo_style()),
+            Span::styled(wordmark, banner_style()),
+        ]));
     }
 }
 
-fn metadata_line(cwd: &Path) -> Line<'static> {
-    Line::from(vec![
+fn metadata_line(cwd: &Path, model: Option<&str>) -> Line<'static> {
+    let mut spans = vec![
         Span::styled(LEFT_INSET, body_style()),
         Span::styled(PRODUCT_NAME, product_name_style()),
         Span::styled(PRODUCT_SUFFIX, body_style()),
@@ -138,29 +154,30 @@ fn metadata_line(cwd: &Path) -> Line<'static> {
         Span::styled(SEPARATOR, muted_style()),
         Span::styled(DIR_PREFIX, muted_style()),
         Span::styled(shorten_cwd(cwd), body_style()),
-    ])
+    ];
+    if let Some(model) = model {
+        spans.push(Span::styled(SEPARATOR, muted_style()));
+        spans.push(Span::styled(MODEL_PREFIX, muted_style()));
+        spans.push(Span::styled(model.to_string(), body_style()));
+    }
+    Line::from(spans)
 }
 
-fn compact_info_lines(cwd: &Path) -> [Line<'static>; COMPACT_INFO_ROWS] {
-    [metadata_line(cwd)]
+fn compact_info_lines(cwd: &Path, model: Option<&str>) -> [Line<'static>; COMPACT_INFO_ROWS] {
+    [metadata_line(cwd, model)]
 }
 
 fn blank_line() -> Line<'static> {
     Line::default()
 }
 
-fn command_hints_line() -> Line<'static> {
-    let mut spans = Vec::new();
-    spans.push(Span::styled(LEFT_INSET, body_style()));
-    for (index, hint) in COMMAND_HINTS.iter().enumerate() {
-        if index > 0 {
-            spans.push(Span::styled(SEPARATOR, muted_style()));
-        }
-        spans.push(Span::styled(hint.symbol, command_symbol_style()));
-        spans.push(Span::styled(" ", body_style()));
-        spans.push(Span::styled(hint.description, body_style()));
-    }
-    Line::from(spans)
+fn command_hint_line(hint: CommandHint) -> Line<'static> {
+    Line::from(vec![
+        Span::styled(LEFT_INSET, body_style()),
+        Span::styled(hint.symbol, command_symbol_style()),
+        Span::styled(" ", body_style()),
+        Span::styled(hint.description, body_style()),
+    ])
 }
 
 fn version_value() -> String {
@@ -183,6 +200,13 @@ fn shorten_cwd(path: &Path) -> String {
 fn banner_style() -> Style {
     Style::default()
         .fg(theme::PURPLE)
+        .bg(theme::APP_BG)
+        .add_modifier(Modifier::BOLD)
+}
+
+fn logo_style() -> Style {
+    Style::default()
+        .fg(LOGO_COLOR)
         .bg(theme::APP_BG)
         .add_modifier(Modifier::BOLD)
 }

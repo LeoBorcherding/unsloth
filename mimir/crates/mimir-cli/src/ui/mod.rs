@@ -312,7 +312,17 @@ fn plan_action_gap_height(app: &App) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::llm::connection::Connection;
     use crate::ui::layout::PROMPT_HEIGHT;
+    use cersei::provider::router::RegistryAuth;
+
+    fn model_connection(model: &str) -> Connection {
+        Connection::Registry {
+            provider_id: "openrouter".to_string(),
+            auth: RegistryAuth::NoAuth,
+            model: model.to_string(),
+        }
+    }
 
     fn render_app_for_test(
         app: &mut App,
@@ -363,6 +373,7 @@ mod tests {
         assert!(text.contains("mimir coding agent"));
         assert!(text.contains(&version));
         assert!(text.contains("dir:"));
+        assert!(!text.contains("model:"));
         assert!(text.contains("/ available commands"));
         assert!(text.contains("@ search for a file or a folder"));
         assert!(text.contains("! bash command"));
@@ -370,16 +381,35 @@ mod tests {
         assert!(text.contains("Type a prompt and press Enter"));
         assert!(!text.contains("abhinand"));
         assert!(!text.contains("other-setup"));
-        assert!(!text.contains("model:"));
         for row in 0_u16..1 {
             assert_eq!(buffer[(2, row)].symbol(), " ");
         }
         assert_eq!(buffer[(1, 1)].symbol(), " ");
         assert_eq!(buffer[(5, 1)].symbol(), "/");
+        assert_eq!(buffer[(5, 1)].fg, theme::CYAN);
         assert!(has_cell_with_fg(&buffer, "/", theme::PURPLE));
         for symbol in ["/", "@", "!", "?"] {
             assert!(has_cell_with_fg(&buffer, symbol, theme::CYAN));
         }
+    }
+
+    #[tokio::test]
+    async fn render_app_shows_startup_model_without_provider_prefix() {
+        let mut app = App::new();
+        app.set_footer_model_for_test(model_connection("anthropic/claude-sonnet-4.5"), true);
+        let mut cache = TranscriptRenderCache::default();
+        let area = Rect::new(0, 0, 120, 26);
+        let mut buffer = Buffer::empty(area);
+
+        render_app_for_test(&mut app, area, &mut buffer, &mut cache);
+
+        let metadata_row = (0..area.height)
+            .map(|row| row_text(&buffer, area, row))
+            .find(|row| row.contains("model:"))
+            .expect("startup metadata row");
+        assert!(metadata_row.contains("model: anthropic/claude-sonnet-4.5"));
+        assert!(!metadata_row.contains("openrouter/"));
+        assert!(!metadata_row.contains("custom/"));
     }
 
     #[tokio::test]

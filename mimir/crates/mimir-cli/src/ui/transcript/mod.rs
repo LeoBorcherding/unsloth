@@ -81,7 +81,7 @@ fn with_startup_splash(
     app: &App,
     lines: impl IntoIterator<Item = Line<'static>>,
 ) -> Arc<[Line<'static>]> {
-    let mut output = startup_splash_transcript_lines(app.footer_cwd());
+    let mut output = startup_splash_transcript_lines(app.footer_cwd(), app.footer_model_name());
     let lines = lines.into_iter().collect::<Vec<_>>();
     if !lines.is_empty() {
         output.extend((0..STARTUP_SPLASH_MESSAGE_GAP_ROWS).map(|_| Line::default()));

@@ -156,6 +156,10 @@ impl App {
             .map(Connection::display_label)
     }
 
+    pub(crate) fn footer_model_name(&self) -> Option<&str> {
+        self.connected_provider.as_ref().map(Connection::model)
+    }
+
     pub(crate) fn footer_thinking_effort_label(&self) -> &'static str {
         if self.connected_model_supports_thinking {
             self.session_config.model.thinking_effort.as_str()
