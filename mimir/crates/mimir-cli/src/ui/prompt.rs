@@ -8,15 +8,15 @@ use ratatui::{
 
 use crate::app::App;
 use crate::state::{
-    InputMode, Overlay, PendingPermissionRequest, PermissionApprovalAction, PlanActionChooser,
-    PromptEditor, TranscriptExpansion,
+    InputMode, Overlay, PendingPermissionRequest, PermissionApprovalAction, PlanAction,
+    PlanActionChooser, PromptEditor, TranscriptExpansion,
 };
 
 use super::{
-    layout::{pad_to_width, prompt_layout_with_gutter},
+    layout::{PROMPT_HEIGHT, pad_to_width, prompt_layout_with_gutter},
     theme::{
-        ACCENT, APP_BG, HIGHLIGHT_BG, PROMPT_BG, SUBTLE_TEXT, TEXT, bash_prompt_marker_style,
-        cursor_style, input_border_style, prompt_marker_style, prompt_style,
+        ACCENT, APP_BG, PROMPT_BG, SUBTLE_TEXT, TEXT, bash_prompt_marker_style, cursor_style,
+        input_border_style, prompt_marker_style, prompt_style,
     },
 };
 
@@ -26,6 +26,38 @@ const BASH_PLACEHOLDER: &str = "Type your command...";
 const PROMPT_BORDER_SYMBOL: &str = "▌";
 const PROMPT_BORDER_WIDTH: u16 = 1;
 const PROMPT_LEFT_PADDING: u16 = 1;
+const CHOOSER_DESCRIPTION_GAP: usize = 4;
+const CHOOSER_OPTION_LABEL_COLUMN: u16 = 5;
+
+struct ChooserOption {
+    label: &'static str,
+    description: String,
+    selected: bool,
+}
+
+pub(super) fn prompt_area_height(app: &App) -> u16 {
+    if permission_action_chooser_is_visible(app) {
+        chooser_height(PermissionApprovalAction::actions().len())
+    } else if plan_action_chooser_is_visible(app) {
+        chooser_height(PlanActionChooser::actions().len())
+    } else {
+        PROMPT_HEIGHT
+    }
+}
+
+pub(super) fn prompt_area_uses_full_width(app: &App) -> bool {
+    permission_action_chooser_is_visible(app) || plan_action_chooser_is_visible(app)
+}
+
+pub(super) fn prompt_area_has_plan_action_chooser(app: &App) -> bool {
+    plan_action_chooser_is_visible(app)
+}
+
+fn chooser_height(action_count: usize) -> u16 {
+    u16::try_from(action_count)
+        .unwrap_or(u16::MAX)
+        .saturating_add(4)
+}
 
 pub(super) fn render_prompt_area(app: &App, area: Rect, buf: &mut Buffer) {
     let prompt_style = prompt_style();
@@ -53,7 +85,7 @@ pub(super) fn render_prompt_area(app: &App, area: Rect, buf: &mut Buffer) {
         && !app.state.view.is_streaming
         && !app.state.view.overlay.is_open()
     {
-        render_plan_action_chooser(action, area, buf);
+        render_plan_action_chooser(app, action, area, buf);
         return;
     }
 
@@ -111,102 +143,177 @@ fn render_permission_action_chooser(
     area: Rect,
     buf: &mut Buffer,
 ) {
-    let title = request.title();
-    Paragraph::new(Span::styled(
-        pad_to_width(title, area.width),
-        prompt_style().fg(ACCENT).add_modifier(Modifier::BOLD),
-    ))
-    .render(Rect::new(area.x, area.y, area.width, 1), buf);
+    let actions = PermissionApprovalAction::actions();
+    let options = actions
+        .iter()
+        .map(|action| ChooserOption {
+            label: action.label(),
+            description: permission_action_description(*action).to_string(),
+            selected: *action == selected,
+        })
+        .collect::<Vec<_>>();
+    render_numbered_chooser(request.title(), &options, area, buf);
+}
 
-    if area.height > 1 {
-        Paragraph::new(permission_action_line(selected, area.width)).render(
-            Rect::new(area.x, area.y.saturating_add(1), area.width, 1),
-            buf,
-        );
-    }
-
-    if area.height > 2 {
-        let hint = request
-            .detail_lines()
-            .into_iter()
-            .next()
-            .unwrap_or_else(|| "Enter to confirm selection".to_string());
-        Paragraph::new(Span::styled(
-            pad_to_width(hint, area.width),
-            prompt_style().fg(SUBTLE_TEXT),
-        ))
-        .render(
-            Rect::new(area.x, area.y.saturating_add(2), area.width, 1),
-            buf,
-        );
+fn permission_action_description(action: PermissionApprovalAction) -> &'static str {
+    match action {
+        PermissionApprovalAction::AllowOnce => "Approve this request.",
+        PermissionApprovalAction::AllowForSession => "Approve matching requests this session.",
+        PermissionApprovalAction::Deny => "Block this request.",
     }
 }
 
-fn permission_action_line(selected: PermissionApprovalAction, width: u16) -> Line<'static> {
-    let mut spans = Vec::new();
-    for (index, action) in PermissionApprovalAction::actions().iter().enumerate() {
-        if index > 0 {
-            spans.push(Span::styled("  ", prompt_style()));
-        }
-        let marker = if *action == selected { "→ " } else { "  " };
-        let label = format!("{marker}{}", action.label());
-        let style = if *action == selected {
-            prompt_style()
-                .fg(TEXT)
-                .bg(HIGHLIGHT_BG)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            prompt_style().fg(SUBTLE_TEXT)
-        };
-        spans.push(Span::styled(label, style));
+fn render_plan_action_chooser(app: &App, action: &PlanActionChooser, area: Rect, buf: &mut Buffer) {
+    let options = PlanActionChooser::actions()
+        .iter()
+        .enumerate()
+        .map(|(index, option)| ChooserOption {
+            label: option.label(),
+            description: plan_action_description(*option, app),
+            selected: index == action.selected_index(),
+        })
+        .collect::<Vec<_>>();
+    render_numbered_chooser("Implement this plan?".to_string(), &options, area, buf);
+}
+
+fn plan_action_description(action: PlanAction, app: &App) -> String {
+    match action {
+        PlanAction::Implement => "Switch to Default and start coding.".to_string(),
+        PlanAction::ClearContextAndImplement => clear_context_description(app),
+        PlanAction::StayInPlan => "Continue planning with the model.".to_string(),
+    }
+}
+
+fn clear_context_description(app: &App) -> String {
+    let window = app.state.stats.context_window;
+    if window == 0 {
+        return "Fresh thread.".to_string();
     }
 
-    let visible_width = spans
+    let used = app.state.stats.context_token_estimate;
+    let percent = ((u128::from(used) * 100) / u128::from(window)).min(100);
+    format!("Fresh thread. Context: {percent}% used.")
+}
+
+fn render_numbered_chooser(title: String, options: &[ChooserOption], area: Rect, buf: &mut Buffer) {
+    if area.is_empty() {
+        return;
+    }
+
+    render_chooser_title(title, area, 1, buf);
+
+    let label_width = options
         .iter()
-        .map(|span| span.content.chars().count())
-        .sum::<usize>();
-    let padding = usize::from(width).saturating_sub(visible_width);
-    spans.push(Span::styled(" ".repeat(padding), prompt_style()));
+        .enumerate()
+        .map(|(index, option)| numbered_label(index, option.label).chars().count())
+        .max()
+        .unwrap_or_default();
+
+    for (index, option) in options.iter().enumerate() {
+        let row = u16::try_from(index).unwrap_or(u16::MAX).saturating_add(3);
+        if row >= area.height {
+            break;
+        }
+        let y = area.y.saturating_add(row);
+        Paragraph::new(chooser_option_line(index, option, label_width, area.width))
+            .render(Rect::new(area.x, y, area.width, 1), buf);
+    }
+}
+
+fn render_chooser_title(title: String, area: Rect, row: u16, buf: &mut Buffer) {
+    if row >= area.height {
+        return;
+    }
+
+    let x_offset = CHOOSER_OPTION_LABEL_COLUMN.min(area.width);
+    let width = area.width.saturating_sub(x_offset);
+    Paragraph::new(Span::styled(
+        pad_to_width(title, width),
+        prompt_style().fg(ACCENT).add_modifier(Modifier::BOLD),
+    ))
+    .render(
+        Rect::new(
+            area.x.saturating_add(x_offset),
+            area.y.saturating_add(row),
+            width,
+            1,
+        ),
+        buf,
+    );
+}
+
+fn chooser_option_line(
+    index: usize,
+    option: &ChooserOption,
+    label_width: usize,
+    width: u16,
+) -> Line<'static> {
+    let selected_style = prompt_style().fg(ACCENT).add_modifier(Modifier::BOLD);
+    let selected_description_style = prompt_style().fg(ACCENT);
+    let label_style = if option.selected {
+        selected_style
+    } else {
+        prompt_style().fg(TEXT)
+    };
+    let description_style = if option.selected {
+        selected_description_style
+    } else {
+        prompt_style().fg(SUBTLE_TEXT)
+    };
+    let prefix = if option.selected { "→ " } else { "  " };
+    let label = numbered_label(index, option.label);
+    let prefix_width = prefix.chars().count();
+    let label_text_width = label.chars().count();
+    let description_column = prefix_width
+        .saturating_add(label_width)
+        .saturating_add(CHOOSER_DESCRIPTION_GAP);
+    let mut spans = vec![
+        Span::styled(prefix.to_string(), selected_marker_style(option.selected)),
+        Span::styled(label, label_style),
+    ];
+
+    let width = usize::from(width);
+    if width > description_column && !option.description.is_empty() {
+        let padding = description_column.saturating_sub(prefix_width + label_text_width);
+        spans.push(Span::styled(" ".repeat(padding), prompt_style()));
+        let remaining_width = width.saturating_sub(description_column);
+        let description = truncate_chars(&option.description, remaining_width);
+        if !description.is_empty() {
+            spans.push(Span::styled(description, description_style));
+        }
+    }
+
     Line::from(spans)
 }
 
-fn render_plan_action_chooser(action: &PlanActionChooser, area: Rect, buf: &mut Buffer) {
-    Paragraph::new(Span::styled(
-        pad_to_width("Choose how to continue".to_string(), area.width),
-        prompt_style().fg(ACCENT).add_modifier(Modifier::BOLD),
-    ))
-    .render(Rect::new(area.x, area.y, area.width, 1), buf);
-
-    for (index, option) in PlanActionChooser::actions().iter().enumerate() {
-        let y = area
-            .y
-            .saturating_add(u16::try_from(index + 1).unwrap_or(u16::MAX));
-        if y >= area.bottom() {
-            break;
-        }
-
-        let marker = if index == action.selected_index() {
-            "→ "
-        } else {
-            "  "
-        };
-        let style = if index == action.selected_index() {
-            prompt_style()
-                .fg(TEXT)
-                .bg(HIGHLIGHT_BG)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            prompt_style().fg(SUBTLE_TEXT)
-        };
-        let label = format!("{marker}{}", option.label());
-        let visible_width = label.chars().count();
-        let padding = usize::from(area.width).saturating_sub(visible_width);
-        Paragraph::new(Line::from(vec![
-            Span::styled(label, style),
-            Span::styled(" ".repeat(padding), prompt_style()),
-        ]))
-        .render(Rect::new(area.x, y, area.width, 1), buf);
+fn selected_marker_style(selected: bool) -> Style {
+    if selected {
+        prompt_style().fg(ACCENT).add_modifier(Modifier::BOLD)
+    } else {
+        prompt_style().fg(TEXT)
     }
+}
+
+fn numbered_label(index: usize, label: &str) -> String {
+    format!("{}. {label}", index.saturating_add(1))
+}
+
+fn truncate_chars(value: &str, width: usize) -> String {
+    value.chars().take(width).collect()
+}
+
+fn permission_action_chooser_is_visible(app: &App) -> bool {
+    !app.state.transcript.transcript_expansion_is_open()
+        && app.state.permissions.current().is_some()
+        && !app.state.view.overlay.is_open()
+}
+
+fn plan_action_chooser_is_visible(app: &App) -> bool {
+    !app.state.transcript.transcript_expansion_is_open()
+        && app.state.permissions.current().is_none()
+        && app.state.plan.review_action().is_some()
+        && !app.state.view.is_streaming
+        && !app.state.view.overlay.is_open()
 }
 
 fn render_prompt_border(area: Rect, buf: &mut Buffer) {
@@ -347,6 +454,29 @@ mod tests {
 
     use super::*;
 
+    fn row_text(buffer: &Buffer, area: Rect, row: u16) -> String {
+        (area.x..area.right())
+            .map(|column| buffer[(column, row)].symbol())
+            .collect::<String>()
+    }
+
+    fn row_is_blank(buffer: &Buffer, area: Rect, row: u16) -> bool {
+        (area.x..area.right()).all(|column| buffer[(column, row)].symbol() == " ")
+    }
+
+    fn prompt_background_fills(buffer: &Buffer) -> bool {
+        buffer
+            .content
+            .iter()
+            .all(|cell| cell.bg == super::super::theme::PROMPT_BG)
+    }
+
+    fn char_index(value: &str, needle: &str) -> Option<usize> {
+        value
+            .find(needle)
+            .map(|byte_index| value[..byte_index].chars().count())
+    }
+
     #[tokio::test]
     async fn prompt_area_uses_prompt_background() {
         let app = App::new();
@@ -448,25 +578,62 @@ mod tests {
                 None,
                 "# Plan\nDo it".to_string(),
             ));
-        let area = Rect::new(0, 0, 80, 3);
+        app.state.stats.context_token_estimate = 25_000;
+        app.state.stats.context_window = 100_000;
+        let area = Rect::new(0, 0, 100, 7);
         let mut buffer = Buffer::empty(area);
 
         render_prompt_area(&app, area, &mut buffer);
 
-        let text = buffer
-            .content
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect::<String>();
-        assert!(text.contains("Choose how to continue"));
-        assert!(text.contains("→ Revise plan"));
-        assert!(!text.contains("Plan >"));
-        assert!(!text.contains("What are we planning?"));
-        assert_eq!(buffer[(79, 1)].bg, super::super::theme::PROMPT_BG);
+        assert!(row_is_blank(&buffer, area, 0));
+        assert_eq!(
+            row_text(&buffer, area, 1).trim_start().trim_end(),
+            "Implement this plan?"
+        );
+        assert_eq!(
+            char_index(&row_text(&buffer, area, 1), "Implement"),
+            Some(usize::from(CHOOSER_OPTION_LABEL_COLUMN))
+        );
+        assert!(row_is_blank(&buffer, area, 2));
+        let implement_row = row_text(&buffer, area, 3);
+        let clear_row = row_text(&buffer, area, 4);
+        let stay_row = row_text(&buffer, area, 5);
+        assert!(implement_row.starts_with("→ 1. Yes, implement this plan"));
+        assert!(implement_row.contains("Switch to Default and start coding."));
+        assert!(clear_row.starts_with("  2. Yes, clear context and implement"));
+        assert!(clear_row.contains("Fresh thread. Context: 25% used."));
+        assert!(stay_row.starts_with("  3. No, stay in Plan mode"));
+        assert!(stay_row.contains("Continue planning with the model."));
+        assert_eq!(
+            char_index(&implement_row, "Switch"),
+            char_index(&clear_row, "Fresh"),
+            "plan descriptions should share a fixed column",
+        );
+        assert_eq!(
+            char_index(&implement_row, "Switch"),
+            char_index(&stay_row, "Continue")
+        );
+        assert!(row_is_blank(&buffer, area, 6));
+        assert!(!implement_row.contains("Plan >"));
+        assert!(!implement_row.contains("What are we planning?"));
+        assert_eq!(buffer[(0, 3)].symbol(), "→");
+        assert_eq!(buffer[(0, 3)].fg, super::super::theme::ACCENT);
+        assert!(
+            buffer[(0, 3)]
+                .modifier
+                .contains(ratatui::style::Modifier::BOLD)
+        );
+        assert!(
+            buffer
+                .content
+                .iter()
+                .all(|cell| cell.bg != super::super::theme::HIGHLIGHT_BG)
+        );
+        assert!(prompt_background_fills(&buffer));
     }
 
     #[tokio::test]
-    async fn permission_request_replaces_streaming_prompt_controls() {
+    async fn permission_request_replaces_streaming_prompt_controls_with_numbered_options() {
         let mut app = App::new();
         app.state.begin_stream();
         let (respond_to, _response) = tokio::sync::oneshot::channel();
@@ -489,19 +656,55 @@ mod tests {
             },
             respond_to,
         );
-        let area = Rect::new(0, 0, 80, 3);
+        let area = Rect::new(0, 0, 100, 7);
         let mut buffer = Buffer::empty(area);
 
         render_prompt_area(&app, area, &mut buffer);
 
-        let text = buffer
-            .content
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect::<String>();
-        assert!(text.contains("Allow changes in sample.txt"));
-        assert!(text.contains("→ Allow once"));
-        assert!(!text.contains("Ctrl-C to cancel"));
-        assert_eq!(buffer[(79, 1)].bg, super::super::theme::PROMPT_BG);
+        assert!(row_is_blank(&buffer, area, 0));
+        assert_eq!(
+            row_text(&buffer, area, 1).trim_start().trim_end(),
+            "Allow changes in sample.txt"
+        );
+        assert_eq!(
+            char_index(&row_text(&buffer, area, 1), "Allow"),
+            Some(usize::from(CHOOSER_OPTION_LABEL_COLUMN))
+        );
+        assert!(row_is_blank(&buffer, area, 2));
+        let allow_once_row = row_text(&buffer, area, 3);
+        let allow_session_row = row_text(&buffer, area, 4);
+        let deny_row = row_text(&buffer, area, 5);
+        assert!(allow_once_row.starts_with("→ 1. Allow once"));
+        assert!(allow_once_row.contains("Approve this request."));
+        assert!(allow_session_row.starts_with("  2. Allow session"));
+        assert!(allow_session_row.contains("Approve matching requests this session."));
+        assert!(deny_row.starts_with("  3. Deny"));
+        assert!(deny_row.contains("Block this request."));
+        assert_eq!(
+            char_index(&allow_once_row, "Approve"),
+            char_index(&allow_session_row, "Approve"),
+            "permission descriptions should share a fixed column",
+        );
+        assert_eq!(
+            char_index(&allow_once_row, "Approve"),
+            char_index(&deny_row, "Block")
+        );
+        assert!(row_is_blank(&buffer, area, 6));
+        assert!(!allow_once_row.contains("Ctrl-C to cancel"));
+        assert_eq!(buffer[(0, 3)].symbol(), "→");
+        assert_eq!(buffer[(0, 3)].fg, super::super::theme::ACCENT);
+        assert!(
+            buffer[(0, 3)]
+                .modifier
+                .contains(ratatui::style::Modifier::BOLD)
+        );
+        assert_eq!(buffer[(4, 4)].fg, super::super::theme::TEXT);
+        assert!(
+            buffer
+                .content
+                .iter()
+                .all(|cell| cell.bg != super::super::theme::HIGHLIGHT_BG)
+        );
+        assert!(prompt_background_fills(&buffer));
     }
 }

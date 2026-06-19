@@ -250,15 +250,12 @@ mod tests {
     }
 
     #[test]
-    fn chooser_defaults_to_refinement_and_wraps() {
+    fn chooser_defaults_to_implementation_and_wraps() {
         let mut chooser = PlanActionChooser::new();
 
-        assert_eq!(chooser.selected_action(), PlanAction::StayInPlan);
+        assert_eq!(chooser.selected_action(), PlanAction::Implement);
         chooser.select_previous();
-        assert_eq!(
-            chooser.selected_action(),
-            PlanAction::ClearContextAndImplement
-        );
+        assert_eq!(chooser.selected_action(), PlanAction::StayInPlan);
     }
 
     #[test]
@@ -275,7 +272,7 @@ mod tests {
 
         assert!(state.is_view_open());
         assert!(state.review_is_pending());
-        assert_eq!(state.selected_review_action(), Some(PlanAction::StayInPlan));
+        assert_eq!(state.selected_review_action(), Some(PlanAction::Implement));
     }
 
     #[test]

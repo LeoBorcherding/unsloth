@@ -26,12 +26,15 @@ use ratatui::{
 use crate::app::App;
 
 use self::file_reference::render_file_reference_picker;
-use self::layout::{PROMPT_HEIGHT, STATUS_HEIGHT, inset_x};
+use self::layout::{STATUS_HEIGHT, inset_x};
 use self::overlays::render_overlay;
 use self::plan_view::{
     PreparedPlanView, prepare_plan_view, prepare_plan_view_readonly, render_plan_view,
 };
-use self::prompt::render_prompt_area;
+use self::prompt::{
+    prompt_area_has_plan_action_chooser, prompt_area_height, prompt_area_uses_full_width,
+    render_prompt_area,
+};
 use self::status::{render_status_area, render_working_status_area};
 use self::theme::{APP_BG, TEXT};
 use self::todos::{MAX_TODO_HEIGHT, render_todo_band};
@@ -102,6 +105,8 @@ pub(crate) fn prepare_app_view(
         area,
         todo_height(app),
         plan_action_gap_height(app),
+        prompt_area_height(app),
+        prompt_area_uses_full_width(app),
         app.state.view.is_streaming,
     );
     app.state.view.messages_area = Some(areas.messages);
@@ -161,6 +166,8 @@ fn prepare_app_view_readonly(
         area,
         todo_height(app),
         plan_action_gap_height(app),
+        prompt_area_height(app),
+        prompt_area_uses_full_width(app),
         app.state.view.is_streaming,
     );
 
@@ -226,6 +233,8 @@ fn app_areas(
     area: Rect,
     todo_height: u16,
     prompt_gap_height: u16,
+    prompt_height: u16,
+    prompt_full_width: bool,
     working_status_visible: bool,
 ) -> AppAreas {
     let mut constraints = vec![Constraint::Min(1)];
@@ -247,7 +256,7 @@ fn app_areas(
         }
     }
     constraints.extend([
-        Constraint::Length(PROMPT_HEIGHT),
+        Constraint::Length(prompt_height),
         Constraint::Length(STATUS_HEIGHT),
     ]);
     let chunks = Layout::vertical(constraints).split(area);
@@ -274,7 +283,11 @@ fn app_areas(
         }
         None
     };
-    let input = chunks[index];
+    let input = if prompt_full_width {
+        chunks[index]
+    } else {
+        inset_x(chunks[index], 1)
+    };
     let status = chunks[index + 1];
 
     AppAreas {
@@ -282,17 +295,13 @@ fn app_areas(
         messages: inset_x(messages, 1),
         todos,
         working_status,
-        input: inset_x(input, 1),
+        input,
         status: inset_x(status, 1),
     }
 }
 
 fn plan_action_gap_height(app: &App) -> u16 {
-    if app.state.plan.is_view_open()
-        && app.state.plan.review_is_pending()
-        && !app.state.view.is_streaming
-        && !app.state.view.overlay.is_open()
-    {
+    if app.state.plan.is_view_open() && prompt_area_has_plan_action_chooser(app) {
         PLAN_ACTION_GAP_HEIGHT
     } else {
         0
@@ -302,6 +311,7 @@ fn plan_action_gap_height(app: &App) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::layout::PROMPT_HEIGHT;
 
     fn render_app_for_test(
         app: &mut App,
@@ -494,15 +504,17 @@ mod tests {
 
     #[test]
     fn app_areas_place_status_below_prompt_without_gap() {
-        let areas = app_areas(Rect::new(0, 0, 80, 12), 0, 0, false);
+        let areas = app_areas(Rect::new(0, 0, 80, 12), 0, 0, PROMPT_HEIGHT, false, false);
 
         assert!(areas.working_status.is_none());
         assert_eq!(areas.status.y, areas.input.y + PROMPT_HEIGHT);
+        assert_eq!(areas.input.x, 1);
+        assert_eq!(areas.input.width, 78);
     }
 
     #[test]
     fn app_areas_leave_blank_row_between_todos_and_prompt() {
-        let areas = app_areas(Rect::new(0, 0, 80, 12), 3, 0, false);
+        let areas = app_areas(Rect::new(0, 0, 80, 12), 3, 0, PROMPT_HEIGHT, false, false);
         let todos = areas.todos.expect("todos should be visible");
 
         assert_eq!(areas.input.y, todos.y + todos.height + 1);
@@ -511,10 +523,28 @@ mod tests {
 
     #[test]
     fn app_areas_leave_blank_row_between_plan_and_action_chooser() {
-        let areas = app_areas(Rect::new(0, 0, 80, 12), 0, PLAN_ACTION_GAP_HEIGHT, false);
+        let areas = app_areas(
+            Rect::new(0, 0, 80, 12),
+            0,
+            PLAN_ACTION_GAP_HEIGHT,
+            PROMPT_HEIGHT,
+            false,
+            false,
+        );
 
         assert_eq!(areas.input.y, areas.messages.y + areas.messages.height + 1);
         assert_eq!(areas.status.y, areas.input.y + PROMPT_HEIGHT);
+    }
+
+    #[test]
+    fn app_areas_use_dynamic_full_width_prompt_for_choosers() {
+        let chooser_height = 7;
+        let areas = app_areas(Rect::new(0, 0, 80, 14), 0, 0, chooser_height, true, false);
+
+        assert_eq!(areas.input.x, 0);
+        assert_eq!(areas.input.width, 80);
+        assert_eq!(areas.input.height, chooser_height);
+        assert_eq!(areas.status.y, areas.input.y + chooser_height);
     }
 
     #[tokio::test]
@@ -537,6 +567,30 @@ mod tests {
         assert_eq!(plan_action_gap_height(&app), PLAN_ACTION_GAP_HEIGHT);
 
         app.state.view.is_streaming = true;
+
+        assert_eq!(plan_action_gap_height(&app), 0);
+
+        app.state.view.is_streaming = false;
+        let (respond_to, _response) = tokio::sync::oneshot::channel();
+        app.state.enqueue_permission_request(
+            cersei::tools::permissions::PermissionRequest {
+                id: "call-1".to_string(),
+                session_id: "session-a".to_string(),
+                permission_scope_id: "scope-a".to_string(),
+                working_dir: std::env::current_dir().unwrap_or_default(),
+                tool_name: "Edit".to_string(),
+                tool_category: cersei::tools::ToolCategory::FileSystem,
+                permission_level: cersei::tools::PermissionLevel::Write,
+                tool_input: serde_json::json!({ "file_path": "sample.txt" }),
+                targets: vec![cersei::tools::permissions::PermissionTarget::path(
+                    "sample.txt",
+                    cersei::tools::permissions::PathAccess::Write,
+                )],
+                preview: None,
+                description: "edit file".to_string(),
+            },
+            respond_to,
+        );
 
         assert_eq!(plan_action_gap_height(&app), 0);
     }

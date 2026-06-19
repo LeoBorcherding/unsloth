@@ -1234,7 +1234,7 @@ async fn back_from_plan_review_preserves_pending_actions() {
 }
 
 #[tokio::test]
-async fn bare_enter_revises_plan_by_default() {
+async fn bare_enter_implements_plan_by_default() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     open_plan_review(&mut app);
 
@@ -1242,10 +1242,16 @@ async fn bare_enter_revises_plan_by_default() {
         .await
         .unwrap();
 
-    assert_eq!(app.state.input_mode(), crate::state::InputMode::Plan);
+    assert_eq!(app.state.input_mode(), crate::state::InputMode::Chat);
     assert!(!app.state.plan.is_view_open());
     assert!(!app.state.plan.review_is_pending());
-    assert_eq!(app.state.view.status, "Plan Mode");
+    assert!(matches!(
+        app.state.plan.protocol_state(),
+        crate::state::PlanProtocolState::Implementing {
+            clear_context: false
+        }
+    ));
+    assert_eq!(app.state.view.status, "No agent attached");
 }
 
 #[test]

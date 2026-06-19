@@ -29,9 +29,9 @@ pub enum PlanAction {
 }
 
 const PLAN_ACTIONS: &[PlanAction] = &[
-    PlanAction::StayInPlan,
     PlanAction::Implement,
     PlanAction::ClearContextAndImplement,
+    PlanAction::StayInPlan,
 ];
 
 impl PlanProtocolState {
@@ -138,7 +138,7 @@ impl PlanAction {
         match self {
             Self::Implement => "Yes, implement this plan",
             Self::ClearContextAndImplement => "Yes, clear context and implement",
-            Self::StayInPlan => "Revise plan",
+            Self::StayInPlan => "No, stay in Plan mode",
         }
     }
 }

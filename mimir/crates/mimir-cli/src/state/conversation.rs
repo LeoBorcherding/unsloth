@@ -373,9 +373,19 @@ pub(crate) fn find_tool_mut<'a>(
     id: &str,
     name: &str,
 ) -> Option<&'a mut ToolCall> {
-    find_tool_matching_mut(parts, |tool| {
-        tool.id == id || (tool.id.is_empty() && tool.name == name)
-    })
+    let exact_match = (!id.is_empty()).then(|| find_tool_index_rev(parts, |tool| tool.id == id));
+    let pending_empty_id_match = find_tool_index(parts, |tool| {
+        tool.id.is_empty() && tool.name == name && tool.status == ToolStatus::Running
+    });
+    let completed_empty_id_match = id
+        .is_empty()
+        .then(|| find_tool_index_rev(parts, |tool| tool.id.is_empty() && tool.name == name));
+
+    let index = exact_match
+        .flatten()
+        .or(pending_empty_id_match)
+        .or_else(|| completed_empty_id_match.flatten())?;
+    tool_at_mut(parts, index)
 }
 
 pub(crate) fn find_tool_by_id_mut<'a>(
@@ -389,14 +399,39 @@ fn find_tool_matching_mut(
     parts: &mut [TurnPart],
     matches_tool: impl Fn(&ToolCall) -> bool,
 ) -> Option<&mut ToolCall> {
-    parts.iter_mut().rev().find_map(|part| match part {
-        TurnPart::Tool(tool) if matches_tool(tool) => Some(tool),
-        TurnPart::Text(_)
-        | TurnPart::Thinking(_)
-        | TurnPart::Tool(_)
-        | TurnPart::Bash(_)
-        | TurnPart::Compaction(_) => None,
+    let index = find_tool_index_rev(parts, matches_tool)?;
+    tool_at_mut(parts, index)
+}
+
+fn find_tool_index(parts: &[TurnPart], matches_tool: impl Fn(&ToolCall) -> bool) -> Option<usize> {
+    parts.iter().position(|part| match part {
+        TurnPart::Tool(tool) => matches_tool(tool),
+        TurnPart::Text(_) | TurnPart::Thinking(_) | TurnPart::Bash(_) | TurnPart::Compaction(_) => {
+            false
+        }
     })
+}
+
+fn find_tool_index_rev(
+    parts: &[TurnPart],
+    matches_tool: impl Fn(&ToolCall) -> bool,
+) -> Option<usize> {
+    parts.iter().rposition(|part| match part {
+        TurnPart::Tool(tool) => matches_tool(tool),
+        TurnPart::Text(_) | TurnPart::Thinking(_) | TurnPart::Bash(_) | TurnPart::Compaction(_) => {
+            false
+        }
+    })
+}
+
+fn tool_at_mut(parts: &mut [TurnPart], index: usize) -> Option<&mut ToolCall> {
+    match parts.get_mut(index) {
+        Some(TurnPart::Tool(tool)) => Some(tool),
+        Some(
+            TurnPart::Text(_) | TurnPart::Thinking(_) | TurnPart::Bash(_) | TurnPart::Compaction(_),
+        )
+        | None => None,
+    }
 }
 
 fn push_text_message_turn(turns: &mut Vec<Turn>, role: TurnRole, message: &Message) {

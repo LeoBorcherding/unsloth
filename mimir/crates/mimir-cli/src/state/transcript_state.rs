@@ -664,6 +664,54 @@ mod tests {
         assert_eq!(tool.output_full(), Some("first"));
     }
 
+    #[test]
+    fn empty_tool_ids_finish_same_name_starts_in_order() {
+        let mut transcript = TranscriptState::default();
+
+        transcript.start_tool(started(
+            "",
+            "CodeSearch",
+            &serde_json::json!({ "query": "first" }),
+            ToolPresentation::default(),
+        ));
+        transcript.start_tool(started(
+            "",
+            "CodeSearch",
+            &serde_json::json!({ "query": "second" }),
+            ToolPresentation::default(),
+        ));
+
+        assert!(transcript.finish_tool(&finished(
+            "",
+            "CodeSearch",
+            "first result",
+            false,
+            ToolPresentation::default(),
+        )));
+
+        let first = tool_part(&transcript.progressing_parts()[0]);
+        let second = tool_part(&transcript.progressing_parts()[1]);
+        assert_eq!(first.status, ToolStatus::Done);
+        assert_eq!(first.output_full(), Some("first result"));
+        assert_eq!(second.status, ToolStatus::Running);
+        assert!(second.output_full().is_none());
+
+        assert!(transcript.finish_tool(&finished(
+            "",
+            "CodeSearch",
+            "second result",
+            false,
+            ToolPresentation::default(),
+        )));
+
+        let first = tool_part(&transcript.progressing_parts()[0]);
+        let second = tool_part(&transcript.progressing_parts()[1]);
+        assert_eq!(first.status, ToolStatus::Done);
+        assert_eq!(first.output_full(), Some("first result"));
+        assert_eq!(second.status, ToolStatus::Done);
+        assert_eq!(second.output_full(), Some("second result"));
+    }
+
     fn user_request_presentation() -> ToolPresentation {
         ToolPresentation::new(ToolDisplayKind::UserRequest).with_labels(
             ToolDisplayLabels::new()
