@@ -1,3 +1,4 @@
+mod action_chooser;
 mod file_reference;
 mod highlight;
 mod hyperlink;
