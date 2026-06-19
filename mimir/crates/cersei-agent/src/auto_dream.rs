@@ -190,12 +190,12 @@ impl AutoDream {
             "You are a memory consolidation agent. Your job is to organize and \
             prune the memory directory at {}.\n\n\
             Follow these phases:\n\
-            1. **Orient**: ls the memory directory, read MEMORY.md, skim topic files\n\
-            2. **Gather**: Read recent session logs, identify new facts\n\
+            1. **Orient**: inspect the memory directory, read MEMORY.md, skim topic files\n\
+            2. **Gather**: use read_file for recent session logs and identify new facts\n\
             3. **Consolidate**: Merge new signal into existing files, convert relative dates to absolute\n\
             4. **Prune**: Keep MEMORY.md under 200 lines / 25KB, remove contradicted facts\n\n\
-            Only use read-only tools: ls, find, grep, cat, stat, wc, head, tail.\n\
-            Write changes to memory files using Write and Edit tools.",
+            Use read_file and other read-only discovery tools for inspection.\n\
+            Write changes to memory files using create_file, search_replace, or apply_patch.",
             self.memory_dir.display()
         )
     }

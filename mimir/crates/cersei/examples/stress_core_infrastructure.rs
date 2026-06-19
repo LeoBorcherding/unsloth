@@ -1,8 +1,8 @@
 //! # Phase 1 Stress Test
 //!
 //! End-to-end validation of Phase 1 infrastructure:
-//! 1. System prompt builder — build, verify sections, caching boundary
-//! 2. Bash safety analyzer — parse commands, verify risk levels
+//! 1. Agent contract renderer — build and verify named sections
+//! 2. bash safety analyzer — parse commands, verify risk levels
 //! 3. Context analyzer — analyze multi-message conversations
 //! 4. Auto-compact — trigger compaction on large conversations
 //! 5. Tool result budget — truncate oversized tool results
@@ -33,87 +33,37 @@ fn main() {
     println!("║  Phase 1 — End-to-End Stress Test            ║");
     println!("╚══════════════════════════════════════════════╝\n");
 
-    // ── 1. System Prompt Builder ─────────────────────────────────────────
-    println!("  1. System Prompt Builder");
+    // ── 1. Agent Contract Renderer ──────────────────────────────────────
+    println!("  1. Agent Contract Renderer");
     println!("  ────────────────────────");
     {
-        use cersei_agent::system_prompt::*;
+        use cersei_agent::contract::*;
 
-        let opts = SystemPromptOptions::default();
-        let prompt = build_system_prompt(&opts);
+        let opts = AgentContractOptions::default();
+        let prompt = render_agent_contract(&opts, Vec::new()).system_prompt;
 
+        check!("Contains role block", prompt.contains("<role>"));
+        check!("Contains mode contract", prompt.contains("<mode_contract>"));
+        check!("Contains tool contract", prompt.contains("<tool_contract>"));
         check!(
-            "Contains boundary marker",
-            prompt.contains(SYSTEM_PROMPT_DYNAMIC_BOUNDARY)
-        );
-        check!("Contains attribution", prompt.contains("terminal UI"));
-        check!("Contains working style", prompt.contains("Working Style"));
-        check!("Contains tool use", prompt.contains("Tool Use"));
-        check!("Contains safety", prompt.contains("Safety"));
-        check!("Contains security", prompt.contains("Security"));
-
-        // Verify caching boundary splits correctly
-        let parts: Vec<&str> = prompt.split(SYSTEM_PROMPT_DYNAMIC_BOUNDARY).collect();
-        check!("Splits into 2 parts at boundary", parts.len() == 2);
-        check!(
-            "Static part is longer than dynamic",
-            parts[0].len() > parts[1].len()
+            "Contains response format",
+            prompt.contains("<response_format>")
         );
 
-        // Test all output styles
-        for style in &["concise", "formal", "casual", "learning", "explanatory"] {
-            let s = style.parse::<OutputStyle>().unwrap_or_default();
-            check!(
-                &format!("OutputStyle parse ({}) roundtrips", style),
-                s.prompt_suffix().is_some()
-            );
-        }
-
-        // Test coordinator mode
-        let opts = SystemPromptOptions {
-            coordinator_mode: true,
+        let opts = AgentContractOptions {
             working_directory: Some("/test/project".into()),
-            memory_content: "- [user.md] — user preferences".into(),
-            custom_system_prompt: Some("You are a Rust expert.".into()),
+            memory_content: Some("- [user.md] — user preferences".into()),
+            subordinate_guidelines: vec![ContractBlock::new("project", "You are a Rust expert.")],
             ..Default::default()
         };
-        let prompt = build_system_prompt(&opts);
-        check!(
-            "Coordinator mode present",
-            prompt.contains("Coordinator Mode")
-        );
-        check!("Working dir in dynamic section", {
-            let bp = prompt.find(SYSTEM_PROMPT_DYNAMIC_BOUNDARY).unwrap();
-            let wp = prompt.find("/test/project").unwrap();
-            wp > bp
-        });
-        check!("Memory in dynamic section", {
-            let bp = prompt.find(SYSTEM_PROMPT_DYNAMIC_BOUNDARY).unwrap();
-            let mp = prompt.find("user.md").unwrap();
-            mp > bp
-        });
-        check!(
-            "Custom instructions present",
-            prompt.contains("Rust expert")
-        );
+        let prompt = render_agent_contract(&opts, Vec::new()).system_prompt;
+        check!("Working dir present", prompt.contains("/test/project"));
+        check!("Memory present", prompt.contains("user.md"));
+        check!("Guidelines present", prompt.contains("Rust expert"));
 
-        // Replace mode
-        let opts = SystemPromptOptions {
-            custom_system_prompt: Some("CUSTOM ONLY".into()),
-            replace_system_prompt: true,
-            ..Default::default()
-        };
-        let prompt = build_system_prompt(&opts);
-        check!(
-            "Replace mode strips default",
-            !prompt.contains("Working Style")
-        );
-        check!(
-            "Replace mode keeps custom",
-            prompt.starts_with("CUSTOM ONLY")
-        );
-
-        let prompt_len = build_system_prompt(&SystemPromptOptions::default()).len();
+        let prompt_len = render_agent_contract(&AgentContractOptions::default(), Vec::new())
+            .system_prompt
+            .len();
         println!(
             "  Default prompt: {} chars (~{} tokens)\n",
             prompt_len,
@@ -121,8 +71,8 @@ fn main() {
         );
     }
 
-    // ── 2. Bash Safety Analyzer ─────────────────────────────────────────
-    println!("  2. Bash Safety Analyzer");
+    // ── 2. bash safety analyzer ─────────────────────────────────────────
+    println!("  2. bash safety analyzer");
     println!("  ───────────────────────");
     {
         use cersei_tools::tool_primitives::bash_safety::{BashRiskLevel, analyze_command};
@@ -190,28 +140,28 @@ fn main() {
         // Build a realistic conversation
         let mut messages = Vec::new();
         for i in 0..20 {
-            messages.push(Message::user(format!("Read file src/mod_{}.rs", i)));
+            messages.push(Message::user(format!("read_file src/mod_{}.rs", i)));
             messages.push(Message::assistant_blocks(vec![
                 ContentBlock::Text {
                     text: format!("Here's mod_{}:", i),
                 },
                 ContentBlock::ToolCall {
                     id: format!("t{}", i),
-                    name: "Read".into(),
+                    name: cersei::tools::tool_names::READ.into(),
                     arguments: serde_json::json!({"file_path": format!("src/mod_{}.rs", i)}),
                     provider_data: serde_json::Value::Null,
                 },
             ]));
             messages.push(Message::tool_result(
                 format!("t{}", i),
-                "Read",
+                cersei::tools::tool_names::READ,
                 format!("// module {}\nfn func_{}() {{}}\n", i, i).repeat(50),
                 false,
             ));
         }
 
         let sys_prompt = "You are a helpful coding assistant with many capabilities.";
-        let tool_defs = r#"[{"name":"Read","description":"Read files"},{"name":"Write","description":"Write files"},{"name":"Edit","description":"Edit files"},{"name":"Bash","description":"Run commands"}]"#;
+        let tool_defs = r#"[{"name":"read_file","description":"Read files"},{"name":"create_file","description":"Create files"},{"name":"search_replace","description":"Edit files"},{"name":"bash","description":"Run commands"}]"#;
 
         let analysis = analyze_context(Some(sys_prompt), Some(tool_defs), &messages);
 
@@ -352,10 +302,10 @@ fn main() {
         // Build messages with large tool results
         let mut messages: Vec<Message> = Vec::new();
         for i in 0..20 {
-            messages.push(Message::user(format!("Read file {}", i)));
+            messages.push(Message::user(format!("read_file {}", i)));
             messages.push(Message::tool_result(
                 format!("t{}", i),
-                "Read",
+                cersei::tools::tool_names::READ,
                 format!("Content of file {} ", i).repeat(500), // ~10KB per result
                 false,
             ));

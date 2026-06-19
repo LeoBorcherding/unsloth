@@ -26,12 +26,12 @@ pub mod send_message;
 pub mod skill_tool;
 pub mod skills;
 pub mod sleep;
+pub mod status_update;
 pub mod submit_plan;
 pub mod synthetic_output;
 pub mod tasks;
 #[cfg(test)]
 pub(crate) mod test_support;
-pub mod todo_write;
 pub mod tool_presentation;
 pub mod tool_primitives;
 pub mod tool_search;
@@ -52,6 +52,73 @@ use std::sync::Arc;
 pub use tool_presentation::{
     ToolDisplayKind, ToolDisplayLabels, ToolPresentation, ToolPreviewPolicy, ToolResultState,
 };
+
+// ─── Model-facing tool contracts ────────────────────────────────────────────
+
+/// Model-facing contract for one exposed tool.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolContract {
+    pub name: String,
+    pub summary: String,
+    pub usage: String,
+    pub schema: Value,
+    pub permission_level: PermissionLevel,
+    pub mode_scope: ToolUseScope,
+    pub examples: Vec<String>,
+    pub recovery: String,
+}
+
+impl ToolContract {
+    /// Converts this contract to the provider request shape.
+    #[must_use]
+    pub fn to_definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: self.name.clone(),
+            description: self.model_description(),
+            input_schema: self.schema.clone(),
+        }
+    }
+
+    fn model_description(&self) -> String {
+        let mut parts = vec![self.summary.clone()];
+        if self.usage.trim() != self.summary.trim() {
+            parts.push(self.usage.clone());
+        }
+        if !self.examples.is_empty() {
+            parts.push(format!("Examples:\n{}", self.examples.join("\n")));
+        }
+        if !self.recovery.trim().is_empty() {
+            parts.push(format!("Recovery: {}", self.recovery));
+        }
+        parts
+            .into_iter()
+            .filter(|part| !part.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+}
+
+pub(crate) fn explicit_contract<T: Tool + ?Sized>(
+    tool: &T,
+    summary: impl Into<String>,
+    usage: impl Into<String>,
+    examples: &[&str],
+    recovery: impl Into<String>,
+) -> ToolContract {
+    ToolContract {
+        name: tool.name().to_string(),
+        summary: summary.into(),
+        usage: usage.into(),
+        schema: tool.input_schema(),
+        permission_level: tool.permission_level(),
+        mode_scope: tool.use_scope(),
+        examples: examples
+            .iter()
+            .map(|example| (*example).to_string())
+            .collect(),
+        recovery: recovery.into(),
+    }
+}
 
 // ─── Tool trait ──────────────────────────────────────────────────────────────
 
@@ -110,13 +177,28 @@ pub trait Tool: Send + Sync {
     /// Execute the tool with the given JSON input.
     async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult;
 
+    /// Convert to a structured model-facing tool contract.
+    fn contract(&self) -> ToolContract {
+        ToolContract {
+            name: self.name().to_string(),
+            summary: self
+                .description()
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .to_string(),
+            usage: self.description().to_string(),
+            schema: self.input_schema(),
+            permission_level: self.permission_level(),
+            mode_scope: self.use_scope(),
+            examples: Vec::new(),
+            recovery: String::new(),
+        }
+    }
+
     /// Convert to a `ToolDefinition` for the provider.
     fn to_definition(&self) -> ToolDefinition {
-        ToolDefinition {
-            name: self.name().to_string(),
-            description: self.description().to_string(),
-            input_schema: self.input_schema(),
-        }
+        self.contract().to_definition()
     }
 }
 
@@ -230,7 +312,7 @@ impl RetrievalAnchor {
         (!parts.is_empty()).then(|| parts.join("; "))
     }
 
-    /// Returns the `Read` hint for this anchor.
+    /// Returns the `read_file` hint for this anchor.
     #[must_use]
     pub fn read_hint(&self) -> Option<String> {
         let path = self.read_path.as_deref().filter(|path| !path.is_empty())?;
@@ -504,7 +586,7 @@ fn compact_file_read(path: &str, start_line: Option<u64>, end_line: Option<u64>)
     .read_hint()
     .unwrap_or_else(|| path.to_string());
     format!(
-        "Read compacted: {anchor}.\nRecovery: use Read with this file path/range if the contents are needed again."
+        "read_file compacted: {anchor}.\nRecovery: use read_file with this file path/range if the contents are needed again."
     )
 }
 
@@ -524,7 +606,7 @@ fn compact_file_change(profile: &FileChangeProfile) -> String {
         format!("{paths}{suffix}")
     };
     format!(
-        "File changes compacted: {changed} file(s), {target}.\nRecovery: use Read on the changed file paths if the contents are needed again."
+        "File changes compacted: {changed} file(s), {target}.\nRecovery: use read_file on the changed file paths if the contents are needed again."
     )
 }
 
@@ -571,7 +653,7 @@ fn compact_retrieval(tool_name: &str, profile: &RetrievalProfile, max_anchors: u
         format!("rerun {tool_name} with narrower input")
     };
     lines.push(format!(
-        "Recovery: use Read with a `read:` path, an open-capable retrieval tool with an `open:` handle, or {retry}."
+        "Recovery: use read_file with a `read:` path, an open-capable retrieval tool with an `open:` handle, or {retry}."
     ));
     lines.join("\n")
 }
@@ -768,45 +850,45 @@ pub struct ToolContext {
 
 /// Built-in tool names used in policy and delegation filters.
 pub mod tool_names {
-    pub const READ: &str = "Read";
-    pub const WRITE: &str = "Write";
-    pub const EDIT: &str = "Edit";
-    pub const APPLY_PATCH: &str = "ApplyPatch";
-    pub const GLOB: &str = "Glob";
-    pub const GREP: &str = "Grep";
-    pub const CODE_SEARCH: &str = "CodeSearch";
+    pub const READ: &str = "read_file";
+    pub const WRITE: &str = "create_file";
+    pub const EDIT: &str = "search_replace";
+    pub const APPLY_PATCH: &str = "apply_patch";
+    pub const GLOB: &str = "search_paths_by_glob";
+    pub const GREP: &str = "search_contents_by_grep";
+    pub const CODE_SEARCH: &str = "search_code";
     pub const GRAPH_FIND_CODE: &str = "find_code";
     pub const GRAPH_SEARCH_TEXT: &str = "search_text";
     pub const GRAPH_TRACE_SYMBOL: &str = "trace_symbol";
     pub const GRAPH_OPEN_SYMBOL: &str = "open_symbol";
-    pub const LSP: &str = "LSP";
-    pub const TOOL_SEARCH: &str = "ToolSearch";
-    pub const SKILL: &str = "Skill";
-    pub const NOTEBOOK_EDIT: &str = "NotebookEdit";
-    pub const BASH: &str = "Bash";
-    pub const POWERSHELL: &str = "PowerShell";
-    pub const WEB_FETCH: &str = "WebFetch";
-    pub const WEB_SEARCH: &str = "WebSearch";
-    pub const EXA_SEARCH: &str = "ExaSearch";
-    pub const TODO_WRITE: &str = "TodoWrite";
-    pub const SUBMIT_PLAN: &str = "SubmitPlan";
-    pub const CRON_CREATE: &str = "CronCreate";
-    pub const CRON_LIST: &str = "CronList";
-    pub const CRON_DELETE: &str = "CronDelete";
-    pub const SLEEP: &str = "Sleep";
-    pub const REMOTE_TRIGGER: &str = "RemoteTrigger";
-    pub const SEND_MESSAGE: &str = "SendMessage";
-    pub const ASK_USER: &str = "AskUserQuestion";
-    pub const SYNTHETIC_OUTPUT: &str = "SyntheticOutput";
-    pub const CONFIG: &str = "Config";
-    pub const TASK_CREATE: &str = "TaskCreate";
-    pub const TASK_GET: &str = "TaskGet";
-    pub const TASK_UPDATE: &str = "TaskUpdate";
-    pub const TASK_LIST: &str = "TaskList";
-    pub const TASK_STOP: &str = "TaskStop";
-    pub const TASK_OUTPUT: &str = "TaskOutput";
-    pub const ENTER_WORKTREE: &str = "EnterWorktree";
-    pub const EXIT_WORKTREE: &str = "ExitWorktree";
+    pub const LSP: &str = "lsp";
+    pub const TOOL_SEARCH: &str = "search_tools";
+    pub const SKILL: &str = "agent_skill_read_doc";
+    pub const NOTEBOOK_EDIT: &str = "edit_notebook";
+    pub const BASH: &str = "bash";
+    pub const POWERSHELL: &str = "powershell";
+    pub const WEB_FETCH: &str = "fetch_url";
+    pub const WEB_SEARCH: &str = "search_web";
+    pub const EXA_SEARCH: &str = "search_exa";
+    pub const UPDATE_STATUS: &str = "update_status";
+    pub const SUBMIT_PLAN: &str = "submit_plan";
+    pub const CRON_CREATE: &str = "create_cron";
+    pub const CRON_LIST: &str = "list_crons";
+    pub const CRON_DELETE: &str = "delete_cron";
+    pub const SLEEP: &str = "sleep";
+    pub const REMOTE_TRIGGER: &str = "remote_trigger";
+    pub const SEND_MESSAGE: &str = "send_message";
+    pub const ASK_USER: &str = "ask_user";
+    pub const SYNTHETIC_OUTPUT: &str = "synthetic_output";
+    pub const CONFIG: &str = "config";
+    pub const TASK_CREATE: &str = "create_task";
+    pub const TASK_GET: &str = "get_task";
+    pub const TASK_UPDATE: &str = "update_task";
+    pub const TASK_LIST: &str = "list_tasks";
+    pub const TASK_STOP: &str = "stop_task";
+    pub const TASK_OUTPUT: &str = "task_output";
+    pub const ENTER_WORKTREE: &str = "enter_worktree";
+    pub const EXIT_WORKTREE: &str = "exit_worktree";
 
     pub const DIRECT_USER_MESSAGE_TOOLS: &[&str] = &[SEND_MESSAGE, ASK_USER, SYNTHETIC_OUTPUT];
 }
@@ -847,14 +929,30 @@ pub struct ToolRuntimeState {
     triggers: Arc<dashmap::DashMap<String, Vec<remote_trigger::TriggerEvent>>>,
     crons: Arc<dashmap::DashMap<String, cron::CronEntry>>,
     shell_state: Arc<dashmap::DashMap<String, Arc<parking_lot::Mutex<ShellState>>>>,
+    background_processes: Arc<dashmap::DashMap<String, Vec<BackgroundProcess>>>,
     snapshots:
         Arc<dashmap::DashMap<String, Arc<parking_lot::Mutex<file_snapshot::SnapshotManager>>>>,
+    ask_user_requests: Arc<dashmap::DashMap<String, Arc<AskUserPending>>>,
+}
+
+/// Background process started by an agent shell tool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackgroundProcess {
+    pub pid: u32,
+    pub cwd: String,
+    pub command: String,
+    pub log_path: PathBuf,
 }
 
 #[derive(Clone, Default)]
 struct PlanningRuntimeState {
-    todos: Arc<dashmap::DashMap<String, Vec<todo_write::TodoItem>>>,
+    status_updates: Arc<dashmap::DashMap<String, status_update::StatusSnapshot>>,
     plan_modes: Arc<dashmap::DashMap<String, bool>>,
+}
+
+struct AskUserPending {
+    questions: Vec<ask_user::AskUserQuestion>,
+    response_tx: parking_lot::Mutex<Option<tokio::sync::oneshot::Sender<String>>>,
 }
 
 impl ToolRuntimeState {
@@ -881,24 +979,78 @@ impl ToolRuntimeState {
             .is_some_and(|active| *active)
     }
 
-    /// Replaces the todo list for a session.
-    pub fn set_todos(&self, session_id: &str, todos: Vec<todo_write::TodoItem>) {
-        self.planning.todos.insert(session_id.to_string(), todos);
+    /// Starts a pending `ask_user` request for a session.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the session is already awaiting a user response.
+    pub fn begin_ask_user(
+        &self,
+        session_id: &str,
+        questions: Vec<ask_user::AskUserQuestion>,
+    ) -> std::result::Result<tokio::sync::oneshot::Receiver<String>, String> {
+        if self.ask_user_requests.contains_key(session_id) {
+            return Err("ask_user is already awaiting a response for this session".to_string());
+        }
+        let (response_tx, response_rx) = tokio::sync::oneshot::channel();
+        self.ask_user_requests.insert(
+            session_id.to_string(),
+            Arc::new(AskUserPending {
+                questions,
+                response_tx: parking_lot::Mutex::new(Some(response_tx)),
+            }),
+        );
+        Ok(response_rx)
     }
 
-    /// Returns the todo list for a session.
+    /// Answers the pending `ask_user` request for a session.
+    ///
+    /// Returns `false` when no request is pending or the waiter was cancelled.
+    pub fn answer_ask_user(&self, session_id: &str, response: impl Into<String>) -> bool {
+        let Some((_, pending)) = self.ask_user_requests.remove(session_id) else {
+            return false;
+        };
+        let Some(response_tx) = pending.response_tx.lock().take() else {
+            return false;
+        };
+        response_tx.send(response.into()).is_ok()
+    }
+
+    /// Returns the currently pending `ask_user` questions for a session.
     #[must_use]
-    pub fn get_todos(&self, session_id: &str) -> Vec<todo_write::TodoItem> {
-        self.planning
-            .todos
+    pub fn pending_ask_user_questions(
+        &self,
+        session_id: &str,
+    ) -> Option<Vec<ask_user::AskUserQuestion>> {
+        self.ask_user_requests
             .get(session_id)
-            .map(|todos| todos.clone())
-            .unwrap_or_default()
+            .map(|pending| pending.questions.clone())
     }
 
-    /// Clears todos for a session.
-    pub fn clear_todos(&self, session_id: &str) {
-        self.planning.todos.remove(session_id);
+    /// Clears a pending `ask_user` request without sending a response.
+    pub fn clear_ask_user(&self, session_id: &str) {
+        self.ask_user_requests.remove(session_id);
+    }
+
+    /// Replaces the status snapshot for a session.
+    pub fn set_status_update(&self, session_id: &str, snapshot: status_update::StatusSnapshot) {
+        self.planning
+            .status_updates
+            .insert(session_id.to_string(), snapshot);
+    }
+
+    /// Returns the status snapshot for a session.
+    #[must_use]
+    pub fn get_status_update(&self, session_id: &str) -> Option<status_update::StatusSnapshot> {
+        self.planning
+            .status_updates
+            .get(session_id)
+            .map(|snapshot| snapshot.clone())
+    }
+
+    /// Clears the status snapshot for a session.
+    pub fn clear_status_update(&self, session_id: &str) {
+        self.planning.status_updates.remove(session_id);
     }
 
     /// Adds an inbox message for a session.
@@ -998,9 +1150,29 @@ impl ToolRuntimeState {
             .clone()
     }
 
+    /// Tracks a background process started by this runtime.
+    pub fn track_background_process(&self, session_id: &str, process: BackgroundProcess) {
+        self.background_processes
+            .entry(session_id.to_string())
+            .or_default()
+            .push(process);
+    }
+
+    /// Returns background processes started by this runtime.
+    #[must_use]
+    pub fn background_processes(&self, session_id: &str) -> Vec<BackgroundProcess> {
+        self.background_processes
+            .get(session_id)
+            .map(|processes| processes.clone())
+            .unwrap_or_default()
+    }
+
     /// Clears shell state for a session.
     pub fn clear_session_shell_state(&self, session_id: &str) {
         self.shell_state.remove(session_id);
+        if let Some((_, processes)) = self.background_processes.remove(session_id) {
+            cleanup_background_processes(&processes);
+        }
     }
 
     /// Returns snapshot state for a session.
@@ -1017,6 +1189,25 @@ impl ToolRuntimeState {
                 ))
             })
             .clone()
+    }
+}
+
+fn cleanup_background_processes(processes: &[BackgroundProcess]) {
+    #[cfg(unix)]
+    {
+        for process in processes {
+            let Ok(pid) = i32::try_from(process.pid) else {
+                continue;
+            };
+            let _ = nix::sys::signal::kill(
+                nix::unistd::Pid::from_raw(pid),
+                nix::sys::signal::Signal::SIGTERM,
+            );
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = processes;
     }
 }
 
@@ -1063,7 +1254,9 @@ pub fn graph_coding() -> Vec<Box<dyn Tool>> {
     tools
 }
 
-/// File system tools: `Read`, `Write`, `Edit`, `Glob`, `Grep`, `CodeSearch`, `NotebookEdit`.
+/// File system tools: `read_file`, `create_file`, `search_replace`,
+/// `apply_patch`, `search_paths_by_glob`, `search_contents_by_grep`,
+/// `search_code`, `edit_notebook`.
 #[must_use]
 pub fn filesystem() -> Vec<Box<dyn Tool>> {
     vec![
@@ -1078,7 +1271,7 @@ pub fn filesystem() -> Vec<Box<dyn Tool>> {
     ]
 }
 
-/// Shell tools: `Bash`, `PowerShell`.
+/// Shell tools: `bash`, `powershell`.
 #[must_use]
 pub fn shell() -> Vec<Box<dyn Tool>> {
     vec![
@@ -1087,7 +1280,7 @@ pub fn shell() -> Vec<Box<dyn Tool>> {
     ]
 }
 
-/// Web tools: `WebFetch`, `WebSearch`, `ExaSearch`.
+/// Web tools: `fetch_url`, `search_web`, `search_exa`.
 #[must_use]
 pub fn web() -> Vec<Box<dyn Tool>> {
     vec![
@@ -1097,11 +1290,11 @@ pub fn web() -> Vec<Box<dyn Tool>> {
     ]
 }
 
-/// Planning tools: `TodoWrite`, `SubmitPlan`.
+/// Planning tools: `update_status`, `submit_plan`.
 #[must_use]
 pub fn planning() -> Vec<Box<dyn Tool>> {
     vec![
-        Box::new(todo_write::TodoWriteTool),
+        Box::new(status_update::StatusUpdateTool),
         Box::new(submit_plan::SubmitPlanTool),
     ]
 }
@@ -1118,7 +1311,7 @@ pub fn scheduling() -> Vec<Box<dyn Tool>> {
     ]
 }
 
-/// Orchestration tools: `SendMessage`, task tools, worktree tools.
+/// Orchestration tools: `send_message`, task tools, worktree tools.
 #[must_use]
 pub fn orchestration() -> Vec<Box<dyn Tool>> {
     vec![

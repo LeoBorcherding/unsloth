@@ -196,57 +196,57 @@ pub fn load_skill(
     for dir in &search_dirs {
         // Commands format: dir/<name>.md
         let cc_path = dir.join(format!("{}.md", name));
-        if cc_path.exists() {
-            if let Ok(content) = std::fs::read_to_string(&cc_path) {
-                let (fm, body) = parse_frontmatter(&content);
-                let description = fm
-                    .get("description")
-                    .cloned()
-                    .unwrap_or_else(|| extract_description(&body));
-                return Some(LoadedSkill {
-                    meta: SkillMeta {
-                        name: name.to_string(),
-                        description,
-                        path: Some(cc_path.display().to_string()),
-                        bundled: false,
-                        aliases: vec![],
-                        allowed_tools: fm.get("allowed-tools").map(|v| {
-                            v.split(',')
-                                .map(|s| s.trim().to_string())
-                                .filter(|s| !s.is_empty())
-                                .collect()
-                        }),
-                        argument_hint: fm.get("argument-hint").cloned(),
-                        format: SkillFormat::Commands,
-                    },
-                    content: body,
-                });
-            }
+        if cc_path.exists()
+            && let Ok(content) = std::fs::read_to_string(&cc_path)
+        {
+            let (fm, body) = parse_frontmatter(&content);
+            let description = fm
+                .get("description")
+                .cloned()
+                .unwrap_or_else(|| extract_description(&body));
+            return Some(LoadedSkill {
+                meta: SkillMeta {
+                    name: name.to_string(),
+                    description,
+                    path: Some(cc_path.display().to_string()),
+                    bundled: false,
+                    aliases: vec![],
+                    allowed_tools: fm.get("allowed-tools").map(|v| {
+                        v.split(',')
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .collect()
+                    }),
+                    argument_hint: fm.get("argument-hint").cloned(),
+                    format: SkillFormat::Commands,
+                },
+                content: body,
+            });
         }
 
         // Skills format: dir/<name>/SKILL.md
         let oc_path = dir.join(name).join("SKILL.md");
-        if oc_path.exists() {
-            if let Ok(content) = std::fs::read_to_string(&oc_path) {
-                let (fm, body) = parse_frontmatter(&content);
-                let description = fm
-                    .get("description")
-                    .cloned()
-                    .unwrap_or_else(|| extract_description(&body));
-                return Some(LoadedSkill {
-                    meta: SkillMeta {
-                        name: name.to_string(),
-                        description,
-                        path: Some(oc_path.display().to_string()),
-                        bundled: false,
-                        aliases: vec![],
-                        allowed_tools: None,
-                        argument_hint: None,
-                        format: SkillFormat::Skills,
-                    },
-                    content: body,
-                });
-            }
+        if oc_path.exists()
+            && let Ok(content) = std::fs::read_to_string(&oc_path)
+        {
+            let (fm, body) = parse_frontmatter(&content);
+            let description = fm
+                .get("description")
+                .cloned()
+                .unwrap_or_else(|| extract_description(&body));
+            return Some(LoadedSkill {
+                meta: SkillMeta {
+                    name: name.to_string(),
+                    description,
+                    path: Some(oc_path.display().to_string()),
+                    bundled: false,
+                    aliases: vec![],
+                    allowed_tools: None,
+                    argument_hint: None,
+                    format: SkillFormat::Skills,
+                },
+                content: body,
+            });
         }
     }
 
@@ -404,17 +404,17 @@ mod tests {
     fn test_real_mimir_commands() {
         // Check if the user's actual ~/.mimir/commands/ has skills.
         let home_cmds = dirs::home_dir().map(|h| h.join(".mimir/commands"));
-        if let Some(dir) = home_cmds {
-            if dir.exists() {
-                let skills = discover_all(None, &[]);
-                let disk_skills: Vec<_> = skills.iter().filter(|s| !s.bundled).collect();
-                println!(
-                    "Found {} disk skills from ~/.mimir/commands/",
-                    disk_skills.len()
-                );
-                for s in &disk_skills {
-                    println!("  {} — {} ({:?})", s.name, s.description, s.format);
-                }
+        if let Some(dir) = home_cmds
+            && dir.exists()
+        {
+            let skills = discover_all(None, &[]);
+            let disk_skills: Vec<_> = skills.iter().filter(|s| !s.bundled).collect();
+            println!(
+                "Found {} disk skills from ~/.mimir/commands/",
+                disk_skills.len()
+            );
+            for s in &disk_skills {
+                println!("  {} — {} ({:?})", s.name, s.description, s.format);
             }
         }
     }

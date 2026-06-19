@@ -1,4 +1,4 @@
-use cersei::tools::todo_write::TodoStatus;
+use cersei::tools::status_update::StatusItemStatus;
 use cersei::tools::{ToolDisplayKind, ToolOutputProfile, ToolPreviewPolicy};
 
 use crate::state::{ToolCall, ToolStatus};
@@ -59,8 +59,8 @@ fn preview_bounds(kind: ToolDisplayKind) -> (usize, usize) {
 }
 
 fn source_text(tool: &ToolCall, kind: ToolDisplayKind) -> String {
-    if kind == ToolDisplayKind::Todo
-        && let Some(text) = todo_status_text(tool)
+    if kind == ToolDisplayKind::Status
+        && let Some(text) = status_update_text(tool)
     {
         return text;
     }
@@ -126,7 +126,7 @@ fn bounded_text(value: &str, max_chars: usize, max_lines: usize, clipped: bool) 
     }
 }
 
-fn todo_status_text(tool: &ToolCall) -> Option<String> {
+fn status_update_text(tool: &ToolCall) -> Option<String> {
     if tool.status == ToolStatus::Error {
         return tool
             .output_full()
@@ -135,21 +135,24 @@ fn todo_status_text(tool: &ToolCall) -> Option<String> {
             .map(ToOwned::to_owned);
     }
 
-    let todos = tool.input.todos.as_deref()?;
-    if todos
+    let items = tool.input.status_items.as_deref()?;
+    if items
         .iter()
-        .any(|todo| todo.status == TodoStatus::InProgress)
+        .any(|item| item.status == StatusItemStatus::InProgress)
     {
         return Some("◐ in progress".to_string());
     }
-    if todos.iter().any(|todo| todo.status == TodoStatus::Pending) {
+    if items
+        .iter()
+        .any(|item| item.status == StatusItemStatus::Pending)
+    {
         return Some("○ pending".to_string());
     }
-    if todos
+    if items
         .iter()
-        .all(|todo| todo.status == TodoStatus::Cancelled)
+        .all(|item| item.status == StatusItemStatus::Cancelled)
     {
         return Some("⊘ cancelled".to_string());
     }
-    (!todos.is_empty()).then(|| "✓ completed".to_string())
+    (!items.is_empty()).then(|| "✓ completed".to_string())
 }

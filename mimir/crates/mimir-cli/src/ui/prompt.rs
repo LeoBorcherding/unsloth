@@ -3,27 +3,28 @@ use std::borrow::Cow;
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
-    style::Style,
+    style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Paragraph, Widget},
 };
 
 use crate::app::App;
 use crate::state::{
-    InputMode, Overlay, PendingPermissionRequest, PermissionApprovalAction, PlanAction,
-    PlanActionChooser, PromptEditor, TranscriptExpansion,
+    ActiveRequest, InputMode, Overlay, PendingPermissionRequest, PermissionApprovalAction,
+    PlanAction, PlanActionChooser, PromptEditor, TranscriptExpansion,
 };
 
 use super::{
     action_chooser::{ActionChoice, action_chooser_height, render_action_chooser},
     layout::{PROMPT_HEIGHT, prompt_layout_with_gutter},
     theme::{
-        APP_BG, PROMPT_BG, SUBTLE_TEXT, TEXT, bash_prompt_marker_style, cursor_style,
+        ACCENT, APP_BG, PROMPT_BG, SUBTLE_TEXT, TEXT, bash_prompt_marker_style, cursor_style,
         input_border_style, prompt_marker_style, prompt_style,
     },
 };
 
 const PROMPT_PLACEHOLDER: &str = "Type a prompt and press Enter";
+const USER_REQUEST_PLACEHOLDER: &str = "Reply and press Enter";
 const PLAN_PLACEHOLDER: &str = "What are we planning?";
 const BASH_PLACEHOLDER: &str = "Type your command...";
 const PROMPT_BORDER_SYMBOL: &str = "▌";
@@ -33,6 +34,8 @@ const PROMPT_LEFT_PADDING: u16 = 1;
 pub(super) fn prompt_area_height(app: &App) -> u16 {
     if permission_action_chooser_is_visible(app) {
         action_chooser_height(PermissionApprovalAction::actions().len())
+    } else if user_request_action_chooser_is_visible(app) {
+        user_request_area_height(app)
     } else if plan_action_chooser_is_visible(app) {
         action_chooser_height(PlanActionChooser::actions().len())
     } else {
@@ -41,7 +44,9 @@ pub(super) fn prompt_area_height(app: &App) -> u16 {
 }
 
 pub(super) fn prompt_area_uses_full_width(app: &App) -> bool {
-    permission_action_chooser_is_visible(app) || plan_action_chooser_is_visible(app)
+    permission_action_chooser_is_visible(app)
+        || user_request_action_chooser_is_visible(app)
+        || plan_action_chooser_is_visible(app)
 }
 
 pub(super) fn prompt_area_has_plan_action_chooser(app: &App) -> bool {
@@ -64,6 +69,19 @@ pub(super) fn render_prompt_area(app: &App, area: Rect, buf: &mut Buffer) {
         render_permission_action_chooser(
             request,
             app.state.permissions.selected_action(),
+            area,
+            buf,
+        );
+        return;
+    }
+
+    if let Some(request) = app.state.transcript.active_user_request()
+        && user_request_action_chooser_is_visible(app)
+    {
+        render_user_request_action_chooser(
+            request,
+            &app.state.prompt,
+            app.state.view.cursor_visible,
             area,
             buf,
         );
@@ -97,7 +115,8 @@ pub(super) fn render_prompt_area(app: &App, area: Rect, buf: &mut Buffer) {
         buf,
     );
 
-    if app.state.view.is_streaming {
+    let answering_user_request = !app.state.transcript.active_requests().is_empty();
+    if app.state.view.is_streaming && !answering_user_request {
         Paragraph::new(Span::styled("Ctrl-C to cancel", prompt_style)).render(editor_area, buf);
         return;
     }
@@ -117,13 +136,326 @@ pub(super) fn render_prompt_area(app: &App, area: Rect, buf: &mut Buffer) {
         render_empty_prompt(
             editor_area,
             cursor_visible,
-            prompt_placeholder(input_mode),
+            &prompt_placeholder(app, input_mode, answering_user_request),
             buf,
         );
         return;
     }
 
     render_prompt_editor(&app.state.prompt, editor_area, cursor_visible, buf);
+}
+
+fn user_request_area_height(app: &App) -> u16 {
+    let Some(request) = app.state.transcript.active_user_request() else {
+        return PROMPT_HEIGHT;
+    };
+    let editor_rows = user_request_editor_rows(&app.state.prompt);
+    if request.current_display_option_count() == 0 {
+        return editor_rows.saturating_add(6);
+    }
+    let option_rows = u16::try_from(request.current_display_option_count()).unwrap_or(u16::MAX);
+    if request.notes_visible() {
+        option_rows.saturating_add(editor_rows).saturating_add(7)
+    } else {
+        option_rows.saturating_add(6)
+    }
+}
+
+fn user_request_editor_rows(prompt: &PromptEditor) -> u16 {
+    u16::try_from(prompt.line_count().max(1)).unwrap_or(u16::MAX)
+}
+
+fn bounded_user_request_editor_rows(prompt: &PromptEditor, area: Rect, row: u16) -> u16 {
+    user_request_editor_rows(prompt).min(area.height.saturating_sub(row.saturating_add(1)))
+}
+
+fn render_user_request_action_chooser(
+    request: &ActiveRequest,
+    prompt: &PromptEditor,
+    cursor_visible: bool,
+    area: Rect,
+    buf: &mut Buffer,
+) {
+    render_user_request_text(
+        &user_request_title(request),
+        area,
+        1,
+        request_title_style(),
+        buf,
+    );
+    if let Some(question) = request.current_question_prompt() {
+        render_user_request_text(question, area, 2, prompt_style().fg(TEXT), buf);
+    }
+
+    let option_count = request.current_display_option_count();
+    if option_count == 0 {
+        render_user_request_answer_editor(
+            prompt,
+            "Type your answer (optional)",
+            cursor_visible,
+            area,
+            4,
+            bounded_user_request_editor_rows(prompt, area, 4),
+            buf,
+        );
+        render_user_request_footer(request, area, buf);
+        return;
+    }
+
+    render_user_request_options(request, area, buf);
+    if request.notes_visible() {
+        let notes_row = u16::try_from(option_count)
+            .unwrap_or(u16::MAX)
+            .saturating_add(5);
+        render_user_request_answer_editor(
+            prompt,
+            "Add notes",
+            cursor_visible,
+            area,
+            notes_row,
+            bounded_user_request_editor_rows(prompt, area, notes_row),
+            buf,
+        );
+    }
+    render_user_request_footer(request, area, buf);
+}
+
+fn render_user_request_options(request: &ActiveRequest, area: Rect, buf: &mut Buffer) {
+    let choices = request.current_choices();
+    let mut rows = choices
+        .iter()
+        .enumerate()
+        .map(|(index, choice)| {
+            (
+                display_option_label(&choice.label, index),
+                choice.description.clone(),
+                index,
+            )
+        })
+        .collect::<Vec<_>>();
+    if !choices.is_empty() {
+        rows.push((
+            "None of the above".to_string(),
+            "Optionally, add details in notes (tab).".to_string(),
+            choices.len(),
+        ));
+    }
+    let label_width = rows
+        .iter()
+        .enumerate()
+        .map(|(display_index, (label, _, _))| numbered_label(display_index, label).chars().count())
+        .max()
+        .unwrap_or_default();
+    let selected = request.selected_current_option_indices();
+    let highlighted = request.highlighted_option_index();
+    for (display_index, (label, description, option_index)) in rows.iter().enumerate() {
+        let row = u16::try_from(display_index)
+            .unwrap_or(u16::MAX)
+            .saturating_add(4);
+        if row >= area.height {
+            break;
+        }
+        let is_highlighted = display_index == highlighted;
+        let is_selected = selected.contains(option_index);
+        render_user_request_option_row(
+            UserRequestOptionRow {
+                display_index,
+                label,
+                description,
+                label_width,
+                highlighted: is_highlighted,
+                selected: is_selected,
+            },
+            area,
+            row,
+            buf,
+        );
+    }
+}
+
+#[derive(Clone, Copy)]
+struct UserRequestOptionRow<'a> {
+    display_index: usize,
+    label: &'a str,
+    description: &'a str,
+    label_width: usize,
+    highlighted: bool,
+    selected: bool,
+}
+
+fn render_user_request_option_row(
+    option: UserRequestOptionRow<'_>,
+    area: Rect,
+    row: u16,
+    buf: &mut Buffer,
+) {
+    let marker = if option.highlighted {
+        "› "
+    } else if option.selected {
+        "✓ "
+    } else {
+        "  "
+    };
+    let marker_style = if option.highlighted || option.selected {
+        request_title_style()
+    } else {
+        prompt_style().fg(TEXT)
+    };
+    let label_style = if option.highlighted {
+        request_title_style()
+    } else {
+        prompt_style().fg(TEXT)
+    };
+    let description_style = if option.highlighted {
+        prompt_style().fg(ACCENT)
+    } else {
+        prompt_style().fg(SUBTLE_TEXT)
+    };
+    let numbered = numbered_label(option.display_index, option.label);
+    let padding = option
+        .label_width
+        .saturating_sub(numbered.chars().count())
+        .saturating_add(2);
+    let line = Line::from(vec![
+        Span::styled(marker.to_string(), marker_style),
+        Span::styled(numbered, label_style),
+        Span::styled(" ".repeat(padding), prompt_style()),
+        Span::styled(option.description.to_string(), description_style),
+    ]);
+    render_user_request_line(line, area, row, buf);
+}
+
+fn render_user_request_answer_editor(
+    prompt: &PromptEditor,
+    placeholder: &str,
+    cursor_visible: bool,
+    area: Rect,
+    row: u16,
+    height: u16,
+    buf: &mut Buffer,
+) {
+    if row >= area.height || height == 0 {
+        return;
+    }
+
+    let marker_area = user_request_row_rect(area, row).intersection(area);
+    Paragraph::new(Span::styled("› ", request_title_style())).render(marker_area, buf);
+    let editor_area = Rect::new(
+        marker_area.x.saturating_add(2),
+        marker_area.y,
+        marker_area.width.saturating_sub(2),
+        height,
+    );
+    if prompt.is_empty() {
+        if cursor_visible {
+            Paragraph::new(Span::styled(" ", cursor_style()))
+                .render(Rect::new(editor_area.x, editor_area.y, 1, 1), buf);
+        }
+        Paragraph::new(Span::styled(placeholder, prompt_style().fg(SUBTLE_TEXT))).render(
+            Rect::new(
+                editor_area.x.saturating_add(1),
+                editor_area.y,
+                editor_area.width.saturating_sub(1),
+                1,
+            ),
+            buf,
+        );
+    } else {
+        render_prompt_editor(prompt, editor_area, cursor_visible, buf);
+    }
+}
+
+fn render_user_request_footer(request: &ActiveRequest, area: Rect, buf: &mut Buffer) {
+    if area.height == 0 {
+        return;
+    }
+    let footer = user_request_footer(request);
+    render_user_request_text(
+        &footer,
+        area,
+        area.height.saturating_sub(1),
+        prompt_style().fg(SUBTLE_TEXT),
+        buf,
+    );
+}
+
+fn user_request_title(request: &ActiveRequest) -> String {
+    let answer_status = if request.all_answers_committed() {
+        "all answered".to_string()
+    } else {
+        format!("{} unanswered", request.unanswered_count())
+    };
+    format!(
+        "Question {}/{} ({answer_status})",
+        request.current_question_index().saturating_add(1),
+        request.question_count()
+    )
+}
+
+fn user_request_footer(request: &ActiveRequest) -> String {
+    let submit = if request.all_answers_committed()
+        || (request.question_count() > 1 && request.is_on_last_question())
+    {
+        "enter to submit all"
+    } else {
+        "enter to submit answer"
+    };
+    if request.notes_visible() {
+        return format!("tab or esc to clear notes | {submit}");
+    }
+    let nav = (request.question_count() > 1).then_some("←/→ to navigate questions");
+    if request.current_display_option_count() > 0 {
+        return [
+            "tab to add notes",
+            submit,
+            nav.unwrap_or(""),
+            "esc to interrupt",
+        ]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" | ");
+    }
+    [submit, nav.unwrap_or(""), "esc to interrupt"]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
+fn request_title_style() -> Style {
+    prompt_style().fg(ACCENT).add_modifier(Modifier::BOLD)
+}
+
+fn display_option_label(label: &str, index: usize) -> String {
+    if index == 0 && !label.to_ascii_lowercase().contains("recommended") {
+        format!("{label} (Recommended)")
+    } else {
+        label.to_string()
+    }
+}
+
+fn numbered_label(index: usize, label: &str) -> String {
+    format!("{}. {label}", index.saturating_add(1))
+}
+
+fn render_user_request_text(text: &str, area: Rect, row: u16, style: Style, buf: &mut Buffer) {
+    Paragraph::new(Span::styled(text.to_string(), style))
+        .render(user_request_row_rect(area, row), buf);
+}
+
+fn render_user_request_line(line: Line<'static>, area: Rect, row: u16, buf: &mut Buffer) {
+    Paragraph::new(line).render(user_request_row_rect(area, row), buf);
+}
+
+fn user_request_row_rect(area: Rect, row: u16) -> Rect {
+    let x_offset = 2.min(area.width);
+    Rect::new(
+        area.x.saturating_add(x_offset),
+        area.y.saturating_add(row),
+        area.width.saturating_sub(x_offset),
+        1,
+    )
 }
 
 fn render_permission_action_chooser(
@@ -191,9 +523,17 @@ fn permission_action_chooser_is_visible(app: &App) -> bool {
         && !app.state.view.overlay.is_open()
 }
 
+fn user_request_action_chooser_is_visible(app: &App) -> bool {
+    !app.state.transcript.transcript_expansion_is_open()
+        && app.state.permissions.current().is_none()
+        && !app.state.view.overlay.is_open()
+        && app.state.transcript.active_user_request().is_some()
+}
+
 fn plan_action_chooser_is_visible(app: &App) -> bool {
     !app.state.transcript.transcript_expansion_is_open()
         && app.state.permissions.current().is_none()
+        && app.state.transcript.active_user_request().is_none()
         && app.state.plan.review_action().is_some()
         && !app.state.view.is_streaming
         && !app.state.view.overlay.is_open()
@@ -251,12 +591,7 @@ fn render_prompt_editor(editor: &PromptEditor, area: Rect, cursor_visible: bool,
     (&prompt).render(area, buf);
 }
 
-fn render_empty_prompt(
-    area: Rect,
-    cursor_visible: bool,
-    placeholder: &'static str,
-    buf: &mut Buffer,
-) {
+fn render_empty_prompt(area: Rect, cursor_visible: bool, placeholder: &str, buf: &mut Buffer) {
     if cursor_visible {
         Paragraph::new(Span::styled(" ", cursor_style()))
             .render(Rect::new(area.x, area.y, 1, 1), buf);
@@ -280,11 +615,25 @@ const fn prompt_marker(mode: InputMode) -> &'static str {
     }
 }
 
-const fn prompt_placeholder(mode: InputMode) -> &'static str {
+fn prompt_placeholder(
+    app: &App,
+    mode: InputMode,
+    answering_user_request: bool,
+) -> Cow<'static, str> {
+    if answering_user_request {
+        let title = app
+            .state
+            .transcript
+            .active_user_request()
+            .map(ActiveRequest::title)
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or_else(|| USER_REQUEST_PLACEHOLDER.to_string());
+        return Cow::Owned(title);
+    }
     match mode {
-        InputMode::Chat => PROMPT_PLACEHOLDER,
-        InputMode::Plan => PLAN_PLACEHOLDER,
-        InputMode::Bash => BASH_PLACEHOLDER,
+        InputMode::Chat => Cow::Borrowed(PROMPT_PLACEHOLDER),
+        InputMode::Plan => Cow::Borrowed(PLAN_PLACEHOLDER),
+        InputMode::Bash => Cow::Borrowed(BASH_PLACEHOLDER),
     }
 }
 
@@ -333,7 +682,11 @@ fn render_centered_control(text: &str, area: Rect, row: u16, buf: &mut Buffer) {
 mod tests {
     use ratatui::{buffer::Buffer, layout::Rect};
 
-    use crate::{app::App, commands::CommandPalette, state::Overlay};
+    use crate::{
+        app::App,
+        commands::CommandPalette,
+        state::{Overlay, ToolStartedUpdate},
+    };
 
     use super::*;
 
@@ -352,6 +705,12 @@ mod tests {
             .content
             .iter()
             .all(|cell| cell.bg == super::super::theme::PROMPT_BG)
+    }
+
+    fn prompt_or_cursor_background_fills(buffer: &Buffer) -> bool {
+        buffer.content.iter().all(|cell| {
+            cell.bg == super::super::theme::PROMPT_BG || cell.bg == super::super::theme::ACCENT
+        })
     }
 
     #[tokio::test]
@@ -530,5 +889,218 @@ mod tests {
         assert!(row_is_blank(&buffer, area, 6));
         assert!(!allow_once_row.contains("Ctrl-C to cancel"));
         assert!(prompt_background_fills(&buffer));
+    }
+
+    #[tokio::test]
+    async fn ask_user_choices_render_in_prompt_action_chooser() {
+        let mut app = App::new();
+        app.state.begin_stream();
+        app.state.start_tool(ToolStartedUpdate::from_arguments(
+            "ask-1",
+            "ask_user",
+            &serde_json::json!({
+                "questions": [{
+                    "id": "target_file",
+                    "prompt": "Which file should I edit?",
+                    "options": [
+                        {"label": "Current file", "description": "Use the file already under discussion."},
+                        {"label": "Nearest match", "description": "Use the closest codebase match."}
+                    ]
+                }]
+            }),
+            cersei::tools::ToolPresentation::new(cersei::tools::ToolDisplayKind::UserRequest),
+        ));
+        let area = Rect::new(0, 0, 100, 9);
+        let mut buffer = Buffer::empty(area);
+
+        render_prompt_area(&app, area, &mut buffer);
+
+        assert!(row_is_blank(&buffer, area, 0));
+        assert_eq!(
+            row_text(&buffer, area, 1).trim_start().trim_end(),
+            "Question 1/1 (1 unanswered)"
+        );
+        assert_eq!(
+            row_text(&buffer, area, 2).trim_start().trim_end(),
+            "Which file should I edit?"
+        );
+        assert!(row_is_blank(&buffer, area, 3));
+        let current_file_row = row_text(&buffer, area, 4);
+        let nearest_match_row = row_text(&buffer, area, 5);
+        let none_row = row_text(&buffer, area, 6);
+        let footer_row = row_text(&buffer, area, 8);
+        assert!(current_file_row.starts_with("  › 1. Current file (Recommended)"));
+        assert!(current_file_row.contains("Use the file already under discussion."));
+        assert!(nearest_match_row.starts_with("    2. Nearest match"));
+        assert!(nearest_match_row.contains("Use the closest codebase match."));
+        assert!(none_row.starts_with("    3. None of the above"));
+        assert!(none_row.contains("Optionally, add details in notes (tab)."));
+        assert!(footer_row.contains("tab to add notes"));
+        assert!(footer_row.contains("enter to submit answer"));
+        assert!(footer_row.contains("esc to interrupt"));
+        assert!(prompt_background_fills(&buffer));
+    }
+
+    #[tokio::test]
+    async fn ask_user_freeform_question_renders_as_prompt_placeholder() {
+        let mut app = App::new();
+        app.state.begin_stream();
+        app.state.start_tool(ToolStartedUpdate::from_arguments(
+            "ask-1",
+            "ask_user",
+            &serde_json::json!({
+                "questions": [{
+                    "id": "details",
+                    "prompt": "What exact behavior should I preserve?"
+                }]
+            }),
+            cersei::tools::ToolPresentation::new(cersei::tools::ToolDisplayKind::UserRequest),
+        ));
+        let area = Rect::new(0, 0, 100, 10);
+        let mut buffer = Buffer::empty(area);
+
+        render_prompt_area(&app, area, &mut buffer);
+
+        assert_eq!(
+            row_text(&buffer, area, 1).trim_start().trim_end(),
+            "Question 1/1 (1 unanswered)"
+        );
+        assert_eq!(
+            row_text(&buffer, area, 2).trim_start().trim_end(),
+            "What exact behavior should I preserve?"
+        );
+        let prompt_row = row_text(&buffer, area, 4);
+        assert!(prompt_row.contains("›"));
+        assert!(prompt_row.contains("Type your answer (optional)"));
+        assert!(row_text(&buffer, area, 9).contains("enter to submit answer"));
+        assert!(prompt_or_cursor_background_fills(&buffer));
+    }
+
+    #[tokio::test]
+    async fn ask_user_multi_question_renders_current_question_and_navigation() {
+        let mut app = App::new();
+        app.state.begin_stream();
+        app.state.start_tool(ToolStartedUpdate::from_arguments(
+            "ask-1",
+            "ask_user",
+            &serde_json::json!({
+                "questions": [
+                    {
+                        "id": "provider",
+                        "prompt": "Which provider are you testing right now?",
+                        "options": [
+                            {"label": "Both", "description": "Covers the full PR surface across RunPod and Modal."},
+                            {"label": "RunPod", "description": "Focuses on pod launch and Studio UI."},
+                            {"label": "Modal", "description": "Focuses on sandbox launch and model loading."}
+                        ]
+                    },
+                    {
+                        "id": "details",
+                        "prompt": "What should I preserve?"
+                    }
+                ]
+            }),
+            cersei::tools::ToolPresentation::new(cersei::tools::ToolDisplayKind::UserRequest),
+        ));
+        let area = Rect::new(0, 0, 120, 10);
+        let mut buffer = Buffer::empty(area);
+
+        render_prompt_area(&app, area, &mut buffer);
+
+        assert_eq!(
+            row_text(&buffer, area, 1).trim_start().trim_end(),
+            "Question 1/2 (2 unanswered)"
+        );
+        assert_eq!(
+            row_text(&buffer, area, 2).trim_start().trim_end(),
+            "Which provider are you testing right now?"
+        );
+        assert!(row_text(&buffer, area, 4).starts_with("  › 1. Both (Recommended)"));
+        assert!(row_text(&buffer, area, 7).starts_with("    4. None of the above"));
+        let footer = row_text(&buffer, area, 9);
+        assert!(footer.contains("tab to add notes"));
+        assert!(footer.contains("←/→ to navigate questions"));
+    }
+
+    #[tokio::test]
+    async fn ask_user_all_answered_renders_submit_all_state() {
+        let mut app = App::new();
+        app.state.begin_stream();
+        app.state.start_tool(ToolStartedUpdate::from_arguments(
+            "ask-1",
+            "ask_user",
+            &serde_json::json!({
+                "questions": [
+                    {
+                        "id": "provider",
+                        "prompt": "Which provider are you testing right now?",
+                        "options": [
+                            {"label": "Both", "description": "Covers the full PR surface across RunPod and Modal."},
+                            {"label": "RunPod", "description": "Focuses on pod launch and Studio UI."}
+                        ]
+                    },
+                    {
+                        "id": "details",
+                        "prompt": "What should I preserve?"
+                    }
+                ]
+            }),
+            cersei::tools::ToolPresentation::new(cersei::tools::ToolDisplayKind::UserRequest),
+        ));
+        app.state.transcript.commit_current_user_request_answer();
+        app.state.transcript.move_to_next_user_request_question();
+        app.state
+            .transcript
+            .set_current_user_request_freeform_answer("preserve flags".to_string());
+        app.state.transcript.commit_current_user_request_answer();
+        let area = Rect::new(0, 0, 120, 10);
+        let mut buffer = Buffer::empty(area);
+
+        render_prompt_area(&app, area, &mut buffer);
+
+        assert_eq!(
+            row_text(&buffer, area, 1).trim_start().trim_end(),
+            "Question 2/2 (all answered)"
+        );
+        let footer = row_text(&buffer, area, 9);
+        assert!(footer.contains("enter to submit all"));
+        assert!(!footer.contains("0 unanswered"));
+    }
+
+    #[tokio::test]
+    async fn ask_user_notes_height_stays_compact_for_empty_note() {
+        let mut app = App::new();
+        app.state.begin_stream();
+        app.state.start_tool(ToolStartedUpdate::from_arguments(
+            "ask-1",
+            "ask_user",
+            &serde_json::json!({
+                "questions": [{
+                    "id": "provider",
+                    "prompt": "Which provider are you testing right now?",
+                    "options": [
+                        {"label": "Both", "description": "Covers the full PR surface across RunPod and Modal."},
+                        {"label": "RunPod", "description": "Focuses on pod launch and Studio UI."},
+                        {"label": "Modal", "description": "Focuses on sandbox launch and model loading."}
+                    ]
+                }]
+            }),
+            cersei::tools::ToolPresentation::new(cersei::tools::ToolDisplayKind::UserRequest),
+        ));
+
+        let collapsed_height = prompt_area_height(&app);
+        app.state.transcript.show_user_request_notes();
+        let expanded_height = prompt_area_height(&app);
+
+        assert_eq!(collapsed_height, 10);
+        assert_eq!(expanded_height, 12);
+
+        let area = Rect::new(0, 0, 120, expanded_height);
+        let mut buffer = Buffer::empty(area);
+        render_prompt_area(&app, area, &mut buffer);
+
+        assert!(row_text(&buffer, area, 9).contains("Add notes"));
+        assert!(row_is_blank(&buffer, area, 10));
+        assert!(row_text(&buffer, area, 11).contains("tab or esc to clear notes"));
     }
 }

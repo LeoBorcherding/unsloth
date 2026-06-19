@@ -59,6 +59,10 @@ macro_rules! impl_codebase_tool {
                 $kind.input_schema()
             }
 
+            fn contract(&self) -> crate::ToolContract {
+                $kind.contract()
+            }
+
             fn permission_level(&self) -> PermissionLevel {
                 PermissionLevel::ReadOnly
             }

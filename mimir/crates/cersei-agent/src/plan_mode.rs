@@ -1,41 +1,15 @@
 //! Owns the Mimir runtime plan-mode contract.
 //!
 //! Plan mode is intentionally opinionated: the model may investigate with
-//! read-only tools, maintain planning todos, and must finish by invoking
-//! `SubmitPlan`.
+//! read-only tools, maintain structured planning status, and must finish by
+//! invoking `submit_plan`.
 
 use cersei_tools::permissions::PermissionRequest;
 use cersei_tools::{PermissionLevel, Tool, ToolContext};
 
 use crate::{Agent, SessionMode, ToolCallRecord};
 
-const PLAN_MODE_SYSTEM_INSTRUCTIONS: &str = r#"You are in Mimir Plan Mode.
-
-Goal: produce a decision-complete implementation plan before changing files.
-
-Allowed work:
-- Use visible read/search/docs/skills tools when they are needed to ground the plan.
-- Use TodoWrite to track non-trivial planning work when useful.
-- Do not edit project files, run mutating shell commands, start services, or start implementation.
-- TodoWrite and SubmitPlan are the only allowed planning-state mutations.
-- If the user says "no edits", produce and submit the plan; do not refuse SubmitPlan.
-
-Workflow:
-1. Gather only the context needed to make a reliable plan. For repository changes, inspect the relevant local code, tests, docs, and existing patterns.
-2. Use TodoWrite if it helps organize non-trivial planning, and keep it roughly current as the real scope changes.
-3. If important information cannot be discovered, state the assumption you are making in the plan and choose the safest practical default.
-4. When ready, call SubmitPlan immediately. Do not first say "I have enough", "Let me submit", or present the plan as plain prose.
-5. If revising an existing plan, call SubmitPlan with one complete replacement plan, not a diff.
-
-SubmitPlan requirements:
-- Prefer proposal tabs titled Requirements, Technical Design, and Testing when they fit the task.
-- Task-specific proposal tabs are allowed.
-- Name concrete files, modules, APIs, data flows, or code symbols when repository evidence supports that detail.
-- List explicit assumptions when the plan depends on undiscoverable information.
-- Include meaningful delivery_plan stages.
-- The final plan must not contain unresolved questions."#;
-
-// Plan mode should not silently loop in prose when the model stops without a SubmitPlan call.
+// Plan mode should not silently loop in prose when the model stops without a submit_plan call.
 pub(crate) const MAX_PLAN_SUBMIT_NUDGES: u32 = 2;
 
 /// Enforces the Mimir runtime plan-mode rules.
@@ -52,7 +26,7 @@ impl PlanModeContract {
     /// Returns the built-in system instructions for plan mode.
     #[must_use]
     pub const fn system_instructions(self) -> &'static str {
-        PLAN_MODE_SYSTEM_INSTRUCTIONS
+        crate::contract::PLAN_MODE_CONTRACT
     }
 
     /// Returns whether `tool` should be visible for `mode`.
@@ -77,6 +51,18 @@ impl PlanModeContract {
     ) -> Option<String> {
         if !ctx.tool_runtime.is_plan_mode(&ctx.session_id) {
             return None;
+        }
+
+        if request.tool_name == cersei_tools::tool_names::BASH
+            && !matches!(
+                request.permission_level,
+                PermissionLevel::None | PermissionLevel::ReadOnly
+            )
+        {
+            return Some(format!(
+                "Plan Mode allows bash only for read-only inspection; command requires {:?} permission",
+                request.permission_level
+            ));
         }
 
         match request.permission_level {
@@ -150,21 +136,11 @@ pub(crate) enum PlanModeNudge {
 }
 
 impl PlanModeNudge {
-    /// Returns the system text for this nudge.
-    #[must_use]
-    pub(crate) const fn system_message(self) -> &'static str {
-        match self {
-            Self::Submit => {
-                "[system] Plan Mode: call SubmitPlan now with a structured proposal and delivery_plan. Do not answer in prose, ask to proceed, or say you cannot edit. If information is undiscoverable, include explicit assumptions in the plan."
-            }
-        }
-    }
-
     /// Returns the status text for this nudge.
     #[must_use]
     pub(crate) const fn status(self) -> &'static str {
         match self {
-            Self::Submit => "Plan Mode: nudging SubmitPlan",
+            Self::Submit => "Plan Mode: nudging submit_plan",
         }
     }
 }
@@ -413,7 +389,7 @@ mod tests {
                 .model_tool_denial(
                     &ctx,
                     &permission_request_for(
-                        cersei_tools::tool_names::TODO_WRITE,
+                        cersei_tools::tool_names::UPDATE_STATUS,
                         PermissionLevel::None,
                     ),
                 )
@@ -427,6 +403,31 @@ mod tests {
                 )
                 .is_some()
         );
+    }
+
+    #[test]
+    fn plan_contract_allows_only_read_only_bash() {
+        let ctx = plan_mode_ctx();
+        let contract = PlanModeContract::new();
+
+        assert!(
+            contract
+                .model_tool_denial(
+                    &ctx,
+                    &permission_request_for(
+                        cersei_tools::tool_names::BASH,
+                        PermissionLevel::ReadOnly
+                    ),
+                )
+                .is_none()
+        );
+        let denial = contract
+            .model_tool_denial(
+                &ctx,
+                &permission_request_for(cersei_tools::tool_names::BASH, PermissionLevel::Execute),
+            )
+            .expect("execute bash should be denied in plan mode");
+        assert!(denial.contains("read-only inspection"));
     }
 
     #[test]

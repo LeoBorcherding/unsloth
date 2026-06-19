@@ -152,7 +152,7 @@ impl App {
         let status = if let Some(provider) = &self.connected_provider {
             let provider = provider.clone();
             let agent = self.build_agent_for_connection(&provider).await?;
-            agent.restore_todo_state(&messages);
+            agent.restore_status_state(&messages);
             self.session.attach_agent(Arc::new(agent));
             self.sync_agent_mode();
             "Session resumed"
@@ -165,7 +165,7 @@ impl App {
         Ok(())
     }
 
-    pub(super) fn refresh_todos_from_session(&mut self) {
-        self.state.set_todos(self.session.todos());
+    pub(super) fn refresh_status_from_session(&mut self) {
+        self.state.set_status_items(self.session.status_items());
     }
 }

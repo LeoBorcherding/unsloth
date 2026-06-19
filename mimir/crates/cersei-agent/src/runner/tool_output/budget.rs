@@ -316,13 +316,13 @@ mod tests {
         assert!(graph_text.contains("query=\"provider\""));
         assert!(graph_text.contains("read: crates/provider/1.rs:1"));
         assert!(graph_text.contains("open: project.provider.Provider1"));
-        assert!(graph_text.contains("Recovery: use Read"));
+        assert!(graph_text.contains("Recovery: use read_file"));
         assert!(!graph_text.contains("[truncated"));
 
         let read = find_tool_result(&messages, "old_read");
         let read_text = tool_result_content_text(&read.content);
-        assert!(read_text.contains("Read compacted: crates/read.rs:10-20"));
-        assert!(read_text.contains("Recovery: use Read"));
+        assert!(read_text.contains("read_file compacted: crates/read.rs:10-20"));
+        assert!(read_text.contains("Recovery: use read_file"));
         assert!(
             compactions
                 .iter()

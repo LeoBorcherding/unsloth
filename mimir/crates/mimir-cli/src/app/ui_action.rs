@@ -9,6 +9,7 @@ pub(crate) enum UiAction {
     Global(GlobalAction),
     Overlay(OverlayInputAction),
     Permission(PermissionInputAction),
+    UserRequest(UserRequestInputAction),
     PlanReview(PlanReviewInputAction),
     PlanView(PlanViewInputAction),
     TranscriptExpansion(TranscriptExpansionInputAction),
@@ -29,6 +30,22 @@ pub(crate) enum PermissionInputAction {
     Deny,
     Next,
     Previous,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UserRequestInputAction {
+    AddNotes,
+    Back,
+    EditText(TextEdit),
+    InsertNewline,
+    Interrupt,
+    Next,
+    NextQuestion,
+    Previous,
+    PreviousQuestion,
+    Select(usize),
+    Submit,
+    ToggleHighlighted,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,6 +116,7 @@ impl UiAction {
         match surface {
             InputSurface::Overlay => overlay_action(key_event),
             InputSurface::PermissionRequest => permission_action(key_event),
+            InputSurface::UserRequest => user_request_action(key_event),
             InputSurface::PlanReview => plan_review_action(key_event),
             InputSurface::PlanView { allow_actions } => plan_view_action(key_event, allow_actions),
             InputSurface::TranscriptExpansion => transcript_expansion_action(key_event),
@@ -118,6 +136,35 @@ fn permission_action(key_event: KeyEvent) -> UiAction {
         _ => return UiAction::Ignore,
     };
     UiAction::Permission(action)
+}
+
+fn user_request_action(key_event: KeyEvent) -> UiAction {
+    let action = match key_event.code {
+        KeyCode::Enter
+            if key_event.modifiers.contains(KeyModifiers::ALT)
+                || key_event.modifiers.contains(KeyModifiers::SHIFT) =>
+        {
+            UserRequestInputAction::InsertNewline
+        }
+        KeyCode::Enter => UserRequestInputAction::Submit,
+        KeyCode::Tab => UserRequestInputAction::AddNotes,
+        KeyCode::Esc => UserRequestInputAction::Back,
+        KeyCode::Char('c' | 'C') if key_event.modifiers.contains(KeyModifiers::CONTROL) => {
+            UserRequestInputAction::Interrupt
+        }
+        KeyCode::Char(' ') => UserRequestInputAction::ToggleHighlighted,
+        KeyCode::Char(ch) if ch.is_ascii_digit() && ch != '0' => {
+            let index =
+                usize::try_from(ch.to_digit(10).unwrap_or(1).saturating_sub(1)).unwrap_or_default();
+            UserRequestInputAction::Select(index)
+        }
+        KeyCode::Down => UserRequestInputAction::Next,
+        KeyCode::Up => UserRequestInputAction::Previous,
+        KeyCode::Right => UserRequestInputAction::NextQuestion,
+        KeyCode::Left => UserRequestInputAction::PreviousQuestion,
+        _ => UserRequestInputAction::EditText(text_edit(key_event)),
+    };
+    UiAction::UserRequest(action)
 }
 
 fn overlay_action(key_event: KeyEvent) -> UiAction {

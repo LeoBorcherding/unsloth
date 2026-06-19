@@ -23,7 +23,7 @@ pub(super) fn read_command_from_node(value: &Value) -> Option<String> {
 }
 
 fn read_command(file_path: &str, start_line: Option<u64>, end_line: Option<u64>) -> String {
-    let mut command = format!("Read file_path={}", quoted(file_path));
+    let mut command = format!("read_file file_path={}", quoted(file_path));
     if let Some(start_line) = start_line {
         command.push_str(" offset=");
         command.push_str(&start_line.saturating_sub(1).to_string());

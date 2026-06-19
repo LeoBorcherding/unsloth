@@ -136,7 +136,6 @@ impl TranscriptRenderCache {
 
         let lines = shared_lines(render_live_parts(
             app.state.transcript.progressing_parts(),
-            app.state.transcript.active_requests(),
             width,
             output_mode,
             ThinkingState::Streaming,

@@ -1,7 +1,7 @@
 //! OpenAI request construction helpers.
 
-use crate::Auth;
-use crate::CompletionRequest;
+use crate::tool_names::ProviderToolNameMapper;
+use crate::{Auth, CompletionRequest};
 use cersei_types::{ContentBlock, Message, MessageContent};
 
 pub(crate) fn build_body(
@@ -98,7 +98,7 @@ pub(crate) fn build_body(
                 serde_json::json!({
                     "type": "function",
                     "function": {
-                        "name": tool.name,
+                        "name": ProviderToolNameMapper::to_provider_name(&tool.name),
                         "description": tool.description,
                         "parameters": tool.input_schema,
                     }
@@ -138,7 +138,7 @@ fn assistant_tool_calls(content: &MessageContent) -> Vec<serde_json::Value> {
                     "id": id,
                     "type": "function",
                     "function": {
-                        "name": name,
+                        "name": ProviderToolNameMapper::to_provider_name(name),
                         "arguments": arguments.to_string(),
                     }
                 }))
@@ -214,12 +214,14 @@ mod tests {
         let mut request = CompletionRequest::new("local");
         request.messages.push(Message::tool_result_with_details(
             "tool-1",
-            "Edit",
-            cersei_types::ToolResultContent::Text("Read src/lib.rs before editing it.".to_string()),
+            "search_replace",
+            cersei_types::ToolResultContent::Text(
+                "read_file src/lib.rs before editing it.".to_string(),
+            ),
             true,
             serde_json::json!({
                 cersei_types::TOOL_RESULT_MODEL_GUIDANCE_KEY:
-                    "Call Read on `src/lib.rs` before retrying Edit.",
+                    "Call read_file on `src/lib.rs` before retrying search_replace.",
             }),
         ));
 
@@ -227,15 +229,36 @@ mod tests {
 
         assert_eq!(
             body["messages"][0]["content"],
-            "Read src/lib.rs before editing it.\n\nCall Read on `src/lib.rs` before retrying Edit."
+            "read_file src/lib.rs before editing it.\n\nCall read_file on `src/lib.rs` before retrying search_replace."
         );
         assert_eq!(
             request.messages[0].display_text(),
-            "Read src/lib.rs before editing it."
+            "read_file src/lib.rs before editing it."
         );
         assert_eq!(
             request.messages[0].model_text(),
-            "Read src/lib.rs before editing it.\n\nCall Read on `src/lib.rs` before retrying Edit."
+            "read_file src/lib.rs before editing it.\n\nCall read_file on `src/lib.rs` before retrying search_replace."
+        );
+    }
+
+    #[test]
+    fn tool_definitions_use_provider_safe_names() {
+        let mut request = CompletionRequest::new("local");
+        request.tools.push(cersei_types::ToolDefinition {
+            name: "Search-Files.v2".to_string(),
+            description: "Search files".to_string(),
+            input_schema: serde_json::json!({"type": "object"}),
+        });
+
+        let body = build_body(&request, "local", false);
+        let name = body["tools"][0]["function"]["name"]
+            .as_str()
+            .expect("tool name should be present");
+
+        assert_ne!(name, "Search-Files.v2");
+        assert_eq!(
+            ProviderToolNameMapper::to_original_name(name),
+            "Search-Files.v2"
         );
     }
 }

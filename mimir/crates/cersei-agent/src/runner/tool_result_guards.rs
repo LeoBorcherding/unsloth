@@ -28,14 +28,14 @@ pub(super) fn read_before_edit_preflight(
 
     let resolved_path = cersei_tools::permissions::resolve_path(path, working_dir);
     resolved_path.exists().then(|| {
-        ToolResult::error(format!("Read {path} before editing it."))
+        ToolResult::error(format!("read_file {path} before editing it."))
             .with_retry_policy(ToolRetryPolicy::ContractRejected)
             .with_model_guidance(format!(
-                "Call Read on `{path}` before retrying Edit. Do not retry the same Edit call unchanged."
+                "Call read_file on `{path}` before retrying search_replace. Do not retry the same search_replace call unchanged."
             ))
             .with_presentation(
                 ToolPresentation::new(ToolDisplayKind::FileChange)
-                    .with_labels(ToolDisplayLabels::new().error("Edit needs a read first"))
+                    .with_labels(ToolDisplayLabels::new().error("search_replace needs a read first"))
                     .with_summary(path),
             )
     })

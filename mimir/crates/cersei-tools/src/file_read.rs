@@ -77,6 +77,16 @@ impl Tool for FileReadTool {
         })
     }
 
+    fn contract(&self) -> crate::ToolContract {
+        crate::explicit_contract(
+            self,
+            "Read a text file by exact path.",
+            "Use read_file when you already have a concrete path. Prefer workspace-relative file_path values and use offset/limit for large files. In Graph Mode, use graph tools for discovery first, then read exact returned paths when source context is needed.",
+            &[r#"{"file_path":"crates/mimir-cli/src/app/mod.rs","offset":0,"limit":160}"#],
+            "If the path is missing, copy an exact path from search or graph results and retry. If output is too large, request a narrower offset and limit.",
+        )
+    }
+
     async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
         #[derive(Deserialize)]
         struct Input {

@@ -1,4 +1,4 @@
-//! Glob tool: find files by pattern.
+//! `search_paths_by_glob` tool: find files by pattern.
 
 use crate::tool_primitives::search as psearch;
 use crate::{
@@ -58,6 +58,16 @@ impl Tool for GlobTool {
             },
             "required": ["pattern"]
         })
+    }
+
+    fn contract(&self) -> crate::ToolContract {
+        crate::explicit_contract(
+            self,
+            "Find files by glob pattern.",
+            "Use search_paths_by_glob in default mode when you need candidate paths by filename, extension, or directory pattern. Copy returned paths exactly into read_file or edit tools.",
+            &[r#"{"pattern":"**/*.rs","path":"crates/mimir-cli/src","limit":100}"#],
+            "If there are no matches, broaden the pattern or search from the workspace root. If there are too many matches, add a narrower path or more specific glob.",
+        )
     }
 
     async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
@@ -137,7 +147,7 @@ impl Tool for GlobTool {
                 }
             }
             Err(e) => ToolResult::error(format!(
-                "Glob failed: {e}\nPattern: {}\nSearch directory: {}\nHint: Check the glob syntax and use a workspace-relative search path when possible.",
+                "search_paths_by_glob failed: {e}\nPattern: {}\nSearch directory: {}\nHint: Check the glob syntax and use a workspace-relative search path when possible.",
                 input.pattern,
                 base_dir.display()
             )),

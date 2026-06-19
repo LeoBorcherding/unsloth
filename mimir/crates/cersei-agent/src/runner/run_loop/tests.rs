@@ -441,33 +441,33 @@ fn streaming_tool_call_response(tool_name: &str, arguments: serde_json::Value) -
 
 fn submit_plan_arguments() -> serde_json::Value {
     serde_json::json!({
-        "name": "Implement configurable formatter",
+        "name": "implement-configurable-formatter",
         "proposal": [
             {
-                "title": "Requirements",
-                "body": "Add a configurable output formatter while preserving the current default behavior."
+                "name": "Requirements",
+                "content": "Add a configurable output formatter while preserving the current default behavior."
             },
             {
-                "title": "Technical Design",
-                "body": "Update `crates/example/src/format.rs`, the FormatOptions dispatch, and the output rendering path."
+                "name": "Technical Design",
+                "content": "Update `crates/example/src/format.rs`, the FormatOptions dispatch, and the output rendering path."
             },
             {
-                "title": "Testing",
-                "body": "Add unit coverage for option selection, formatted output, and default behavior."
+                "name": "Testing",
+                "content": "Add unit coverage for option selection, formatted output, and default behavior."
             }
         ],
         "delivery_plan": [
             {
-                "title": "Option selection",
-                "body": "Introduce formatter selection and keep the current formatter as the default."
+                "name": "Option selection",
+                "description": "Introduce formatter selection and keep the current formatter as the default."
             },
             {
-                "title": "Formatter execution",
-                "body": "Apply the selected formatter and normalize the output."
+                "name": "Formatter execution",
+                "description": "Apply the selected formatter and normalize the output."
             },
             {
-                "title": "Verification",
-                "body": "Run focused formatter tests and cargo check."
+                "name": "Verification",
+                "description": "Run focused formatter tests and cargo check."
             }
         ]
     })
@@ -475,7 +475,7 @@ fn submit_plan_arguments() -> serde_json::Value {
 
 fn expected_plan_proposal() -> PlanProposal {
     PlanProposal {
-        name: "Implement configurable formatter".to_string(),
+        name: "implement-configurable-formatter".to_string(),
         tabs: vec![
             PlanTab {
                 title: "Requirements".to_string(),
@@ -785,19 +785,21 @@ async fn plan_mode_instructions_are_request_local_system_text() {
         !requests[0]
             .system
             .as_deref()
-            .is_some_and(|system| system.contains("Mimir Plan Mode"))
+            .is_some_and(|system| system.contains("Planning only"))
     );
     assert!(
         requests[1]
             .system
             .as_deref()
-            .is_some_and(|system| system.contains("Mimir Plan Mode"))
+            .is_some_and(|system| system.contains("<mode_contract>")
+                && system.contains("Planning only")
+                && system.contains(cersei_tools::tool_names::SUBMIT_PLAN))
     );
     assert!(
         agent
             .messages()
             .iter()
-            .all(|message| { !message.display_text().contains("Mimir Plan Mode") })
+            .all(|message| { !message.display_text().contains("<mode_contract>") })
     );
 }
 
@@ -811,7 +813,7 @@ async fn plan_mode_request_exposes_only_planning_and_read_tools() {
         .tool(cersei_tools::file_write::FileWriteTool)
         .tool(cersei_tools::file_edit::FileEditTool)
         .tool(cersei_tools::bash::BashTool)
-        .tool(cersei_tools::todo_write::TodoWriteTool)
+        .tool(cersei_tools::status_update::StatusUpdateTool)
         .tool(cersei_tools::submit_plan::SubmitPlanTool)
         .max_turns(2)
         .auto_compact(false)
@@ -839,7 +841,7 @@ async fn plan_mode_request_exposes_only_planning_and_read_tools() {
     assert!(default_tools.contains(&cersei_tools::tool_names::WRITE));
     assert!(default_tools.contains(&cersei_tools::tool_names::EDIT));
     assert!(default_tools.contains(&cersei_tools::tool_names::BASH));
-    assert!(default_tools.contains(&cersei_tools::tool_names::TODO_WRITE));
+    assert!(default_tools.contains(&cersei_tools::tool_names::UPDATE_STATUS));
     assert!(!default_tools.contains(&cersei_tools::tool_names::SUBMIT_PLAN));
 
     let plan_tools: Vec<_> = requests[1]
@@ -849,7 +851,7 @@ async fn plan_mode_request_exposes_only_planning_and_read_tools() {
         .collect();
     assert!(plan_tools.contains(&cersei_tools::tool_names::READ));
     assert!(plan_tools.contains(&cersei_tools::tool_names::BASH));
-    assert!(plan_tools.contains(&cersei_tools::tool_names::TODO_WRITE));
+    assert!(plan_tools.contains(&cersei_tools::tool_names::UPDATE_STATUS));
     assert!(plan_tools.contains(&cersei_tools::tool_names::SUBMIT_PLAN));
     assert!(!plan_tools.contains(&cersei_tools::tool_names::WRITE));
     assert!(!plan_tools.contains(&cersei_tools::tool_names::EDIT));
@@ -919,7 +921,8 @@ async fn plan_mode_continues_after_model_stop_without_submit_plan() {
         requests[1]
             .system
             .as_deref()
-            .is_some_and(|system| system.contains("call SubmitPlan now"))
+            .is_some_and(|system| system.contains("<request_local_guidance>")
+                && system.contains("Plan Mode requires submit_plan now"))
     );
     assert_eq!(output.stop_reason, StopReason::ToolUse);
 }
@@ -998,7 +1001,8 @@ async fn plan_mode_stop_sequence_uses_terminal_plan_nudge() {
         requests[1]
             .system
             .as_deref()
-            .is_some_and(|system| system.contains("call SubmitPlan now"))
+            .is_some_and(|system| system.contains("<request_local_guidance>")
+                && system.contains("Plan Mode requires submit_plan now"))
     );
 }
 

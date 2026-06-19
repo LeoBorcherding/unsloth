@@ -125,11 +125,11 @@ impl Hook for ToolBlocker {
     }
 
     async fn on_event(&self, ctx: &HookContext) -> HookAction {
-        if let Some(tool_name) = &ctx.tool_name {
-            if self.blocked.iter().any(|b| b == tool_name) {
-                eprintln!("\x1b[31m[blocker] Blocked tool: {}\x1b[0m", tool_name);
-                return HookAction::Block(format!("Tool '{}' is blocked by policy", tool_name));
-            }
+        if let Some(tool_name) = &ctx.tool_name
+            && self.blocked.iter().any(|b| b == tool_name)
+        {
+            eprintln!("\x1b[31m[blocker] Blocked tool: {}\x1b[0m", tool_name);
+            return HookAction::Block(format!("Tool '{}' is blocked by policy", tool_name));
         }
         HookAction::Continue
     }
@@ -147,7 +147,7 @@ async fn main() -> anyhow::Result<()> {
         // Stack multiple hooks
         .hook(CostGuard { max_usd: 1.0 })
         .hook(AuditLogger::new())
-        .hook(ToolBlocker::new(&["Write"])) // Block file writing
+        .hook(ToolBlocker::new(&[cersei::tools::tool_names::WRITE])) // Block file writing
         .build()
         .await?;
 

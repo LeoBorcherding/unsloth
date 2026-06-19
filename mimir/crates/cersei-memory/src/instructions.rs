@@ -128,15 +128,15 @@ fn expand_includes(
                 continue;
             }
 
-            if let Ok(meta) = std::fs::metadata(&expanded_path) {
-                if meta.len() > MAX_INCLUDE_SIZE {
-                    let _ = writeln!(
-                        result,
-                        "<!-- @include too large: {include_path} ({} bytes, max {MAX_INCLUDE_SIZE}) -->",
-                        meta.len(),
-                    );
-                    continue;
-                }
+            if let Ok(meta) = std::fs::metadata(&expanded_path)
+                && meta.len() > MAX_INCLUDE_SIZE
+            {
+                let _ = writeln!(
+                    result,
+                    "<!-- @include too large: {include_path} ({} bytes, max {MAX_INCLUDE_SIZE}) -->",
+                    meta.len(),
+                );
+                continue;
             }
 
             if let Ok(included_content) = std::fs::read_to_string(&expanded_path) {

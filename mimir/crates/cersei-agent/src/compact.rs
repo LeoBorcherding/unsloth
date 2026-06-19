@@ -590,11 +590,12 @@ mod tests {
 
     #[test]
     fn test_group_messages() {
-        let mut messages = Vec::new();
-        messages.push(Message::user("Read file A"));
-        messages.push(Message::assistant("Contents of A"));
-        messages.push(Message::user("Now edit B"));
-        messages.push(Message::assistant("Edited B"));
+        let messages = vec![
+            Message::user("Read file A"),
+            Message::assistant("Contents of A"),
+            Message::user("Now edit B"),
+            Message::assistant("Edited B"),
+        ];
 
         let groups = group_messages_for_compact(&messages);
         assert_eq!(groups.len(), 2);

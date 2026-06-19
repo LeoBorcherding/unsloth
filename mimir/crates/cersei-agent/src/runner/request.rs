@@ -1,12 +1,16 @@
 use std::time::{Duration, SystemTime};
 
 use cersei_provider::{CompletionRequest, CompletionResponse, ProviderOptions, StreamAccumulator};
-use cersei_types::{CerseiError, Message, Result, StreamEvent, ToolDefinition};
+use cersei_types::{CerseiError, Message, Result, StreamEvent};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     Agent,
+    contract::{
+        AgentContractOptions, AgentToolProfile, ContractBlock, ContractNudge, StatusItem,
+        StatusItemState, StatusUpdate, render_agent_contract,
+    },
     events::{AgentControl, SessionEvent},
     plan_mode::PlanModeContract,
 };
@@ -39,21 +43,27 @@ pub(super) fn build_completion_request(
     }
 
     let mode = agent.mode();
-    let system = guidance.drain_into_system(system_prompt_for_turn(agent, turn));
-    let tool_defs: Vec<ToolDefinition> = agent
+    let visible_tools = agent
         .tools
         .iter()
         .filter(|tool| PlanModeContract::new().tool_visible(mode, tool.as_ref()))
-        .map(|tool| tool.to_definition())
-        .collect();
+        .collect::<Vec<_>>();
+    let tool_contracts = visible_tools
+        .iter()
+        .map(|tool| tool.contract())
+        .collect::<Vec<_>>();
+    let contract = render_agent_contract(
+        &contract_options_for_turn(agent, turn, guidance.drain_nudges()),
+        tool_contracts,
+    );
     let message_count = messages.len();
 
     CompletionRequestBundle {
         request: CompletionRequest {
             model: model.clone(),
             messages,
-            system,
-            tools: tool_defs,
+            system: Some(contract.system_prompt),
+            tools: contract.tools,
             max_tokens: agent.model.max_tokens,
             temperature: agent.model.temperature,
             stop_sequences: Vec::new(),
@@ -163,13 +173,13 @@ pub(super) async fn collect_stream_response(
     accumulator.into_response()
 }
 
-fn system_prompt_for_turn(agent: &Agent, turn: u32) -> Option<String> {
-    let base_system = base_system_prompt(agent);
-    if turn <= 2 {
-        return base_system;
-    }
-    if agent.mode() == crate::SessionMode::Plan {
-        return base_system;
+fn contract_options_for_turn(
+    agent: &Agent,
+    turn: u32,
+    mut nudges: Vec<ContractNudge>,
+) -> AgentContractOptions {
+    if let Some(nudge) = stale_status_nudge(agent, turn) {
+        nudges.push(nudge);
     }
 
     let session_id = agent
@@ -177,45 +187,83 @@ fn system_prompt_for_turn(agent: &Agent, turn: u32) -> Option<String> {
         .session_id
         .as_deref()
         .expect("agent session id is assigned during build");
-    let incomplete = agent
-        .runtime
-        .tool_runtime
-        .get_todos(session_id)
-        .iter()
-        .filter(|todo| !todo.status.is_terminal())
-        .count();
 
-    if incomplete == 0 {
-        return base_system;
-    }
-
-    let plural = if incomplete == 1 { "" } else { "s" };
-    let nudge = format!(
-        "\n\n[system reminder: You have {incomplete} incomplete task{plural} in your TodoWrite list. If the list is stale, revise it so it reflects the current work, but do not let bookkeeping delay progress.]"
-    );
-    match base_system {
-        Some(system) if !system.is_empty() => Some(format!("{system}{nudge}")),
-        Some(_) | None => Some(nudge.trim_start().to_string()),
+    AgentContractOptions {
+        mode: agent.mode(),
+        tool_profile: if agent.runtime.tool_runtime.is_graph_mode(session_id) {
+            AgentToolProfile::Graph
+        } else {
+            AgentToolProfile::Default
+        },
+        provider: Some(agent.provider.name().to_string()),
+        model: agent.model.model.clone(),
+        working_directory: Some(agent.runtime.working_dir.display().to_string()),
+        subordinate_guidelines: subordinate_guidelines(agent),
+        status_update: status_update(agent, session_id),
+        nudges,
+        has_auto_compact: agent.runtime.auto_compact,
+        graph_available: agent.integrations.mcp_manager.is_some(),
+        ..Default::default()
     }
 }
 
-fn base_system_prompt(agent: &Agent) -> Option<String> {
-    let mut sections = Vec::new();
+fn subordinate_guidelines(agent: &Agent) -> Vec<ContractBlock> {
+    let mut blocks = Vec::new();
     if let Some(system) = non_empty_prompt(agent.prompts.system_prompt.as_deref()) {
-        sections.push(system.to_string());
+        blocks.push(ContractBlock::new("guidelines", system));
     }
     if let Some(append) = non_empty_prompt(agent.prompts.append_system_prompt.as_deref()) {
-        sections.push(append.to_string());
+        blocks.push(ContractBlock::new("additional_guidelines", append));
     }
+    blocks
+}
 
-    if agent.mode() == crate::SessionMode::Plan {
-        let plan_prompt = PlanModeContract::new().system_instructions();
-        sections.push(format!(
-            "<plan_mode_instructions>\n{plan_prompt}\n</plan_mode_instructions>"
-        ));
+fn stale_status_nudge(agent: &Agent, turn: u32) -> Option<ContractNudge> {
+    if turn <= 2 || agent.mode() == crate::SessionMode::Plan {
+        return None;
     }
+    let session_id = agent
+        .conversation
+        .session_id
+        .as_deref()
+        .expect("agent session id is assigned during build");
+    agent
+        .runtime
+        .tool_runtime
+        .get_status_update(session_id)?
+        .items
+        .iter()
+        .any(|item| !item.status.is_terminal())
+        .then_some(ContractNudge::StaleStatus)
+}
 
-    (!sections.is_empty()).then(|| sections.join("\n\n"))
+fn status_update(agent: &Agent, session_id: &str) -> Option<StatusUpdate> {
+    let snapshot = agent.runtime.tool_runtime.get_status_update(session_id)?;
+    Some(StatusUpdate {
+        analysis: snapshot.analysis,
+        items: snapshot
+            .items
+            .into_iter()
+            .map(|item| StatusItem {
+                step: item.step,
+                status: match item.status {
+                    cersei_tools::status_update::StatusItemStatus::Pending => {
+                        StatusItemState::Pending
+                    }
+                    cersei_tools::status_update::StatusItemStatus::InProgress => {
+                        StatusItemState::InProgress
+                    }
+                    cersei_tools::status_update::StatusItemStatus::Completed => {
+                        StatusItemState::Completed
+                    }
+                    cersei_tools::status_update::StatusItemStatus::Cancelled => {
+                        StatusItemState::Cancelled
+                    }
+                },
+            })
+            .collect(),
+        next_step: snapshot.next_step,
+    })
 }
 
 fn non_empty_prompt(prompt: Option<&str>) -> Option<&str> {
@@ -347,8 +395,8 @@ mod tests {
         let system = request.system.as_deref().unwrap_or_default();
 
         assert!(!has_tool(&request, cersei_tools::tool_names::SUBMIT_PLAN));
-        assert!(!system.contains("<plan_mode_instructions>"));
-        assert!(!system.contains("call SubmitPlan"));
+        assert!(!system.contains("Planning only"));
+        assert!(!system.contains("call submit_plan"));
     }
 
     #[test]
@@ -363,9 +411,10 @@ mod tests {
             .expect("plan mode should add system instructions");
 
         assert!(has_tool(&request, cersei_tools::tool_names::SUBMIT_PLAN));
-        assert!(has_tool(&request, cersei_tools::tool_names::TODO_WRITE));
-        assert!(system.contains("<plan_mode_instructions>"));
-        assert!(system.contains("call SubmitPlan"));
-        assert!(system.contains("SubmitPlan requirements"));
+        assert!(has_tool(&request, cersei_tools::tool_names::UPDATE_STATUS));
+        assert!(system.contains("<mode_contract>"));
+        assert!(system.contains("Planning only"));
+        assert!(system.contains("call submit_plan"));
+        assert!(system.contains("delivery_plan is required"));
     }
 }

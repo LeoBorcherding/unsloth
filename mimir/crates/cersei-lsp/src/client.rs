@@ -387,12 +387,11 @@ fn dispatch_incoming(
     }
 
     // Notification
-    if let Some(method) = &msg.method {
-        if method == "textDocument/publishDiagnostics" {
-            if let Some(params) = &msg.params {
-                handle_publish_diagnostics(params, diagnostics);
-            }
-        }
+    if let Some(method) = &msg.method
+        && method == "textDocument/publishDiagnostics"
+        && let Some(params) = &msg.params
+    {
+        handle_publish_diagnostics(params, diagnostics);
     }
 }
 

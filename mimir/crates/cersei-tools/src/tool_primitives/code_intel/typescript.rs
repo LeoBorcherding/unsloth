@@ -10,10 +10,10 @@ pub(super) fn extract<'tree>(
 ) {
     match node.kind() {
         "import_statement" => {
-            if let Some(source_node) = node.child_by_field_name("source") {
-                if let Ok(text) = source_node.utf8_text(bytes) {
-                    imports.push(text.trim_matches(|c| c == '"' || c == '\'').to_string());
-                }
+            if let Some(source_node) = node.child_by_field_name("source")
+                && let Ok(text) = source_node.utf8_text(bytes)
+            {
+                imports.push(text.trim_matches(|c| c == '"' || c == '\'').to_string());
             }
         }
         "function_declaration" => push_named_symbol(node, bytes, SymbolKind::Function, symbols),

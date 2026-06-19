@@ -6,7 +6,9 @@ use cersei::prelude::Message;
 use cersei::tools::permissions::{
     PathAccess, PermissionDecision, PermissionRequest, PermissionTarget,
 };
-use cersei::tools::{PermissionLevel, ToolCategory, ToolOutputProfile};
+use cersei::tools::{
+    PermissionLevel, ToolCategory, ToolDisplayKind, ToolOutputProfile, ToolPresentation,
+};
 use cersei::types::{PlanDeliveryStage, PlanProposal, PlanTab, ToolResultContent};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
 use serde_json::json;
@@ -76,12 +78,12 @@ fn permission_request() -> PermissionRequest {
 fn printed_submit_plan_text() -> String {
     r#"Here is the plan.
 
-<SubmitPlan
-  name="Printed Submit Plan"
+<submit_plan
+  name="printed-submit-plan"
   proposal="[
     {
       \"title\": \"Requirements\",
-      \"body\": \"Ignore a printed SubmitPlan payload.\"
+      \"body\": \"Ignore a printed submit_plan payload.\"
     },
     {
       \"title\": \"Technical Design\",
@@ -261,6 +263,70 @@ fn cancel_app_event_adds_operation_aborted_message() {
     assert_eq!(turn.text_content(), "Operation aborted");
 }
 
+#[test]
+fn cancel_app_event_clears_active_user_request() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
+        name: "ask_user".to_string(),
+        id: "ask-1".to_string(),
+        input: json!({
+            "questions": [{
+                "id": "provider",
+                "prompt": "Which provider?",
+                "options": [
+                    {"label": "Both", "description": "Cover both providers."},
+                    {"label": "RunPod", "description": "RunPod only."}
+                ]
+            }]
+        }),
+        presentation: ToolPresentation::new(ToolDisplayKind::UserRequest),
+    })));
+    app.state.insert_str("draft notes");
+
+    assert_eq!(
+        app.state.input_surface(),
+        crate::state::InputSurface::UserRequest
+    );
+
+    app.handle_app_event(AppEvent::Cancel);
+
+    assert!(app.state.transcript.active_user_request().is_none());
+    assert_eq!(
+        app.state.input_surface(),
+        crate::state::InputSurface::Prompt
+    );
+    assert!(app.state.prompt.is_empty());
+    assert_eq!(app.state.view.status, "Operation aborted");
+}
+
+#[tokio::test]
+async fn ctrl_c_after_cancelled_user_request_arms_quit() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
+        name: "ask_user".to_string(),
+        id: "ask-1".to_string(),
+        input: json!({
+            "questions": [{
+                "id": "provider",
+                "prompt": "Which provider?",
+                "options": [
+                    {"label": "Both", "description": "Cover both providers."},
+                    {"label": "RunPod", "description": "RunPod only."}
+                ]
+            }]
+        }),
+        presentation: ToolPresentation::new(ToolDisplayKind::UserRequest),
+    })));
+
+    app.handle_app_event(AppEvent::Cancel);
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+
+    assert!(app.quit_armed);
+    assert_eq!(app.state.view.status, QUIT_CONFIRM_STATUS);
+}
+
 #[tokio::test]
 async fn permission_request_resolves_from_semantic_input() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
@@ -304,6 +370,37 @@ async fn cancel_denies_pending_permission_request() {
         PermissionDecision::Deny { .. }
     ));
     assert!(!app.state.permissions.has_pending());
+}
+
+#[tokio::test]
+async fn expired_user_request_submit_exits_question_ui() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
+        name: "ask_user".to_string(),
+        id: "ask-1".to_string(),
+        input: json!({
+            "questions": [{
+                "id": "provider",
+                "prompt": "Which provider?",
+                "options": [
+                    {"label": "Both", "description": "Cover both providers."},
+                    {"label": "RunPod", "description": "RunPod only."}
+                ]
+            }]
+        }),
+        presentation: ToolPresentation::new(ToolDisplayKind::UserRequest),
+    })));
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert!(app.state.transcript.active_user_request().is_none());
+    assert_eq!(
+        app.state.input_surface(),
+        crate::state::InputSurface::Prompt
+    );
+    assert_eq!(app.state.view.status, "Question expired");
 }
 
 #[tokio::test]
@@ -881,7 +978,7 @@ fn restore_plan_from_history_ignores_printed_submit_plan_text() {
 
     app.state.replace_history(&messages);
     app.restore_plan_for_session()
-        .expect("printed SubmitPlan history should be ignored");
+        .expect("printed submit_plan history should be ignored");
 
     assert!(app.state.plan.document().is_none());
     assert!(!app.state.plan.is_view_open());

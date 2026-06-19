@@ -288,14 +288,14 @@ mod tests {
     }
 
     #[test]
-    fn plan_mode_allows_todo_but_blocks_cross_session_message() {
+    fn plan_mode_allows_status_update_but_blocks_cross_session_message() {
         let ctx = plan_mode_ctx();
 
         assert!(
             plan_mode_denial(
                 &ctx,
                 &permission_request_for(
-                    cersei_tools::tool_names::TODO_WRITE,
+                    cersei_tools::tool_names::UPDATE_STATUS,
                     PermissionLevel::None,
                 )
             )

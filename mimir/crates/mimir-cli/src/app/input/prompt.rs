@@ -29,6 +29,10 @@ impl App {
         if let Some(prompt) = self.state.submit_input() {
             if self.state.is_bash_mode() {
                 self.run_user_bash(prompt.text()).await;
+            } else if self.session.answer_user_question(prompt.text()) {
+                self.state.push_user(prompt.text());
+                self.state.set_status("Sent response");
+                self.state.scroll_to_bottom();
             } else {
                 self.events.send(AppEvent::SubmitInput(prompt));
             }

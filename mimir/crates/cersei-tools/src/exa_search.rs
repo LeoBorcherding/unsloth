@@ -1,4 +1,4 @@
-//! ExaSearch tool: AI-powered web search via the Exa API (https://exa.ai).
+//! `search_exa` tool: AI-powered web search via the Exa API (https://exa.ai).
 
 use super::*;
 use serde::{Deserialize, Serialize};
@@ -204,6 +204,18 @@ impl Tool for ExaSearchTool {
         })
     }
 
+    fn contract(&self) -> ToolContract {
+        crate::explicit_contract(
+            self,
+            "Search the web with Exa.",
+            "Use search_exa for AI-oriented web search when EXA_API_KEY is configured, especially for research, company, news, or domain-filtered queries. Choose a content_mode that matches the needed evidence.",
+            &[
+                r#"{"query":"codebase-memory graph code search","num_results":5,"content_mode":"summary"}"#,
+            ],
+            "If unavailable, EXA_API_KEY is not configured; use search_web if configured or fetch_url for a known URL. Narrow noisy results with include_domains, exclude_domains, dates, or category.",
+        )
+    }
+
     async fn execute(&self, input: Value, _ctx: &ToolContext) -> ToolResult {
         execute_exa_search(input, exa_api_key_from_env()).await
     }
@@ -331,15 +343,15 @@ fn format_results(results: &[ExaResult], limit: usize) -> String {
         output.push_str(&format!("{}. **{}**\n", i + 1, title));
         output.push_str(&format!("   {}\n", result.url));
 
-        if let Some(author) = &result.author {
-            if !author.is_empty() {
-                output.push_str(&format!("   Author: {}\n", author));
-            }
+        if let Some(author) = &result.author
+            && !author.is_empty()
+        {
+            output.push_str(&format!("   Author: {}\n", author));
         }
-        if let Some(date) = &result.published_date {
-            if !date.is_empty() {
-                output.push_str(&format!("   Published: {}\n", date));
-            }
+        if let Some(date) = &result.published_date
+            && !date.is_empty()
+        {
+            output.push_str(&format!("   Published: {}\n", date));
         }
 
         // Content: cascade through summary -> highlights -> text
@@ -356,10 +368,10 @@ fn format_results(results: &[ExaResult], limit: usize) -> String {
 /// Extract the best available snippet from a result, cascading through
 /// summary, highlights, and text fields.
 fn extract_snippet(result: &ExaResult) -> String {
-    if let Some(summary) = &result.summary {
-        if !summary.is_empty() {
-            return summary.clone();
-        }
+    if let Some(summary) = &result.summary
+        && !summary.is_empty()
+    {
+        return summary.clone();
     }
     if let Some(highlights) = &result.highlights {
         let joined = highlights.join(" ... ");
@@ -367,15 +379,15 @@ fn extract_snippet(result: &ExaResult) -> String {
             return joined;
         }
     }
-    if let Some(text) = &result.text {
-        if !text.is_empty() {
-            // Truncate long text to a reasonable snippet length
-            let max_snippet = 500;
-            if text.len() > max_snippet {
-                return format!("{}...", &text[..max_snippet]);
-            }
-            return text.clone();
+    if let Some(text) = &result.text
+        && !text.is_empty()
+    {
+        // Truncate long text to a reasonable snippet length
+        let max_snippet = 500;
+        if text.len() > max_snippet {
+            return format!("{}...", &text[..max_snippet]);
         }
+        return text.clone();
     }
     String::new()
 }
@@ -393,7 +405,7 @@ mod tests {
         assert!(tool.input_schema()["properties"]["query"].is_object());
         assert_eq!(tool.category(), ToolCategory::Web);
         assert_eq!(tool.permission_level(), PermissionLevel::ReadOnly);
-        assert_eq!(tool.name(), "ExaSearch");
+        assert_eq!(tool.name(), crate::tool_names::EXA_SEARCH);
     }
 
     #[test]

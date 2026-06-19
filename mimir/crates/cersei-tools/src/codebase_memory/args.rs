@@ -355,7 +355,7 @@ fn normalized_graph_relationship(relationship: Option<&str>) -> Option<String> {
 fn open_handle_required_error(file_path: Option<&str>) -> String {
     if let Some(file_path) = file_path.map(str::trim).filter(|path| !path.is_empty()) {
         return format!(
-            "qualified_name is required; got file_path={file_path}. Use Read for file paths or copy an exact `open:` handle from find_code/search_text."
+            "qualified_name is required; got file_path={file_path}. Use read_file for file paths or copy an exact `open:` handle from find_code/search_text."
         );
     }
     "qualified_name is required; copy an exact `open:` handle from find_code or search_text."

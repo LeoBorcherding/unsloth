@@ -263,7 +263,7 @@ impl StopPolicy {
 
     fn plan_submit_terminal_error(&self) -> String {
         format!(
-            "Plan Mode stopped without SubmitPlan after {} submit-plan nudges",
+            "Plan Mode stopped without submit_plan after {} submit-plan nudges",
             self.plan_submit_nudges
         )
     }
@@ -390,6 +390,7 @@ async fn send_event(agent: &Agent, event_tx: &mpsc::Sender<SessionEvent>, event:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::contract::ContractNudge;
     use std::time::Duration;
 
     fn tool_call(name: &str, input: serde_json::Value, is_error: bool) -> ToolCallRecord {
@@ -417,11 +418,13 @@ mod tests {
             policy.handle_max_tokens(&mut guidance),
             StopDecision::Continue
         );
-        let system = guidance
-            .drain_into_system(None)
-            .expect("continuation should be sent as system guidance");
+        let nudges = guidance.drain_nudges();
 
-        assert!(system.contains("Continue from exactly where you stopped."));
+        assert!(
+            nudges
+                .iter()
+                .any(|nudge| matches!(nudge, ContractNudge::MaxTokenContinuation))
+        );
     }
 
     #[test]

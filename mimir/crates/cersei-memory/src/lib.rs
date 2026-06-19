@@ -34,12 +34,12 @@ use cersei_types::{MemoryEntry, Message, Result, SessionInfo};
 /// Strip YAML frontmatter from content.
 #[must_use]
 pub fn strip_frontmatter(content: &str) -> String {
-    if let Some(stripped) = content.strip_prefix("---") {
-        if let Some(close_pos) = stripped.find("\n---") {
-            return stripped[close_pos + 4..]
-                .trim_start_matches('\n')
-                .to_string();
-        }
+    if let Some(stripped) = content.strip_prefix("---")
+        && let Some(close_pos) = stripped.find("\n---")
+    {
+        return stripped[close_pos + 4..]
+            .trim_start_matches('\n')
+            .to_string();
     }
     content.to_string()
 }

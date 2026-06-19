@@ -37,35 +37,6 @@ impl LspTool {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn missing_file_error_guides_exact_path_retry() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        let tool = LspTool::new(temp.path());
-        let result = tool
-            .execute(
-                serde_json::json!({
-                    "action": "symbols",
-                    "file": "crates/cerei/src/lib.rs"
-                }),
-                &crate::test_support::tool_context(temp.path().to_path_buf()),
-            )
-            .await;
-
-        assert!(result.is_error);
-        assert!(
-            result
-                .content
-                .contains("Requested file: crates/cerei/src/lib.rs")
-        );
-        assert!(result.content.contains("Resolved path:"));
-        assert!(result.content.contains("copy the exact returned path"));
-    }
-}
-
 #[async_trait]
 impl Tool for LspTool {
     fn name(&self) -> &str {
@@ -216,5 +187,34 @@ impl Tool for LspTool {
                 "Unknown action: '{other}'. Use: hover, definition, references, symbols, diagnostics"
             )),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn missing_file_error_guides_exact_path_retry() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let tool = LspTool::new(temp.path());
+        let result = tool
+            .execute(
+                serde_json::json!({
+                    "action": "symbols",
+                    "file": "crates/cerei/src/lib.rs"
+                }),
+                &crate::test_support::tool_context(temp.path().to_path_buf()),
+            )
+            .await;
+
+        assert!(result.is_error);
+        assert!(
+            result
+                .content
+                .contains("Requested file: crates/cerei/src/lib.rs")
+        );
+        assert!(result.content.contains("Resolved path:"));
+        assert!(result.content.contains("copy the exact returned path"));
     }
 }

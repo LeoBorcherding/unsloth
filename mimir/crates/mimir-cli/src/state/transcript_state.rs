@@ -85,6 +85,116 @@ impl TranscriptState {
         self.active_requests.requests()
     }
 
+    pub fn active_user_request(&self) -> Option<&ActiveRequest> {
+        self.active_requests.current()
+    }
+
+    pub(crate) fn clear_active_user_requests(&mut self) -> bool {
+        let changed = self.active_requests.clear();
+        if changed {
+            self.mark_progressing_changed();
+        }
+        changed
+    }
+
+    pub(crate) fn select_next_user_request_option(&mut self) -> bool {
+        let changed = self.active_requests.select_next_option();
+        if changed {
+            self.mark_progressing_changed();
+        }
+        changed
+    }
+
+    pub(crate) fn select_previous_user_request_option(&mut self) -> bool {
+        let changed = self.active_requests.select_previous_option();
+        if changed {
+            self.mark_progressing_changed();
+        }
+        changed
+    }
+
+    pub(crate) fn select_user_request_option(&mut self, index: usize) -> bool {
+        let changed = self.active_requests.select_option(index);
+        if changed {
+            self.mark_progressing_changed();
+        }
+        changed
+    }
+
+    pub(crate) fn select_highlighted_user_request_option(&mut self) -> bool {
+        let changed = self.active_requests.select_highlighted_option();
+        if changed {
+            self.mark_progressing_changed();
+        }
+        changed
+    }
+
+    pub(crate) fn selected_user_request_response(&self) -> Option<String> {
+        self.active_requests.selected_response()
+    }
+
+    pub(crate) fn commit_current_user_request_answer(&mut self) -> bool {
+        let changed = self.active_requests.commit_current_answer();
+        if changed {
+            self.mark_progressing_changed();
+        }
+        changed
+    }
+
+    pub(crate) fn move_to_next_user_request_question(&mut self) -> bool {
+        let changed = self.active_requests.move_to_next_question();
+        if changed {
+            self.mark_progressing_changed();
+        }
+        changed
+    }
+
+    pub(crate) fn move_to_previous_user_request_question(&mut self) -> bool {
+        let changed = self.active_requests.move_to_previous_question();
+        if changed {
+            self.mark_progressing_changed();
+        }
+        changed
+    }
+
+    pub(crate) fn move_to_first_unanswered_user_request_question(&mut self) -> bool {
+        let changed = self.active_requests.move_to_first_unanswered_question();
+        if changed {
+            self.mark_progressing_changed();
+        }
+        changed
+    }
+
+    pub(crate) fn set_current_user_request_freeform_answer(&mut self, answer: String) -> bool {
+        let changed = self.active_requests.set_current_freeform_answer(answer);
+        if changed {
+            self.mark_progressing_changed();
+        }
+        changed
+    }
+
+    pub(crate) fn show_user_request_notes(&mut self) -> bool {
+        let changed = self.active_requests.show_notes();
+        if changed {
+            self.mark_progressing_changed();
+        }
+        changed
+    }
+
+    pub(crate) fn clear_user_request_notes_view(&mut self) -> bool {
+        let changed = self.active_requests.clear_notes_view();
+        if changed {
+            self.mark_progressing_changed();
+        }
+        changed
+    }
+
+    pub(crate) fn all_user_request_answers_committed(&self) -> bool {
+        self.active_requests
+            .current()
+            .is_some_and(ActiveRequest::all_answers_committed)
+    }
+
     pub fn assistant_turn_count(&self) -> usize {
         self.turns
             .iter()
@@ -350,6 +460,81 @@ impl ActiveRequests {
 
     fn requests(&self) -> &[ActiveRequest] {
         &self.requests
+    }
+
+    fn current(&self) -> Option<&ActiveRequest> {
+        self.requests.first()
+    }
+
+    fn current_mut(&mut self) -> Option<&mut ActiveRequest> {
+        self.requests.first_mut()
+    }
+
+    fn select_next_option(&mut self) -> bool {
+        self.current_mut()
+            .is_some_and(ActiveRequest::select_next_current_option)
+    }
+
+    fn select_previous_option(&mut self) -> bool {
+        self.current_mut()
+            .is_some_and(ActiveRequest::select_previous_current_option)
+    }
+
+    fn select_option(&mut self, index: usize) -> bool {
+        self.current_mut()
+            .is_some_and(|request| request.select_current_option(index))
+    }
+
+    fn select_highlighted_option(&mut self) -> bool {
+        self.current_mut()
+            .is_some_and(ActiveRequest::select_highlighted_option)
+    }
+
+    fn selected_response(&self) -> Option<String> {
+        self.current()?.selected_response()
+    }
+
+    fn commit_current_answer(&mut self) -> bool {
+        self.current_mut()
+            .is_some_and(ActiveRequest::commit_current_answer)
+    }
+
+    fn move_to_next_question(&mut self) -> bool {
+        self.current_mut()
+            .is_some_and(ActiveRequest::move_to_next_question)
+    }
+
+    fn move_to_previous_question(&mut self) -> bool {
+        self.current_mut()
+            .is_some_and(ActiveRequest::move_to_previous_question)
+    }
+
+    fn move_to_first_unanswered_question(&mut self) -> bool {
+        self.current_mut().is_some_and(|request| {
+            request
+                .first_unanswered_question_index()
+                .is_some_and(|index| request.move_to_question(index))
+        })
+    }
+
+    fn set_current_freeform_answer(&mut self, answer: String) -> bool {
+        let Some(request) = self.current_mut() else {
+            return false;
+        };
+        if request.current_freeform_answer() == answer {
+            return false;
+        }
+        request.set_current_freeform_answer(answer);
+        true
+    }
+
+    fn show_notes(&mut self) -> bool {
+        self.current_mut().is_some_and(ActiveRequest::show_notes)
+    }
+
+    fn clear_notes_view(&mut self) -> bool {
+        self.current_mut()
+            .is_some_and(ActiveRequest::clear_notes_view)
     }
 
     fn start_tool(&mut self, update: ToolStartedUpdate) -> bool {
@@ -727,8 +912,17 @@ mod tests {
 
         assert!(transcript.start_tool(started(
             "ask-1",
-            "AskUserQuestion",
-            &serde_json::json!({ "question": "Which file should I edit?" }),
+            "ask_user",
+            &serde_json::json!({
+                "questions": [{
+                    "id": "target_file",
+                    "prompt": "Which file should I edit?",
+                    "options": [
+                        {"label": "Current file", "description": "Use the file already under discussion."},
+                        {"label": "Nearest match", "description": "Use the closest codebase match."}
+                    ]
+                }]
+            }),
             presentation.clone(),
         )));
 
@@ -743,11 +937,23 @@ mod tests {
                 .as_deref(),
             Some("Which file should I edit?")
         );
+        assert_eq!(
+            transcript.active_requests()[0]
+                .tool()
+                .input
+                .ask_questions
+                .len(),
+            1
+        );
+        assert_eq!(
+            transcript.active_requests()[0].tool().input.ask_questions[0].options[0].label,
+            "Current file"
+        );
 
         assert!(transcript.finish_tool(&finished(
             "ask-1",
-            "AskUserQuestion",
-            "User response requested.",
+            "ask_user",
+            "User replied:\nCurrent file",
             false,
             presentation,
         )));
@@ -758,13 +964,58 @@ mod tests {
     }
 
     #[test]
+    fn multi_question_user_request_aggregates_committed_answers() {
+        let mut transcript = TranscriptState::default();
+
+        transcript.start_tool(started(
+            "ask-1",
+            "ask_user",
+            &serde_json::json!({
+                "questions": [
+                    {
+                        "id": "provider",
+                        "prompt": "Which provider?",
+                        "options": [
+                            {"label": "Both", "description": "Cover both providers."},
+                            {"label": "RunPod", "description": "RunPod only."}
+                        ]
+                    },
+                    {
+                        "id": "details",
+                        "prompt": "What should I preserve?"
+                    }
+                ]
+            }),
+            user_request_presentation(),
+        ));
+
+        assert!(transcript.commit_current_user_request_answer());
+        assert!(transcript.move_to_next_user_request_question());
+        assert!(
+            transcript
+                .set_current_user_request_freeform_answer("preserve current CLI flags".to_string())
+        );
+        assert!(transcript.commit_current_user_request_answer());
+
+        let response = transcript.selected_user_request_response().unwrap();
+        assert!(response.contains("provider: Both"));
+        assert!(response.contains("details: preserve current CLI flags"));
+        assert!(transcript.all_user_request_answers_committed());
+    }
+
+    #[test]
     fn user_reply_clears_active_requests() {
         let mut transcript = TranscriptState::default();
 
         transcript.start_tool(started(
             "ask-1",
-            "AskUserQuestion",
-            &serde_json::json!({ "question": "Proceed?" }),
+            "ask_user",
+            &serde_json::json!({
+                "questions": [{
+                    "id": "proceed",
+                    "prompt": "Proceed?"
+                }]
+            }),
             user_request_presentation(),
         ));
         transcript.push_user("yes");
@@ -781,14 +1032,24 @@ mod tests {
 
         transcript.start_tool(started(
             "ask-1",
-            "AskUserQuestion",
-            &serde_json::json!({ "question": "First?" }),
+            "ask_user",
+            &serde_json::json!({
+                "questions": [{
+                    "id": "first",
+                    "prompt": "First?"
+                }]
+            }),
             user_request_presentation(),
         ));
         assert!(!transcript.start_tool(started(
             "ask-1",
-            "AskUserQuestion",
-            &serde_json::json!({ "question": "Second?" }),
+            "ask_user",
+            &serde_json::json!({
+                "questions": [{
+                    "id": "second",
+                    "prompt": "Second?"
+                }]
+            }),
             user_request_presentation(),
         )));
 

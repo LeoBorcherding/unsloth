@@ -347,7 +347,7 @@ mod tests {
         let read_result = ToolResult::success("file contents");
         record_read_before_edit_observation(
             &mut state,
-            "Read",
+            cersei_tools::tool_names::READ,
             &json!({ "file_path": file.display().to_string() }),
             &read_result,
         );
@@ -355,7 +355,7 @@ mod tests {
         let edit_preflight = read_before_edit_preflight(
             &state.files_read,
             &state.tool_ctx.working_dir,
-            "Edit",
+            cersei_tools::tool_names::EDIT,
             &json!({ "file_path": "src/lib.rs" }),
         );
 
@@ -385,7 +385,7 @@ mod tests {
         let edit_preflight = read_before_edit_preflight(
             &state.files_read,
             &state.tool_ctx.working_dir,
-            "Edit",
+            cersei_tools::tool_names::EDIT,
             &json!({ "file_path": src.join("lib.rs").display().to_string() }),
         );
 
@@ -415,7 +415,7 @@ mod tests {
         let edit_preflight = read_before_edit_preflight(
             &state.files_read,
             &state.tool_ctx.working_dir,
-            "Edit",
+            cersei_tools::tool_names::EDIT,
             &json!({ "file_path": "src/lib.rs" }),
         );
 
@@ -475,21 +475,24 @@ mod tests {
 
         assert_eq!(results.len(), 1);
         assert!(results[0].3.is_error);
-        assert_eq!(results[0].3.content, "Read src/lib.rs before editing it.");
+        assert_eq!(
+            results[0].3.content,
+            "read_file src/lib.rs before editing it."
+        );
         assert_eq!(
             results[0]
                 .3
                 .presentation
                 .as_ref()
                 .and_then(|presentation| { presentation.labels.error.as_deref() }),
-            Some("Edit needs a read first")
+            Some("search_replace needs a read first")
         );
         assert!(
             results[0]
                 .3
                 .model_guidance
                 .as_deref()
-                .is_some_and(|guidance| guidance.contains("Call Read on `src/lib.rs`"))
+                .is_some_and(|guidance| guidance.contains("Call read_file on `src/lib.rs`"))
         );
         assert!(matches!(
             results[0].3.retry_policy,
@@ -549,13 +552,16 @@ mod tests {
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].2, modified_input);
         assert!(results[0].3.is_error);
-        assert_eq!(results[0].3.content, "Read src/lib.rs before editing it.");
+        assert_eq!(
+            results[0].3.content,
+            "read_file src/lib.rs before editing it."
+        );
         assert!(
             results[0]
                 .3
                 .model_guidance
                 .as_deref()
-                .is_some_and(|guidance| guidance.contains("Call Read on `src/lib.rs`"))
+                .is_some_and(|guidance| guidance.contains("Call read_file on `src/lib.rs`"))
         );
         assert_eq!(
             std::fs::read_to_string(&file).expect("fixture should still be readable"),

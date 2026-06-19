@@ -1,4 +1,4 @@
-//! WebFetch tool: fetch and parse web page content.
+//! `fetch_url` tool: fetch and parse web page content.
 
 use super::*;
 use crate::tool_primitives::http as phttp;
@@ -44,6 +44,16 @@ impl Tool for WebFetchTool {
             },
             "required": ["url"]
         })
+    }
+
+    fn contract(&self) -> ToolContract {
+        crate::explicit_contract(
+            self,
+            "Fetch a URL as readable text.",
+            "Use fetch_url when the user provided a URL or when web search results need page content. Set max_chars to bound large pages.",
+            &[r#"{"url":"https://example.com/docs","max_chars":20000}"#],
+            "If fetching fails, report the HTTP/network error or try a smaller max_chars when the page is large. Do not include credentials in URLs.",
+        )
     }
 
     async fn execute(&self, input: Value, _ctx: &ToolContext) -> ToolResult {

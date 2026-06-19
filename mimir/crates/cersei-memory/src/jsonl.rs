@@ -534,10 +534,10 @@ async fn session_info_from_file(
                         None => timestamp,
                     });
                 }
-                if let Some(metadata) = entry.message.metadata() {
-                    if let Some(message_model) = metadata.model.clone() {
-                        model = Some(message_model);
-                    }
+                if let Some(metadata) = entry.message.metadata()
+                    && let Some(message_model) = metadata.model.clone()
+                {
+                    model = Some(message_model);
                 }
             }
             _ => {}

@@ -30,6 +30,7 @@ const USAGE: &str = "\
 Usage:
   mimir [--yolo]
   mimir run [--yolo] [--mode build|plan] [--graph|--no-graph] [--output text|json|jsonl] [--trace-dir <path>] [PROMPT|-]
+  mimir contract dump --mode build|plan --tool-profile default|graph --provider <provider> [--interactive|--headless] --format json|markdown
 ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,6 +38,7 @@ pub(crate) enum Command {
     Tui { yolo: bool },
     Help,
     Run(RunArgs),
+    ContractDump(ContractDumpArgs),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,6 +52,15 @@ pub(crate) struct RunArgs {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ContractDumpArgs {
+    mode: SessionMode,
+    tool_profile: ToolProfile,
+    provider: String,
+    interactive: bool,
+    format: ContractDumpFormat,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum PromptSource {
     Text(String),
     Stdin,
@@ -60,6 +71,12 @@ enum OutputFormat {
     Text,
     Json,
     Jsonl,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ContractDumpFormat {
+    Json,
+    Markdown,
 }
 
 pub(crate) fn usage() -> &'static str {
@@ -178,8 +195,67 @@ where
             let args = args.collect::<Vec<_>>();
             parse_run_args(&args)
         }
+        "contract" => {
+            let args = args.collect::<Vec<_>>();
+            parse_contract_args(&args)
+        }
         _ => Err(eyre!("unknown command: {command}\n\n{USAGE}")),
     }
+}
+
+fn parse_contract_args(args: &[String]) -> Result<Command> {
+    if args.first().map(String::as_str) != Some("dump") {
+        return Err(eyre!("expected `mimir contract dump`\n\n{USAGE}"));
+    }
+
+    let mut mode = None;
+    let mut tool_profile = None;
+    let mut provider = None;
+    let mut interactive = true;
+    let mut format = ContractDumpFormat::Markdown;
+    let mut index = 1;
+    while index < args.len() {
+        match args[index].as_str() {
+            "-h" | "--help" => return Ok(Command::Help),
+            "--mode" => {
+                index += 1;
+                mode = Some(parse_mode(required_value(args, index, "--mode")?)?);
+            }
+            "--tool-profile" => {
+                index += 1;
+                tool_profile = Some(parse_tool_profile(required_value(
+                    args,
+                    index,
+                    "--tool-profile",
+                )?)?);
+            }
+            "--provider" => {
+                index += 1;
+                provider = Some(required_value(args, index, "--provider")?.to_string());
+            }
+            "--interactive" => {
+                interactive = true;
+            }
+            "--headless" => {
+                interactive = false;
+            }
+            "--format" => {
+                index += 1;
+                format = parse_contract_format(required_value(args, index, "--format")?)?;
+            }
+            flag if flag.starts_with('-') => return Err(eyre!("unknown flag: {flag}\n\n{USAGE}")),
+            extra => return Err(eyre!("unexpected argument: {extra}\n\n{USAGE}")),
+        }
+        index += 1;
+    }
+
+    Ok(Command::ContractDump(ContractDumpArgs {
+        mode: mode.ok_or_else(|| eyre!("--mode is required\n\n{USAGE}"))?,
+        tool_profile: tool_profile.ok_or_else(|| eyre!("--tool-profile is required\n\n{USAGE}"))?,
+        provider: provider.ok_or_else(|| eyre!("--provider is required\n\n{USAGE}"))?,
+        interactive,
+        format,
+    }))
 }
 
 fn parse_run_args(args: &[String]) -> Result<Command> {
@@ -264,6 +340,89 @@ fn parse_output(value: &str) -> Result<OutputFormat> {
         "jsonl" => Ok(OutputFormat::Jsonl),
         _ => Err(eyre!("--output must be text, json, or jsonl\n\n{USAGE}")),
     }
+}
+
+fn parse_tool_profile(value: &str) -> Result<ToolProfile> {
+    match value {
+        "default" => Ok(ToolProfile::Default),
+        "graph" => Ok(ToolProfile::Graph),
+        _ => Err(eyre!("--tool-profile must be default or graph\n\n{USAGE}")),
+    }
+}
+
+fn parse_contract_format(value: &str) -> Result<ContractDumpFormat> {
+    match value {
+        "json" => Ok(ContractDumpFormat::Json),
+        "markdown" => Ok(ContractDumpFormat::Markdown),
+        _ => Err(eyre!("--format must be json or markdown\n\n{USAGE}")),
+    }
+}
+
+pub(crate) fn dump_contract(args: &ContractDumpArgs) -> Result<()> {
+    let cwd = std::env::current_dir().wrap_err("failed to resolve current directory")?;
+    let tools = contract_dump_tools(args.tool_profile, &cwd, args.interactive);
+    let skills = cersei::tools::skills::discovery::discover_all(Some(&cwd), &[])
+        .into_iter()
+        .map(|skill| cersei::contract::SkillSummary {
+            name: skill.name,
+            description: skill.description,
+            path: skill.path,
+        })
+        .collect::<Vec<_>>();
+    let mode_contract = cersei::plan_mode::PlanModeContract::new();
+    let tool_contracts = tools
+        .iter()
+        .filter(|tool| mode_contract.tool_visible(args.mode, tool.as_ref()))
+        .map(|tool| tool.contract())
+        .collect::<Vec<_>>();
+    let contract = cersei::contract::render_agent_contract(
+        &cersei::contract::AgentContractOptions {
+            mode: args.mode,
+            tool_profile: match args.tool_profile {
+                ToolProfile::Default => cersei::contract::AgentToolProfile::Default,
+                ToolProfile::Graph => cersei::contract::AgentToolProfile::Graph,
+            },
+            provider: Some(args.provider.clone()),
+            working_directory: Some(cwd.display().to_string()),
+            memory_content: Some(cersei::memory::MemoryStack::new(&cwd).build_context()),
+            graph_available: args.tool_profile.is_graph(),
+            available_skills: skills,
+            has_auto_compact: true,
+            ..Default::default()
+        },
+        tool_contracts,
+    );
+
+    match args.format {
+        ContractDumpFormat::Json => {
+            println!("{}", serde_json::to_string_pretty(&contract)?);
+        }
+        ContractDumpFormat::Markdown => {
+            println!(
+                "# Agent Contract\n\n## System Prompt\n\n{}\n",
+                contract.system_prompt
+            );
+            println!("## Tools");
+            for tool in contract.tools {
+                println!("\n### {}\n\n{}", tool.name, tool.description);
+                println!(
+                    "\n```json\n{}\n```",
+                    serde_json::to_string_pretty(&tool.input_schema)?
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn contract_dump_tools(
+    profile: ToolProfile,
+    cwd: &Path,
+    interactive: bool,
+) -> Vec<Box<dyn cersei::tools::Tool>> {
+    let mut session = crate::session::SessionConfig::with_id(cwd, "contract-dump");
+    session.tool_profile = profile;
+    crate::agent::tools::mimir_toolset(&session, interactive).tools
 }
 
 fn string_arg(arg: OsString) -> Result<String> {
@@ -524,5 +683,68 @@ mod tests {
         let error = parse_args(["mimir", "run"]).unwrap_err();
 
         assert!(error.to_string().contains("requires a prompt"));
+    }
+
+    #[test]
+    fn parse_contract_dump_supports_interactivity_flags() {
+        let command = parse_args([
+            "mimir",
+            "contract",
+            "dump",
+            "--mode",
+            "build",
+            "--tool-profile",
+            "default",
+            "--provider",
+            "openai",
+        ])
+        .unwrap();
+
+        let Command::ContractDump(args) = command else {
+            panic!("expected contract dump command");
+        };
+        assert!(args.interactive);
+
+        let command = parse_args([
+            "mimir",
+            "contract",
+            "dump",
+            "--mode",
+            "plan",
+            "--tool-profile",
+            "graph",
+            "--provider",
+            "anthropic",
+            "--headless",
+            "--format",
+            "json",
+        ])
+        .unwrap();
+
+        let Command::ContractDump(args) = command else {
+            panic!("expected contract dump command");
+        };
+        assert!(!args.interactive);
+        assert_eq!(args.mode, SessionMode::Plan);
+        assert_eq!(args.tool_profile, ToolProfile::Graph);
+        assert_eq!(args.format, ContractDumpFormat::Json);
+    }
+
+    #[test]
+    fn contract_dump_tools_include_ask_user_only_when_interactive() {
+        let tempdir = tempfile::tempdir().unwrap();
+        let interactive = contract_dump_tools(ToolProfile::Default, tempdir.path(), true);
+        let headless = contract_dump_tools(ToolProfile::Default, tempdir.path(), false);
+
+        assert!(
+            interactive
+                .iter()
+                .any(|tool| tool.name() == cersei::tools::tool_names::ASK_USER)
+        );
+        assert!(
+            !headless
+                .iter()
+                .any(|tool| tool.name() == cersei::tools::tool_names::ASK_USER)
+        );
     }
 }

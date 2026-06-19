@@ -1,0 +1,470 @@
+//! `update_status` tool: structured task status management.
+
+use crate::{
+    PermissionLevel, Tool, ToolContext, ToolContract, ToolDisplayLabels, ToolPresentation,
+    ToolResult, ToolRuntimeState, ToolUseScope,
+};
+use async_trait::async_trait;
+use cersei_types::Message;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// One model-supplied status item.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StatusItem {
+    pub step: String,
+    pub status: StatusItemStatus,
+}
+
+/// Status item state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StatusItemStatus {
+    Pending,
+    InProgress,
+    Completed,
+    Cancelled,
+}
+
+impl StatusItemStatus {
+    /// Returns whether no further work is expected for this item.
+    #[must_use]
+    pub const fn is_terminal(self) -> bool {
+        matches!(self, Self::Completed | Self::Cancelled)
+    }
+}
+
+/// Complete status snapshot stored for a session.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StatusSnapshot {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub analysis: Option<String>,
+    pub items: Vec<StatusItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_step: Option<String>,
+}
+
+/// Get the current status snapshot for a session.
+#[must_use]
+pub fn get_status(state: &ToolRuntimeState, session_id: &str) -> Option<StatusSnapshot> {
+    state.get_status_update(session_id)
+}
+
+/// Clear status for a session.
+pub fn clear_status(state: &ToolRuntimeState, session_id: &str) {
+    state.clear_status_update(session_id);
+}
+
+/// Rebuild the latest status snapshot from session messages.
+#[must_use]
+pub fn latest_status_from_messages(messages: &[Message]) -> Option<StatusSnapshot> {
+    let mut latest = None;
+
+    for message in messages {
+        let Some(tool_result) = message.as_tool_result() else {
+            continue;
+        };
+        if tool_result.tool_name != crate::tool_names::UPDATE_STATUS {
+            continue;
+        }
+
+        if let Some(snapshot) = status_from_details(&tool_result.details) {
+            latest = Some(snapshot);
+        }
+    }
+
+    latest
+}
+
+pub struct StatusUpdateTool;
+
+#[async_trait]
+impl Tool for StatusUpdateTool {
+    fn name(&self) -> &str {
+        crate::tool_names::UPDATE_STATUS
+    }
+
+    fn display_kind(&self) -> crate::ToolDisplayKind {
+        crate::ToolDisplayKind::Status
+    }
+
+    fn presentation(&self) -> ToolPresentation {
+        ToolPresentation::new(self.display_kind()).with_labels(
+            ToolDisplayLabels::new()
+                .running("Updating status")
+                .success("Updated status")
+                .error("Status update failed"),
+        )
+    }
+
+    fn description(&self) -> &str {
+        r"Maintain a concise structured status update for the current session.
+
+Use this for non-trivial, multi-step work. Send the complete current status on each call:
+analysis, items with step/status, and next_step. Keep exactly one item in_progress when work
+is actively underway; use pending, completed, or cancelled for the rest."
+    }
+
+    fn permission_level(&self) -> PermissionLevel {
+        PermissionLevel::None
+    }
+
+    fn input_schema(&self) -> Value {
+        serde_json::json!({
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "analysis": {
+                    "type": "string",
+                    "description": "Brief current analysis or evidence summary."
+                },
+                "items": {
+                    "type": "array",
+                    "description": "The complete current status list. At most one item may be in_progress.",
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                            "step": { "type": "string", "description": "Concrete task step." },
+                            "status": {
+                                "type": "string",
+                                "enum": ["pending", "in_progress", "completed", "cancelled"],
+                                "description": "Current state for this step."
+                            }
+                        },
+                        "required": ["step", "status"]
+                    }
+                },
+                "next_step": {
+                    "type": "string",
+                    "description": "Immediate next action, if useful."
+                }
+            },
+            "required": ["items"]
+        })
+    }
+
+    fn contract(&self) -> ToolContract {
+        ToolContract {
+            name: self.name().to_string(),
+            summary: "Update the current structured work status.".to_string(),
+            usage: "Send the complete current status snapshot for non-trivial multi-step work: optional analysis, items with step/status, and optional next_step. Keep at most one item in_progress.".to_string(),
+            schema: self.input_schema(),
+            permission_level: self.permission_level(),
+            mode_scope: ToolUseScope::AllModes,
+            examples: vec![
+                r#"{"analysis":"Mapped the affected files.","items":[{"step":"Patch contract","status":"in_progress"},{"step":"Run focused tests","status":"pending"}],"next_step":"Edit the contract module."}"#.to_string(),
+            ],
+            recovery: "If validation fails, resend the full items array with non-empty step values and at most one in_progress item.".to_string(),
+        }
+    }
+
+    async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
+        let mut snapshot = match serde_json::from_value::<StatusSnapshot>(input) {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                let current = ctx.tool_runtime.get_status_update(&ctx.session_id);
+                return ToolResult::error(format!("Invalid input: {error}"))
+                    .with_metadata(status_details(current.as_ref(), Some(&error.to_string())));
+            }
+        };
+
+        normalize_status(&mut snapshot);
+        let current = ctx.tool_runtime.get_status_update(&ctx.session_id);
+        if let Err(error) = validate_status(&snapshot) {
+            return ToolResult::error(error.clone())
+                .with_metadata(status_details(current.as_ref(), Some(&error)));
+        }
+
+        ctx.tool_runtime
+            .set_status_update(&ctx.session_id, snapshot.clone());
+
+        ToolResult::success(status_summary(&snapshot))
+            .with_metadata(status_details(Some(&snapshot), None))
+    }
+}
+
+fn normalize_status(snapshot: &mut StatusSnapshot) {
+    snapshot.analysis = snapshot
+        .analysis
+        .as_deref()
+        .map(str::trim)
+        .filter(|analysis| !analysis.is_empty())
+        .map(ToOwned::to_owned);
+    snapshot.next_step = snapshot
+        .next_step
+        .as_deref()
+        .map(str::trim)
+        .filter(|next_step| !next_step.is_empty())
+        .map(ToOwned::to_owned);
+    for item in &mut snapshot.items {
+        item.step = item.step.trim().to_string();
+    }
+}
+
+fn validate_status(snapshot: &StatusSnapshot) -> std::result::Result<(), String> {
+    for item in &snapshot.items {
+        if item.step.is_empty() {
+            return Err("update_status items require non-empty step".to_string());
+        }
+    }
+
+    let active = snapshot
+        .items
+        .iter()
+        .filter(|item| item.status == StatusItemStatus::InProgress)
+        .count();
+    if active > 1 {
+        return Err("update_status accepts at most one in_progress item".to_string());
+    }
+
+    Ok(())
+}
+
+fn status_summary(snapshot: &StatusSnapshot) -> String {
+    let summary = snapshot
+        .items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| {
+            let marker = match item.status {
+                StatusItemStatus::Completed => "[x]",
+                StatusItemStatus::InProgress => "[>]",
+                StatusItemStatus::Pending => "[ ]",
+                StatusItemStatus::Cancelled => "[-]",
+            };
+            format!("{}. {marker} {}", index + 1, item.step)
+        })
+        .collect::<Vec<_>>();
+    let mut text = format!(
+        "Status updated ({} items):\n{}",
+        snapshot.items.len(),
+        summary.join("\n")
+    );
+    if let Some(next_step) = &snapshot.next_step {
+        text.push_str("\nNext step: ");
+        text.push_str(next_step);
+    }
+    text
+}
+
+fn status_details(snapshot: Option<&StatusSnapshot>, error: Option<&str>) -> Value {
+    let empty = StatusSnapshot::default();
+    let snapshot = snapshot.unwrap_or(&empty);
+    let completed = snapshot
+        .items
+        .iter()
+        .filter(|item| item.status == StatusItemStatus::Completed)
+        .count();
+    let cancelled = snapshot
+        .items
+        .iter()
+        .filter(|item| item.status == StatusItemStatus::Cancelled)
+        .count();
+    let mut details = serde_json::json!({
+        "tool": crate::tool_names::UPDATE_STATUS,
+        "analysis": snapshot.analysis.clone(),
+        "items": snapshot.items.clone(),
+        "next_step": snapshot.next_step.clone(),
+        "completed": completed,
+        "cancelled": cancelled,
+        "total": snapshot.items.len(),
+    });
+    if let Some(error) = error {
+        details["error"] = Value::String(error.to_string());
+    }
+    details
+}
+
+fn status_from_details(details: &Value) -> Option<StatusSnapshot> {
+    Some(StatusSnapshot {
+        analysis: details
+            .get("analysis")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+        items: serde_json::from_value(details.get("items")?.clone()).ok()?,
+        next_step: details
+            .get("next_step")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cersei_types::{ContentBlock, ToolResultContent};
+
+    fn test_ctx() -> ToolContext {
+        crate::test_support::tool_context_with_session(std::env::temp_dir(), "status-test")
+    }
+
+    #[test]
+    fn update_status_needs_no_user_permission() {
+        let tool = StatusUpdateTool;
+
+        assert_eq!(tool.permission_level(), PermissionLevel::None);
+    }
+
+    #[tokio::test]
+    async fn update_status_stores_structured_snapshot() {
+        let ctx = test_ctx();
+        clear_status(&ctx.tool_runtime, "status-test");
+        let tool = StatusUpdateTool;
+        let result = tool
+            .execute(
+                serde_json::json!({
+                    "analysis": "Mapped relevant files.",
+                    "items": [
+                        {"step": "Build feature", "status": "in_progress"},
+                        {"step": "Write tests", "status": "pending"}
+                    ],
+                    "next_step": "Patch the implementation."
+                }),
+                &ctx,
+            )
+            .await;
+        assert!(!result.is_error);
+        assert!(result.content.contains("2 items"));
+        let metadata = result
+            .metadata
+            .expect("status result should include metadata");
+        assert_eq!(metadata["tool"], crate::tool_names::UPDATE_STATUS);
+        assert_eq!(metadata["completed"], 0);
+        assert_eq!(metadata["total"], 2);
+        assert_eq!(metadata["analysis"], "Mapped relevant files.");
+
+        let status = get_status(&ctx.tool_runtime, "status-test").expect("status should be stored");
+        assert_eq!(status.items.len(), 2);
+        assert_eq!(status.items[0].status, StatusItemStatus::InProgress);
+        assert_eq!(status.items[1].status, StatusItemStatus::Pending);
+    }
+
+    #[tokio::test]
+    async fn rejects_multiple_active_items() {
+        let tool = StatusUpdateTool;
+        let ctx = ToolContext {
+            session_id: "status-test-many-active".into(),
+            ..test_ctx()
+        };
+        clear_status(&ctx.tool_runtime, "status-test-many-active");
+
+        let result = tool
+            .execute(
+                serde_json::json!({
+                    "items": [
+                        {"step": "Inspect code", "status": "in_progress"},
+                        {"step": "Run tests", "status": "in_progress"}
+                    ]
+                }),
+                &ctx,
+            )
+            .await;
+
+        assert!(result.is_error);
+        assert!(result.content.contains("at most one in_progress"));
+    }
+
+    #[tokio::test]
+    async fn accepts_terminal_or_empty_status() {
+        let tool = StatusUpdateTool;
+        let ctx = ToolContext {
+            session_id: "status-test-complete".into(),
+            ..test_ctx()
+        };
+        clear_status(&ctx.tool_runtime, "status-test-complete");
+
+        let completed = tool
+            .execute(
+                serde_json::json!({
+                    "items": [
+                        {"step": "Inspect code", "status": "completed"},
+                        {"step": "Run tests", "status": "cancelled"}
+                    ]
+                }),
+                &ctx,
+            )
+            .await;
+        assert!(!completed.is_error);
+        assert_eq!(
+            get_status(&ctx.tool_runtime, "status-test-complete")
+                .expect("status should exist")
+                .items
+                .len(),
+            2
+        );
+
+        let empty = tool.execute(serde_json::json!({ "items": [] }), &ctx).await;
+        assert!(!empty.is_error);
+        assert!(
+            get_status(&ctx.tool_runtime, "status-test-complete")
+                .expect("status should exist")
+                .items
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn latest_status_from_messages_uses_tool_result_details() {
+        let messages = vec![
+            Message::assistant_blocks(vec![ContentBlock::ToolCall {
+                id: "status-1".to_string(),
+                name: crate::tool_names::UPDATE_STATUS.to_string(),
+                arguments: serde_json::json!({
+                    "items": [
+                        {"step": "Old", "status": "pending"}
+                    ]
+                }),
+                provider_data: Value::Null,
+            }]),
+            Message::tool_result_with_details(
+                "status-1",
+                crate::tool_names::UPDATE_STATUS,
+                ToolResultContent::Text("ok".to_string()),
+                false,
+                serde_json::json!({
+                    "tool": crate::tool_names::UPDATE_STATUS,
+                    "analysis": "Done",
+                    "items": [
+                        {"step": "New", "status": "completed"}
+                    ],
+                    "completed": 1,
+                    "total": 1
+                }),
+            ),
+        ];
+
+        let status = latest_status_from_messages(&messages).expect("status should be rebuilt");
+
+        assert_eq!(status.analysis.as_deref(), Some("Done"));
+        assert_eq!(status.items.len(), 1);
+        assert_eq!(status.items[0].step, "New");
+        assert_eq!(status.items[0].status, StatusItemStatus::Completed);
+    }
+
+    #[test]
+    fn latest_status_from_messages_requires_tool_result_details() {
+        let messages = vec![
+            Message::assistant_blocks(vec![ContentBlock::ToolCall {
+                id: "status-1".to_string(),
+                name: crate::tool_names::UPDATE_STATUS.to_string(),
+                arguments: serde_json::json!({
+                    "items": [
+                        {"step": "Map repository", "status": "completed"}
+                    ]
+                }),
+                provider_data: Value::Null,
+            }]),
+            Message::tool_result(
+                "status-1",
+                crate::tool_names::UPDATE_STATUS,
+                "Status updated",
+                false,
+            ),
+        ];
+
+        assert!(latest_status_from_messages(&messages).is_none());
+    }
+}

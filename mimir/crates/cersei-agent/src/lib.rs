@@ -6,6 +6,7 @@ mod benchmark;
 mod builder;
 pub mod compact;
 pub mod context_analyzer;
+pub mod contract;
 mod conversation;
 pub mod coordinator;
 mod cost;
@@ -17,7 +18,6 @@ pub mod reporters;
 mod run_input;
 mod runner;
 pub mod session_memory;
-pub mod system_prompt;
 
 // Re-export runner utilities
 pub use output::{AgentOutput, SessionMode, ToolCallRecord};
@@ -32,7 +32,7 @@ use cersei_memory::Memory;
 use cersei_provider::Provider;
 use cersei_tools::Tool;
 use cersei_tools::permissions::{PermissionGrantStore, PermissionPolicy};
-use cersei_tools::todo_write::TodoItem;
+use cersei_tools::status_update::StatusItem;
 use cersei_types::{CerseiError, Message, Usage};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -139,22 +139,36 @@ impl Agent {
             .set_plan_mode(self.session_id(), matches!(mode, SessionMode::Plan));
     }
 
-    /// Return the current `TodoWrite` snapshot for this session.
+    /// Return the current `update_status` snapshot for this session.
     #[must_use]
-    pub fn todos(&self) -> Vec<TodoItem> {
-        self.runtime.tool_runtime.get_todos(self.session_id())
+    pub fn status_items(&self) -> Vec<StatusItem> {
+        self.runtime
+            .tool_runtime
+            .get_status_update(self.session_id())
+            .map(|snapshot| snapshot.items)
+            .unwrap_or_default()
     }
 
-    /// Restore `TodoWrite` state from persisted session messages.
-    pub fn restore_todo_state(&self, messages: &[Message]) {
-        let todos = cersei_tools::todo_write::latest_todos_from_messages(messages);
-        if todos.is_empty() {
-            self.runtime.tool_runtime.clear_todos(self.session_id());
+    /// Restore `update_status` state from persisted session messages.
+    pub fn restore_status_state(&self, messages: &[Message]) {
+        if let Some(snapshot) = cersei_tools::status_update::latest_status_from_messages(messages) {
+            self.runtime
+                .tool_runtime
+                .set_status_update(self.session_id(), snapshot);
         } else {
             self.runtime
                 .tool_runtime
-                .set_todos(self.session_id(), todos);
+                .clear_status_update(self.session_id());
         }
+    }
+
+    /// Answer the pending `ask_user` request for this session.
+    ///
+    /// Returns `false` when no user question is currently pending.
+    pub fn answer_user_question(&self, response: impl Into<String>) -> bool {
+        self.runtime
+            .tool_runtime
+            .answer_ask_user(self.session_id(), response)
     }
 
     /// Toggle plan mode for this agent session.
@@ -235,7 +249,7 @@ impl Agent {
             if !history.is_empty() {
                 let mut history = history;
                 conversation::normalize_consecutive_assistant_messages(&mut history);
-                self.restore_todo_state(&history);
+                self.restore_status_state(&history);
                 self.conversation.messages.lock().extend(history);
             }
         }

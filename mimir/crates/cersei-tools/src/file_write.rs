@@ -39,7 +39,7 @@ impl Tool for FileWriteTool {
     }
 
     fn description(&self) -> &'static str {
-        "Write content to a file, creating it if it doesn't exist."
+        "Create a new file with exact content. Fails if the file already exists; use search_replace or apply_patch for existing files."
     }
     fn permission_level(&self) -> PermissionLevel {
         PermissionLevel::Write
@@ -99,10 +99,22 @@ impl Tool for FileWriteTool {
             "type": "object",
             "properties": {
                 "file_path": { "type": "string", "description": crate::path_guidance::FILE_PATH_DESCRIPTION },
-                "content": { "type": "string", "description": "Content to write" }
+                "content": { "type": "string", "description": "Complete content for the new file" }
             },
             "required": ["file_path", "content"]
         })
+    }
+
+    fn contract(&self) -> crate::ToolContract {
+        crate::explicit_contract(
+            self,
+            "Create a new file with complete content.",
+            "Use create_file only when the target file does not exist and you can provide the full final content. Do not use it to overwrite existing files; use search_replace or apply_patch instead.",
+            &[
+                r##"{"file_path":"docs/notes.md","content":"# Notes\n\nImplementation details.\n"}"##,
+            ],
+            "If the file already exists, switch to search_replace for exact substitutions or apply_patch for multi-hunk edits. If path validation fails, retry with a workspace-relative path.",
+        )
     }
 
     async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
@@ -118,6 +130,12 @@ impl Tool for FileWriteTool {
         };
 
         let path = crate::permissions::resolve_path(&input.file_path, &ctx.working_dir);
+        if path.exists() {
+            return ToolResult::error(format!(
+                "create_file refuses to overwrite existing files: {}\nUse search_replace or apply_patch for existing files.",
+                path.display()
+            ));
+        }
         match pfs::write_file(&path, &input.content).await {
             Ok(()) => {
                 ToolResult::success(format!("File created successfully at: {}", path.display()))

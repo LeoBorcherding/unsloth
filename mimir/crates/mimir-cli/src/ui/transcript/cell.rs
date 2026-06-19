@@ -3,7 +3,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use std::ops::Range;
 
-use crate::state::{ActiveRequest, BashTranscript, PendingPermissionRequest, ToolCall};
+use crate::state::{BashTranscript, PendingPermissionRequest, ToolCall};
 
 use super::super::{
     markdown,
@@ -25,7 +25,7 @@ const THINKING_CONTINUATION_PREFIX: &str = "  ";
 const THINKING_RESERVED_COLS: u16 = 2;
 const TOOL_BODY_PREFIX: &str = "  │ ";
 const TOOL_BODY_RESERVED_COLS: u16 = 4;
-const ACTIVE_REQUEST_MARKER: &str = "? ";
+const REQUEST_MARKER: &str = "? ";
 
 #[derive(Clone, Copy)]
 pub(super) enum ThinkingState {
@@ -47,9 +47,6 @@ pub(super) enum TranscriptCell<'a> {
     Tool {
         tool: &'a ToolCall,
         output_mode: ToolOutputMode,
-    },
-    ActiveRequest {
-        request: &'a ActiveRequest,
     },
     PermissionRequest {
         request: &'a PendingPermissionRequest,
@@ -74,7 +71,6 @@ impl TranscriptCell<'_> {
             } => assistant_message_lines(content, width, *show_marker),
             Self::System { content } => system_message_lines(content, width),
             Self::Tool { tool, output_mode } => tool_lines(tool, width, *output_mode),
-            Self::ActiveRequest { request } => active_request_lines(request, width),
             Self::PermissionRequest { request } => permission_request_lines(request, width),
             Self::Bash { transcript } => bash_transcript_lines(transcript, width),
             Self::Thinking {
@@ -100,7 +96,7 @@ fn permission_request_lines(request: &PendingPermissionRequest, width: u16) -> V
         .enumerate()
         .map(|(index, line)| {
             let prefix = if index == 0 {
-                Span::styled(ACTIVE_REQUEST_MARKER, theme::tool_name_style())
+                Span::styled(REQUEST_MARKER, theme::tool_name_style())
             } else {
                 Span::raw("  ")
             };
@@ -122,44 +118,6 @@ fn permission_preview_lines(preview: &PermissionPreview, width: u16) -> Vec<Line
     match preview {
         PermissionPreview::FileChange(profile) => file_change_preview_lines(profile, width),
     }
-}
-
-fn active_request_lines(request: &ActiveRequest, width: u16) -> Vec<Line<'static>> {
-    let tool = request.tool();
-    let title = tool
-        .presentation
-        .labels
-        .running
-        .as_deref()
-        .unwrap_or("Awaiting user response");
-    let Some(content_width) = usable_content_width(width, 2) else {
-        return vec![Line::from(Span::styled("?", theme::tool_name_style()))];
-    };
-
-    let header = Line::from(Span::styled(title.to_string(), theme::tool_name_style()));
-    let mut lines = wrap::adaptive_wrap_line(&header, &WrapOptions::new(content_width))
-        .into_iter()
-        .enumerate()
-        .map(|(index, line)| {
-            let prefix = if index == 0 {
-                Span::styled(ACTIVE_REQUEST_MARKER, theme::tool_name_style())
-            } else {
-                Span::raw("  ")
-            };
-            prefixed_line(prefix, line)
-        })
-        .collect::<Vec<_>>();
-
-    if let Some(question) = tool
-        .input
-        .question
-        .as_deref()
-        .filter(|question| !question.trim().is_empty())
-    {
-        lines.extend(block_body_lines(question, width, |_| theme::body_style()));
-    }
-
-    lines
 }
 
 fn user_message_lines(content: &str, width: u16) -> Vec<Line<'static>> {
@@ -594,7 +552,7 @@ mod tests {
     #[test]
     fn assistant_message_keeps_printed_submit_plan_payload() {
         let content = r#"Before
-<SubmitPlan
+<submit_plan
   name="Printed plan"
   proposal="[
     { \"title\": \"Requirements\", \"body\": \"Ship it\" },
@@ -613,7 +571,7 @@ After"#;
             .collect::<Vec<_>>();
 
         assert!(rendered.iter().any(|line| line.contains("Before")));
-        assert!(rendered.iter().any(|line| line.contains("<SubmitPlan")));
+        assert!(rendered.iter().any(|line| line.contains("<submit_plan")));
         assert!(rendered.iter().any(|line| line.contains("After")));
         assert!(rendered.iter().any(|line| line.contains("proposal=")));
         assert!(rendered.iter().any(|line| line.contains("delivery_plan=")));

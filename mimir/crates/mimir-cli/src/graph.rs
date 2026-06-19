@@ -5,6 +5,7 @@ mod status;
 #[cfg(test)]
 mod tests;
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -133,8 +134,16 @@ pub async fn prepare_mcp_manager(
         return (status, Err(eyre!(error)));
     }
 
+    if status.index != IndexState::Ready {
+        let error = graph_unavailable_message(&status);
+        status.error = Some(error.clone());
+        return (status, Err(eyre!(error)));
+    }
+
     let Some(sidecar) = sidecar else {
-        return (status, Ok(None));
+        let error = "Graph Mode setup failed: sidecar did not start.".to_string();
+        status.error = Some(error.clone());
+        return (status, Err(eyre!(error)));
     };
 
     match sidecar.connect().await {
@@ -148,6 +157,20 @@ pub async fn prepare_mcp_manager(
             (status, Err(error))
         }
     }
+}
+
+fn graph_unavailable_message(status: &GraphStatus) -> String {
+    let mut message = format!(
+        "Graph Mode setup failed before the agent turn: index is {}",
+        status.index
+    );
+    if let Some(project) = &status.project {
+        let _ = write!(message, " for project {project}");
+    }
+    if let Some(repo_root) = &status.repo_root {
+        let _ = write!(message, " at {}", repo_root.display());
+    }
+    message
 }
 
 pub async fn connect_sidecar() -> Result<Arc<cersei::mcp::McpManager>> {

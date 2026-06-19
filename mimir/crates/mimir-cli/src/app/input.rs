@@ -3,6 +3,7 @@ mod permission;
 mod plan;
 mod prompt;
 mod transcript;
+mod user_request;
 
 use crate::state::prompt::normalize_paste_newlines;
 use crate::ui::plan_tab_at;
@@ -33,6 +34,9 @@ impl App {
             }
             UiAction::Permission(action) => {
                 self.handle_permission_request_action(action);
+            }
+            UiAction::UserRequest(action) => {
+                self.handle_user_request_action(action);
             }
             UiAction::PlanReview(action) => {
                 self.handle_plan_review_action(action).await?;
@@ -94,6 +98,9 @@ impl App {
             return;
         }
 
+        if self.state.transcript.active_user_request().is_some() {
+            self.state.transcript.show_user_request_notes();
+        }
         self.state.insert_paste(text);
     }
 }

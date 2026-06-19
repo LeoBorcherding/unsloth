@@ -33,7 +33,8 @@ pub struct ToolCallRecord {
 }
 
 /// Agent session access mode.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SessionMode {
     /// Build operation with the configured permission policy.
     #[default]

@@ -46,11 +46,17 @@ impl CerseiSession {
         self.agent.as_ref().map(|agent| agent.mode())
     }
 
-    pub fn todos(&self) -> Vec<cersei::tools::todo_write::TodoItem> {
+    pub fn status_items(&self) -> Vec<cersei::tools::status_update::StatusItem> {
         self.agent
             .as_ref()
-            .map(|agent| agent.todos())
+            .map(|agent| agent.status_items())
             .unwrap_or_default()
+    }
+
+    pub fn answer_user_question(&self, response: impl Into<String>) -> bool {
+        self.agent
+            .as_ref()
+            .is_some_and(|agent| agent.answer_user_question(response))
     }
 
     pub const fn is_streaming(&self) -> bool {

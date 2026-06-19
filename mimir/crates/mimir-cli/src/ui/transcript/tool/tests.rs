@@ -131,26 +131,24 @@ fn tool_status_block_uses_mimir_header_and_body() {
 }
 
 #[test]
-fn todowrite_output_uses_active_todo_summary() {
+fn update_status_output_uses_active_item_summary() {
     let tool = tool_with_input_presentation(
-        "TodoWrite",
-        RuntimeToolPresentation::new(ToolDisplayKind::Todo)
-            .with_labels(ToolDisplayLabels::new().success("Updated todos")),
+        "update_status",
+        RuntimeToolPresentation::new(ToolDisplayKind::Status)
+            .with_labels(ToolDisplayLabels::new().success("Updated status")),
         json!({
-            "todos": [
+            "items": [
                 {
-                    "content": "Map repository",
-                    "status": "completed",
-                    "activeForm": "Mapping repository"
+                    "step": "Map repository",
+                    "status": "completed"
                 },
                 {
-                    "content": "Inspect Python package",
-                    "status": "in_progress",
-                    "activeForm": "Inspecting Python package"
+                    "step": "Inspect Python package",
+                    "status": "in_progress"
                 }
             ]
         }),
-        Some("Todos updated (2 items):\n1. [x] Map repository\n2. [>] Inspect Python package"),
+        Some("Status updated (2 items):\n1. [x] Map repository\n2. [>] Inspect Python package"),
     );
 
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
@@ -158,27 +156,26 @@ fn todowrite_output_uses_active_todo_summary() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● Updated todos: → Inspect Python package");
+    assert_eq!(rendered[0], "● Updated status: → Inspect Python package");
     assert_eq!(rendered[1], "  │ ◐ in progress");
-    assert!(!rendered.iter().any(|line| line.contains("Todos updated")));
+    assert!(!rendered.iter().any(|line| line.contains("Status updated")));
 }
 
 #[test]
-fn todowrite_completed_output_is_compact() {
+fn update_status_completed_output_is_compact() {
     let tool = tool_with_input_presentation(
-        "TodoWrite",
-        RuntimeToolPresentation::new(ToolDisplayKind::Todo)
-            .with_labels(ToolDisplayLabels::new().success("Updated todos")),
+        "update_status",
+        RuntimeToolPresentation::new(ToolDisplayKind::Status)
+            .with_labels(ToolDisplayLabels::new().success("Updated status")),
         json!({
-            "todos": [
+            "items": [
                 {
-                    "content": "Summarize findings",
-                    "status": "completed",
-                    "activeForm": "Summarizing findings"
+                    "step": "Summarize findings",
+                    "status": "completed"
                 }
             ]
         }),
-        Some("Todos updated (1 items):\n1. [x] Summarize findings"),
+        Some("Status updated (1 items):\n1. [x] Summarize findings"),
     );
 
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
@@ -186,14 +183,14 @@ fn todowrite_completed_output_is_compact() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● Updated todos: ✓ Summarize findings");
+    assert_eq!(rendered[0], "● Updated status: ✓ Summarize findings");
     assert_eq!(rendered[1], "  │ ✓ completed");
 }
 
 #[test]
 fn submit_plan_output_is_compact() {
     let tool = tool_with_input_kind(
-        "SubmitPlan",
+        "submit_plan",
         ToolDisplayKind::Plan,
         json!({
             "name": "Structured plan",
@@ -222,7 +219,7 @@ fn submit_plan_output_is_compact() {
 #[test]
 fn failed_submit_plan_uses_error_label_and_output() {
     let mut tool = tool_with_input_presentation(
-        "SubmitPlan",
+        "submit_plan",
         RuntimeToolPresentation::new(ToolDisplayKind::Plan).with_labels(
             ToolDisplayLabels::new()
                 .success("Submitted plan")
@@ -233,7 +230,7 @@ fn failed_submit_plan_uses_error_label_and_output() {
             "proposal": [{"body": "Missing a title"}],
             "delivery_plan": [{"title": "Verify", "body": "Run tests"}]
         }),
-        Some("Invalid SubmitPlan input: missing field `title`"),
+        Some("Invalid submit_plan input: missing field `title`"),
     );
     tool.status = ToolStatus::Error;
 
@@ -246,7 +243,7 @@ fn failed_submit_plan_uses_error_label_and_output() {
     assert!(
         rendered
             .iter()
-            .any(|line| line.contains("Invalid SubmitPlan input"))
+            .any(|line| line.contains("Invalid submit_plan input"))
     );
     assert!(!rendered.iter().any(|line| line.contains("Submitted plan")));
 }

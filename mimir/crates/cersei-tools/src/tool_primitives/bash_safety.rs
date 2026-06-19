@@ -210,7 +210,11 @@ pub fn analyze_command(source: &str) -> BashAnalysis {
                     "file redirection detected",
                 );
                 // Try to extract target path
-                if let Some(dest) = node.child_by_field_name("destination")
+                if let Ok(redirect) = node.utf8_text(bytes)
+                    && is_fd_redirect(redirect)
+                {
+                    // Descriptor redirects such as `2>&1` do not write files.
+                } else if let Some(dest) = node.child_by_field_name("destination")
                     && let Ok(path) = dest.utf8_text(bytes)
                 {
                     analysis.write_paths.push(path.to_string());
@@ -560,6 +564,11 @@ fn is_read_path_candidate(path: &str) -> bool {
     !path.is_empty() && !path.starts_with('-') && !path.starts_with('$')
 }
 
+fn is_fd_redirect(redirect: &str) -> bool {
+    let compact = redirect.split_whitespace().collect::<String>();
+    compact.contains(">&") || compact.contains("<&")
+}
+
 fn is_test_invocation(invocation: &BashCommandInvocation) -> bool {
     let name = command_basename(&invocation.name);
     let args = invocation.args.as_slice();
@@ -894,6 +903,15 @@ mod tests {
             analyze_command("git grep --files-with-matches needle -- crates/cersei-agent");
         assert!(analysis.performs_discovery());
         assert!(analysis.has_output_bound());
+    }
+
+    #[test]
+    fn descriptor_redirects_are_not_file_writes() {
+        let analysis = analyze_command(r#"ls -la sample.txt 2>&1 || echo "File not found""#);
+
+        assert!(analysis.write_paths.is_empty());
+        assert!(analysis.commands.iter().any(|command| command == "ls"));
+        assert!(analysis.commands.iter().any(|command| command == "echo"));
     }
 
     #[test]

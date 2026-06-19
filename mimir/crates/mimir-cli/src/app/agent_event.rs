@@ -67,7 +67,7 @@ impl App {
                 presentation,
                 duration,
             } => {
-                let refresh_todos = presentation.display_kind == ToolDisplayKind::Todo;
+                let refresh_status = presentation.display_kind == ToolDisplayKind::Status;
                 self.state.finish_tool(&ToolFinishedUpdate::from_event(
                     id,
                     name,
@@ -77,8 +77,8 @@ impl App {
                     presentation,
                     Some(duration),
                 ));
-                if refresh_todos {
-                    self.refresh_todos_from_session();
+                if refresh_status {
+                    self.refresh_status_from_session();
                 }
             }
             ToolEvent::ResultCompacted(compaction) => {

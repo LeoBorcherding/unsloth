@@ -6,7 +6,7 @@ use cersei::types::ToolResultContent;
 
 use super::AppState;
 use crate::state::{
-    SubmittedPrompt, ToolCall, ToolFinishedUpdate, ToolStartedUpdate, ToolStatus,
+    InputSurface, SubmittedPrompt, ToolCall, ToolFinishedUpdate, ToolStartedUpdate, ToolStatus,
     TranscriptExpansion, TurnPart, TurnRole,
 };
 
@@ -126,6 +126,41 @@ fn duplicate_tool_start_by_id_does_not_increment_stats() {
 
     assert_eq!(state.transcript.progressing_parts().len(), 1);
     assert_eq!(state.stats.tool_count, 1);
+}
+
+#[test]
+fn cancel_stream_clears_active_user_request_and_draft() {
+    let mut state = AppState::new();
+    state.start_tool(started(
+        "ask-1",
+        "ask_user",
+        &serde_json::json!({
+            "questions": [{
+                "id": "provider",
+                "prompt": "Which provider?",
+                "options": [
+                    {"label": "Both", "description": "Cover both providers."},
+                    {"label": "RunPod", "description": "RunPod only."}
+                ]
+            }]
+        }),
+        ToolPresentation::new(cersei::tools::ToolDisplayKind::UserRequest),
+    ));
+    state.insert_str("draft notes");
+
+    assert_eq!(state.input_surface(), InputSurface::UserRequest);
+
+    state.cancel_stream();
+
+    assert!(state.transcript.active_user_request().is_none());
+    assert_eq!(state.input_surface(), InputSurface::Prompt);
+    assert!(state.prompt.is_empty());
+    assert!(!state.view.is_streaming);
+    assert_eq!(state.view.status, "Operation aborted");
+    assert_eq!(
+        state.transcript.turns.last().map(|turn| turn.role),
+        Some(TurnRole::System)
+    );
 }
 
 #[test]
@@ -283,30 +318,30 @@ fn replace_history_pairs_tool_result_to_original_tool_call() {
 }
 
 #[test]
-fn replace_history_restores_todo_snapshot() {
+fn replace_history_restores_status_snapshot() {
     let mut state = AppState::new();
 
     state.replace_history(&[
         Message::assistant_blocks(vec![ContentBlock::ToolCall {
-            id: "todo-1".to_string(),
-            name: cersei::tools::tool_names::TODO_WRITE.to_string(),
+            id: "status-1".to_string(),
+            name: cersei::tools::tool_names::UPDATE_STATUS.to_string(),
             arguments: serde_json::json!({
-                "todos": [
-                    {"content": "Old", "status": "pending", "activeForm": "Doing old"}
+                "items": [
+                    {"step": "Old", "status": "pending"}
                 ]
             }),
             provider_data: serde_json::Value::Null,
         }]),
         Message::tool_result_with_details(
-            "todo-1",
-            cersei::tools::tool_names::TODO_WRITE,
-            ToolResultContent::Text("Todos updated".to_string()),
+            "status-1",
+            cersei::tools::tool_names::UPDATE_STATUS,
+            ToolResultContent::Text("Status updated".to_string()),
             false,
             serde_json::json!({
-                "tool": cersei::tools::tool_names::TODO_WRITE,
-                "todos": [
-                    {"content": "Map repository", "status": "completed", "activeForm": "Mapping repository"},
-                    {"content": "Inspect package", "status": "in_progress", "activeForm": "Inspecting package"}
+                "tool": cersei::tools::tool_names::UPDATE_STATUS,
+                "items": [
+                    {"step": "Map repository", "status": "completed"},
+                    {"step": "Inspect package", "status": "in_progress"}
                 ],
                 "completed": 1,
                 "total": 2
@@ -314,9 +349,9 @@ fn replace_history_restores_todo_snapshot() {
         ),
     ]);
 
-    assert_eq!(state.todos.total_count(), 2);
-    assert_eq!(state.todos.completed_count(), 1);
-    assert_eq!(state.todos.items()[1].content, "Inspect package");
+    assert_eq!(state.status.total_count(), 2);
+    assert_eq!(state.status.completed_count(), 1);
+    assert_eq!(state.status.items()[1].step, "Inspect package");
 }
 
 #[test]

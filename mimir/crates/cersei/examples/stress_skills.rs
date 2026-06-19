@@ -92,8 +92,11 @@ fn main() {
         let debug = find_bundled_skill("debug").unwrap();
         check!("debug has allowed_tools", debug.allowed_tools.is_some());
         check!(
-            "debug allows Read",
-            debug.allowed_tools.unwrap().contains(&"Read")
+            "debug allows read_file",
+            debug
+                .allowed_tools
+                .unwrap()
+                .contains(&cersei::tools::tool_names::READ)
         );
 
         let simplify = find_bundled_skill("simplify").unwrap();
@@ -133,7 +136,7 @@ fn main() {
 ---
 description: Deploy the application
 argument-hint: <environment>
-allowed-tools: Bash, Read
+allowed-tools: bash, read_file
 ---
 
 Deploy $ARGUMENTS to the target environment.
@@ -313,20 +316,16 @@ Work on Mimir runtime sessions that survive restarts.
             ..ctx.clone()
         };
 
-        // List
-        let r = tool
-            .execute(serde_json::json!({"skill": "list"}), &ctx)
-            .await;
+        // Missing name
+        let r = tool.execute(serde_json::json!({}), &ctx).await;
         check!(
-            "SkillTool list works",
-            r.content.contains("Available skills:")
+            "SkillTool requires name",
+            r.is_error && r.content.contains("requires a non-empty name")
         );
-        check!("List includes bundled", r.content.contains("simplify"));
-        check!("List includes disk skill", r.content.contains("greet"));
 
         // Load bundled
         let r = tool
-            .execute(serde_json::json!({"skill": "commit"}), &ctx)
+            .execute(serde_json::json!({"name": "commit"}), &ctx)
             .await;
         check!(
             "Load bundled 'commit'",
@@ -335,17 +334,17 @@ Work on Mimir runtime sessions that survive restarts.
 
         // Load disk
         let r = tool
-            .execute(serde_json::json!({"skill": "greet", "args": "world"}), &ctx)
+            .execute(serde_json::json!({"name": "greet"}), &ctx)
             .await;
         check!("Load disk 'greet'", !r.is_error);
         check!(
-            "Expand $ARGUMENTS",
-            r.content.contains("Say hello to world")
+            "Read skill document",
+            r.content.contains("Say hello to $ARGUMENTS")
         );
 
         // Not found with suggestion
         let r = tool
-            .execute(serde_json::json!({"skill": "simp"}), &ctx)
+            .execute(serde_json::json!({"name": "simp"}), &ctx)
             .await;
         check!(
             "Not found gives suggestion",

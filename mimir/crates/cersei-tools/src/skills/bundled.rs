@@ -38,7 +38,12 @@ pub const BUNDLED_SKILLS: &[BundledSkill] = &[
         when_to_use: Some("When the user asks you to remember something"),
         argument_hint: Some("<what to remember>"),
         prompt_template: "Save the following to memory: $ARGUMENTS",
-        allowed_tools: Some(&["Read", "Write", "Edit", "Glob"]),
+        allowed_tools: Some(&[
+            "read_file",
+            "create_file",
+            "search_replace",
+            "search_paths_by_glob",
+        ]),
         user_invocable: true,
     },
     BundledSkill {
@@ -52,7 +57,11 @@ pub const BUNDLED_SKILLS: &[BundledSkill] = &[
             2. Identify the root cause\n\
             3. Suggest a fix with code changes\n\
             4. Explain why it was broken",
-        allowed_tools: Some(&["Read", "Grep", "Glob"]),
+        allowed_tools: Some(&[
+            "read_file",
+            "search_contents_by_grep",
+            "search_paths_by_glob",
+        ]),
         user_invocable: true,
     },
     BundledSkill {
@@ -105,8 +114,8 @@ pub const BUNDLED_SKILLS: &[BundledSkill] = &[
         when_to_use: Some("When the user wants to poll or repeat a task"),
         argument_hint: Some("<interval> <command>"),
         prompt_template: "Set up a recurring task: $ARGUMENTS\n\n\
-            Use CronCreate to schedule this. Parse the interval from the arguments.",
-        allowed_tools: Some(&["CronCreate", "CronList"]),
+            Use create_cron to schedule this. Parse the interval from the arguments.",
+        allowed_tools: Some(&["create_cron", "list_crons"]),
         user_invocable: true,
     },
 ];

@@ -146,19 +146,27 @@ async fn run() {
             coord_tools.len() == all_count
         );
 
-        // Workers can't use SendMessage
-        let has_send = worker_tools.iter().any(|t| t.name() == "SendMessage");
-        check!("Workers can't SendMessage", !has_send);
+        // Workers can't use send_message
+        let has_send = worker_tools
+            .iter()
+            .any(|t| t.name() == cersei::tools::tool_names::SEND_MESSAGE);
+        check!("Workers can't send_message", !has_send);
 
-        // Workers can't use TaskStop
-        let has_stop = worker_tools.iter().any(|t| t.name() == "TaskStop");
-        check!("Workers can't TaskStop", !has_stop);
+        // Workers can't use stop_task
+        let has_stop = worker_tools
+            .iter()
+            .any(|t| t.name() == cersei::tools::tool_names::TASK_STOP);
+        check!("Workers can't stop_task", !has_stop);
 
         // Workers still have core tools
-        let has_bash = worker_tools.iter().any(|t| t.name() == "Bash");
-        let has_read = worker_tools.iter().any(|t| t.name() == "Read");
-        check!("Workers have Bash", has_bash);
-        check!("Workers have Read", has_read);
+        let has_bash = worker_tools
+            .iter()
+            .any(|t| t.name() == cersei::tools::tool_names::BASH);
+        let has_read = worker_tools
+            .iter()
+            .any(|t| t.name() == cersei::tools::tool_names::READ);
+        check!("Workers have bash", has_bash);
+        check!("Workers have read_file", has_read);
 
         // Coordinator prompt
         let prompt = coordinator_system_prompt();
@@ -171,7 +179,8 @@ async fn run() {
         let ctx_text = coordinator_context(&all_tools);
         check!(
             "Context lists available tools",
-            ctx_text.contains("Read") && ctx_text.contains("Bash")
+            ctx_text.contains(cersei::tools::tool_names::READ)
+                && ctx_text.contains(cersei::tools::tool_names::BASH)
         );
         println!();
     }

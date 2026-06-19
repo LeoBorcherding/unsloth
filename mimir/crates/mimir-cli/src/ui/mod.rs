@@ -10,10 +10,10 @@ mod plan_view;
 mod prompt;
 mod splash;
 mod status;
+mod status_band;
 pub(crate) mod terminal;
 mod text;
 mod theme;
-mod todos;
 mod transcript;
 
 use ratatui::{
@@ -37,8 +37,8 @@ use self::prompt::{
     render_prompt_area,
 };
 use self::status::{render_status_area, render_working_status_area};
+use self::status_band::{MAX_STATUS_HEIGHT, render_status_band};
 use self::theme::{APP_BG, TEXT};
-use self::todos::{MAX_TODO_HEIGHT, render_todo_band};
 use self::transcript::{TranscriptRenderCache, transcript_lines, visible_transcript_lines};
 
 const PLAN_ACTION_GAP_HEIGHT: u16 = 1;
@@ -67,7 +67,7 @@ pub(crate) fn app_view(app: &App, prepared: PreparedAppFrame) -> AppView<'_> {
 struct AppAreas {
     root: Rect,
     messages: Rect,
-    todos: Option<Rect>,
+    work_status: Option<Rect>,
     working_status: Option<Rect>,
     input: Rect,
     status: Rect,
@@ -104,7 +104,7 @@ pub(crate) fn prepare_app_view(
 ) -> PreparedAppFrame {
     let areas = app_areas(
         area,
-        todo_height(app),
+        work_status_height(app),
         plan_action_gap_height(app),
         prompt_area_height(app),
         prompt_area_uses_full_width(app),
@@ -165,7 +165,7 @@ fn prepare_app_view_readonly(
 ) -> PreparedAppFrame {
     let areas = app_areas(
         area,
-        todo_height(app),
+        work_status_height(app),
         plan_action_gap_height(app),
         prompt_area_height(app),
         prompt_area_uses_full_width(app),
@@ -196,7 +196,7 @@ fn render_app_parts(app: &App, messages: Vec<Line<'static>>, areas: AppAreas, bu
         .render(areas.messages, buf);
     hyperlink::linkify_visible_urls(buf, areas.messages);
 
-    render_optional_todos(app, areas.todos, buf);
+    render_optional_work_status(app, areas.work_status, buf);
     render_optional_working_status(app, areas.working_status, buf);
     render_prompt_area(app, areas.input, buf);
     render_status_area(app, areas.status, buf);
@@ -210,9 +210,9 @@ fn render_app_parts(app: &App, messages: Vec<Line<'static>>, areas: AppAreas, bu
     );
 }
 
-fn render_optional_todos(app: &App, area: Option<Rect>, buf: &mut Buffer) {
+fn render_optional_work_status(app: &App, area: Option<Rect>, buf: &mut Buffer) {
     if let Some(area) = area {
-        render_todo_band(&app.state.todos, area, buf);
+        render_status_band(&app.state.status, area, buf);
     }
 }
 
@@ -222,25 +222,25 @@ fn render_optional_working_status(app: &App, area: Option<Rect>, buf: &mut Buffe
     }
 }
 
-fn todo_height(app: &App) -> u16 {
+fn work_status_height(app: &App) -> u16 {
     if app.state.plan.is_view_open() {
         0
     } else {
-        app.state.todos.visible_height(MAX_TODO_HEIGHT)
+        app.state.status.visible_height(MAX_STATUS_HEIGHT)
     }
 }
 
 fn app_areas(
     area: Rect,
-    todo_height: u16,
+    work_status_height: u16,
     prompt_gap_height: u16,
     prompt_height: u16,
     prompt_full_width: bool,
     working_status_visible: bool,
 ) -> AppAreas {
     let mut constraints = vec![Constraint::Min(1)];
-    if todo_height > 0 {
-        constraints.push(Constraint::Length(todo_height));
+    if work_status_height > 0 {
+        constraints.push(Constraint::Length(work_status_height));
     }
     if working_status_visible {
         constraints.extend([
@@ -249,7 +249,7 @@ fn app_areas(
             Constraint::Length(WORKING_PROMPT_GAP_HEIGHT),
         ]);
     } else {
-        if todo_height > 0 {
+        if work_status_height > 0 {
             constraints.push(Constraint::Length(1));
         }
         if prompt_gap_height > 0 {
@@ -263,7 +263,7 @@ fn app_areas(
     let chunks = Layout::vertical(constraints).split(area);
     let messages = chunks[0];
     let mut index = 1;
-    let todos = if todo_height > 0 {
+    let work_status = if work_status_height > 0 {
         let area = chunks[index];
         index += 1;
         Some(inset_x(area, 1))
@@ -276,7 +276,7 @@ fn app_areas(
         index += 2;
         Some(inset_x(area, 1))
     } else {
-        if todo_height > 0 {
+        if work_status_height > 0 {
             index += 1;
         }
         if prompt_gap_height > 0 {
@@ -294,7 +294,7 @@ fn app_areas(
     AppAreas {
         root: area,
         messages: inset_x(messages, 1),
-        todos,
+        work_status,
         working_status,
         input,
         status: inset_x(status, 1),
@@ -444,10 +444,9 @@ mod tests {
     async fn render_app_places_todos_above_prompt() {
         let mut app = App::new();
         app.state
-            .set_todos(vec![cersei::tools::todo_write::TodoItem {
-                content: "Map repository".to_string(),
-                status: cersei::tools::todo_write::TodoStatus::InProgress,
-                active_form: "Mapping repository".to_string(),
+            .set_status_items(vec![cersei::tools::status_update::StatusItem {
+                step: "Map repository".to_string(),
+                status: cersei::tools::status_update::StatusItemStatus::InProgress,
             }]);
         let mut cache = TranscriptRenderCache::default();
         let area = Rect::new(0, 0, 80, 10);
@@ -460,7 +459,7 @@ mod tests {
             .iter()
             .map(ratatui::buffer::Cell::symbol)
             .collect::<String>();
-        assert!(text.contains("● Todos (0/1)"));
+        assert!(text.contains("● Work Status (0/1)"));
         assert!(text.contains("◐ #1 Map repository"));
         assert!(text.contains("Type a prompt and press Enter"));
         assert!(!text.contains("mimir coding agent"));
@@ -514,11 +513,11 @@ mod tests {
     }
 
     #[test]
-    fn app_areas_leave_blank_row_between_todos_and_prompt() {
+    fn app_areas_leave_blank_row_between_work_status_and_prompt() {
         let areas = app_areas(Rect::new(0, 0, 80, 12), 3, 0, PROMPT_HEIGHT, false, false);
-        let todos = areas.todos.expect("todos should be visible");
+        let status = areas.work_status.expect("status should be visible");
 
-        assert_eq!(areas.input.y, todos.y + todos.height + 1);
+        assert_eq!(areas.input.y, status.y + status.height + 1);
         assert_eq!(areas.status.y, areas.input.y + PROMPT_HEIGHT);
     }
 
@@ -597,14 +596,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn render_app_hides_todos_in_plan_view() {
+    async fn render_app_hides_work_status_in_plan_view() {
         let mut app = App::new();
         app.state.plan.start_session("session-a");
         app.state
-            .set_todos(vec![cersei::tools::todo_write::TodoItem {
-                content: "Map repository".to_string(),
-                status: cersei::tools::todo_write::TodoStatus::InProgress,
-                active_form: "Mapping repository".to_string(),
+            .set_status_items(vec![cersei::tools::status_update::StatusItem {
+                step: "Map repository".to_string(),
+                status: cersei::tools::status_update::StatusItemStatus::InProgress,
             }]);
         app.state.plan.set_document(crate::plan::PlanDocument::new(
             "session-a".to_string(),
@@ -626,7 +624,7 @@ mod tests {
             .map(ratatui::buffer::Cell::symbol)
             .collect::<String>();
         assert!(text.contains("Plan · ship-feature"));
-        assert!(!text.contains("● Todos"));
+        assert!(!text.contains("● Work Status"));
         assert!(!text.contains("◐ #1 Map repository"));
     }
 }

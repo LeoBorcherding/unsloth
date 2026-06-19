@@ -4,12 +4,12 @@
 //! operations and compares against `claude` CLI when available.
 //!
 //! Tests:
-//! 1. File Read  — read a file (Cargo.toml)
-//! 2. File Write — write a temp file
-//! 3. File Edit  — string replacement in a file
-//! 4. Glob       — find *.rs files
-//! 5. Grep       — search for a pattern
-//! 6. Bash       — execute a shell command
+//! 1. read_file                — read a file
+//! 2. create_file              — write a temp file
+//! 3. search_replace           — string replacement in a file
+//! 4. search_paths_by_glob     — find *.rs files
+//! 5. search_contents_by_grep  — search for a pattern
+//! 6. bash                     — execute a shell command
 //!
 //! ```bash
 //! cargo run --example benchmark_io --release
@@ -126,10 +126,10 @@ async fn main() -> anyhow::Result<()> {
 
     let mut results: Vec<BenchResult> = Vec::new();
 
-    // ── 1. File Read ─────────────────────────────────────────────────────
+    // ── 1. read_file ─────────────────────────────────────────────────────
     let r = bench_tool(
-        "Read",
-        find_tool("Read"),
+        "read_file",
+        find_tool(cersei::tools::tool_names::READ),
         serde_json::json!({ "file_path": test_file.display().to_string() }),
         &ctx,
         ITERATIONS,
@@ -138,25 +138,36 @@ async fn main() -> anyhow::Result<()> {
     r.print();
     results.push(r);
 
-    // ── 2. File Write ────────────────────────────────────────────────────
-    let write_path = tmp.path().join("write_bench.txt");
-    let r = bench_tool(
-        "Write",
-        find_tool("Write"),
-        serde_json::json!({
-            "file_path": write_path.display().to_string(),
+    // ── 2. create_file ───────────────────────────────────────────────────
+    let write_tool = find_tool(cersei::tools::tool_names::WRITE);
+    let mut total = Duration::ZERO;
+    let mut min = Duration::MAX;
+    let mut max = Duration::ZERO;
+    for i in 0..ITERATIONS {
+        let input = serde_json::json!({
+            "file_path": tmp.path().join(format!("write_bench_{i}.txt")).display().to_string(),
             "content": "Benchmark content line\n".repeat(50),
-        }),
-        &ctx,
-        ITERATIONS,
-    )
-    .await;
+        });
+        let start = Instant::now();
+        write_tool.execute(input, &ctx).await;
+        let elapsed = start.elapsed();
+        total += elapsed;
+        min = min.min(elapsed);
+        max = max.max(elapsed);
+    }
+    let r = BenchResult {
+        name: "create_file".into(),
+        total,
+        min,
+        max,
+        iters: ITERATIONS,
+    };
     r.print();
     results.push(r);
 
-    // ── 3. File Edit ─────────────────────────────────────────────────────
+    // ── 3. search_replace ────────────────────────────────────────────────
     // Re-create the file each iteration since edit modifies it
-    let edit_tool = find_tool("Edit");
+    let edit_tool = find_tool(cersei::tools::tool_names::EDIT);
     {
         let mut total = Duration::ZERO;
         let mut min = Duration::MAX;
@@ -177,7 +188,7 @@ async fn main() -> anyhow::Result<()> {
             max = max.max(elapsed);
         }
         let r = BenchResult {
-            name: "Edit".into(),
+            name: "search_replace".into(),
             total,
             min,
             max,
@@ -187,10 +198,10 @@ async fn main() -> anyhow::Result<()> {
         results.push(r);
     }
 
-    // ── 4. Glob ──────────────────────────────────────────────────────────
+    // ── 4. search_paths_by_glob ──────────────────────────────────────────
     let r = bench_tool(
-        "Glob",
-        find_tool("Glob"),
+        "search_paths_by_glob",
+        find_tool(cersei::tools::tool_names::GLOB),
         serde_json::json!({
             "pattern": "**/*.rs",
             "path": tmp.path().display().to_string(),
@@ -202,10 +213,10 @@ async fn main() -> anyhow::Result<()> {
     r.print();
     results.push(r);
 
-    // ── 5. Grep ──────────────────────────────────────────────────────────
+    // ── 5. search_contents_by_grep ───────────────────────────────────────
     let r = bench_tool(
-        "Grep",
-        find_tool("Grep"),
+        "search_contents_by_grep",
+        find_tool(cersei::tools::tool_names::GREP),
         serde_json::json!({
             "pattern": "func_",
             "path": tmp.path().display().to_string(),
@@ -217,11 +228,11 @@ async fn main() -> anyhow::Result<()> {
     r.print();
     results.push(r);
 
-    // ── 6. Bash ──────────────────────────────────────────────────────────
+    // ── 6. bash ──────────────────────────────────────────────────────────
     let r = bench_tool(
-        "Bash",
-        find_tool("Bash"),
-        serde_json::json!({ "command": "echo hello && ls -la" }),
+        "bash",
+        find_tool(cersei::tools::tool_names::BASH),
+        serde_json::json!({ "command": "echo hello" }),
         &ctx,
         ITERATIONS,
     )
@@ -298,9 +309,9 @@ async fn main() -> anyhow::Result<()> {
                 r.print();
 
                 // Compare Cersei tool dispatch vs External CLI startup
-                let cersei_avg = results[0].avg(); // File Read
+                let cersei_avg = results[0].avg(); // read_file
                 let cli_avg = r.avg();
-                println!("\n  \x1b[36mCersei Read vs Claude startup:\x1b[0m");
+                println!("\n  \x1b[36mCersei read_file vs Claude startup:\x1b[0m");
                 println!("    Cersei:  {:.3}ms", cersei_avg.as_secs_f64() * 1000.0);
                 println!("    Claude:  {:.3}ms", cli_avg.as_secs_f64() * 1000.0);
                 if cli_avg > cersei_avg && cersei_avg.as_nanos() > 0 {
@@ -333,13 +344,13 @@ async fn main() -> anyhow::Result<()> {
         let std_write = start.elapsed() / iters;
 
         println!(
-            "  std::fs::read  {:.3}ms  vs  Cersei Read  {:.3}ms  (overhead: {:.3}ms)",
+            "  std::fs::read  {:.3}ms  vs  Cersei read_file  {:.3}ms  (overhead: {:.3}ms)",
             std_read.as_secs_f64() * 1000.0,
             results[0].avg().as_secs_f64() * 1000.0,
             results[0].avg().saturating_sub(std_read).as_secs_f64() * 1000.0,
         );
         println!(
-            "  std::fs::write {:.3}ms  vs  Cersei Write {:.3}ms  (overhead: {:.3}ms)",
+            "  std::fs::write {:.3}ms  vs  Cersei create_file {:.3}ms  (overhead: {:.3}ms)",
             std_write.as_secs_f64() * 1000.0,
             results[1].avg().as_secs_f64() * 1000.0,
             results[1].avg().saturating_sub(std_write).as_secs_f64() * 1000.0,

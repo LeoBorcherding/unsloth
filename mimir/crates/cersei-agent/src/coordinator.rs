@@ -1,8 +1,7 @@
 //! Coordinator mode: multi-agent orchestration.
 //!
 //! When active, the agent acts as a coordinator that spawns parallel worker
-//! agents using the Agent tool. Workers have restricted tool access (no Agent,
-//! SendMessage, TaskStop) to prevent uncontrolled recursion.
+//! agents using the `agent` tool. Workers have restricted tool access.
 
 use cersei_tools::Tool;
 
@@ -19,12 +18,10 @@ pub enum AgentMode {
 
 /// Tools restricted to coordinator mode only (workers can't use these).
 pub const COORDINATOR_ONLY_TOOLS: &[&str] = &[
-    "Agent",
-    "SendMessage",
-    "TaskStop",
-    "TeamCreate",
-    "TeamDelete",
-    "SyntheticOutput",
+    "agent",
+    cersei_tools::tool_names::SEND_MESSAGE,
+    cersei_tools::tool_names::TASK_STOP,
+    cersei_tools::tool_names::SYNTHETIC_OUTPUT,
 ];
 
 /// Check if coordinator mode is active via environment variable.
@@ -52,10 +49,10 @@ pub fn coordinator_system_prompt() -> &'static str {
     "## Coordinator Mode\n\n\
     You are operating as an orchestrator. Your role is to:\n\
     1. Break complex tasks into independent sub-tasks\n\
-    2. Spawn parallel worker agents using the Agent tool\n\
+    2. Spawn parallel worker agents using the agent tool\n\
     3. Each worker prompt must be fully self-contained\n\
     4. Synthesize findings from all workers before responding\n\
-    5. Use TaskCreate/TaskUpdate to track parallel work\n\n\
+    5. Use create_task/update_task to track parallel work\n\n\
     Workers cannot spawn their own sub-agents. They have access to \
     filesystem, shell, and web tools only."
 }
@@ -64,7 +61,7 @@ pub fn coordinator_system_prompt() -> &'static str {
 pub fn coordinator_context(tools: &[Box<dyn Tool>]) -> String {
     let tool_list: Vec<String> = tools
         .iter()
-        .filter(|t| !["Agent", "SyntheticOutput"].contains(&t.name()))
+        .filter(|t| !["agent", cersei_tools::tool_names::SYNTHETIC_OUTPUT].contains(&t.name()))
         .map(|t| format!("- {}: {}", t.name(), t.description()))
         .collect();
 
@@ -109,7 +106,7 @@ mod tests {
         let tools = cersei_tools::all();
         let ctx = coordinator_context(&tools);
         assert!(ctx.contains("Available tools"));
-        assert!(ctx.contains("Read"));
-        assert!(ctx.contains("Bash"));
+        assert!(ctx.contains(cersei_tools::tool_names::READ));
+        assert!(ctx.contains(cersei_tools::tool_names::BASH));
     }
 }

@@ -149,7 +149,7 @@ fn generic_line_cap(lines: &[&str]) -> String {
     let tail = lines[total_lines.saturating_sub(MAX_TAIL_LINES)..].join("\n");
     let omitted = total_lines - MAX_HEAD_LINES - MAX_TAIL_LINES;
     format!(
-        "{head}\n\n[... {omitted} lines omitted ({total_lines} total). Use Read with a narrower line range for omitted source ...]\n\n{tail}"
+        "{head}\n\n[... {omitted} lines omitted ({total_lines} total). Use read_file with a narrower line range for omitted source ...]\n\n{tail}"
     )
 }
 
@@ -246,7 +246,7 @@ mod tests {
         assert!(
             capped
                 .content
-                .contains("Use Read with a narrower line range")
+                .contains("Use read_file with a narrower line range")
         );
         assert!(capped.content.contains("pub fn provider"));
         assert!(!capped.content.contains("open_symbol compacted"));

@@ -145,14 +145,14 @@ pub fn analyze_file(path: &Path, source: &str) -> Option<FileIntel> {
 }
 
 fn push_named_symbol(node: Node<'_>, bytes: &[u8], kind: SymbolKind, symbols: &mut Vec<Symbol>) {
-    if let Some(name) = node.child_by_field_name("name") {
-        if let Ok(name) = name.utf8_text(bytes) {
-            symbols.push(Symbol {
-                name: name.to_string(),
-                kind,
-                line: node.start_position().row + 1,
-            });
-        }
+    if let Some(name) = node.child_by_field_name("name")
+        && let Ok(name) = name.utf8_text(bytes)
+    {
+        symbols.push(Symbol {
+            name: name.to_string(),
+            kind,
+            line: node.start_position().row + 1,
+        });
     }
 }
 

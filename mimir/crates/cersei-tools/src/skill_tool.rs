@@ -1,11 +1,9 @@
-//! Skill tool: load and execute skill prompt templates.
-//! Supports:
-//! - `skill="list"` — list all available skills
-//! - `skill="<name>" args="<arguments>"` — load and expand a skill
+//! Skill tool: list and read skill documentation.
 
 use super::*;
 use crate::skills::discovery;
 use serde::Deserialize;
+use std::path::{Component, Path, PathBuf};
 
 pub struct SkillTool {
     /// Project root for skill discovery.
@@ -55,11 +53,11 @@ impl Tool for SkillTool {
     }
 
     fn description(&self) -> &str {
-        "Load and execute a skill (prompt template). Use skill='list' to see available skills."
+        "List available skills or read a specific skill document before applying that skill. This does not execute or expand skill templates."
     }
 
     fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::None
+        PermissionLevel::ReadOnly
     }
     fn category(&self) -> ToolCategory {
         ToolCategory::Custom
@@ -69,24 +67,42 @@ impl Tool for SkillTool {
         serde_json::json!({
             "type": "object",
             "properties": {
-                "skill": {
+                "name": {
                     "type": "string",
-                    "description": "Skill name, or 'list' to show available skills"
+                    "description": "Skill name to read."
                 },
-                "args": {
+                "path": {
                     "type": "string",
-                    "description": "Arguments to pass to the skill (replaces $ARGUMENTS)"
+                    "description": "Optional path relative to the named skill directory."
                 }
             },
-            "required": ["skill"]
+            "required": ["name"],
+            "additionalProperties": false
         })
+    }
+
+    fn contract(&self) -> ToolContract {
+        ToolContract {
+            name: self.name().to_string(),
+            summary: "Read the documentation for a named skill.".to_string(),
+            usage: "Call this before applying a requested or relevant skill. name is required. Optional path must be relative to the named skill directory and cannot be absolute or contain parent traversal.".to_string(),
+            schema: self.input_schema(),
+            permission_level: self.permission_level(),
+            mode_scope: self.use_scope(),
+            examples: vec![
+                r#"{"name":"debug"}"#.to_string(),
+                r#"{"name":"aws-deploy","path":"docs/guide.md"}"#.to_string(),
+            ],
+            recovery: "If the skill is missing, use an exact skill name from the active skill instructions. If path is rejected, keep it relative to that skill directory.".to_string(),
+        }
     }
 
     async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
         #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
         struct Input {
-            skill: String,
-            args: Option<String>,
+            name: Option<String>,
+            path: Option<String>,
         }
 
         let input: Input = match serde_json::from_value(input) {
@@ -94,58 +110,142 @@ impl Tool for SkillTool {
             Err(e) => return ToolResult::error(format!("Invalid input: {}", e)),
         };
 
-        // List mode
-        if input.skill == "list" {
-            let project_root = self
-                .project_root
-                .as_deref()
-                .or_else(|| Some(ctx.working_dir.as_path()));
-            let skills = discovery::discover_all(project_root, &self.extra_paths);
-            return ToolResult::success(discovery::format_skill_list(&skills));
-        }
-
-        // Load mode
         let project_root = self
             .project_root
             .as_deref()
             .or_else(|| Some(ctx.working_dir.as_path()));
-        let loaded = discovery::load_skill(&input.skill, project_root, &self.extra_paths);
+        let Some(name) = input.name.as_deref().filter(|name| !name.trim().is_empty()) else {
+            return ToolResult::error("agent_skill_read_doc requires a non-empty name.");
+        };
+
+        let loaded = discovery::load_skill(name, project_root, &self.extra_paths);
 
         match loaded {
             Some(skill) => {
-                let expanded = skill.expand(input.args.as_deref());
+                if let Some(path) = input.path.as_deref().filter(|path| !path.trim().is_empty()) {
+                    return read_skill_path(&skill, path, &ctx.working_dir);
+                }
 
-                // Include metadata in the result
-                let mut meta = serde_json::json!({
+                let meta = serde_json::json!({
                     "skill_name": skill.meta.name,
                     "format": format!("{:?}", skill.meta.format),
                     "bundled": skill.meta.bundled,
+                    "path": skill.meta.path,
+                    "allowed_tools": skill.meta.allowed_tools,
                 });
-                if let Some(tools) = &skill.meta.allowed_tools {
-                    meta["allowed_tools"] = serde_json::json!(tools);
-                }
 
-                ToolResult::success(expanded).with_metadata(meta)
+                ToolResult::success(skill.content).with_metadata(meta)
             }
             None => {
                 // Suggest similar skills
                 let all = discovery::discover_all(project_root, &self.extra_paths);
                 let suggestions: Vec<&str> = all
                     .iter()
-                    .filter(|s| s.name.contains(&input.skill) || input.skill.contains(&s.name))
+                    .filter(|s| s.name.contains(name) || name.contains(&s.name))
                     .map(|s| s.name.as_str())
                     .take(5)
                     .collect();
 
-                let mut msg = format!("Skill '{}' not found.", input.skill);
+                let mut msg = format!("Skill '{name}' not found.");
                 if !suggestions.is_empty() {
                     msg.push_str(&format!("\n\nDid you mean: {}?", suggestions.join(", ")));
                 }
-                msg.push_str("\n\nUse skill='list' to see all available skills.");
+                msg.push_str("\n\nUse the exact skill name from the active skill instructions.");
                 ToolResult::error(msg)
             }
         }
     }
+}
+
+fn read_skill_path(
+    skill: &crate::skills::LoadedSkill,
+    relative_path: &str,
+    working_dir: &Path,
+) -> ToolResult {
+    let Some(root) = skill_root(skill) else {
+        return ToolResult::error(
+            "agent_skill_read_doc path is only available for directory-backed skills.",
+        );
+    };
+    if let Err(error) = validate_relative_skill_path(relative_path) {
+        return ToolResult::error(error);
+    }
+
+    let resolved = root.join(relative_path);
+    let canonical_root = match root.canonicalize() {
+        Ok(path) => path,
+        Err(error) => {
+            return ToolResult::error(crate::path_guidance::path_io_error(
+                "Failed to read skill doc",
+                &error,
+                "path",
+                relative_path,
+                &root,
+                working_dir,
+            ));
+        }
+    };
+    let canonical_target = match resolved.canonicalize() {
+        Ok(path) => path,
+        Err(error) => {
+            return ToolResult::error(crate::path_guidance::path_io_error(
+                "Failed to read skill doc",
+                &error,
+                "path",
+                relative_path,
+                &resolved,
+                working_dir,
+            ));
+        }
+    };
+    if !canonical_target.starts_with(&canonical_root) {
+        return ToolResult::error(
+            "agent_skill_read_doc path must stay inside the named skill directory.",
+        );
+    }
+
+    match std::fs::read_to_string(&canonical_target) {
+        Ok(content) => ToolResult::success(content).with_metadata(serde_json::json!({
+            "skill_name": skill.meta.name,
+            "path": canonical_target.display().to_string(),
+        })),
+        Err(error) => ToolResult::error(crate::path_guidance::path_io_error(
+            "Failed to read skill doc",
+            &error,
+            "path",
+            relative_path,
+            &canonical_target,
+            working_dir,
+        )),
+    }
+}
+
+fn skill_root(skill: &crate::skills::LoadedSkill) -> Option<PathBuf> {
+    if skill.meta.format != crate::skills::SkillFormat::Skills {
+        return None;
+    }
+    let skill_file = skill.meta.path.as_deref()?;
+    Path::new(skill_file).parent().map(Path::to_path_buf)
+}
+
+fn validate_relative_skill_path(path: &str) -> std::result::Result<(), String> {
+    let path = Path::new(path);
+    if path.is_absolute() {
+        return Err(
+            "agent_skill_read_doc path must be relative to the named skill directory.".to_string(),
+        );
+    }
+    if path.components().any(|component| {
+        matches!(
+            component,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        )
+    }) {
+        return Err(
+            "agent_skill_read_doc path cannot contain '..' or root components.".to_string(),
+        );
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -157,15 +257,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_skill_list() {
+    async fn test_skill_requires_name() {
         let tool = SkillTool::new();
-        let r = tool
-            .execute(serde_json::json!({"skill": "list"}), &test_ctx())
-            .await;
-        assert!(!r.is_error);
-        assert!(r.content.contains("Available skills:"));
-        assert!(r.content.contains("simplify"));
-        assert!(r.content.contains("[bundled]"));
+        let r = tool.execute(serde_json::json!({}), &test_ctx()).await;
+        assert!(r.is_error);
+        assert!(r.content.contains("requires a non-empty name"));
     }
 
     #[tokio::test]
@@ -174,15 +270,13 @@ mod tests {
         let r = tool
             .execute(
                 serde_json::json!({
-                    "skill": "debug",
-                    "args": "the login page crashes"
+                    "name": "debug"
                 }),
                 &test_ctx(),
             )
             .await;
         assert!(!r.is_error);
-        assert!(r.content.contains("the login page crashes"));
-        assert!(!r.content.contains("$ARGUMENTS"));
+        assert!(r.content.contains("$ARGUMENTS"));
         assert!(r.metadata.is_some());
         assert_eq!(r.metadata.as_ref().unwrap()["bundled"], true);
     }
@@ -191,20 +285,17 @@ mod tests {
     async fn test_skill_load_by_alias() {
         let tool = SkillTool::new();
         let r = tool
-            .execute(
-                serde_json::json!({"skill": "diagnose", "args": "memory leak"}),
-                &test_ctx(),
-            )
+            .execute(serde_json::json!({"name": "diagnose"}), &test_ctx())
             .await;
         assert!(!r.is_error);
-        assert!(r.content.contains("memory leak"));
+        assert!(r.content.contains("$ARGUMENTS"));
     }
 
     #[tokio::test]
     async fn test_skill_not_found() {
         let tool = SkillTool::new();
         let r = tool
-            .execute(serde_json::json!({"skill": "nonexistent"}), &test_ctx())
+            .execute(serde_json::json!({"name": "nonexistent"}), &test_ctx())
             .await;
         assert!(r.is_error);
         assert!(r.content.contains("not found"));
@@ -227,21 +318,11 @@ mod tests {
             ..test_ctx()
         };
 
-        // List should include it
         let r = tool
-            .execute(serde_json::json!({"skill": "list"}), &ctx)
-            .await;
-        assert!(r.content.contains("my-deploy"));
-
-        // Load and expand
-        let r = tool
-            .execute(
-                serde_json::json!({"skill": "my-deploy", "args": "v2.0"}),
-                &ctx,
-            )
+            .execute(serde_json::json!({"name": "my-deploy"}), &ctx)
             .await;
         assert!(!r.is_error);
-        assert!(r.content.contains("Deploy v2.0 to production"));
+        assert!(r.content.contains("Deploy $ARGUMENTS to production"));
         assert_eq!(r.metadata.as_ref().unwrap()["format"], "Commands");
     }
 
@@ -263,7 +344,7 @@ mod tests {
         };
 
         let r = tool
-            .execute(serde_json::json!({"skill": "aws-deploy"}), &ctx)
+            .execute(serde_json::json!({"name": "aws-deploy"}), &ctx)
             .await;
         assert!(!r.is_error);
         assert!(r.content.contains("CDK"));
@@ -271,18 +352,123 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn skill_path_reads_relative_file_inside_named_skill() {
+        let tmp = tempfile::tempdir().unwrap();
+        let skill_dir = tmp.path().join(".mimir/skills/aws-deploy");
+        std::fs::create_dir_all(skill_dir.join("docs")).unwrap();
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: aws-deploy\ndescription: Deploy to AWS\n---\n\n# AWS Deploy",
+        )
+        .unwrap();
+        std::fs::write(skill_dir.join("docs/guide.md"), "Use CDK.").unwrap();
+
+        let tool = SkillTool::new().with_project_root(tmp.path());
+        let ctx = ToolContext {
+            working_dir: tmp.path().to_path_buf(),
+            ..test_ctx()
+        };
+
+        let r = tool
+            .execute(
+                serde_json::json!({
+                    "name": "aws-deploy",
+                    "path": "docs/guide.md"
+                }),
+                &ctx,
+            )
+            .await;
+
+        assert!(!r.is_error);
+        assert!(r.content.contains("Use CDK"));
+        assert_eq!(r.metadata.as_ref().unwrap()["skill_name"], "aws-deploy");
+    }
+
+    #[tokio::test]
+    async fn skill_path_rejects_absolute_and_parent_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let skill_dir = tmp.path().join(".mimir/skills/aws-deploy");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: aws-deploy\ndescription: Deploy to AWS\n---\n\n# AWS Deploy",
+        )
+        .unwrap();
+
+        let tool = SkillTool::new().with_project_root(tmp.path());
+        let ctx = ToolContext {
+            working_dir: tmp.path().to_path_buf(),
+            ..test_ctx()
+        };
+
+        let absolute = tool
+            .execute(
+                serde_json::json!({
+                    "name": "aws-deploy",
+                    "path": "/etc/passwd"
+                }),
+                &ctx,
+            )
+            .await;
+        assert!(absolute.is_error);
+        assert!(absolute.content.contains("must be relative"));
+
+        let parent = tool
+            .execute(
+                serde_json::json!({
+                    "name": "aws-deploy",
+                    "path": "../outside.md"
+                }),
+                &ctx,
+            )
+            .await;
+        assert!(parent.is_error);
+        assert!(parent.content.contains("cannot contain '..'"));
+    }
+
+    #[tokio::test]
+    async fn skill_path_rejects_symlink_escape() {
+        let tmp = tempfile::tempdir().unwrap();
+        let skill_dir = tmp.path().join(".mimir/skills/aws-deploy");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: aws-deploy\ndescription: Deploy to AWS\n---\n\n# AWS Deploy",
+        )
+        .unwrap();
+        std::fs::write(tmp.path().join("outside.md"), "secret").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(tmp.path().join("outside.md"), skill_dir.join("link.md"))
+            .unwrap();
+
+        #[cfg(unix)]
+        {
+            let tool = SkillTool::new().with_project_root(tmp.path());
+            let ctx = ToolContext {
+                working_dir: tmp.path().to_path_buf(),
+                ..test_ctx()
+            };
+
+            let r = tool
+                .execute(
+                    serde_json::json!({
+                        "name": "aws-deploy",
+                        "path": "link.md"
+                    }),
+                    &ctx,
+                )
+                .await;
+            assert!(r.is_error);
+            assert!(r.content.contains("inside the named skill directory"));
+        }
+    }
+
+    #[tokio::test]
     async fn test_real_user_skills() {
-        // Test discovery with any actual ~/.mimir/commands/ skills.
+        // Try loading "design" if it exists in the user's Mimir commands.
         let tool = SkillTool::new();
         let r = tool
-            .execute(serde_json::json!({"skill": "list"}), &test_ctx())
-            .await;
-        // Should at least have bundled skills
-        assert!(r.content.contains("simplify"));
-
-        // Try loading "design" if it exists in the user's Mimir commands.
-        let r = tool
-            .execute(serde_json::json!({"skill": "design"}), &test_ctx())
+            .execute(serde_json::json!({"name": "design"}), &test_ctx())
             .await;
         if !r.is_error {
             println!("Loaded real user skill 'design': {} chars", r.content.len());

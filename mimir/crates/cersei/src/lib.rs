@@ -27,12 +27,12 @@ pub use cersei_agent::events::{
     ContextCompactionStrategy, SessionEvent, WarningState,
 };
 pub use cersei_agent::reporters;
-pub use cersei_agent::system_prompt;
 pub use cersei_agent::{
     AcceptedPlanContext, Agent, AgentBuilder, AgentOutput, LineRange,
     ParseLineRangeError, PlanRunIntent, Reporter, RunInput, RunReference, RunReferenceKind,
     SessionMode, ToolCallRecord,
 };
+pub use cersei_agent::{contract, plan_mode};
 pub use cersei_hooks as hooks;
 pub use cersei_mcp as mcp;
 pub use cersei_memory as memory;

@@ -1,5 +1,6 @@
 //! Gemini stream parsing helpers.
 
+use crate::tool_names::ProviderToolNameMapper;
 use cersei_types::{StopReason, StreamEvent, Usage};
 use futures::StreamExt;
 use tokio::sync::mpsc;
@@ -172,6 +173,7 @@ async fn handle_part(
             .and_then(|value| value.as_str())
             .unwrap_or("")
             .to_string();
+        let name = ProviderToolNameMapper::to_original_name(&name);
         let args = function_call
             .get("args")
             .cloned()
@@ -229,5 +231,39 @@ fn gemini_provider_data(
         serde_json::Value::Null
     } else {
         serde_json::json!({ "gemini": gemini_data })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn function_call_names_decode_from_provider_safe_names() {
+        let (tx, mut rx) = mpsc::channel(8);
+        let mut state = GeminiStreamState::default();
+        let provider_name = ProviderToolNameMapper::to_provider_name("Search-Files.v2");
+
+        handle_part(
+            &tx,
+            &serde_json::json!({
+                "functionCall": {
+                    "name": provider_name,
+                    "args": {"query": "needle"}
+                }
+            }),
+            &mut state,
+        )
+        .await;
+        drop(tx);
+
+        let event = rx
+            .recv()
+            .await
+            .expect("content block start should be emitted");
+        let StreamEvent::ContentBlockStart { name, .. } = event else {
+            panic!("expected content block start");
+        };
+        assert_eq!(name.as_deref(), Some("Search-Files.v2"));
     }
 }

@@ -1,27 +1,29 @@
 use cersei::prelude::Message;
-use cersei::tools::todo_write::{TodoItem, TodoStatus};
+use cersei::tools::status_update::{StatusItem, StatusItemStatus};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct TodoState {
-    items: Vec<TodoItem>,
+pub struct StatusState {
+    items: Vec<StatusItem>,
 }
 
-impl TodoState {
+impl StatusState {
     pub fn new() -> Self {
         Self::default()
     }
 
-    pub fn from_items(items: Vec<TodoItem>) -> Self {
+    pub fn from_items(items: Vec<StatusItem>) -> Self {
         Self { items }
     }
 
     pub fn from_messages(messages: &[Message]) -> Self {
-        Self::from_items(cersei::tools::todo_write::latest_todos_from_messages(
-            messages,
-        ))
+        Self::from_items(
+            cersei::tools::status_update::latest_status_from_messages(messages)
+                .map(|snapshot| snapshot.items)
+                .unwrap_or_default(),
+        )
     }
 
-    pub fn set_items(&mut self, items: Vec<TodoItem>) {
+    pub fn set_items(&mut self, items: Vec<StatusItem>) {
         self.items = items;
     }
 
@@ -29,7 +31,7 @@ impl TodoState {
         self.items.clear();
     }
 
-    pub fn items(&self) -> &[TodoItem] {
+    pub fn items(&self) -> &[StatusItem] {
         &self.items
     }
 
@@ -44,14 +46,14 @@ impl TodoState {
     pub fn completed_count(&self) -> usize {
         self.items
             .iter()
-            .filter(|todo| todo.status == TodoStatus::Completed)
+            .filter(|item| item.status == StatusItemStatus::Completed)
             .count()
     }
 
     pub fn incomplete_count(&self) -> usize {
         self.items
             .iter()
-            .filter(|todo| !todo.status.is_terminal())
+            .filter(|item| !item.status.is_terminal())
             .count()
     }
 
@@ -69,21 +71,20 @@ impl TodoState {
 mod tests {
     use super::*;
 
-    fn todo(content: &str, status: TodoStatus) -> TodoItem {
-        TodoItem {
-            content: content.to_string(),
+    fn item(step: &str, status: StatusItemStatus) -> StatusItem {
+        StatusItem {
+            step: step.to_string(),
             status,
-            active_form: format!("Doing {content}"),
         }
     }
 
     #[test]
     fn counts_completed_and_incomplete_items() {
-        let state = TodoState::from_items(vec![
-            todo("A", TodoStatus::Completed),
-            todo("B", TodoStatus::InProgress),
-            todo("C", TodoStatus::Pending),
-            todo("D", TodoStatus::Cancelled),
+        let state = StatusState::from_items(vec![
+            item("A", StatusItemStatus::Completed),
+            item("B", StatusItemStatus::InProgress),
+            item("C", StatusItemStatus::Pending),
+            item("D", StatusItemStatus::Cancelled),
         ]);
 
         assert_eq!(state.total_count(), 4);
@@ -93,7 +94,7 @@ mod tests {
 
     #[test]
     fn empty_state_has_no_visible_height() {
-        let state = TodoState::new();
+        let state = StatusState::new();
 
         assert_eq!(state.visible_height(6), 0);
     }

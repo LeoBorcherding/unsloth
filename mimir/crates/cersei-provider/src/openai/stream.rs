@@ -1,5 +1,6 @@
 //! OpenAI stream parsing helpers.
 
+use crate::tool_names::ProviderToolNameMapper;
 use cersei_types::{StopReason, StreamEvent, Usage};
 use futures::StreamExt;
 use std::collections::HashMap;
@@ -246,7 +247,7 @@ async fn handle_chunk(
                 entry.id = id.to_string();
             }
             if let Some(name) = tool_call["function"]["name"].as_str() {
-                entry.name = name.to_string();
+                entry.name = ProviderToolNameMapper::to_original_name(name);
             }
             if let Some(args) = tool_call["function"]["arguments"].as_str() {
                 entry.args.push_str(args);
@@ -440,6 +441,7 @@ mod tests {
             &mut state,
         )
         .await;
+        let provider_name = ProviderToolNameMapper::to_provider_name("lookup-weather.v2");
         handle_chunk(
             &tx,
             &serde_json::json!({
@@ -449,7 +451,7 @@ mod tests {
                             "index": 0,
                             "id": "call-1",
                             "function": {
-                                "name": "lookup",
+                                "name": provider_name,
                                 "arguments": "{\"query\""
                             }
                         }]
@@ -491,7 +493,7 @@ mod tests {
         assert!(matches!(
             &blocks[1],
             ContentBlock::ToolCall { id, name, arguments, .. }
-                if id == "call-1" && name == "lookup" && arguments["query"] == "weather"
+                if id == "call-1" && name == "lookup-weather.v2" && arguments["query"] == "weather"
         ));
         assert_eq!(response.stop_reason, StopReason::ToolUse);
     }

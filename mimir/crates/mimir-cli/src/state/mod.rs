@@ -5,7 +5,7 @@ mod overlay_input;
 mod permission;
 mod plan;
 mod stats_state;
-mod todo;
+mod status;
 mod transcript_state;
 mod view_state;
 
@@ -30,7 +30,7 @@ pub use plan::{PlanAction, PlanActionChooser, PlanProtocolState, PlanState};
 pub use prompt::PromptEditor;
 pub(crate) use prompt::{ReferenceToken, SubmittedPrompt};
 pub use stats_state::StatsState;
-pub use todo::TodoState;
+pub use status::StatusState;
 pub use transcript_state::{TranscriptExpansion, TranscriptState};
 pub(crate) use view_state::InputSurface;
 pub use view_state::ViewState;

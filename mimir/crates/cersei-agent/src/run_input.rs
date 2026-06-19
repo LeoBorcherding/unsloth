@@ -72,7 +72,7 @@ const FRESH_SESSION_ACCEPTED_PLAN_PREFIX: &str = concat!(
 const PLAN_REFINEMENT_PREFIX: &str = concat!(
     "[system] The visible user turn is feedback on the current saved plan. ",
     "Revise the plan in place: preserve valid decisions, apply the feedback, ",
-    "and call SubmitPlan with one complete replacement plan."
+    "and call submit_plan with one complete replacement plan."
 );
 
 impl RunInput {

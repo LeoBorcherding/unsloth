@@ -32,7 +32,7 @@ impl Tool for FileEditTool {
     }
 
     fn description(&self) -> &str {
-        "Perform exact string replacements in files."
+        "Perform exact search-and-replace edits in existing files. Use create_file for new files and apply_patch for multi-hunk changes."
     }
     fn permission_level(&self) -> PermissionLevel {
         PermissionLevel::Write
@@ -106,6 +106,18 @@ impl Tool for FileEditTool {
         })
     }
 
+    fn contract(&self) -> ToolContract {
+        crate::explicit_contract(
+            self,
+            "Replace exact text in an existing file.",
+            "Use search_replace for focused edits when you know the exact old_string. old_string must be non-empty and match the file exactly. Set replace_all only when every occurrence should change.",
+            &[
+                r#"{"file_path":"src/lib.rs","old_string":"old_name","new_string":"new_name","replace_all":true}"#,
+            ],
+            "If no match is found, read the relevant lines and retry with exact whitespace. For broad or multi-hunk edits, use apply_patch.",
+        )
+    }
+
     async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
         #[derive(Deserialize)]
         struct Input {
@@ -120,6 +132,14 @@ impl Tool for FileEditTool {
             Ok(i) => i,
             Err(e) => return ToolResult::error(format!("Invalid input: {e}")),
         };
+        if input.old_string.is_empty() {
+            return ToolResult::error("search_replace requires a non-empty old_string");
+        }
+        if input.old_string == input.new_string {
+            return ToolResult::error(
+                "search_replace requires old_string and new_string to be different",
+            );
+        }
 
         let path = crate::permissions::resolve_path(&input.file_path, &ctx.working_dir);
         if !path.exists() {

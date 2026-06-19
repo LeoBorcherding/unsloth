@@ -105,7 +105,7 @@ fn append_codebase_recovery_hint(
     match kind {
         CodebaseToolKind::OpenSymbol => message.push_str(
             "\nHint: copy an exact `open:` handle from find_code or search_text. \
-Do not construct qualified names. Use Read for file/module paths.",
+Do not construct qualified names. Use read_file for file/module paths.",
         ),
         CodebaseToolKind::TraceSymbol => {
             message.push_str("\nRecovery: run find_code");

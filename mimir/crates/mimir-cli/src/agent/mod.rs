@@ -1,7 +1,6 @@
-mod prompt;
 mod provider;
 mod runtime;
-mod tools;
+pub(crate) mod tools;
 
 #[cfg(test)]
 mod tests;
@@ -16,7 +15,6 @@ use cersei::provider::ProviderCapabilities;
 use cersei::tools::permissions::{AllowAll, PermissionPolicy};
 use tokio::sync::mpsc;
 
-use self::prompt::build_system_prompt;
 use self::provider::provider_for_session;
 use self::runtime::{mimir_permission_policy, mimir_runtime_options};
 use self::tools::mimir_toolset;
@@ -32,10 +30,11 @@ pub async fn build_agent(
     let model = connection.model();
     let capabilities = provider.capabilities(model);
     let memory = cersei::memory::JsonlMemory::with_cwd(session.dir.clone(), &session.cwd);
+    let interactive = permission_events.is_some();
     let tool_runtime = cersei::tools::ToolRuntimeState::new();
-    let toolset = mimir_toolset(session);
+    let toolset = mimir_toolset(session, interactive);
     tool_runtime.set_graph_mode(&session.id, toolset.profile.is_graph());
-    let system_prompt = build_system_prompt(model, session, &toolset.tools).await;
+    let guideline_context = cersei::memory::MemoryStack::new(&session.cwd).build_context();
     let runtime_options = mimir_runtime_options(session);
     let available_tools = toolset.active_names.clone();
 
@@ -43,7 +42,7 @@ pub async fn build_agent(
         .provider_boxed(provider)
         .model(model)
         .tools(toolset.tools)
-        .system_prompt(system_prompt)
+        .system_prompt(guideline_context)
         .permission_policy_arc(permission_policy_for_session(session, permission_events))
         .working_dir(session.cwd.clone())
         .memory(memory)

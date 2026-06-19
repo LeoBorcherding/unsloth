@@ -65,13 +65,11 @@ async fn main() -> anyhow::Result<()> {
                 input_tokens,
                 output_tokens,
                 ..
-            }) => {
-                if cumulative_cost > 0.0 {
-                    eprintln!(
-                        "\x1b[2m  cost: ${:.4} | {}in/{}out tokens\x1b[0m",
-                        cumulative_cost, input_tokens, output_tokens
-                    );
-                }
+            }) if cumulative_cost > 0.0 => {
+                eprintln!(
+                    "\x1b[2m  cost: ${:.4} | {}in/{}out tokens\x1b[0m",
+                    cumulative_cost, input_tokens, output_tokens
+                );
             }
             SessionEvent::Context(ContextEvent::TokenWarning { pct_used, .. }) => {
                 eprintln!("\x1b[31m⚠ Context {:.0}% full\x1b[0m", pct_used * 100.0);

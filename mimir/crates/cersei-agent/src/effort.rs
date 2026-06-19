@@ -5,12 +5,13 @@ use std::convert::Infallible;
 use std::str::FromStr;
 
 /// Effort level controlling thinking depth and quality.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum EffortLevel {
     /// Minimal thinking, fast responses.
     Low,
     /// Moderate thinking (default).
+    #[default]
     Medium,
     /// Deep thinking for complex tasks.
     High,
@@ -37,12 +38,6 @@ impl EffortLevel {
             Self::High => None,
             Self::Max => Some(1.0),
         }
-    }
-}
-
-impl Default for EffortLevel {
-    fn default() -> Self {
-        Self::Medium
     }
 }
 

@@ -1,4 +1,4 @@
-//! Grep tool: search file contents with regex.
+//! `search_contents_by_grep` tool: search file contents with regex.
 
 use crate::tool_primitives::search as psearch;
 use crate::{
@@ -59,6 +59,16 @@ impl Tool for GrepTool {
         })
     }
 
+    fn contract(&self) -> crate::ToolContract {
+        crate::explicit_contract(
+            self,
+            "Search file contents with a regex.",
+            "Use search_contents_by_grep in default mode for exact strings, error messages, config keys, and other literal or regex text searches. Prefer search_code when you need semantic code discovery.",
+            &[r#"{"pattern":"render_agent_contract","path":"crates","glob":"*.rs"}"#],
+            "If there are no matches, check escaping/case or broaden the path. If results are noisy, add a path or glob filter and then read exact returned files.",
+        )
+    }
+
     async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
         #[derive(Deserialize)]
         struct Input {
@@ -98,7 +108,7 @@ impl Tool for GrepTool {
                 if matches.is_empty() {
                     ToolResult::success("No matches found.")
                     .with_model_guidance(format!(
-                        "Searched for pattern `{}` in `{}`. Try a broader regex or use Glob to locate candidate files, then copy returned paths exactly.",
+                        "Searched for pattern `{}` in `{}`. Try a broader regex or use search_paths_by_glob to locate candidate files, then copy returned paths exactly.",
                         input.pattern,
                         search_path.display()
                     ))

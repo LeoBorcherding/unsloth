@@ -1,4 +1,4 @@
-//! NotebookEdit tool: edit Jupyter/IPython notebook cells.
+//! `edit_notebook` tool: edit Jupyter/IPython notebook cells.
 
 use super::*;
 use serde::Deserialize;
@@ -58,6 +58,18 @@ impl Tool for NotebookEditTool {
             },
             "required": ["file_path", "cell_index", "new_source"]
         })
+    }
+
+    fn contract(&self) -> ToolContract {
+        crate::explicit_contract(
+            self,
+            "Edit one Jupyter notebook cell.",
+            "Use edit_notebook only for .ipynb files when you know the zero-based cell_index. Provide the full new_source for that cell and optionally change cell_type to code or markdown.",
+            &[
+                r#"{"file_path":"notebooks/demo.ipynb","cell_index":2,"new_source":"print(\"ok\")","cell_type":"code"}"#,
+            ],
+            "If the cell index is out of range, inspect the notebook structure first. If JSON parsing fails, repair the notebook outside this tool or use file tools with care.",
+        )
     }
 
     async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {

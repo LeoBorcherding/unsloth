@@ -125,7 +125,7 @@ pub enum ToolDisplayKind {
     FileChange,
     FileContentSearch,
     FilePathSearch,
-    Todo,
+    Status,
     Plan,
     UserRequest,
     Web,

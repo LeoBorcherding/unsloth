@@ -96,8 +96,8 @@ mod tests {
             )
             .await;
         assert!(!result.is_error);
-        assert!(result.content.contains("Read"));
-        assert!(result.content.contains("Write"));
+        assert!(result.content.contains(crate::tool_names::READ));
+        assert!(result.content.contains(crate::tool_names::WRITE));
     }
 
     #[tokio::test]

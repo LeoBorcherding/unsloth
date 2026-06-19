@@ -143,7 +143,7 @@ impl Provider for SimulatedClaude {
                         .await;
                     let _ = tx.send(StreamEvent::ContentBlockStop { index: 1 }).await;
 
-                    // Tool use: Glob
+                    // Tool use: search_paths_by_glob
                     let _ = tx
                         .send(StreamEvent::ContentBlockStart {
                             index: 2,
@@ -169,6 +169,7 @@ impl Provider for SimulatedClaude {
                             usage: Some(Usage {
                                 input_tokens: base_input - cache_read,
                                 output_tokens,
+                                reasoning_tokens: 0,
                                 total_tokens: base_input + output_tokens,
                                 cost_usd: Some(cost),
                                 provider_usage: serde_json::json!({
@@ -223,6 +224,7 @@ impl Provider for SimulatedClaude {
                             usage: Some(Usage {
                                 input_tokens: base_input - cache_read,
                                 output_tokens,
+                                reasoning_tokens: 0,
                                 total_tokens: base_input + output_tokens,
                                 cost_usd: Some(cost),
                                 provider_usage: serde_json::json!({
@@ -284,6 +286,7 @@ impl Provider for SimulatedClaude {
                             usage: Some(Usage {
                                 input_tokens: base_input - cache_read,
                                 output_tokens,
+                                reasoning_tokens: 0,
                                 total_tokens: base_input + output_tokens,
                                 cost_usd: Some(cost),
                                 provider_usage: serde_json::json!({

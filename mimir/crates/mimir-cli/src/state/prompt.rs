@@ -225,6 +225,12 @@ impl PromptEditor {
         self.reference_bindings.clear();
     }
 
+    pub fn replace_text(&mut self, text: &str) {
+        self.set_text(text);
+        self.history_index = None;
+        self.draft_before_history = None;
+    }
+
     pub fn insert_str(&mut self, text: &str) {
         self.leave_history_browse();
         self.textarea.insert_str(text);

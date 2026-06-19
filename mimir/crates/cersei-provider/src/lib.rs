@@ -9,6 +9,7 @@ pub mod openai;
 pub mod registry;
 pub mod router;
 mod stream;
+mod tool_names;
 
 use async_trait::async_trait;
 use cersei_types::*;

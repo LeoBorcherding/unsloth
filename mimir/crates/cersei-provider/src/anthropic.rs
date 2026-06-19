@@ -1,5 +1,6 @@
 //! Anthropic provider: Claude API client with streaming SSE support.
 
+use crate::tool_names::ProviderToolNameMapper;
 use crate::*;
 use cersei_types::*;
 use futures::StreamExt;
@@ -117,7 +118,7 @@ impl Provider for Anthropic {
                 .iter()
                 .map(|t| {
                     serde_json::json!({
-                        "name": t.name,
+                        "name": ProviderToolNameMapper::to_provider_name(&t.name),
                         "description": t.description,
                         "input_schema": t.input_schema,
                     })
@@ -274,7 +275,7 @@ fn anthropic_content_block(block: &ContentBlock) -> Option<serde_json::Value> {
         } => Some(serde_json::json!({
             "type": "tool_use",
             "id": id,
-            "name": name,
+            "name": ProviderToolNameMapper::to_provider_name(name),
             "input": arguments,
         })),
         ContentBlock::Thinking {
@@ -354,7 +355,9 @@ fn parse_sse_event(raw: &str) -> Option<StreamEvent> {
                 index,
                 block_type,
                 id: content_block["id"].as_str().map(String::from),
-                name: content_block["name"].as_str().map(String::from),
+                name: content_block["name"]
+                    .as_str()
+                    .map(ProviderToolNameMapper::to_original_name),
                 provider_data,
             })
         }
@@ -520,5 +523,19 @@ data: {"index":0,"content_block":{"type":"redacted_thinking","data":"encrypted-p
 
         assert_eq!(block_type, "redacted_thinking");
         assert_eq!(provider_data["data"], "encrypted-payload");
+    }
+
+    #[test]
+    fn tool_use_start_decodes_provider_safe_name() {
+        let provider_name = ProviderToolNameMapper::to_provider_name("Search-Files.v2");
+        let event = parse_sse_event(&format!(
+            "event: content_block_start\ndata: {{\"index\":0,\"content_block\":{{\"type\":\"tool_use\",\"id\":\"tool-1\",\"name\":\"{provider_name}\"}}}}"
+        ))
+        .expect("event parses");
+
+        let StreamEvent::ContentBlockStart { name, .. } = event else {
+            panic!("expected content block start");
+        };
+        assert_eq!(name.as_deref(), Some("Search-Files.v2"));
     }
 }

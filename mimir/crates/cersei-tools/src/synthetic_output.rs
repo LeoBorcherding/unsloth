@@ -1,4 +1,4 @@
-//! SyntheticOutput tool: return structured JSON data for headless coordinator sessions.
+//! `synthetic_output` tool: return structured JSON data for headless coordinator sessions.
 
 use super::*;
 

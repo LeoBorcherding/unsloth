@@ -43,7 +43,7 @@ fn formats_search_graph_response_for_models() {
             .contains("1.\nname: execute_exa_search\nkind: Function\nfile: crates/cersei-tools/src/exa_search.rs:198-271")
     );
     assert!(result.content.contains(
-        "read: Read file_path=\"crates/cersei-tools/src/exa_search.rs\" offset=197 limit=74"
+        "read: read_file file_path=\"crates/cersei-tools/src/exa_search.rs\" offset=197 limit=74"
     ));
     assert!(
         result.content.contains(
@@ -194,7 +194,7 @@ fn formats_search_code_response_for_models() {
         "1.\nname: search_request\nkind: Function\nfile: crates/cersei-tools/src/codebase_memory.rs:846-879"
     ));
     assert!(result.content.contains(
-        "read: Read file_path=\"crates/cersei-tools/src/codebase_memory.rs\" offset=858 limit=1"
+        "read: read_file file_path=\"crates/cersei-tools/src/codebase_memory.rs\" offset=858 limit=1"
     ));
     assert!(
         result

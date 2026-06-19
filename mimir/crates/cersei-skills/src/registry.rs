@@ -20,7 +20,7 @@ pub enum RegistrySource {
     Project,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct SkillRegistry {
     /// name → (skill, source). Only the winning copy is stored (project beats
     /// global on name collision).
@@ -28,15 +28,6 @@ pub struct SkillRegistry {
     /// Parse failures, tuple of (path, error string). Kept around for
     /// reporting; loader never bails on a single bad skill.
     errors: Vec<(PathBuf, String)>,
-}
-
-impl Default for SkillRegistry {
-    fn default() -> Self {
-        Self {
-            skills: BTreeMap::new(),
-            errors: Vec::new(),
-        }
-    }
 }
 
 impl SkillRegistry {

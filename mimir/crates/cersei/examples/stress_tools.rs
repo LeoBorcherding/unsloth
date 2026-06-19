@@ -126,9 +126,12 @@ async fn run() {
     println!("  2. Filesystem Tools");
     println!("  ───────────────────");
     {
-        // Write a file
+        // Create a file
         let tools = cersei::tools::filesystem();
-        let write_tool = tools.iter().find(|t| t.name() == "Write").unwrap();
+        let write_tool = tools
+            .iter()
+            .find(|t| t.name() == cersei::tools::tool_names::WRITE)
+            .unwrap();
         let r = write_tool
             .execute(
                 serde_json::json!({
@@ -138,10 +141,13 @@ async fn run() {
                 &ctx,
             )
             .await;
-        check!("Write creates file", !r.is_error);
+        check!("create_file creates file", !r.is_error);
 
         // Read it back
-        let read_tool = tools.iter().find(|t| t.name() == "Read").unwrap();
+        let read_tool = tools
+            .iter()
+            .find(|t| t.name() == cersei::tools::tool_names::READ)
+            .unwrap();
         let r = read_tool
             .execute(
                 serde_json::json!({
@@ -151,12 +157,15 @@ async fn run() {
             )
             .await;
         check!(
-            "Read returns content",
+            "read_file returns content",
             r.content.contains("Hello, Phase 2!")
         );
 
-        // Edit it
-        let edit_tool = tools.iter().find(|t| t.name() == "Edit").unwrap();
+        // Search/replace it
+        let edit_tool = tools
+            .iter()
+            .find(|t| t.name() == cersei::tools::tool_names::EDIT)
+            .unwrap();
         let r = edit_tool
             .execute(
                 serde_json::json!({
@@ -167,7 +176,7 @@ async fn run() {
                 &ctx,
             )
             .await;
-        check!("Edit replaces string", !r.is_error);
+        check!("search_replace replaces string", !r.is_error);
 
         // Verify edit
         let r = read_tool
@@ -178,9 +187,9 @@ async fn run() {
                 &ctx,
             )
             .await;
-        check!("Edit persisted", r.content.contains("Cersei"));
+        check!("search_replace persisted", r.content.contains("Cersei"));
 
-        // Glob
+        // search_paths_by_glob
         for i in 0..5 {
             std::fs::write(
                 tmp.path().join(format!("mod_{i}.rs")),
@@ -188,7 +197,10 @@ async fn run() {
             )
             .unwrap();
         }
-        let glob_tool = tools.iter().find(|t| t.name() == "Glob").unwrap();
+        let glob_tool = tools
+            .iter()
+            .find(|t| t.name() == cersei::tools::tool_names::GLOB)
+            .unwrap();
         let r = glob_tool
             .execute(
                 serde_json::json!({
@@ -198,10 +210,16 @@ async fn run() {
                 &ctx,
             )
             .await;
-        check!("Glob finds .rs files", r.content.contains("mod_0.rs"));
+        check!(
+            "search_paths_by_glob finds .rs files",
+            r.content.contains("mod_0.rs")
+        );
 
-        // Grep
-        let grep_tool = tools.iter().find(|t| t.name() == "Grep").unwrap();
+        // search_contents_by_grep
+        let grep_tool = tools
+            .iter()
+            .find(|t| t.name() == cersei::tools::tool_names::GREP)
+            .unwrap();
         let r = grep_tool
             .execute(
                 serde_json::json!({
@@ -211,15 +229,21 @@ async fn run() {
                 &ctx,
             )
             .await;
-        check!("Grep finds pattern", r.content.contains("fn f"));
+        check!(
+            "search_contents_by_grep finds pattern",
+            r.content.contains("fn f")
+        );
 
-        // NotebookEdit
+        // edit_notebook
         let nb_path = tmp.path().join("test.ipynb");
         std::fs::write(&nb_path, serde_json::json!({
             "nbformat": 4, "nbformat_minor": 5, "metadata": {},
             "cells": [{"cell_type": "code", "source": ["x = 1\n"], "outputs": [], "metadata": {}}]
         }).to_string()).unwrap();
-        let nb_tool = tools.iter().find(|t| t.name() == "NotebookEdit").unwrap();
+        let nb_tool = tools
+            .iter()
+            .find(|t| t.name() == cersei::tools::tool_names::NOTEBOOK_EDIT)
+            .unwrap();
         let r = nb_tool
             .execute(
                 serde_json::json!({
@@ -230,7 +254,7 @@ async fn run() {
                 &ctx,
             )
             .await;
-        check!("NotebookEdit updates cell", !r.is_error);
+        check!("edit_notebook updates cell", !r.is_error);
         println!();
     }
 
@@ -239,16 +263,19 @@ async fn run() {
     println!("  ──────────────");
     {
         let tools = cersei::tools::shell();
-        let bash = tools.iter().find(|t| t.name() == "Bash").unwrap();
+        let bash = tools
+            .iter()
+            .find(|t| t.name() == cersei::tools::tool_names::BASH)
+            .unwrap();
         let r = bash
             .execute(serde_json::json!({"command": "echo 'Phase2 OK'"}), &ctx)
             .await;
-        check!("Bash executes", r.content.contains("Phase2 OK"));
+        check!("bash executes", r.content.contains("Phase2 OK"));
 
         let r = bash
             .execute(serde_json::json!({"command": "false"}), &ctx)
             .await;
-        check!("Bash reports errors", r.is_error);
+        check!("bash reports errors", r.is_error);
         println!();
     }
 
@@ -269,21 +296,24 @@ async fn run() {
             !ctx.tool_runtime.is_plan_mode(&ctx.session_id)
         );
 
-        let todo = cersei_tools::todo_write::TodoWriteTool;
-        let r = todo
+        let status = cersei_tools::status_update::StatusUpdateTool;
+        let r = status
             .execute(
                 serde_json::json!({
-                    "todos": [
-                        {"content": "Task A", "status": "in_progress", "activeForm": "Doing A"},
-                        {"content": "Task B", "status": "pending", "activeForm": "Doing B"},
+                    "items": [
+                        {"step": "Task A", "status": "in_progress"},
+                        {"step": "Task B", "status": "pending"},
                     ]
                 }),
                 &ctx,
             )
             .await;
-        check!("TodoWrite creates items", r.content.contains("2 items"));
-        let todos = cersei_tools::todo_write::get_todos(&ctx.tool_runtime, "phase2-test");
-        check!("Todos persisted in runtime state", todos.len() == 2);
+        check!("update_status creates items", r.content.contains("2 items"));
+        let status = cersei_tools::status_update::get_status(&ctx.tool_runtime, "phase2-test");
+        check!(
+            "Status persisted in runtime state",
+            status.is_some_and(|snapshot| snapshot.items.len() == 2)
+        );
         println!();
     }
 
@@ -358,7 +388,7 @@ async fn run() {
                 &ctx,
             )
             .await;
-        check!("SendMessage delivers", !r.is_error);
+        check!("send_message delivers", !r.is_error);
         let msgs = cersei_tools::send_message::peek_inbox(&ctx.tool_runtime, "worker-1");
         check!(
             "Inbox has message",
@@ -395,14 +425,44 @@ async fn run() {
                 &ctx,
             )
             .await;
-        check!("SyntheticOutput returns JSON", r.content.contains("42"));
-        check!("SyntheticOutput has metadata", r.metadata.is_some());
+        check!("synthetic_output returns JSON", r.content.contains("42"));
+        check!("synthetic_output has metadata", r.metadata.is_some());
 
-        let ask = cersei_tools::ask_user::AskUserQuestionTool;
-        let r = ask
-            .execute(serde_json::json!({"question": "Continue?"}), &ctx)
-            .await;
-        check!("AskUser returns question", r.content.contains("Continue?"));
+        let ask_ctx = ctx.clone();
+        let ask_runtime = ask_ctx.tool_runtime.clone();
+        let ask_session = ask_ctx.session_id.clone();
+        let ask_task = tokio::spawn(async move {
+            cersei_tools::ask_user::AskUserQuestionTool
+                .execute(
+                    serde_json::json!({
+                        "questions": [{
+                            "id": "continue",
+                            "prompt": "Continue?",
+                            "options": [
+                                {"label": "Yes", "description": "Proceed with the next check."},
+                                {"label": "No", "description": "Stop after this check."}
+                            ]
+                        }]
+                    }),
+                    &ask_ctx,
+                )
+                .await
+        });
+        let mut answered = false;
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+            if ask_runtime.answer_ask_user(&ask_session, "Yes") {
+                answered = true;
+                break;
+            }
+        }
+        check!("ask_user accepts runtime answer", answered);
+        if answered {
+            let r = ask_task.await.unwrap();
+            check!("ask_user returns reply", r.content.contains("Yes"));
+        } else {
+            ask_task.abort();
+        }
         println!();
     }
 
@@ -412,21 +472,21 @@ async fn run() {
     {
         let wf = cersei_tools::web_fetch::WebFetchTool;
         check!(
-            "WebFetch has url in schema",
+            "fetch_url has url in schema",
             wf.input_schema()["properties"]["url"].is_object()
         );
         check!(
-            "WebFetch is ReadOnly",
+            "fetch_url is ReadOnly",
             wf.permission_level() == PermissionLevel::ReadOnly
         );
 
         let ws = cersei_tools::web_search::WebSearchTool;
         check!(
-            "WebSearch has query in schema",
+            "search_web has query in schema",
             ws.input_schema()["properties"]["query"].is_object()
         );
         check!(
-            "WebSearch is ReadOnly",
+            "search_web is ReadOnly",
             ws.permission_level() == PermissionLevel::ReadOnly
         );
         println!();
@@ -443,13 +503,17 @@ async fn run() {
             .await;
         check!(
             "ToolSearch finds file tools",
-            r.content.contains("Read") && r.content.contains("Write")
+            r.content.contains(cersei::tools::tool_names::READ)
+                && r.content.contains(cersei::tools::tool_names::WRITE)
         );
 
         let r = search
             .execute(serde_json::json!({"query": "bash"}), &ctx)
             .await;
-        check!("ToolSearch finds Bash", r.content.contains("Bash"));
+        check!(
+            "ToolSearch finds bash",
+            r.content.contains(cersei::tools::tool_names::BASH)
+        );
 
         let r = search
             .execute(serde_json::json!({"query": "cron"}), &ctx)
@@ -471,7 +535,10 @@ async fn run() {
     println!("  ─────────────────────────────────────");
     {
         let tools = cersei::tools::filesystem();
-        let read = tools.iter().find(|t| t.name() == "Read").unwrap();
+        let read = tools
+            .iter()
+            .find(|t| t.name() == cersei::tools::tool_names::READ)
+            .unwrap();
 
         // Create test file
         let test_file = tmp.path().join("perf_test.txt");
@@ -488,11 +555,14 @@ async fn run() {
         }
         let avg_us = start.elapsed().as_micros() / u128::from(iters);
         check!(
-            &format!("Read avg {avg_us}μs (< 500μs target)"),
+            &format!("read_file avg {avg_us}μs (< 500μs target)"),
             avg_us < 500
         );
 
-        let edit = tools.iter().find(|t| t.name() == "Edit").unwrap();
+        let edit = tools
+            .iter()
+            .find(|t| t.name() == cersei::tools::tool_names::EDIT)
+            .unwrap();
         let start = std::time::Instant::now();
         for _ in 0..iters {
             std::fs::write(&test_file, "Hello, world!\nLine 2\n").unwrap();
@@ -508,11 +578,14 @@ async fn run() {
         }
         let avg_us = start.elapsed().as_micros() / u128::from(iters);
         check!(
-            &format!("Edit avg {avg_us}μs (< 500μs target)"),
+            &format!("search_replace avg {avg_us}μs (< 500μs target)"),
             avg_us < 500
         );
 
-        let glob_tool = tools.iter().find(|t| t.name() == "Glob").unwrap();
+        let glob_tool = tools
+            .iter()
+            .find(|t| t.name() == cersei::tools::tool_names::GLOB)
+            .unwrap();
         let start = std::time::Instant::now();
         for _ in 0..iters {
             glob_tool
@@ -527,7 +600,7 @@ async fn run() {
         }
         let avg_us = start.elapsed().as_micros() / u128::from(iters);
         check!(
-            &format!("Glob avg {avg_us}μs (< 500μs target)"),
+            &format!("search_paths_by_glob avg {avg_us}μs (< 500μs target)"),
             avg_us < 500
         );
         println!();

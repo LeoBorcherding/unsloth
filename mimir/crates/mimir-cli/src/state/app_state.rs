@@ -12,7 +12,7 @@ use super::{
     ToolFinishedUpdate, ToolStartedUpdate, TranscriptExpansion, TranscriptState, ViewState,
     input_mode::InputModeState,
     prompt::{PromptEditor, SubmittedPrompt, TextEdit},
-    todo::TodoState,
+    status::StatusState,
 };
 
 #[derive(Debug)]
@@ -23,7 +23,7 @@ pub struct AppState {
     input: InputModeState,
     pub permissions: PermissionState,
     pub plan: PlanState,
-    pub todos: TodoState,
+    pub status: StatusState,
     pub stats: StatsState,
     pub view: ViewState,
 }
@@ -37,7 +37,7 @@ impl AppState {
             input: InputModeState::new(),
             permissions: PermissionState::new(),
             plan: PlanState::new(),
-            todos: TodoState::new(),
+            status: StatusState::new(),
             stats: StatsState::default(),
             view: ViewState::default(),
         }
@@ -49,8 +49,8 @@ impl AppState {
         state
     }
 
-    pub fn set_todos(&mut self, todos: Vec<cersei::tools::todo_write::TodoItem>) {
-        self.todos.set_items(todos);
+    pub fn set_status_items(&mut self, status: Vec<cersei::tools::status_update::StatusItem>) {
+        self.status.set_items(status);
         self.view.dirty = true;
     }
 
@@ -159,6 +159,14 @@ impl AppState {
         }
     }
 
+    pub(crate) fn clear_active_user_requests(&mut self) -> bool {
+        let cleared = self.transcript.clear_active_user_requests();
+        if cleared {
+            self.clear_input();
+        }
+        cleared
+    }
+
     pub fn begin_context_compaction(&mut self) {
         self.view.begin_context_compaction();
         self.scroll_to_bottom();
@@ -192,7 +200,8 @@ impl AppState {
     }
 
     pub fn cancel_stream(&mut self) {
-        if self.view.is_streaming {
+        let cleared_user_request = self.clear_active_user_requests();
+        if self.view.is_streaming || cleared_user_request {
             self.commit_assistant();
             self.push_system("Operation aborted");
             self.view.finish_stream("Operation aborted");
@@ -203,7 +212,7 @@ impl AppState {
 
     pub fn replace_history(&mut self, messages: &[Message]) {
         self.transcript.replace_history(messages);
-        self.todos = TodoState::from_messages(messages);
+        self.status = StatusState::from_messages(messages);
         self.stats.replace_transcript_counts(
             self.transcript.assistant_turn_count(),
             self.transcript.tool_count(),

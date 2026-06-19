@@ -1,4 +1,4 @@
-//! WebSearch tool: search the web via a configurable search API.
+//! `search_web` tool: search the web via a configurable search API.
 
 use super::*;
 use serde::Deserialize;
@@ -56,6 +56,16 @@ impl Tool for WebSearchTool {
             },
             "required": ["query"]
         })
+    }
+
+    fn contract(&self) -> ToolContract {
+        crate::explicit_contract(
+            self,
+            "Search the web through the configured search API.",
+            "Use search_web when current public information is needed and CERSEI_SEARCH_API_KEY is configured. Keep queries specific and set num_results only as high as needed.",
+            &[r#"{"query":"Rust async cancellation best practices","num_results":5}"#],
+            "If unavailable, the search API key is not configured; explain that limitation or use fetch_url when the user supplied a URL.",
+        )
     }
 
     async fn execute(&self, input: Value, _ctx: &ToolContext) -> ToolResult {

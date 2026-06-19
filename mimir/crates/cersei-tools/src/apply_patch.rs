@@ -1,4 +1,4 @@
-//! ApplyPatch tool: apply unified diff patches to files.
+//! `apply_patch` tool: apply unified diff patches to files.
 
 use super::*;
 use serde::Deserialize;
@@ -81,6 +81,16 @@ impl Tool for ApplyPatchTool {
             },
             "required": ["patch"]
         })
+    }
+
+    fn contract(&self) -> ToolContract {
+        crate::explicit_contract(
+            self,
+            "Apply a unified diff to one or more files.",
+            "Use apply_patch for multi-hunk edits, file additions, and deletions when a unified diff is clearer than exact search_replace calls. Keep patches scoped and based on current file contents.",
+            &[r#"{"patch":"--- a/src/lib.rs\n+++ b/src/lib.rs\n@@\n-old\n+new\n"}"#],
+            "If patch application fails, reread the affected file and regenerate the diff against the current content. Use search_replace for a single exact replacement.",
+        )
     }
 
     async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {

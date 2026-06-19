@@ -62,6 +62,16 @@ impl Tool for PowerShellTool {
         })
     }
 
+    fn contract(&self) -> ToolContract {
+        crate::explicit_contract(
+            self,
+            "Run a non-interactive PowerShell command.",
+            "Use powershell only when PowerShell-specific behavior is required. Prefer dedicated file/search tools for filesystem operations and avoid interactive commands.",
+            &[r#"{"command":"Get-Location","timeout":30000}"#],
+            "If pwsh is unavailable, use bash or a dedicated tool. If a command is denied in Plan Mode, switch to read-only inspection or a read-only tool.",
+        )
+    }
+
     async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
         #[derive(Deserialize)]
         struct Input {

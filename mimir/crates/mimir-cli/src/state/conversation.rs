@@ -3,7 +3,8 @@ use std::time::Duration;
 
 use cersei::events::{ContextCompactionResult, ToolResultCompaction};
 use cersei::prelude::{ContentBlock, Message, Role};
-use cersei::tools::todo_write::TodoItem;
+use cersei::tools::ask_user::AskUserQuestion;
+use cersei::tools::status_update::StatusItem;
 use cersei::tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
 use serde_json::Value;
 
@@ -60,6 +61,7 @@ pub struct ToolCall {
 pub struct ToolInput {
     pub summary: String,
     pub question: Option<String>,
+    pub ask_questions: Vec<AskUserQuestion>,
     pub path: Option<String>,
     pub search_path: Option<String>,
     pub glob: Option<String>,
@@ -68,7 +70,7 @@ pub struct ToolInput {
     pub url: Option<String>,
     pub patch: Option<String>,
     pub patch_paths: Vec<String>,
-    pub todos: Option<Vec<TodoItem>>,
+    pub status_items: Option<Vec<StatusItem>>,
     pub plan_name: Option<String>,
     pub offset: Option<usize>,
     pub limit: Option<usize>,
@@ -179,12 +181,34 @@ impl ToolCall {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActiveRequest {
     tool: ToolCall,
+    current_question_index: usize,
+    highlighted_option_indices: Vec<usize>,
+    selected_option_indices: Vec<Vec<usize>>,
+    answer_committed: Vec<bool>,
+    freeform_answers: Vec<String>,
+    notes_visible: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveRequestChoice {
+    pub question_id: String,
+    pub question_prompt: String,
+    pub label: String,
+    pub description: String,
 }
 
 impl ActiveRequest {
     pub(crate) fn from_tool_start(update: ToolStartedUpdate) -> Self {
+        let tool = ToolCall::from_started(update);
+        let question_count = tool.input.ask_questions.len();
         Self {
-            tool: ToolCall::from_started(update),
+            tool,
+            current_question_index: 0,
+            highlighted_option_indices: vec![0; question_count],
+            selected_option_indices: vec![Vec::new(); question_count],
+            answer_committed: vec![false; question_count],
+            freeform_answers: vec![String::new(); question_count],
+            notes_visible: false,
         }
     }
 
@@ -195,12 +219,361 @@ impl ActiveRequest {
     pub fn tool(&self) -> &ToolCall {
         &self.tool
     }
+
+    pub fn title(&self) -> String {
+        let questions = &self.tool.input.ask_questions;
+        match questions.as_slice() {
+            [] => self
+                .tool
+                .input
+                .question
+                .clone()
+                .unwrap_or_else(|| "Reply to the model".to_string()),
+            [question] => question.prompt.clone(),
+            _ => format!("Answer {} questions", questions.len()),
+        }
+    }
+
+    pub fn current_title(&self) -> String {
+        let question_count = self.question_count();
+        if question_count <= 1 {
+            return self.title();
+        }
+        format!(
+            "Question {}/{}",
+            self.current_question_index.saturating_add(1),
+            question_count
+        )
+    }
+
+    pub fn current_question_prompt(&self) -> Option<&str> {
+        self.current_question()
+            .map(|question| question.prompt.as_str())
+    }
+
+    pub fn current_question(&self) -> Option<&AskUserQuestion> {
+        self.tool
+            .input
+            .ask_questions
+            .get(self.current_question_index)
+    }
+
+    pub fn choices(&self) -> Vec<ActiveRequestChoice> {
+        self.tool
+            .input
+            .ask_questions
+            .iter()
+            .flat_map(|question| {
+                question
+                    .options
+                    .iter()
+                    .map(move |option| ActiveRequestChoice {
+                        question_id: question.id.clone(),
+                        question_prompt: question.prompt.clone(),
+                        label: option.label.clone(),
+                        description: option.description.clone(),
+                    })
+            })
+            .collect()
+    }
+
+    pub fn question_count(&self) -> usize {
+        self.tool.input.ask_questions.len()
+    }
+
+    pub fn current_choices(&self) -> Vec<ActiveRequestChoice> {
+        self.current_question()
+            .into_iter()
+            .flat_map(|question| {
+                question
+                    .options
+                    .iter()
+                    .map(move |option| ActiveRequestChoice {
+                        question_id: question.id.clone(),
+                        question_prompt: question.prompt.clone(),
+                        label: option.label.clone(),
+                        description: option.description.clone(),
+                    })
+            })
+            .collect()
+    }
+
+    pub fn current_option_count(&self) -> usize {
+        self.current_question()
+            .map_or(0, |question| question.options.len())
+    }
+
+    pub fn current_display_option_count(&self) -> usize {
+        let option_count = self.current_option_count();
+        if option_count == 0 {
+            0
+        } else {
+            option_count.saturating_add(1)
+        }
+    }
+
+    pub fn highlighted_option_index(&self) -> usize {
+        self.highlighted_option_indices
+            .get(self.current_question_index)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    pub fn selected_current_option_indices(&self) -> &[usize] {
+        self.selected_option_indices
+            .get(self.current_question_index)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub fn highlight_current_option(&mut self, index: usize) -> bool {
+        let choice_count = self.current_display_option_count();
+        if choice_count == 0 {
+            return false;
+        }
+        let index = index.min(choice_count.saturating_sub(1));
+        if let Some(highlighted) = self
+            .highlighted_option_indices
+            .get_mut(self.current_question_index)
+        {
+            if *highlighted == index {
+                return false;
+            }
+            *highlighted = index;
+            return true;
+        }
+        false
+    }
+
+    pub fn select_current_option(&mut self, index: usize) -> bool {
+        let choice_count = self.current_display_option_count();
+        if choice_count == 0 {
+            return false;
+        }
+        let index = index.min(choice_count.saturating_sub(1));
+        let mut changed = self.highlight_current_option(index);
+
+        let allow_multiple = self
+            .current_question()
+            .is_some_and(|question| question.allow_multiple);
+        let option_count = self.current_option_count();
+        if let Some(selected) = self
+            .selected_option_indices
+            .get_mut(self.current_question_index)
+        {
+            if index >= option_count {
+                if !selected.is_empty() {
+                    selected.clear();
+                    changed = true;
+                }
+                return changed;
+            }
+            if allow_multiple {
+                if let Some(existing) = selected.iter().position(|selected| *selected == index) {
+                    selected.remove(existing);
+                } else {
+                    selected.push(index);
+                    selected.sort_unstable();
+                }
+                changed = true;
+            } else if selected.as_slice() != [index] {
+                selected.clear();
+                selected.push(index);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    pub fn select_highlighted_option(&mut self) -> bool {
+        self.select_current_option(self.highlighted_option_index())
+    }
+
+    pub fn select_next_current_option(&mut self) -> bool {
+        let choice_count = self.current_display_option_count();
+        if choice_count == 0 {
+            return false;
+        }
+        self.highlight_current_option((self.highlighted_option_index() + 1) % choice_count)
+    }
+
+    pub fn select_previous_current_option(&mut self) -> bool {
+        let choice_count = self.current_display_option_count();
+        if choice_count == 0 {
+            return false;
+        }
+        let next = if self.highlighted_option_index() == 0 {
+            choice_count.saturating_sub(1)
+        } else {
+            self.highlighted_option_index().saturating_sub(1)
+        };
+        self.highlight_current_option(next)
+    }
+
+    pub fn current_question_index(&self) -> usize {
+        self.current_question_index
+    }
+
+    pub fn move_to_next_question(&mut self) -> bool {
+        if self.current_question_index + 1 >= self.question_count() {
+            return false;
+        }
+        self.current_question_index += 1;
+        self.notes_visible = false;
+        true
+    }
+
+    pub fn move_to_previous_question(&mut self) -> bool {
+        if self.current_question_index == 0 {
+            return false;
+        }
+        self.current_question_index -= 1;
+        self.notes_visible = false;
+        true
+    }
+
+    pub fn is_on_last_question(&self) -> bool {
+        self.current_question_index + 1 >= self.question_count()
+    }
+
+    pub fn set_current_freeform_answer(&mut self, answer: String) {
+        if let Some(stored) = self.freeform_answers.get_mut(self.current_question_index) {
+            *stored = answer;
+        }
+    }
+
+    pub fn current_freeform_answer(&self) -> &str {
+        self.freeform_answers
+            .get(self.current_question_index)
+            .map_or("", String::as_str)
+    }
+
+    pub const fn notes_visible(&self) -> bool {
+        self.notes_visible
+    }
+
+    pub fn show_notes(&mut self) -> bool {
+        if self.notes_visible {
+            return false;
+        }
+        self.notes_visible = true;
+        true
+    }
+
+    pub fn clear_notes_view(&mut self) -> bool {
+        if !self.notes_visible {
+            return false;
+        }
+        self.notes_visible = false;
+        true
+    }
+
+    pub fn commit_current_answer(&mut self) -> bool {
+        let Some(question) = self.current_question() else {
+            return false;
+        };
+        if !question.options.is_empty()
+            && self
+                .selected_option_indices
+                .get(self.current_question_index)
+                .is_some_and(Vec::is_empty)
+        {
+            let highlighted = self.highlighted_option_index();
+            if highlighted < question.options.len()
+                && let Some(selected) = self
+                    .selected_option_indices
+                    .get_mut(self.current_question_index)
+            {
+                selected.push(highlighted);
+            }
+        }
+        let was_committed = self
+            .answer_committed
+            .get(self.current_question_index)
+            .copied()
+            .unwrap_or_default();
+        if let Some(committed) = self.answer_committed.get_mut(self.current_question_index) {
+            *committed = true;
+        }
+        self.notes_visible = false;
+        !was_committed
+    }
+
+    pub fn unanswered_count(&self) -> usize {
+        self.answer_committed
+            .iter()
+            .filter(|committed| !**committed)
+            .count()
+    }
+
+    pub fn all_answers_committed(&self) -> bool {
+        self.unanswered_count() == 0
+    }
+
+    pub fn first_unanswered_question_index(&self) -> Option<usize> {
+        self.answer_committed
+            .iter()
+            .position(|committed| !*committed)
+    }
+
+    pub fn move_to_question(&mut self, index: usize) -> bool {
+        if index >= self.question_count() || self.current_question_index == index {
+            return false;
+        }
+        self.current_question_index = index;
+        self.notes_visible = false;
+        true
+    }
+
+    pub fn selected_response(&self) -> Option<String> {
+        if self.question_count() == 0 {
+            return None;
+        }
+
+        let mut lines = Vec::new();
+        for (question_index, question) in self.tool.input.ask_questions.iter().enumerate() {
+            let mut answers = self
+                .selected_option_indices
+                .get(question_index)
+                .into_iter()
+                .flatten()
+                .filter_map(|option_index| question.options.get(*option_index))
+                .map(|option| option.label.clone())
+                .collect::<Vec<_>>();
+            if let Some(freeform) = self.freeform_answers.get(question_index) {
+                let freeform = freeform.trim();
+                if !freeform.is_empty() {
+                    answers.push(freeform.to_string());
+                }
+            }
+            if answers.is_empty()
+                && self
+                    .answer_committed
+                    .get(question_index)
+                    .copied()
+                    .unwrap_or_default()
+                && !question.options.is_empty()
+            {
+                lines.push(format!("{}: None of the above", question.id));
+            } else if answers.is_empty() {
+                lines.push(format!("{}: ", question.id));
+            } else {
+                lines.push(format!("{}: {}", question.id, answers.join(", ")));
+            }
+        }
+
+        Some(lines.join("\n"))
+    }
 }
 
 impl ToolInput {
     pub(crate) fn from_arguments(arguments: &Value) -> Self {
         let patch = string_argument(arguments, "patch");
-        let question = string_argument(arguments, "question");
+        let ask_questions = ask_questions_argument(arguments);
+        let question = string_argument(arguments, "question").or_else(|| {
+            ask_questions
+                .first()
+                .map(|question| question.prompt.clone())
+        });
         let tool_path_arg =
             string_argument(arguments, "file_path").or_else(|| string_argument(arguments, "path"));
         let search_path = string_argument(arguments, "path");
@@ -209,7 +582,7 @@ impl ToolInput {
         let query = string_argument(arguments, "query");
         let url = string_argument(arguments, "url");
         let plan_name = string_argument(arguments, "name");
-        let todos = todo_items_argument(arguments);
+        let status_items = status_items_argument(arguments);
         let summary = patch
             .as_deref()
             .and_then(summarize_patch_input)
@@ -238,6 +611,7 @@ impl ToolInput {
         Self {
             summary,
             question,
+            ask_questions,
             path: tool_path_arg,
             search_path,
             glob,
@@ -246,7 +620,7 @@ impl ToolInput {
             url,
             patch,
             patch_paths,
-            todos,
+            status_items,
             plan_name,
             offset: usize_argument(arguments, "offset"),
             limit: usize_argument(arguments, "limit"),
@@ -564,8 +938,13 @@ fn usize_argument(arguments: &Value, key: &str) -> Option<usize> {
         .and_then(|value| usize::try_from(value).ok())
 }
 
-fn todo_items_argument(arguments: &Value) -> Option<Vec<TodoItem>> {
-    serde_json::from_value(arguments.get("todos")?.clone()).ok()
+fn status_items_argument(arguments: &Value) -> Option<Vec<StatusItem>> {
+    serde_json::from_value(arguments.get("items")?.clone()).ok()
+}
+
+fn ask_questions_argument(arguments: &Value) -> Vec<AskUserQuestion> {
+    serde_json::from_value(arguments.get("questions").cloned().unwrap_or(Value::Null))
+        .unwrap_or_default()
 }
 
 fn truncate_chars(value: &str, max_chars: usize) -> String {
@@ -619,31 +998,27 @@ mod tests {
     }
 
     #[test]
-    fn tool_input_keeps_structured_todo_preview() {
+    fn tool_input_keeps_structured_status_preview() {
         let turns =
             turns_from_messages(&[Message::assistant_blocks(vec![ContentBlock::ToolCall {
-                id: "todo-1".to_string(),
-                name: cersei::tools::tool_names::TODO_WRITE.to_string(),
+                id: "status-1".to_string(),
+                name: cersei::tools::tool_names::UPDATE_STATUS.to_string(),
                 arguments: serde_json::json!({
-                    "todos": [
-                        {
-                            "content": "Inspect Python package",
-                            "status": "in_progress",
-                            "activeForm": "Inspecting Python package"
-                        }
+                    "items": [
+                        {"step": "Inspect Python package", "status": "in_progress"}
                     ]
                 }),
                 provider_data: serde_json::Value::Null,
             }])]);
 
         let tool = tool_part(&turns[0].parts[0]);
-        let todos = tool
+        let items = tool
             .input
-            .todos
+            .status_items
             .as_ref()
-            .expect("todo input should be parsed");
-        assert_eq!(todos.len(), 1);
-        assert_eq!(todos[0].content, "Inspect Python package");
+            .expect("status input should be parsed");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].step, "Inspect Python package");
     }
 
     #[test]

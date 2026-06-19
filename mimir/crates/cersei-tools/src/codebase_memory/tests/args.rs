@@ -330,6 +330,6 @@ fn open_rejects_file_path_with_actionable_error() {
     .expect_err("file path is not an open handle");
 
     assert!(error.contains("got file_path=studio/frontend/src/features/export/export-page.tsx"));
-    assert!(error.contains("Use Read for file paths"));
+    assert!(error.contains("Use read_file for file paths"));
     assert!(error.contains("open:"));
 }

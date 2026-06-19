@@ -1,6 +1,7 @@
 //! Gemini request construction helpers.
 
 use crate::CompletionRequest;
+use crate::tool_names::ProviderToolNameMapper;
 use cersei_types::{ContentBlock, Message, MessageContent};
 use std::collections::HashMap;
 
@@ -17,7 +18,9 @@ pub(crate) fn build_body(request: &CompletionRequest) -> serde_json::Value {
                 let func_name = tool_name_map
                     .get(&tool_result.tool_call_id)
                     .cloned()
-                    .unwrap_or_else(|| tool_result.tool_name.clone());
+                    .unwrap_or_else(|| {
+                        ProviderToolNameMapper::to_provider_name(&tool_result.tool_name)
+                    });
                 contents.push(serde_json::json!({
                     "role": "user",
                     "parts": [{
@@ -60,7 +63,7 @@ pub(crate) fn build_body(request: &CompletionRequest) -> serde_json::Value {
             .iter()
             .map(|tool| {
                 serde_json::json!({
-                    "name": tool.name,
+                    "name": ProviderToolNameMapper::to_provider_name(&tool.name),
                     "description": tool.description,
                     "parameters": tool.input_schema,
                 })
@@ -89,7 +92,7 @@ fn tool_name_map(messages: &[Message]) -> HashMap<String, String> {
                 .iter()
                 .filter_map(|block| {
                     if let ContentBlock::ToolCall { id, name, .. } = block {
-                        Some((id.clone(), name.clone()))
+                        Some((id.clone(), ProviderToolNameMapper::to_provider_name(name)))
                     } else {
                         None
                     }
@@ -158,7 +161,7 @@ fn function_call_part(
     provider_data: &serde_json::Value,
 ) -> serde_json::Value {
     let mut function_call = serde_json::json!({
-        "name": name,
+        "name": ProviderToolNameMapper::to_provider_name(name),
         "args": arguments,
     });
     let mut part_obj = serde_json::Map::new();
@@ -180,4 +183,51 @@ fn function_call_part(
         );
     }
     serde_json::Value::Object(part_obj)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_definitions_and_replayed_calls_use_provider_safe_names() {
+        let mut request = CompletionRequest::new("gemini");
+        request.tools.push(cersei_types::ToolDefinition {
+            name: "Search-Files.v2".to_string(),
+            description: "Search files".to_string(),
+            input_schema: serde_json::json!({"type": "object"}),
+        });
+        request
+            .messages
+            .push(Message::assistant_blocks(vec![ContentBlock::ToolCall {
+                id: "call-1".to_string(),
+                name: "Search-Files.v2".to_string(),
+                arguments: serde_json::json!({"query": "needle"}),
+                provider_data: serde_json::Value::Null,
+            }]));
+        request.messages.push(Message::tool_result(
+            "call-1",
+            "Search-Files.v2",
+            "ok",
+            false,
+        ));
+
+        let body = build_body(&request);
+        let declaration = body["tools"][0]["functionDeclarations"][0]["name"]
+            .as_str()
+            .expect("declaration name should exist");
+        let replayed_call = body["contents"][0]["parts"][0]["functionCall"]["name"]
+            .as_str()
+            .expect("function call name should exist");
+        let response = body["contents"][1]["parts"][0]["functionResponse"]["name"]
+            .as_str()
+            .expect("function response name should exist");
+
+        assert_eq!(declaration, replayed_call);
+        assert_eq!(replayed_call, response);
+        assert_eq!(
+            ProviderToolNameMapper::to_original_name(declaration),
+            "Search-Files.v2"
+        );
+    }
 }

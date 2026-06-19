@@ -65,17 +65,17 @@ impl StdioTransport {
                         if trimmed.is_empty() {
                             continue;
                         }
-                        if let Ok(resp) = serde_json::from_str::<jsonrpc::Response>(trimmed) {
-                            if let Some(id) = resp.id.as_ref().and_then(|v| v.as_u64()) {
-                                let mut pending = pending_clone.lock().await;
-                                if let Some(tx) = pending.remove(&id) {
-                                    if let Some(result) = resp.result {
-                                        let _ = tx.send(result);
-                                    } else if let Some(err) = resp.error {
-                                        let _ = tx.send(serde_json::json!({
-                                            "error": {"code": err.code, "message": err.message}
-                                        }));
-                                    }
+                        if let Ok(resp) = serde_json::from_str::<jsonrpc::Response>(trimmed)
+                            && let Some(id) = resp.id.as_ref().and_then(|v| v.as_u64())
+                        {
+                            let mut pending = pending_clone.lock().await;
+                            if let Some(tx) = pending.remove(&id) {
+                                if let Some(result) = resp.result {
+                                    let _ = tx.send(result);
+                                } else if let Some(err) = resp.error {
+                                    let _ = tx.send(serde_json::json!({
+                                        "error": {"code": err.code, "message": err.message}
+                                    }));
                                 }
                             }
                             // Notifications (no id) are silently consumed

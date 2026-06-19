@@ -17,14 +17,14 @@ pub(super) fn extract(
             push_named_symbol(node, bytes, SymbolKind::Function, symbols);
         }
         "type_spec" => {
-            if let Some(name) = node.child_by_field_name("name") {
-                if let Ok(name) = name.utf8_text(bytes) {
-                    symbols.push(Symbol {
-                        name: name.to_string(),
-                        kind: go_type_symbol_kind(node),
-                        line: node.start_position().row + 1,
-                    });
-                }
+            if let Some(name) = node.child_by_field_name("name")
+                && let Ok(name) = name.utf8_text(bytes)
+            {
+                symbols.push(Symbol {
+                    name: name.to_string(),
+                    kind: go_type_symbol_kind(node),
+                    line: node.start_position().row + 1,
+                });
             }
         }
         _ => {}

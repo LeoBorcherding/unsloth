@@ -7,7 +7,7 @@
 //!   `StopReason` you pick;
 //! - a `ToolUse` turn — assistant emits a single tool call with arbitrary
 //!   JSON arguments, finishes with `StopReason::ToolUse` (overridable);
-//! - a `SubmitPlan` turn — assistant emits a `SubmitPlan` tool call with
+//! - a `submit_plan` turn — assistant emits a `submit_plan` tool call with
 //!   the plan you pass in, finishes with `StopReason::ToolUse` (overridable).
 //!
 //! Every `CompletionRequest` the provider sees is recorded. Tests can
@@ -25,11 +25,14 @@
 //!
 //! # async fn run() {
 //! let provider = ScriptedProvider::new("scripted", vec![
-//!     ScriptedTurn::todo_write("Plan it out").finish(),
+//!     ScriptedTurn::update_status("Plan it out").finish(),
 //!     ScriptedTurn::submit_plan_json(serde_json::json!({
-//!         "name": "Demo plan",
-//!         "proposal": [{ "title": "Requirements", "body": "..." }],
-//!         "delivery_plan": [{ "title": "Step 1", "body": "..." }],
+//!         "name": "demo-plan",
+//!         "proposal": [{ "name": "Requirements", "content": "..." }],
+//!         "delivery_plan": [
+//!             { "name": "Step 1", "description": "..." },
+//!             { "name": "Step 2", "description": "..." }
+//!         ],
 //!     })).finish(),
 //! ]);
 //! assert!(provider.requests().is_empty());
@@ -140,7 +143,7 @@ struct ScriptedTurnInner {
 /// A single scripted turn for [`ScriptedProvider`].
 ///
 /// Use the constructor helpers (`text`, `tool_use`, `submit_plan`,
-/// `todo_write`, `submit_plan_json`) — direct construction is mostly for
+/// `update_status`, `submit_plan_json`) — direct construction is mostly for
 /// DSL extension.
 #[derive(Debug, Clone)]
 pub struct ScriptedTurn(ScriptedTurnInner);
@@ -175,55 +178,70 @@ impl ScriptedTurn {
         }
     }
 
-    /// Build a turn that emits a `TodoWrite` tool call.
+    /// Build a turn that emits an `update_status` tool call.
     #[must_use]
-    pub fn todo_write(content: impl Into<String>) -> ScriptedTurnBuilder {
+    pub fn update_status(content: impl Into<String>) -> ScriptedTurnBuilder {
         let content = content.into();
         Self::tool_use(
-            cersei_tools::tool_names::TODO_WRITE,
-            serde_json::json!({ "todos": [{ "content": content, "activeForm": content, "status": "in_progress" }] }),
+            cersei_tools::tool_names::UPDATE_STATUS,
+            serde_json::json!({ "items": [{ "step": content, "status": "in_progress" }] }),
         )
     }
 
-    /// Build a turn that emits a `SubmitPlan` tool call with a
+    /// Build a turn that emits a `submit_plan` tool call with a
     /// pre-serialized `PlanProposal` JSON value. The shape of `plan`
-    /// must match `SubmitPlanTool`'s input schema.
+    /// must match `submit_plan`'s input schema.
     #[must_use]
     pub fn submit_plan_json(plan: Value) -> ScriptedTurnBuilder {
         Self::tool_use(cersei_tools::tool_names::SUBMIT_PLAN, plan)
     }
 
-    /// Build a turn that emits a `SubmitPlan` tool call from a typed
+    /// Build a turn that emits a `submit_plan` tool call from a typed
     /// `PlanProposal`.
     #[must_use]
     pub fn submit_plan(proposal: cersei_types::PlanProposal) -> ScriptedTurnBuilder {
-        match serde_json::to_value(proposal) {
-            Ok(v) => Self::submit_plan_json(v),
-            Err(_) => Self::submit_plan_json(serde_json::json!({})),
-        }
+        Self::submit_plan_json(serde_json::json!({
+            "name": proposal.name,
+            "proposal": proposal
+                .tabs
+                .into_iter()
+                .map(|tab| serde_json::json!({
+                    "name": tab.title,
+                    "content": tab.body,
+                }))
+                .collect::<Vec<_>>(),
+            "delivery_plan": proposal
+                .delivery_steps
+                .into_iter()
+                .map(|stage| serde_json::json!({
+                    "name": stage.title,
+                    "description": stage.body,
+                }))
+                .collect::<Vec<_>>(),
+        }))
     }
 
-    /// Build a turn that emits a `Read` tool call.
+    /// Build a turn that emits a `read_file` tool call.
     #[must_use]
     pub fn read(path: impl Into<String>) -> ScriptedTurnBuilder {
         Self::tool_use(
             cersei_tools::tool_names::READ,
-            serde_json::json!({ "path": path.into() }),
+            serde_json::json!({ "file_path": path.into() }),
         )
     }
 
-    /// Build a turn that emits a `Write` tool call. Tests that exercise
-    /// plan-mode denial of `Write` typically pair this with a
+    /// Build a turn that emits a `create_file` tool call. Tests that exercise
+    /// plan-mode denial of `create_file` typically pair this with a
     /// `ScriptedProvider::expect_denial(...)` assertion.
     #[must_use]
     pub fn write(path: impl Into<String>, content: impl Into<String>) -> ScriptedTurnBuilder {
         Self::tool_use(
             cersei_tools::tool_names::WRITE,
-            serde_json::json!({ "path": path.into(), "content": content.into() }),
+            serde_json::json!({ "file_path": path.into(), "content": content.into() }),
         )
     }
 
-    /// Build a turn that emits a `Bash` tool call.
+    /// Build a turn that emits a `bash` tool call.
     #[must_use]
     pub fn bash(command: impl Into<String>) -> ScriptedTurnBuilder {
         Self::tool_use(

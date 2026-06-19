@@ -1,4 +1,4 @@
-//! SendMessage tool: inter-agent message passing.
+//! `send_message` tool: inter-agent message passing.
 
 use super::*;
 use serde::Deserialize;

@@ -9,7 +9,6 @@ use crate::session::{SessionConfig, ThinkingEffort, ToolProfile};
 
 use super::{
     permission_policy_for_session,
-    prompt::build_system_prompt,
     provider::ContextWindowOverrideProvider,
     runtime::{mimir_permission_policy, mimir_runtime_options},
     thinking_budget_for_capabilities,
@@ -19,7 +18,7 @@ use super::{
 struct TestProvider;
 
 fn mimir_tools(session: &SessionConfig) -> Vec<Box<dyn cersei::tools::Tool>> {
-    mimir_toolset(session).tools
+    mimir_toolset(session, true).tools
 }
 
 #[cersei::prelude::async_trait]
@@ -93,15 +92,19 @@ fn thinking_effort_sets_budget_only_when_supported() {
 }
 
 #[test]
-fn tools_include_skill_todo_and_submit_plan() {
+fn tools_include_skill_status_and_submit_plan() {
     let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
     let tools = mimir_tools(&session);
 
-    assert!(tools.iter().any(|tool| tool.name() == "Skill"));
     assert!(
         tools
             .iter()
-            .any(|tool| tool.name() == cersei::tools::tool_names::TODO_WRITE)
+            .any(|tool| tool.name() == cersei::tools::tool_names::SKILL)
+    );
+    assert!(
+        tools
+            .iter()
+            .any(|tool| tool.name() == cersei::tools::tool_names::UPDATE_STATUS)
     );
     assert!(
         tools
@@ -136,7 +139,7 @@ fn graph_profile_uses_graph_tools_for_discovery() {
     let mut session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
     session.tool_profile = ToolProfile::Graph;
 
-    let toolset = mimir_toolset(&session);
+    let toolset = mimir_toolset(&session, true);
     assert_eq!(toolset.profile, ToolProfile::Graph);
     assert!(
         toolset
@@ -334,63 +337,118 @@ fn plan_delegate_is_not_in_mimir_toolset() {
     assert!(!tools.iter().any(|tool| tool.name() == "PlanDelegate"));
 }
 
-#[tokio::test]
-async fn system_prompt_uses_mimir_context() {
+#[test]
+fn ask_user_is_interactive_only_in_mimir_toolset() {
+    let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
+    let interactive = mimir_toolset(&session, true);
+    let headless = mimir_toolset(&session, false);
+
+    assert!(
+        interactive
+            .active_names
+            .contains(&cersei::tools::tool_names::ASK_USER.to_string())
+    );
+    assert!(
+        !headless
+            .active_names
+            .contains(&cersei::tools::tool_names::ASK_USER.to_string())
+    );
+}
+
+#[test]
+fn mimir_visible_builtin_tools_have_explicit_contracts() {
+    for profile in [ToolProfile::Default, ToolProfile::Graph] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut session = SessionConfig::with_id(tmp.path(), "session-a");
+        session.tool_profile = profile;
+        let tools = mimir_toolset(&session, true).tools;
+
+        for mode in [cersei::SessionMode::Build, cersei::SessionMode::Plan] {
+            for tool in tools.iter().filter(|tool| {
+                cersei::plan_mode::PlanModeContract::new().tool_visible(mode, tool.as_ref())
+            }) {
+                let contract = tool.contract();
+                assert!(
+                    !contract.examples.is_empty(),
+                    "{} in {profile:?}/{mode:?} must define contract examples",
+                    tool.name()
+                );
+                assert!(
+                    !contract.recovery.trim().is_empty(),
+                    "{} in {profile:?}/{mode:?} must define contract recovery guidance",
+                    tool.name()
+                );
+                assert_ne!(
+                    contract.usage.trim(),
+                    tool.description().trim(),
+                    "{} in {profile:?}/{mode:?} appears to use the default description fallback",
+                    tool.name()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn guideline_context_uses_mimir_context() {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::write(tmp.path().join("AGENTS.md"), "Use focused tests.").unwrap();
     let session = SessionConfig::with_id(tmp.path(), "session-a");
-    let tools = mimir_tools(&session);
 
-    let prompt = build_system_prompt("llama3.1", &session, &tools).await;
+    let prompt = cersei::memory::MemoryStack::new(&session.cwd).build_context();
 
-    assert!(prompt.contains("Mimir"));
     assert!(prompt.contains("Use focused tests."));
-    assert!(prompt.contains("/<skill-name>"));
     assert!(!prompt.contains("GUIDES.md"));
     assert!(!prompt.contains(".other"));
-    assert!(!prompt.contains("Graph Mode is enabled"));
+    assert!(!prompt.contains("<role>"));
+    assert!(!prompt.contains("Graph Mode"));
 }
 
-#[tokio::test]
-async fn system_prompt_includes_graph_guidance_only_when_enabled() {
+#[test]
+fn guideline_context_stays_independent_from_graph_contract() {
     let tmp = tempfile::tempdir().unwrap();
     let mut session = SessionConfig::with_id(tmp.path(), "session-a");
-    let normal_tools = mimir_tools(&session);
+    let normal_prompt = cersei::memory::MemoryStack::new(&session.cwd).build_context();
 
-    let normal_prompt = build_system_prompt("llama3.1", &session, &normal_tools).await;
-
-    assert!(!normal_prompt.contains("Graph Mode is enabled"));
+    assert!(!normal_prompt.contains("Graph Mode"));
 
     session.tool_profile = ToolProfile::Graph;
     let graph_tools = mimir_tools(&session);
-    let graph_prompt = build_system_prompt("llama3.1", &session, &graph_tools).await;
+    let graph_prompt = cersei::memory::MemoryStack::new(&session.cwd).build_context();
 
-    assert!(graph_prompt.contains("Graph Mode is enabled"));
-    assert!(graph_prompt.contains("# Graph Knowledge Graph (codebase-memory-mcp)"));
-    assert!(graph_prompt.contains("## Priority Order"));
-    assert!(graph_prompt.contains("find_code"));
-    assert!(graph_prompt.contains("trace_symbol"));
-    assert!(graph_prompt.contains("open_symbol"));
-    assert!(graph_prompt.contains("search_text"));
-    assert!(graph_prompt.contains("functions, classes, methods, routes"));
-    assert!(graph_prompt.contains("error messages, config values"));
-    assert!(graph_prompt.contains("do not invent file paths or qualified names"));
-    assert!(graph_prompt.contains("`open:` or `read:`"));
-    assert!(graph_prompt.contains("Grep, Glob, and CodeSearch are unavailable"));
-    assert!(graph_prompt.contains("trace callers, callees"));
-    assert!(graph_prompt.contains("recovery `name_pattern`"));
-    assert!(graph_prompt.contains("observed code evidence"));
-    assert!(graph_prompt.contains("Use Bash only for exact path-scoped inspection"));
-    assert!(graph_prompt.contains("unscoped shell discovery is blocked"));
-    assert!(graph_prompt.contains("Bash is available only for read-only"));
-    assert!(graph_prompt.contains("Use `Read` for exact file/module paths"));
-    assert!(graph_prompt.contains("find_code(name_pattern=\".*OrderHandler.*\")"));
-    assert!(
-        graph_prompt
-            .contains("trace_symbol(function_name=\"OrderHandler\", direction=\"inbound\")")
+    assert_eq!(graph_prompt, normal_prompt);
+
+    let contract = cersei::contract::render_agent_contract(
+        &cersei::contract::AgentContractOptions {
+            mode: cersei::SessionMode::Build,
+            tool_profile: cersei::contract::AgentToolProfile::Graph,
+            provider: Some("test".to_string()),
+            model: Some("llama3.1".to_string()),
+            working_directory: Some(tmp.path().display().to_string()),
+            graph_available: true,
+            ..Default::default()
+        },
+        graph_tools.iter().map(|tool| tool.contract()).collect(),
     );
-    assert!(graph_prompt.contains("open_symbol(qualified_name=\"pkg.orders.OrderHandler\")"));
-    assert!(!graph_prompt.contains("Cypher"));
-    assert!(!graph_prompt.contains("architecture overview"));
-    assert!(graph_prompt.contains("Answer directly"));
+
+    assert!(contract.system_prompt.contains("<graph_contract>"));
+    assert!(contract.system_prompt.contains("Graph Mode is active"));
+    assert!(contract.system_prompt.contains("find_code"));
+    assert!(contract.system_prompt.contains("trace_symbol"));
+    assert!(contract.system_prompt.contains("open_symbol"));
+    assert!(contract.system_prompt.contains("search_text"));
+    assert!(
+        contract
+            .system_prompt
+            .contains("For codebase discovery, use only graph tools")
+    );
+    assert!(!contract.system_prompt.contains("fallback tools are hidden"));
+    assert!(
+        !contract
+            .tools
+            .iter()
+            .any(|tool| tool.name == cersei::tools::tool_names::GREP
+                || tool.name == cersei::tools::tool_names::GLOB
+                || tool.name == cersei::tools::tool_names::CODE_SEARCH)
+    );
 }

@@ -145,7 +145,7 @@ async fn transcript_lines_render_streaming_thinking_disclosure() {
 }
 
 #[tokio::test]
-async fn active_user_request_remains_visible_after_stream_finishes() {
+async fn active_user_request_is_not_rendered_inline() {
     let mut app = App::new();
     let mut cache = TranscriptRenderCache::default();
     let presentation =
@@ -154,14 +154,23 @@ async fn active_user_request_remains_visible_after_stream_finishes() {
 
     app.state.start_tool(started(
         "ask-1",
-        "AskUserQuestion",
-        &serde_json::json!({ "question": "Which file should I edit?" }),
+        "ask_user",
+        &serde_json::json!({
+            "questions": [{
+                "id": "target_file",
+                "prompt": "Which file should I edit?",
+                "options": [
+                    {"label": "Current file", "description": "Use the file already under discussion."},
+                    {"label": "Nearest match", "description": "Use the closest codebase match."}
+                ]
+            }]
+        }),
         presentation.clone(),
     ));
     app.state.finish_tool(&finished(
         "ask-1",
-        "AskUserQuestion",
-        "User response requested.",
+        "ask_user",
+        "User replied:\nCurrent file",
         false,
         presentation,
     ));
@@ -173,20 +182,18 @@ async fn active_user_request_remains_visible_after_stream_finishes() {
         .collect::<Vec<_>>();
 
     assert!(
-        rendered
+        !rendered
             .iter()
             .any(|line| line.contains("Awaiting user response"))
     );
     assert!(
-        rendered
+        !rendered
             .iter()
             .any(|line| line.contains("Which file should I edit?"))
     );
-    assert!(
-        !rendered
-            .iter()
-            .any(|line| line.contains("User response requested."))
-    );
+    assert!(!rendered.iter().any(|line| line.contains("Current file")));
+    assert!(!rendered.iter().any(|line| line.contains("Nearest match")));
+    assert!(!rendered.iter().any(|line| line.contains("User replied:")));
 }
 
 #[test]

@@ -13,6 +13,7 @@ use super::sidecar::{
     CBM_CACHE_ENV, SIDECAR_ENV, SIDECAR_NAME, cache_dir_for_home, missing_sidecar_message,
     resolve_sidecar_binary, sidecar_server_config,
 };
+use super::{GraphStatus, IndexState, graph_unavailable_message};
 
 #[test]
 fn resolves_env_override_before_packaged_binary() {
@@ -79,6 +80,20 @@ fn auto_index_requests_use_current_repo() {
             "mode": "fast",
         })
     );
+}
+
+#[test]
+fn graph_unavailable_message_reports_pre_turn_failure() {
+    let mut status = GraphStatus::enabled();
+    status.index = IndexState::AutoIndexOff;
+    status.project = Some("home-alice-code-cersei".to_string());
+    status.repo_root = Some(PathBuf::from("/home/alice/code/cersei"));
+
+    let message = graph_unavailable_message(&status);
+
+    assert!(message.contains("before the agent turn"));
+    assert!(message.contains("auto-index off"));
+    assert!(message.contains("home-alice-code-cersei"));
 }
 
 #[test]

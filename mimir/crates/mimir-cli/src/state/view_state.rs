@@ -9,6 +9,7 @@ use super::{PermissionState, PlanState, TranscriptState};
 pub(crate) enum InputSurface {
     Overlay,
     PermissionRequest,
+    UserRequest,
     PlanReview,
     PlanView { allow_actions: bool },
     TranscriptExpansion,
@@ -102,6 +103,9 @@ impl ViewState {
         }
         if permissions.has_pending() {
             return InputSurface::PermissionRequest;
+        }
+        if transcript.active_user_request().is_some() {
+            return InputSurface::UserRequest;
         }
         if !self.is_streaming && plan.review_is_pending() {
             return InputSurface::PlanReview;
@@ -199,6 +203,35 @@ mod tests {
         assert_eq!(
             view.input_surface(&permissions, &plan, &transcript),
             InputSurface::PermissionRequest
+        );
+    }
+
+    #[test]
+    fn input_surface_prioritizes_user_request_over_plan_review() {
+        let view = ViewState::default();
+        let permissions = PermissionState::new();
+        let mut plan = PlanState::new();
+        plan.review_submitted_plan(plan_document());
+        let mut transcript = TranscriptState::default();
+        transcript.start_tool(crate::state::ToolStartedUpdate::from_arguments(
+            "ask-1",
+            "ask_user",
+            &serde_json::json!({
+                "questions": [{
+                    "id": "target_file",
+                    "prompt": "Which file should I edit?",
+                    "options": [
+                        {"label": "Current file", "description": "Use the file already under discussion."},
+                        {"label": "Nearest match", "description": "Use the closest codebase match."}
+                    ]
+                }]
+            }),
+            cersei::tools::ToolPresentation::new(cersei::tools::ToolDisplayKind::UserRequest),
+        ));
+
+        assert_eq!(
+            view.input_surface(&permissions, &plan, &transcript),
+            InputSurface::UserRequest
         );
     }
 

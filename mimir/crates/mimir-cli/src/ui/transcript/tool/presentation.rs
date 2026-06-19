@@ -2,7 +2,7 @@ use cersei::tools::RetrievalKind;
 use cersei::tools::ToolDisplayKind;
 use cersei::tools::ToolOutputProfile;
 use cersei::tools::ToolResultState;
-use cersei::tools::todo_write::{TodoItem, TodoStatus};
+use cersei::tools::status_update::{StatusItem, StatusItemStatus};
 
 use crate::state::{ToolCall, ToolStatus};
 
@@ -61,10 +61,10 @@ pub(super) fn tool_presentation(tool: &ToolCall, kind: ToolDisplayKind) -> ToolR
             heading: search_heading(tool, SearchPresentationKind::Path),
             lead: None,
         },
-        ToolDisplayKind::Todo => ToolRenderPresentation {
+        ToolDisplayKind::Status => ToolRenderPresentation {
             heading: ToolHeading {
                 title: lifecycle_label(tool).unwrap_or(&tool.name).to_string(),
-                inline_summary: todo_inline_summary(tool).or_else(|| non_empty_summary(tool)),
+                inline_summary: status_inline_summary(tool).or_else(|| non_empty_summary(tool)),
             },
             lead: None,
         },
@@ -383,20 +383,23 @@ fn codebase_profile_subject(tool: &ToolCall) -> Option<String> {
     (!profile.subject.trim().is_empty()).then(|| profile.subject.clone())
 }
 
-fn todo_inline_summary(tool: &ToolCall) -> Option<String> {
-    let todos = tool.input.todos.as_deref()?;
-    if let Some(todo) = first_todo_with_status(todos, TodoStatus::InProgress) {
-        return Some(format!("→ {}", todo.content));
+fn status_inline_summary(tool: &ToolCall) -> Option<String> {
+    let items = tool.input.status_items.as_deref()?;
+    if let Some(item) = first_status_item_with_status(items, StatusItemStatus::InProgress) {
+        return Some(format!("→ {}", item.step));
     }
-    if let Some(todo) = first_todo_with_status(todos, TodoStatus::Pending) {
-        return Some(format!("○ {}", todo.content));
+    if let Some(item) = first_status_item_with_status(items, StatusItemStatus::Pending) {
+        return Some(format!("○ {}", item.step));
     }
-    if let Some(todo) = first_todo_with_status(todos, TodoStatus::Cancelled) {
-        return Some(format!("⊘ {}", todo.content));
+    if let Some(item) = first_status_item_with_status(items, StatusItemStatus::Cancelled) {
+        return Some(format!("⊘ {}", item.step));
     }
-    todos.last().map(|todo| format!("✓ {}", todo.content))
+    items.last().map(|item| format!("✓ {}", item.step))
 }
 
-fn first_todo_with_status(todos: &[TodoItem], status: TodoStatus) -> Option<&TodoItem> {
-    todos.iter().find(|todo| todo.status == status)
+fn first_status_item_with_status(
+    items: &[StatusItem],
+    status: StatusItemStatus,
+) -> Option<&StatusItem> {
+    items.iter().find(|item| item.status == status)
 }

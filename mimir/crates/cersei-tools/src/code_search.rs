@@ -1,4 +1,4 @@
-//! CodeSearch tool: BM25 code search with optional vector reranking.
+//! `search_code` tool: BM25 code search with optional vector reranking.
 //!
 //! Two modes:
 //! 1. BM25 only (default): tantivy full-text search. No API calls.
@@ -162,10 +162,10 @@ fn collect_chunks(working_dir: &Path) -> Vec<ChunkMeta> {
         if !entry.file_type().is_file() || !should_index(entry.path()) {
             continue;
         }
-        if let Ok(meta) = entry.path().metadata() {
-            if meta.len() > 500_000 {
-                continue;
-            }
+        if let Ok(meta) = entry.path().metadata()
+            && meta.len() > 500_000
+        {
+            continue;
         }
         if let Ok(content) = std::fs::read_to_string(entry.path()) {
             all_chunks.extend(chunk_file(entry.path(), &content));
@@ -185,7 +185,7 @@ fn build_index(
         .collect::<std::collections::HashSet<_>>()
         .len();
     tracing::info!(
-        "CodeSearch: indexed {file_count} files, {} chunks",
+        "search_code: indexed {file_count} files, {} chunks",
         chunks.len()
     );
 
@@ -416,7 +416,7 @@ impl Tool for CodeSearchTool {
     fn description(&self) -> &str {
         "Code search across the codebase. Use natural language queries about behavior, \
          patterns, or concepts. Returns relevant code snippets with file paths and line numbers. \
-         This is your DEFAULT tool for discovering code — use it before Grep when you need to \
+         This is your DEFAULT tool for discovering code -- use it before search_contents_by_grep when you need to \
          understand how something works rather than find an exact string."
     }
 
@@ -445,6 +445,18 @@ impl Tool for CodeSearchTool {
             },
             "required": ["query"]
         })
+    }
+
+    fn contract(&self) -> crate::ToolContract {
+        crate::explicit_contract(
+            self,
+            "Search code semantically in default mode.",
+            "Use search_code in default mode to find relevant implementations, behavior, and concepts before editing. It returns paths and snippets; read exact files before making changes.",
+            &[
+                r#"{"query":"where plan mode filters visible tools","path":"crates/cersei-agent/src","limit":10}"#,
+            ],
+            "If results are too broad, add concrete identifiers or a path. If you need exact strings, use search_contents_by_grep.",
+        )
     }
 
     async fn execute(&self, input: serde_json::Value, ctx: &ToolContext) -> ToolResult {
@@ -591,7 +603,7 @@ impl Tool for CodeSearchTool {
 
         if results.is_empty() {
             return ToolResult::success(format!(
-                "No results found for query: {}\nSearch directory: {}\nHint: Try different search terms or use Grep for exact patterns, then copy returned paths exactly.",
+                "No results found for query: {}\nSearch directory: {}\nHint: Try different search terms or use search_contents_by_grep for exact patterns, then copy returned paths exactly.",
                 input.query,
                 search_dir.display()
             ));
