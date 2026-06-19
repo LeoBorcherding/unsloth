@@ -206,6 +206,7 @@ pub enum UsageEvent {
         cumulative_cost: f64,
         input_tokens: u64,
         output_tokens: u64,
+        reasoning_tokens: u64,
     },
 }
 

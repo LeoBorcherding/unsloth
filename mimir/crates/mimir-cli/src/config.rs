@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     graph::GraphSettings,
-    session::{ModelSettings, ToolProfile},
+    session::{ModelSettings, ThinkingEffort, ToolProfile},
 };
 
 const AGENT_DIR_ENV: &str = "MIMIR_CODING_AGENT_DIR";
@@ -99,6 +99,10 @@ impl ConfigStore {
             model_json.insert(
                 "contextWindowTokens".to_string(),
                 model.context_window_tokens.map_or(Value::Null, Value::from),
+            );
+            model_json.insert(
+                "thinkingEffort".to_string(),
+                Value::String(model.thinking_effort.as_str().to_string()),
             );
         })
     }
@@ -381,6 +385,14 @@ fn apply_settings_json(settings: &mut MimirSettings, value: &Value) {
         } else if let Some(tokens) = tokens.as_u64() {
             settings.model.context_window_tokens = Some(tokens);
         }
+    }
+    if let Some(effort) = value
+        .pointer("/model/thinkingEffort")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .and_then(ThinkingEffort::parse)
+    {
+        settings.model.thinking_effort = effort;
     }
     if let Some(profile) = value
         .get("toolProfile")
@@ -736,11 +748,31 @@ mod tests {
 
         save_global_model_settings(&ModelSettings {
             context_window_tokens: Some(200_000),
+            ..Default::default()
         })
         .expect("model settings should save");
         let config = crate::session::SessionConfig::for_cwd(&cwd);
 
         assert_eq!(config.model.context_window_tokens, Some(200_000));
+        assert_eq!(config.model.thinking_effort, ThinkingEffort::High);
+        let raw = fs::read_to_string(settings_path()).expect("settings should be readable");
+        assert!(raw.contains(r#""thinkingEffort": "high""#));
+    }
+
+    #[test]
+    fn thinking_effort_loads_from_settings() {
+        let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+        let tempdir = tempfile::tempdir().expect("tempdir should be created");
+        let cwd = tempdir.path().join("repo");
+        fs::create_dir_all(&cwd).expect("repo should be created");
+        let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+
+        fs::write(settings_path(), r#"{"model":{"thinkingEffort":"max"}}"#)
+            .expect("settings should be written");
+        let (settings, warnings) = load_settings(&cwd);
+
+        assert!(warnings.is_empty());
+        assert_eq!(settings.model.thinking_effort, ThinkingEffort::Max);
     }
 
     #[test]

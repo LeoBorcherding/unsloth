@@ -9,9 +9,9 @@ use ratatui::{
 };
 use tui_shimmer::shimmer_spans_with_style;
 
-use crate::app::{App, GraphFooterState};
+use crate::app::App;
 
-use super::theme::{ACCENT, APP_BG, GREEN, MUTED_TEXT, ORANGE, RED, TEXT};
+use super::theme::{ACCENT, APP_BG, GREEN, MAGENTA, MUTED_TEXT, ORANGE, PURPLE, RED, TEXT, YELLOW};
 
 const RUNE_FRAMES: [&str; 6] = ["ᚠ ᚱ ᛟ", "ᛉ ᚨ ᚢ", "ᚦ ᛜ ᚲ", "ᛏ ᚹ ᛇ", "ᚺ ᛒ ᛞ", "ᚾ ᛟ ᛋ"];
 const RUNE_FRAME_MS: u128 = 140;
@@ -29,18 +29,21 @@ pub(super) fn render_working_status_area(app: &App, area: Rect, buf: &mut Buffer
 }
 
 fn footer_line(app: &App, width: u16) -> Line<'static> {
+    let width = usize::from(width);
+    if width == 0 {
+        return Line::from(Vec::<Span<'static>>::new());
+    }
+
     let right_spans = footer_right_spans(app);
     let right_width = spans_width(&right_spans);
-    let available_left = usize::from(width)
-        .saturating_sub(right_width)
-        .saturating_sub(2);
-    let mut spans = footer_left_spans(app, available_left);
+    let available_left = width.saturating_sub(right_width).saturating_sub(1);
+    let mut spans = truncate_spans_to_width(footer_left_spans(app), available_left);
     let left_width = spans_width(&spans);
-    let gap = usize::from(width).saturating_sub(left_width.saturating_add(right_width));
+    let gap = width.saturating_sub(left_width.saturating_add(right_width));
 
     spans.push(Span::raw(" ".repeat(gap)));
     spans.extend(right_spans);
-    Line::from(spans)
+    Line::from(truncate_spans_to_width(spans, width))
 }
 
 fn working_line(app: &App) -> Line<'static> {
@@ -73,32 +76,94 @@ fn rune_frame(elapsed: Duration) -> &'static str {
     RUNE_FRAMES[index]
 }
 
-fn footer_left_spans(app: &App, max_chars: usize) -> Vec<Span<'static>> {
-    if max_chars == 0 {
-        return Vec::new();
-    }
-
-    let model_label = app.footer_model_label();
-    let model = model_label.as_deref().map_or("no model", model_tail);
-    vec![Span::styled(
-        truncate_end(model, max_chars),
-        Style::default().fg(MUTED_TEXT),
-    )]
-}
-
-fn footer_right_spans(app: &App) -> Vec<Span<'static>> {
-    let chip = graph_chip(app.graph_footer_state());
+fn footer_left_spans(app: &App) -> Vec<Span<'static>> {
+    let stats = &app.state.stats;
     let mut spans = Vec::new();
+
+    push_pipe_segment(
+        &mut spans,
+        vec![
+            Span::styled("↑", Style::default().fg(GREEN)),
+            value_span(compact_tokens(stats.cumulative_input_tokens)),
+        ],
+    );
+    push_pipe_segment(
+        &mut spans,
+        vec![
+            Span::styled("↓", Style::default().fg(RED)),
+            value_span(compact_tokens(stats.cumulative_output_tokens)),
+        ],
+    );
+    push_pipe_segment(
+        &mut spans,
+        vec![Span::styled(
+            format!("${}", format_cost_value(stats.cost_usd)),
+            Style::default().fg(ORANGE),
+        )],
+    );
     if let Some(meter) = active_context_meter(app) {
-        spans.push(Span::styled(meter.label, meter.style));
-        spans.push(Span::styled("  ", Style::default().fg(MUTED_TEXT)));
+        push_pipe_segment(
+            &mut spans,
+            vec![
+                Span::styled(meter.used, meter.style),
+                Span::styled(format!("/{}", meter.limit), Style::default().fg(MUTED_TEXT)),
+            ],
+        );
     }
-    spans.push(Span::styled(chip.text, chip.style));
+    if let Some(tokens_per_second) = stats.last_tokens_per_second {
+        push_pipe_segment(
+            &mut spans,
+            vec![
+                value_span(tokens_per_second.to_string()),
+                Span::styled(" t/s", Style::default().fg(MUTED_TEXT)),
+            ],
+        );
+    }
+
     spans
 }
 
+fn footer_right_spans(app: &App) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    push_dot_segment(
+        &mut spans,
+        app.footer_model_label()
+            .unwrap_or_else(|| "no model".to_string()),
+        Style::default().fg(ACCENT),
+    );
+    let effort = app.footer_thinking_effort_label();
+    push_dot_segment(
+        &mut spans,
+        format!("● {effort}"),
+        Style::default().fg(thinking_effort_color(effort)),
+    );
+    if let Some(branch) = app.footer_git_branch().filter(|branch| !branch.is_empty()) {
+        push_dot_segment(
+            &mut spans,
+            format!(" {branch}"),
+            Style::default().fg(GREEN),
+        );
+    }
+    spans
+}
+
+fn push_pipe_segment(spans: &mut Vec<Span<'static>>, parts: Vec<Span<'static>>) {
+    if !spans.is_empty() {
+        spans.push(Span::styled(" │ ", Style::default().fg(MUTED_TEXT)));
+    }
+    spans.extend(parts);
+}
+
+fn push_dot_segment(spans: &mut Vec<Span<'static>>, text: String, style: Style) {
+    if !spans.is_empty() {
+        spans.push(Span::styled(" • ", Style::default().fg(MUTED_TEXT)));
+    }
+    spans.push(Span::styled(text, style));
+}
+
 struct ContextMeter {
-    label: String,
+    used: String,
+    limit: String,
     style: Style,
 }
 
@@ -117,20 +182,20 @@ fn active_context_meter(app: &App) -> Option<ContextMeter> {
     let used = app.state.stats.context_token_estimate;
     let tenths = ((u128::from(used) * 1_000) / u128::from(window)).min(1_000);
     let severity = context_severity(tenths);
-    let icon = if tenths >= 500 { "⛁" } else { "⛀" };
     let whole = tenths / 10;
     let decimal = tenths % 10;
     Some(ContextMeter {
-        label: format!("{icon} {whole}.{decimal}%/{} AC", compact_tokens(window)),
+        used: format!("{whole}.{decimal}%"),
+        limit: compact_tokens(window),
         style: Style::default().fg(context_severity_color(severity)),
     })
 }
 
 fn context_severity(tenths: u128) -> ContextSeverity {
-    if tenths >= 900 {
+    if tenths > 800 {
         return ContextSeverity::Critical;
     }
-    if tenths >= 700 {
+    if tenths > 500 {
         return ContextSeverity::Warning;
     }
     ContextSeverity::Normal
@@ -138,56 +203,75 @@ fn context_severity(tenths: u128) -> ContextSeverity {
 
 fn context_severity_color(severity: ContextSeverity) -> ratatui::style::Color {
     match severity {
-        ContextSeverity::Normal => MUTED_TEXT,
-        ContextSeverity::Warning => ORANGE,
+        ContextSeverity::Normal => GREEN,
+        ContextSeverity::Warning => YELLOW,
         ContextSeverity::Critical => RED,
+    }
+}
+
+fn thinking_effort_color(effort: &str) -> ratatui::style::Color {
+    match effort {
+        "low" => ACCENT,
+        "medium" => MAGENTA,
+        "high" => PURPLE,
+        "max" => RED,
+        _ => MUTED_TEXT,
     }
 }
 
 fn compact_tokens(tokens: u64) -> String {
     if tokens >= 1_000_000 {
-        return compact_decimal(tokens, 1_000_000, "m");
+        return compact_decimal(tokens, 1_000_000, "M");
     }
     if tokens >= 1_000 {
-        return format!("{}k", tokens / 1_000);
+        return compact_decimal(tokens, 1_000, "k");
     }
     tokens.to_string()
 }
 
 fn compact_decimal(tokens: u64, unit: u64, suffix: &str) -> String {
-    let whole = tokens / unit;
-    let tenth = (tokens % unit) / (unit / 10);
-    if tenth == 0 {
-        format!("{whole}{suffix}")
+    let tenths = ((u128::from(tokens) * 10) + (u128::from(unit) / 2)) / u128::from(unit);
+    let whole = tenths / 10;
+    let tenth = tenths % 10;
+    format!("{whole}.{tenth}{suffix}")
+}
+
+fn format_cost_value(cost_usd: f64) -> String {
+    let cost = if cost_usd.is_finite() {
+        cost_usd.max(0.0)
     } else {
-        format!("{whole}.{tenth}{suffix}")
+        0.0
+    };
+    format!("{cost:.3}")
+}
+
+fn value_span(text: String) -> Span<'static> {
+    Span::styled(text, Style::default().fg(TEXT))
+}
+
+fn truncate_spans_to_width(spans: Vec<Span<'static>>, max_width: usize) -> Vec<Span<'static>> {
+    if spans_width(&spans) <= max_width {
+        return spans;
     }
-}
 
-fn model_tail(label: &str) -> &str {
-    label.rsplit('/').next().unwrap_or(label)
-}
-
-struct Chip {
-    text: String,
-    style: Style,
-}
-
-fn graph_chip(state: GraphFooterState) -> Chip {
-    match state {
-        GraphFooterState::On => Chip {
-            text: "[Graph: On]".to_string(),
-            style: Style::default().fg(GREEN).add_modifier(Modifier::BOLD),
-        },
-        GraphFooterState::Off => Chip {
-            text: "[Graph: Off]".to_string(),
-            style: Style::default().fg(MUTED_TEXT),
-        },
-        GraphFooterState::Error => Chip {
-            text: "[Graph: Error]".to_string(),
-            style: Style::default().fg(RED).add_modifier(Modifier::BOLD),
-        },
+    let mut remaining = max_width;
+    let mut truncated = Vec::new();
+    for span in spans {
+        if remaining == 0 {
+            break;
+        }
+        let text = span.content.as_ref();
+        let width = text_width(text);
+        if width <= remaining {
+            remaining -= width;
+            truncated.push(span);
+        } else {
+            let content = text.chars().take(remaining).collect::<String>();
+            truncated.push(Span::styled(content, span.style));
+            break;
+        }
     }
+    truncated
 }
 
 fn text_width(text: &str) -> usize {
@@ -201,21 +285,11 @@ fn spans_width(spans: &[Span<'_>]) -> usize {
         .sum()
 }
 
-fn truncate_end(text: &str, max_chars: usize) -> String {
-    if text_width(text) <= max_chars {
-        return text.to_string();
-    }
-    if max_chars <= 3 {
-        return ".".repeat(max_chars);
-    }
-    let keep = max_chars.saturating_sub(3);
-    let prefix = text.chars().take(keep).collect::<String>();
-    format!("{prefix}...")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::llm::connection::Connection;
+    use cersei::provider::router::RegistryAuth;
 
     fn line_text(line: &Line<'_>) -> String {
         line.spans
@@ -224,66 +298,134 @@ mod tests {
             .collect::<String>()
     }
 
-    #[tokio::test]
-    async fn footer_line_renders_model_and_graph_chip_without_cwd() {
-        let app = App::new();
+    fn model_connection(model: &str) -> Connection {
+        Connection::Registry {
+            provider_id: "openrouter".to_string(),
+            auth: RegistryAuth::NoAuth,
+            model: model.to_string(),
+        }
+    }
 
-        let line = footer_line(&app, 120);
-        let text = line_text(&line);
+    fn span_containing<'a, 'b>(line: &'a Line<'b>, needle: &str) -> &'a Span<'b> {
+        line.spans
+            .iter()
+            .find(|span| span.content.as_ref().contains(needle))
+            .expect("span should render")
+    }
 
-        assert!(text.contains("no model"));
-        assert!(text.contains("[Graph: Off]"));
-        assert!(!text.contains("cersei"));
-        assert!(!text.contains("~/"));
-        assert!(!text.contains("ctx 0"));
-        assert!(!text.contains("session 0"));
-        assert_eq!(line.spans[0].style.fg, Some(MUTED_TEXT));
+    fn span_exact<'a, 'b>(line: &'a Line<'b>, text: &str) -> &'a Span<'b> {
+        line.spans
+            .iter()
+            .find(|span| span.content.as_ref() == text)
+            .expect("span should render")
     }
 
     #[tokio::test]
-    async fn footer_line_renders_active_context_meter() {
+    async fn footer_line_renders_style_order_and_metadata() {
         let mut app = App::new();
-        app.state.stats.context_token_estimate = 135_456;
-        app.state.stats.context_window = 272_000;
+        app.state.stats.cumulative_input_tokens = 3_200;
+        app.state.stats.cumulative_output_tokens = 137;
+        app.state.stats.cumulative_reasoning_tokens = 97;
+        app.state.stats.cost_usd = 0.0;
+        app.state.stats.context_token_estimate = 2_880;
+        app.state.stats.context_window = 32_000;
+        app.state.stats.last_tokens_per_second = Some(26);
+        app.set_footer_model_for_test(model_connection("anthropic/claude-sonnet-4.5"), true);
+        app.set_footer_git_branch_for_test(Some("main".to_string()));
+
+        let line = footer_line(&app, 180);
+        let text = line_text(&line);
+
+        let expected_order = [
+            "↑3.2k",
+            "│",
+            "↓137",
+            "$0.000",
+            "9.0%/32.0k",
+            "26 t/s",
+            "openrouter/anthropic/claude-sonnet-4.5",
+            "•",
+            "● high",
+            " main",
+        ];
+        let mut position = 0;
+        for needle in expected_order {
+            let found = text[position..]
+                .find(needle)
+                .unwrap_or_else(|| panic!("{needle} should appear after byte {position}"));
+            position += found + needle.len();
+        }
+
+        assert!(!text.contains("[Graph:"));
+        assert_eq!(span_exact(&line, "↑").style.fg, Some(GREEN));
+        assert_eq!(span_exact(&line, "3.2k").style.fg, Some(TEXT));
+        assert_eq!(span_exact(&line, "↓").style.fg, Some(RED));
+        assert_eq!(span_exact(&line, "137").style.fg, Some(TEXT));
+        assert!(!text.contains("R97"));
+        assert_eq!(span_exact(&line, "$0.000").style.fg, Some(ORANGE));
+        assert_eq!(span_exact(&line, "9.0%").style.fg, Some(GREEN));
+        assert_eq!(span_exact(&line, "/32.0k").style.fg, Some(MUTED_TEXT));
+        assert_eq!(span_exact(&line, "26").style.fg, Some(TEXT));
+        assert_eq!(span_exact(&line, " t/s").style.fg, Some(MUTED_TEXT));
+        assert_eq!(span_containing(&line, "● high").style.fg, Some(PURPLE));
+        assert_eq!(span_containing(&line, " main").style.fg, Some(GREEN));
+    }
+
+    #[tokio::test]
+    async fn footer_omits_reasoning_speed_and_branch_until_available() {
+        let mut app = App::new();
+        app.state.stats.cumulative_input_tokens = 999;
+        app.state.stats.cumulative_output_tokens = 1_200;
 
         let line = footer_line(&app, 120);
         let text = line_text(&line);
 
-        assert!(text.contains("⛀ 49.8%/272k AC"));
-        assert!(text.contains("[Graph: Off]"));
+        assert!(text.contains("↑999 │ ↓1.2k │ $0.000"));
+        assert!(text.contains("no model • ● off"));
+        assert!(!text.contains('R'));
+        assert!(!text.contains("t/s"));
+        assert!(!text.contains(""));
     }
 
     #[tokio::test]
-    async fn footer_context_meter_uses_warning_and_critical_severity() {
+    async fn footer_context_meter_uses_thresholds() {
+        let mut safe_app = App::new();
+        safe_app.state.stats.context_token_estimate = 500;
+        safe_app.state.stats.context_window = 1_000;
+
+        let safe_line = footer_line(&safe_app, 120);
+        let safe_span = span_exact(&safe_line, "50.0%");
+        let safe_window_span = span_exact(&safe_line, "/1.0k");
+        assert_eq!(safe_span.style.fg, Some(GREEN));
+        assert_eq!(safe_window_span.style.fg, Some(MUTED_TEXT));
+
         let mut warning_app = App::new();
-        warning_app.state.stats.context_token_estimate = 190_400;
-        warning_app.state.stats.context_window = 272_000;
+        warning_app.state.stats.context_token_estimate = 501;
+        warning_app.state.stats.context_window = 1_000;
 
         let warning_line = footer_line(&warning_app, 120);
-        let warning_text = line_text(&warning_line);
-        let warning_span = warning_line
-            .spans
-            .iter()
-            .find(|span| span.content.as_ref().contains("70.0%"))
-            .expect("warning context meter should render");
-
-        assert!(warning_text.contains("⛁ 70.0%/272k AC"));
-        assert_eq!(warning_span.style.fg, Some(ORANGE));
+        let warning_span = span_exact(&warning_line, "50.1%");
+        assert_eq!(warning_span.style.fg, Some(YELLOW));
 
         let mut critical_app = App::new();
-        critical_app.state.stats.context_token_estimate = 270_000;
-        critical_app.state.stats.context_window = 272_000;
+        critical_app.state.stats.context_token_estimate = 801;
+        critical_app.state.stats.context_window = 1_000;
 
         let critical_line = footer_line(&critical_app, 120);
-        let critical_text = line_text(&critical_line);
-        let critical_span = critical_line
-            .spans
-            .iter()
-            .find(|span| span.content.as_ref().contains("99.2%"))
-            .expect("critical context meter should render");
-
-        assert!(critical_text.contains("⛁ 99.2%/272k AC"));
+        let critical_span = span_exact(&critical_line, "80.1%");
         assert_eq!(critical_span.style.fg, Some(RED));
+    }
+
+    #[tokio::test]
+    async fn footer_truncates_to_rendered_width_without_panicking() {
+        let mut app = App::new();
+        app.state.stats.cumulative_input_tokens = 1_234_567;
+        app.state.stats.cumulative_output_tokens = 9_876_543;
+        app.set_footer_model_for_test(model_connection("anthropic/claude-sonnet-4.5"), true);
+        app.set_footer_git_branch_for_test(Some("feature/usage-footer".to_string()));
+
+        let line = footer_line(&app, 24);
+        assert_eq!(spans_width(&line.spans), 24);
     }
 
     #[tokio::test]
@@ -310,13 +452,9 @@ mod tests {
     }
 
     #[test]
-    fn footer_helpers_render_model_tail_and_graph_chip() {
-        assert_eq!(
-            model_tail("openrouter/anthropic/claude-sonnet-4.5"),
-            "claude-sonnet-4.5"
-        );
-        assert_eq!(graph_chip(GraphFooterState::On).text, "[Graph: On]");
-        assert_eq!(graph_chip(GraphFooterState::Off).text, "[Graph: Off]");
-        assert_eq!(graph_chip(GraphFooterState::Error).text, "[Graph: Error]");
+    fn compact_tokens_matches_style_suffixes() {
+        assert_eq!(compact_tokens(999), "999");
+        assert_eq!(compact_tokens(1_234), "1.2k");
+        assert_eq!(compact_tokens(1_250_000), "1.3M");
     }
 }

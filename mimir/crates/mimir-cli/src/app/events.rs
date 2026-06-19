@@ -33,6 +33,9 @@ pub enum AppEvent {
         path: PathBuf,
         message: String,
     },
+    GitBranchResolved {
+        branch: Option<String>,
+    },
     Cancel,
     Quit,
 }

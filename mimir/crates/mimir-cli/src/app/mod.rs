@@ -26,11 +26,13 @@ use crate::ui::terminal::TerminalHost;
 use cersei::events::SessionEvent;
 use std::collections::HashMap;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 // Mouse wheels tend to emit many events; six rows keeps scrolling responsive without jumping.
 const MOUSE_SCROLL_ROWS: u16 = 6;
 // The event loop ticks at 30 FPS, so 15 ticks gives a steady 500 ms cursor blink.
 const CURSOR_BLINK_TICKS: u8 = 15;
+const GIT_BRANCH_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 const QUIT_CONFIRM_STATUS: &str = "Press Ctrl-C again to quit";
 const PLAN_FORMAT_STATUS: &str = "Plan needs SubmitPlan";
 
@@ -43,8 +45,12 @@ pub struct App {
     plan_store: PlanStore,
     plan_watcher: PlanArtifactWatcher,
     connected_provider: Option<Connection>,
+    connected_model_supports_thinking: bool,
     provider_api_keys: HashMap<String, String>,
     graph_status: GraphStatus,
+    git_branch: Option<String>,
+    git_branch_refresh_in_flight: bool,
+    last_git_branch_refresh: Option<Instant>,
     file_reference_search: Option<FileReferenceSearchSession>,
     trace_recorder: Option<AgentTraceRecorder>,
     pub events: EventHandler,
@@ -107,8 +113,12 @@ impl App {
             session_config,
             config_store,
             connected_provider: None,
+            connected_model_supports_thinking: false,
             provider_api_keys: HashMap::new(),
             graph_status: GraphStatus::default(),
+            git_branch: None,
+            git_branch_refresh_in_flight: false,
+            last_git_branch_refresh: None,
             file_reference_search: None,
             trace_recorder: None,
             events,
@@ -146,14 +156,31 @@ impl App {
             .map(Connection::display_label)
     }
 
-    pub(crate) fn graph_footer_state(&self) -> GraphFooterState {
-        if self.graph_status.has_error() {
-            GraphFooterState::Error
-        } else if self.session_config.tool_profile.is_graph() {
-            GraphFooterState::On
+    pub(crate) fn footer_thinking_effort_label(&self) -> &'static str {
+        if self.connected_model_supports_thinking {
+            self.session_config.model.thinking_effort.as_str()
         } else {
-            GraphFooterState::Off
+            "off"
         }
+    }
+
+    pub(crate) fn footer_git_branch(&self) -> Option<&str> {
+        self.git_branch.as_deref()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_footer_model_for_test(
+        &mut self,
+        connection: Connection,
+        supports_thinking: bool,
+    ) {
+        self.connected_provider = Some(connection);
+        self.connected_model_supports_thinking = supports_thinking;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_footer_git_branch_for_test(&mut self, branch: Option<String>) {
+        self.git_branch = branch;
     }
 
     #[expect(
@@ -259,6 +286,13 @@ impl App {
             } => {
                 self.handle_plan_artifact_watch_failed(generation, &path, &message);
             }
+            AppEvent::GitBranchResolved { branch } => {
+                self.git_branch_refresh_in_flight = false;
+                if self.git_branch != branch {
+                    self.git_branch = branch;
+                    self.state.request_redraw();
+                }
+            }
             AppEvent::Cancel => {
                 self.disarm_quit();
                 self.state.deny_pending_permissions("Operation aborted");
@@ -283,6 +317,7 @@ impl App {
 
     pub fn tick(&mut self) {
         self.cursor_blink_ticks = self.cursor_blink_ticks.saturating_add(1);
+        self.refresh_git_branch_if_due();
         if self.cursor_blink_ticks >= CURSOR_BLINK_TICKS {
             self.cursor_blink_ticks = 0;
             self.state.toggle_cursor();
@@ -294,13 +329,32 @@ impl App {
             self.state.request_redraw();
         }
     }
-}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum GraphFooterState {
-    On,
-    Off,
-    Error,
+    fn refresh_git_branch_if_due(&mut self) {
+        if self.git_branch_refresh_in_flight {
+            return;
+        }
+
+        let now = Instant::now();
+        if self
+            .last_git_branch_refresh
+            .is_some_and(|last| now.duration_since(last) < GIT_BRANCH_REFRESH_INTERVAL)
+        {
+            return;
+        }
+
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        self.git_branch_refresh_in_flight = true;
+        self.last_git_branch_refresh = Some(now);
+        let cwd = self.session_config.cwd.clone();
+        let sender = self.events.sender();
+        handle.spawn(async move {
+            let branch = cersei::tools::tool_primitives::git::current_branch(&cwd).await;
+            let _ = sender.send(Event::App(AppEvent::GitBranchResolved { branch }));
+        });
+    }
 }
 
 impl Default for App {

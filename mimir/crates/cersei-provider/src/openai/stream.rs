@@ -263,12 +263,14 @@ async fn handle_chunk(
             .get("completion_tokens")
             .and_then(serde_json::Value::as_u64)
             .unwrap_or(0);
+        let reasoning_tokens = openai_reasoning_tokens(usage);
         let _ = tx
             .send(StreamEvent::MessageDelta {
                 stop_reason: finish_reason.clone(),
                 usage: Some(Usage {
                     input_tokens,
                     output_tokens,
+                    reasoning_tokens,
                     ..Default::default()
                 }),
             })
@@ -276,6 +278,22 @@ async fn handle_chunk(
     }
 
     finish_reason
+}
+
+fn openai_reasoning_tokens(usage: &serde_json::Map<String, serde_json::Value>) -> u64 {
+    reasoning_tokens_from_details(usage, "completion_tokens_details")
+        .or_else(|| reasoning_tokens_from_details(usage, "output_tokens_details"))
+        .unwrap_or(0)
+}
+
+fn reasoning_tokens_from_details(
+    usage: &serde_json::Map<String, serde_json::Value>,
+    details_key: &str,
+) -> Option<u64> {
+    usage
+        .get(details_key)?
+        .get("reasoning_tokens")
+        .and_then(serde_json::Value::as_u64)
 }
 
 fn openai_stop_reason(reason: &str) -> Option<StopReason> {
@@ -324,6 +342,41 @@ mod tests {
         .await;
 
         assert_eq!(reason, Some(StopReason::MaxTokens));
+    }
+
+    #[tokio::test]
+    async fn usage_chunk_extracts_reasoning_tokens() {
+        let (tx, mut rx) = mpsc::channel(4);
+        let mut state = OpenAiStreamState::default();
+
+        handle_chunk(
+            &tx,
+            &serde_json::json!({
+                "choices": [{
+                    "delta": {},
+                    "finish_reason": null
+                }],
+                "usage": {
+                    "prompt_tokens": 10,
+                    "completion_tokens": 15,
+                    "completion_tokens_details": {
+                        "reasoning_tokens": 6
+                    }
+                }
+            }),
+            &mut state,
+        )
+        .await;
+
+        let Some(StreamEvent::MessageDelta {
+            usage: Some(usage), ..
+        }) = rx.recv().await
+        else {
+            panic!("usage delta should be emitted");
+        };
+        assert_eq!(usage.input_tokens, 10);
+        assert_eq!(usage.output_tokens, 15);
+        assert_eq!(usage.reasoning_tokens, 6);
     }
 
     #[tokio::test]

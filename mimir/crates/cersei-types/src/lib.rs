@@ -755,6 +755,8 @@ pub struct Usage {
     pub input_tokens: u64,
     pub output_tokens: u64,
     #[serde(default)]
+    pub reasoning_tokens: u64,
+    #[serde(default)]
     pub total_tokens: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cost_usd: Option<f64>,
@@ -776,6 +778,7 @@ impl Usage {
     pub fn merge(&mut self, other: &Usage) {
         self.input_tokens += other.input_tokens;
         self.output_tokens += other.output_tokens;
+        self.reasoning_tokens += other.reasoning_tokens;
         self.total_tokens = self.input_tokens + self.output_tokens;
         if let (Some(a), Some(b)) = (self.cost_usd, other.cost_usd) {
             self.cost_usd = Some(a + b);
@@ -1083,6 +1086,31 @@ mod tests {
 
         let block: ContentBlock = serde_json::from_value(raw.clone()).unwrap();
         assert_eq!(serde_json::to_value(block).unwrap(), raw);
+    }
+
+    #[test]
+    fn usage_merge_keeps_reasoning_tokens_separate() {
+        let mut usage = Usage {
+            input_tokens: 100,
+            output_tokens: 40,
+            reasoning_tokens: 12,
+            cost_usd: Some(0.10),
+            ..Default::default()
+        };
+
+        usage.merge(&Usage {
+            input_tokens: 7,
+            output_tokens: 3,
+            reasoning_tokens: 5,
+            cost_usd: Some(0.02),
+            ..Default::default()
+        });
+
+        assert_eq!(usage.input_tokens, 107);
+        assert_eq!(usage.output_tokens, 43);
+        assert_eq!(usage.reasoning_tokens, 17);
+        assert_eq!(usage.total_tokens, 150);
+        assert!((usage.cost_usd.unwrap_or_default() - 0.12).abs() < f64::EPSILON);
     }
 
     #[test]

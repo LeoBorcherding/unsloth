@@ -8,6 +8,51 @@ use crate::observability::AgentTraceSettings;
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ModelSettings {
     pub context_window_tokens: Option<u64>,
+    pub thinking_effort: ThinkingEffort,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ThinkingEffort {
+    Off,
+    Low,
+    Medium,
+    #[default]
+    High,
+    Max,
+}
+
+impl ThinkingEffort {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Max => "max",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.as_bytes() {
+            b"off" => Some(Self::Off),
+            b"low" => Some(Self::Low),
+            b"medium" => Some(Self::Medium),
+            b"high" => Some(Self::High),
+            b"max" => Some(Self::Max),
+            _ => None,
+        }
+    }
+
+    pub fn thinking_budget_tokens(self) -> Option<u32> {
+        let effort = match self {
+            Self::Off => return None,
+            Self::Low => cersei::EffortLevel::Low,
+            Self::Medium => cersei::EffortLevel::Medium,
+            Self::High => cersei::EffortLevel::High,
+            Self::Max => cersei::EffortLevel::Max,
+        };
+        Some(effort.thinking_budget_tokens())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -206,5 +251,22 @@ mod tests {
 
         settings.decrease_context_window();
         assert_eq!(settings.context_window_tokens, None);
+    }
+
+    #[test]
+    fn thinking_effort_defaults_to_high_and_parses_config_values() {
+        assert_eq!(
+            ModelSettings::default().thinking_effort,
+            ThinkingEffort::High
+        );
+        assert_eq!(ThinkingEffort::parse("off"), Some(ThinkingEffort::Off));
+        assert_eq!(ThinkingEffort::parse("low"), Some(ThinkingEffort::Low));
+        assert_eq!(
+            ThinkingEffort::parse("medium"),
+            Some(ThinkingEffort::Medium)
+        );
+        assert_eq!(ThinkingEffort::parse("high"), Some(ThinkingEffort::High));
+        assert_eq!(ThinkingEffort::parse("max"), Some(ThinkingEffort::Max));
+        assert_eq!(ThinkingEffort::parse("HIGH"), None);
     }
 }

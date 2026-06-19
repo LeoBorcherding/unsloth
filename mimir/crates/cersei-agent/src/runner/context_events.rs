@@ -139,6 +139,7 @@ async fn emit_cost_update(
         cumulative_cost: cumulative.cost_usd.unwrap_or(0.0),
         input_tokens: cumulative.input_tokens,
         output_tokens: cumulative.output_tokens,
+        reasoning_tokens: cumulative.reasoning_tokens,
     });
     emit_agent_event(agent, event_tx, event).await;
 }

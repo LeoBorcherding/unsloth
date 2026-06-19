@@ -24,6 +24,7 @@ mod tests {
                 total_tokens: 3_000_000,
                 cost_usd: None,
                 provider_usage: Value::Null,
+                ..Default::default()
             },
             "claude-sonnet-4-6",
         );
@@ -40,6 +41,7 @@ mod tests {
                 total_tokens: 2_000,
                 cost_usd: None,
                 provider_usage: Value::Null,
+                ..Default::default()
             },
             "unknown-model",
         );

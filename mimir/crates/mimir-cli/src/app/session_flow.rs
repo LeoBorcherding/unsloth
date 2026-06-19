@@ -80,10 +80,12 @@ impl App {
         &mut self,
         connection: Connection,
     ) -> color_eyre::Result<()> {
+        let supports_thinking = connection.model_supports_thinking().unwrap_or(false);
         let agent = self.build_agent_for_connection(&connection).await?;
         self.session.attach_agent(Arc::new(agent));
         self.sync_agent_mode();
         self.connected_provider = Some(connection);
+        self.connected_model_supports_thinking = supports_thinking;
         Ok(())
     }
 
@@ -126,6 +128,7 @@ impl App {
 
     pub(super) fn reload_saved_connection_settings(&mut self) {
         let (settings, _) = self.config_store.load_settings(&self.session_config.cwd);
+        self.session_config.model = settings.model;
         self.session_config.default_provider = settings.default_provider;
         self.session_config.default_model = settings.default_model;
         self.session_config.hidden_models = settings.hidden_models;

@@ -66,6 +66,7 @@ impl App {
 
     fn reload_model_config(&mut self) -> Vec<String> {
         let (settings, mut warnings) = self.config_store.load_settings(&self.session_config.cwd);
+        self.session_config.model = settings.model;
         self.session_config.default_provider = settings.default_provider;
         self.session_config.default_model = settings.default_model;
         self.session_config.hidden_models = settings.hidden_models;

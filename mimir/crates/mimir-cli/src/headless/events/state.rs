@@ -79,11 +79,13 @@ impl RunState {
                 cumulative_cost,
                 input_tokens,
                 output_tokens,
+                reasoning_tokens,
                 ..
             }) => {
                 self.usage = Some(Usage {
                     input_tokens: *input_tokens,
                     output_tokens: *output_tokens,
+                    reasoning_tokens: *reasoning_tokens,
                     total_tokens: input_tokens.saturating_add(*output_tokens),
                     cost_usd: Some(*cumulative_cost),
                     provider_usage: Value::Null,

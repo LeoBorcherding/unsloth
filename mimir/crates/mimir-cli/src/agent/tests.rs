@@ -5,13 +5,14 @@ use cersei::tools::permissions::{
 use cersei::tools::{PermissionLevel, ToolCategory, ToolUseScope};
 
 use crate::app::events::{AppEvent, Event};
-use crate::session::{SessionConfig, ToolProfile};
+use crate::session::{SessionConfig, ThinkingEffort, ToolProfile};
 
 use super::{
     permission_policy_for_session,
     prompt::build_system_prompt,
     provider::ContextWindowOverrideProvider,
     runtime::{mimir_permission_policy, mimir_runtime_options},
+    thinking_budget_for_capabilities,
     tools::mimir_toolset,
 };
 
@@ -58,6 +59,37 @@ fn context_window_override_provider_returns_configured_window() {
     assert_eq!(provider.name(), "test");
     assert_eq!(provider.context_window("any-model"), 200_000);
     assert!(!provider.capabilities("any-model").streaming);
+}
+
+#[test]
+fn thinking_effort_off_does_not_set_budget() {
+    let capabilities = ProviderCapabilities {
+        thinking: true,
+        ..Default::default()
+    };
+
+    assert_eq!(
+        thinking_budget_for_capabilities(ThinkingEffort::Off, capabilities),
+        None
+    );
+}
+
+#[test]
+fn thinking_effort_sets_budget_only_when_supported() {
+    let supported = ProviderCapabilities {
+        thinking: true,
+        ..Default::default()
+    };
+    let unsupported = ProviderCapabilities::default();
+
+    assert_eq!(
+        thinking_budget_for_capabilities(ThinkingEffort::High, supported),
+        Some(cersei::EffortLevel::High.thinking_budget_tokens())
+    );
+    assert_eq!(
+        thinking_budget_for_capabilities(ThinkingEffort::High, unsupported),
+        None
+    );
 }
 
 #[test]

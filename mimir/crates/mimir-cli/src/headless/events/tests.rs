@@ -100,6 +100,7 @@ fn run_summary_exposes_behavior_metrics_from_events() {
                 total_tokens: 15,
                 cost_usd: None,
                 provider_usage: Value::Null,
+                ..Default::default()
             },
             stop_reason: StopReason::EndTurn,
             turns: 2,
@@ -177,6 +178,7 @@ fn run_summary_uses_observed_metrics_when_run_errors_before_complete() {
             cumulative_cost: 1.2,
             input_tokens: 104_000,
             output_tokens: 3_300,
+            reasoning_tokens: 900,
         }),
         SessionEvent::Tool(ToolEvent::Finished {
             name: "Read".to_string(),

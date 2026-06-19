@@ -216,6 +216,7 @@ fn usage_event_payload(event: &UsageEvent) -> (&'static str, Value) {
             cumulative_cost,
             input_tokens,
             output_tokens,
+            reasoning_tokens,
         } => (
             "cost_update",
             json!({
@@ -223,6 +224,7 @@ fn usage_event_payload(event: &UsageEvent) -> (&'static str, Value) {
                 "cumulative_cost": cumulative_cost,
                 "input_tokens": input_tokens,
                 "output_tokens": output_tokens,
+                "reasoning_tokens": reasoning_tokens,
             }),
         ),
     }

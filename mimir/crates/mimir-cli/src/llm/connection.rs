@@ -107,6 +107,10 @@ impl Connection {
             }
         }
     }
+
+    pub fn model_supports_thinking(&self) -> cersei::types::Result<bool> {
+        Ok(self.build_provider()?.capabilities(self.model()).thinking)
+    }
 }
 
 pub fn environment_default_connection() -> Result<Connection, String> {

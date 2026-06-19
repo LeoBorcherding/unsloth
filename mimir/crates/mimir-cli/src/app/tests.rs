@@ -120,6 +120,28 @@ fn open_plan_review(app: &mut App) {
     app.refresh_plan_status();
 }
 
+#[test]
+fn git_branch_event_updates_footer_state_only_on_change() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.state.mark_clean();
+    app.handle_app_event(AppEvent::GitBranchResolved {
+        branch: Some("main".to_string()),
+    });
+    assert_eq!(app.footer_git_branch(), Some("main"));
+    assert!(app.state.view.dirty);
+
+    app.state.mark_clean();
+    app.handle_app_event(AppEvent::GitBranchResolved {
+        branch: Some("main".to_string()),
+    });
+    assert!(!app.state.view.dirty);
+
+    app.handle_app_event(AppEvent::GitBranchResolved { branch: None });
+    assert_eq!(app.footer_git_branch(), None);
+    assert!(app.state.view.dirty);
+}
+
 #[tokio::test]
 async fn ctrl_c_while_streaming_queues_cancel() {
     let mut app = App::new_with_events(EventHandler::new_for_test());

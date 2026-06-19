@@ -536,16 +536,23 @@ async fn usage_events_include_provider_registry_cost_estimate() {
     );
 
     let events = collect_stream_events(agent, "hello").await;
-    let Some((turn_cost, cumulative_cost, input_tokens, output_tokens)) =
+    let Some((turn_cost, cumulative_cost, input_tokens, output_tokens, reasoning_tokens)) =
         events.iter().find_map(|event| {
             if let SessionEvent::Usage(UsageEvent::Cumulative {
                 turn_cost,
                 cumulative_cost,
                 input_tokens,
                 output_tokens,
+                reasoning_tokens,
             }) = event
             {
-                Some((*turn_cost, *cumulative_cost, *input_tokens, *output_tokens))
+                Some((
+                    *turn_cost,
+                    *cumulative_cost,
+                    *input_tokens,
+                    *output_tokens,
+                    *reasoning_tokens,
+                ))
             } else {
                 None
             }
@@ -556,6 +563,7 @@ async fn usage_events_include_provider_registry_cost_estimate() {
 
     assert_eq!(input_tokens, 10);
     assert_eq!(output_tokens, 5);
+    assert_eq!(reasoning_tokens, 0);
     assert!((turn_cost - 0.000_105).abs() < 1e-12);
     assert!((cumulative_cost - 0.000_105).abs() < 1e-12);
 }

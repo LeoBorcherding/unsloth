@@ -21,6 +21,7 @@
 //! ```
 
 // Re-export sub-crates
+pub use cersei_agent::effort::EffortLevel;
 pub use cersei_agent::events::{
     self as events, AgentStream, ContextCompactionResult, ContextCompactionStart,
     ContextCompactionStrategy, SessionEvent, WarningState,

@@ -12,6 +12,7 @@ use crate::app::events::Event;
 use crate::llm::connection::Connection;
 use crate::observability::AgentTraceRecorder;
 use crate::session::SessionConfig;
+use cersei::provider::ProviderCapabilities;
 use cersei::tools::permissions::{AllowAll, PermissionPolicy};
 use tokio::sync::mpsc;
 
@@ -29,6 +30,7 @@ pub async fn build_agent(
 ) -> color_eyre::Result<cersei::Agent> {
     let provider = provider_for_session(connection, session)?;
     let model = connection.model();
+    let capabilities = provider.capabilities(model);
     let memory = cersei::memory::JsonlMemory::with_cwd(session.dir.clone(), &session.cwd);
     let tool_runtime = cersei::tools::ToolRuntimeState::new();
     let toolset = mimir_toolset(session);
@@ -50,6 +52,12 @@ pub async fn build_agent(
 
     builder = runtime_options.apply_to(builder);
 
+    if let Some(tokens) =
+        thinking_budget_for_capabilities(session.model.thinking_effort, capabilities)
+    {
+        builder = builder.thinking_budget(tokens);
+    }
+
     if let Some(manager) = graph_mcp_manager {
         builder = builder.mcp_manager(manager);
     }
@@ -69,6 +77,17 @@ pub async fn build_agent(
     }
 
     Ok(builder.build().await?)
+}
+
+fn thinking_budget_for_capabilities(
+    effort: crate::session::ThinkingEffort,
+    capabilities: ProviderCapabilities,
+) -> Option<u32> {
+    if capabilities.thinking {
+        effort.thinking_budget_tokens()
+    } else {
+        None
+    }
 }
 
 fn permission_policy_for_session(

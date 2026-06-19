@@ -102,9 +102,14 @@ impl App {
     fn handle_turn_event(&mut self, event: TurnEvent) {
         match event {
             TurnEvent::Completed { usage, .. } => {
+                let tokens_per_second =
+                    tokens_per_second(usage.output_tokens, self.state.stream_elapsed());
                 self.state
                     .stats
                     .update_last_turn_usage(usage.input_tokens, usage.output_tokens);
+                self.state
+                    .stats
+                    .update_last_tokens_per_second(tokens_per_second);
                 self.state.request_redraw();
             }
             TurnEvent::Started { .. }
@@ -133,11 +138,13 @@ impl App {
                 cumulative_cost,
                 input_tokens,
                 output_tokens,
+                reasoning_tokens,
                 ..
             } => {
                 self.state.stats.update_cumulative_usage(
                     *input_tokens,
                     *output_tokens,
+                    *reasoning_tokens,
                     *cumulative_cost,
                 );
                 self.state.request_redraw();
@@ -155,6 +162,16 @@ impl App {
             }
         }
     }
+}
+
+fn tokens_per_second(output_tokens: u64, elapsed: Option<std::time::Duration>) -> Option<u64> {
+    let elapsed = elapsed?;
+    if elapsed <= std::time::Duration::from_millis(500) {
+        return None;
+    }
+    let nanos = elapsed.as_nanos();
+    let rounded = ((u128::from(output_tokens) * 1_000_000_000) + (nanos / 2)) / nanos;
+    Some(u64::try_from(rounded).unwrap_or(u64::MAX))
 }
 
 #[cfg(test)]
@@ -241,6 +258,7 @@ mod tests {
             cumulative_cost: 1.2,
             input_tokens: 104_000,
             output_tokens: 3_300,
+            reasoning_tokens: 1_100,
         })));
         app.handle_agent_event(Some(SessionEvent::Turn(TurnEvent::Completed {
             turn: 3,
@@ -248,6 +266,7 @@ mod tests {
             usage: Usage {
                 input_tokens: 15_700,
                 output_tokens: 1_800,
+                reasoning_tokens: 0,
                 total_tokens: 17_500,
                 cost_usd: None,
                 provider_usage: serde_json::Value::Null,
@@ -256,9 +275,23 @@ mod tests {
 
         assert_eq!(app.state.stats.cumulative_input_tokens, 104_000);
         assert_eq!(app.state.stats.cumulative_output_tokens, 3_300);
+        assert_eq!(app.state.stats.cumulative_reasoning_tokens, 1_100);
         assert_eq!(app.state.stats.last_input_tokens, 15_700);
         assert_eq!(app.state.stats.last_output_tokens, 1_800);
         assert!((app.state.stats.cost_usd - 1.2).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn turn_completion_computes_speed_only_after_stream_elapsed_threshold() {
+        assert_eq!(
+            tokens_per_second(123, Some(Duration::from_secs(1))),
+            Some(123)
+        );
+        assert_eq!(
+            tokens_per_second(123, Some(Duration::from_millis(500))),
+            None
+        );
+        assert_eq!(tokens_per_second(123, None), None);
     }
 
     #[test]
