@@ -117,18 +117,15 @@ delivery_plan must contain two to seven executable stages."
     }
 
     fn contract(&self) -> ToolContract {
-        ToolContract {
-            name: self.name().to_string(),
-            summary: "Submit a complete structured implementation plan.".to_string(),
-            usage: "Use submit_plan in Plan Mode after enough read-only investigation. Submit one complete replacement plan with proposal tabs and a separate delivery_plan of two to seven executable stages. The name must be kebab-case.".to_string(),
-            schema: self.input_schema(),
-            permission_level: self.permission_level(),
-            mode_scope: self.use_scope(),
-            examples: vec![
-                r#"{"name":"contract-cleanup","proposal":[{"name":"Requirements","content":"Evidence-backed requirements."},{"name":"Technical Design","content":"Files and APIs to change."},{"name":"Testing","content":"Focused verification."}],"delivery_plan":[{"name":"Patch contracts","description":"Update model-facing contracts and tests."},{"name":"Verify","description":"Run focused tests and formatting."}]}"#.to_string(),
+        crate::explicit_contract(
+            self,
+            "Submit a complete structured implementation plan.",
+            "Use submit_plan in Plan Mode after enough read-only investigation. Submit one complete replacement plan with proposal tabs and a separate delivery_plan of two to seven executable stages. The name must be kebab-case.",
+            &[
+                r#"{"name":"contract-cleanup","proposal":[{"name":"Requirements","content":"Evidence-backed requirements."},{"name":"Technical Design","content":"Files and APIs to change."},{"name":"Testing","content":"Focused verification."}],"delivery_plan":[{"name":"Patch contracts","description":"Update model-facing contracts and tests."},{"name":"Verify","description":"Run focused tests and formatting."}]}"#,
             ],
-            recovery: "If validation fails, keep delivery_plan separate from proposal, use kebab-case name, include non-empty tab content, and provide two to seven delivery stages.".to_string(),
-        }
+            "If validation fails, keep delivery_plan separate from proposal, use kebab-case name, include non-empty tab content, and provide two to seven delivery stages.",
+        )
     }
 
     async fn execute(&self, input: Value, _ctx: &ToolContext) -> ToolResult {

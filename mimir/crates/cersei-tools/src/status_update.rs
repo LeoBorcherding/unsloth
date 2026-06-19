@@ -2,7 +2,7 @@
 
 use crate::{
     PermissionLevel, Tool, ToolContext, ToolContract, ToolDisplayLabels, ToolPresentation,
-    ToolResult, ToolRuntimeState, ToolUseScope,
+    ToolResult, ToolRuntimeState,
 };
 use async_trait::async_trait;
 use cersei_types::Message;
@@ -147,18 +147,15 @@ is actively underway; use pending, completed, or cancelled for the rest."
     }
 
     fn contract(&self) -> ToolContract {
-        ToolContract {
-            name: self.name().to_string(),
-            summary: "Update the current structured work status.".to_string(),
-            usage: "Send the complete current status snapshot for non-trivial multi-step work: optional analysis, items with step/status, and optional next_step. Keep at most one item in_progress.".to_string(),
-            schema: self.input_schema(),
-            permission_level: self.permission_level(),
-            mode_scope: ToolUseScope::AllModes,
-            examples: vec![
-                r#"{"analysis":"Mapped the affected files.","items":[{"step":"Patch contract","status":"in_progress"},{"step":"Run focused tests","status":"pending"}],"next_step":"Edit the contract module."}"#.to_string(),
+        crate::explicit_contract(
+            self,
+            "Update the current structured work status.",
+            "Send the complete current status snapshot for non-trivial multi-step work: optional analysis, items with step/status, and optional next_step. Keep at most one item in_progress.",
+            &[
+                r#"{"analysis":"Mapped the affected files.","items":[{"step":"Patch contract","status":"in_progress"},{"step":"Run focused tests","status":"pending"}],"next_step":"Edit the contract module."}"#,
             ],
-            recovery: "If validation fails, resend the full items array with non-empty step values and at most one in_progress item.".to_string(),
-        }
+            "If validation fails, resend the full items array with non-empty step values and at most one in_progress item.",
+        )
     }
 
     async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {

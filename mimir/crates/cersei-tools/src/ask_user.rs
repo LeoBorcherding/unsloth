@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use crate::{
     PermissionLevel, Tool, ToolContext, ToolContract, ToolDisplayKind, ToolDisplayLabels,
-    ToolPresentation, ToolPreviewPolicy, ToolResult, ToolUseScope,
+    ToolPresentation, ToolPreviewPolicy, ToolResult,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -106,18 +106,15 @@ impl Tool for AskUserQuestionTool {
     }
 
     fn contract(&self) -> ToolContract {
-        ToolContract {
-            name: self.name().to_string(),
-            summary: "Ask structured clarification questions and wait for the user's reply.".to_string(),
-            usage: "Use ask_user only when the answer cannot be discovered from the request or project. Ask at most three questions. Prefer predefined choices over open-ended questions; options are for bounded choices, max four per question, with the recommended option first and no '(recommended)' suffix. Set allow_multiple only when the user may reasonably pick more than one option. Architecture-choice options must include Mermaid diagrams.".to_string(),
-            schema: self.input_schema(),
-            permission_level: self.permission_level(),
-            mode_scope: ToolUseScope::AllModes,
-            examples: vec![
-                r#"{"questions":[{"id":"target_file","prompt":"Which file should I edit?","options":[{"label":"Current file","description":"Use the file already under discussion."},{"label":"Nearest match","description":"Use the closest codebase match."}]}]}"#.to_string(),
+        crate::explicit_contract(
+            self,
+            "Ask structured clarification questions and wait for the user's reply.",
+            "Use ask_user only when the answer cannot be discovered from the request or project. Ask at most three questions. Prefer predefined choices over open-ended questions; options are for bounded choices, max four per question, with the recommended option first and no '(recommended)' suffix. Set allow_multiple only when the user may reasonably pick more than one option. Architecture-choice options must include Mermaid diagrams.",
+            &[
+                r#"{"questions":[{"id":"target_file","prompt":"Which file should I edit?","options":[{"label":"Current file","description":"Use the file already under discussion."},{"label":"Nearest match","description":"Use the closest codebase match."}]}]}"#,
             ],
-            recovery: "If validation fails, remove Other-style choices, keep option counts to two to four, use snake_case ids, and add Mermaid diagrams for architecture choices.".to_string(),
-        }
+            "If validation fails, remove Other-style choices, keep option counts to two to four, use snake_case ids, and add Mermaid diagrams for architecture choices.",
+        )
     }
 
     async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {

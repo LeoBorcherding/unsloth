@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use cersei::events::{ContextCompactionResult, ToolResultCompaction};
 use cersei::prelude::{ContentBlock, Message, Role};
-use cersei::tools::ask_user::AskUserQuestion;
+use cersei::tools::ask_user::{AskUserOption, AskUserQuestion};
 use cersei::tools::status_update::StatusItem;
 use cersei::tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
 use serde_json::Value;
@@ -189,14 +189,6 @@ pub struct ActiveRequest {
     notes_visible: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ActiveRequestChoice {
-    pub question_id: String,
-    pub question_prompt: String,
-    pub label: String,
-    pub description: String,
-}
-
 impl ActiveRequest {
     pub(crate) fn from_tool_start(update: ToolStartedUpdate) -> Self {
         let tool = ToolCall::from_started(update);
@@ -258,44 +250,13 @@ impl ActiveRequest {
             .get(self.current_question_index)
     }
 
-    pub fn choices(&self) -> Vec<ActiveRequestChoice> {
-        self.tool
-            .input
-            .ask_questions
-            .iter()
-            .flat_map(|question| {
-                question
-                    .options
-                    .iter()
-                    .map(move |option| ActiveRequestChoice {
-                        question_id: question.id.clone(),
-                        question_prompt: question.prompt.clone(),
-                        label: option.label.clone(),
-                        description: option.description.clone(),
-                    })
-            })
-            .collect()
-    }
-
     pub fn question_count(&self) -> usize {
         self.tool.input.ask_questions.len()
     }
 
-    pub fn current_choices(&self) -> Vec<ActiveRequestChoice> {
+    pub fn current_choices(&self) -> &[AskUserOption] {
         self.current_question()
-            .into_iter()
-            .flat_map(|question| {
-                question
-                    .options
-                    .iter()
-                    .map(move |option| ActiveRequestChoice {
-                        question_id: question.id.clone(),
-                        question_prompt: question.prompt.clone(),
-                        label: option.label.clone(),
-                        description: option.description.clone(),
-                    })
-            })
-            .collect()
+            .map_or(&[], |question| question.options.as_slice())
     }
 
     pub fn current_option_count(&self) -> usize {

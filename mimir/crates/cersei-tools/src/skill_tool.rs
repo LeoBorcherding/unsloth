@@ -82,19 +82,16 @@ impl Tool for SkillTool {
     }
 
     fn contract(&self) -> ToolContract {
-        ToolContract {
-            name: self.name().to_string(),
-            summary: "Read the documentation for a named skill.".to_string(),
-            usage: "Call this before applying a requested or relevant skill. name is required. Optional path must be relative to the named skill directory and cannot be absolute or contain parent traversal.".to_string(),
-            schema: self.input_schema(),
-            permission_level: self.permission_level(),
-            mode_scope: self.use_scope(),
-            examples: vec![
-                r#"{"name":"debug"}"#.to_string(),
-                r#"{"name":"aws-deploy","path":"docs/guide.md"}"#.to_string(),
+        crate::explicit_contract(
+            self,
+            "Read the documentation for a named skill.",
+            "Call this before applying a requested or relevant skill. name is required. Optional path must be relative to the named skill directory and cannot be absolute or contain parent traversal.",
+            &[
+                r#"{"name":"debug"}"#,
+                r#"{"name":"aws-deploy","path":"docs/guide.md"}"#,
             ],
-            recovery: "If the skill is missing, use an exact skill name from the active skill instructions. If path is rejected, keep it relative to that skill directory.".to_string(),
-        }
+            "If the skill is missing, use an exact skill name from the active skill instructions. If path is rejected, keep it relative to that skill directory.",
+        )
     }
 
     async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {

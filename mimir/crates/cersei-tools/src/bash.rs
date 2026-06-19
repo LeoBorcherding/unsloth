@@ -123,19 +123,16 @@ impl Tool for BashTool {
     }
 
     fn contract(&self) -> ToolContract {
-        ToolContract {
-            name: self.name().to_string(),
-            summary: "Execute standard non-interactive terminal commands.".to_string(),
-            usage: "Terminal state: every result includes Terminal status with cwd, exit/timing, added environment variables, and all active agent-started background processes. Rules: do not use terminal commands like cat or echo to create or open files; use designated file tools instead. Do not use grep, find, fd, or glob-style shell commands for searching; use designated search or graph tools instead. Do not combine other tool work inside command. Do not run interactive commands. Choose timeouts greedily from realistic estimates instead of defaulting to the maximum. In Plan Mode, bash is read-only inspection only.".to_string(),
-            schema: self.input_schema(),
-            permission_level: self.permission_level(),
-            mode_scope: self.use_scope(),
-            examples: vec![
-                r#"{"command":"pwd"}"#.to_string(),
-                r#"{"command":"cargo test -p cersei-tools bash::tests","timeout_seconds":120}"#.to_string(),
+        crate::explicit_contract(
+            self,
+            "Execute standard non-interactive terminal commands.",
+            "Terminal state: every result includes Terminal status with cwd, exit/timing, added environment variables, and all active agent-started background processes. Rules: do not use terminal commands like cat or echo to create or open files; use designated file tools instead. Do not use grep, find, fd, or glob-style shell commands for searching; use designated search or graph tools instead. Do not combine other tool work inside command. Do not run interactive commands. Choose timeouts greedily from realistic estimates instead of defaulting to the maximum. In Plan Mode, bash is read-only inspection only.",
+            &[
+                r#"{"command":"pwd"}"#,
+                r#"{"command":"cargo test -p cersei-tools bash::tests","timeout_seconds":120}"#,
             ],
-            recovery: "If denied for file reads, writes, or discovery, use the designated read/edit/search/graph tool. For long-running services, set background=true instead of shell background syntax; tracked processes are listed in Terminal status and cleaned up at session end.".to_string(),
-        }
+            "If denied for file reads, writes, or discovery, use the designated read/edit/search/graph tool. For long-running services, set background=true instead of shell background syntax; tracked processes are listed in Terminal status and cleaned up at session end.",
+        )
     }
 
     async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
