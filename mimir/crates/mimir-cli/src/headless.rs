@@ -28,13 +28,13 @@ use events::{RunState, event_record, summary_record};
 
 const USAGE: &str = "\
 Usage:
-  mimir
-  mimir run [--mode build|plan] [--graph|--no-graph] [--output text|json|jsonl] [--trace-dir <path>] [PROMPT|-]
+  mimir [--yolo]
+  mimir run [--yolo] [--mode build|plan] [--graph|--no-graph] [--output text|json|jsonl] [--trace-dir <path>] [PROMPT|-]
 ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Command {
-    Tui,
+    Tui { yolo: bool },
     Help,
     Run(RunArgs),
 }
@@ -43,6 +43,7 @@ pub(crate) enum Command {
 pub(crate) struct RunArgs {
     prompt: PromptSource,
     mode: SessionMode,
+    yolo: bool,
     graph_enabled: Option<bool>,
     output: OutputFormat,
     trace_dir: Option<PathBuf>,
@@ -72,6 +73,7 @@ pub(crate) fn parse_env() -> Result<Command> {
 pub(crate) async fn run(args: RunArgs) -> Result<()> {
     let prompt = read_prompt(&args.prompt).await?;
     let mut session_config = SessionConfig::new();
+    session_config.yolo = args.yolo;
     if let Some(graph_enabled) = args.graph_enabled {
         session_config.tool_profile = if graph_enabled {
             ToolProfile::Graph
@@ -159,11 +161,19 @@ where
         .into_iter();
     let _binary = args.next();
     let Some(command) = args.next() else {
-        return Ok(Command::Tui);
+        return Ok(Command::Tui { yolo: false });
     };
 
     match command.as_str() {
         "-h" | "--help" => Ok(Command::Help),
+        "--yolo" => {
+            if let Some(extra) = args.next() {
+                return Err(eyre!(
+                    "unexpected argument after --yolo: {extra}\n\n{USAGE}"
+                ));
+            }
+            Ok(Command::Tui { yolo: true })
+        }
         "run" => {
             let args = args.collect::<Vec<_>>();
             parse_run_args(&args)
@@ -174,6 +184,7 @@ where
 
 fn parse_run_args(args: &[String]) -> Result<Command> {
     let mut mode = SessionMode::Build;
+    let mut yolo = false;
     let mut graph_enabled = None;
     let mut output = OutputFormat::Text;
     let mut trace_dir = None;
@@ -191,6 +202,7 @@ fn parse_run_args(args: &[String]) -> Result<Command> {
             }
             "--graph" => graph_enabled = Some(true),
             "--no-graph" => graph_enabled = Some(false),
+            "--yolo" => yolo = true,
             "--output" => {
                 index += 1;
                 output = parse_output(required_value(args, index, "--output")?)?;
@@ -223,6 +235,7 @@ fn parse_run_args(args: &[String]) -> Result<Command> {
     Ok(Command::Run(RunArgs {
         prompt,
         mode,
+        yolo,
         graph_enabled,
         output,
         trace_dir,
@@ -419,6 +432,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn parse_tui_defaults_yolo_false() {
+        assert_eq!(parse_args(["mimir"]).unwrap(), Command::Tui { yolo: false });
+    }
+
+    #[test]
+    fn parse_tui_supports_yolo() {
+        assert_eq!(
+            parse_args(["mimir", "--yolo"]).unwrap(),
+            Command::Tui { yolo: true }
+        );
+    }
+
+    #[test]
     fn parse_run_defaults_to_build_text_without_graph_override() {
         let command = parse_args(["mimir", "run", "hello"]).unwrap();
 
@@ -427,6 +453,7 @@ mod tests {
         };
         assert_eq!(args.prompt, PromptSource::Text("hello".to_string()));
         assert_eq!(args.mode, SessionMode::Build);
+        assert!(!args.yolo);
         assert_eq!(args.graph_enabled, None);
         assert_eq!(args.output, OutputFormat::Text);
         assert_eq!(args.trace_dir, None);
@@ -453,9 +480,20 @@ mod tests {
         };
         assert_eq!(args.prompt, PromptSource::Stdin);
         assert_eq!(args.mode, SessionMode::Plan);
+        assert!(!args.yolo);
         assert_eq!(args.graph_enabled, Some(true));
         assert_eq!(args.output, OutputFormat::Jsonl);
         assert_eq!(args.trace_dir, Some(PathBuf::from("/tmp/traces")));
+    }
+
+    #[test]
+    fn parse_run_supports_yolo() {
+        let command = parse_args(["mimir", "run", "--yolo", "hello"]).unwrap();
+
+        let Command::Run(args) = command else {
+            panic!("expected run command");
+        };
+        assert!(args.yolo);
     }
 
     #[test]

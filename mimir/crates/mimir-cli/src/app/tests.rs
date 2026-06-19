@@ -1446,6 +1446,7 @@ async fn inline_sessions_command_opens_sessions_overlay() {
         hidden_models: std::collections::HashMap::new(),
         custom_providers: std::collections::HashMap::new(),
         trace: crate::observability::AgentTraceSettings::disabled(),
+        yolo: false,
     };
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
 
@@ -1745,6 +1746,7 @@ async fn enter_on_session_resumes_full_transcript() {
         hidden_models: std::collections::HashMap::new(),
         custom_providers: std::collections::HashMap::new(),
         trace: crate::observability::AgentTraceSettings::disabled(),
+        yolo: false,
     };
     let content = [
         json!({

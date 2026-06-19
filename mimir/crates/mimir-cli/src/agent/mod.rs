@@ -12,6 +12,7 @@ use crate::app::events::Event;
 use crate::llm::connection::Connection;
 use crate::observability::AgentTraceRecorder;
 use crate::session::SessionConfig;
+use cersei::tools::permissions::{AllowAll, PermissionPolicy};
 use tokio::sync::mpsc;
 
 use self::prompt::build_system_prompt;
@@ -41,7 +42,7 @@ pub async fn build_agent(
         .model(model)
         .tools(toolset.tools)
         .system_prompt(system_prompt)
-        .permission_policy_arc(mimir_permission_policy(permission_events))
+        .permission_policy_arc(permission_policy_for_session(session, permission_events))
         .working_dir(session.cwd.clone())
         .memory(memory)
         .inherited_tool_runtime(tool_runtime)
@@ -68,4 +69,15 @@ pub async fn build_agent(
     }
 
     Ok(builder.build().await?)
+}
+
+fn permission_policy_for_session(
+    session: &SessionConfig,
+    permission_events: Option<mpsc::UnboundedSender<Event>>,
+) -> Arc<dyn PermissionPolicy> {
+    if session.yolo {
+        Arc::new(AllowAll)
+    } else {
+        mimir_permission_policy(permission_events)
+    }
 }

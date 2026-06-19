@@ -54,13 +54,20 @@ pub struct App {
 
 impl App {
     pub fn new() -> Self {
+        Self::new_with_yolo(false)
+    }
+
+    pub fn new_with_yolo(yolo: bool) -> Self {
         #[cfg(test)]
         {
-            Self::new_with_events(EventHandler::new())
+            let mut app = Self::new_with_events(EventHandler::new());
+            app.session_config.yolo = yolo;
+            app
         }
         #[cfg(not(test))]
         {
-            let (session_config, mut warnings) = SessionConfig::new_with_config_warnings();
+            let (mut session_config, mut warnings) = SessionConfig::new_with_config_warnings();
+            session_config.yolo = yolo;
             let config_store = ConfigStore::from_env();
             let (provider_api_keys, auth_warnings) = config_store.load_auth();
             warnings.extend(auth_warnings);

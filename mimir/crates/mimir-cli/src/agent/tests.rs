@@ -1,11 +1,14 @@
 use cersei::provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
-use cersei::tools::permissions::{PathAccess, PermissionDecision, PermissionTarget};
+use cersei::tools::permissions::{
+    PathAccess, PermissionDecision, PermissionRequest, PermissionTarget,
+};
 use cersei::tools::{PermissionLevel, ToolCategory, ToolUseScope};
 
 use crate::app::events::{AppEvent, Event};
 use crate::session::{SessionConfig, ToolProfile};
 
 use super::{
+    permission_policy_for_session,
     prompt::build_system_prompt,
     provider::ContextWindowOverrideProvider,
     runtime::{mimir_permission_policy, mimir_runtime_options},
@@ -213,19 +216,7 @@ fn graph_profile_uses_mimir_runtime_defaults() {
 async fn mimir_permission_policy_sends_typed_approval_request() {
     let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     let policy = mimir_permission_policy(Some(sender));
-    let request = cersei::tools::permissions::PermissionRequest {
-        id: "call-1".to_string(),
-        session_id: "session-a".to_string(),
-        permission_scope_id: "scope-a".to_string(),
-        working_dir: std::env::current_dir().unwrap_or_default(),
-        tool_name: "Edit".to_string(),
-        tool_category: ToolCategory::FileSystem,
-        permission_level: PermissionLevel::Write,
-        tool_input: serde_json::json!({ "file_path": "sample.txt" }),
-        targets: vec![PermissionTarget::path("sample.txt", PathAccess::Write)],
-        preview: None,
-        description: "edit file".to_string(),
-    };
+    let request = write_permission_request();
 
     let decision_task = tokio::spawn(async move { policy.check(&request).await });
     let Event::App(AppEvent::PermissionRequested {
@@ -244,6 +235,55 @@ async fn mimir_permission_policy_sends_typed_approval_request() {
         decision_task.await.unwrap(),
         PermissionDecision::AllowForSession
     ));
+}
+
+#[tokio::test]
+async fn session_permission_policy_uses_mimir_by_default() {
+    let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
+    let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    let policy = permission_policy_for_session(&session, Some(sender));
+    let request = write_permission_request();
+
+    let decision_task = tokio::spawn(async move { policy.check(&request).await });
+    let Some(Event::App(AppEvent::PermissionRequested { respond_to, .. })) = receiver.recv().await
+    else {
+        panic!("expected permission request event");
+    };
+    respond_to.send(PermissionDecision::Allow).unwrap();
+    assert!(matches!(
+        decision_task.await.unwrap(),
+        PermissionDecision::Allow
+    ));
+}
+
+#[tokio::test]
+async fn session_permission_policy_uses_allow_all_in_yolo() {
+    let mut session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
+    session.yolo = true;
+    let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    let policy = permission_policy_for_session(&session, Some(sender));
+
+    assert!(matches!(
+        policy.check(&write_permission_request()).await,
+        PermissionDecision::Allow
+    ));
+    assert!(receiver.try_recv().is_err());
+}
+
+fn write_permission_request() -> PermissionRequest {
+    PermissionRequest {
+        id: "call-1".to_string(),
+        session_id: "session-a".to_string(),
+        permission_scope_id: "scope-a".to_string(),
+        working_dir: std::env::current_dir().unwrap_or_default(),
+        tool_name: "Edit".to_string(),
+        tool_category: ToolCategory::FileSystem,
+        permission_level: PermissionLevel::Write,
+        tool_input: serde_json::json!({ "file_path": "sample.txt" }),
+        targets: vec![PermissionTarget::path("sample.txt", PathAccess::Write)],
+        preview: None,
+        description: "edit file".to_string(),
+    }
 }
 
 #[test]

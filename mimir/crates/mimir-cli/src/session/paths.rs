@@ -72,6 +72,7 @@ pub struct SessionConfig {
     pub hidden_models: HashMap<String, Vec<String>>,
     pub custom_providers: HashMap<String, CustomProvider>,
     pub trace: AgentTraceSettings,
+    pub yolo: bool,
 }
 
 impl SessionConfig {
@@ -116,6 +117,7 @@ impl SessionConfig {
             hidden_models: HashMap::new(),
             custom_providers: HashMap::new(),
             trace: AgentTraceSettings::from_env(),
+            yolo: false,
         }
     }
 
@@ -166,6 +168,7 @@ mod tests {
         assert_eq!(config.model, ModelSettings::default());
         assert_eq!(config.tool_profile, ToolProfile::Default);
         assert_eq!(config.graph, GraphSettings::default());
+        assert!(!config.yolo);
         assert!(config.dir.ends_with(Path::new(
             ".mimir/agent/sessions/--home-alice-code-unsloth--"
         )));

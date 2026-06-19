@@ -28,9 +28,9 @@ pub mod ui;
 #[tokio::main]
 async fn main() -> color_eyre::Result<()> {
     match headless::parse_env()? {
-        headless::Command::Tui => {
+        headless::Command::Tui { yolo } => {
             color_eyre::install()?;
-            run_tui().await
+            run_tui(yolo).await
         }
         headless::Command::Help => {
             print!("{}", headless::usage());
@@ -40,10 +40,10 @@ async fn main() -> color_eyre::Result<()> {
     }
 }
 
-async fn run_tui() -> color_eyre::Result<()> {
+async fn run_tui(yolo: bool) -> color_eyre::Result<()> {
     let mut terminal = TerminalHost::start()?;
 
-    let mut app = App::new();
+    let mut app = App::new_with_yolo(yolo);
     app.attach_saved_default_model().await;
     let result = app.run(&mut terminal).await;
     let restore_result = terminal.restore();
