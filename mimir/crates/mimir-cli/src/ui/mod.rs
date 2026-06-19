@@ -375,8 +375,8 @@ mod tests {
             assert_eq!(buffer[(2, row)].symbol(), " ");
         }
         assert_eq!(buffer[(1, 1)].symbol(), " ");
-        assert_eq!(buffer[(2, 1)].symbol(), "█");
-        assert!(has_cell_with_fg(&buffer, "█", theme::PURPLE));
+        assert_eq!(buffer[(5, 1)].symbol(), "/");
+        assert!(has_cell_with_fg(&buffer, "/", theme::PURPLE));
         for symbol in ["/", "@", "!", "?"] {
             assert!(has_cell_with_fg(&buffer, symbol, theme::CYAN));
         }

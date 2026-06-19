@@ -13,6 +13,7 @@ const PRODUCT_SUFFIX: &str = " coding agent";
 const VERSION_PREFIX: &str = "version: ";
 const DIR_PREFIX: &str = "dir: ";
 const LEFT_INSET: &str = " ";
+const SEPARATOR: &str = "  ●  ";
 const TOP_GAP_ROWS: usize = 1;
 const COMMAND_HINTS: [CommandHint; 4] = [
     CommandHint {
@@ -34,11 +35,11 @@ const COMMAND_HINTS: [CommandHint; 4] = [
 ];
 const BANNER_GAP_ROWS: usize = 1;
 const COMMAND_GAP_ROWS: usize = 1;
-const FULL_INFO_ROWS: usize = 3;
-const COMPACT_INFO_ROWS: usize = 2;
-const FULL_ROWS_AFTER_BANNER_GAP: usize = FULL_INFO_ROWS + COMMAND_GAP_ROWS + COMMAND_HINTS.len();
-const COMPACT_ROWS_AFTER_BANNER_GAP: usize =
-    COMPACT_INFO_ROWS + COMMAND_GAP_ROWS + COMMAND_HINTS.len();
+const FULL_INFO_ROWS: usize = 1;
+const COMPACT_INFO_ROWS: usize = 1;
+const COMMAND_ROWS: usize = 1;
+const FULL_ROWS_AFTER_BANNER_GAP: usize = FULL_INFO_ROWS + COMMAND_GAP_ROWS + COMMAND_ROWS;
+const COMPACT_ROWS_AFTER_BANNER_GAP: usize = COMPACT_INFO_ROWS + COMMAND_GAP_ROWS + COMMAND_ROWS;
 const FULL_METADATA_ROWS: usize = TOP_GAP_ROWS + BANNER_GAP_ROWS + FULL_ROWS_AFTER_BANNER_GAP;
 const COMPACT_METADATA_ROWS: usize = TOP_GAP_ROWS + BANNER_GAP_ROWS + COMPACT_ROWS_AFTER_BANNER_GAP;
 
@@ -91,9 +92,7 @@ fn startup_splash_lines(viewport_height: u16, cwd: &Path) -> Vec<Line<'static>> 
     }
 
     if use_full_info {
-        lines.push(product_line());
-        lines.push(version_line());
-        lines.push(dir_line(cwd));
+        lines.push(metadata_line(cwd));
     } else if height.saturating_sub(lines.len()) >= COMPACT_ROWS_AFTER_BANNER_GAP {
         lines.extend(compact_info_lines(cwd));
     }
@@ -102,11 +101,8 @@ fn startup_splash_lines(viewport_height: u16, cwd: &Path) -> Vec<Line<'static>> 
         lines.push(blank_line());
     }
 
-    for hint in COMMAND_HINTS {
-        if lines.len() == height {
-            break;
-        }
-        lines.push(command_hint_line(hint));
+    if lines.len() < height {
+        lines.push(command_hints_line());
     }
 
     lines
@@ -131,54 +127,40 @@ fn push_banner_lines(lines: &mut Vec<Line<'static>>, limit: usize) {
     }
 }
 
-fn product_line() -> Line<'static> {
+fn metadata_line(cwd: &Path) -> Line<'static> {
     Line::from(vec![
         Span::styled(LEFT_INSET, body_style()),
         Span::styled(PRODUCT_NAME, product_name_style()),
         Span::styled(PRODUCT_SUFFIX, body_style()),
-    ])
-}
-
-fn version_line() -> Line<'static> {
-    Line::from(vec![
-        Span::styled(LEFT_INSET, body_style()),
+        Span::styled(SEPARATOR, muted_style()),
         Span::styled(VERSION_PREFIX, muted_style()),
         Span::styled(version_value(), body_style()),
-    ])
-}
-
-fn dir_line(cwd: &Path) -> Line<'static> {
-    Line::from(vec![
-        Span::styled(LEFT_INSET, body_style()),
+        Span::styled(SEPARATOR, muted_style()),
         Span::styled(DIR_PREFIX, muted_style()),
         Span::styled(shorten_cwd(cwd), body_style()),
     ])
 }
 
 fn compact_info_lines(cwd: &Path) -> [Line<'static>; COMPACT_INFO_ROWS] {
-    [
-        Line::from(vec![
-            Span::styled(LEFT_INSET, body_style()),
-            Span::styled(PRODUCT_NAME, product_name_style()),
-            Span::styled(PRODUCT_SUFFIX, body_style()),
-            Span::styled(" · ", muted_style()),
-            Span::styled(VERSION_PREFIX, muted_style()),
-            Span::styled(version_value(), body_style()),
-        ]),
-        dir_line(cwd),
-    ]
+    [metadata_line(cwd)]
 }
 
 fn blank_line() -> Line<'static> {
     Line::default()
 }
 
-fn command_hint_line(hint: CommandHint) -> Line<'static> {
-    Line::from(vec![
-        Span::styled(LEFT_INSET, body_style()),
-        Span::styled(hint.symbol, command_symbol_style()),
-        Span::styled(format!(" {}", hint.description), body_style()),
-    ])
+fn command_hints_line() -> Line<'static> {
+    let mut spans = Vec::new();
+    spans.push(Span::styled(LEFT_INSET, body_style()));
+    for (index, hint) in COMMAND_HINTS.iter().enumerate() {
+        if index > 0 {
+            spans.push(Span::styled(SEPARATOR, muted_style()));
+        }
+        spans.push(Span::styled(hint.symbol, command_symbol_style()));
+        spans.push(Span::styled(" ", body_style()));
+        spans.push(Span::styled(hint.description, body_style()));
+    }
+    Line::from(spans)
 }
 
 fn version_value() -> String {
