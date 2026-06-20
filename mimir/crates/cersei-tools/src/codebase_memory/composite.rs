@@ -273,10 +273,10 @@ pub(super) async fn execute_open_code_context(
             MAX_SOURCE_SECTION_LINES
         };
         let open_target = module_target.unwrap_or_else(|| target.clone());
-        let local_first = line_suffix_range(target)
-            .is_some()
-            .then(|| open_local_file_result(client.root(), target, source_section_lines))
-            .flatten();
+        let local_first = (line_suffix_range(target).is_some()
+            || resolve_repo_file_path(client.root(), target).is_some())
+        .then(|| open_local_file_result(client.root(), target, source_section_lines))
+        .flatten();
         let (mut open_result, mut opened_with) = if let Some(file_result) = local_first {
             (file_result, "local_file".to_string())
         } else {
@@ -314,11 +314,16 @@ pub(super) async fn execute_open_code_context(
             "resolved_target": open_target,
             "opened_with": opened_with,
         }));
+        let result_section_lines = if opened_with == "local_file" {
+            source_section_lines.saturating_add(4)
+        } else {
+            source_section_lines
+        };
         append_result_section(
             &mut lines,
             &format!("Opened source for {target}"),
             &open_result,
-            source_section_lines,
+            result_section_lines,
         );
     }
 
@@ -673,11 +678,20 @@ fn open_local_file_result(root: &Path, target: &str, max_lines: usize) -> Option
     {
         lines.push(format!("{:>4} | {line}", index + 1));
     }
-    if requested_end.is_some_and(|end| end > shown_end)
-        || (requested_end.is_none() && total_lines > shown_end)
-    {
+    if requested_end.is_some_and(|end| end > shown_end) {
+        if shown_end == total_lines {
+            lines.push(format!("... reached end of file at line {total_lines}."));
+        } else if let Some(end) = requested_end {
+            let next_start = shown_end.saturating_add(1);
+            lines.push(format!(
+                "... truncated requested range after line {shown_end} of {total_lines}; continue with {relative}:{next_start}-{end} if the omitted section can change the plan."
+            ));
+        }
+    } else if requested_end.is_none() && total_lines > shown_end {
+        let tail_len = max_lines.max(1);
+        let tail_start = total_lines.saturating_sub(tail_len.saturating_sub(1));
         lines.push(format!(
-            "... truncated after line {shown_end} of {total_lines}; pass a narrower file range if the omitted section can change the plan."
+            "... truncated after line {shown_end} of {total_lines}; open tail with {relative}:{tail_start}-{total_lines} if the end of the file can change the plan."
         ));
     }
 
@@ -1277,6 +1291,11 @@ mod tests {
         );
         assert!(result.content.contains("   1 | describe('middleware'"));
         assert!(result.content.contains("truncated after line 2 of 3"));
+        assert!(
+            result
+                .content
+                .contains("open tail with src/hono.test.ts:2-3")
+        );
         assert!(matches!(
             result.output_profile,
             ToolOutputProfile::Retrieval(RetrievalProfile {
@@ -1308,7 +1327,16 @@ mod tests {
         assert!(!result.content.contains("line 2"));
         assert!(result.content.contains("   3 | line 3"));
         assert!(result.content.contains("   4 | line 4"));
-        assert!(result.content.contains("truncated after line 4 of 5"));
+        assert!(
+            result
+                .content
+                .contains("truncated requested range after line 4 of 5")
+        );
+        assert!(
+            result
+                .content
+                .contains("continue with src/hono.test.ts:5-5")
+        );
         assert!(matches!(
             result.output_profile,
             ToolOutputProfile::Retrieval(RetrievalProfile {
@@ -1320,6 +1348,24 @@ mod tests {
                 && anchors[0].start_line == Some(3)
                 && anchors[0].end_line == Some(4)
         ));
+    }
+
+    #[test]
+    fn local_file_source_result_reports_eof_for_overlong_range() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        std::fs::create_dir_all(temp.path().join("src")).expect("src dir should be created");
+        std::fs::write(
+            temp.path().join("src/compose.test.ts"),
+            "line 1\nline 2\nline 3\nline 4\nline 5\n",
+        )
+        .expect("test file should be written");
+
+        let result = open_local_file_result(temp.path(), "src/compose.test.ts:3-10", 20)
+            .expect("repo file range should open through EOF");
+
+        assert!(result.content.contains("   5 | line 5"));
+        assert!(result.content.contains("reached end of file at line 5"));
+        assert!(!result.content.contains("truncated after line 5 of 5"));
     }
 
     #[test]
