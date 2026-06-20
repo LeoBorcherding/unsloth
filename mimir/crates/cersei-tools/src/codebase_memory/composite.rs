@@ -33,6 +33,8 @@ const MAX_SOURCE_SECTION_LINES: usize = 90;
 const MAX_MODULE_SOURCE_SECTION_LINES: usize = 120;
 /// Compact side sections should stay smaller than opened source evidence.
 const MAX_CONTEXT_SECTION_LINES: usize = 60;
+/// Enough compact anchors to preserve top search candidates without replaying broad output.
+const MAX_FIND_PROFILE_ANCHORS: usize = 12;
 const TEST_PATH_FILTER: &str = r"(^|/)(tests?|__tests__|specs?)(/|$)|(_test|test_|spec)\.";
 
 #[derive(Debug, Deserialize)]
@@ -148,17 +150,16 @@ pub(super) async fn execute_find_code_context(
 
     let mut calls = Vec::new();
     let mut successes = 0usize;
+    let mut search_profile = SearchProfileAccumulator::default();
     let scoped_file_target = input
         .path_filter
         .as_deref()
         .and_then(|path| module_qualified_name_for_path(client.project(), client.root(), path));
     if let Some(open_target) = &scoped_file_target {
+        let file = input.path_filter.as_deref().unwrap_or_default();
         lines.push(String::new());
         lines.push("Known file candidate:".to_string());
-        lines.push(format!(
-            "file: {}",
-            input.path_filter.as_deref().unwrap_or_default()
-        ));
+        lines.push(format!("file: {file}"));
         lines.push(format!("open: {open_target}"));
         lines.push("next: pass this file path or open handle to open_code_context; do not run another find for symbols in this file.".to_string());
         calls.push(json!({
@@ -166,6 +167,13 @@ pub(super) async fn execute_find_code_context(
             "open": open_target,
         }));
         successes = successes.saturating_add(1);
+        search_profile.include_known_anchor(RetrievalAnchor {
+            label: None,
+            read_path: Some(file.to_string()),
+            start_line: None,
+            end_line: None,
+            open_handle: Some(open_target.clone()),
+        });
     } else if should_call_structural_find(intent) {
         let mut graph_input = json!({
             "query": query,
@@ -177,6 +185,7 @@ pub(super) async fn execute_find_code_context(
         let result = call_wrapped(client, CodebaseToolKind::FindCode, graph_input).await;
         successes += usize::from(!result.is_error);
         calls.push(json!({"tool": CodebaseToolKind::FindCode.name()}));
+        search_profile.include_result(&result);
         append_result_section(
             &mut lines,
             "Code candidates",
@@ -203,6 +212,7 @@ pub(super) async fn execute_find_code_context(
         .await;
         successes += usize::from(!result.is_error);
         calls.push(json!({"tool": CodebaseToolKind::SearchText.name(), "pattern": term}));
+        search_profile.include_result(&result);
         append_result_section(
             &mut lines,
             &format!("Literal anchors for {term:?}"),
@@ -221,6 +231,7 @@ pub(super) async fn execute_find_code_context(
         calls,
         successes,
     )
+    .with_output_profile(search_profile.into_profile(format!("query={query:?}")))
 }
 
 pub(super) async fn execute_open_code_context(
@@ -495,6 +506,89 @@ fn source_anchors_from_result(result: &ToolResult) -> Vec<RetrievalAnchor> {
     }
 }
 
+#[derive(Debug, Default)]
+struct SearchProfileAccumulator {
+    anchors: Vec<RetrievalAnchor>,
+    total: u64,
+    shown: u64,
+    saw_search: bool,
+}
+
+impl SearchProfileAccumulator {
+    fn include_known_anchor(&mut self, anchor: RetrievalAnchor) {
+        self.saw_search = true;
+        self.total = self.total.saturating_add(1);
+        if self.include_anchor(anchor) {
+            self.shown = self.shown.saturating_add(1);
+        }
+    }
+
+    fn include_result(&mut self, result: &ToolResult) {
+        let ToolOutputProfile::Retrieval(profile) = &result.output_profile else {
+            return;
+        };
+        if profile.kind != RetrievalKind::Search {
+            return;
+        }
+
+        self.saw_search = true;
+        let anchor_count = u64::try_from(profile.anchors.len()).unwrap_or(u64::MAX);
+        self.total = self
+            .total
+            .saturating_add(profile.total.unwrap_or(anchor_count));
+        for anchor in &profile.anchors {
+            if self.include_anchor(anchor.clone()) {
+                self.shown = self.shown.saturating_add(1);
+            }
+        }
+    }
+
+    fn include_anchor(&mut self, anchor: RetrievalAnchor) -> bool {
+        if is_generated_artifact_anchor(&anchor) {
+            return false;
+        }
+        let Some(compact_line) = anchor.compact_line() else {
+            return false;
+        };
+        if self.anchors.len() >= MAX_FIND_PROFILE_ANCHORS {
+            return false;
+        }
+        if self
+            .anchors
+            .iter()
+            .filter_map(RetrievalAnchor::compact_line)
+            .any(|line| line == compact_line)
+        {
+            return false;
+        }
+        self.anchors.push(anchor);
+        true
+    }
+
+    fn into_profile(self, subject: String) -> ToolOutputProfile {
+        if !self.saw_search {
+            return ToolOutputProfile::Generic;
+        }
+
+        let anchor_count = u64::try_from(self.anchors.len()).unwrap_or(u64::MAX);
+        ToolOutputProfile::Retrieval(RetrievalProfile {
+            kind: RetrievalKind::Search,
+            subject,
+            total: Some(if self.total == 0 {
+                anchor_count
+            } else {
+                self.total
+            }),
+            shown: Some(if self.shown == 0 {
+                anchor_count
+            } else {
+                self.shown
+            }),
+            anchors: self.anchors,
+        })
+    }
+}
+
 fn open_code_context_profile(targets: &[String], anchors: &[RetrievalAnchor]) -> ToolOutputProfile {
     if anchors.is_empty() {
         return ToolOutputProfile::Generic;
@@ -673,6 +767,17 @@ fn is_generated_artifact_line(line: &str) -> bool {
         || text.contains(".mimir.agent.sessions")
         || text.contains("/.rpiv/")
         || text.contains(".rpiv/")
+}
+
+fn is_generated_artifact_anchor(anchor: &RetrievalAnchor) -> bool {
+    [
+        anchor.label.as_deref(),
+        anchor.read_path.as_deref(),
+        anchor.open_handle.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .any(is_generated_artifact_line)
 }
 
 fn append_truncated_lines(lines: &mut Vec<String>, content: &str, max_lines: usize) {
@@ -1100,6 +1205,76 @@ mod tests {
                 anchors,
                 ..
             }) if anchors == vec![anchor]
+        ));
+    }
+
+    #[test]
+    fn find_code_context_profile_preserves_search_anchors() {
+        let anchor = RetrievalAnchor {
+            label: Some("Provider [Struct] crates/provider.rs:10-80".to_string()),
+            read_path: Some("crates/provider.rs".to_string()),
+            start_line: Some(10),
+            end_line: Some(80),
+            open_handle: Some("project.provider.Provider".to_string()),
+        };
+        let generated_anchor = RetrievalAnchor {
+            label: Some(".mimir/plans/generated-plan.md [Module]".to_string()),
+            read_path: Some(".mimir/plans/generated-plan.md".to_string()),
+            start_line: Some(1),
+            end_line: None,
+            open_handle: Some("project..mimir.plans.generated-plan".to_string()),
+        };
+        let result = ToolResult::success("search").with_output_profile(
+            ToolOutputProfile::Retrieval(RetrievalProfile {
+                kind: RetrievalKind::Search,
+                subject: "query=\"provider\"".to_string(),
+                total: Some(7),
+                shown: Some(3),
+                anchors: vec![anchor.clone(), generated_anchor, anchor.clone()],
+            }),
+        );
+
+        let mut profile = SearchProfileAccumulator::default();
+        profile.include_result(&result);
+        let profile = profile.into_profile("query=\"provider\"".to_string());
+
+        assert!(matches!(
+            profile,
+            ToolOutputProfile::Retrieval(RetrievalProfile {
+                kind: RetrievalKind::Search,
+                subject,
+                total: Some(7),
+                shown: Some(1),
+                anchors,
+            }) if subject == "query=\"provider\"" && anchors == vec![anchor]
+        ));
+    }
+
+    #[test]
+    fn find_code_context_profile_preserves_empty_search_queries() {
+        let result = ToolResult::success("search").with_output_profile(
+            ToolOutputProfile::Retrieval(RetrievalProfile {
+                kind: RetrievalKind::Search,
+                subject: "query=\"missing\"".to_string(),
+                total: Some(0),
+                shown: Some(0),
+                anchors: Vec::new(),
+            }),
+        );
+
+        let mut profile = SearchProfileAccumulator::default();
+        profile.include_result(&result);
+        let profile = profile.into_profile("query=\"missing\"".to_string());
+
+        assert!(matches!(
+            profile,
+            ToolOutputProfile::Retrieval(RetrievalProfile {
+                kind: RetrievalKind::Search,
+                subject,
+                total: Some(0),
+                shown: Some(0),
+                anchors,
+            }) if subject == "query=\"missing\"" && anchors.is_empty()
         ));
     }
 
