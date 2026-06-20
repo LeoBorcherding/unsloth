@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -273,24 +273,46 @@ pub(super) async fn execute_open_code_context(
             MAX_SOURCE_SECTION_LINES
         };
         let open_target = module_target.unwrap_or_else(|| target.clone());
-        let open_result = call_wrapped(
-            client,
-            CodebaseToolKind::OpenSymbol,
-            json!({ "qualified_name": open_target }),
-        )
-        .await;
+        let local_first = line_suffix_range(target)
+            .is_some()
+            .then(|| open_local_file_result(client.root(), target, source_section_lines))
+            .flatten();
+        let (mut open_result, mut opened_with) = if let Some(file_result) = local_first {
+            (file_result, "local_file".to_string())
+        } else {
+            (
+                call_wrapped(
+                    client,
+                    CodebaseToolKind::OpenSymbol,
+                    json!({ "qualified_name": open_target }),
+                )
+                .await,
+                CodebaseToolKind::OpenSymbol.name().to_string(),
+            )
+        };
+        if open_result.is_error
+            && let Some(file_result) =
+                open_local_file_result(client.root(), target, source_section_lines)
+        {
+            open_result = file_result;
+            opened_with = "local_file".to_string();
+        }
         let opened = !open_result.is_error;
         successes += usize::from(opened);
         opened_successes += usize::from(opened);
         if !opened {
             failed_targets.push(target.clone());
         } else {
-            source_anchors.extend(source_anchors_from_result(&open_result));
+            source_anchors.extend(source_anchors_from_result(
+                &open_result,
+                source_section_lines,
+            ));
         }
         calls.push(json!({
             "tool": CodebaseToolKind::OpenSymbol.name(),
             "target": target,
             "resolved_target": open_target,
+            "opened_with": opened_with,
         }));
         append_result_section(
             &mut lines,
@@ -492,18 +514,39 @@ fn composite_result(
     )
 }
 
-fn source_anchors_from_result(result: &ToolResult) -> Vec<RetrievalAnchor> {
+fn source_anchors_from_result(result: &ToolResult, max_lines: usize) -> Vec<RetrievalAnchor> {
     match &result.output_profile {
         ToolOutputProfile::Retrieval(RetrievalProfile {
             kind: RetrievalKind::Source,
             anchors,
             ..
-        }) => anchors.clone(),
+        }) => anchors
+            .iter()
+            .cloned()
+            .map(|anchor| cap_source_anchor(anchor, max_lines))
+            .collect(),
         ToolOutputProfile::Generic
         | ToolOutputProfile::FileRead { .. }
         | ToolOutputProfile::FileChange(_)
         | ToolOutputProfile::Retrieval(_) => Vec::new(),
     }
+}
+
+fn cap_source_anchor(mut anchor: RetrievalAnchor, max_lines: usize) -> RetrievalAnchor {
+    let Some(start_line) = anchor.start_line else {
+        return anchor;
+    };
+    let Ok(max_lines) = u64::try_from(max_lines) else {
+        return anchor;
+    };
+    let capped_end = start_line.saturating_add(max_lines.saturating_sub(1));
+    if anchor
+        .end_line
+        .is_some_and(|end_line| end_line > capped_end)
+    {
+        anchor.end_line = Some(capped_end);
+    }
+    anchor
 }
 
 #[derive(Debug, Default)]
@@ -601,6 +644,120 @@ fn open_code_context_profile(targets: &[String], anchors: &[RetrievalAnchor]) ->
         shown: Some(u64::try_from(anchors.len()).unwrap_or(u64::MAX)),
         anchors: anchors.to_vec(),
     })
+}
+
+fn open_local_file_result(root: &Path, target: &str, max_lines: usize) -> Option<ToolResult> {
+    let path = resolve_repo_file_path(root, target)?;
+    let source = std::fs::read_to_string(&path).ok()?;
+    let relative = repo_relative_path(root, &path)?;
+    let total_lines = source.lines().count();
+    let (requested_start, requested_end) = line_suffix_range(target).unwrap_or((1, None));
+    if requested_start == 0 || requested_start > total_lines {
+        return None;
+    }
+    let max_end = requested_start.saturating_add(max_lines.saturating_sub(1));
+    let shown_end = requested_end
+        .unwrap_or(max_end)
+        .min(max_end)
+        .min(total_lines);
+    let shown_lines = shown_end.saturating_sub(requested_start) + 1;
+    let start_line = u64::try_from(requested_start).ok();
+    let end_line = u64::try_from(shown_end).ok();
+
+    let mut lines = vec![format!("local file source: {relative}")];
+    for (index, line) in source
+        .lines()
+        .enumerate()
+        .skip(requested_start.saturating_sub(1))
+        .take(shown_lines)
+    {
+        lines.push(format!("{:>4} | {line}", index + 1));
+    }
+    if requested_end.is_some_and(|end| end > shown_end)
+        || (requested_end.is_none() && total_lines > shown_end)
+    {
+        lines.push(format!(
+            "... truncated after line {shown_end} of {total_lines}; pass a narrower file range if the omitted section can change the plan."
+        ));
+    }
+
+    let open_handle = if requested_start > 1 || requested_end.is_some() {
+        format!("{relative}:{requested_start}-{shown_end}")
+    } else {
+        relative.clone()
+    };
+    let anchor = RetrievalAnchor {
+        label: Some(format!("{relative} [File]")),
+        read_path: Some(path.display().to_string()),
+        start_line,
+        end_line,
+        open_handle: Some(open_handle),
+    };
+
+    Some(
+        ToolResult::success(lines.join("\n")).with_output_profile(ToolOutputProfile::Retrieval(
+            RetrievalProfile {
+                kind: RetrievalKind::Source,
+                subject: relative,
+                total: Some(1),
+                shown: Some(1),
+                anchors: vec![anchor],
+            },
+        )),
+    )
+}
+
+fn resolve_repo_file_path(root: &Path, target: &str) -> Option<PathBuf> {
+    let target = non_empty(target)?.trim_matches('`');
+    if is_generated_artifact_line(target) {
+        return None;
+    }
+    let target = strip_line_suffix(target);
+    let path = resolve_existing_entry_path(root, Path::new(target));
+    let path = path.into_owned();
+    let path = if path.is_absolute() {
+        path
+    } else {
+        root.join(path)
+    };
+    if !path.is_file() || repo_relative_path(root, &path).is_none() {
+        return None;
+    }
+    Some(path)
+}
+
+fn repo_relative_path(root: &Path, path: &Path) -> Option<String> {
+    path.strip_prefix(root)
+        .ok()?
+        .to_str()
+        .map(|path| path.trim_start_matches("./").to_string())
+        .filter(|path| !path.is_empty() && !is_generated_artifact_line(path))
+}
+
+fn line_suffix_range(target: &str) -> Option<(usize, Option<usize>)> {
+    let (_, suffix) = target.rsplit_once(':')?;
+    if suffix.is_empty() || !suffix.chars().all(|ch| ch.is_ascii_digit() || ch == '-') {
+        return None;
+    }
+    let (start, end) = match suffix.split_once('-') {
+        Some((start, end)) => {
+            let start = start.parse::<usize>().ok()?;
+            let end = if end.is_empty() {
+                None
+            } else {
+                Some(end.parse::<usize>().ok()?)
+            };
+            (start, end)
+        }
+        None => {
+            let line = suffix.parse::<usize>().ok()?;
+            (line, Some(line))
+        }
+    };
+    if start == 0 || end.is_some_and(|end| end < start) {
+        return None;
+    }
+    Some((start, end))
 }
 
 fn append_result_section(
@@ -1100,6 +1257,89 @@ mod tests {
     }
 
     #[test]
+    fn local_file_source_result_opens_repo_file_with_source_profile() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        std::fs::create_dir_all(temp.path().join("src")).expect("src dir should be created");
+        std::fs::write(
+            temp.path().join("src/hono.test.ts"),
+            "describe('middleware', () => {\n  it('runs cleanup', () => {})\n})\n",
+        )
+        .expect("test file should be written");
+
+        let result = open_local_file_result(temp.path(), "src/hono.test.ts", 2)
+            .expect("repo file should open");
+
+        assert!(!result.is_error);
+        assert!(
+            result
+                .content
+                .contains("local file source: src/hono.test.ts")
+        );
+        assert!(result.content.contains("   1 | describe('middleware'"));
+        assert!(result.content.contains("truncated after line 2 of 3"));
+        assert!(matches!(
+            result.output_profile,
+            ToolOutputProfile::Retrieval(RetrievalProfile {
+                kind: RetrievalKind::Source,
+                subject,
+                anchors,
+                ..
+            }) if subject == "src/hono.test.ts"
+                && anchors.len() == 1
+                && anchors[0].open_handle.as_deref() == Some("src/hono.test.ts")
+                && anchors[0].start_line == Some(1)
+                && anchors[0].end_line == Some(2)
+        ));
+    }
+
+    #[test]
+    fn local_file_source_result_opens_requested_line_range() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        std::fs::create_dir_all(temp.path().join("src")).expect("src dir should be created");
+        std::fs::write(
+            temp.path().join("src/hono.test.ts"),
+            "line 1\nline 2\nline 3\nline 4\nline 5\n",
+        )
+        .expect("test file should be written");
+
+        let result = open_local_file_result(temp.path(), "src/hono.test.ts:3-5", 2)
+            .expect("repo file range should open");
+
+        assert!(!result.content.contains("line 2"));
+        assert!(result.content.contains("   3 | line 3"));
+        assert!(result.content.contains("   4 | line 4"));
+        assert!(result.content.contains("truncated after line 4 of 5"));
+        assert!(matches!(
+            result.output_profile,
+            ToolOutputProfile::Retrieval(RetrievalProfile {
+                kind: RetrievalKind::Source,
+                anchors,
+                ..
+            }) if anchors.len() == 1
+                && anchors[0].open_handle.as_deref() == Some("src/hono.test.ts:3-4")
+                && anchors[0].start_line == Some(3)
+                && anchors[0].end_line == Some(4)
+        ));
+    }
+
+    #[test]
+    fn local_file_source_result_rejects_generated_and_outside_files() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        std::fs::create_dir_all(temp.path().join(".mimir/plans"))
+            .expect("plans dir should be created");
+        std::fs::write(temp.path().join(".mimir/plans/generated.md"), "plan")
+            .expect("plan file should be written");
+
+        let outside = tempfile::NamedTempFile::new().expect("outside file should be created");
+
+        assert!(open_local_file_result(temp.path(), ".mimir/plans/generated.md", 10).is_none());
+        assert!(
+            open_local_file_result(temp.path(), &outside.path().display().to_string(), 10)
+                .is_none()
+        );
+    }
+
+    #[test]
     fn symbol_leaf_extracts_exact_name_for_same_name_checks() {
         assert_eq!(
             symbol_leaf("crates.cersei-agent.src.runner.request.build_completion_request"),
@@ -1193,7 +1433,7 @@ mod tests {
             }),
         );
 
-        let anchors = source_anchors_from_result(&result);
+        let anchors = source_anchors_from_result(&result, 90);
         let profile =
             open_code_context_profile(&["project.provider.Provider".to_string()], &anchors);
 
@@ -1206,6 +1446,32 @@ mod tests {
                 ..
             }) if anchors == vec![anchor]
         ));
+    }
+
+    #[test]
+    fn source_anchors_from_result_caps_displayed_range() {
+        let anchor = RetrievalAnchor {
+            label: Some("src/hono.test.ts [Module]".to_string()),
+            read_path: Some("src/hono.test.ts".to_string()),
+            start_line: Some(1),
+            end_line: Some(3760),
+            open_handle: Some("project.src.hono.test".to_string()),
+        };
+        let result = ToolResult::success("source").with_output_profile(
+            ToolOutputProfile::Retrieval(RetrievalProfile {
+                kind: RetrievalKind::Source,
+                subject: "project.src.hono.test".to_string(),
+                total: Some(1),
+                shown: Some(1),
+                anchors: vec![anchor],
+            }),
+        );
+
+        let anchors = source_anchors_from_result(&result, 120);
+
+        assert_eq!(anchors.len(), 1);
+        assert_eq!(anchors[0].start_line, Some(1));
+        assert_eq!(anchors[0].end_line, Some(120));
     }
 
     #[test]
