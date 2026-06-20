@@ -6,29 +6,36 @@ use crate::{
 };
 use serde_json::json;
 
+fn format_fixture(
+    kind: CodebaseToolKind,
+    project: &str,
+    input: serde_json::Value,
+    output: serde_json::Value,
+) -> crate::ToolResult {
+    let output = serde_json::to_string(&output).expect("fixture should serialize");
+    tool_result_from_output(kind, project, &input, &output)
+}
+
 #[test]
 fn formats_search_graph_response_for_models() {
-    let output = serde_json::to_string(&json!({
-        "total": 2,
-        "search_mode": "bm25",
-        "results": [{
-            "name": "execute_exa_search",
-            "qualified_name": "home-alice-code-cersei.crates.cersei-tools.src.exa_search.execute_exa_search",
-            "label": "Function",
-            "file_path": "crates/cersei-tools/src/exa_search.rs",
-            "start_line": 198,
-            "end_line": 271,
-            "rank": -24.4
-        }],
-        "has_more": true
-    }))
-    .expect("fixture should serialize");
-
-    let result = tool_result_from_output(
+    let result = format_fixture(
         CodebaseToolKind::FindCode,
         "home-alice-code-cersei",
-        &json!({"query": "search provider"}),
-        &output,
+        json!({"query": "search provider"}),
+        json!({
+            "total": 2,
+            "search_mode": "bm25",
+            "results": [{
+                "name": "execute_exa_search",
+                "qualified_name": "home-alice-code-cersei.crates.cersei-tools.src.exa_search.execute_exa_search",
+                "label": "Function",
+                "file_path": "crates/cersei-tools/src/exa_search.rs",
+                "start_line": 198,
+                "end_line": 271,
+                "rank": -24.4
+            }],
+            "has_more": true
+        }),
     );
 
     assert!(!result.is_error);
@@ -73,19 +80,16 @@ fn formats_search_graph_response_for_models() {
 
 #[test]
 fn graph_search_no_matches_sets_presentation_state() {
-    let output = serde_json::to_string(&json!({
-        "total": 0,
-        "search_mode": "bm25",
-        "results": [],
-        "has_more": false
-    }))
-    .expect("fixture should serialize");
-
-    let result = tool_result_from_output(
+    let result = format_fixture(
         CodebaseToolKind::FindCode,
         "home-alice-code-cersei",
-        &json!({"query": "missing provider"}),
-        &output,
+        json!({"query": "missing provider"}),
+        json!({
+            "total": 0,
+            "search_mode": "bm25",
+            "results": [],
+            "has_more": false
+        }),
     );
 
     assert!(!result.is_error);
@@ -110,25 +114,22 @@ fn graph_search_no_matches_sets_presentation_state() {
 
 #[test]
 fn formats_semantic_search_graph_response_for_models() {
-    let output = serde_json::to_string(&json!({
-        "total": 1,
-        "semantic_results": [{
-            "name": "format_search_graph",
-            "qualified_name": "home-alice-code-cersei.crates.cersei-tools.src.codebase_memory.format.format_search_graph",
-            "label": "Function",
-            "file_path": "crates/cersei-tools/src/codebase_memory/format.rs",
-            "start_line": 82,
-            "end_line": 146
-        }],
-        "has_more": false
-    }))
-    .expect("fixture should serialize");
-
-    let result = tool_result_from_output(
+    let result = format_fixture(
         CodebaseToolKind::FindCode,
         "home-alice-code-cersei",
-        &json!({"semantic_query": ["formatter anchors"]}),
-        &output,
+        json!({"semantic_query": ["formatter anchors"]}),
+        json!({
+            "total": 1,
+            "semantic_results": [{
+                "name": "format_search_graph",
+                "qualified_name": "home-alice-code-cersei.crates.cersei-tools.src.codebase_memory.format.format_search_graph",
+                "label": "Function",
+                "file_path": "crates/cersei-tools/src/codebase_memory/format.rs",
+                "start_line": 82,
+                "end_line": 146
+            }],
+            "has_more": false
+        }),
     );
 
     assert!(!result.is_error);
@@ -149,35 +150,32 @@ fn formats_semantic_search_graph_response_for_models() {
 
 #[test]
 fn formats_search_code_response_for_models() {
-    let output = serde_json::to_string(&json!({
-        "results": [{
-            "node": "search_request",
-            "qualified_name": "home-alice-code-cersei.crates.cersei-tools.src.codebase_memory.text_args",
-            "label": "Function",
-            "file": "crates/cersei-tools/src/codebase_memory.rs",
-            "start_line": 846,
-            "end_line": 879,
-            "match_lines": [859]
-        }],
-        "raw_matches": [],
-        "directories": {"crates/": 1},
-        "total_grep_matches": 3,
-        "total_results": 1,
-        "raw_match_count": 0
-    }))
-    .expect("fixture should serialize");
-
-    let result = tool_result_from_output(
+    let result = format_fixture(
         CodebaseToolKind::SearchText,
         "home-alice-code-cersei",
-        &json!({
+        json!({
             "pattern": "anchored path filter",
             "path_filter": "^crates/cersei-tools/src/codebase_memory\\.rs$",
             "limit": 6,
             "mode": "compact",
             "regex": false
         }),
-        &output,
+        json!({
+            "results": [{
+                "node": "search_request",
+                "qualified_name": "home-alice-code-cersei.crates.cersei-tools.src.codebase_memory.text_args",
+                "label": "Function",
+                "file": "crates/cersei-tools/src/codebase_memory.rs",
+                "start_line": 846,
+                "end_line": 879,
+                "match_lines": [859]
+            }],
+            "raw_matches": [],
+            "directories": {"crates/": 1},
+            "total_grep_matches": 3,
+            "total_results": 1,
+            "raw_match_count": 0
+        }),
     );
 
     assert!(!result.is_error);
