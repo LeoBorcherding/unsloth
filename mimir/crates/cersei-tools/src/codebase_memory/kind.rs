@@ -48,7 +48,7 @@ impl CodebaseToolKind {
     pub(super) const fn description(self) -> &'static str {
         match self {
             Self::FindCodeContext => {
-                "Plan+Graph discovery tool. Locate relevant code candidates for a planning task. It combines graph symbol search with optional compact literal anchors and returns open handles for open_code_context; it does not dump source."
+                "Plan+Graph discovery tool. Locate relevant code candidates for a planning task. It combines graph symbol search, optional exact name search, and optional compact literal anchors; it returns open handles for open_code_context and does not dump source."
             }
             Self::ReadCodeContext => {
                 "Plan+Graph source evidence tool. Open exact targets from find_code_context. It opens selected source only; it does not run caller, same-name, or test impact checks."
@@ -171,7 +171,7 @@ impl CodebaseToolKind {
     const fn usage(self) -> &'static str {
         match self {
             Self::FindCodeContext => {
-                "Use find_code_context first for Plan+Graph discovery. Search only for facts that can change source evidence or a delivery step. It returns ranked candidates and open handles only; open selected handles only when they can change the plan."
+                "Use find_code_context first for Plan+Graph discovery. Search only for facts that can change source evidence or a delivery step. Use name_pattern for exact common identifiers in a known path scope. It returns ranked candidates and open handles only; open selected handles only when they can change the plan."
             }
             Self::ReadCodeContext => {
                 "Use open_code_context after find_code_context with exact returned handles, qualified names, or file paths. Do not open generated .mimir plan/session handles as source evidence. This tool opens source only; after opening targets, submit the plan unless a missing fact changes a delivery step."
@@ -202,6 +202,7 @@ impl CodebaseToolKind {
             Self::FindCodeContext => &[
                 r#"{"query":"plan mode graph tool visibility","why_needed":"first source evidence for plan-mode tool visibility","intent":"implementation","max_candidates":5}"#,
                 r#"{"query":"submit plan contract","why_needed":"delivery step depends on submit_plan contract files","literal_terms":["submit_plan","Plan Mode"],"path_filter":"crates/cersei-agent"}"#,
+                r#"{"query":"headless run","name_pattern":"^run$","path_filter":"crates/mimir-cli/src/headless.rs","why_needed":"delivery step needs the exact run function"}"#,
             ],
             Self::ReadCodeContext => &[
                 r#"{"targets":["crates.cersei-agent.src.runner.request.build_completion_request_with_nudges"],"why_needed":"first opened source evidence for visible plan-mode tools","question":"What plan-mode tools are visible?"}"#,
@@ -231,7 +232,7 @@ impl CodebaseToolKind {
     const fn recovery(self) -> &'static str {
         match self {
             Self::FindCodeContext => {
-                "If candidates are too broad, rerun once with a narrower query, path_filter, or literal_terms. Then open selected returned targets with open_code_context."
+                "If candidates are too broad, rerun once with a narrower query, name_pattern, path_filter, or literal_terms. Then open selected returned targets with open_code_context."
             }
             Self::ReadCodeContext => {
                 "If a target cannot be opened, rerun find_code_context and copy an exact returned open handle."

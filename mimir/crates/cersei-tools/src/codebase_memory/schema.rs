@@ -32,6 +32,11 @@ pub(super) fn input_schema(kind: CodebaseToolKind) -> Value {
                     "minLength": 1,
                     "description": "Optional path scope for literal anchors. Do not rely on it to constrain structural candidates; when a specific source file is known, pass the file path to open_code_context."
                 },
+                "name_pattern": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Optional regex for exact function/class names such as ^run$ when a common identifier must be found in a path scope."
+                },
                 "literal_terms": {
                     "type": "array",
                     "items": { "type": "string", "minLength": 1 },

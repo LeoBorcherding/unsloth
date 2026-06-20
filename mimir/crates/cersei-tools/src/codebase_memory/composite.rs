@@ -46,6 +46,8 @@ struct FindCodeContextInput {
     #[serde(default)]
     path_filter: Option<String>,
     #[serde(default)]
+    name_pattern: Option<String>,
+    #[serde(default)]
     literal_terms: Option<Vec<String>>,
     #[serde(default)]
     max_candidates: Option<u64>,
@@ -134,6 +136,7 @@ pub(super) async fn execute_find_code_context(
         DEFAULT_FIND_CANDIDATES,
         MAX_FIND_CANDIDATES,
     );
+    let name_pattern = input.name_pattern.as_deref().and_then(non_empty);
     let literal_terms = clean_terms(input.literal_terms.as_deref(), MAX_LITERAL_TERMS);
 
     let mut lines = vec![
@@ -145,6 +148,9 @@ pub(super) async fn execute_find_code_context(
     if let Some(path_filter) = input.path_filter.as_deref().and_then(non_empty) {
         lines.push(format!("path_filter: {path_filter}"));
     }
+    if let Some(pattern) = name_pattern {
+        lines.push(format!("name_pattern: {pattern:?}"));
+    }
 
     let mut calls = Vec::new();
     let mut successes = 0usize;
@@ -153,13 +159,13 @@ pub(super) async fn execute_find_code_context(
         .path_filter
         .as_deref()
         .and_then(|path| module_qualified_name_for_path(client.project(), client.root(), path));
-    if let Some(open_target) = &scoped_file_target {
+    if let (None, Some(open_target)) = (name_pattern, &scoped_file_target) {
         let file = input.path_filter.as_deref().unwrap_or_default();
         lines.push(String::new());
         lines.push("Known file candidate:".to_string());
         lines.push(format!("file: {file}"));
         lines.push(format!("open: {open_target}"));
-        lines.push("next: pass this file path or open handle to open_code_context; do not run another find for symbols in this file.".to_string());
+        lines.push("next: pass this file path or open handle to open_code_context; if a specific symbol in this file is required, rerun find_code_context with name_pattern and the same path_filter.".to_string());
         calls.push(json!({
             "tool": "derive_file_target",
             "open": open_target,
@@ -172,11 +178,18 @@ pub(super) async fn execute_find_code_context(
             end_line: None,
             open_handle: Some(open_target.clone()),
         });
-    } else if should_call_structural_find(intent) {
-        let mut graph_input = json!({
-            "query": query,
-            "limit": max_candidates,
-        });
+    } else if name_pattern.is_some() || should_call_structural_find(intent) {
+        let mut graph_input = if let Some(pattern) = name_pattern {
+            json!({
+                "name_pattern": pattern,
+                "limit": max_candidates,
+            })
+        } else {
+            json!({
+                "query": query,
+                "limit": max_candidates,
+            })
+        };
         if let Some(path_filter) = input.path_filter.as_deref().and_then(non_empty) {
             graph_input["file_pattern"] = json!(path_filter);
         }
@@ -229,7 +242,10 @@ pub(super) async fn execute_find_code_context(
         calls,
         successes,
     )
-    .with_output_profile(search_profile.into_profile(format!("query={query:?}")))
+    .with_output_profile(search_profile.into_profile(name_pattern.map_or_else(
+        || format!("query={query:?}"),
+        |pattern| format!("name_pattern={pattern:?}"),
+    )))
 }
 
 pub(super) async fn execute_open_code_context(
@@ -380,14 +396,19 @@ pub(super) async fn execute_check_code_impact(
     let mut calls = Vec::new();
     let mut successes = 0usize;
 
+    let mut has_symbol_target = false;
+    let mut skipped_file_symbol_checks = 0usize;
+
     for target in &targets {
-        let target_name = symbol_leaf(target);
+        let is_file_target = is_plain_file_target(target);
+        has_symbol_target |= !is_file_target;
+        let impact_target = normalize_impact_target(client.project(), client.root(), target);
         if checks.contains(&ImpactCheck::Callers) {
             let callers_result = call_wrapped(
                 client,
                 CodebaseToolKind::FindCallers,
                 json!({
-                    "function_name": target,
+                    "function_name": &impact_target,
                     "depth": 2,
                     "include_tests": false,
                     "risk_labels": true,
@@ -395,16 +416,26 @@ pub(super) async fn execute_check_code_impact(
             )
             .await;
             successes += usize::from(!callers_result.is_error);
-            calls.push(json!({"tool": CodebaseToolKind::FindCallers.name(), "target": target}));
+            calls.push(json!({
+                "tool": CodebaseToolKind::FindCallers.name(),
+                "target": target,
+                "resolved_target": &impact_target,
+            }));
             append_result_section(
                 &mut lines,
-                &format!("Inbound callers for {target}"),
+                &format!("Inbound callers for {impact_target}"),
                 &callers_result,
                 MAX_CONTEXT_SECTION_LINES,
             );
         }
 
-        let Some(name) = target_name.as_ref() else {
+        if is_file_target {
+            skipped_file_symbol_checks += usize::from(checks.contains(&ImpactCheck::SameName));
+            skipped_file_symbol_checks += usize::from(checks.contains(&ImpactCheck::Tests));
+            continue;
+        }
+
+        let Some(name) = symbol_leaf(target) else {
             continue;
         };
 
@@ -413,13 +444,13 @@ pub(super) async fn execute_check_code_impact(
                 client,
                 CodebaseToolKind::FindCode,
                 json!({
-                    "name_pattern": format!("^{}$", regex_escape(name)),
+                    "name_pattern": format!("^{}$", regex_escape(&name)),
                     "limit": 5,
                 }),
             )
             .await;
             successes += usize::from(!same_name_result.is_error);
-            calls.push(json!({"tool": CodebaseToolKind::FindCode.name(), "name_pattern": name}));
+            calls.push(json!({"tool": CodebaseToolKind::FindCode.name(), "name_pattern": &name}));
             append_result_section(
                 &mut lines,
                 &format!("Same-name check for {name}"),
@@ -432,11 +463,11 @@ pub(super) async fn execute_check_code_impact(
             let result = call_wrapped(
                 client,
                 CodebaseToolKind::SearchText,
-                text_search_input(name, Some(TEST_PATH_FILTER), Some(5), Some(false)),
+                text_search_input(&name, Some(TEST_PATH_FILTER), Some(5), Some(false)),
             )
             .await;
             successes += usize::from(!result.is_error);
-            calls.push(json!({"tool": CodebaseToolKind::SearchText.name(), "test_anchor": name}));
+            calls.push(json!({"tool": CodebaseToolKind::SearchText.name(), "test_anchor": &name}));
             append_result_section(
                 &mut lines,
                 &format!("Test anchors for {name}"),
@@ -446,8 +477,13 @@ pub(super) async fn execute_check_code_impact(
         }
     }
 
+    if skipped_file_symbol_checks > 0 {
+        lines.push(format!(
+            "file_symbol_checks_skipped: {skipped_file_symbol_checks}"
+        ));
+    }
     lines.push(String::new());
-    append_impact_coverage(&mut lines, successes);
+    append_impact_coverage(&mut lines, successes, has_symbol_target);
 
     composite_result(
         CodebaseToolKind::CheckCodeImpact,
@@ -852,15 +888,67 @@ fn append_open_coverage(
     );
 }
 
-fn append_impact_coverage(lines: &mut Vec<String>, successes: usize) {
+fn append_impact_coverage(lines: &mut Vec<String>, successes: usize, has_symbol_target: bool) {
     lines.push("coverage:".to_string());
     lines.push(format!("impact_checks_run: {successes}"));
-    lines.push("enough_for_plan: true".to_string());
-    lines.push("missing_facts: []".to_string());
-    lines.push(
-        "next: submit_plan unless a specific unchecked impact would change a delivery step."
-            .to_string(),
-    );
+    if successes > 0 && has_symbol_target {
+        lines.push("enough_for_plan: true".to_string());
+        lines.push("missing_facts: []".to_string());
+        lines.push(
+            "next: submit_plan unless a specific unchecked impact would change a delivery step."
+                .to_string(),
+        );
+    } else if has_symbol_target {
+        lines.push("enough_for_plan: false".to_string());
+        lines.push(
+            "missing_facts: [\"Impact checks did not resolve any concrete target.\"]".to_string(),
+        );
+        lines.push(
+            "next: open the exact target returned by find_code_context, then retry only if impact would change a delivery step."
+                .to_string(),
+        );
+    } else {
+        lines.push("enough_for_plan: false".to_string());
+        lines.push(
+            "missing_facts: [\"Impact checks on file paths do not prove the delivery integration point.\"]"
+                .to_string(),
+        );
+        lines.push(
+            "next: open the concrete symbol or source anchor that can change a delivery step, then submit_plan when the plan is defensible."
+                .to_string(),
+        );
+    }
+}
+
+fn normalize_impact_target(project: &str, root: &Path, target: &str) -> String {
+    let target = target.trim().trim_matches('`');
+    if target.starts_with(project) {
+        return target.to_string();
+    }
+    if let Some(module) = module_qualified_name_for_path(project, root, target) {
+        return module;
+    }
+    let dotted = target.replace("::", ".");
+    if dotted.contains('.') && !dotted.starts_with(project) {
+        return format!("{project}.{dotted}");
+    }
+    target.to_string()
+}
+
+fn is_plain_file_target(target: &str) -> bool {
+    let target = target.trim();
+    if target.is_empty() {
+        return false;
+    }
+    let path_part = match target.split_once(':') {
+        Some((path, suffix)) if suffix.chars().all(|c| c.is_ascii_digit() || c == '-') => {
+            return Path::new(path).extension().is_some();
+        }
+        Some(_) => return false,
+        None => target,
+    };
+    (path_part.contains('/') || path_part.contains('\\'))
+        && Path::new(path_part).extension().is_some()
 }
 
 fn append_find_coverage(lines: &mut Vec<String>) {
@@ -1121,6 +1209,9 @@ fn non_empty(value: &str) -> Option<&str> {
 }
 
 fn symbol_leaf(target: &str) -> Option<String> {
+    if is_plain_file_target(target) {
+        return None;
+    }
     target
         .rsplit(|ch: char| matches!(ch, '.' | ':' | '/' | '\\' | '#' | ' '))
         .find_map(non_empty)
@@ -1375,6 +1466,12 @@ mod tests {
             symbol_leaf("module::Type::method"),
             Some("method".to_string())
         );
+        assert_eq!(symbol_leaf("crates/cersei-agent/src/auto_dream.rs"), None);
+        assert_eq!(symbol_leaf("README.md:370-420"), None);
+        assert_eq!(
+            symbol_leaf("crates/cersei-agent/src/auto_dream.rs:AutoDream"),
+            Some("AutoDream".to_string())
+        );
     }
 
     #[test]
@@ -1573,13 +1670,75 @@ mod tests {
     #[test]
     fn impact_coverage_points_to_submit_after_explicit_check() {
         let mut lines = Vec::new();
-        append_impact_coverage(&mut lines, 2);
+        append_impact_coverage(&mut lines, 2, true);
         let content = lines.join("\n");
 
         assert!(content.contains("impact_checks_run: 2"));
         assert!(!content.contains("impact_checks_skipped"));
         assert!(content.contains("enough_for_plan: true"));
         assert!(content.contains("next: submit_plan unless"));
+    }
+
+    #[test]
+    fn impact_coverage_does_not_submit_only_for_file_targets() {
+        let mut lines = Vec::new();
+        append_impact_coverage(&mut lines, 1, false);
+        let content = lines.join("\n");
+
+        assert!(content.contains("impact_checks_run: 1"));
+        assert!(content.contains("enough_for_plan: false"));
+        assert!(content.contains("file paths do not prove"));
+        assert!(!content.contains("next: submit_plan unless"));
+    }
+
+    #[test]
+    fn impact_coverage_reports_unresolved_symbol_targets() {
+        let mut lines = Vec::new();
+        append_impact_coverage(&mut lines, 0, true);
+        let content = lines.join("\n");
+
+        assert!(content.contains("impact_checks_run: 0"));
+        assert!(content.contains("enough_for_plan: false"));
+        assert!(content.contains("did not resolve any concrete target"));
+        assert!(!content.contains("file paths do not prove"));
+    }
+
+    #[test]
+    fn impact_targets_normalize_project_relative_symbols() {
+        let project = "home-alice-code-cersei";
+        let root = Path::new("/home/alice/code/cersei");
+
+        assert_eq!(
+            normalize_impact_target(
+                project,
+                root,
+                "crates.cersei-agent.src.auto_dream.AutoDream.should_consolidate"
+            ),
+            "home-alice-code-cersei.crates.cersei-agent.src.auto_dream.AutoDream.should_consolidate"
+        );
+        assert_eq!(
+            normalize_impact_target(
+                project,
+                root,
+                "home-alice-code-cersei.crates.cersei-agent.src.auto_dream.AutoDream.new"
+            ),
+            "home-alice-code-cersei.crates.cersei-agent.src.auto_dream.AutoDream.new"
+        );
+    }
+
+    #[test]
+    fn plain_file_target_detection_keeps_symbol_targets() {
+        assert!(is_plain_file_target(
+            "crates/cersei-agent/src/auto_dream.rs"
+        ));
+        assert!(is_plain_file_target("src/hono.test.ts:700-800"));
+        assert!(is_plain_file_target("README.md:370-420"));
+        assert!(!is_plain_file_target(
+            "crates/cersei-agent/src/auto_dream.rs:AutoDream"
+        ));
+        assert!(!is_plain_file_target(
+            "home-alice-code-cersei.crates.cersei-agent.src.auto_dream.AutoDream.new"
+        ));
     }
 
     #[test]
