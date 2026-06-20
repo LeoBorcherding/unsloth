@@ -484,6 +484,8 @@ pub(super) async fn execute_check_code_impact(
     }
     lines.push(String::new());
     append_impact_coverage(&mut lines, successes, has_symbol_target);
+    let output_profile =
+        check_code_impact_profile(&targets, &check_names, successes, has_symbol_target);
 
     composite_result(
         CodebaseToolKind::CheckCodeImpact,
@@ -493,6 +495,7 @@ pub(super) async fn execute_check_code_impact(
         calls,
         successes,
     )
+    .with_output_profile(output_profile)
 }
 
 async fn call_wrapped(
@@ -664,6 +667,32 @@ fn open_code_context_profile(targets: &[String], anchors: &[RetrievalAnchor]) ->
         total: Some(u64::try_from(targets.len()).unwrap_or(u64::MAX)),
         shown: Some(u64::try_from(anchors.len()).unwrap_or(u64::MAX)),
         anchors: anchors.to_vec(),
+    })
+}
+
+fn check_code_impact_profile(
+    targets: &[String],
+    check_names: &str,
+    successes: usize,
+    has_symbol_target: bool,
+) -> ToolOutputProfile {
+    let enough_for_plan = successes > 0 && has_symbol_target;
+    let reason = if enough_for_plan {
+        "ready"
+    } else if has_symbol_target {
+        "unresolved_symbol"
+    } else {
+        "file_target"
+    };
+    ToolOutputProfile::Retrieval(RetrievalProfile {
+        kind: RetrievalKind::Trace,
+        subject: format!(
+            "targets={}; checks={check_names}; impact_checks_run={successes}; enough_for_plan={enough_for_plan}; reason={reason}",
+            targets.join(", ")
+        ),
+        total: None,
+        shown: None,
+        anchors: Vec::new(),
     })
 }
 
@@ -1701,6 +1730,34 @@ mod tests {
         assert!(content.contains("enough_for_plan: false"));
         assert!(content.contains("did not resolve any concrete target"));
         assert!(!content.contains("file paths do not prove"));
+    }
+
+    #[test]
+    fn check_code_impact_profile_compacts_to_impact_status() {
+        let profile = check_code_impact_profile(
+            &["crates/cersei-agent/src/auto_dream.rs".to_string()],
+            "callers",
+            1,
+            false,
+        );
+
+        assert!(matches!(
+            &profile,
+            ToolOutputProfile::Retrieval(RetrievalProfile {
+                kind: RetrievalKind::Trace,
+                ..
+            })
+        ));
+        let compact = profile
+            .compact_replacement(CodebaseToolKind::CheckCodeImpact.name(), 3)
+            .expect("impact profile should have compact replacement");
+
+        assert!(compact.contains("check_code_impact compacted"));
+        assert!(compact.contains("crates/cersei-agent/src/auto_dream.rs"));
+        assert!(compact.contains("impact_checks_run=1"));
+        assert!(compact.contains("enough_for_plan=false"));
+        assert!(compact.contains("reason=file_target"));
+        assert!(!compact.contains("[truncated"));
     }
 
     #[test]
