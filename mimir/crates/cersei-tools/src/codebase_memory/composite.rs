@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::path::Path;
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -7,29 +8,37 @@ use serde_json::{Value, json};
 use super::args;
 use super::client::CodebaseMemoryClient;
 use super::kind::CodebaseToolKind;
-use crate::{ToolDisplayKind, ToolPresentation, ToolResult, ToolRetryPolicy};
+use crate::{
+    RetrievalAnchor, RetrievalKind, RetrievalProfile, ToolDisplayKind, ToolOutputProfile,
+    ToolPresentation, ToolResult, ToolRetryPolicy,
+};
 
 /// Default number of candidates shown before the model chooses exact targets.
 const DEFAULT_FIND_CANDIDATES: u64 = 5;
 /// Upper bound chosen to keep one Plan+Graph discovery result compact.
 const MAX_FIND_CANDIDATES: u64 = 8;
-/// Default number of exact targets inspected in one tool call.
-const DEFAULT_INSPECT_TARGETS: u64 = 4;
-/// Upper bound chosen to avoid source-heavy Plan+Graph inspection results.
-const MAX_INSPECT_TARGETS: u64 = 6;
+/// Default number of exact targets opened in one tool call.
+const DEFAULT_OPEN_TARGETS: u64 = 4;
+/// Upper bound chosen to avoid source-heavy Plan+Graph open results.
+const MAX_OPEN_TARGETS: u64 = 6;
+/// Default number of exact targets checked for explicit impact.
+const DEFAULT_IMPACT_TARGETS: u64 = 3;
+/// Upper bound chosen to keep explicit impact checks scoped.
+const MAX_IMPACT_TARGETS: u64 = 4;
 /// Small literal-term cap prevents turning a composite tool into broad grep.
 const MAX_LITERAL_TERMS: usize = 3;
 /// Enough lines for most function bodies while avoiding class-sized dumps.
-const MAX_SOURCE_SECTION_LINES: usize = 120;
+const MAX_SOURCE_SECTION_LINES: usize = 90;
+/// Direct file/module opens need room for orientation without dumping large files.
+const MAX_MODULE_SOURCE_SECTION_LINES: usize = 120;
 /// Compact side sections should stay smaller than opened source evidence.
-const MAX_CONTEXT_SECTION_LINES: usize = 80;
-/// Same-name and test checks should be scoped to the first few exact symbols.
-const MAX_TARGET_DERIVED_CHECKS: usize = 3;
+const MAX_CONTEXT_SECTION_LINES: usize = 60;
 const TEST_PATH_FILTER: &str = r"(^|/)(tests?|__tests__|specs?)(/|$)|(_test|test_|spec)\.";
 
 #[derive(Debug, Deserialize)]
 struct FindCodeContextInput {
     query: String,
+    why_needed: String,
     #[serde(default)]
     intent: Option<String>,
     #[serde(default)]
@@ -41,18 +50,22 @@ struct FindCodeContextInput {
 }
 
 #[derive(Debug, Deserialize)]
-struct InspectCodeContextInput {
+struct ReadCodeContextInput {
     targets: Vec<String>,
+    why_needed: String,
     #[serde(default)]
     question: Option<String>,
     #[serde(default)]
     literal_terms: Option<Vec<String>>,
     #[serde(default)]
-    include_callers: Option<bool>,
-    #[serde(default)]
-    include_same_name: Option<bool>,
-    #[serde(default)]
-    include_tests: Option<bool>,
+    max_targets: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CheckCodeImpactInput {
+    targets: Vec<String>,
+    why_needed: String,
+    checks: Vec<String>,
     #[serde(default)]
     max_targets: Option<u64>,
 }
@@ -63,6 +76,13 @@ enum ContextIntent {
     Test,
     RouteFlow,
     Literal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ImpactCheck {
+    Callers,
+    SameName,
+    Tests,
 }
 
 impl ContextIntent {
@@ -102,6 +122,10 @@ pub(super) async fn execute_find_code_context(
         Ok(query) => query,
         Err(error) => return contract_error(error),
     };
+    let why_needed = match required_string(&input.why_needed, "why_needed") {
+        Ok(why_needed) => why_needed,
+        Err(error) => return contract_error(error),
+    };
     let intent = match ContextIntent::parse(input.intent.as_deref()) {
         Ok(intent) => intent,
         Err(error) => return contract_error(error),
@@ -116,6 +140,7 @@ pub(super) async fn execute_find_code_context(
     let mut lines = vec![
         "find_code_context results".to_string(),
         format!("query: {query}"),
+        format!("why_needed: {why_needed}"),
         format!("intent: {}", intent.as_str()),
         format!("max_candidates: {max_candidates}"),
     ];
@@ -125,7 +150,25 @@ pub(super) async fn execute_find_code_context(
 
     let mut calls = Vec::new();
     let mut successes = 0usize;
-    if intent != ContextIntent::Literal || literal_terms.is_empty() {
+    let scoped_file_target = input
+        .path_filter
+        .as_deref()
+        .and_then(|path| module_qualified_name_for_path(client.project(), client.root(), path));
+    if let Some(open_target) = &scoped_file_target {
+        lines.push(String::new());
+        lines.push("Known file candidate:".to_string());
+        lines.push(format!(
+            "file: {}",
+            input.path_filter.as_deref().unwrap_or_default()
+        ));
+        lines.push(format!("open: {open_target}"));
+        lines.push("next: pass this file path or open handle to open_code_context; do not run another find for symbols in this file.".to_string());
+        calls.push(json!({
+            "tool": "derive_file_target",
+            "open": open_target,
+        }));
+        successes = successes.saturating_add(1);
+    } else if should_call_structural_find(intent) {
         let mut graph_input = json!({
             "query": query,
             "limit": max_candidates,
@@ -170,14 +213,7 @@ pub(super) async fn execute_find_code_context(
         );
     }
 
-    lines.push(String::new());
-    lines.push(
-        "recommended_next: copy selected open: handles above into inspect_code_context.targets."
-            .to_string(),
-    );
-    lines.push("coverage:".to_string());
-    lines.push("enough_for_plan: false".to_string());
-    lines.push("missing_facts: [\"Inspect exact targets before making modification or blast-radius claims.\"]".to_string());
+    append_find_coverage(&mut lines);
 
     composite_result(
         CodebaseToolKind::FindCodeContext,
@@ -189,34 +225,29 @@ pub(super) async fn execute_find_code_context(
     )
 }
 
-pub(super) async fn execute_inspect_code_context(
+pub(super) async fn execute_open_code_context(
     client: &CodebaseMemoryClient<'_>,
     input: Value,
 ) -> ToolResult {
-    let input: InspectCodeContextInput = match decode_input(input) {
+    let input: ReadCodeContextInput = match decode_input(input) {
         Ok(input) => input,
         Err(error) => return contract_error(error),
     };
-    let max_targets = capped_u64(
-        input.max_targets,
-        DEFAULT_INSPECT_TARGETS,
-        MAX_INSPECT_TARGETS,
-    );
+    let why_needed = match required_string(&input.why_needed, "why_needed") {
+        Ok(why_needed) => why_needed,
+        Err(error) => return contract_error(error),
+    };
+    let max_targets = capped_u64(input.max_targets, DEFAULT_OPEN_TARGETS, MAX_OPEN_TARGETS);
     let targets = clean_targets(&input.targets, max_targets);
     if targets.is_empty() {
         return contract_error("targets is required");
     }
-    let include_callers = input.include_callers.unwrap_or(true);
-    let include_same_name = input.include_same_name.unwrap_or(true);
-    let include_tests = input.include_tests.unwrap_or(true);
     let literal_terms = clean_terms(input.literal_terms.as_deref(), MAX_LITERAL_TERMS);
 
     let mut lines = vec![
-        "inspect_code_context evidence".to_string(),
+        "open_code_context source evidence".to_string(),
         format!("targets: {}", targets.len()),
-        format!("include_callers: {include_callers}"),
-        format!("include_same_name: {include_same_name}"),
-        format!("include_tests: {include_tests}"),
+        format!("why_needed: {why_needed}"),
     ];
     if let Some(question) = input.question.as_deref().and_then(non_empty) {
         lines.push(format!("question: {question}"));
@@ -225,72 +256,41 @@ pub(super) async fn execute_inspect_code_context(
     let mut calls = Vec::new();
     let mut successes = 0usize;
     let mut opened_successes = 0usize;
-    let mut derived_names = BTreeSet::new();
+    let mut failed_targets = Vec::new();
+    let mut source_anchors = Vec::new();
     for target in &targets {
-        if let Some(name) = symbol_leaf(target) {
-            derived_names.insert(name);
-        }
-
+        let module_target = module_qualified_name_for_path(client.project(), client.root(), target);
+        let source_section_lines = if module_target.is_some() {
+            MAX_MODULE_SOURCE_SECTION_LINES
+        } else {
+            MAX_SOURCE_SECTION_LINES
+        };
+        let open_target = module_target.unwrap_or_else(|| target.clone());
         let open_result = call_wrapped(
             client,
             CodebaseToolKind::OpenSymbol,
-            json!({ "qualified_name": target }),
+            json!({ "qualified_name": open_target }),
         )
         .await;
         let opened = !open_result.is_error;
         successes += usize::from(opened);
         opened_successes += usize::from(opened);
-        calls.push(json!({"tool": CodebaseToolKind::OpenSymbol.name(), "target": target}));
+        if !opened {
+            failed_targets.push(target.clone());
+        } else {
+            source_anchors.extend(source_anchors_from_result(&open_result));
+        }
+        calls.push(json!({
+            "tool": CodebaseToolKind::OpenSymbol.name(),
+            "target": target,
+            "resolved_target": open_target,
+        }));
         append_result_section(
             &mut lines,
             &format!("Opened source for {target}"),
             &open_result,
-            MAX_SOURCE_SECTION_LINES,
+            source_section_lines,
         );
-
-        if include_callers && opened && open_result_label_is_callable(&open_result) {
-            let callers_result = call_wrapped(
-                client,
-                CodebaseToolKind::FindCallers,
-                json!({
-                    "function_name": target,
-                    "depth": 2,
-                    "include_tests": include_tests,
-                    "risk_labels": true,
-                }),
-            )
-            .await;
-            successes += usize::from(!callers_result.is_error);
-            calls.push(json!({"tool": CodebaseToolKind::FindCallers.name(), "target": target}));
-            append_result_section(
-                &mut lines,
-                &format!("Inbound callers for {target}"),
-                &callers_result,
-                MAX_CONTEXT_SECTION_LINES,
-            );
-        }
-    }
-
-    if include_same_name {
-        for name in derived_names.iter().take(MAX_TARGET_DERIVED_CHECKS) {
-            let same_name_result = call_wrapped(
-                client,
-                CodebaseToolKind::FindCode,
-                json!({
-                    "name_pattern": format!("^{}$", regex_escape(name)),
-                    "limit": 5,
-                }),
-            )
-            .await;
-            successes += usize::from(!same_name_result.is_error);
-            calls.push(json!({"tool": CodebaseToolKind::FindCode.name(), "name_pattern": name}));
-            append_result_section(
-                &mut lines,
-                &format!("Same-name check for {name}"),
-                &same_name_result,
-                MAX_CONTEXT_SECTION_LINES,
-            );
-        }
     }
 
     for term in literal_terms {
@@ -310,8 +310,113 @@ pub(super) async fn execute_inspect_code_context(
         );
     }
 
-    if include_tests {
-        for name in derived_names.iter().take(MAX_TARGET_DERIVED_CHECKS) {
+    lines.push(String::new());
+    append_open_coverage(&mut lines, opened_successes, &failed_targets);
+
+    composite_result(
+        CodebaseToolKind::ReadCodeContext,
+        client,
+        "codebase_open_code_context",
+        lines,
+        calls,
+        successes,
+    )
+    .with_output_profile(open_code_context_profile(&targets, &source_anchors))
+}
+
+pub(super) async fn execute_check_code_impact(
+    client: &CodebaseMemoryClient<'_>,
+    input: Value,
+) -> ToolResult {
+    let input: CheckCodeImpactInput = match decode_input(input) {
+        Ok(input) => input,
+        Err(error) => return contract_error(error),
+    };
+    let why_needed = match required_string(&input.why_needed, "why_needed") {
+        Ok(why_needed) => why_needed,
+        Err(error) => return contract_error(error),
+    };
+    let checks = match clean_impact_checks(&input.checks) {
+        Ok(checks) => checks,
+        Err(error) => return contract_error(error),
+    };
+    let max_targets = capped_u64(
+        input.max_targets,
+        DEFAULT_IMPACT_TARGETS,
+        MAX_IMPACT_TARGETS,
+    );
+    let targets = clean_targets(&input.targets, max_targets);
+    if targets.is_empty() {
+        return contract_error("targets is required");
+    }
+
+    let check_names = checks
+        .iter()
+        .map(|check| match check {
+            ImpactCheck::Callers => "callers",
+            ImpactCheck::SameName => "same_name",
+            ImpactCheck::Tests => "tests",
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut lines = vec![
+        "check_code_impact evidence".to_string(),
+        format!("targets: {}", targets.len()),
+        format!("why_needed: {why_needed}"),
+        format!("checks: {check_names}"),
+    ];
+    let mut calls = Vec::new();
+    let mut successes = 0usize;
+
+    for target in &targets {
+        let target_name = symbol_leaf(target);
+        if checks.contains(&ImpactCheck::Callers) {
+            let callers_result = call_wrapped(
+                client,
+                CodebaseToolKind::FindCallers,
+                json!({
+                    "function_name": target,
+                    "depth": 2,
+                    "include_tests": false,
+                    "risk_labels": true,
+                }),
+            )
+            .await;
+            successes += usize::from(!callers_result.is_error);
+            calls.push(json!({"tool": CodebaseToolKind::FindCallers.name(), "target": target}));
+            append_result_section(
+                &mut lines,
+                &format!("Inbound callers for {target}"),
+                &callers_result,
+                MAX_CONTEXT_SECTION_LINES,
+            );
+        }
+
+        let Some(name) = target_name.as_ref() else {
+            continue;
+        };
+
+        if checks.contains(&ImpactCheck::SameName) {
+            let same_name_result = call_wrapped(
+                client,
+                CodebaseToolKind::FindCode,
+                json!({
+                    "name_pattern": format!("^{}$", regex_escape(name)),
+                    "limit": 5,
+                }),
+            )
+            .await;
+            successes += usize::from(!same_name_result.is_error);
+            calls.push(json!({"tool": CodebaseToolKind::FindCode.name(), "name_pattern": name}));
+            append_result_section(
+                &mut lines,
+                &format!("Same-name check for {name}"),
+                &same_name_result,
+                MAX_CONTEXT_SECTION_LINES,
+            );
+        }
+
+        if checks.contains(&ImpactCheck::Tests) {
             let result = call_wrapped(
                 client,
                 CodebaseToolKind::SearchText,
@@ -330,22 +435,12 @@ pub(super) async fn execute_inspect_code_context(
     }
 
     lines.push(String::new());
-    lines.push("coverage:".to_string());
-    lines.push(format!("enough_for_plan: {}", opened_successes > 0));
-    if opened_successes > 0 {
-        lines.push("missing_facts: []".to_string());
-        lines.push(
-            "next: submit_plan unless one missing fact would change a delivery step.".to_string(),
-        );
-    } else {
-        lines.push("missing_facts: [\"No target opened successfully.\"]".to_string());
-        lines.push("next: rerun find_code_context and copy exact open: handles.".to_string());
-    }
+    append_impact_coverage(&mut lines, successes);
 
     composite_result(
-        CodebaseToolKind::InspectCodeContext,
+        CodebaseToolKind::CheckCodeImpact,
         client,
-        "codebase_inspect_code_context",
+        "codebase_check_code_impact",
         lines,
         calls,
         successes,
@@ -392,6 +487,34 @@ fn composite_result(
     )
 }
 
+fn source_anchors_from_result(result: &ToolResult) -> Vec<RetrievalAnchor> {
+    match &result.output_profile {
+        ToolOutputProfile::Retrieval(RetrievalProfile {
+            kind: RetrievalKind::Source,
+            anchors,
+            ..
+        }) => anchors.clone(),
+        ToolOutputProfile::Generic
+        | ToolOutputProfile::FileRead { .. }
+        | ToolOutputProfile::FileChange(_)
+        | ToolOutputProfile::Retrieval(_) => Vec::new(),
+    }
+}
+
+fn open_code_context_profile(targets: &[String], anchors: &[RetrievalAnchor]) -> ToolOutputProfile {
+    if anchors.is_empty() {
+        return ToolOutputProfile::Generic;
+    }
+
+    ToolOutputProfile::Retrieval(RetrievalProfile {
+        kind: RetrievalKind::Source,
+        subject: targets.join(", "),
+        total: Some(u64::try_from(targets.len()).unwrap_or(u64::MAX)),
+        shown: Some(u64::try_from(anchors.len()).unwrap_or(u64::MAX)),
+        anchors: anchors.to_vec(),
+    })
+}
+
 fn append_result_section(
     lines: &mut Vec<String>,
     title: &str,
@@ -408,11 +531,30 @@ fn append_result_section(
 }
 
 fn sanitized_composite_content(content: &str) -> String {
-    content
-        .lines()
-        .filter_map(sanitized_composite_line)
-        .collect::<Vec<_>>()
-        .join("\n")
+    let mut kept = Vec::new();
+    let mut result_item = Vec::new();
+
+    for line in content.lines() {
+        if is_result_item_boundary(line) {
+            flush_sanitized_result_item(&mut kept, &mut result_item);
+        }
+
+        if is_numbered_result_start(line) {
+            result_item.push(line.to_string());
+            continue;
+        }
+
+        if result_item.is_empty() {
+            if let Some(line) = sanitized_composite_line(line) {
+                kept.push(line);
+            }
+        } else {
+            result_item.push(line.to_string());
+        }
+    }
+    flush_sanitized_result_item(&mut kept, &mut result_item);
+
+    kept.join("\n")
 }
 
 fn sanitized_composite_line(line: &str) -> Option<String> {
@@ -423,11 +565,120 @@ fn sanitized_composite_line(line: &str) -> Option<String> {
         | "trace_symbol trace"
         | "open_symbol result"
         | "open_symbol compacted" => None,
+        text if text.contains("Use find_code(") => Some(
+            "Graph target not found. Rerun find_code_context with a narrower query and copy an exact returned target into open_code_context.".into(),
+        ),
+        text if text.contains("copy an exact `open:` handle from find_code or search_text") => {
+            Some("Hint: copy an exact returned target from find_code_context.".into())
+        }
         text if text.contains("rerun search_text") => {
             Some("More text anchors available; narrow the request if this affects the plan.".into())
         }
         _ => Some(line.to_string()),
     }
+}
+
+fn append_open_coverage(
+    lines: &mut Vec<String>,
+    opened_successes: usize,
+    failed_targets: &[String],
+) {
+    lines.push("coverage:".to_string());
+    lines.push(format!("source_targets_opened: {opened_successes}"));
+    if opened_successes == 0 {
+        lines.push("missing_facts: [\"No target opened successfully.\"]".to_string());
+        lines.push("next: rerun find_code_context and copy exact returned targets.".to_string());
+        return;
+    }
+
+    if failed_targets.is_empty() {
+        lines.push("missing_facts: []".to_string());
+        lines.push(
+            "next: submit_plan if affected files, symbols, and test strategy are defensible; otherwise name the missing fact before another graph call. Use check_code_impact only for symbols the plan will modify or directly affect."
+                .to_string(),
+        );
+        return;
+    }
+
+    let missing_facts = failed_targets
+        .iter()
+        .map(|target| format!("Target did not open: {target}"))
+        .collect::<Vec<_>>();
+    let missing_facts = serde_json::to_string(&missing_facts)
+        .unwrap_or_else(|_| "[\"One or more targets did not open.\"]".to_string());
+    lines.push(format!("missing_facts: {missing_facts}"));
+    lines.push(
+        "next: rerun find_code_context for failed targets only if they can change a delivery step; otherwise submit_plan if opened source supports affected files, symbols, and test strategy. Use check_code_impact only for symbols the plan will modify or directly affect."
+            .to_string(),
+    );
+}
+
+fn append_impact_coverage(lines: &mut Vec<String>, successes: usize) {
+    lines.push("coverage:".to_string());
+    lines.push(format!("impact_checks_run: {successes}"));
+    lines.push("enough_for_plan: true".to_string());
+    lines.push("missing_facts: []".to_string());
+    lines.push(
+        "next: submit_plan unless a specific unchecked impact would change a delivery step."
+            .to_string(),
+    );
+}
+
+fn append_find_coverage(lines: &mut Vec<String>) {
+    lines.push(String::new());
+    lines.push(
+        "recommended_next: open selected handles only if they change a delivery step or are the first opened source evidence; otherwise submit_plan using prior opened source."
+            .to_string(),
+    );
+    lines.push("coverage:".to_string());
+    lines.push("source_evidence: candidates_only".to_string());
+    lines.push("new_candidates_need_open_before_use: true".to_string());
+    lines.push("missing_facts: [\"Open a new candidate only when it can change a delivery step. If prior opened source already supports the plan, submit_plan now.\"]".to_string());
+}
+
+fn flush_sanitized_result_item(kept: &mut Vec<String>, result_item: &mut Vec<String>) {
+    if result_item.is_empty() {
+        return;
+    }
+    if result_item
+        .iter()
+        .any(|line| is_generated_artifact_line(line))
+    {
+        result_item.clear();
+        return;
+    }
+    kept.extend(
+        result_item
+            .drain(..)
+            .filter_map(|line| sanitized_composite_line(&line)),
+    );
+}
+
+fn is_numbered_result_start(line: &str) -> bool {
+    let trimmed = line.trim();
+    let Some(number) = trimmed.strip_suffix('.') else {
+        return false;
+    };
+    !number.is_empty() && number.chars().all(|ch| ch.is_ascii_digit())
+}
+
+fn is_result_item_boundary(line: &str) -> bool {
+    let trimmed = line.trim();
+    is_numbered_result_start(trimmed)
+        || trimmed.is_empty()
+        || trimmed.starts_with("More ")
+        || trimmed.starts_with("recommended_next:")
+        || trimmed == "coverage:"
+}
+
+fn is_generated_artifact_line(line: &str) -> bool {
+    let text = line.trim();
+    text.contains("/.mimir/")
+        || text.contains(".mimir/")
+        || text.contains(".mimir.plans")
+        || text.contains(".mimir.agent.sessions")
+        || text.contains("/.rpiv/")
+        || text.contains(".rpiv/")
 }
 
 fn append_truncated_lines(lines: &mut Vec<String>, content: &str, max_lines: usize) {
@@ -438,7 +689,7 @@ fn append_truncated_lines(lines: &mut Vec<String>, content: &str, max_lines: usi
     }
     if content.lines().count() > count {
         lines.push(format!(
-            "... truncated after {max_lines} lines; inspect fewer targets or rerun with narrower input."
+            "... truncated after {max_lines} lines; use fewer targets or rerun with narrower input."
         ));
     }
 }
@@ -479,17 +730,135 @@ fn clean_terms(values: Option<&[String]>, max: usize) -> Vec<String> {
         .collect()
 }
 
+fn clean_impact_checks(values: &[String]) -> Result<BTreeSet<ImpactCheck>, String> {
+    let mut checks = BTreeSet::new();
+    for value in values {
+        let Some(value) = non_empty(value) else {
+            continue;
+        };
+        let check = match value {
+            "callers" => ImpactCheck::Callers,
+            "same_name" => ImpactCheck::SameName,
+            "tests" => ImpactCheck::Tests,
+            _ => return Err("checks must contain only callers, same_name, or tests".to_string()),
+        };
+        checks.insert(check);
+    }
+    if checks.is_empty() {
+        return Err("checks is required".to_string());
+    }
+    Ok(checks)
+}
+
+const fn should_call_structural_find(intent: ContextIntent) -> bool {
+    !matches!(intent, ContextIntent::Literal)
+}
+
 fn clean_targets(values: &[String], max_targets: u64) -> Vec<String> {
-    let max_targets = usize::try_from(max_targets).unwrap_or(MAX_INSPECT_TARGETS as usize);
+    let max_targets = usize::try_from(max_targets).unwrap_or(MAX_OPEN_TARGETS as usize);
     values
         .iter()
         .filter_map(|value| {
             let value = non_empty(value)?;
             let value = value.strip_prefix("open:").unwrap_or(value).trim();
+            if is_generated_artifact_line(value) {
+                return None;
+            }
             non_empty(value).map(ToString::to_string)
         })
         .take(max_targets)
         .collect()
+}
+
+fn module_qualified_name_for_path(project: &str, root: &Path, target: &str) -> Option<String> {
+    let target = non_empty(target)?.trim_matches('`');
+    if is_generated_artifact_line(target) {
+        return None;
+    }
+    let target = strip_line_suffix(target);
+    let path = resolve_existing_entry_path(root, Path::new(target));
+    let path = path.as_ref();
+    let relative = path.strip_prefix(root).unwrap_or(path).to_str()?;
+    let relative = relative.trim_start_matches("./");
+    if !relative.contains('/') && !relative.contains('\\') {
+        return None;
+    }
+    let (module, extension) = relative.rsplit_once('.')?;
+    if module.is_empty() || extension.is_empty() {
+        return None;
+    }
+    let module = module.replace(['/', '\\'], ".");
+    Some(format!("{project}.{module}"))
+}
+
+fn resolve_existing_entry_path<'a>(root: &'a Path, path: &'a Path) -> std::borrow::Cow<'a, Path> {
+    let full_path = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        root.join(path)
+    };
+
+    if full_path.is_dir() {
+        if let Some(entry) = existing_entry_file(&full_path) {
+            return std::borrow::Cow::Owned(entry);
+        }
+    }
+
+    if !full_path.is_file()
+        && path.extension().is_some()
+        && let Some(stem) = path.file_stem()
+    {
+        let module_dir = path.with_file_name(stem);
+        let full_module_dir = if module_dir.is_absolute() {
+            module_dir.clone()
+        } else {
+            root.join(&module_dir)
+        };
+        if let Some(entry) = existing_entry_file(&full_module_dir) {
+            let entry = if module_dir.is_absolute() {
+                entry
+            } else if let Some(file_name) = entry.file_name() {
+                module_dir.join(file_name)
+            } else {
+                entry
+            };
+            return std::borrow::Cow::Owned(entry);
+        }
+    }
+
+    std::borrow::Cow::Borrowed(path)
+}
+
+fn existing_entry_file(dir: &Path) -> Option<std::path::PathBuf> {
+    const ENTRY_FILES: &[&str] = &[
+        "mod.rs",
+        "index.ts",
+        "index.tsx",
+        "index.js",
+        "index.jsx",
+        "index.mjs",
+        "index.cjs",
+        "__init__.py",
+        "main.py",
+        "main.go",
+        "lib.rs",
+    ];
+
+    ENTRY_FILES
+        .iter()
+        .map(|entry| dir.join(entry))
+        .find(|entry| entry.is_file())
+}
+
+fn strip_line_suffix(target: &str) -> &str {
+    let Some((path, suffix)) = target.rsplit_once(':') else {
+        return target;
+    };
+    if suffix.chars().all(|ch| ch.is_ascii_digit() || ch == '-') {
+        path
+    } else {
+        target
+    }
 }
 
 fn required_string<'a>(value: &'a str, field: &str) -> Result<&'a str, String> {
@@ -499,15 +868,6 @@ fn required_string<'a>(value: &'a str, field: &str) -> Result<&'a str, String> {
 fn non_empty(value: &str) -> Option<&str> {
     let value = value.trim();
     (!value.is_empty()).then_some(value)
-}
-
-fn open_result_label_is_callable(result: &ToolResult) -> bool {
-    result
-        .metadata
-        .as_ref()
-        .and_then(|metadata| metadata.get("label"))
-        .and_then(Value::as_str)
-        .is_some_and(|label| matches!(label, "Function" | "Method"))
 }
 
 fn symbol_leaf(target: &str) -> Option<String> {
@@ -556,6 +916,91 @@ mod tests {
     }
 
     #[test]
+    fn clean_targets_omits_generated_mimir_artifacts() {
+        let targets = clean_targets(
+            &[
+                "open: home-alice-code-cersei..mimir.plans.generated-plan.Goal".to_string(),
+                ".rpiv/guidance/crates/cersei-agent/architecture.md".to_string(),
+                "home-alice-code-cersei.crates.cersei-agent.src.runner.stop.StopPolicy".to_string(),
+            ],
+            3,
+        );
+
+        assert_eq!(
+            targets,
+            vec!["home-alice-code-cersei.crates.cersei-agent.src.runner.stop.StopPolicy"]
+        );
+    }
+
+    #[test]
+    fn file_path_targets_resolve_to_module_handles() {
+        assert_eq!(
+            module_qualified_name_for_path(
+                "home-alice-code-cersei",
+                Path::new("/home/alice/code/cersei"),
+                "crates/cersei-agent/src/auto_dream.rs"
+            ),
+            Some("home-alice-code-cersei.crates.cersei-agent.src.auto_dream".to_string())
+        );
+        assert_eq!(
+            module_qualified_name_for_path(
+                "home-alice-code-cersei",
+                Path::new("/home/alice/code/cersei"),
+                "/home/alice/code/cersei/crates/cersei-agent/src/lib.rs:58"
+            ),
+            Some("home-alice-code-cersei.crates.cersei-agent.src.lib".to_string())
+        );
+        assert_eq!(
+            module_qualified_name_for_path(
+                "home-alice-code-cersei",
+                Path::new("/home/alice/code/cersei"),
+                "home-alice-code-cersei.crates.cersei-agent.src.lib.Agent"
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn module_path_targets_resolve_to_existing_entry_handles() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(Path::parent)
+            .expect("workspace root should exist");
+
+        assert_eq!(
+            module_qualified_name_for_path(
+                "home-alice-code-cersei",
+                root,
+                "crates/mimir-cli/src/agent"
+            ),
+            Some("home-alice-code-cersei.crates.mimir-cli.src.agent.mod".to_string())
+        );
+        assert_eq!(
+            module_qualified_name_for_path(
+                "home-alice-code-cersei",
+                root,
+                "crates/mimir-cli/src/session.rs"
+            ),
+            Some("home-alice-code-cersei.crates.mimir-cli.src.session.mod".to_string())
+        );
+
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        std::fs::create_dir_all(temp.path().join("src/routes"))
+            .expect("routes dir should be created");
+        std::fs::write(temp.path().join("src/routes/index.ts"), "")
+            .expect("index file should be created");
+
+        assert_eq!(
+            module_qualified_name_for_path("project", temp.path(), "src/routes"),
+            Some("project.src.routes.index".to_string())
+        );
+        assert_eq!(
+            module_qualified_name_for_path("project", temp.path(), "src/routes.ts"),
+            Some("project.src.routes.index".to_string())
+        );
+    }
+
+    #[test]
     fn symbol_leaf_extracts_exact_name_for_same_name_checks() {
         assert_eq!(
             symbol_leaf("crates.cersei-agent.src.runner.request.build_completion_request"),
@@ -584,5 +1029,131 @@ mod tests {
         assert!(!content.contains("rerun search_text"));
         assert!(content.contains("More text anchors available; narrow the request"));
         assert!(content.contains("Use read_file inside this real source string"));
+    }
+
+    #[test]
+    fn composite_content_rewrites_hidden_backend_recovery_tools() {
+        let content = sanitized_composite_content(
+            "Graph tool failed: MCP error: symbol not found. Use find_code(name_pattern=\"...\") first to discover the exact qualified_name, then pass it to open_symbol.\nHint: copy an exact `open:` handle from find_code or search_text. Do not construct qualified names.",
+        );
+
+        assert!(!content.contains("Use find_code("));
+        assert!(!content.contains("open_symbol"));
+        assert!(!content.contains("search_text"));
+        assert!(content.contains("Rerun find_code_context"));
+        assert!(content.contains("copy an exact returned target from find_code_context"));
+    }
+
+    #[test]
+    fn open_coverage_reports_failed_targets_as_missing_facts() {
+        let mut lines = Vec::new();
+        append_open_coverage(
+            &mut lines,
+            2,
+            &["home-alice-code-cersei.crates.demo.Missing".to_string()],
+        );
+        let content = lines.join("\n");
+
+        assert!(content.contains("source_targets_opened: 2"));
+        assert!(!content.contains("enough_for_plan: true"));
+        assert!(content.contains("Target did not open"));
+        assert!(content.contains("crates.demo.Missing"));
+        assert!(content.contains("rerun find_code_context for failed targets only if"));
+        assert!(content.contains("Use check_code_impact only"));
+        assert!(!content.contains("missing_facts: []"));
+    }
+
+    #[test]
+    fn open_coverage_success_points_to_plan_or_impact() {
+        let mut lines = Vec::new();
+        append_open_coverage(&mut lines, 1, &[]);
+        let content = lines.join("\n");
+
+        assert!(content.contains("source_targets_opened: 1"));
+        assert!(content.contains("next: submit_plan if affected files"));
+        assert!(content.contains("Use check_code_impact only"));
+        assert!(!content.contains("enough_for_plan: true"));
+    }
+
+    #[test]
+    fn open_code_context_profile_preserves_source_anchors() {
+        let anchor = RetrievalAnchor {
+            label: Some("Provider [Struct] crates/provider.rs:10-80".to_string()),
+            read_path: Some("crates/provider.rs".to_string()),
+            start_line: Some(10),
+            end_line: Some(80),
+            open_handle: Some("project.provider.Provider".to_string()),
+        };
+        let result = ToolResult::success("source").with_output_profile(
+            ToolOutputProfile::Retrieval(RetrievalProfile {
+                kind: RetrievalKind::Source,
+                subject: "project.provider.Provider".to_string(),
+                total: Some(1),
+                shown: Some(1),
+                anchors: vec![anchor.clone()],
+            }),
+        );
+
+        let anchors = source_anchors_from_result(&result);
+        let profile =
+            open_code_context_profile(&["project.provider.Provider".to_string()], &anchors);
+
+        assert_eq!(anchors, vec![anchor.clone()]);
+        assert!(matches!(
+            profile,
+            ToolOutputProfile::Retrieval(RetrievalProfile {
+                kind: RetrievalKind::Source,
+                anchors,
+                ..
+            }) if anchors == vec![anchor]
+        ));
+    }
+
+    #[test]
+    fn impact_coverage_points_to_submit_after_explicit_check() {
+        let mut lines = Vec::new();
+        append_impact_coverage(&mut lines, 2);
+        let content = lines.join("\n");
+
+        assert!(content.contains("impact_checks_run: 2"));
+        assert!(!content.contains("impact_checks_skipped"));
+        assert!(content.contains("enough_for_plan: true"));
+        assert!(content.contains("next: submit_plan unless"));
+    }
+
+    #[test]
+    fn find_coverage_does_not_force_followup_open() {
+        let mut lines = Vec::new();
+        append_find_coverage(&mut lines);
+        let content = lines.join("\n");
+
+        assert!(content.contains("open selected handles only if they change a delivery step"));
+        assert!(content.contains("otherwise submit_plan using prior opened source"));
+        assert!(content.contains("If prior opened source already supports the plan"));
+        assert!(content.contains("source_evidence: candidates_only"));
+        assert!(!content.contains("enough_for_plan: false"));
+        assert!(!content.contains("copy selected open: handles"));
+    }
+
+    #[test]
+    fn literal_intent_skips_structural_find() {
+        assert!(!should_call_structural_find(ContextIntent::Literal));
+        assert!(should_call_structural_find(ContextIntent::Implementation));
+        assert!(should_call_structural_find(ContextIntent::RouteFlow));
+        assert!(should_call_structural_find(ContextIntent::Test));
+    }
+
+    #[test]
+    fn composite_content_omits_generated_mimir_artifact_results() {
+        let content = sanitized_composite_content(
+            "search_text results\npattern: \"auto_dream\"\n1.\nname: Goal\nkind: Section\nfile: .mimir/plans/generated-add-auto-dream.md:7-8\nmatch_line: 8\nopen_candidate: home-alice-code-cersei..mimir.plans.generated-add-auto-dream.Goal (open before using identifiers)\n2.\nname: setup\nkind: Function\nfile: crates/cersei-agent/src/auto_dream.rs:42-75\nmatch_line: 48\nopen_candidate: home-alice-code-cersei.crates.cersei-agent.src.auto_dream.setup (open before using identifiers)\nMore text results available; open a returned open_candidate or rerun search_text with path/path_filter.",
+        );
+
+        assert!(!content.contains(".mimir"));
+        assert!(!content.contains("generated-add-auto-dream"));
+        assert!(!content.contains("name: Goal"));
+        assert!(content.contains("name: setup"));
+        assert!(content.contains("crates/cersei-agent/src/auto_dream.rs"));
+        assert!(content.contains("More text anchors available; narrow the request"));
     }
 }

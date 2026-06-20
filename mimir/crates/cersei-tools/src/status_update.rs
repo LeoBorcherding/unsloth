@@ -103,8 +103,9 @@ impl Tool for StatusUpdateTool {
         r"Maintain a concise structured status update for the current session.
 
 Use this for non-trivial, multi-step work. Send the complete current status on each call:
-analysis, items with step/status, and next_step. Keep exactly one item in_progress when work
-is actively underway; use pending, completed, or cancelled for the rest."
+analysis, items with step/status, and next_step. Keep analysis limited to critical findings,
+decisions, blockers, and verified outcomes; do not use it as a transcript. Keep exactly one
+item in_progress when work is actively underway; use pending, completed, or cancelled for the rest."
     }
 
     fn permission_level(&self) -> PermissionLevel {
@@ -118,7 +119,7 @@ is actively underway; use pending, completed, or cancelled for the rest."
             "properties": {
                 "analysis": {
                     "type": "string",
-                    "description": "Brief current analysis or evidence summary."
+                    "description": "Concise critical findings, decisions, blockers, or verified outcomes. Do not write a transcript."
                 },
                 "items": {
                     "type": "array",
@@ -139,7 +140,7 @@ is actively underway; use pending, completed, or cancelled for the rest."
                 },
                 "next_step": {
                     "type": "string",
-                    "description": "Immediate next action, if useful."
+                    "description": "Immediate next action in one short sentence, if useful."
                 }
             },
             "required": ["items"]
@@ -150,7 +151,7 @@ is actively underway; use pending, completed, or cancelled for the rest."
         crate::explicit_contract(
             self,
             "Update the current structured work status.",
-            "Send the complete current status snapshot for non-trivial multi-step work: optional analysis, items with step/status, and optional next_step. Keep at most one item in_progress.",
+            "Send the complete current status snapshot for non-trivial multi-step work: optional concise analysis, items with step/status, and optional next_step. Analysis should contain only critical findings, decisions, blockers, and verified outcomes. Keep at most one item in_progress.",
             &[
                 r#"{"analysis":"Mapped the affected files.","items":[{"step":"Patch contract","status":"in_progress"},{"step":"Run focused tests","status":"pending"}],"next_step":"Edit the contract module."}"#,
             ],
@@ -303,6 +304,29 @@ mod tests {
         let tool = StatusUpdateTool;
 
         assert_eq!(tool.permission_level(), PermissionLevel::None);
+    }
+
+    #[test]
+    fn update_status_contract_discourages_transcript_updates() {
+        let tool = StatusUpdateTool;
+        let schema = tool.input_schema();
+        let contract = tool.contract();
+        let description = tool.description().replace('\n', " ");
+
+        assert!(
+            description.contains("critical findings, decisions, blockers, and verified outcomes")
+        );
+        assert!(
+            schema["properties"]["analysis"]["description"]
+                .as_str()
+                .expect("analysis description should be a string")
+                .contains("Do not write a transcript")
+        );
+        assert!(
+            contract
+                .usage
+                .contains("critical findings, decisions, blockers, and verified outcomes")
+        );
     }
 
     #[tokio::test]

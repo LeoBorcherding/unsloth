@@ -858,7 +858,8 @@ pub mod tool_names {
     pub const GREP: &str = "search_contents_by_grep";
     pub const CODE_SEARCH: &str = "search_code";
     pub const GRAPH_FIND_CODE_CONTEXT: &str = "find_code_context";
-    pub const GRAPH_INSPECT_CODE_CONTEXT: &str = "inspect_code_context";
+    pub const GRAPH_OPEN_CODE_CONTEXT: &str = "open_code_context";
+    pub const GRAPH_CHECK_CODE_IMPACT: &str = "check_code_impact";
     pub const GRAPH_FIND_CODE: &str = "find_code";
     pub const GRAPH_FIND_CALLERS: &str = "find_callers";
     pub const GRAPH_SEARCH_TEXT: &str = "search_text";
@@ -901,8 +902,11 @@ pub mod tool_names {
         GRAPH_TRACE_SYMBOL,
         GRAPH_OPEN_SYMBOL,
     ];
-    pub const GRAPH_PLAN_CONTEXT_TOOLS: &[&str] =
-        &[GRAPH_FIND_CODE_CONTEXT, GRAPH_INSPECT_CODE_CONTEXT];
+    pub const GRAPH_PLAN_CONTEXT_TOOLS: &[&str] = &[
+        GRAPH_FIND_CODE_CONTEXT,
+        GRAPH_OPEN_CODE_CONTEXT,
+        GRAPH_CHECK_CODE_IMPACT,
+    ];
 
     #[must_use]
     pub fn is_graph_raw_discovery_tool(name: &str) -> bool {
@@ -970,6 +974,7 @@ pub struct BackgroundProcess {
 struct PlanningRuntimeState {
     status_updates: Arc<dashmap::DashMap<String, status_update::StatusSnapshot>>,
     plan_modes: Arc<dashmap::DashMap<String, bool>>,
+    plan_graph_submit_only_modes: Arc<dashmap::DashMap<String, bool>>,
 }
 
 struct AskUserPending {
@@ -990,6 +995,7 @@ impl ToolRuntimeState {
             self.graph_modes.insert(session_id.to_string(), true);
         } else {
             self.graph_modes.remove(session_id);
+            self.set_plan_graph_submit_only(session_id, false);
         }
     }
 
@@ -1126,6 +1132,7 @@ impl ToolRuntimeState {
                 .insert(session_id.to_string(), true);
         } else {
             self.planning.plan_modes.remove(session_id);
+            self.set_plan_graph_submit_only(session_id, false);
         }
     }
 
@@ -1134,6 +1141,28 @@ impl ToolRuntimeState {
     pub fn is_plan_mode(&self, session_id: &str) -> bool {
         self.planning
             .plan_modes
+            .get(session_id)
+            .is_some_and(|active| *active)
+    }
+
+    /// Sets submit-only Plan+Graph state for a session.
+    pub fn set_plan_graph_submit_only(&self, session_id: &str, active: bool) {
+        if active {
+            self.planning
+                .plan_graph_submit_only_modes
+                .insert(session_id.to_string(), true);
+        } else {
+            self.planning
+                .plan_graph_submit_only_modes
+                .remove(session_id);
+        }
+    }
+
+    /// Returns whether Plan+Graph is accepting only plan submission tools.
+    #[must_use]
+    pub fn is_plan_graph_submit_only(&self, session_id: &str) -> bool {
+        self.planning
+            .plan_graph_submit_only_modes
             .get(session_id)
             .is_some_and(|active| *active)
     }

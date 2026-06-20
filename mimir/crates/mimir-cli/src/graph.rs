@@ -13,7 +13,7 @@ use color_eyre::eyre::{Result, eyre};
 
 use cersei::tools::tool_primitives::git;
 
-use self::protocol::{CliIndexStatus, cli_index_repository, cli_index_status};
+use self::protocol::{cli_delete_project, cli_index_repository};
 use self::sidecar::{SidecarRuntime, missing_sidecar_message};
 pub use self::status::{GraphSettings, GraphStatus, IndexState, SidecarState};
 use crate::session::ToolProfile;
@@ -91,19 +91,15 @@ async fn prepare_graph(
     }
     status.sidecar = SidecarState::Available;
 
-    match cli_index_status(&sidecar.binary, &sidecar.cache_dir, &repo.project).await {
-        Ok(CliIndexStatus::Ready) => {
+    status.index = IndexState::Indexing;
+    let index_result =
+        match cli_delete_project(&sidecar.binary, &sidecar.cache_dir, &repo.project).await {
+            Ok(()) => cli_index_repository(&sidecar.binary, &sidecar.cache_dir, &repo.root).await,
+            Err(error) => Err(error),
+        };
+    match index_result {
+        Ok(()) => {
             status.index = IndexState::Ready;
-        }
-        Ok(CliIndexStatus::Missing) => {
-            status.index = IndexState::Indexing;
-            match cli_index_repository(&sidecar.binary, &sidecar.cache_dir, &repo.root).await {
-                Ok(()) => status.index = IndexState::Ready,
-                Err(error) => {
-                    status.index = IndexState::Error;
-                    status.error = Some(error.to_string());
-                }
-            }
         }
         Err(error) => {
             status.index = IndexState::Error;

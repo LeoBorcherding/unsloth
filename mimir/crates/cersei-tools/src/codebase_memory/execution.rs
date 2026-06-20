@@ -3,7 +3,9 @@ use serde_json::{Value, json};
 
 use super::args;
 use super::client::CodebaseMemoryClient;
-use super::composite::{execute_find_code_context, execute_inspect_code_context};
+use super::composite::{
+    execute_check_code_impact, execute_find_code_context, execute_open_code_context,
+};
 use super::kind::CodebaseToolKind;
 
 pub(super) async fn execute_codebase_tool(
@@ -20,8 +22,11 @@ pub(super) async fn execute_codebase_tool(
         CodebaseToolKind::FindCodeContext => {
             return execute_find_code_context(&client, input).await;
         }
-        CodebaseToolKind::InspectCodeContext => {
-            return execute_inspect_code_context(&client, input).await;
+        CodebaseToolKind::ReadCodeContext => {
+            return execute_open_code_context(&client, input).await;
+        }
+        CodebaseToolKind::CheckCodeImpact => {
+            return execute_check_code_impact(&client, input).await;
         }
         CodebaseToolKind::FindCode
         | CodebaseToolKind::FindCallers

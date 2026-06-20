@@ -1,4 +1,4 @@
-use cersei_tools::{ToolOutputProfile, ToolResult};
+use cersei_tools::{RetrievalKind, RetrievalProfile, ToolOutputProfile, ToolResult};
 
 use crate::{Agent, events::ToolResultCompactionStage};
 
@@ -100,6 +100,10 @@ fn structured_cap_choice(
     content: &str,
     allow_source_profile: bool,
 ) -> StructuredCapChoice {
+    if is_source_retrieval_profile(profile) {
+        return StructuredCapChoice::Preserve;
+    }
+
     if !allow_source_profile && is_source_bearing_profile(profile) {
         return StructuredCapChoice::Fallback;
     }
@@ -115,6 +119,16 @@ fn structured_cap_choice(
     } else {
         StructuredCapChoice::Preserve
     }
+}
+
+fn is_source_retrieval_profile(profile: &ToolOutputProfile) -> bool {
+    matches!(
+        profile,
+        ToolOutputProfile::Retrieval(RetrievalProfile {
+            kind: RetrievalKind::Source,
+            ..
+        })
+    )
 }
 
 fn pre_context_compacted(
@@ -209,7 +223,7 @@ mod tests {
     }
 
     #[test]
-    fn cap_tool_result_keeps_large_graph_open_source_excerpt() {
+    fn cap_tool_result_preserves_large_graph_open_source() {
         let content = format!(
             "open_symbol: Provider [Struct] crates/provider.rs:10-80\nread: crates/provider.rs:10-80\nopen: project.provider.Provider\n\n```rust\n{}\n```",
             "pub fn provider() {}\n".repeat(2_000)
@@ -242,17 +256,10 @@ mod tests {
         );
         assert!(capped.content.contains("read: crates/provider.rs:10-80"));
         assert!(capped.content.contains("open: project.provider.Provider"));
-        assert!(capped.content.contains("lines omitted"));
-        assert!(
-            capped
-                .content
-                .contains("Narrow the request if omitted source changes the plan")
-        );
         assert!(capped.content.contains("pub fn provider"));
+        assert!(!capped.content.contains("lines omitted"));
+        assert!(!capped.content.contains("chars omitted"));
         assert!(!capped.content.contains("open_symbol compacted"));
-        assert_eq!(
-            capped.compaction.as_ref().map(|event| event.stage),
-            Some(ToolResultCompactionStage::PreContextCap)
-        );
+        assert!(capped.compaction.is_none());
     }
 }

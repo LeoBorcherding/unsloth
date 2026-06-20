@@ -53,7 +53,7 @@ impl Tool for SkillTool {
     }
 
     fn description(&self) -> &str {
-        "List available skills or read a specific skill document before applying that skill. This does not execute or expand skill templates."
+        "Read a specific skill document before applying that skill. This does not execute or expand skill templates."
     }
 
     fn permission_level(&self) -> PermissionLevel {
@@ -259,6 +259,23 @@ mod tests {
         let r = tool.execute(serde_json::json!({}), &test_ctx()).await;
         assert!(r.is_error);
         assert!(r.content.contains("requires a non-empty name"));
+    }
+
+    #[test]
+    fn skill_tool_description_matches_required_name_schema() {
+        let tool = SkillTool::new();
+
+        assert!(!tool.description().contains("List available skills"));
+        assert!(
+            tool.description()
+                .contains("Read a specific skill document")
+        );
+        assert_eq!(
+            tool.input_schema()["required"]
+                .as_array()
+                .expect("required fields should be an array")[0],
+            "name"
+        );
     }
 
     #[tokio::test]

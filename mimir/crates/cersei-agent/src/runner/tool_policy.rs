@@ -105,11 +105,23 @@ pub(super) fn model_graph_mode_denial(
         return None;
     }
 
+    if ctx.tool_runtime.is_plan_graph_submit_only(&ctx.session_id)
+        && !matches!(
+            request.tool_name.as_str(),
+            cersei_tools::tool_names::SUBMIT_PLAN | cersei_tools::tool_names::UPDATE_STATUS
+        )
+    {
+        return Some(format!(
+            "Plan+Graph investigation has moved to submit-only mode. Tool '{}' is no longer available; use submit_plan now, or update_status only if the visible next step is wrong.",
+            request.tool_name
+        ));
+    }
+
     if ctx.tool_runtime.is_plan_mode(&ctx.session_id)
         && request.tool_name == cersei_tools::tool_names::READ
     {
         return Some(
-            "Plan+Graph mode hides read_file for model-origin source investigation. Use find_code_context to locate candidates, then inspect_code_context with returned open handles; read_file is reserved for user/internal exact-path recovery."
+            "Plan+Graph mode hides read_file for model-origin source investigation. Use find_code_context to locate candidates, then open_code_context with returned open handles; read_file is reserved for user/internal exact-path recovery."
                 .to_string(),
         );
     }
@@ -117,7 +129,7 @@ pub(super) fn model_graph_mode_denial(
         && cersei_tools::tool_names::is_graph_raw_discovery_tool(&request.tool_name)
     {
         return Some(format!(
-            "Plan+Graph mode hides raw graph tool '{}' from model-origin investigation. Use find_code_context to locate candidates, then inspect_code_context with returned open handles.",
+            "Plan+Graph mode hides raw graph tool '{}' from model-origin investigation. Use find_code_context to locate candidates, then open_code_context with returned open handles.",
             request.tool_name
         ));
     }
@@ -413,7 +425,7 @@ mod tests {
 
         assert!(denial.contains("Plan+Graph mode hides read_file"));
         assert!(denial.contains("find_code_context"));
-        assert!(denial.contains("inspect_code_context"));
+        assert!(denial.contains("open_code_context"));
         assert!(model_graph_mode_denial(ToolInvocationOrigin::User, &ctx, &request).is_none());
     }
 
@@ -428,8 +440,38 @@ mod tests {
 
             assert!(denial.contains("raw graph tool"));
             assert!(denial.contains("find_code_context"));
+            assert!(denial.contains("open_code_context"));
             assert!(model_graph_mode_denial(ToolInvocationOrigin::User, &ctx, &request).is_none());
         }
+    }
+
+    #[test]
+    fn plan_graph_submit_only_blocks_model_context_tools() {
+        let ctx = graph_plan_mode_ctx();
+        ctx.tool_runtime
+            .set_plan_graph_submit_only(&ctx.session_id, true);
+
+        let find_request = permission_request_for(
+            cersei_tools::tool_names::GRAPH_FIND_CODE_CONTEXT,
+            PermissionLevel::ReadOnly,
+        );
+        let denial = model_graph_mode_denial(ToolInvocationOrigin::Model, &ctx, &find_request)
+            .expect("submit-only graph context call should be denied");
+
+        assert!(denial.contains("submit-only mode"));
+        assert!(denial.contains("submit_plan"));
+
+        for tool_name in [
+            cersei_tools::tool_names::UPDATE_STATUS,
+            cersei_tools::tool_names::SUBMIT_PLAN,
+        ] {
+            let request = permission_request_for(tool_name, PermissionLevel::ReadOnly);
+            assert!(
+                model_graph_mode_denial(ToolInvocationOrigin::Model, &ctx, &request).is_none(),
+                "{tool_name}"
+            );
+        }
+        assert!(model_graph_mode_denial(ToolInvocationOrigin::User, &ctx, &find_request).is_none());
     }
 
     #[test]

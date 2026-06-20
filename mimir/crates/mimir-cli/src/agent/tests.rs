@@ -207,7 +207,12 @@ fn graph_profile_uses_graph_tools_for_discovery() {
     assert!(
         !tools
             .iter()
-            .any(|tool| tool.name() == cersei::tools::tool_names::GRAPH_INSPECT_CODE_CONTEXT)
+            .any(|tool| tool.name() == cersei::tools::tool_names::GRAPH_OPEN_CODE_CONTEXT)
+    );
+    assert!(
+        !tools
+            .iter()
+            .any(|tool| tool.name() == cersei::tools::tool_names::GRAPH_CHECK_CODE_IMPACT)
     );
     assert!(
         tools
@@ -264,7 +269,8 @@ fn plan_graph_profile_uses_context_tools_only() {
         .collect::<Vec<_>>();
 
     assert!(names.contains(&cersei::tools::tool_names::GRAPH_FIND_CODE_CONTEXT.to_string()));
-    assert!(names.contains(&cersei::tools::tool_names::GRAPH_INSPECT_CODE_CONTEXT.to_string()));
+    assert!(names.contains(&cersei::tools::tool_names::GRAPH_OPEN_CODE_CONTEXT.to_string()));
+    assert!(names.contains(&cersei::tools::tool_names::GRAPH_CHECK_CODE_IMPACT.to_string()));
     assert!(names.contains(&cersei::tools::tool_names::WEB_FETCH.to_string()));
     assert!(names.contains(&cersei::tools::tool_names::UPDATE_STATUS.to_string()));
     assert!(names.contains(&cersei::tools::tool_names::SUBMIT_PLAN.to_string()));
@@ -354,8 +360,14 @@ fn plan_mode_trace_available_tools_exclude_shell_tools() {
             );
             assert!(
                 available_tools
-                    .contains(&cersei::tools::tool_names::GRAPH_INSPECT_CODE_CONTEXT.to_string())
+                    .contains(&cersei::tools::tool_names::GRAPH_OPEN_CODE_CONTEXT.to_string())
             );
+            assert!(
+                available_tools
+                    .contains(&cersei::tools::tool_names::GRAPH_CHECK_CODE_IMPACT.to_string())
+            );
+            assert!(available_tools.contains(&cersei::tools::tool_names::WEB_FETCH.to_string()));
+            assert!(available_tools.contains(&cersei::tools::tool_names::SKILL.to_string()));
             assert!(
                 !available_tools.contains(&cersei::tools::tool_names::GRAPH_FIND_CODE.to_string())
             );

@@ -11,7 +11,8 @@ pub(super) const GET_CODE_SNIPPET_TOOL: &str = "get_code_snippet";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CodebaseToolKind {
     FindCodeContext,
-    InspectCodeContext,
+    ReadCodeContext,
+    CheckCodeImpact,
     FindCode,
     FindCallers,
     SearchText,
@@ -23,7 +24,8 @@ impl CodebaseToolKind {
     pub(super) const fn name(self) -> &'static str {
         match self {
             Self::FindCodeContext => tool_names::GRAPH_FIND_CODE_CONTEXT,
-            Self::InspectCodeContext => tool_names::GRAPH_INSPECT_CODE_CONTEXT,
+            Self::ReadCodeContext => tool_names::GRAPH_OPEN_CODE_CONTEXT,
+            Self::CheckCodeImpact => tool_names::GRAPH_CHECK_CODE_IMPACT,
             Self::FindCode => tool_names::GRAPH_FIND_CODE,
             Self::FindCallers => tool_names::GRAPH_FIND_CALLERS,
             Self::SearchText => tool_names::GRAPH_SEARCH_TEXT,
@@ -34,7 +36,7 @@ impl CodebaseToolKind {
 
     pub(super) const fn mcp_name(self) -> &'static str {
         match self {
-            Self::FindCodeContext | Self::InspectCodeContext => "composite",
+            Self::FindCodeContext | Self::ReadCodeContext | Self::CheckCodeImpact => "composite",
             Self::FindCode => SEARCH_GRAPH_TOOL,
             Self::FindCallers => TRACE_PATH_TOOL,
             Self::SearchText => SEARCH_CODE_TOOL,
@@ -46,10 +48,13 @@ impl CodebaseToolKind {
     pub(super) const fn description(self) -> &'static str {
         match self {
             Self::FindCodeContext => {
-                "Plan+Graph discovery tool. Use it to locate relevant code candidates for a planning task. It combines graph symbol search with optional compact literal anchors and returns open handles for inspect_code_context; it does not dump source."
+                "Plan+Graph discovery tool. Use it to locate relevant code candidates for a planning task. Include why_needed to name the first source evidence, or after source has been inspected, the missing fact or delivery-step fact this search can change. It combines graph symbol search with optional compact literal anchors and returns open handles for open_code_context; it does not dump source."
             }
-            Self::InspectCodeContext => {
-                "Plan+Graph evidence tool. Use it on exact targets from find_code_context. It opens selected symbols, checks scoped callers and same-name implementations, and returns compact evidence for deciding the plan."
+            Self::ReadCodeContext => {
+                "Plan+Graph source evidence tool. Use it on exact targets from find_code_context. Include why_needed to name the first opened source evidence, or after source has been inspected, the missing fact or delivery-step fact this source can change. It opens selected source only; it does not run caller, same-name, or test impact checks."
+            }
+            Self::CheckCodeImpact => {
+                "Plan+Graph impact check tool. Use it only after opening source, and only for symbols the plan will modify or whose behavior is directly affected. Include why_needed and explicit checks. It checks callers, same-name implementations, and/or test anchors without dumping source."
             }
             Self::FindCode => {
                 "First-choice Graph Mode discovery for functions, methods, classes, routes, variables, concepts, and feature flows. Use exactly one primary mode: query, name_pattern, qn_pattern, or semantic_query. After concrete symbols are found and opened, stop broadening unless a critical unknown remains."
@@ -76,11 +81,16 @@ impl CodebaseToolKind {
                 .success("Found code context")
                 .no_matches("No code context found")
                 .error("Code context search failed"),
-            Self::InspectCodeContext => ToolDisplayLabels::new()
-                .running("Inspecting code context")
-                .success("Inspected code context")
-                .no_matches("No code context inspected")
-                .error("Code context inspection failed"),
+            Self::ReadCodeContext => ToolDisplayLabels::new()
+                .running("Opening code context")
+                .success("Opened code context")
+                .no_matches("No code context opened")
+                .error("Code context open failed"),
+            Self::CheckCodeImpact => ToolDisplayLabels::new()
+                .running("Checking code impact")
+                .success("Checked code impact")
+                .no_matches("No code impact found")
+                .error("Code impact check failed"),
             Self::FindCode => ToolDisplayLabels::new()
                 .running("Searching code graph")
                 .success("Searched code graph")
@@ -132,7 +142,9 @@ impl CodebaseToolKind {
 
     pub(super) const fn use_scope(self) -> crate::ToolUseScope {
         match self {
-            Self::FindCodeContext | Self::InspectCodeContext => crate::ToolUseScope::PlanOnly,
+            Self::FindCodeContext | Self::ReadCodeContext | Self::CheckCodeImpact => {
+                crate::ToolUseScope::PlanOnly
+            }
             Self::FindCode
             | Self::FindCallers
             | Self::SearchText
@@ -144,9 +156,8 @@ impl CodebaseToolKind {
     const fn summary(self) -> &'static str {
         match self {
             Self::FindCodeContext => "Find compact graph candidates for Plan+Graph investigation.",
-            Self::InspectCodeContext => {
-                "Inspect exact Plan+Graph targets with scoped evidence checks."
-            }
+            Self::ReadCodeContext => "Open exact Plan+Graph targets as source evidence.",
+            Self::CheckCodeImpact => "Check caller, same-name, or test impact explicitly.",
             Self::FindCode => "Find indexed code symbols, concepts, routes, and feature flows.",
             Self::FindCallers => "Find inbound callers for an exact graph symbol.",
             Self::SearchText => "Search exact text in indexed repository content.",
@@ -160,10 +171,13 @@ impl CodebaseToolKind {
     const fn usage(self) -> &'static str {
         match self {
             Self::FindCodeContext => {
-                "Use find_code_context as the first Plan+Graph investigation step. Provide a task-focused query, optional intent, optional path_filter, and optional literal_terms. It returns ranked candidates and open handles only; pass selected handles to inspect_code_context."
+                "Use find_code_context as the first Plan+Graph investigation step. Provide why_needed, a task-focused query, optional intent, optional path_filter, and optional literal_terms. why_needed may say first source evidence only before any source was inspected; after that it must name the missing fact/delivery step this search can change. It returns ranked candidates and open handles only; open selected handles only when they can change the plan."
             }
-            Self::InspectCodeContext => {
-                "Use inspect_code_context after find_code_context. Pass exact targets from returned open handles or qualified names. Leave include_callers and include_same_name enabled unless the plan does not modify or rely on those symbols. After inspecting targets, submit the plan unless a listed missing fact changes a delivery step."
+            Self::ReadCodeContext => {
+                "Use open_code_context after find_code_context. Pass why_needed plus exact targets from returned open handles or qualified names. why_needed may say first opened source evidence only before any source was inspected; after that it must name the missing fact/delivery step this source can change. Do not open generated .mimir plan/session handles as source evidence. This tool opens source only; after opening targets, submit the plan unless a listed missing fact changes a delivery step."
+            }
+            Self::CheckCodeImpact => {
+                "Use check_code_impact after open_code_context only when the plan will modify or directly affect the target symbols. Pass why_needed, exact targets, and explicit checks: callers, same_name, and/or tests. Do not use it to map adjacent framework, lifecycle, constructor, default, run, setup, or test-helper branches. After impact checks, submit_plan unless a listed missing fact changes a delivery step."
             }
             Self::FindCode => {
                 "Use find_code first in Graph Mode for codebase discovery. Choose one of query, name_pattern, qn_pattern, or semantic_query; use other fields only as filters. After finding a concrete symbol, use open_symbol when an open: handle is returned. Before final blast-radius claims, check same-name implementations with an exact name_pattern for modified or affected symbols only."
@@ -186,11 +200,14 @@ impl CodebaseToolKind {
     const fn examples(self) -> &'static [&'static str] {
         match self {
             Self::FindCodeContext => &[
-                r#"{"query":"plan mode graph tool visibility","intent":"implementation","max_candidates":5}"#,
-                r#"{"query":"submit plan contract","literal_terms":["submit_plan","Plan Mode"],"path_filter":"crates/cersei-agent"}"#,
+                r#"{"query":"plan mode graph tool visibility","why_needed":"first source evidence for plan-mode tool visibility","intent":"implementation","max_candidates":5}"#,
+                r#"{"query":"submit plan contract","why_needed":"delivery step depends on submit_plan contract files","literal_terms":["submit_plan","Plan Mode"],"path_filter":"crates/cersei-agent"}"#,
             ],
-            Self::InspectCodeContext => &[
-                r#"{"targets":["crates.cersei-agent.src.runner.request.build_completion_request_with_nudges"],"question":"What plan-mode tools are visible?"}"#,
+            Self::ReadCodeContext => &[
+                r#"{"targets":["crates.cersei-agent.src.runner.request.build_completion_request_with_nudges"],"why_needed":"first opened source evidence for visible plan-mode tools","question":"What plan-mode tools are visible?"}"#,
+            ],
+            Self::CheckCodeImpact => &[
+                r#"{"targets":["crates.cersei-agent.src.runner.request.build_completion_request_with_nudges"],"why_needed":"delivery step modifies request tool visibility","checks":["callers","tests"]}"#,
             ],
             Self::FindCode => &[r#"{"query":"plan mode tool visibility","limit":10}"#],
             Self::FindCallers => {
@@ -214,10 +231,13 @@ impl CodebaseToolKind {
     const fn recovery(self) -> &'static str {
         match self {
             Self::FindCodeContext => {
-                "If candidates are too broad, rerun once with a narrower query, path_filter, or literal_terms. Then inspect selected returned targets with inspect_code_context."
+                "If candidates are too broad, rerun once with a narrower query, path_filter, or literal_terms. Then open selected returned targets with open_code_context."
             }
-            Self::InspectCodeContext => {
-                "If a target cannot be inspected, rerun find_code_context and copy an exact returned open handle."
+            Self::ReadCodeContext => {
+                "If a target cannot be opened, rerun find_code_context and copy an exact returned open handle."
+            }
+            Self::CheckCodeImpact => {
+                "If an impact check is broad or empty, do not increase limits. Submit the plan with the checked risk, or rerun only for a target that changes a delivery step."
             }
             Self::FindCode => {
                 "If results are too broad, narrow the query or make a second call with one exact primary mode such as name_pattern/qn_pattern. Do not combine primary modes."

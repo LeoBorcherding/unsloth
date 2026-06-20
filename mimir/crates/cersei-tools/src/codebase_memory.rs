@@ -16,6 +16,6 @@ mod tests;
 
 pub use project::project_name_for_path;
 pub use toolset::{
-    FindCallersTool, FindCodeContextTool, FindCodeTool, InspectCodeContextTool, OpenSymbolTool,
-    SearchTextTool, TraceSymbolTool, plan_context_tools, raw_tools, tools,
+    CheckCodeImpactTool, FindCallersTool, FindCodeContextTool, FindCodeTool, ReadCodeContextTool,
+    OpenSymbolTool, SearchTextTool, TraceSymbolTool, plan_context_tools, raw_tools, tools,
 };

@@ -3,6 +3,7 @@ use crate::{PlanRunIntent, contract::ContractNudge, plan_mode::PlanModeNudge};
 #[derive(Debug, Default)]
 pub(super) struct GuidanceQueue {
     pending: Vec<ContractNudge>,
+    graph_submit_plan_now: bool,
 }
 
 impl GuidanceQueue {
@@ -39,7 +40,7 @@ impl GuidanceQueue {
     }
 
     pub(super) fn push_graph_submit_plan_now(&mut self) {
-        self.push(ContractNudge::GraphSubmitPlanNow);
+        self.graph_submit_plan_now = true;
     }
 
     pub(super) fn push_max_tokens_continuation(&mut self) {
@@ -57,7 +58,15 @@ impl GuidanceQueue {
     }
 
     pub(super) fn drain_nudges(&mut self) -> Vec<ContractNudge> {
-        std::mem::take(&mut self.pending)
+        let mut nudges = std::mem::take(&mut self.pending);
+        if self.graph_submit_plan_now
+            && !nudges
+                .iter()
+                .any(|nudge| matches!(nudge, ContractNudge::GraphSubmitPlanNow))
+        {
+            nudges.push(ContractNudge::GraphSubmitPlanNow);
+        }
+        nudges
     }
 
     fn push(&mut self, nudge: ContractNudge) {
@@ -78,5 +87,17 @@ mod tests {
 
         assert_eq!(nudges.len(), 1);
         assert_eq!(queue.drain_nudges(), Vec::new());
+    }
+
+    #[test]
+    fn graph_submit_plan_guidance_is_persistent() {
+        let mut queue = GuidanceQueue::new();
+        queue.push_graph_submit_plan_now();
+
+        let first = queue.drain_nudges();
+        let second = queue.drain_nudges();
+
+        assert_eq!(first, vec![ContractNudge::GraphSubmitPlanNow]);
+        assert_eq!(second, vec![ContractNudge::GraphSubmitPlanNow]);
     }
 }

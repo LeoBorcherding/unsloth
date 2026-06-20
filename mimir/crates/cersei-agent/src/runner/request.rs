@@ -55,17 +55,19 @@ pub(super) fn build_completion_request_with_nudges(
     }
 
     let mode = agent.mode();
+    let plan_submit_only = plan_graph_submit_only(agent, mode, &nudges);
+    sync_plan_graph_submit_only(agent, plan_submit_only);
     let visible_tools = agent
         .tools
         .iter()
-        .filter(|tool| model_visible_tool(agent, mode, tool.as_ref()))
+        .filter(|tool| model_visible_tool(agent, mode, tool.as_ref(), plan_submit_only))
         .collect::<Vec<_>>();
     let tool_contracts = visible_tools
         .iter()
         .map(|tool| tool.contract())
         .collect::<Vec<_>>();
     let contract = render_agent_contract(
-        &contract_options_for_turn(agent, turn, nudges),
+        &contract_options_for_turn(agent, turn, nudges, plan_submit_only),
         tool_contracts,
     );
     let message_count = messages.len();
@@ -90,6 +92,7 @@ fn model_visible_tool(
     agent: &Agent,
     mode: crate::SessionMode,
     tool: &dyn cersei_tools::Tool,
+    plan_submit_only: bool,
 ) -> bool {
     if !PlanModeContract::new().tool_visible(mode, tool) {
         return false;
@@ -102,7 +105,7 @@ fn model_visible_tool(
             .as_deref()
             .is_some_and(|session_id| agent.runtime.tool_runtime.is_graph_mode(session_id))
     {
-        return plan_graph_model_visible_tool(tool.name());
+        return plan_graph_model_visible_tool(tool.name(), plan_submit_only);
     }
 
     if mode != crate::SessionMode::Plan
@@ -114,9 +117,45 @@ fn model_visible_tool(
     true
 }
 
-fn plan_graph_model_visible_tool(tool_name: &str) -> bool {
+fn plan_graph_model_visible_tool(tool_name: &str, plan_submit_only: bool) -> bool {
+    if plan_submit_only {
+        return matches!(
+            tool_name,
+            cersei_tools::tool_names::SUBMIT_PLAN | cersei_tools::tool_names::UPDATE_STATUS
+        );
+    }
+
     tool_name != cersei_tools::tool_names::READ
         && !cersei_tools::tool_names::is_graph_raw_discovery_tool(tool_name)
+}
+
+fn plan_graph_submit_only(
+    agent: &Agent,
+    mode: crate::SessionMode,
+    nudges: &[ContractNudge],
+) -> bool {
+    if mode != crate::SessionMode::Plan
+        || !nudges
+            .iter()
+            .any(|nudge| matches!(nudge, ContractNudge::GraphSubmitPlanNow))
+    {
+        return false;
+    }
+
+    agent
+        .conversation
+        .session_id
+        .as_deref()
+        .is_some_and(|session_id| agent.runtime.tool_runtime.is_graph_mode(session_id))
+}
+
+fn sync_plan_graph_submit_only(agent: &Agent, active: bool) {
+    if let Some(session_id) = agent.conversation.session_id.as_deref() {
+        agent
+            .runtime
+            .tool_runtime
+            .set_plan_graph_submit_only(session_id, active);
+    }
 }
 
 pub(super) async fn open_stream_with_retry(
@@ -222,6 +261,7 @@ fn contract_options_for_turn(
     agent: &Agent,
     turn: u32,
     mut nudges: Vec<ContractNudge>,
+    plan_submit_only: bool,
 ) -> AgentContractOptions {
     if let Some(nudge) = stale_status_nudge(agent, turn) {
         nudges.push(nudge);
@@ -248,6 +288,7 @@ fn contract_options_for_turn(
         nudges,
         has_auto_compact: agent.runtime.auto_compact,
         graph_available: agent.integrations.mcp_manager.is_some(),
+        plan_submit_only,
         ..Default::default()
     }
 }
@@ -428,6 +469,8 @@ mod tests {
             Box::new(cersei_tools::file_read::FileReadTool) as Box<dyn cersei_tools::Tool>,
             Box::new(cersei_tools::status_update::StatusUpdateTool),
             Box::new(cersei_tools::submit_plan::SubmitPlanTool),
+            Box::new(cersei_tools::web_fetch::WebFetchTool),
+            Box::new(cersei_tools::skill_tool::SkillTool::new()),
         ];
         tools.extend(cersei_tools::codebase_memory::tools());
         Agent::builder()
@@ -501,8 +544,17 @@ mod tests {
         ));
         assert!(has_tool(
             &graph_request,
-            cersei_tools::tool_names::GRAPH_INSPECT_CODE_CONTEXT
+            cersei_tools::tool_names::GRAPH_OPEN_CODE_CONTEXT
         ));
+        assert!(has_tool(
+            &graph_request,
+            cersei_tools::tool_names::GRAPH_CHECK_CODE_IMPACT
+        ));
+        assert!(has_tool(
+            &graph_request,
+            cersei_tools::tool_names::WEB_FETCH
+        ));
+        assert!(has_tool(&graph_request, cersei_tools::tool_names::SKILL));
         assert!(!has_tool(
             &graph_request,
             cersei_tools::tool_names::GRAPH_FIND_CODE
@@ -523,10 +575,11 @@ mod tests {
             &graph_request,
             cersei_tools::tool_names::SUBMIT_PLAN
         ));
+        assert_eq!(graph_request.tools.len(), 7);
     }
 
     #[test]
-    fn graph_submit_plan_nudge_keeps_graph_investigation_tools_available() {
+    fn graph_submit_plan_nudge_switches_to_submit_only_tools() {
         let agent = planning_agent_with_graph_tools();
         agent.set_mode(crate::SessionMode::Plan);
         let session_id = agent
@@ -545,13 +598,23 @@ mod tests {
         .request;
         let system = request.system.as_deref().unwrap_or_default();
 
-        assert!(has_tool(
+        assert!(
+            agent
+                .runtime
+                .tool_runtime
+                .is_plan_graph_submit_only(session_id)
+        );
+        assert!(!has_tool(
             &request,
             cersei_tools::tool_names::GRAPH_FIND_CODE_CONTEXT
         ));
-        assert!(has_tool(
+        assert!(!has_tool(
             &request,
-            cersei_tools::tool_names::GRAPH_INSPECT_CODE_CONTEXT
+            cersei_tools::tool_names::GRAPH_OPEN_CODE_CONTEXT
+        ));
+        assert!(!has_tool(
+            &request,
+            cersei_tools::tool_names::GRAPH_CHECK_CODE_IMPACT
         ));
         assert!(!has_tool(
             &request,
@@ -559,6 +622,10 @@ mod tests {
         ));
         assert!(has_tool(&request, cersei_tools::tool_names::UPDATE_STATUS));
         assert!(has_tool(&request, cersei_tools::tool_names::SUBMIT_PLAN));
+        assert_eq!(request.tools.len(), 2);
         assert!(system.contains("Submit the plan now unless"));
+        assert!(system.contains("Planning investigation is complete"));
+        assert!(!system.contains("<graph_contract>"));
+        assert!(!system.contains("find_code_context"));
     }
 }

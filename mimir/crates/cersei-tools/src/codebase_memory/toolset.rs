@@ -12,9 +12,13 @@ use super::kind::CodebaseToolKind;
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FindCodeContextTool;
 
-/// Inspects exact Plan+Graph code targets.
+/// Opens exact Plan+Graph code targets as source evidence.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct InspectCodeContextTool;
+pub struct ReadCodeContextTool;
+
+/// Checks explicit Plan+Graph impact for opened targets.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CheckCodeImpactTool;
 
 /// Finds indexed symbols, concepts, routes, and feature flows.
 #[derive(Debug, Clone, Copy, Default)]
@@ -41,7 +45,8 @@ pub struct OpenSymbolTool;
 pub fn plan_context_tools() -> Vec<Box<dyn Tool>> {
     vec![
         Box::new(FindCodeContextTool),
-        Box::new(InspectCodeContextTool),
+        Box::new(ReadCodeContextTool),
+        Box::new(CheckCodeImpactTool),
     ]
 }
 
@@ -113,7 +118,8 @@ macro_rules! impl_codebase_tool {
 }
 
 impl_codebase_tool!(FindCodeContextTool, CodebaseToolKind::FindCodeContext);
-impl_codebase_tool!(InspectCodeContextTool, CodebaseToolKind::InspectCodeContext);
+impl_codebase_tool!(ReadCodeContextTool, CodebaseToolKind::ReadCodeContext);
+impl_codebase_tool!(CheckCodeImpactTool, CodebaseToolKind::CheckCodeImpact);
 impl_codebase_tool!(FindCodeTool, CodebaseToolKind::FindCode);
 impl_codebase_tool!(FindCallersTool, CodebaseToolKind::FindCallers);
 impl_codebase_tool!(SearchTextTool, CodebaseToolKind::SearchText);

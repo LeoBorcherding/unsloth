@@ -36,7 +36,9 @@ pub(super) fn format_codebase_output(
 ) -> Option<FormattedOutput> {
     let public_tool = kind.name();
     match kind {
-        CodebaseToolKind::FindCodeContext | CodebaseToolKind::InspectCodeContext => None,
+        CodebaseToolKind::FindCodeContext
+        | CodebaseToolKind::ReadCodeContext
+        | CodebaseToolKind::CheckCodeImpact => None,
         CodebaseToolKind::FindCode => format_search_graph(public_tool, value, args),
         CodebaseToolKind::SearchText => Some(format_search_code(public_tool, value, args)),
         CodebaseToolKind::FindCallers | CodebaseToolKind::TraceSymbol => {

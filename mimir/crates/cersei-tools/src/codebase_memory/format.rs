@@ -119,7 +119,9 @@ fn append_codebase_recovery_hint(
     message: &mut String,
 ) {
     match kind {
-        CodebaseToolKind::FindCodeContext | CodebaseToolKind::InspectCodeContext => {}
+        CodebaseToolKind::FindCodeContext
+        | CodebaseToolKind::ReadCodeContext
+        | CodebaseToolKind::CheckCodeImpact => {}
         CodebaseToolKind::OpenSymbol => message.push_str(
             "\nHint: copy an exact `open:` handle from find_code or search_text. \
 Do not construct qualified names.",

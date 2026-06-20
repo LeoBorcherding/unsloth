@@ -811,8 +811,10 @@ mod tests {
             graph_visible.contains(&cersei::tools::tool_names::GRAPH_FIND_CODE_CONTEXT.to_string())
         );
         assert!(
-            graph_visible
-                .contains(&cersei::tools::tool_names::GRAPH_INSPECT_CODE_CONTEXT.to_string())
+            graph_visible.contains(&cersei::tools::tool_names::GRAPH_OPEN_CODE_CONTEXT.to_string())
+        );
+        assert!(
+            graph_visible.contains(&cersei::tools::tool_names::GRAPH_CHECK_CODE_IMPACT.to_string())
         );
         assert!(!graph_visible.contains(&cersei::tools::tool_names::GRAPH_FIND_CODE.to_string()));
         assert!(!graph_visible.contains(&cersei::tools::tool_names::GRAPH_OPEN_SYMBOL.to_string()));

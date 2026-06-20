@@ -107,15 +107,15 @@ impl ContractNudge {
                     .to_string()
             }
             Self::GraphInvestigationCheckpoint => {
-                "Graph investigation checkpoint: summarize verified source, caller, and same-name evidence in 3 bullets. Continue only for a named missing fact that can materially change the plan; otherwise submit_plan."
+                "Graph investigation checkpoint: summarize verified source, caller, and same-name evidence in 3 bullets. Continue only for a named missing fact that can materially change a delivery step; otherwise submit_plan with assumptions or risks stated."
                     .to_string()
             }
             Self::GraphRepeatedInvestigation => {
-                "Graph investigation is repeating after the checkpoint. State the missing fact explicitly, use one narrow find_code_context or inspect_code_context call if needed, then submit_plan when coverage is enough."
+                "Graph investigation is repeating after the checkpoint. Do not expand into adjacent framework, UI, or runtime surfaces unless they change a delivery step. If the missing fact is not explicit, submit_plan now with assumptions or risks stated."
                     .to_string()
             }
             Self::GraphSubmitPlanNow => {
-                "Graph investigation appears sufficient. Submit the plan now unless a named missing fact would materially change the files, symbols, or test strategy; if so, make one focused find_code_context or inspect_code_context call first."
+                "Graph investigation has explicit impact evidence for a planning decision. Submit the plan now unless a named missing fact would change the files, symbols, or test strategy. Do not start another investigation branch or verify one more adjacent area; write assumptions or risks into the plan."
                     .to_string()
             }
             Self::MaxTokenContinuation => "Continue from exactly where you stopped.".to_string(),
@@ -180,6 +180,7 @@ pub struct AgentContractOptions {
     pub has_auto_compact: bool,
     pub graph_available: bool,
     pub graph_setup_failure: Option<String>,
+    pub plan_submit_only: bool,
     pub available_skills: Vec<SkillSummary>,
 }
 
@@ -228,7 +229,9 @@ fn render_system_prompt(opts: &AgentContractOptions, tools: &[ToolContract]) -> 
     push_block(&mut blocks, "environment", &environment_block(opts));
     push_block(&mut blocks, "mode_contract", &mode_contract(opts));
     push_block(&mut blocks, "tool_contract", &tool_contract_block(tools));
-    if opts.tool_profile.is_graph() || opts.graph_setup_failure.is_some() {
+    if !opts.plan_submit_only
+        && (opts.tool_profile.is_graph() || opts.graph_setup_failure.is_some())
+    {
         push_block(&mut blocks, "graph_contract", &graph_contract(opts));
     }
     push_block(&mut blocks, "skills", &skills_block(opts));
@@ -299,6 +302,9 @@ fn mode_contract(opts: &AgentContractOptions) -> String {
     match opts.mode {
         SessionMode::Build => BUILD_MODE_CONTRACT.to_string(),
         SessionMode::Plan => {
+            if opts.plan_submit_only {
+                return PLAN_SUBMIT_ONLY_CONTRACT.to_string();
+            }
             let mut text = PLAN_MODE_CONTRACT.to_string();
             if opts.tool_profile.is_graph() {
                 text.push_str(
@@ -407,7 +413,8 @@ fn git_cleanup_block(opts: &AgentContractOptions) -> String {
 fn status_updates_block(opts: &AgentContractOptions) -> String {
     let mut text = String::from(
         "- Use update_status for non-trivial multi-step work.\n\
-         - Keep updates concise: current analysis, structured items, statuses, and next step.\n\
+         - Keep updates concise: critical findings, decisions, blockers, verified outcomes, structured items, and next step.\n\
+         - Do not use update_status as a transcript of obvious actions.\n\
          - At most one item may be in_progress.",
     );
     if let Some(status) = &opts.status_update {
@@ -479,6 +486,8 @@ fn nudges_block(opts: &AgentContractOptions) -> String {
 }
 
 const BUILD_MODE_CONTRACT: &str = r"- Inspect relevant code before editing.
+- For explanation or analysis requests, gather targeted read-only context and answer without modifying files.
+- Avoid heavy full-repo scans when a symbol, path, endpoint, or focused text search can answer the question.
 - Use the narrowest file/tool operation that can complete the task.
 - Keep edits scoped to the request and existing project patterns.
 - Preserve user changes and avoid unrelated refactors.
@@ -508,6 +517,7 @@ pub const PLAN_MODE_CONTRACT: &str = r"## Objective
 ## Proposal requirements
 - proposal is a list of tabs; each tab has a short name and Markdown content.
 - Prefer compact tabs such as Requirements, Technical Design, and Testing when applicable.
+- If investigation shows requested functionality already exists, say so explicitly and make delivery_plan cover only the real remaining delta such as gaps, tests, docs, hardening, or no-op validation. Do not propose adding files, constants, functions, routes, or dependencies that opened source already proved exist.
 - Requirements should cover goals, scope, user stories, functional requirements, and non-functional requirements when relevant.
 - Technical Design should cover current implementation, key decisions, proposed changes, data models/contracts, affected components, file structure, architecture diagrams when useful, and risks when relevant.
 - Testing should include only validation scenarios an AI agent can check.
@@ -515,6 +525,7 @@ pub const PLAN_MODE_CONTRACT: &str = r"## Objective
 
 ## Delivery plan requirements
 - delivery_plan is required and separate from proposal; do not include a Delivery Steps proposal tab.
+- Each delivery stage must describe a change relative to the verified current state. Never include a stage to implement code that the Technical Design says already exists.
 - Keep it short: at least 2 stages, aim for 2-5, never exceed 7.
 - Each stage is a concrete implementation milestone with a name and description.
 - The first line of each stage description must state the concrete outcome.
@@ -534,13 +545,31 @@ pub const PLAN_MODE_CONTRACT: &str = r"## Objective
 - The first option must be the recommended default. Do not append '(recommended)'.
 - Never add Other/Something else/I'll specify myself/You tell options; free-form input is already available.";
 
-const PLAN_GRAPH_CONTRACT: &str = r"- Plan+Graph Mode is active.
-- Use this workflow for codebase investigation: find_code_context to locate candidates, inspect_code_context on selected returned targets, then submit_plan once the delivery steps are defensible.
-- Open only concrete source needed for the plan. Inspect callers and same-name implementations only for symbols the plan will modify or whose behavior is directly affected.
-- Do not broaden by repeated query reformulation, adjacent symbol inspection, or extra context gathering once the affected files/symbols and test strategy are known.
+const PLAN_SUBMIT_ONLY_CONTRACT: &str = r"## Objective
+- Planning investigation is complete enough for the current request.
+- Do not inspect more code or start another investigation branch.
+- Call submit_plan now with concrete proposal tabs and delivery_plan.
+- Preserve verified current-state facts. If functionality already exists, plan only the remaining delta; do not add already-existing code.
+
+## Allowed actions
+- Use submit_plan for the plan.
+- Use update_status only if you must correct the visible next step before submitting.
+- Do not finish with a prose-only plan.";
+
+const PLAN_GRAPH_CONTRACT: &str = r"## Plan+Graph workflow
+- Plan+Graph Mode is active.
+- Use this order: find_code_context to locate candidates, open_code_context for selected source evidence, check_code_impact for the concrete symbols or files the plan will modify or directly affect, then submit_plan.
+- open_code_context is source-only. Do not expect callers, same-name implementations, or tests from it.
+- For nontrivial code changes, run one final check_code_impact on the smallest opened target set that can affect the delivery steps or test strategy. Do not run it for curiosity or broad architecture mapping.
+
+## Stop condition
+- Once affected files/symbols and test strategy are defensible from opened source plus any final impact check, submit_plan.
+- Do not broaden by repeated query reformulation, adjacent symbol inspection, constructors/defaults/run/setup helpers, or lifecycle mapping unless a named missing fact would change a delivery step.
 - After update_status says the next step is submitting the plan, call submit_plan instead of continuing investigation.
-- Do not submit plans with identifiers that were not verified in inspected source.
-- If graph anchors and inspected source disagree, trust inspected source and mention the possible stale graph index.";
+
+## Evidence quality
+- Do not submit plans with identifiers that were not verified in opened source.
+- If graph anchors and opened source disagree, trust opened source and mention the possible stale graph index.";
 
 const GRAPH_BUILD_CONTRACT: &str = r"- Graph Mode is active and graph discovery is first-class.
 - Use this decision tree for codebase investigation: find_code for symbols/concepts/routes/flows, open_symbol for exact open: handles, find_callers for inbound callers, then stop once modified or blast-radius symbols are covered.
@@ -587,6 +616,16 @@ mod tests {
 
         assert!(contract.system_prompt.contains("<role>"));
         assert!(contract.system_prompt.contains("<mode_contract>"));
+        assert!(
+            contract
+                .system_prompt
+                .contains("gather targeted read-only context")
+        );
+        assert!(
+            contract
+                .system_prompt
+                .contains("Avoid heavy full-repo scans")
+        );
         assert!(contract.system_prompt.contains("read_file"));
         assert!(!contract.system_prompt.contains("CORE_CAPABILITIES"));
         assert_eq!(contract.tools[0].name, "read_file");
@@ -602,7 +641,11 @@ mod tests {
         };
         let contract = render_agent_contract(
             &opts,
-            vec![tool("find_code_context"), tool("inspect_code_context")],
+            vec![
+                tool("find_code_context"),
+                tool("open_code_context"),
+                tool("check_code_impact"),
+            ],
         );
 
         assert!(contract.system_prompt.contains("<graph_contract>"));
@@ -612,7 +655,8 @@ mod tests {
                 .contains("In Plan+Graph mode, use graph-backed investigation")
         );
         assert!(contract.system_prompt.contains("find_code_context"));
-        assert!(contract.system_prompt.contains("inspect_code_context"));
+        assert!(contract.system_prompt.contains("open_code_context"));
+        assert!(contract.system_prompt.contains("check_code_impact"));
         assert!(
             contract
                 .system_prompt
@@ -624,11 +668,7 @@ mod tests {
         assert!(!contract.system_prompt.contains("find_callers"));
         assert!(!contract.system_prompt.contains("read_file is hidden"));
         assert!(!contract.system_prompt.contains("fallback tools are hidden"));
-        assert!(
-            contract
-                .system_prompt
-                .contains("symbols the plan will modify")
-        );
+        assert!(contract.system_prompt.contains("source-only"));
         assert!(
             contract
                 .system_prompt
@@ -637,7 +677,7 @@ mod tests {
         assert!(
             contract
                 .system_prompt
-                .contains("identifiers that were not verified in inspected source")
+                .contains("identifiers that were not verified in opened source")
         );
         assert!(!contract.system_prompt.contains("source reads are blocked"));
         assert!(
@@ -684,12 +724,17 @@ mod tests {
             nudges: vec![
                 ContractNudge::GraphInvestigationCheckpoint,
                 ContractNudge::GraphRepeatedInvestigation,
+                ContractNudge::GraphSubmitPlanNow,
             ],
             ..Default::default()
         };
         let contract = render_agent_contract(
             &opts,
-            vec![tool("find_code_context"), tool("inspect_code_context")],
+            vec![
+                tool("find_code_context"),
+                tool("open_code_context"),
+                tool("check_code_impact"),
+            ],
         );
 
         assert!(contract.system_prompt.contains("<request_local_guidance>"));
@@ -703,6 +748,12 @@ mod tests {
                 .system_prompt
                 .contains("Graph investigation is repeating after the checkpoint")
         );
+        assert!(
+            contract
+                .system_prompt
+                .contains("Do not start another investigation branch")
+        );
+        assert!(contract.system_prompt.contains("assumptions or risks"));
         assert!(contract.system_prompt.contains("otherwise submit_plan"));
     }
 }

@@ -1,19 +1,49 @@
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Mutex;
 
 use serde_json::json;
 
 use cersei::tools::codebase_memory::protocol::parse_last_json_line;
 
-use super::protocol::{
-    CliIndexStatus, SidecarErrorCode, SidecarFailure, decode_cli_index_status,
-    index_repository_request, index_status_request, project_list_contains,
-};
+use super::protocol::{SidecarFailure, delete_project_request, index_repository_request};
 use super::sidecar::{
     CBM_CACHE_ENV, SIDECAR_ENV, SIDECAR_NAME, cache_dir_for_home, missing_sidecar_message,
     resolve_sidecar_binary, sidecar_server_config,
 };
-use super::{GraphStatus, IndexState, graph_unavailable_message};
+use super::{GraphSettings, GraphStatus, IndexState, graph_unavailable_message, prepare};
+use crate::session::ToolProfile;
+
+static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+struct EnvGuard {
+    key: &'static str,
+    previous: Option<OsString>,
+}
+
+impl EnvGuard {
+    fn set(key: &'static str, value: impl AsRef<OsStr>) -> Self {
+        let previous = std::env::var_os(key);
+        // SAFETY: these tests serialize all reads and writes for this env var.
+        unsafe {
+            std::env::set_var(key, value);
+        }
+        Self { key, previous }
+    }
+}
+
+impl Drop for EnvGuard {
+    fn drop(&mut self) {
+        // SAFETY: these tests serialize all reads and writes for this env var.
+        unsafe {
+            match &self.previous {
+                Some(value) => std::env::set_var(self.key, value),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+}
 
 #[test]
 fn resolves_env_override_before_packaged_binary() {
@@ -70,7 +100,7 @@ fn missing_sidecar_message_names_packaged_path_and_override() {
 #[test]
 fn auto_index_requests_use_current_repo() {
     assert_eq!(
-        index_status_request("home-alice-code-cersei"),
+        delete_project_request("home-alice-code-cersei"),
         json!({ "project": "home-alice-code-cersei" })
     );
     assert_eq!(
@@ -78,7 +108,49 @@ fn auto_index_requests_use_current_repo() {
         json!({
             "repo_path": "/home/alice/code/cersei",
             "mode": "fast",
+            "persistence": false,
         })
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn graph_startup_indexes_repo_even_when_cache_would_be_ready() {
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let temp = tempfile::tempdir().expect("tempdir should be created");
+    let repo = temp.path().join("repo");
+    std::fs::create_dir(&repo).expect("repo dir should be created");
+    let status = Command::new("git")
+        .arg("init")
+        .arg("-q")
+        .arg(&repo)
+        .status()
+        .expect("git init should run");
+    assert!(status.success(), "git init should succeed");
+
+    let log_path = temp.path().join("fake-codebase-memory.log");
+    let sidecar_path = temp.path().join("fake-codebase-memory-mcp");
+    let script = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$2\" >> '{}'\ncase \"$2\" in\n  delete_project) echo '{{\"project\":\"fake\",\"status\":\"deleted\"}}' ;;\n  index_repository) echo '{{\"project\":\"fake\",\"status\":\"indexed\"}}' ;;\n  index_status) echo '{{\"project\":\"fake\",\"status\":\"ready\"}}' ;;\n  list_projects) echo '{{\"projects\":[{{\"name\":\"fake\"}}]}}' ;;\n  *) echo '{{\"error\":\"unexpected tool\"}}' ; exit 1 ;;\nesac\n",
+        log_path.display()
+    );
+    std::fs::write(&sidecar_path, script).expect("fake sidecar should be written");
+    let chmod = Command::new("chmod")
+        .arg("+x")
+        .arg(&sidecar_path)
+        .status()
+        .expect("chmod should run");
+    assert!(chmod.success(), "chmod should succeed");
+
+    let _sidecar_env = EnvGuard::set(SIDECAR_ENV, &sidecar_path);
+    let _home_env = EnvGuard::set("HOME", temp.path());
+
+    let status = prepare(ToolProfile::Graph, &GraphSettings::default(), &repo).await;
+
+    assert_eq!(status.index, IndexState::Ready);
+    assert_eq!(
+        std::fs::read_to_string(log_path).expect("fake sidecar log should exist"),
+        "delete_project\nindex_repository\n"
     );
 }
 
@@ -97,86 +169,23 @@ fn graph_unavailable_message_reports_pre_turn_failure() {
 }
 
 #[test]
-fn project_list_contains_uses_project_names() {
-    let output = json!({
-        "projects": [
-            {
-                "name": "home-alice-code-cersei",
-                "root_path": "/home/alice/code/cersei",
-                "nodes": 9922,
-                "edges": 33398
-            }
-        ]
-    });
-
-    assert!(
-        project_list_contains(&output, "home-alice-code-cersei")
-            .expect("projects response should decode")
-    );
-    assert!(
-        !project_list_contains(&output, "other-project").expect("projects response should decode")
-    );
-}
-
-#[test]
-fn project_list_requires_structured_projects() {
-    let output = json!({
-        "error": "project not found or not indexed"
-    });
-
-    let error = project_list_contains(&output, "home-alice-code-cersei")
-        .expect_err("error output is not a project list");
-
-    assert_eq!(
-        error.to_string(),
-        "codebase-memory CLI list_projects response missing projects"
-    );
-}
-
-#[test]
-fn index_status_decodes_known_statuses() {
-    assert_eq!(
-        decode_cli_index_status(&json!({ "status": "ready" })).expect("ready status should decode"),
-        CliIndexStatus::Ready
-    );
-    assert_eq!(
-        decode_cli_index_status(&json!({ "status": "not_indexed" }))
-            .expect("missing status should decode"),
-        CliIndexStatus::Missing
-    );
-}
-
-#[test]
-fn index_status_rejects_untyped_status_response() {
-    let error = decode_cli_index_status(&json!({ "project": "home-alice-code-cersei" }))
-        .expect_err("status is required");
-
-    assert_eq!(
-        error.to_string(),
-        "codebase-memory CLI index_status response missing status"
-    );
-}
-
-#[test]
-fn sidecar_error_code_comes_from_code_field_only() {
+fn sidecar_failure_uses_structured_error_message() {
     let coded = json!({
         "code": "PROJECT_NOT_INDEXED",
         "error": "the wording can change"
     });
     let coded_failure = SidecarFailure::from_cli_output("index_status", Some(&coded), "");
 
-    assert_eq!(
-        coded_failure.code,
-        Some(SidecarErrorCode::ProjectNotIndexed)
-    );
+    assert_eq!(coded_failure.message, "the wording can change");
+    assert_eq!(coded_failure.status, None);
 
-    let uncoded = json!({
-        "error": "project not found or not indexed"
+    let not_found = json!({
+        "project": "home-alice-code-cersei",
+        "status": "not_found"
     });
-    let uncoded_failure = SidecarFailure::from_cli_output("index_status", Some(&uncoded), "");
+    let not_found_failure = SidecarFailure::from_cli_output("delete_project", Some(&not_found), "");
 
-    assert_eq!(uncoded_failure.code, None);
-    assert_eq!(uncoded_failure.message, "project not found or not indexed");
+    assert_eq!(not_found_failure.status.as_deref(), Some("not_found"));
 }
 
 #[test]

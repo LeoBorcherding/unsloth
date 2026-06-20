@@ -100,7 +100,9 @@ pub(super) fn build_args(
     input: Value,
 ) -> Result<Value, String> {
     match kind {
-        CodebaseToolKind::FindCodeContext | CodebaseToolKind::InspectCodeContext => {
+        CodebaseToolKind::FindCodeContext
+        | CodebaseToolKind::ReadCodeContext
+        | CodebaseToolKind::CheckCodeImpact => {
             Err("composite Plan+Graph tools build their internal graph arguments directly".into())
         }
         CodebaseToolKind::FindCode => graph_args(client.project(), &decode_input(input)?),

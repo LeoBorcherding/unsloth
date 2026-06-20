@@ -62,8 +62,12 @@ impl Tool for SubmitPlanTool {
 Use this after enough read-only exploration to produce a useful plan. The submitted plan
 replaces any previous plan proposal in this session. The proposal tabs are separate from
 delivery_plan; never include a Delivery Plan tab. The plan name must be kebab-case and the
-delivery_plan must contain two to seven executable stages. For codebase tasks, cite concrete
-files, symbols, APIs, and test/verification strategy from the investigation."
+delivery_plan must contain two to seven executable stages. Stages must be meaningful
+implementation milestones, not micro-tasks or a final generic testing chore. For codebase tasks,
+cite concrete files, symbols, APIs, and test/verification strategy from the investigation. If
+investigation proved requested functionality already exists, submit only the real remaining delta
+(tests, docs, hardening, validation, or no code change), and do not include stages that add
+already-existing files, constants, functions, routes, or dependencies."
     }
 
     fn permission_level(&self) -> PermissionLevel {
@@ -99,7 +103,7 @@ files, symbols, APIs, and test/verification strategy from the investigation."
                 },
                 "delivery_plan": {
                     "type": "array",
-                    "description": "Ordered implementation milestones. Must contain two to seven concrete executable stages. Stage descriptions should start with the concrete outcome, then bullets naming affected files/components and validation.",
+                    "description": "Ordered implementation milestones. Must contain two to seven concrete executable stages. Stage descriptions should start with the concrete outcome, then bullets naming affected files/components and validation. Each stage must be a delta from verified current state; do not add files, constants, functions, routes, or dependencies already proved to exist. Avoid micro-stages such as add imports, create file, refactor code, fix formatting, or a standalone final test stage.",
                     "minItems": 2,
                     "maxItems": 7,
                     "items": {
@@ -121,7 +125,7 @@ files, symbols, APIs, and test/verification strategy from the investigation."
         crate::explicit_contract(
             self,
             "Submit a complete structured implementation plan.",
-            "Use submit_plan in Plan Mode after enough read-only investigation. Submit one complete replacement plan with proposal tabs and a separate delivery_plan of two to seven executable stages. The name must be kebab-case. For codebase tasks, include concrete files/symbols and a validation strategy; generic low-evidence plans are not ready.",
+            "Use submit_plan in Plan Mode after enough read-only investigation. Submit one complete replacement plan with proposal tabs and a separate delivery_plan of two to seven executable stages. The name must be kebab-case. For codebase tasks, include concrete files/symbols and a validation strategy. Stages should be real implementation milestones, not micro-tasks or a final generic testing chore; generic low-evidence plans are not ready. If investigation proved requested functionality already exists, the plan must cover only the remaining delta and must not add already-existing code.",
             &[
                 r#"{"name":"contract-cleanup","proposal":[{"name":"Requirements","content":"Evidence-backed requirements and scope."},{"name":"Technical Design","content":"Update crates/cersei-agent/src/contract.rs and crates/cersei-tools/src/submit_plan.rs; preserve Plan Mode read-only policy."},{"name":"Testing","content":"Run focused contract/tool tests plus formatting."}],"delivery_plan":[{"name":"Patch plan contracts","description":"Plan contracts expose concrete evidence requirements.\n- Update the model-facing contract text.\n- Keep delivery_plan separate from proposal."},{"name":"Verify plan behavior","description":"Focused tests pass for contract rendering and submit_plan validation.\n- Run cargo test filters for contract and submit_plan.\n- Run cargo fmt and diff checks."}]}"#,
             ],
@@ -298,6 +302,23 @@ mod tests {
         let tool = SubmitPlanTool;
 
         assert_eq!(tool.permission_level(), PermissionLevel::None);
+    }
+
+    #[test]
+    fn submit_plan_contract_discourages_micro_stages() {
+        let tool = SubmitPlanTool;
+        let schema = tool.input_schema();
+        let contract = tool.contract();
+        let description = tool.description().replace('\n', " ");
+
+        assert!(description.contains("meaningful implementation milestones"));
+        assert!(
+            schema["properties"]["delivery_plan"]["description"]
+                .as_str()
+                .expect("delivery_plan description should be a string")
+                .contains("Avoid micro-stages")
+        );
+        assert!(contract.usage.contains("real implementation milestones"));
     }
 
     #[tokio::test]

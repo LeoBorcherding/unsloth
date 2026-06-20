@@ -16,6 +16,11 @@ pub(super) fn input_schema(kind: CodebaseToolKind) -> Value {
                     "minLength": 1,
                     "description": "Task-focused code discovery query. Use natural language or key identifiers."
                 },
+                "why_needed": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Short reason this search is needed. Use first source evidence only before any source was inspected; after that, name the missing fact or delivery step this can change. Do not use for curiosity or broad mapping."
+                },
                 "intent": {
                     "type": "string",
                     "enum": ["implementation", "test", "route_flow", "literal"],
@@ -25,7 +30,7 @@ pub(super) fn input_schema(kind: CodebaseToolKind) -> Value {
                 "path_filter": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "Optional regex for workspace-relative paths."
+                    "description": "Optional path scope for literal anchors. Do not rely on it to constrain structural candidates; when a specific source file is known, pass the file path to open_code_context."
                 },
                 "literal_terms": {
                     "type": "array",
@@ -39,16 +44,21 @@ pub(super) fn input_schema(kind: CodebaseToolKind) -> Value {
                     "default": 5
                 }
             },
-            "required": ["query"]
+            "required": ["query", "why_needed"]
         }),
-        CodebaseToolKind::InspectCodeContext => json!({
+        CodebaseToolKind::ReadCodeContext => json!({
             "type": "object",
             "properties": {
                 "targets": {
                     "type": "array",
                     "items": { "type": "string", "minLength": 1 },
                     "minItems": 1,
-                    "description": "Exact open handles or qualified names returned by find_code_context."
+                    "description": "Exact open handles or qualified names returned by find_code_context. A workspace file path such as crates/x/src/file.rs opens the file's module source."
+                },
+                "why_needed": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Short reason this source open is needed. Use first opened source evidence only before any source was opened; after that, name the missing fact or delivery step this can change. Do not open adjacent targets for curiosity."
                 },
                 "question": {
                     "type": "string",
@@ -57,19 +67,7 @@ pub(super) fn input_schema(kind: CodebaseToolKind) -> Value {
                 "literal_terms": {
                     "type": "array",
                     "items": { "type": "string", "minLength": 1 },
-                    "description": "Optional exact text anchors to check while inspecting."
-                },
-                "include_callers": {
-                    "type": "boolean",
-                    "default": true
-                },
-                "include_same_name": {
-                    "type": "boolean",
-                    "default": true
-                },
-                "include_tests": {
-                    "type": "boolean",
-                    "default": true
+                    "description": "Optional exact text anchors to check while opening source."
                 },
                 "max_targets": {
                     "type": "integer",
@@ -78,7 +76,39 @@ pub(super) fn input_schema(kind: CodebaseToolKind) -> Value {
                     "default": 4
                 }
             },
-            "required": ["targets"]
+            "required": ["targets", "why_needed"]
+        }),
+        CodebaseToolKind::CheckCodeImpact => json!({
+            "type": "object",
+            "properties": {
+                "targets": {
+                    "type": "array",
+                    "items": { "type": "string", "minLength": 1 },
+                    "minItems": 1,
+                    "description": "Concrete opened symbols, handles, or workspace-relative file paths the plan will modify or directly affect. Prefer symbols when available; use file paths for file-scoped changes."
+                },
+                "why_needed": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Short reason this impact check is needed. Name the delivery step, modified symbol, or directly affected behavior it can change."
+                },
+                "checks": {
+                    "type": "array",
+                    "items": {
+                        "type": "string",
+                        "enum": ["callers", "same_name", "tests"]
+                    },
+                    "minItems": 1,
+                    "description": "Impact checks to run. Use callers for modified callable symbols, same_name for duplicate/legacy implementations, tests for nearby validation anchors. Keep this to the exact targets that can change the delivery plan."
+                },
+                "max_targets": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 4,
+                    "default": 3
+                }
+            },
+            "required": ["targets", "why_needed", "checks"]
         }),
         CodebaseToolKind::FindCode => json!({
             "type": "object",

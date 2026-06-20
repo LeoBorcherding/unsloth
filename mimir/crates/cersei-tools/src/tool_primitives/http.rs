@@ -173,8 +173,29 @@ pub async fn fetch_html(
     };
 
     if text.len() > max_chars {
-        Ok(text[..max_chars].to_string())
+        Ok(text[..char_boundary_at_or_before(&text, max_chars)].to_string())
     } else {
         Ok(text)
+    }
+}
+
+fn char_boundary_at_or_before(text: &str, index: usize) -> usize {
+    let mut index = index.min(text.len());
+    while !text.is_char_boundary(index) {
+        index -= 1;
+    }
+    index
+}
+
+#[cfg(test)]
+mod tests {
+    use super::char_boundary_at_or_before;
+
+    #[test]
+    fn char_boundary_truncation_handles_multibyte_text() {
+        let text = "abc┼def";
+
+        assert_eq!(&text[..char_boundary_at_or_before(text, 5)], "abc");
+        assert_eq!(&text[..char_boundary_at_or_before(text, 6)], "abc┼");
     }
 }
