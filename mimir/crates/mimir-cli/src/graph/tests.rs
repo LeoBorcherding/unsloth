@@ -131,7 +131,7 @@ async fn graph_startup_indexes_repo_even_when_cache_would_be_ready() {
     let log_path = temp.path().join("fake-codebase-memory.log");
     let sidecar_path = temp.path().join("fake-codebase-memory-mcp");
     let script = format!(
-        "#!/bin/sh\nprintf '%s\\n' \"$2\" >> '{}'\ncase \"$2\" in\n  delete_project) echo '{{\"project\":\"fake\",\"status\":\"deleted\"}}' ;;\n  index_repository) echo '{{\"project\":\"fake\",\"status\":\"indexed\"}}' ;;\n  index_status) echo '{{\"project\":\"fake\",\"status\":\"ready\"}}' ;;\n  list_projects) echo '{{\"projects\":[{{\"name\":\"fake\"}}]}}' ;;\n  *) echo '{{\"error\":\"unexpected tool\"}}' ; exit 1 ;;\nesac\n",
+        "#!/bin/sh\nprintf '%s\\n' \"$2\" >> '{}'\ncase \"$2\" in\n  delete_project) echo '{{\"project\":\"fake\",\"status\":\"deleted\"}}' ;;\n  index_repository) echo '{{\"project\":\"fake\",\"status\":\"indexed\"}}' ;;\n  *) echo '{{\"error\":\"unexpected tool\"}}' ; exit 1 ;;\nesac\n",
         log_path.display()
     );
     std::fs::write(&sidecar_path, script).expect("fake sidecar should be written");
@@ -170,14 +170,13 @@ fn graph_unavailable_message_reports_pre_turn_failure() {
 
 #[test]
 fn sidecar_failure_uses_structured_error_message() {
-    let coded = json!({
-        "code": "PROJECT_NOT_INDEXED",
+    let failed = json!({
         "error": "the wording can change"
     });
-    let coded_failure = SidecarFailure::from_cli_output("index_status", Some(&coded), "");
+    let failed = SidecarFailure::from_cli_output("index_repository", Some(&failed), "");
 
-    assert_eq!(coded_failure.message, "the wording can change");
-    assert_eq!(coded_failure.status, None);
+    assert_eq!(failed.message, "the wording can change");
+    assert_eq!(failed.status, None);
 
     let not_found = json!({
         "project": "home-alice-code-cersei",

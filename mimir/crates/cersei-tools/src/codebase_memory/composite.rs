@@ -118,12 +118,11 @@ pub(super) async fn execute_find_code_context(
         Ok(input) => input,
         Err(error) => return contract_error(error),
     };
+    if let Err(error) = required_string(&input.why_needed, "why_needed") {
+        return contract_error(error);
+    }
     let query = match required_string(&input.query, "query") {
         Ok(query) => query,
-        Err(error) => return contract_error(error),
-    };
-    let why_needed = match required_string(&input.why_needed, "why_needed") {
-        Ok(why_needed) => why_needed,
         Err(error) => return contract_error(error),
     };
     let intent = match ContextIntent::parse(input.intent.as_deref()) {
@@ -140,7 +139,6 @@ pub(super) async fn execute_find_code_context(
     let mut lines = vec![
         "find_code_context results".to_string(),
         format!("query: {query}"),
-        format!("why_needed: {why_needed}"),
         format!("intent: {}", intent.as_str()),
         format!("max_candidates: {max_candidates}"),
     ];
@@ -233,10 +231,9 @@ pub(super) async fn execute_open_code_context(
         Ok(input) => input,
         Err(error) => return contract_error(error),
     };
-    let why_needed = match required_string(&input.why_needed, "why_needed") {
-        Ok(why_needed) => why_needed,
-        Err(error) => return contract_error(error),
-    };
+    if let Err(error) = required_string(&input.why_needed, "why_needed") {
+        return contract_error(error);
+    }
     let max_targets = capped_u64(input.max_targets, DEFAULT_OPEN_TARGETS, MAX_OPEN_TARGETS);
     let targets = clean_targets(&input.targets, max_targets);
     if targets.is_empty() {
@@ -247,7 +244,6 @@ pub(super) async fn execute_open_code_context(
     let mut lines = vec![
         "open_code_context source evidence".to_string(),
         format!("targets: {}", targets.len()),
-        format!("why_needed: {why_needed}"),
     ];
     if let Some(question) = input.question.as_deref().and_then(non_empty) {
         lines.push(format!("question: {question}"));
@@ -332,10 +328,9 @@ pub(super) async fn execute_check_code_impact(
         Ok(input) => input,
         Err(error) => return contract_error(error),
     };
-    let why_needed = match required_string(&input.why_needed, "why_needed") {
-        Ok(why_needed) => why_needed,
-        Err(error) => return contract_error(error),
-    };
+    if let Err(error) = required_string(&input.why_needed, "why_needed") {
+        return contract_error(error);
+    }
     let checks = match clean_impact_checks(&input.checks) {
         Ok(checks) => checks,
         Err(error) => return contract_error(error),
@@ -362,7 +357,6 @@ pub(super) async fn execute_check_code_impact(
     let mut lines = vec![
         "check_code_impact evidence".to_string(),
         format!("targets: {}", targets.len()),
-        format!("why_needed: {why_needed}"),
         format!("checks: {check_names}"),
     ];
     let mut calls = Vec::new();

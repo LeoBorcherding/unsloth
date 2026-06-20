@@ -19,7 +19,7 @@ pub(super) fn input_schema(kind: CodebaseToolKind) -> Value {
                 "why_needed": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "Short reason this search is needed. Use first source evidence only before any source was inspected; after that, name the missing fact or delivery step this can change. Do not use for curiosity or broad mapping."
+                    "description": "Reason this search can change source evidence, a missing fact, or a delivery step."
                 },
                 "intent": {
                     "type": "string",
@@ -58,7 +58,7 @@ pub(super) fn input_schema(kind: CodebaseToolKind) -> Value {
                 "why_needed": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "Short reason this source open is needed. Use first opened source evidence only before any source was opened; after that, name the missing fact or delivery step this can change. Do not open adjacent targets for curiosity."
+                    "description": "Reason this source can change evidence, a missing fact, or a delivery step."
                 },
                 "question": {
                     "type": "string",
@@ -90,7 +90,7 @@ pub(super) fn input_schema(kind: CodebaseToolKind) -> Value {
                 "why_needed": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "Short reason this impact check is needed. Name the delivery step, modified symbol, or directly affected behavior it can change."
+                    "description": "Reason this impact check can change a delivery step, symbol, or affected behavior."
                 },
                 "checks": {
                     "type": "array",

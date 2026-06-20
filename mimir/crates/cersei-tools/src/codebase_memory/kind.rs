@@ -48,13 +48,13 @@ impl CodebaseToolKind {
     pub(super) const fn description(self) -> &'static str {
         match self {
             Self::FindCodeContext => {
-                "Plan+Graph discovery tool. Use it to locate relevant code candidates for a planning task. Include why_needed to name the first source evidence, or after source has been inspected, the missing fact or delivery-step fact this search can change. It combines graph symbol search with optional compact literal anchors and returns open handles for open_code_context; it does not dump source."
+                "Plan+Graph discovery tool. Locate relevant code candidates for a planning task. It combines graph symbol search with optional compact literal anchors and returns open handles for open_code_context; it does not dump source."
             }
             Self::ReadCodeContext => {
-                "Plan+Graph source evidence tool. Use it on exact targets from find_code_context. Include why_needed to name the first opened source evidence, or after source has been inspected, the missing fact or delivery-step fact this source can change. It opens selected source only; it does not run caller, same-name, or test impact checks."
+                "Plan+Graph source evidence tool. Open exact targets from find_code_context. It opens selected source only; it does not run caller, same-name, or test impact checks."
             }
             Self::CheckCodeImpact => {
-                "Plan+Graph impact check tool. Use it only after opening source, and only for symbols the plan will modify or whose behavior is directly affected. Include why_needed and explicit checks. It checks callers, same-name implementations, and/or test anchors without dumping source."
+                "Plan+Graph impact check tool. Use it after opening source for symbols the plan will modify or whose behavior is directly affected. It checks callers, same-name implementations, and/or test anchors without dumping source."
             }
             Self::FindCode => {
                 "First-choice Graph Mode discovery for functions, methods, classes, routes, variables, concepts, and feature flows. Use exactly one primary mode: query, name_pattern, qn_pattern, or semantic_query. After concrete symbols are found and opened, stop broadening unless a critical unknown remains."
@@ -171,10 +171,10 @@ impl CodebaseToolKind {
     const fn usage(self) -> &'static str {
         match self {
             Self::FindCodeContext => {
-                "Use find_code_context as the first Plan+Graph investigation step. Provide why_needed, a task-focused query, optional intent, optional path_filter, and optional literal_terms. why_needed may say first source evidence only before any source was inspected; after that it must name the missing fact/delivery step this search can change. It returns ranked candidates and open handles only; open selected handles only when they can change the plan."
+                "Use find_code_context first for Plan+Graph discovery. Search only for facts that can change source evidence or a delivery step. It returns ranked candidates and open handles only; open selected handles only when they can change the plan."
             }
             Self::ReadCodeContext => {
-                "Use open_code_context after find_code_context. Pass why_needed plus exact targets from returned open handles or qualified names. why_needed may say first opened source evidence only before any source was inspected; after that it must name the missing fact/delivery step this source can change. Do not open generated .mimir plan/session handles as source evidence. This tool opens source only; after opening targets, submit the plan unless a listed missing fact changes a delivery step."
+                "Use open_code_context after find_code_context with exact returned handles, qualified names, or file paths. Do not open generated .mimir plan/session handles as source evidence. This tool opens source only; after opening targets, submit the plan unless a missing fact changes a delivery step."
             }
             Self::CheckCodeImpact => {
                 "Use check_code_impact after open_code_context only when the plan will modify or directly affect the target symbols. Pass why_needed, exact targets, and explicit checks: callers, same_name, and/or tests. Do not use it to map adjacent framework, lifecycle, constructor, default, run, setup, or test-helper branches. After impact checks, submit_plan unless a listed missing fact changes a delivery step."
