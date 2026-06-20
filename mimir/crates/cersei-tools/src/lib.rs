@@ -970,7 +970,6 @@ pub struct BackgroundProcess {
 struct PlanningRuntimeState {
     status_updates: Arc<dashmap::DashMap<String, status_update::StatusSnapshot>>,
     plan_modes: Arc<dashmap::DashMap<String, bool>>,
-    graph_submit_locks: Arc<dashmap::DashMap<String, bool>>,
 }
 
 struct AskUserPending {
@@ -991,7 +990,6 @@ impl ToolRuntimeState {
             self.graph_modes.insert(session_id.to_string(), true);
         } else {
             self.graph_modes.remove(session_id);
-            self.clear_graph_submit_lock(session_id);
         }
     }
 
@@ -1077,31 +1075,6 @@ impl ToolRuntimeState {
         self.planning.status_updates.remove(session_id);
     }
 
-    /// Sets whether Plan+Graph investigation is closed for a session.
-    pub fn set_graph_submit_locked(&self, session_id: &str, locked: bool) {
-        if locked {
-            self.planning
-                .graph_submit_locks
-                .insert(session_id.to_string(), true);
-        } else {
-            self.clear_graph_submit_lock(session_id);
-        }
-    }
-
-    /// Returns whether Plan+Graph investigation is closed for a session.
-    #[must_use]
-    pub fn is_graph_submit_locked(&self, session_id: &str) -> bool {
-        self.planning
-            .graph_submit_locks
-            .get(session_id)
-            .is_some_and(|locked| *locked)
-    }
-
-    /// Clears the Plan+Graph submit lock for a session.
-    pub fn clear_graph_submit_lock(&self, session_id: &str) {
-        self.planning.graph_submit_locks.remove(session_id);
-    }
-
     /// Adds an inbox message for a session.
     pub fn push_inbox(&self, session_id: &str, message: send_message::InboxMessage) {
         self.inboxes
@@ -1153,7 +1126,6 @@ impl ToolRuntimeState {
                 .insert(session_id.to_string(), true);
         } else {
             self.planning.plan_modes.remove(session_id);
-            self.clear_graph_submit_lock(session_id);
         }
     }
 

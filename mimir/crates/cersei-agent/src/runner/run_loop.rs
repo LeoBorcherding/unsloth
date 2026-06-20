@@ -57,7 +57,6 @@ pub async fn run_agent_streaming(
     let run_cancel = install_active_run_cancel(agent)?;
     let tool_cancel = combined_cancellation(agent.runtime.cancel_token.clone(), run_cancel.clone());
     let _active_run = ActiveRunGuard { agent };
-    clear_request_local_runtime_state(agent);
     load_context_for_run(agent, &event_tx, &input).await?;
     let mut state = StreamingRunState::new(agent, &input, tool_cancel);
 
@@ -87,15 +86,6 @@ pub async fn run_agent_streaming(
 
     history::persist_session_history(agent, &event_tx).await?;
     Ok(build_output_and_report(agent, state.last_stop_reason, state.turn, state.tool_calls).await)
-}
-
-fn clear_request_local_runtime_state(agent: &Agent) {
-    if let Some(session_id) = agent.conversation.session_id.as_deref() {
-        agent
-            .runtime
-            .tool_runtime
-            .clear_graph_submit_lock(session_id);
-    }
 }
 
 struct StreamingRunState {

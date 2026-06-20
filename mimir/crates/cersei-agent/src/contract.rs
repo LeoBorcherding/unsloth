@@ -107,15 +107,15 @@ impl ContractNudge {
                     .to_string()
             }
             Self::GraphInvestigationCheckpoint => {
-                "Graph investigation checkpoint: summarize verified source, caller, and same-name evidence in 3 bullets. If the modified or affected symbols are covered, call submit_plan now. Do not run another broad discovery step just to gather extra context."
+                "Graph investigation checkpoint: summarize verified source, caller, and same-name evidence in 3 bullets. Continue only for a named missing fact that can materially change the plan; otherwise submit_plan."
                     .to_string()
             }
             Self::GraphRepeatedInvestigation => {
-                "Graph investigation is continuing after the checkpoint. Use existing evidence, make at most one targeted find_code_context or inspect_code_context call for a named missing fact, then call submit_plan."
+                "Graph investigation is repeating after the checkpoint. State the missing fact explicitly, use one narrow find_code_context or inspect_code_context call if needed, then submit_plan when coverage is enough."
                     .to_string()
             }
             Self::GraphSubmitPlanNow => {
-                "Graph investigation budget is spent. Call submit_plan now using the evidence already gathered. Do not call another graph investigation tool unless a named blocker would make the delivery plan wrong."
+                "Graph investigation appears sufficient. Submit the plan now unless a named missing fact would materially change the files, symbols, or test strategy; if so, make one focused find_code_context or inspect_code_context call first."
                     .to_string()
             }
             Self::MaxTokenContinuation => "Continue from exactly where you stopped.".to_string(),
@@ -701,8 +701,8 @@ mod tests {
         assert!(
             contract
                 .system_prompt
-                .contains("Graph investigation is continuing after the checkpoint")
+                .contains("Graph investigation is repeating after the checkpoint")
         );
-        assert!(contract.system_prompt.contains("call submit_plan"));
+        assert!(contract.system_prompt.contains("otherwise submit_plan"));
     }
 }

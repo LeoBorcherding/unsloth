@@ -62,7 +62,8 @@ impl Tool for SubmitPlanTool {
 Use this after enough read-only exploration to produce a useful plan. The submitted plan
 replaces any previous plan proposal in this session. The proposal tabs are separate from
 delivery_plan; never include a Delivery Plan tab. The plan name must be kebab-case and the
-delivery_plan must contain two to seven executable stages."
+delivery_plan must contain two to seven executable stages. For codebase tasks, cite concrete
+files, symbols, APIs, and test/verification strategy from the investigation."
     }
 
     fn permission_level(&self) -> PermissionLevel {
@@ -84,7 +85,7 @@ delivery_plan must contain two to seven executable stages."
                 },
                 "proposal": {
                     "type": "array",
-                    "description": "User-facing proposal tabs. Do not include Delivery Plan or Delivery Steps here.",
+                    "description": "User-facing proposal tabs. Do not include Delivery Plan or Delivery Steps here. For codebase tasks, Technical Design content should cite concrete files, symbols, APIs, and relevant tests discovered during investigation.",
                     "minItems": 1,
                     "items": {
                         "type": "object",
@@ -98,7 +99,7 @@ delivery_plan must contain two to seven executable stages."
                 },
                 "delivery_plan": {
                     "type": "array",
-                    "description": "Ordered implementation milestones. Must contain two to seven concrete executable stages.",
+                    "description": "Ordered implementation milestones. Must contain two to seven concrete executable stages. Stage descriptions should start with the concrete outcome, then bullets naming affected files/components and validation.",
                     "minItems": 2,
                     "maxItems": 7,
                     "items": {
@@ -120,11 +121,11 @@ delivery_plan must contain two to seven executable stages."
         crate::explicit_contract(
             self,
             "Submit a complete structured implementation plan.",
-            "Use submit_plan in Plan Mode after enough read-only investigation. Submit one complete replacement plan with proposal tabs and a separate delivery_plan of two to seven executable stages. The name must be kebab-case.",
+            "Use submit_plan in Plan Mode after enough read-only investigation. Submit one complete replacement plan with proposal tabs and a separate delivery_plan of two to seven executable stages. The name must be kebab-case. For codebase tasks, include concrete files/symbols and a validation strategy; generic low-evidence plans are not ready.",
             &[
-                r#"{"name":"contract-cleanup","proposal":[{"name":"Requirements","content":"Evidence-backed requirements."},{"name":"Technical Design","content":"Files and APIs to change."},{"name":"Testing","content":"Focused verification."}],"delivery_plan":[{"name":"Patch contracts","description":"Update model-facing contracts and tests."},{"name":"Verify","description":"Run focused tests and formatting."}]}"#,
+                r#"{"name":"contract-cleanup","proposal":[{"name":"Requirements","content":"Evidence-backed requirements and scope."},{"name":"Technical Design","content":"Update crates/cersei-agent/src/contract.rs and crates/cersei-tools/src/submit_plan.rs; preserve Plan Mode read-only policy."},{"name":"Testing","content":"Run focused contract/tool tests plus formatting."}],"delivery_plan":[{"name":"Patch plan contracts","description":"Plan contracts expose concrete evidence requirements.\n- Update the model-facing contract text.\n- Keep delivery_plan separate from proposal."},{"name":"Verify plan behavior","description":"Focused tests pass for contract rendering and submit_plan validation.\n- Run cargo test filters for contract and submit_plan.\n- Run cargo fmt and diff checks."}]}"#,
             ],
-            "If validation fails, keep delivery_plan separate from proposal, use kebab-case name, include non-empty tab content, and provide two to seven delivery stages.",
+            "If validation fails, keep delivery_plan separate from proposal, use kebab-case name, include non-empty tab content, and provide two to seven concrete delivery stages with files/components and validation notes.",
         )
     }
 

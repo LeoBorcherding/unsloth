@@ -55,22 +55,10 @@ pub(super) fn build_completion_request_with_nudges(
     }
 
     let mode = agent.mode();
-    let graph_submit_plan_now = nudges
-        .iter()
-        .any(|nudge| matches!(nudge, ContractNudge::GraphSubmitPlanNow));
-    if graph_submit_plan_now {
-        if let Some(session_id) = agent.conversation.session_id.as_deref() {
-            agent
-                .runtime
-                .tool_runtime
-                .set_graph_submit_locked(session_id, true);
-        }
-    }
     let visible_tools = agent
         .tools
         .iter()
         .filter(|tool| model_visible_tool(agent, mode, tool.as_ref()))
-        .filter(|tool| request_local_tool_visible(graph_submit_plan_now, tool.name()))
         .collect::<Vec<_>>();
     let tool_contracts = visible_tools
         .iter()
@@ -129,15 +117,6 @@ fn model_visible_tool(
 fn plan_graph_model_visible_tool(tool_name: &str) -> bool {
     tool_name != cersei_tools::tool_names::READ
         && !cersei_tools::tool_names::is_graph_raw_discovery_tool(tool_name)
-}
-
-fn request_local_tool_visible(graph_submit_plan_now: bool, tool_name: &str) -> bool {
-    !graph_submit_plan_now || !is_graph_investigation_tool(tool_name)
-}
-
-fn is_graph_investigation_tool(tool_name: &str) -> bool {
-    cersei_tools::tool_names::is_graph_plan_context_tool(tool_name)
-        || cersei_tools::tool_names::is_graph_raw_discovery_tool(tool_name)
 }
 
 pub(super) async fn open_stream_with_retry(
@@ -547,7 +526,7 @@ mod tests {
     }
 
     #[test]
-    fn graph_submit_plan_nudge_hides_graph_investigation_tools_for_request() {
+    fn graph_submit_plan_nudge_keeps_graph_investigation_tools_available() {
         let agent = planning_agent_with_graph_tools();
         agent.set_mode(crate::SessionMode::Plan);
         let session_id = agent
@@ -566,11 +545,11 @@ mod tests {
         .request;
         let system = request.system.as_deref().unwrap_or_default();
 
-        assert!(!has_tool(
+        assert!(has_tool(
             &request,
             cersei_tools::tool_names::GRAPH_FIND_CODE_CONTEXT
         ));
-        assert!(!has_tool(
+        assert!(has_tool(
             &request,
             cersei_tools::tool_names::GRAPH_INSPECT_CODE_CONTEXT
         ));
@@ -580,12 +559,6 @@ mod tests {
         ));
         assert!(has_tool(&request, cersei_tools::tool_names::UPDATE_STATUS));
         assert!(has_tool(&request, cersei_tools::tool_names::SUBMIT_PLAN));
-        assert!(system.contains("Call submit_plan now"));
-        assert!(
-            agent
-                .runtime
-                .tool_runtime
-                .is_graph_submit_locked(session_id)
-        );
+        assert!(system.contains("Submit the plan now unless"));
     }
 }

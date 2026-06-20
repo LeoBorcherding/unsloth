@@ -20,9 +20,6 @@ const DOOM_LOOP_IDENTICAL_FAILURES: usize = 3;
 const GRAPH_DISCOVERY_BATCH_NUDGE_THRESHOLD: u32 = 3;
 const GRAPH_DISCOVERY_TOOL_NUDGE_THRESHOLD: usize = 8;
 const GRAPH_POST_CHECKPOINT_NUDGE_GAP: u32 = 2;
-// Late enough to allow broad plans, early enough to prevent graph-mode turns
-// from accumulating provider input after the useful evidence is already present.
-const GRAPH_SUBMIT_PLAN_TOOL_NUDGE_THRESHOLD: usize = 24;
 // The repetition window catches local loops without scanning the entire run history.
 const GRAPH_REPEAT_WINDOW: usize = 8;
 const GRAPH_REPEATED_INVOCATION_THRESHOLD: usize = 3;
@@ -370,18 +367,8 @@ impl StopPolicy {
             return false;
         }
 
-        if graph_calls >= GRAPH_DISCOVERY_TOOL_NUDGE_THRESHOLD
+        graph_calls >= GRAPH_DISCOVERY_TOOL_NUDGE_THRESHOLD
             && latest_graph_evidence_enough_for_plan(tool_calls)
-        {
-            return true;
-        }
-
-        if !self.graph_checkpoint_nudged || !self.graph_repetition_nudged {
-            return false;
-        }
-
-        graph_calls >= GRAPH_SUBMIT_PLAN_TOOL_NUDGE_THRESHOLD
-            || graph_investigation_after_submit_ready_status(tool_calls)
     }
 
     fn should_nudge_graph_submit_plan_after_status(&self, tool_calls: &[ToolCallRecord]) -> bool {
@@ -518,23 +505,6 @@ fn is_graph_discovery_tool(tool_name: &str) -> bool {
             | cersei_tools::tool_names::GRAPH_TRACE_SYMBOL
             | cersei_tools::tool_names::GRAPH_OPEN_SYMBOL
     )
-}
-
-fn graph_investigation_after_submit_ready_status(tool_calls: &[ToolCallRecord]) -> bool {
-    let mut saw_graph_after_status = false;
-    for tool_call in tool_calls.iter().rev() {
-        if tool_call.name == cersei_tools::tool_names::SUBMIT_PLAN {
-            return false;
-        }
-        if is_graph_discovery_tool(&tool_call.name) {
-            saw_graph_after_status = true;
-            continue;
-        }
-        if tool_call.name == cersei_tools::tool_names::UPDATE_STATUS {
-            return saw_graph_after_status && update_status_says_submit_plan(&tool_call.input);
-        }
-    }
-    false
 }
 
 fn latest_graph_evidence_enough_for_plan(tool_calls: &[ToolCallRecord]) -> bool {
@@ -973,14 +943,14 @@ mod tests {
     }
 
     #[test]
-    fn graph_submit_plan_nudge_threshold_cases() {
+    fn graph_submit_plan_nudge_requires_plan_ready_evidence() {
         let cases = [
             (
-                "late tool threshold",
-                graph_context_calls(GRAPH_SUBMIT_PLAN_TOOL_NUDGE_THRESHOLD),
+                "late tool count without evidence",
+                graph_context_calls(GRAPH_DISCOVERY_TOOL_NUDGE_THRESHOLD * 4),
                 true,
                 true,
-                true,
+                false,
             ),
             (
                 "enough evidence below threshold",
@@ -1073,7 +1043,7 @@ mod tests {
         policy.graph_checkpoint_nudged = true;
         policy.graph_repetition_nudged = true;
         let mut guidance = GuidanceQueue::new();
-        let initial_calls = graph_context_calls(GRAPH_SUBMIT_PLAN_TOOL_NUDGE_THRESHOLD);
+        let initial_calls = enough_evidence_calls(GRAPH_DISCOVERY_TOOL_NUDGE_THRESHOLD);
 
         policy.handle_graph_investigation_nudge(true, &initial_calls, &mut guidance);
         assert!(has_submit_nudge(&guidance.drain_nudges()));

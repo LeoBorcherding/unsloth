@@ -106,16 +106,6 @@ pub(super) fn model_graph_mode_denial(
     }
 
     if ctx.tool_runtime.is_plan_mode(&ctx.session_id)
-        && ctx.tool_runtime.is_graph_submit_locked(&ctx.session_id)
-        && is_graph_investigation_tool(&request.tool_name)
-    {
-        return Some(
-            "Graph investigation is closed for this Plan+Graph turn. Call submit_plan now using the evidence already gathered."
-                .to_string(),
-        );
-    }
-
-    if ctx.tool_runtime.is_plan_mode(&ctx.session_id)
         && request.tool_name == cersei_tools::tool_names::READ
     {
         return Some(
@@ -133,11 +123,6 @@ pub(super) fn model_graph_mode_denial(
     }
 
     graph_mode_denial(request)
-}
-
-fn is_graph_investigation_tool(tool_name: &str) -> bool {
-    cersei_tools::tool_names::is_graph_plan_context_tool(tool_name)
-        || cersei_tools::tool_names::is_graph_raw_discovery_tool(tool_name)
 }
 
 pub(super) async fn permission_decision(
@@ -443,27 +428,6 @@ mod tests {
 
             assert!(denial.contains("raw graph tool"));
             assert!(denial.contains("find_code_context"));
-            assert!(model_graph_mode_denial(ToolInvocationOrigin::User, &ctx, &request).is_none());
-        }
-    }
-
-    #[test]
-    fn plan_graph_submit_lock_blocks_model_graph_investigation_tools() {
-        let ctx = graph_plan_mode_ctx();
-        ctx.tool_runtime
-            .set_graph_submit_locked(&ctx.session_id, true);
-
-        for tool_name in [
-            cersei_tools::tool_names::GRAPH_FIND_CODE_CONTEXT,
-            cersei_tools::tool_names::GRAPH_INSPECT_CODE_CONTEXT,
-            cersei_tools::tool_names::GRAPH_FIND_CODE,
-        ] {
-            let request = permission_request_for(tool_name, PermissionLevel::ReadOnly);
-            let denial = model_graph_mode_denial(ToolInvocationOrigin::Model, &ctx, &request)
-                .expect("graph investigation should be closed after submit nudge");
-
-            assert!(denial.contains("Graph investigation is closed"));
-            assert!(denial.contains("submit_plan"));
             assert!(model_graph_mode_denial(ToolInvocationOrigin::User, &ctx, &request).is_none());
         }
     }
