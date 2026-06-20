@@ -53,18 +53,6 @@ impl PlanModeContract {
             return None;
         }
 
-        if request.tool_name == cersei_tools::tool_names::BASH
-            && !matches!(
-                request.permission_level,
-                PermissionLevel::None | PermissionLevel::ReadOnly
-            )
-        {
-            return Some(format!(
-                "Plan Mode allows bash only for read-only inspection; command requires {:?} permission",
-                request.permission_level
-            ));
-        }
-
         match request.permission_level {
             PermissionLevel::None | PermissionLevel::ReadOnly => None,
             PermissionLevel::Write
@@ -118,10 +106,6 @@ impl PlanModeContract {
     }
 
     fn plan_tool_visible(tool: &dyn Tool) -> bool {
-        if tool.name() == cersei_tools::tool_names::BASH {
-            return true;
-        }
-
         matches!(
             tool.permission_level(),
             PermissionLevel::None | PermissionLevel::ReadOnly
@@ -364,7 +348,7 @@ mod tests {
         assert!(!contract.tool_visible(SessionMode::Build, &TestPlanOnlyTool));
         assert!(contract.tool_visible(SessionMode::Plan, &TestReadTool));
         assert!(contract.tool_visible(SessionMode::Plan, &TestPlanOnlyTool));
-        assert!(contract.tool_visible(SessionMode::Plan, &bash));
+        assert!(!contract.tool_visible(SessionMode::Plan, &bash));
         assert!(!contract.tool_visible(SessionMode::Plan, &TestWriteTool));
     }
 
@@ -406,28 +390,17 @@ mod tests {
     }
 
     #[test]
-    fn plan_contract_allows_only_read_only_bash() {
+    fn plan_contract_denies_execute_permissions_without_bash_exception() {
         let ctx = plan_mode_ctx();
         let contract = PlanModeContract::new();
 
-        assert!(
-            contract
-                .model_tool_denial(
-                    &ctx,
-                    &permission_request_for(
-                        cersei_tools::tool_names::BASH,
-                        PermissionLevel::ReadOnly
-                    ),
-                )
-                .is_none()
-        );
         let denial = contract
             .model_tool_denial(
                 &ctx,
                 &permission_request_for(cersei_tools::tool_names::BASH, PermissionLevel::Execute),
             )
             .expect("execute bash should be denied in plan mode");
-        assert!(denial.contains("read-only inspection"));
+        assert!(denial.contains("requires Execute permission"));
     }
 
     #[test]

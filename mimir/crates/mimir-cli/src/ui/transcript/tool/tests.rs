@@ -1288,7 +1288,7 @@ fn graph_search_renders_plain_rows_with_typed_anchor() {
             .with_summary("query=\"widget builder\""),
         json!({ "query": "widget builder" }),
         Some(
-            "find_code results\nquery: \"widget builder\"\nmode: bm25\ntotal: 2\nshown: 1\n1.\nname: build_widget\nkind: Function\nfile: /repo/src/widget.rs:24-31\nread: Read file_path=\"/repo/src/widget.rs\" offset=23 limit=8\nopen: open_symbol qualified_name=\"project.src.widget.build_widget\"",
+            "find_code results\nquery: \"widget builder\"\nmode: bm25\ntotal: 2\nshown: 1\n1.\nname: build_widget\nkind: Function\nfile: /repo/src/widget.rs:24-31\nread: /repo/src/widget.rs:24-31\nopen: project.src.widget.build_widget",
         ),
     );
     tool.output_profile = Some(ToolOutputProfile::Retrieval(RetrievalProfile {
@@ -1313,7 +1313,7 @@ fn graph_search_renders_plain_rows_with_typed_anchor() {
         .expect("query field should render");
     let open_line = lines
         .iter()
-        .find(|line| line_text(line).contains("open_symbol qualified_name"))
+        .find(|line| line_text(line).contains("open: project.src.widget.build_widget"))
         .expect("open command should render");
 
     assert!(rendered.iter().any(|line| line == "  │ 1."));

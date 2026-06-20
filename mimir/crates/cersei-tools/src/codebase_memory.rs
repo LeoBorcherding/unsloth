@@ -2,6 +2,7 @@
 
 mod args;
 mod client;
+mod composite;
 mod execution;
 mod format;
 mod kind;
@@ -14,4 +15,7 @@ mod toolset;
 mod tests;
 
 pub use project::project_name_for_path;
-pub use toolset::{FindCodeTool, OpenSymbolTool, SearchTextTool, TraceSymbolTool, tools};
+pub use toolset::{
+    FindCallersTool, FindCodeContextTool, FindCodeTool, InspectCodeContextTool, OpenSymbolTool,
+    SearchTextTool, TraceSymbolTool, plan_context_tools, raw_tools, tools,
+};

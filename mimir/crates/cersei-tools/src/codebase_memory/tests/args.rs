@@ -1,5 +1,6 @@
 use super::super::args::{
-    GraphInput, OpenInput, TextInput, TraceInput, graph_args, open_args, text_args, trace_args,
+    CallersInput, GraphInput, OpenInput, TextInput, TraceInput, callers_args, graph_args,
+    open_args, text_args, text_pattern_has_regex_syntax, trace_args,
 };
 use super::super::project_name_for_path;
 use std::path::Path;
@@ -59,6 +60,33 @@ fn graph_search_normalizes_relationship_case() {
     .expect("relationship should normalize");
 
     assert_eq!(args["relationship"], "CALLS");
+}
+
+#[test]
+fn graph_search_rejects_multiple_primary_modes() {
+    let error = graph_args(
+        "home-alice-code-cersei",
+        &GraphInput {
+            query: Some("cancel route handler".into()),
+            name_pattern: Some("cancel".into()),
+            qn_pattern: None,
+            semantic_query: None,
+            label: Some("Function".into()),
+            file_pattern: None,
+            relationship: None,
+            limit: None,
+            offset: None,
+            min_degree: None,
+            max_degree: None,
+            exclude_entry_points: None,
+            include_connected: None,
+        },
+    )
+    .expect_err("mixed primary graph modes should be rejected");
+
+    assert!(error.contains("exactly one primary search mode"));
+    assert!(error.contains("query, name_pattern"));
+    assert!(error.contains("label"));
 }
 
 #[test]
@@ -138,6 +166,27 @@ fn text_search_normalizes_content_mode_to_compact() {
         args["path_filter"],
         "^studio/frontend/src/features/export/export-page\\.tsx$"
     );
+}
+
+#[test]
+fn text_search_normalizes_full_mode_to_compact() {
+    let args = text_args(
+        "home-alice-code-cersei",
+        Path::new("/home/alice/code/cersei"),
+        &TextInput {
+            pattern: "_CANCEL_REGISTRY".into(),
+            path: Some("studio/backend/routes/inference.py".into()),
+            path_filter: None,
+            regex: None,
+            mode: Some("full".into()),
+            file_pattern: None,
+            context: None,
+            limit: None,
+        },
+    )
+    .expect("full mode should normalize");
+
+    assert_eq!(args["mode"], "compact");
 }
 
 #[test]
@@ -233,6 +282,27 @@ fn text_search_path_filter_wins_when_path_is_also_present() {
 }
 
 #[test]
+fn text_pattern_regex_detector_covers_common_model_outputs() {
+    for pattern in [
+        "queue|Queue",
+        "hidden.*scan",
+        "^def cancel_inference",
+        "_CANCEL_[A-Z]+",
+        r"cancel_\d+",
+    ] {
+        assert!(
+            text_pattern_has_regex_syntax(pattern),
+            "{pattern:?} should be treated as regex syntax"
+        );
+    }
+
+    assert!(!text_pattern_has_regex_syntax("Graph Mode setup failed"));
+    assert!(!text_pattern_has_regex_syntax(
+        "studio/backend/routes/inference.py"
+    ));
+}
+
+#[test]
 fn project_name_matches_codebase_memory_path_slug() {
     assert_eq!(
         project_name_for_path(Path::new("/home/alice/code/cersei")),
@@ -265,6 +335,28 @@ fn trace_maps_to_trace_path_arguments() {
     assert_eq!(args["mode"], "calls");
     assert_eq!(args["direction"], "outbound");
     assert_eq!(args["depth"], 4);
+    assert_eq!(args["include_tests"], false);
+    assert_eq!(args["risk_labels"], true);
+}
+
+#[test]
+fn find_callers_maps_to_fixed_inbound_trace_arguments() {
+    let args = callers_args(
+        "home-alice-code-cersei",
+        &CallersInput {
+            function_name: "build_agent".into(),
+            depth: None,
+            include_tests: Some(false),
+            risk_labels: None,
+        },
+    )
+    .expect("caller args should build");
+
+    assert_eq!(args["project"], "home-alice-code-cersei");
+    assert_eq!(args["function_name"], "build_agent");
+    assert_eq!(args["mode"], "calls");
+    assert_eq!(args["direction"], "inbound");
+    assert_eq!(args["depth"], 2);
     assert_eq!(args["include_tests"], false);
     assert_eq!(args["risk_labels"], true);
 }
@@ -330,6 +422,6 @@ fn open_rejects_file_path_with_actionable_error() {
     .expect_err("file path is not an open handle");
 
     assert!(error.contains("got file_path=studio/frontend/src/features/export/export-page.tsx"));
-    assert!(error.contains("Use read_file for file paths"));
+    assert!(error.contains("Copy an exact `open:` handle"));
     assert!(error.contains("open:"));
 }

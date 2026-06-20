@@ -32,11 +32,13 @@ pub(super) async fn emit_model_request_start(
     turn: u32,
     message_count: usize,
     token_estimate: u64,
+    request_local_guidance: Vec<String>,
 ) {
     let event = SessionEvent::Turn(TurnEvent::ModelRequestStarted {
         turn,
         message_count,
         token_estimate,
+        request_local_guidance,
     });
     emit_agent_event(agent, event_tx, event).await;
 }

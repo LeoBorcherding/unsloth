@@ -1,8 +1,9 @@
 use super::super::kind::CodebaseToolKind;
 use super::anchors::{
     anchor_from_node, append_file_match_block, append_raw_match_block, append_search_result_block,
-    append_trace_section, file_anchor, node_file_span, raw_match_anchor, search_anchor_from_node,
-    trace_anchors,
+    append_text_search_result_block, append_trace_section, file_anchor, node_file_span,
+    raw_match_anchor, search_anchor_from_node, text_search_anchor_from_node,
+    text_search_suppressed_open_anchor, trace_anchors,
 };
 use super::retrieval_profile::{
     append_search_subject_fields, codebase_result_metadata, copy_arg_field, extra_metadata,
@@ -15,6 +16,10 @@ use crate::{
 use serde_json::{Value, json};
 
 const MAX_RAW_TEXT_MATCH_LINES: usize = 6;
+const MAX_GRAPH_SEARCH_RESULT_BLOCKS: usize = 5;
+const MAX_GRAPH_SEARCH_PROFILE_ANCHORS: usize = 5;
+const MAX_TEXT_SEARCH_RESULT_BLOCKS: usize = 5;
+const MAX_TEXT_SEARCH_PROFILE_ANCHORS: usize = 5;
 
 #[derive(Debug)]
 pub(super) struct FormattedOutput {
@@ -31,9 +36,12 @@ pub(super) fn format_codebase_output(
 ) -> Option<FormattedOutput> {
     let public_tool = kind.name();
     match kind {
+        CodebaseToolKind::FindCodeContext | CodebaseToolKind::InspectCodeContext => None,
         CodebaseToolKind::FindCode => format_search_graph(public_tool, value, args),
         CodebaseToolKind::SearchText => Some(format_search_code(public_tool, value, args)),
-        CodebaseToolKind::TraceSymbol => format_trace_path(public_tool, value),
+        CodebaseToolKind::FindCallers | CodebaseToolKind::TraceSymbol => {
+            format_trace_path(public_tool, value)
+        }
         CodebaseToolKind::OpenSymbol => format_code_snippet(public_tool, value),
     }
 }
@@ -65,11 +73,17 @@ fn format_search_graph(public_tool: &str, value: &Value, args: &Value) -> Option
         .and_then(Value::as_bool)
         .unwrap_or(false);
 
+    let display_results = collapsed_search_results(results);
+    let shown_results = display_results
+        .iter()
+        .take(MAX_GRAPH_SEARCH_RESULT_BLOCKS)
+        .collect::<Vec<_>>();
+
     let mut lines = vec![format!("{public_tool} results")];
     append_search_subject_fields(&mut lines, args);
     lines.push(format!("mode: {mode}"));
     lines.push(format!("total: {total}"));
-    lines.push(format!("shown: {}", results.len()));
+    lines.push(format!("shown: {}", shown_results.len()));
 
     if results.is_empty() {
         lines.push(
@@ -78,21 +92,22 @@ fn format_search_graph(public_tool: &str, value: &Value, args: &Value) -> Option
         );
     }
 
-    for (index, result) in results.iter().enumerate() {
+    for (index, result) in shown_results.iter().enumerate() {
         append_search_result_block(&mut lines, index + 1, result);
     }
 
-    if has_more {
+    if has_more || shown_results.len() < display_results.len() {
         lines.push(
-            "More results available; open/read a returned result or narrow the query.".into(),
+            "More results available; open a returned open: handle or narrow the query.".into(),
         );
     }
 
-    let anchors = results
+    let anchors = display_results
         .iter()
+        .take(MAX_GRAPH_SEARCH_PROFILE_ANCHORS)
         .map(search_anchor_from_node)
         .collect::<Vec<_>>();
-    let shown = u64::try_from(results.len()).unwrap_or(u64::MAX);
+    let shown = u64::try_from(shown_results.len()).unwrap_or(u64::MAX);
     let presentation = codebase_presentation(args, total == 0);
     Some(FormattedOutput {
         content: lines.join("\n"),
@@ -114,6 +129,87 @@ fn format_search_graph(public_tool: &str, value: &Value, args: &Value) -> Option
         })),
         presentation,
     })
+}
+
+fn collapsed_search_results(results: &[Value]) -> Vec<Value> {
+    let mut display_results = Vec::new();
+    for result in results {
+        let Some(path) = route_path(result) else {
+            display_results.push(result.clone());
+            continue;
+        };
+
+        if let Some(existing) = display_results
+            .iter_mut()
+            .find(|candidate| route_path(candidate).as_deref() == Some(path.as_str()))
+        {
+            append_route_method(existing, result);
+        } else {
+            let mut route = result.clone();
+            append_route_method(&mut route, result);
+            display_results.push(route);
+        }
+    }
+    display_results
+}
+
+fn route_path(value: &Value) -> Option<String> {
+    let label = value.get("label").and_then(Value::as_str)?;
+    if label != "Route" {
+        return None;
+    }
+    value
+        .get("path")
+        .or_else(|| value.get("route"))
+        .or_else(|| value.get("name"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .map(ToString::to_string)
+}
+
+fn append_route_method(target: &mut Value, source: &Value) {
+    let Some(method) = route_method(source) else {
+        return;
+    };
+    let Some(target) = target.as_object_mut() else {
+        return;
+    };
+    let entry = target
+        .entry("route_methods".to_string())
+        .or_insert_with(|| Value::Array(Vec::new()));
+    let Value::Array(methods) = entry else {
+        return;
+    };
+    if !methods
+        .iter()
+        .any(|value| value.as_str() == Some(method.as_str()))
+    {
+        methods.push(Value::String(method));
+    }
+}
+
+fn route_method(value: &Value) -> Option<String> {
+    value
+        .get("method")
+        .or_else(|| value.get("http_method"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|method| !method.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| {
+            value
+                .get("qualified_name")
+                .and_then(Value::as_str)
+                .and_then(|qualified_name| {
+                    qualified_name
+                        .strip_prefix("__route__")
+                        .and_then(|rest| rest.split_once("__"))
+                        .map(|(method, _)| method)
+                })
+                .filter(|method| !method.is_empty())
+                .map(ToString::to_string)
+        })
 }
 
 #[expect(
@@ -139,18 +235,16 @@ fn format_search_code(public_tool: &str, value: &Value, args: &Value) -> Formatt
         .unwrap_or_else(|| u64::try_from(results.len() + files.len()).unwrap_or(u64::MAX));
     let total_grep_matches = value.get("total_grep_matches").and_then(Value::as_u64);
     let raw_match_count = value.get("raw_match_count").and_then(Value::as_u64);
-    let shown_count = if !results.is_empty() {
-        results.len()
-    } else if !raw_matches.is_empty() {
-        raw_matches.len().min(MAX_RAW_TEXT_MATCH_LINES)
-    } else {
-        files.len().min(MAX_RAW_TEXT_MATCH_LINES)
-    };
+    let shown_count = text_search_shown_count(results, raw_matches, files);
     let shown = u64::try_from(shown_count).unwrap_or(u64::MAX);
     let has_more = total_results > shown;
 
     let mut lines = vec![format!("{public_tool} results")];
     append_search_subject_fields(&mut lines, args);
+    lines.push(format!(
+        "regex: {}",
+        args.get("regex").and_then(Value::as_bool).unwrap_or(false)
+    ));
     lines.push(format!("total: {total_results}"));
     lines.push(format!("shown: {shown_count}"));
     if let Some(total_grep_matches) = total_grep_matches {
@@ -167,17 +261,27 @@ fn format_search_code(public_tool: &str, value: &Value, args: &Value) -> Formatt
         );
     }
 
-    for (index, result) in results.iter().enumerate() {
-        append_search_result_block(&mut lines, index + 1, result);
-    }
-
-    if results.is_empty() {
+    if !raw_matches.is_empty() {
+        lines.push("Exact text matches:".to_string());
         for (index, raw_match) in raw_matches
             .iter()
             .take(MAX_RAW_TEXT_MATCH_LINES)
             .enumerate()
         {
             append_raw_match_block(&mut lines, index + 1, raw_match);
+        }
+    }
+
+    if !results.is_empty() {
+        if !raw_matches.is_empty() {
+            lines.push("Graph-enriched containing symbols:".to_string());
+        }
+        for (index, result) in results
+            .iter()
+            .take(MAX_TEXT_SEARCH_RESULT_BLOCKS)
+            .enumerate()
+        {
+            append_text_search_result_block(&mut lines, index + 1, result);
         }
     }
 
@@ -189,19 +293,20 @@ fn format_search_code(public_tool: &str, value: &Value, args: &Value) -> Formatt
 
     if has_more {
         lines.push(
-            "More text results available; open/read a returned anchor or narrow the query/path."
+            "More text results available; open a returned open_candidate or rerun search_text with path/path_filter. Do not page broad unscoped text results."
                 .into(),
         );
     }
 
-    let anchors = results
+    let anchors = raw_matches
         .iter()
-        .map(search_anchor_from_node)
+        .take(MAX_RAW_TEXT_MATCH_LINES)
+        .map(raw_match_anchor)
         .chain(
-            raw_matches
+            results
                 .iter()
-                .take(MAX_RAW_TEXT_MATCH_LINES)
-                .map(raw_match_anchor),
+                .take(MAX_TEXT_SEARCH_PROFILE_ANCHORS)
+                .map(text_search_anchor_from_node),
         )
         .chain(
             files
@@ -219,6 +324,14 @@ fn format_search_code(public_tool: &str, value: &Value, args: &Value) -> Formatt
         (
             "raw_match_count",
             raw_match_count.map_or(Value::Null, Value::from),
+        ),
+        (
+            "effective_regex",
+            Value::from(args.get("regex").and_then(Value::as_bool).unwrap_or(false)),
+        ),
+        (
+            "suppressed_open_anchor",
+            Value::from(results.iter().any(text_search_suppressed_open_anchor)),
         ),
     ]);
     copy_arg_field(args, &mut extra, "path_filter");
@@ -242,6 +355,16 @@ fn format_search_code(public_tool: &str, value: &Value, args: &Value) -> Formatt
             anchors,
         })),
         presentation: codebase_presentation(args, total_results == 0 && shown == 0),
+    }
+}
+
+fn text_search_shown_count(results: &[Value], raw_matches: &[Value], files: &[Value]) -> usize {
+    if !results.is_empty() {
+        results.len().min(MAX_TEXT_SEARCH_RESULT_BLOCKS)
+    } else if !raw_matches.is_empty() {
+        raw_matches.len().min(MAX_RAW_TEXT_MATCH_LINES)
+    } else {
+        files.len().min(MAX_RAW_TEXT_MATCH_LINES)
     }
 }
 

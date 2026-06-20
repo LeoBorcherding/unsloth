@@ -11,17 +11,19 @@ use crate::app::events::Event;
 use crate::llm::connection::Connection;
 use crate::observability::AgentTraceRecorder;
 use crate::session::SessionConfig;
+use cersei::SessionMode;
 use cersei::provider::ProviderCapabilities;
 use cersei::tools::permissions::{AllowAll, PermissionPolicy};
 use tokio::sync::mpsc;
 
 use self::provider::provider_for_session;
 use self::runtime::{mimir_permission_policy, mimir_runtime_options};
-use self::tools::mimir_toolset;
+use self::tools::{mimir_toolset, model_visible_tool_names};
 
 pub async fn build_agent(
     connection: &Connection,
     session: &SessionConfig,
+    mode: SessionMode,
     graph_mcp_manager: Option<Arc<cersei::mcp::McpManager>>,
     trace_recorder: Option<AgentTraceRecorder>,
     permission_events: Option<mpsc::UnboundedSender<Event>>,
@@ -32,11 +34,11 @@ pub async fn build_agent(
     let memory = cersei::memory::JsonlMemory::with_cwd(session.dir.clone(), &session.cwd);
     let interactive = permission_events.is_some();
     let tool_runtime = cersei::tools::ToolRuntimeState::new();
-    let toolset = mimir_toolset(session, interactive);
+    let toolset = mimir_toolset(session, mode, interactive);
     tool_runtime.set_graph_mode(&session.id, toolset.profile.is_graph());
     let guideline_context = cersei::memory::MemoryStack::new(&session.cwd).build_context();
     let runtime_options = mimir_runtime_options(session);
-    let available_tools = toolset.active_names.clone();
+    let available_tools = model_visible_tool_names(mode, &toolset.tools);
 
     let mut builder = cersei::Agent::builder()
         .provider_boxed(provider)
@@ -67,6 +69,7 @@ pub async fn build_agent(
             session.tool_profile.is_graph(),
             runtime_options.effective_tool_result_budget(),
             &compression_level,
+            &toolset.active_names,
             &available_tools,
         );
     }

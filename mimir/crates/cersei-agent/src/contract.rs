@@ -59,7 +59,9 @@ pub enum ContractNudge {
     StaleStatus,
     MissingPlanSubmission,
     RepeatedToolErrors,
-    GraphRecovery,
+    GraphInvestigationCheckpoint,
+    GraphRepeatedInvestigation,
+    GraphSubmitPlanNow,
     MaxTokenContinuation,
     PreCompactionStatusRefresh,
     BenchmarkVerification,
@@ -69,6 +71,25 @@ pub enum ContractNudge {
 }
 
 impl ContractNudge {
+    /// Stable name for traces and metrics; avoids recording full custom text.
+    #[must_use]
+    pub fn trace_name(&self) -> &'static str {
+        match self {
+            Self::StaleStatus => "stale_status",
+            Self::MissingPlanSubmission => "missing_plan_submission",
+            Self::RepeatedToolErrors => "repeated_tool_errors",
+            Self::GraphInvestigationCheckpoint => "graph_investigation_checkpoint",
+            Self::GraphRepeatedInvestigation => "graph_repeated_investigation",
+            Self::GraphSubmitPlanNow => "graph_submit_plan_now",
+            Self::MaxTokenContinuation => "max_token_continuation",
+            Self::PreCompactionStatusRefresh => "pre_compaction_status_refresh",
+            Self::BenchmarkVerification => "benchmark_verification",
+            Self::CompletionVerification => "completion_verification",
+            Self::PlanIntent(_) => "plan_intent",
+            Self::Custom(_) => "custom",
+        }
+    }
+
     /// Renders the nudge as a request-local system block.
     #[must_use]
     pub fn render(&self) -> String {
@@ -85,8 +106,16 @@ impl ContractNudge {
                 "Recent tool calls repeated a failing pattern. Use the error evidence to choose a different approach, different arguments, or a different tool."
                     .to_string()
             }
-            Self::GraphRecovery => {
-                "Graph recovery: use find_code for symbols/concepts, trace_symbol only with exact returned handles, open_symbol for indexed source, and search_text for exact strings/config/docs."
+            Self::GraphInvestigationCheckpoint => {
+                "Graph investigation checkpoint: summarize verified source, caller, and same-name evidence in 3 bullets. If the modified or affected symbols are covered, call submit_plan now. Do not run another broad discovery step just to gather extra context."
+                    .to_string()
+            }
+            Self::GraphRepeatedInvestigation => {
+                "Graph investigation is continuing after the checkpoint. Use existing evidence, make at most one targeted find_code_context or inspect_code_context call for a named missing fact, then call submit_plan."
+                    .to_string()
+            }
+            Self::GraphSubmitPlanNow => {
+                "Graph investigation budget is spent. Call submit_plan now using the evidence already gathered. Do not call another graph investigation tool unless a named blocker would make the delivery plan wrong."
                     .to_string()
             }
             Self::MaxTokenContinuation => "Continue from exactly where you stopped.".to_string(),
@@ -190,30 +219,30 @@ pub fn render_agent_contract(
 
 fn render_system_prompt(opts: &AgentContractOptions, tools: &[ToolContract]) -> String {
     let mut blocks = Vec::new();
-    push_block(&mut blocks, "role", role_block(opts.mode));
+    push_block(&mut blocks, "role", &role_block(opts.mode));
     push_block(
         &mut blocks,
         "effective_request",
-        effective_request_block(opts.effective_request.as_deref()),
+        &effective_request_block(opts.effective_request.as_deref()),
     );
-    push_block(&mut blocks, "environment", environment_block(opts));
-    push_block(&mut blocks, "mode_contract", mode_contract(opts));
-    push_block(&mut blocks, "tool_contract", tool_contract_block(tools));
+    push_block(&mut blocks, "environment", &environment_block(opts));
+    push_block(&mut blocks, "mode_contract", &mode_contract(opts));
+    push_block(&mut blocks, "tool_contract", &tool_contract_block(tools));
     if opts.tool_profile.is_graph() || opts.graph_setup_failure.is_some() {
-        push_block(&mut blocks, "graph_contract", graph_contract(opts));
+        push_block(&mut blocks, "graph_contract", &graph_contract(opts));
     }
-    push_block(&mut blocks, "skills", skills_block(opts));
-    push_block(&mut blocks, "git_cleanup", git_cleanup_block(opts));
-    push_block(&mut blocks, "status_updates", status_updates_block(opts));
-    push_block(&mut blocks, "response_format", response_format_block(opts));
-    push_block(&mut blocks, "dynamic_context", dynamic_context_block(opts));
+    push_block(&mut blocks, "skills", &skills_block(opts));
+    push_block(&mut blocks, "git_cleanup", &git_cleanup_block(opts));
+    push_block(&mut blocks, "status_updates", &status_updates_block(opts));
+    push_block(&mut blocks, "response_format", &response_format_block(opts));
+    push_block(&mut blocks, "dynamic_context", &dynamic_context_block(opts));
     if !opts.nudges.is_empty() {
-        push_block(&mut blocks, "request_local_guidance", nudges_block(opts));
+        push_block(&mut blocks, "request_local_guidance", &nudges_block(opts));
     }
     blocks.join("\n\n")
 }
 
-fn push_block(blocks: &mut Vec<String>, name: &str, content: String) {
+fn push_block(blocks: &mut Vec<String>, name: &str, content: &str) {
     if content.trim().is_empty() {
         return;
     }
@@ -325,7 +354,10 @@ fn graph_contract(opts: &AgentContractOptions) -> String {
     if !opts.tool_profile.is_graph() {
         return String::new();
     }
-    GRAPH_CONTRACT.to_string()
+    match opts.mode {
+        SessionMode::Plan => PLAN_GRAPH_CONTRACT.to_string(),
+        SessionMode::Build => GRAPH_BUILD_CONTRACT.to_string(),
+    }
 }
 
 fn skills_block(opts: &AgentContractOptions) -> String {
@@ -462,7 +494,7 @@ pub const PLAN_MODE_CONTRACT: &str = r"## Objective
 
 ## Planning only rules
 - You MUST NEVER create, edit, or delete project source files in Plan Mode.
-- Use bash only for read-only inspection commands. Mutating commands, builds, tests, installs, servers, and execution-style commands are not allowed in Plan Mode.
+- Use only visible read-only investigation tools and the dedicated planning tools.
 - Do not finish with a prose-only plan. When ready, call submit_plan.
 
 ## Project investigation
@@ -502,13 +534,28 @@ pub const PLAN_MODE_CONTRACT: &str = r"## Objective
 - The first option must be the recommended default. Do not append '(recommended)'.
 - Never add Other/Something else/I'll specify myself/You tell options; free-form input is already available.";
 
-const GRAPH_CONTRACT: &str = r"- Graph Mode is active and graph discovery is first-class.
-- For codebase discovery, use only graph tools.
-- Use find_code first for symbols, concepts, routes, and feature flows.
-- Use trace_symbol only with exact handles or qualified names returned by graph tools.
-- Use open_symbol for indexed source after graph search or trace returns an exact symbol.
-- Use search_text for exact strings, error messages, config values, docs, and path-scoped text.
-- Use read_file only for exact paths.
+const PLAN_GRAPH_CONTRACT: &str = r"- Plan+Graph Mode is active.
+- Use this workflow for codebase investigation: find_code_context to locate candidates, inspect_code_context on selected returned targets, then submit_plan once the delivery steps are defensible.
+- Open only concrete source needed for the plan. Inspect callers and same-name implementations only for symbols the plan will modify or whose behavior is directly affected.
+- Do not broaden by repeated query reformulation, adjacent symbol inspection, or extra context gathering once the affected files/symbols and test strategy are known.
+- After update_status says the next step is submitting the plan, call submit_plan instead of continuing investigation.
+- Do not submit plans with identifiers that were not verified in inspected source.
+- If graph anchors and inspected source disagree, trust inspected source and mention the possible stale graph index.";
+
+const GRAPH_BUILD_CONTRACT: &str = r"- Graph Mode is active and graph discovery is first-class.
+- Use this decision tree for codebase investigation: find_code for symbols/concepts/routes/flows, open_symbol for exact open: handles, find_callers for inbound callers, then stop once modified or blast-radius symbols are covered.
+- If a result shows open:, use open_symbol for that source.
+- Use read_file only when no open: handle exists, for non-indexed files, or for wider file context you can name.
+- In find_code, choose exactly one primary mode: query, name_pattern, qn_pattern, or semantic_query.
+- Use trace_symbol only with exact handles or qualified names returned by graph tools for outbound call, data-flow, cross-service, or bidirectional traces.
+- For inbound callers, use find_callers after opening the concrete symbol.
+- For symbols the plan will modify, or symbols whose behavior is in the likely blast radius, check same-name implementations with find_code using an exact name_pattern.
+- Same-name results are an impact check, not automatic scope expansion. Include a duplicate/legacy implementation only when opened evidence ties it to the requested workflow or likely modified behavior.
+- Prefer open_symbol when find_code, search_text, or trace_symbol returns an open: handle; omit include_neighbors unless adjacent definitions are required.
+- Use search_text for literal strings, error messages, config values, docs, and path-scoped text; use compact output, not full source output; set path/path_filter whenever possible, set regex=true for regex patterns, set regex=false for literal regex-looking characters, and do not page broad unscoped text results.
+- Do not re-search a file or re-open a symbol whose relevant source is already opened unless you can name the critical missing fact.
+- Do not submit final answers or plans with identifiers that were not verified in opened source.
+- If graph anchors and opened source disagree, trust opened source and report a possible stale graph index.
 - If graph recovery is needed, run find_code with a narrower query or returned name_pattern, then retry with an exact handle.";
 
 #[cfg(test)]
@@ -553,7 +600,10 @@ mod tests {
             graph_available: true,
             ..Default::default()
         };
-        let contract = render_agent_contract(&opts, vec![tool("find_code")]);
+        let contract = render_agent_contract(
+            &opts,
+            vec![tool("find_code_context"), tool("inspect_code_context")],
+        );
 
         assert!(contract.system_prompt.contains("<graph_contract>"));
         assert!(
@@ -561,16 +611,98 @@ mod tests {
                 .system_prompt
                 .contains("In Plan+Graph mode, use graph-backed investigation")
         );
+        assert!(contract.system_prompt.contains("find_code_context"));
+        assert!(contract.system_prompt.contains("inspect_code_context"));
         assert!(
             contract
                 .system_prompt
-                .contains("For codebase discovery, use only graph tools")
+                .contains("After update_status says the next step is submitting")
         );
+        assert!(!contract.system_prompt.contains("open_symbol"));
+        assert!(!contract.system_prompt.contains("search_text"));
+        assert!(!contract.system_prompt.contains("trace_symbol"));
+        assert!(!contract.system_prompt.contains("find_callers"));
+        assert!(!contract.system_prompt.contains("read_file is hidden"));
         assert!(!contract.system_prompt.contains("fallback tools are hidden"));
         assert!(
             contract
                 .system_prompt
-                .contains("bash only for read-only inspection")
+                .contains("symbols the plan will modify")
         );
+        assert!(
+            contract
+                .system_prompt
+                .contains("Do not broaden by repeated query reformulation")
+        );
+        assert!(
+            contract
+                .system_prompt
+                .contains("identifiers that were not verified in inspected source")
+        );
+        assert!(!contract.system_prompt.contains("source reads are blocked"));
+        assert!(
+            !contract
+                .system_prompt
+                .contains("model-origin source reads are blocked")
+        );
+        assert!(
+            !contract
+                .system_prompt
+                .contains("verify source, callers, and same-name implementations")
+        );
+        assert!(!contract.system_prompt.contains("bash only"));
+    }
+
+    #[test]
+    fn graph_build_contract_describes_raw_graph_tools() {
+        let opts = AgentContractOptions {
+            mode: SessionMode::Build,
+            tool_profile: AgentToolProfile::Graph,
+            graph_available: true,
+            ..Default::default()
+        };
+        let contract = render_agent_contract(&opts, vec![tool("find_code")]);
+
+        assert!(contract.system_prompt.contains("find_code"));
+        assert!(contract.system_prompt.contains("open_symbol"));
+        assert!(contract.system_prompt.contains("find_callers"));
+        assert!(contract.system_prompt.contains("trace_symbol"));
+        assert!(contract.system_prompt.contains("search_text"));
+        assert!(
+            contract
+                .system_prompt
+                .contains("read_file only when no open: handle exists")
+        );
+        assert!(!contract.system_prompt.contains("read_file is hidden"));
+    }
+
+    #[test]
+    fn graph_nudges_render_as_request_local_guidance() {
+        let opts = AgentContractOptions {
+            mode: SessionMode::Plan,
+            tool_profile: AgentToolProfile::Graph,
+            nudges: vec![
+                ContractNudge::GraphInvestigationCheckpoint,
+                ContractNudge::GraphRepeatedInvestigation,
+            ],
+            ..Default::default()
+        };
+        let contract = render_agent_contract(
+            &opts,
+            vec![tool("find_code_context"), tool("inspect_code_context")],
+        );
+
+        assert!(contract.system_prompt.contains("<request_local_guidance>"));
+        assert!(
+            contract
+                .system_prompt
+                .contains("Graph investigation checkpoint")
+        );
+        assert!(
+            contract
+                .system_prompt
+                .contains("Graph investigation is continuing after the checkpoint")
+        );
+        assert!(contract.system_prompt.contains("call submit_plan"));
     }
 }

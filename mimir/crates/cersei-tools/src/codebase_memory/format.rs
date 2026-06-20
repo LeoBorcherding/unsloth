@@ -56,7 +56,10 @@ pub(super) fn tool_result_from_output(
 }
 
 pub(super) fn codebase_tool_error(kind: CodebaseToolKind, error: impl std::fmt::Display) -> String {
-    let mut message = format!("Graph tool failed: {error}");
+    let mut message = format!(
+        "Graph tool failed: {}",
+        public_tool_error_text(kind, &error.to_string())
+    );
     append_codebase_recovery_hint(kind, None, &mut message);
     message
 }
@@ -88,13 +91,26 @@ fn codebase_protocol_error(
 
 fn codebase_error_message(kind: CodebaseToolKind, value: &Value, args: &Value) -> Option<String> {
     let error = value.get("error").and_then(Value::as_str)?;
-    let mut message = format!("Graph tool failed: {error}");
+    let mut message = format!("Graph tool failed: {}", public_tool_error_text(kind, error));
     if let Some(hint) = value.get("hint").and_then(Value::as_str) {
         message.push_str("\nHint: ");
-        message.push_str(hint);
+        message.push_str(&public_tool_error_text(kind, hint));
     }
     append_codebase_recovery_hint(kind, Some(args), &mut message);
     Some(message)
+}
+
+fn public_tool_error_text(kind: CodebaseToolKind, message: &str) -> String {
+    let trace_tool = if kind == CodebaseToolKind::FindCallers {
+        tool_names::GRAPH_FIND_CALLERS
+    } else {
+        tool_names::GRAPH_TRACE_SYMBOL
+    };
+    message
+        .replace("search_graph", tool_names::GRAPH_FIND_CODE)
+        .replace("search_code", tool_names::GRAPH_SEARCH_TEXT)
+        .replace("get_code_snippet", tool_names::GRAPH_OPEN_SYMBOL)
+        .replace("trace_path", trace_tool)
 }
 
 fn append_codebase_recovery_hint(
@@ -103,11 +119,35 @@ fn append_codebase_recovery_hint(
     message: &mut String,
 ) {
     match kind {
+        CodebaseToolKind::FindCodeContext | CodebaseToolKind::InspectCodeContext => {}
         CodebaseToolKind::OpenSymbol => message.push_str(
             "\nHint: copy an exact `open:` handle from find_code or search_text. \
-Do not construct qualified names. Use read_file for file/module paths.",
+Do not construct qualified names.",
         ),
+        CodebaseToolKind::FindCallers => {
+            message.push_str("\nRecovery: open a concrete symbol first, then retry find_callers");
+            if let Some(pattern) = args.and_then(trace_recovery_name_pattern) {
+                message.push_str(" after checking name_pattern=");
+                message
+                    .push_str(&serde_json::to_string(&pattern).unwrap_or_else(|_| pattern.clone()));
+            }
+            message.push_str(".");
+        }
         CodebaseToolKind::TraceSymbol => {
+            if args.is_some_and(trace_args_are_inbound_calls) {
+                message.push_str("\nRecovery: run find_code");
+                if let Some(pattern) = args.and_then(trace_recovery_name_pattern) {
+                    message.push_str(" with name_pattern=");
+                    message.push_str(
+                        &serde_json::to_string(&pattern).unwrap_or_else(|_| pattern.clone()),
+                    );
+                }
+                message.push_str(
+                    ", open the returned exact symbol, then use find_callers for inbound callers. Do not guess handles.",
+                );
+                return;
+            }
+
             message.push_str("\nRecovery: run find_code");
             if let Some(pattern) = args.and_then(trace_recovery_name_pattern) {
                 message.push_str(" with name_pattern=");
@@ -123,7 +163,10 @@ Do not construct qualified names. Use read_file for file/module paths.",
 }
 
 fn append_codebase_error_metadata(metadata: &mut Value, kind: CodebaseToolKind, args: &Value) {
-    if kind != CodebaseToolKind::TraceSymbol {
+    if !matches!(
+        kind,
+        CodebaseToolKind::FindCallers | CodebaseToolKind::TraceSymbol
+    ) {
         return;
     }
 
@@ -135,13 +178,14 @@ fn append_codebase_error_metadata(metadata: &mut Value, kind: CodebaseToolKind, 
     if let Some(pattern) = trace_recovery_name_pattern(args) {
         set_metadata_field(metadata, "recovery_name_pattern", json!(pattern));
     }
-    set_metadata_field(
-        metadata,
-        "recovery_action",
-        json!(
-            "Search exact symbol candidates, then retry trace_symbol with a returned qualified_name/open handle."
-        ),
-    );
+    let recovery_action = if kind == CodebaseToolKind::TraceSymbol
+        && trace_args_are_inbound_calls(args)
+    {
+        "Search exact symbol candidates, open the selected symbol, then use find_callers for inbound callers."
+    } else {
+        "Search exact symbol candidates, then retry the tracing tool with a returned qualified_name/open handle."
+    };
+    set_metadata_field(metadata, "recovery_action", json!(recovery_action));
 }
 
 fn trace_recovery_name_pattern(args: &Value) -> Option<String> {
@@ -158,4 +202,23 @@ fn trace_recovery_name_pattern(args: &Value) -> Option<String> {
     } else {
         Some(format!(".*{}.*", parts.join(".*")))
     }
+}
+
+fn trace_args_are_inbound_calls(args: &Value) -> bool {
+    let mode_is_calls = match args.get("mode").and_then(Value::as_str).map(str::trim) {
+        Some(mode) if !mode.is_empty() => mode.eq_ignore_ascii_case("calls"),
+        Some(_) | None => true,
+    };
+    let direction_is_inbound = args
+        .get("direction")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .is_some_and(|direction| {
+            matches!(
+                direction.to_ascii_lowercase().as_str(),
+                "inbound" | "caller" | "callers"
+            )
+        });
+
+    mode_is_calls && direction_is_inbound
 }

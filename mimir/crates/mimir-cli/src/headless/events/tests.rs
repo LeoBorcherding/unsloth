@@ -40,6 +40,7 @@ fn run_summary_exposes_behavior_metrics_from_events() {
             turn: 1,
             message_count: 3,
             token_estimate: 1_100,
+            request_local_guidance: Vec::new(),
         }),
         SessionEvent::Context(ContextEvent::Snapshot(ContextSnapshot {
             turn: 1,

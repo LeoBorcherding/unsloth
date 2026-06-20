@@ -900,6 +900,7 @@ async fn plan_mode_request_exposes_only_planning_and_read_tools() {
         .tool(cersei_tools::file_write::FileWriteTool)
         .tool(cersei_tools::file_edit::FileEditTool)
         .tool(cersei_tools::bash::BashTool)
+        .tool(cersei_tools::powershell::PowerShellTool)
         .tool(cersei_tools::status_update::StatusUpdateTool)
         .tool(cersei_tools::submit_plan::SubmitPlanTool)
         .max_turns(2)
@@ -928,6 +929,7 @@ async fn plan_mode_request_exposes_only_planning_and_read_tools() {
     assert!(default_tools.contains(&cersei_tools::tool_names::WRITE));
     assert!(default_tools.contains(&cersei_tools::tool_names::EDIT));
     assert!(default_tools.contains(&cersei_tools::tool_names::BASH));
+    assert!(default_tools.contains(&cersei_tools::tool_names::POWERSHELL));
     assert!(default_tools.contains(&cersei_tools::tool_names::UPDATE_STATUS));
     assert!(!default_tools.contains(&cersei_tools::tool_names::SUBMIT_PLAN));
 
@@ -937,9 +939,10 @@ async fn plan_mode_request_exposes_only_planning_and_read_tools() {
         .map(|tool| tool.name.as_str())
         .collect();
     assert!(plan_tools.contains(&cersei_tools::tool_names::READ));
-    assert!(plan_tools.contains(&cersei_tools::tool_names::BASH));
     assert!(plan_tools.contains(&cersei_tools::tool_names::UPDATE_STATUS));
     assert!(plan_tools.contains(&cersei_tools::tool_names::SUBMIT_PLAN));
+    assert!(!plan_tools.contains(&cersei_tools::tool_names::BASH));
+    assert!(!plan_tools.contains(&cersei_tools::tool_names::POWERSHELL));
     assert!(!plan_tools.contains(&cersei_tools::tool_names::WRITE));
     assert!(!plan_tools.contains(&cersei_tools::tool_names::EDIT));
 }

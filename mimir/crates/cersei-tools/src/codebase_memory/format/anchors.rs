@@ -1,43 +1,31 @@
 use crate::RetrievalAnchor;
 use serde_json::Value;
 
-use super::schema::{compact_summary_value, quoted};
+use super::schema::compact_summary_value;
 
 pub(super) fn has_file_anchor(value: &Value) -> bool {
     value
         .get("file")
         .or_else(|| value.get("file_path"))
         .and_then(Value::as_str)
+        .filter(|path| !path.trim().is_empty())
         .is_some()
 }
 
-pub(super) fn read_command_from_node(value: &Value) -> Option<String> {
+pub(super) fn read_hint_from_node(value: &Value) -> Option<String> {
     let file_path = value
         .get("file")
         .or_else(|| value.get("file_path"))
-        .and_then(Value::as_str)?;
+        .and_then(Value::as_str)
+        .filter(|path| !path.trim().is_empty())?;
     let matched_line = first_match_line(value);
-    let start_line = matched_line.or_else(|| value.get("start_line").and_then(Value::as_u64));
-    let end_line = matched_line.or_else(|| value.get("end_line").and_then(Value::as_u64));
-    Some(read_command(file_path, start_line, end_line))
+    let start_line = matched_line.or_else(|| line_field(value, "start_line"));
+    let end_line = matched_line.or_else(|| line_field(value, "end_line"));
+    Some(format_file_span(file_path, start_line, end_line))
 }
 
-fn read_command(file_path: &str, start_line: Option<u64>, end_line: Option<u64>) -> String {
-    let mut command = format!("read_file file_path={}", quoted(file_path));
-    if let Some(start_line) = start_line {
-        command.push_str(" offset=");
-        command.push_str(&start_line.saturating_sub(1).to_string());
-        let limit = end_line
-            .filter(|end_line| *end_line >= start_line)
-            .map_or(1, |end_line| end_line - start_line + 1);
-        command.push_str(" limit=");
-        command.push_str(&limit.to_string());
-    }
-    command
-}
-
-pub(super) fn open_symbol_command(qualified_name: &str) -> String {
-    format!("open_symbol qualified_name={}", quoted(qualified_name))
+pub(super) fn open_symbol_anchor(qualified_name: &str) -> String {
+    qualified_name.to_string()
 }
 
 pub(super) fn append_trace_section(
@@ -70,11 +58,10 @@ pub(super) fn append_trace_section(
         if has_file_anchor(node) {
             lines.push(format!("file: {}", node_file_span(node)));
         }
-        if let Some(read_hint) = read_command_from_node(node) {
-            lines.push(format!("read: {read_hint}"));
-        }
         if let Some(qualified_name) = node.get("qualified_name").and_then(Value::as_str) {
-            lines.push(format!("open: {}", open_symbol_command(qualified_name)));
+            lines.push(format!("open: {}", open_symbol_anchor(qualified_name)));
+        } else if let Some(read_hint) = read_hint_from_node(node) {
+            lines.push(format!("read: {read_hint}"));
         }
     }
 }
@@ -91,11 +78,50 @@ pub(super) fn append_search_result_block(lines: &mut Vec<String>, index: usize, 
     if has_file_anchor(value) {
         lines.push(format!("file: {}", node_file_span(value)));
     }
-    if let Some(read_hint) = read_command_from_node(value) {
-        lines.push(format!("read: {read_hint}"));
+    append_route_methods(lines, value);
+    if node_has_open_anchor(value) {
+        append_open_anchor_line(lines, value, "open");
+    } else {
+        append_read_hint_line(lines, value);
+    }
+}
+
+pub(super) fn append_text_search_result_block(
+    lines: &mut Vec<String>,
+    index: usize,
+    value: &Value,
+) {
+    let name = node_name(value);
+    let label = value
+        .get("label")
+        .and_then(Value::as_str)
+        .unwrap_or("Symbol");
+    lines.push(format!("{index}."));
+    lines.push(format!("name: {name}"));
+    lines.push(format!(
+        "kind: {label} (graph-enriched containing symbol; verify by opening source)"
+    ));
+    if has_file_anchor(value) {
+        lines.push(format!("file: {}", node_file_span(value)));
+    }
+    if let Some(match_line) = first_match_line(value) {
+        lines.push(format!("match_line: {match_line}"));
     }
     if let Some(qualified_name) = value.get("qualified_name").and_then(Value::as_str) {
-        lines.push(format!("open: {}", open_symbol_command(qualified_name)));
+        if text_search_open_anchor_is_safe(value) {
+            lines.push(format!(
+                "open_candidate: {} (open before using identifiers)",
+                open_symbol_anchor(qualified_name)
+            ));
+        } else {
+            lines.push(
+                "open_candidate: suppressed because the text match is outside this symbol span"
+                    .to_string(),
+            );
+            append_read_hint_line(lines, value);
+        }
+    } else {
+        append_read_hint_line(lines, value);
     }
 }
 
@@ -108,12 +134,55 @@ pub(super) fn search_anchor_from_node(value: &Value) -> RetrievalAnchor {
     anchor_from_node(value, name, label, &node_file_span(value))
 }
 
+pub(super) fn text_search_anchor_from_node(value: &Value) -> RetrievalAnchor {
+    let name = node_name(value);
+    let label = value
+        .get("label")
+        .and_then(Value::as_str)
+        .unwrap_or("Symbol");
+    let mut anchor = anchor_from_node(value, name, label, &node_file_span(value));
+    anchor.label = anchor
+        .label
+        .map(|label| format!("{label} (text candidate)"));
+    if !text_search_open_anchor_is_safe(value) {
+        anchor.open_handle = None;
+    }
+    anchor
+}
+
+pub(super) fn text_search_suppressed_open_anchor(value: &Value) -> bool {
+    value
+        .get("qualified_name")
+        .and_then(Value::as_str)
+        .is_some()
+        && !text_search_open_anchor_is_safe(value)
+}
+
 fn node_name(value: &Value) -> &str {
     value
         .get("name")
         .or_else(|| value.get("node"))
         .and_then(Value::as_str)
         .unwrap_or("<unknown>")
+}
+
+fn node_has_open_anchor(value: &Value) -> bool {
+    value
+        .get("qualified_name")
+        .and_then(Value::as_str)
+        .is_some_and(|qualified_name| !qualified_name.trim().is_empty())
+}
+
+fn append_read_hint_line(lines: &mut Vec<String>, value: &Value) {
+    if let Some(read_hint) = read_hint_from_node(value) {
+        lines.push(format!("read: {read_hint}"));
+    }
+}
+
+fn append_open_anchor_line(lines: &mut Vec<String>, value: &Value, key: &str) {
+    if let Some(qualified_name) = value.get("qualified_name").and_then(Value::as_str) {
+        lines.push(format!("{key}: {}", open_symbol_anchor(qualified_name)));
+    }
 }
 
 pub(super) fn append_raw_match_block(lines: &mut Vec<String>, index: usize, value: &Value) {
@@ -137,7 +206,7 @@ pub(super) fn append_raw_match_block(lines: &mut Vec<String>, index: usize, valu
         .unwrap_or_default();
     lines.push(format!("{index}."));
     lines.push(format!("file: {}", format_file_span(path, line, line)));
-    lines.push(format!("read: {}", read_command(path, line, line)));
+    lines.push(format!("read: {}", format_file_span(path, line, line)));
     if !text.is_empty() {
         lines.push(format!("match: {text}"));
     }
@@ -169,7 +238,7 @@ pub(super) fn append_file_match_block(lines: &mut Vec<String>, index: usize, val
     let path = value.as_str().unwrap_or("<unknown file>");
     lines.push(format!("{index}."));
     lines.push(format!("file: {path}"));
-    lines.push(format!("read: {}", read_command(path, None, None)));
+    lines.push(format!("read: {path}"));
 }
 
 pub(super) fn file_anchor(value: &Value) -> Option<RetrievalAnchor> {
@@ -193,12 +262,13 @@ pub(super) fn anchor_from_node(
         .get("file")
         .or_else(|| value.get("file_path"))
         .and_then(Value::as_str)
+        .filter(|path| !path.trim().is_empty())
         .map(ToString::to_string);
     let matched_line = first_match_line(value);
-    let start_line = matched_line.or_else(|| value.get("start_line").and_then(Value::as_u64));
+    let start_line = matched_line.or_else(|| line_field(value, "start_line"));
     let end_line = matched_line
         .is_none()
-        .then(|| value.get("end_line").and_then(Value::as_u64))
+        .then(|| line_field(value, "end_line"))
         .flatten();
 
     RetrievalAnchor {
@@ -240,11 +310,12 @@ pub(super) fn node_file_span(value: &Value) -> String {
         .get("file_path")
         .or_else(|| value.get("file"))
         .and_then(Value::as_str)
+        .filter(|path| !path.trim().is_empty())
         .unwrap_or("<unknown file>");
     format_file_span(
         file_path,
-        value.get("start_line").and_then(Value::as_u64),
-        value.get("end_line").and_then(Value::as_u64),
+        line_field(value, "start_line"),
+        line_field(value, "end_line"),
     )
 }
 
@@ -254,6 +325,46 @@ fn first_match_line(value: &Value) -> Option<u64> {
         .and_then(Value::as_array)
         .and_then(|lines| lines.first())
         .and_then(Value::as_u64)
+        .filter(|line| *line > 0)
+}
+
+fn text_search_open_anchor_is_safe(value: &Value) -> bool {
+    let Some(match_lines) = value.get("match_lines").and_then(Value::as_array) else {
+        return false;
+    };
+    if match_lines.is_empty() {
+        return false;
+    }
+    let start_line = value.get("start_line").and_then(Value::as_u64);
+    let end_line = value.get("end_line").and_then(Value::as_u64);
+    let (Some(start_line), Some(end_line)) = (start_line, end_line) else {
+        return false;
+    };
+    match_lines
+        .iter()
+        .filter_map(Value::as_u64)
+        .all(|line| (start_line..=end_line).contains(&line))
+}
+
+fn line_field(value: &Value, key: &str) -> Option<u64> {
+    value
+        .get(key)
+        .and_then(Value::as_u64)
+        .filter(|line| *line > 0)
+}
+
+fn append_route_methods(lines: &mut Vec<String>, value: &Value) {
+    let Some(methods) = value.get("route_methods").and_then(Value::as_array) else {
+        return;
+    };
+    let methods = methods
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|method| !method.is_empty())
+        .collect::<Vec<_>>();
+    if !methods.is_empty() {
+        lines.push(format!("methods: {}", methods.join(", ")));
+    }
 }
 
 fn format_file_span(file_path: &str, start_line: Option<u64>, end_line: Option<u64>) -> String {

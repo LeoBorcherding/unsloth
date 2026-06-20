@@ -105,7 +105,39 @@ pub(super) fn model_graph_mode_denial(
         return None;
     }
 
+    if ctx.tool_runtime.is_plan_mode(&ctx.session_id)
+        && ctx.tool_runtime.is_graph_submit_locked(&ctx.session_id)
+        && is_graph_investigation_tool(&request.tool_name)
+    {
+        return Some(
+            "Graph investigation is closed for this Plan+Graph turn. Call submit_plan now using the evidence already gathered."
+                .to_string(),
+        );
+    }
+
+    if ctx.tool_runtime.is_plan_mode(&ctx.session_id)
+        && request.tool_name == cersei_tools::tool_names::READ
+    {
+        return Some(
+            "Plan+Graph mode hides read_file for model-origin source investigation. Use find_code_context to locate candidates, then inspect_code_context with returned open handles; read_file is reserved for user/internal exact-path recovery."
+                .to_string(),
+        );
+    }
+    if ctx.tool_runtime.is_plan_mode(&ctx.session_id)
+        && cersei_tools::tool_names::is_graph_raw_discovery_tool(&request.tool_name)
+    {
+        return Some(format!(
+            "Plan+Graph mode hides raw graph tool '{}' from model-origin investigation. Use find_code_context to locate candidates, then inspect_code_context with returned open handles.",
+            request.tool_name
+        ));
+    }
+
     graph_mode_denial(request)
+}
+
+fn is_graph_investigation_tool(tool_name: &str) -> bool {
+    cersei_tools::tool_names::is_graph_plan_context_tool(tool_name)
+        || cersei_tools::tool_names::is_graph_raw_discovery_tool(tool_name)
 }
 
 pub(super) async fn permission_decision(
@@ -148,7 +180,7 @@ impl ShellFallbackDecision {
         match self {
             Self::Allow => None,
             Self::DenyUnboundedDiscovery => Some(
-                "Graph Mode blocks unbounded shell discovery. Use find_code for symbols/flows, search_text for exact strings, trace_symbol for callers/callees, or make the shell fallback both path-scoped and output-bounded."
+                "Graph Mode blocks unbounded shell discovery. Use find_code for symbols/flows, search_text for exact strings, find_callers for inbound callers, trace_symbol for other traces, or make the shell fallback both path-scoped and output-bounded."
                     .to_string(),
             ),
         }
@@ -222,6 +254,12 @@ mod tests {
         }
     }
 
+    fn graph_plan_mode_ctx() -> ToolContext {
+        let ctx = graph_mode_ctx();
+        ctx.tool_runtime.set_plan_mode(&ctx.session_id, true);
+        ctx
+    }
+
     fn permission_request_for(tool_name: &str, level: PermissionLevel) -> PermissionRequest {
         PermissionRequest {
             id: format!("req-{tool_name}"),
@@ -245,6 +283,21 @@ mod tests {
             &bash,
             cersei_tools::tool_names::BASH,
             serde_json::json!({ "command": command }),
+            ctx,
+        )
+    }
+
+    fn read_file_request(ctx: &ToolContext, id: &str, file_path: &str) -> PermissionRequest {
+        let read_file = cersei_tools::file_read::FileReadTool;
+        permission_request(
+            id,
+            &read_file,
+            cersei_tools::tool_names::READ,
+            serde_json::json!({
+                "file_path": file_path,
+                "offset": 0,
+                "limit": 80
+            }),
             ctx,
         )
     }
@@ -324,13 +377,19 @@ mod tests {
     }
 
     #[test]
-    fn plan_mode_allows_read_only_bash_but_blocks_mutating_bash() {
+    fn plan_mode_hides_bash_from_model_requests() {
         let ctx = plan_mode_ctx();
-        let read_only = bash_request(&ctx, "pwd", "pwd");
-        let mutating = bash_request(&ctx, "test", "cargo test");
+        let bash = cersei_tools::bash::BashTool;
 
-        assert!(plan_mode_denial(&ctx, &read_only).is_none());
-        assert!(plan_mode_denial(&ctx, &mutating).is_some());
+        assert!(
+            availability_denial(crate::SessionMode::Plan, &bash, ToolInvocationOrigin::Model)
+                .is_some()
+        );
+        assert!(
+            availability_denial(crate::SessionMode::Plan, &bash, ToolInvocationOrigin::User)
+                .is_none()
+        );
+        assert!(plan_mode_denial(&ctx, &bash_request(&ctx, "test", "cargo test")).is_some());
     }
 
     #[test]
@@ -340,6 +399,73 @@ mod tests {
 
         assert!(model_graph_mode_denial(ToolInvocationOrigin::Model, &ctx, &broad).is_some());
         assert!(model_graph_mode_denial(ToolInvocationOrigin::User, &ctx, &broad).is_none());
+    }
+
+    #[test]
+    fn graph_mode_allows_model_read_file_for_exact_paths() {
+        let ctx = graph_mode_ctx();
+        for path in [
+            "studio/backend/routes/inference.py",
+            "README.md",
+            "Cargo.toml",
+            "studio/package.json",
+        ] {
+            let request = read_file_request(&ctx, "read", path);
+            assert!(
+                model_graph_mode_denial(ToolInvocationOrigin::Model, &ctx, &request).is_none(),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn plan_graph_mode_blocks_model_read_file_source_investigation() {
+        let ctx = graph_plan_mode_ctx();
+        let request = read_file_request(&ctx, "read", "studio/backend/routes/inference.py");
+
+        let denial = model_graph_mode_denial(ToolInvocationOrigin::Model, &ctx, &request)
+            .expect("plan+graph model read_file should be denied");
+
+        assert!(denial.contains("Plan+Graph mode hides read_file"));
+        assert!(denial.contains("find_code_context"));
+        assert!(denial.contains("inspect_code_context"));
+        assert!(model_graph_mode_denial(ToolInvocationOrigin::User, &ctx, &request).is_none());
+    }
+
+    #[test]
+    fn plan_graph_mode_blocks_model_raw_graph_tools() {
+        let ctx = graph_plan_mode_ctx();
+
+        for tool_name in cersei_tools::tool_names::GRAPH_RAW_DISCOVERY_TOOLS {
+            let request = permission_request_for(tool_name, PermissionLevel::ReadOnly);
+            let denial = model_graph_mode_denial(ToolInvocationOrigin::Model, &ctx, &request)
+                .expect("raw graph model call should be denied in plan+graph");
+
+            assert!(denial.contains("raw graph tool"));
+            assert!(denial.contains("find_code_context"));
+            assert!(model_graph_mode_denial(ToolInvocationOrigin::User, &ctx, &request).is_none());
+        }
+    }
+
+    #[test]
+    fn plan_graph_submit_lock_blocks_model_graph_investigation_tools() {
+        let ctx = graph_plan_mode_ctx();
+        ctx.tool_runtime
+            .set_graph_submit_locked(&ctx.session_id, true);
+
+        for tool_name in [
+            cersei_tools::tool_names::GRAPH_FIND_CODE_CONTEXT,
+            cersei_tools::tool_names::GRAPH_INSPECT_CODE_CONTEXT,
+            cersei_tools::tool_names::GRAPH_FIND_CODE,
+        ] {
+            let request = permission_request_for(tool_name, PermissionLevel::ReadOnly);
+            let denial = model_graph_mode_denial(ToolInvocationOrigin::Model, &ctx, &request)
+                .expect("graph investigation should be closed after submit nudge");
+
+            assert!(denial.contains("Graph investigation is closed"));
+            assert!(denial.contains("submit_plan"));
+            assert!(model_graph_mode_denial(ToolInvocationOrigin::User, &ctx, &request).is_none());
+        }
     }
 
     #[test]

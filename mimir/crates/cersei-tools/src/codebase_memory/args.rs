@@ -74,6 +74,17 @@ pub(super) struct TraceInput {
 }
 
 #[derive(Debug, Deserialize)]
+pub(super) struct CallersInput {
+    pub(super) function_name: String,
+    #[serde(default)]
+    pub(super) depth: Option<u64>,
+    #[serde(default)]
+    pub(super) include_tests: Option<bool>,
+    #[serde(default)]
+    pub(super) risk_labels: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
 pub(super) struct OpenInput {
     #[serde(default)]
     pub(super) qualified_name: Option<String>,
@@ -89,7 +100,11 @@ pub(super) fn build_args(
     input: Value,
 ) -> Result<Value, String> {
     match kind {
+        CodebaseToolKind::FindCodeContext | CodebaseToolKind::InspectCodeContext => {
+            Err("composite Plan+Graph tools build their internal graph arguments directly".into())
+        }
         CodebaseToolKind::FindCode => graph_args(client.project(), &decode_input(input)?),
+        CodebaseToolKind::FindCallers => callers_args(client.project(), &decode_input(input)?),
         CodebaseToolKind::SearchText => {
             text_args(client.project(), client.root(), &decode_input(input)?)
         }
@@ -164,7 +179,6 @@ impl McpArgs {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TextSearchMode {
     Compact,
-    Full,
     Files,
 }
 
@@ -174,17 +188,15 @@ impl TextSearchMode {
             return Ok(None);
         };
         match mode {
-            "compact" | "content" | "text" => Ok(Some(Self::Compact)),
-            "full" => Ok(Some(Self::Full)),
+            "compact" | "content" | "text" | "full" => Ok(Some(Self::Compact)),
             "files" => Ok(Some(Self::Files)),
-            _ => Err("mode must be compact, full, or files".to_string()),
+            _ => Err("mode must be compact or files".to_string()),
         }
     }
 
     const fn as_str(self) -> &'static str {
         match self {
             Self::Compact => "compact",
-            Self::Full => "full",
             Self::Files => "files",
         }
     }
@@ -269,12 +281,23 @@ pub(super) fn graph_args(project: &str, input: &GraphInput) -> Result<Value, Str
     args.optional_bool("include_connected", input.include_connected);
     args.optional_strings("semantic_query", input.semantic_query.as_deref());
 
-    if !args.contains_key("query")
-        && !args.contains_key("name_pattern")
-        && !args.contains_key("qn_pattern")
-        && !args.contains_key("semantic_query")
-    {
-        return Err("query, name_pattern, qn_pattern, or semantic_query is required".to_string());
+    let primary_modes = ["query", "name_pattern", "qn_pattern", "semantic_query"]
+        .into_iter()
+        .filter(|key| args.contains_key(key))
+        .collect::<Vec<_>>();
+    match primary_modes.as_slice() {
+        [] => {
+            return Err(
+                "query, name_pattern, qn_pattern, or semantic_query is required".to_string(),
+            );
+        }
+        [_] => {}
+        modes => {
+            return Err(format!(
+                "find_code accepts exactly one primary search mode; got {}. Use label, file_pattern, relationship, limit, or offset as filters, or make a second exact-symbol call.",
+                modes.join(", ")
+            ));
+        }
     }
 
     Ok(args.finish())
@@ -314,6 +337,17 @@ pub(super) fn text_args(project: &str, root: &Path, input: &TextInput) -> Result
     Ok(args.finish())
 }
 
+pub(super) fn text_pattern_has_regex_syntax(pattern: &str) -> bool {
+    pattern.contains('|')
+        || pattern.contains(".*")
+        || pattern.contains("\\d")
+        || pattern.contains("\\w")
+        || pattern.contains("\\s")
+        || pattern.starts_with('^')
+        || pattern.ends_with('$')
+        || contains_regex_char_class(pattern)
+}
+
 pub(super) fn trace_args(project: &str, input: &TraceInput) -> Result<Value, String> {
     let function_name = input.function_name.trim();
     if function_name.is_empty() {
@@ -330,6 +364,22 @@ pub(super) fn trace_args(project: &str, input: &TraceInput) -> Result<Value, Str
     args.optional_string("parameter_name", input.parameter_name.as_deref());
     args.optional_bool("include_tests", input.include_tests);
     args.optional_bool("risk_labels", input.risk_labels);
+    Ok(args.finish())
+}
+
+pub(super) fn callers_args(project: &str, input: &CallersInput) -> Result<Value, String> {
+    let function_name = input.function_name.trim();
+    if function_name.is_empty() {
+        return Err("function_name is required".to_string());
+    }
+
+    let mut args = McpArgs::new(project);
+    args.string("function_name", function_name);
+    args.string("mode", TraceMode::Calls.as_str());
+    args.string("direction", TraceDirection::Inbound.as_str());
+    args.optional_u64("depth", Some(input.depth.unwrap_or(2)));
+    args.optional_bool("include_tests", input.include_tests);
+    args.optional_bool("risk_labels", Some(input.risk_labels.unwrap_or(true)));
     Ok(args.finish())
 }
 
@@ -352,10 +402,22 @@ fn normalized_graph_relationship(relationship: Option<&str>) -> Option<String> {
     (!relationship.is_empty()).then(|| relationship.to_ascii_uppercase())
 }
 
+fn contains_regex_char_class(pattern: &str) -> bool {
+    let mut open = false;
+    for ch in pattern.chars() {
+        match ch {
+            '[' => open = true,
+            ']' if open => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 fn open_handle_required_error(file_path: Option<&str>) -> String {
     if let Some(file_path) = file_path.map(str::trim).filter(|path| !path.is_empty()) {
         return format!(
-            "qualified_name is required; got file_path={file_path}. Use read_file for file paths or copy an exact `open:` handle from find_code/search_text."
+            "qualified_name is required; got file_path={file_path}. Copy an exact `open:` handle from find_code/search_text."
         );
     }
     "qualified_name is required; copy an exact `open:` handle from find_code or search_text."

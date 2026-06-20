@@ -30,6 +30,18 @@ impl GuidanceQueue {
         self.push(ContractNudge::RepeatedToolErrors);
     }
 
+    pub(super) fn push_graph_checkpoint(&mut self) {
+        self.push(ContractNudge::GraphInvestigationCheckpoint);
+    }
+
+    pub(super) fn push_graph_repeated_investigation(&mut self) {
+        self.push(ContractNudge::GraphRepeatedInvestigation);
+    }
+
+    pub(super) fn push_graph_submit_plan_now(&mut self) {
+        self.push(ContractNudge::GraphSubmitPlanNow);
+    }
+
     pub(super) fn push_max_tokens_continuation(&mut self) {
         self.push(ContractNudge::MaxTokenContinuation);
     }

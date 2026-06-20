@@ -105,12 +105,14 @@ impl AgentTraceRecorder {
         graph_enabled: bool,
         tool_result_budget: usize,
         compression_level: &str,
+        active_tools: &[String],
         available_tools: &[String],
     ) {
         let payload = json!({
             "graph_enabled": graph_enabled,
             "tool_result_budget": tool_result_budget,
             "compression_level": compression_level,
+            "active_tools": active_tools,
             "available_tools": available_tools,
         });
         self.record_internal("agent_rebuilt", &payload);
@@ -219,8 +221,10 @@ mod tests {
             &[
                 "find_code".to_string(),
                 "search_text".to_string(),
-                "Bash".to_string(),
+                cersei::tools::tool_names::BASH.to_string(),
+                cersei::tools::tool_names::POWERSHELL.to_string(),
             ],
+            &["find_code".to_string(), "search_text".to_string()],
         );
         record_read_tool_fixture(recorder);
         record_codebase_tool_fixture(recorder);
@@ -349,11 +353,28 @@ mod tests {
         assert_eq!(records[1]["payload"]["tool_result_budget"], 50_000);
         assert_eq!(records[1]["payload"]["compression_level"], "off");
         assert!(
+            records[1]["payload"]["active_tools"]
+                .as_array()
+                .expect("active tools should be an array")
+                .iter()
+                .any(|tool| tool == cersei::tools::tool_names::BASH)
+        );
+        assert!(
             records[1]["payload"]["available_tools"]
                 .as_array()
                 .expect("available tools should be an array")
                 .iter()
                 .any(|tool| tool == "search_text")
+        );
+        assert!(
+            records[1]["payload"]["available_tools"]
+                .as_array()
+                .expect("available tools should be an array")
+                .iter()
+                .all(|tool| {
+                    tool != cersei::tools::tool_names::BASH
+                        && tool != cersei::tools::tool_names::POWERSHELL
+                })
         );
         assert_eq!(records[2]["event"], "tool_start");
         assert_eq!(

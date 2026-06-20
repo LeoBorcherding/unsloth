@@ -120,6 +120,7 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
     let agent = agent::build_agent(
         &connection,
         &session_config,
+        args.mode,
         graph_mcp_manager,
         Some(trace_recorder.clone()),
         None,
@@ -360,7 +361,7 @@ fn parse_contract_format(value: &str) -> Result<ContractDumpFormat> {
 
 pub(crate) fn dump_contract(args: &ContractDumpArgs) -> Result<()> {
     let cwd = std::env::current_dir().wrap_err("failed to resolve current directory")?;
-    let tools = contract_dump_tools(args.tool_profile, &cwd, args.interactive);
+    let tools = contract_dump_tools(args.mode, args.tool_profile, &cwd, args.interactive);
     let skills = cersei::tools::skills::discovery::discover_all(Some(&cwd), &[])
         .into_iter()
         .map(|skill| cersei::contract::SkillSummary {
@@ -372,7 +373,7 @@ pub(crate) fn dump_contract(args: &ContractDumpArgs) -> Result<()> {
     let mode_contract = cersei::plan_mode::PlanModeContract::new();
     let tool_contracts = tools
         .iter()
-        .filter(|tool| mode_contract.tool_visible(args.mode, tool.as_ref()))
+        .filter(|tool| contract_dump_tool_visible(args, &mode_contract, tool.as_ref()))
         .map(|tool| tool.contract())
         .collect::<Vec<_>>();
     let contract = cersei::contract::render_agent_contract(
@@ -415,14 +416,23 @@ pub(crate) fn dump_contract(args: &ContractDumpArgs) -> Result<()> {
     Ok(())
 }
 
+fn contract_dump_tool_visible(
+    args: &ContractDumpArgs,
+    mode_contract: &cersei::plan_mode::PlanModeContract,
+    tool: &dyn cersei::tools::Tool,
+) -> bool {
+    mode_contract.tool_visible(args.mode, tool)
+}
+
 fn contract_dump_tools(
+    mode: SessionMode,
     profile: ToolProfile,
     cwd: &Path,
     interactive: bool,
 ) -> Vec<Box<dyn cersei::tools::Tool>> {
     let mut session = crate::session::SessionConfig::with_id(cwd, "contract-dump");
     session.tool_profile = profile;
-    crate::agent::tools::mimir_toolset(&session, interactive).tools
+    crate::agent::tools::mimir_toolset(&session, mode, interactive).tools
 }
 
 fn string_arg(arg: OsString) -> Result<String> {
@@ -733,8 +743,18 @@ mod tests {
     #[test]
     fn contract_dump_tools_include_ask_user_only_when_interactive() {
         let tempdir = tempfile::tempdir().unwrap();
-        let interactive = contract_dump_tools(ToolProfile::Default, tempdir.path(), true);
-        let headless = contract_dump_tools(ToolProfile::Default, tempdir.path(), false);
+        let interactive = contract_dump_tools(
+            SessionMode::Build,
+            ToolProfile::Default,
+            tempdir.path(),
+            true,
+        );
+        let headless = contract_dump_tools(
+            SessionMode::Build,
+            ToolProfile::Default,
+            tempdir.path(),
+            false,
+        );
 
         assert!(
             interactive
@@ -746,5 +766,57 @@ mod tests {
                 .iter()
                 .any(|tool| tool.name() == cersei::tools::tool_names::ASK_USER)
         );
+    }
+
+    #[test]
+    fn plan_graph_contract_dump_hides_raw_source_tools() {
+        let tempdir = tempfile::tempdir().unwrap();
+        let mode_contract = cersei::plan_mode::PlanModeContract::new();
+        let graph_args = ContractDumpArgs {
+            mode: SessionMode::Plan,
+            tool_profile: ToolProfile::Graph,
+            provider: "anthropic".to_string(),
+            interactive: false,
+            format: ContractDumpFormat::Json,
+        };
+        let default_args = ContractDumpArgs {
+            mode: SessionMode::Plan,
+            tool_profile: ToolProfile::Default,
+            provider: "anthropic".to_string(),
+            interactive: false,
+            format: ContractDumpFormat::Json,
+        };
+
+        let graph_tools =
+            contract_dump_tools(SessionMode::Plan, ToolProfile::Graph, tempdir.path(), false);
+        let default_tools = contract_dump_tools(
+            SessionMode::Plan,
+            ToolProfile::Default,
+            tempdir.path(),
+            false,
+        );
+        let graph_visible = graph_tools
+            .iter()
+            .filter(|tool| contract_dump_tool_visible(&graph_args, &mode_contract, tool.as_ref()))
+            .map(|tool| tool.name().to_string())
+            .collect::<Vec<_>>();
+        let default_visible = default_tools
+            .iter()
+            .filter(|tool| contract_dump_tool_visible(&default_args, &mode_contract, tool.as_ref()))
+            .map(|tool| tool.name().to_string())
+            .collect::<Vec<_>>();
+
+        assert!(!graph_visible.contains(&cersei::tools::tool_names::READ.to_string()));
+        assert!(
+            graph_visible.contains(&cersei::tools::tool_names::GRAPH_FIND_CODE_CONTEXT.to_string())
+        );
+        assert!(
+            graph_visible
+                .contains(&cersei::tools::tool_names::GRAPH_INSPECT_CODE_CONTEXT.to_string())
+        );
+        assert!(!graph_visible.contains(&cersei::tools::tool_names::GRAPH_FIND_CODE.to_string()));
+        assert!(!graph_visible.contains(&cersei::tools::tool_names::GRAPH_OPEN_SYMBOL.to_string()));
+        assert!(!graph_visible.contains(&cersei::tools::tool_names::GRAPH_SEARCH_TEXT.to_string()));
+        assert!(default_visible.contains(&cersei::tools::tool_names::READ.to_string()));
     }
 }

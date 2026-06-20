@@ -43,12 +43,12 @@ fn formats_search_graph_response_for_models() {
             .contains("1.\nname: execute_exa_search\nkind: Function\nfile: crates/cersei-tools/src/exa_search.rs:198-271")
     );
     assert!(result.content.contains(
-        "read: read_file file_path=\"crates/cersei-tools/src/exa_search.rs\" offset=197 limit=74"
+        "open: home-alice-code-cersei.crates.cersei-tools.src.exa_search.execute_exa_search"
     ));
     assert!(
-        result.content.contains(
-            "open: open_symbol qualified_name=\"home-alice-code-cersei.crates.cersei-tools.src.exa_search.execute_exa_search\""
-        )
+        !result
+            .content
+            .contains("read: crates/cersei-tools/src/exa_search.rs:198-271")
     );
     let metadata = result.metadata.expect("metadata should be present");
     assert_eq!(metadata["format"], "codebase_graph_search");
@@ -137,11 +137,7 @@ fn formats_semantic_search_graph_response_for_models() {
             "find_code results\nsemantic_query: [\"formatter anchors\"]\nmode: semantic\ntotal: 1\nshown: 1"
         )
     );
-    assert!(
-        result
-            .content
-            .contains("open: open_symbol qualified_name=\"home-alice-code-cersei.")
-    );
+    assert!(result.content.contains("open: home-alice-code-cersei."));
     assert!(matches!(
         result.output_profile,
         ToolOutputProfile::Retrieval(RetrievalProfile {
@@ -190,21 +186,26 @@ fn formats_search_code_response_for_models() {
             .content
             .contains("search_text results\npattern: \"anchored path filter\"")
     );
+    assert!(result.content.contains("regex: false"));
     assert!(result.content.contains(
-        "1.\nname: search_request\nkind: Function\nfile: crates/cersei-tools/src/codebase_memory.rs:846-879"
+        "1.\nname: search_request\nkind: Function (graph-enriched containing symbol; verify by opening source)\nfile: crates/cersei-tools/src/codebase_memory.rs:846-879"
     ));
-    assert!(result.content.contains(
-        "read: read_file file_path=\"crates/cersei-tools/src/codebase_memory.rs\" offset=858 limit=1"
-    ));
+    assert!(
+        !result
+            .content
+            .contains("read: crates/cersei-tools/src/codebase_memory.rs:859")
+    );
     assert!(
         result
             .content
-            .contains("open: open_symbol qualified_name=\"home-alice-code-cersei.")
+            .contains("open_candidate: home-alice-code-cersei.")
     );
     let metadata = result.metadata.expect("metadata should be present");
     assert_eq!(metadata["format"], "codebase_text_search");
     assert_eq!(metadata["mcp_tool"], SEARCH_CODE_TOOL);
     assert_eq!(metadata["total_grep_matches"], 3);
+    assert_eq!(metadata["effective_regex"], false);
+    assert_eq!(metadata["suppressed_open_anchor"], false);
     assert_eq!(
         metadata["path_filter"],
         "^crates/cersei-tools/src/codebase_memory\\.rs$"
@@ -222,6 +223,109 @@ fn formats_search_code_response_for_models() {
             ..
         })
     ));
+}
+
+#[test]
+fn text_search_caps_graph_enriched_results_for_models() {
+    let results = (0..8)
+        .map(|index| {
+            json!({
+                "node": format!("candidate_{index}"),
+                "qualified_name": format!("project.module.candidate_{index}"),
+                "label": "Function",
+                "file": format!("src/candidate_{index}.rs"),
+                "start_line": 10,
+                "end_line": 20,
+                "match_lines": [12]
+            })
+        })
+        .collect::<Vec<_>>();
+    let output = serde_json::to_string(&json!({
+        "results": results,
+        "raw_matches": [],
+        "total_grep_matches": 8,
+        "total_results": 8,
+        "raw_match_count": 0
+    }))
+    .expect("fixture should serialize");
+
+    let result = tool_result_from_output(
+        CodebaseToolKind::SearchText,
+        "project",
+        &json!({
+            "pattern": "scan_folder",
+            "limit": 20,
+            "mode": "compact",
+            "regex": false
+        }),
+        &output,
+    );
+
+    assert!(!result.is_error);
+    assert!(result.content.contains("shown: 5"));
+    assert!(result.content.contains("name: candidate_4"));
+    assert!(!result.content.contains("name: candidate_5"));
+    assert!(
+        result
+            .content
+            .contains("Do not page broad unscoped text results.")
+    );
+    let metadata = result.metadata.expect("metadata should be present");
+    assert_eq!(metadata["shown"], 5);
+    assert_eq!(metadata["anchor_count"], 5);
+}
+
+#[test]
+fn text_search_prefers_raw_matches_over_approximate_symbols() {
+    let output = serde_json::to_string(&json!({
+        "results": [{
+            "node": "_resolve_openai_cloud_client",
+            "qualified_name": "project.routes.inference._resolve_openai_cloud_client",
+            "label": "Function",
+            "file": "studio/backend/routes/inference.py",
+            "start_line": 3072,
+            "end_line": 3100,
+            "match_lines": [3101]
+        }],
+        "raw_matches": [{
+            "file": "studio/backend/routes/inference.py",
+            "line": 3101,
+            "text": "async def cancel_inference(request: Request) -> JSONResponse:"
+        }],
+        "total_grep_matches": 1,
+        "total_results": 1,
+        "raw_match_count": 1
+    }))
+    .expect("fixture should serialize");
+
+    let result = tool_result_from_output(
+        CodebaseToolKind::SearchText,
+        "project",
+        &json!({"pattern": "def cancel_inference", "regex": false}),
+        &output,
+    );
+
+    assert!(!result.is_error);
+    assert!(result.content.contains("Exact text matches:"));
+    assert!(result.content.contains("match: async def cancel_inference"));
+    assert!(
+        result
+            .content
+            .contains("Graph-enriched containing symbols:")
+    );
+    assert!(
+        result
+            .content
+            .contains("graph-enriched containing symbol; verify by opening source")
+    );
+    assert!(
+        result.content.contains(
+            "open_candidate: suppressed because the text match is outside this symbol span"
+        )
+    );
+    let metadata = result.metadata.expect("metadata should be present");
+    assert_eq!(metadata["suppressed_open_anchor"], true);
+    assert_eq!(metadata["anchor_count"], 2);
 }
 
 #[test]
@@ -341,11 +445,7 @@ fn formats_trace_path_response_for_models() {
             .contains("trace_symbol trace\nfunction: build_agent\nmode: calls\ndirection: both")
     );
     assert!(result.content.contains("Callers:\n1.\nname: main\nhop: 1"));
-    assert!(
-        result
-            .content
-            .contains("open: open_symbol qualified_name=\"project.src.main\"")
-    );
+    assert!(result.content.contains("open: project.src.main"));
     let metadata = result.metadata.expect("metadata should be present");
     assert_eq!(metadata["format"], "codebase_trace");
     assert_eq!(metadata["mcp_tool"], TRACE_PATH_TOOL);
@@ -363,6 +463,50 @@ fn formats_trace_path_response_for_models() {
             ..
         })
     ));
+}
+
+#[test]
+fn graph_search_collapses_duplicate_route_nodes_without_empty_read_hints() {
+    let output = serde_json::to_string(&json!({
+        "total": 2,
+        "search_mode": "bm25",
+        "results": [
+            {
+                "name": "/api/jobs",
+                "qualified_name": "__route__GET__/api/jobs",
+                "label": "Route",
+                "file_path": "",
+                "start_line": 0,
+                "end_line": 0
+            },
+            {
+                "name": "/api/jobs",
+                "qualified_name": "__route__POST__/api/jobs",
+                "label": "Route",
+                "file_path": "",
+                "start_line": 0,
+                "end_line": 0
+            }
+        ],
+        "has_more": false
+    }))
+    .expect("fixture should serialize");
+
+    let result = tool_result_from_output(
+        CodebaseToolKind::FindCode,
+        "project",
+        &json!({"query": "jobs route"}),
+        &output,
+    );
+
+    assert!(!result.is_error);
+    assert!(result.content.contains("shown: 1"));
+    assert!(result.content.contains("name: /api/jobs\nkind: Route"));
+    assert!(result.content.contains("methods: GET, POST"));
+    assert!(!result.content.contains("read:"));
+    let metadata = result.metadata.expect("metadata should be present");
+    assert_eq!(metadata["shown"], 1);
+    assert_eq!(metadata["anchor_count"], 1);
 }
 
 #[test]
@@ -414,7 +558,8 @@ fn formats_codebase_error_as_tool_error() {
             .content
             .contains("Graph tool failed: function not found")
     );
-    assert!(result.content.contains("Hint: Use search_graph first."));
+    assert!(result.content.contains("Hint: Use find_code first."));
+    assert!(!result.content.contains("search_graph"));
     assert!(result.content.contains("Recovery: run find_code"));
     assert!(result.content.contains("name_pattern=\".*missing.*\""));
     assert_eq!(
@@ -427,6 +572,40 @@ fn formats_codebase_error_as_tool_error() {
     let metadata = result.metadata.expect("metadata should be present");
     assert_eq!(metadata["recovery_tool"], tool_names::GRAPH_FIND_CODE);
     assert_eq!(metadata["recovery_name_pattern"], ".*missing.*");
+}
+
+#[test]
+fn inbound_trace_error_recommends_find_callers() {
+    let output = serde_json::to_string(&json!({
+        "error": "function not found"
+    }))
+    .expect("fixture should serialize");
+
+    let result = tool_result_from_output(
+        CodebaseToolKind::TraceSymbol,
+        "project",
+        &json!({
+            "function_name": "missing",
+            "mode": "calls",
+            "direction": "inbound"
+        }),
+        &output,
+    );
+
+    assert!(result.is_error);
+    assert!(
+        result
+            .content
+            .contains("then use find_callers for inbound callers")
+    );
+    assert!(!result.content.contains("retry trace_symbol"));
+    let metadata = result.metadata.expect("metadata should be present");
+    assert!(
+        metadata["recovery_action"]
+            .as_str()
+            .expect("recovery action should be text")
+            .contains("use find_callers for inbound callers")
+    );
 }
 
 #[test]

@@ -1,3 +1,5 @@
+use cersei::SessionMode;
+
 use crate::session::{SessionConfig, ToolProfile};
 
 pub(crate) struct MimirToolset {
@@ -6,11 +8,16 @@ pub(crate) struct MimirToolset {
     pub active_names: Vec<String>,
 }
 
-pub(crate) fn mimir_toolset(session: &SessionConfig, interactive: bool) -> MimirToolset {
+pub(crate) fn mimir_toolset(
+    session: &SessionConfig,
+    mode: SessionMode,
+    interactive: bool,
+) -> MimirToolset {
     let profile = session.tool_profile;
-    let mut tools = match profile {
-        ToolProfile::Default => cersei::tools::coding(),
-        ToolProfile::Graph => cersei::tools::graph_coding(),
+    let mut tools = match (profile, mode) {
+        (ToolProfile::Default, _) => cersei::tools::coding(),
+        (ToolProfile::Graph, SessionMode::Plan) => cersei::tools::graph_plan_coding(),
+        (ToolProfile::Graph, _) => cersei::tools::graph_coding(),
     };
     tools.push(Box::new(cersei::tools::status_update::StatusUpdateTool));
     tools.push(Box::new(cersei::tools::submit_plan::SubmitPlanTool));
@@ -32,6 +39,18 @@ pub(crate) fn available_tool_names(tools: &[Box<dyn cersei::tools::Tool>]) -> Ve
     tools
         .iter()
         .filter(|tool| tool.is_available())
+        .map(|tool| tool.name().to_string())
+        .collect()
+}
+
+pub(crate) fn model_visible_tool_names(
+    mode: SessionMode,
+    tools: &[Box<dyn cersei::tools::Tool>],
+) -> Vec<String> {
+    let contract = cersei::plan_mode::PlanModeContract::new();
+    tools
+        .iter()
+        .filter(|tool| contract.tool_visible(mode, tool.as_ref()))
         .map(|tool| tool.name().to_string())
         .collect()
 }

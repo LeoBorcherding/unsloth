@@ -96,11 +96,13 @@ pub(in crate::headless) fn event_record(event: &SessionEvent, state: &RunState) 
             turn,
             message_count,
             token_estimate,
+            request_local_guidance,
         }) => json!({
             "event": "model_request_start",
             "turn": turn,
             "message_count": message_count,
             "token_estimate": token_estimate,
+            "request_local_guidance": request_local_guidance,
         }),
         SessionEvent::Turn(TurnEvent::ModelResponseStarted { turn, model }) => json!({
             "event": "model_response_start",

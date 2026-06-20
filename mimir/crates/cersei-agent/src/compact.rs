@@ -6,7 +6,6 @@
 use cersei_provider::Provider;
 use cersei_types::*;
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
 
 use crate::events::ContextCompactionStrategy;
 
@@ -256,59 +255,10 @@ pub fn calculate_messages_to_keep_index(messages: &[Message], token_budget: u64)
 
 // ─── Collapse strategies ─────────────────────────────────────────────────────
 
-/// Collapse repeated file read results: if the same file is read multiple
-/// times, only keep the latest result.
-pub fn collapse_read_tool_results(messages: Vec<Message>) -> Vec<Message> {
-    let tool_arguments = tool_call_arguments_by_id(&messages);
-    let mut seen_files: HashSet<String> = HashSet::new();
-    let mut result: Vec<Message> = Vec::new();
-
-    // Process in reverse to keep latest reads
-    for msg in messages.into_iter().rev() {
-        let dominated = read_result_file_key(&msg, &tool_arguments).is_some_and(|key| {
-            if seen_files.contains(&key) {
-                true
-            } else {
-                seen_files.insert(key);
-                false
-            }
-        });
-
-        if !dominated {
-            result.push(msg);
-        }
-    }
-
-    result.reverse();
-    result
-}
-
-fn tool_call_arguments_by_id(messages: &[Message]) -> HashMap<String, Value> {
-    let mut arguments_by_id = HashMap::new();
-    for message in messages {
-        for block in message.content_blocks() {
-            if let ContentBlock::ToolCall { id, arguments, .. } = block {
-                arguments_by_id.insert(id, arguments);
-            }
-        }
-    }
-    arguments_by_id
-}
-
-fn read_result_file_key(
-    message: &Message,
-    tool_arguments: &HashMap<String, Value>,
-) -> Option<String> {
-    let tool_result = message.as_tool_result()?;
-    if tool_result.is_error || !tool_result.tool_name.eq_ignore_ascii_case("read") {
-        return None;
-    }
-
-    tool_arguments
-        .get(&tool_result.tool_call_id)
-        .and_then(|arguments| arguments.get("file_path"))
-        .and_then(Value::as_str)
-        .map(ToString::to_string)
+/// Compact older source reads covered by later same-file reads.
+pub fn collapse_read_tool_results(mut messages: Vec<Message>) -> Vec<Message> {
+    crate::runner::apply_tool_result_budget(&mut messages, usize::MAX);
+    messages
 }
 
 // ─── Compact prompt ──────────────────────────────────────────────────────────

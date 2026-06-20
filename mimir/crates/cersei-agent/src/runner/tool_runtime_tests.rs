@@ -505,6 +505,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn plan_graph_stale_edit_call_is_denied_before_read_guard() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let src = temp.path().join("src");
+        std::fs::create_dir(&src).expect("src dir should be created");
+        let file = src.join("lib.rs");
+        std::fs::write(&file, "fn main() {}\n").expect("fixture should be written");
+
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .session_id("plan-graph-session")
+            .tool(cersei_tools::file_edit::FileEditTool)
+            .working_dir(temp.path())
+            .auto_compact(false)
+            .build_sync()
+            .expect("agent should build");
+        agent.set_mode(crate::SessionMode::Plan);
+        agent
+            .runtime
+            .tool_runtime
+            .set_graph_mode("plan-graph-session", true);
+
+        let state = tool_state(&agent);
+        let blocks = vec![(
+            "tool-1".to_string(),
+            cersei_tools::tool_names::EDIT.to_string(),
+            json!({
+                "file_path": "src/lib.rs",
+                "old_string": "fn main() {}",
+                "new_string": "fn changed() {}",
+            }),
+        )];
+
+        let results = run_tools_parallel(
+            &agent,
+            &state.tool_ctx,
+            &blocks,
+            tool_batch_metadata(&state, ToolInvocationOrigin::Model),
+        )
+        .await;
+
+        assert_eq!(results.len(), 1);
+        assert!(results[0].3.is_error);
+        assert!(results[0].3.content.contains("is not visible in Plan mode"));
+        assert!(!results[0].3.content.contains("read_file"));
+        assert!(matches!(
+            results[0].3.retry_policy,
+            ToolRetryPolicy::PolicyDenied
+        ));
+        assert_eq!(
+            std::fs::read_to_string(&file).expect("fixture should still be readable"),
+            "fn main() {}\n"
+        );
+    }
+
+    #[tokio::test]
     async fn unread_edit_guard_rechecks_hook_modified_input() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         let src = temp.path().join("src");

@@ -586,7 +586,7 @@ fn compact_file_read(path: &str, start_line: Option<u64>, end_line: Option<u64>)
     .read_hint()
     .unwrap_or_else(|| path.to_string());
     format!(
-        "read_file compacted: {anchor}.\nRecovery: use read_file with this file path/range if the contents are needed again."
+        "File content compacted: {anchor}.\nRecovery: request this file path/range again if the contents are needed."
     )
 }
 
@@ -606,7 +606,7 @@ fn compact_file_change(profile: &FileChangeProfile) -> String {
         format!("{paths}{suffix}")
     };
     format!(
-        "File changes compacted: {changed} file(s), {target}.\nRecovery: use read_file on the changed file paths if the contents are needed again."
+        "File changes compacted: {changed} file(s), {target}.\nRecovery: inspect the changed file paths if the contents are needed again."
     )
 }
 
@@ -653,7 +653,7 @@ fn compact_retrieval(tool_name: &str, profile: &RetrievalProfile, max_anchors: u
         format!("rerun {tool_name} with narrower input")
     };
     lines.push(format!(
-        "Recovery: use read_file with a `read:` path, an open-capable retrieval tool with an `open:` handle, or {retry}."
+        "Recovery: use an `open:` handle when present; otherwise narrow the request with the shown path/scope, or {retry}."
     ));
     lines.join("\n")
 }
@@ -857,7 +857,10 @@ pub mod tool_names {
     pub const GLOB: &str = "search_paths_by_glob";
     pub const GREP: &str = "search_contents_by_grep";
     pub const CODE_SEARCH: &str = "search_code";
+    pub const GRAPH_FIND_CODE_CONTEXT: &str = "find_code_context";
+    pub const GRAPH_INSPECT_CODE_CONTEXT: &str = "inspect_code_context";
     pub const GRAPH_FIND_CODE: &str = "find_code";
+    pub const GRAPH_FIND_CALLERS: &str = "find_callers";
     pub const GRAPH_SEARCH_TEXT: &str = "search_text";
     pub const GRAPH_TRACE_SYMBOL: &str = "trace_symbol";
     pub const GRAPH_OPEN_SYMBOL: &str = "open_symbol";
@@ -891,6 +894,25 @@ pub mod tool_names {
     pub const EXIT_WORKTREE: &str = "exit_worktree";
 
     pub const DIRECT_USER_MESSAGE_TOOLS: &[&str] = &[SEND_MESSAGE, ASK_USER, SYNTHETIC_OUTPUT];
+    pub const GRAPH_RAW_DISCOVERY_TOOLS: &[&str] = &[
+        GRAPH_FIND_CODE,
+        GRAPH_FIND_CALLERS,
+        GRAPH_SEARCH_TEXT,
+        GRAPH_TRACE_SYMBOL,
+        GRAPH_OPEN_SYMBOL,
+    ];
+    pub const GRAPH_PLAN_CONTEXT_TOOLS: &[&str] =
+        &[GRAPH_FIND_CODE_CONTEXT, GRAPH_INSPECT_CODE_CONTEXT];
+
+    #[must_use]
+    pub fn is_graph_raw_discovery_tool(name: &str) -> bool {
+        GRAPH_RAW_DISCOVERY_TOOLS.contains(&name)
+    }
+
+    #[must_use]
+    pub fn is_graph_plan_context_tool(name: &str) -> bool {
+        GRAPH_PLAN_CONTEXT_TOOLS.contains(&name)
+    }
 }
 
 /// Type-map for injecting custom data into the tool context.
@@ -948,6 +970,7 @@ pub struct BackgroundProcess {
 struct PlanningRuntimeState {
     status_updates: Arc<dashmap::DashMap<String, status_update::StatusSnapshot>>,
     plan_modes: Arc<dashmap::DashMap<String, bool>>,
+    graph_submit_locks: Arc<dashmap::DashMap<String, bool>>,
 }
 
 struct AskUserPending {
@@ -968,6 +991,7 @@ impl ToolRuntimeState {
             self.graph_modes.insert(session_id.to_string(), true);
         } else {
             self.graph_modes.remove(session_id);
+            self.clear_graph_submit_lock(session_id);
         }
     }
 
@@ -1053,6 +1077,31 @@ impl ToolRuntimeState {
         self.planning.status_updates.remove(session_id);
     }
 
+    /// Sets whether Plan+Graph investigation is closed for a session.
+    pub fn set_graph_submit_locked(&self, session_id: &str, locked: bool) {
+        if locked {
+            self.planning
+                .graph_submit_locks
+                .insert(session_id.to_string(), true);
+        } else {
+            self.clear_graph_submit_lock(session_id);
+        }
+    }
+
+    /// Returns whether Plan+Graph investigation is closed for a session.
+    #[must_use]
+    pub fn is_graph_submit_locked(&self, session_id: &str) -> bool {
+        self.planning
+            .graph_submit_locks
+            .get(session_id)
+            .is_some_and(|locked| *locked)
+    }
+
+    /// Clears the Plan+Graph submit lock for a session.
+    pub fn clear_graph_submit_lock(&self, session_id: &str) {
+        self.planning.graph_submit_locks.remove(session_id);
+    }
+
     /// Adds an inbox message for a session.
     pub fn push_inbox(&self, session_id: &str, message: send_message::InboxMessage) {
         self.inboxes
@@ -1104,6 +1153,7 @@ impl ToolRuntimeState {
                 .insert(session_id.to_string(), true);
         } else {
             self.planning.plan_modes.remove(session_id);
+            self.clear_graph_submit_lock(session_id);
         }
     }
 
@@ -1245,12 +1295,20 @@ pub fn coding() -> Vec<Box<dyn Tool>> {
 /// Graph Mode coding tools.
 #[must_use]
 pub fn graph_coding() -> Vec<Box<dyn Tool>> {
-    let mut tools = codebase_memory::tools();
+    let mut tools = codebase_memory::raw_tools();
     tools.extend(
         coding()
             .into_iter()
             .filter(|tool| tool.use_scope().visible_in_graph_mode()),
     );
+    tools
+}
+
+/// Plan+Graph coding tools.
+#[must_use]
+pub fn graph_plan_coding() -> Vec<Box<dyn Tool>> {
+    let mut tools = codebase_memory::plan_context_tools();
+    tools.push(Box::new(web_fetch::WebFetchTool));
     tools
 }
 

@@ -143,6 +143,7 @@ pub enum TurnEvent {
         turn: u32,
         message_count: usize,
         token_estimate: u64,
+        request_local_guidance: Vec<String>,
     },
     ModelResponseStarted {
         turn: u32,

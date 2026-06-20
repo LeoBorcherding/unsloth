@@ -76,9 +76,15 @@ impl App {
     ) -> Result<cersei::Agent> {
         let graph_mcp_manager = self.prepare_graph_mode().await?;
         let trace_recorder = self.trace_recorder_for_current_session()?;
+        let mode = if self.state.is_plan_mode() {
+            cersei::SessionMode::Plan
+        } else {
+            cersei::SessionMode::Build
+        };
         agent::build_agent(
             connection,
             &self.session_config,
+            mode,
             graph_mcp_manager,
             trace_recorder,
             Some(self.events.sender()),

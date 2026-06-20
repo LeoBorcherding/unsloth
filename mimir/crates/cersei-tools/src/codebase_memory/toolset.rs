@@ -8,9 +8,21 @@ use serde_json::Value;
 use super::execution::execute_codebase_tool;
 use super::kind::CodebaseToolKind;
 
+/// Finds compact Plan+Graph code candidates.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FindCodeContextTool;
+
+/// Inspects exact Plan+Graph code targets.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct InspectCodeContextTool;
+
 /// Finds indexed symbols, concepts, routes, and feature flows.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FindCodeTool;
+
+/// Finds inbound callers for an exact graph symbol.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FindCallersTool;
 
 /// Searches exact text and path-scoped indexed file contents.
 #[derive(Debug, Clone, Copy, Default)]
@@ -24,15 +36,33 @@ pub struct TraceSymbolTool;
 #[derive(Debug, Clone, Copy, Default)]
 pub struct OpenSymbolTool;
 
-/// Returns the complete Graph Mode toolset.
+/// Returns the Plan+Graph context toolset.
 #[must_use]
-pub fn tools() -> Vec<Box<dyn Tool>> {
+pub fn plan_context_tools() -> Vec<Box<dyn Tool>> {
+    vec![
+        Box::new(FindCodeContextTool),
+        Box::new(InspectCodeContextTool),
+    ]
+}
+
+/// Returns raw Graph Mode discovery and source tools.
+#[must_use]
+pub fn raw_tools() -> Vec<Box<dyn Tool>> {
     vec![
         Box::new(FindCodeTool),
+        Box::new(FindCallersTool),
         Box::new(TraceSymbolTool),
         Box::new(OpenSymbolTool),
         Box::new(SearchTextTool),
     ]
+}
+
+/// Returns the complete codebase-memory toolset.
+#[must_use]
+pub fn tools() -> Vec<Box<dyn Tool>> {
+    let mut tools = plan_context_tools();
+    tools.extend(raw_tools());
+    tools
 }
 
 macro_rules! impl_codebase_tool {
@@ -68,7 +98,7 @@ macro_rules! impl_codebase_tool {
             }
 
             fn use_scope(&self) -> ToolUseScope {
-                ToolUseScope::GraphModeOnly
+                $kind.use_scope()
             }
 
             fn category(&self) -> ToolCategory {
@@ -82,7 +112,10 @@ macro_rules! impl_codebase_tool {
     };
 }
 
+impl_codebase_tool!(FindCodeContextTool, CodebaseToolKind::FindCodeContext);
+impl_codebase_tool!(InspectCodeContextTool, CodebaseToolKind::InspectCodeContext);
 impl_codebase_tool!(FindCodeTool, CodebaseToolKind::FindCode);
+impl_codebase_tool!(FindCallersTool, CodebaseToolKind::FindCallers);
 impl_codebase_tool!(SearchTextTool, CodebaseToolKind::SearchText);
 impl_codebase_tool!(OpenSymbolTool, CodebaseToolKind::OpenSymbol);
 impl_codebase_tool!(TraceSymbolTool, CodebaseToolKind::TraceSymbol);

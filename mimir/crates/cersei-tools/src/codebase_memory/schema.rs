@@ -8,29 +8,101 @@ use super::kind::CodebaseToolKind;
 )]
 pub(super) fn input_schema(kind: CodebaseToolKind) -> Value {
     match kind {
+        CodebaseToolKind::FindCodeContext => json!({
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Task-focused code discovery query. Use natural language or key identifiers."
+                },
+                "intent": {
+                    "type": "string",
+                    "enum": ["implementation", "test", "route_flow", "literal"],
+                    "default": "implementation",
+                    "description": "Investigation shape. Use literal when the query itself is exact text."
+                },
+                "path_filter": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Optional regex for workspace-relative paths."
+                },
+                "literal_terms": {
+                    "type": "array",
+                    "items": { "type": "string", "minLength": 1 },
+                    "description": "Optional exact text anchors to search alongside graph candidates."
+                },
+                "max_candidates": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 8,
+                    "default": 5
+                }
+            },
+            "required": ["query"]
+        }),
+        CodebaseToolKind::InspectCodeContext => json!({
+            "type": "object",
+            "properties": {
+                "targets": {
+                    "type": "array",
+                    "items": { "type": "string", "minLength": 1 },
+                    "minItems": 1,
+                    "description": "Exact open handles or qualified names returned by find_code_context."
+                },
+                "question": {
+                    "type": "string",
+                    "description": "Optional planning question to keep the evidence focused."
+                },
+                "literal_terms": {
+                    "type": "array",
+                    "items": { "type": "string", "minLength": 1 },
+                    "description": "Optional exact text anchors to check while inspecting."
+                },
+                "include_callers": {
+                    "type": "boolean",
+                    "default": true
+                },
+                "include_same_name": {
+                    "type": "boolean",
+                    "default": true
+                },
+                "include_tests": {
+                    "type": "boolean",
+                    "default": true
+                },
+                "max_targets": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 6,
+                    "default": 4
+                }
+            },
+            "required": ["targets"]
+        }),
         CodebaseToolKind::FindCode => json!({
             "type": "object",
             "properties": {
                 "query": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "Natural-language or keyword search for symbols, routes, concepts, and flows"
+                    "description": "Natural-language or keyword search for symbols, routes, concepts, and flows. Do not combine with name_pattern, qn_pattern, or semantic_query."
                 },
                 "name_pattern": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "Regex against symbol/function/class names"
+                    "description": "Regex against symbol/function/class names. Use this for exact identifiers after discovery; do not combine with query, qn_pattern, or semantic_query."
                 },
                 "qn_pattern": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "Regex against fully qualified names"
+                    "description": "Regex against fully qualified names. Do not combine with query, name_pattern, or semantic_query."
                 },
                 "semantic_query": {
                     "type": "array",
                     "items": { "type": "string", "minLength": 1 },
                     "minItems": 1,
-                    "description": "Keyword array for semantic search"
+                    "description": "Keyword array for semantic search. Do not combine with query, name_pattern, or qn_pattern."
                 },
                 "label": {
                     "type": "string",
@@ -48,12 +120,33 @@ pub(super) fn input_schema(kind: CodebaseToolKind) -> Value {
                 "exclude_entry_points": { "type": "boolean" },
                 "include_connected": { "type": "boolean" }
             },
-            "anyOf": [
+            "oneOf": [
                 { "required": ["query"] },
                 { "required": ["name_pattern"] },
                 { "required": ["qn_pattern"] },
                 { "required": ["semantic_query"] }
             ]
+        }),
+        CodebaseToolKind::FindCallers => json!({
+            "type": "object",
+            "properties": {
+                "function_name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Exact function, method, or qualified symbol name from opened graph source"
+                },
+                "depth": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "default": 2
+                },
+                "include_tests": { "type": "boolean" },
+                "risk_labels": {
+                    "type": "boolean",
+                    "default": true
+                }
+            },
+            "required": ["function_name"]
         }),
         CodebaseToolKind::SearchText => json!({
             "type": "object",
@@ -61,23 +154,26 @@ pub(super) fn input_schema(kind: CodebaseToolKind) -> Value {
                 "pattern": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "Exact text or regex pattern to search"
+                    "description": "Literal text by default. Set regex=true for regex syntax such as |, .*, ^, $, or character classes. Do not use broad text search for symbol discovery; use find_code."
                 },
                 "path": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "Preferred workspace-relative file/folder path; converted to an anchored path_filter regex"
+                    "description": "Preferred workspace-relative file/folder path; converted to an anchored path_filter regex. Use this for follow-up text checks."
                 },
                 "path_filter": {
                     "type": "string",
                     "minLength": 1,
                     "description": "Advanced explicit regex for workspace-relative file paths; if both path and path_filter are provided, path_filter wins"
                 },
-                "regex": { "type": "boolean" },
+                "regex": {
+                    "type": "boolean",
+                    "description": "When true, pattern is regex. When false, pattern is literal. When omitted, obvious regex syntax may be auto-enabled and reported in output."
+                },
                 "mode": {
                     "type": "string",
-                    "enum": ["compact", "full", "files"],
-                    "description": "Output detail level"
+                    "enum": ["compact", "files"],
+                    "description": "Use compact for match anchors and snippets; use files only to list matching paths. Open source with open_symbol handles rather than full text output."
                 },
                 "file_pattern": {
                     "type": "string",
@@ -98,7 +194,7 @@ pub(super) fn input_schema(kind: CodebaseToolKind) -> Value {
                 },
                 "include_neighbors": {
                     "type": "boolean",
-                    "description": "Include nearby graph context"
+                    "description": "Include nearby graph context only when adjacent definitions are required"
                 }
             },
             "required": ["qualified_name"]
@@ -109,7 +205,7 @@ pub(super) fn input_schema(kind: CodebaseToolKind) -> Value {
                 "function_name": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "Function, method, or fully qualified symbol name to trace"
+                    "description": "Exact function, method, or fully qualified symbol name to trace. Use find_callers for inbound callers."
                 },
                 "mode": {
                     "type": "string",

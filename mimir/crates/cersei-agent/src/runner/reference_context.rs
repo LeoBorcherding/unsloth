@@ -185,7 +185,7 @@ fn render_file_reference(
     if truncated {
         let _ = writeln!(
             output,
-            "[truncated: use read_file with file_path=\"{}\" and a narrower offset/limit if more content is needed]",
+            "[truncated: request a narrower line range for \"{}\" if more content is needed]",
             reference.path().display()
         );
     }

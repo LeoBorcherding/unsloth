@@ -5,6 +5,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     Agent, AgentOutput, RunInput, ToolCallRecord,
+    contract::ContractNudge,
     events::{AgentControl, RunEvent, SessionEvent, ToolEvent},
 };
 
@@ -56,6 +57,7 @@ pub async fn run_agent_streaming(
     let run_cancel = install_active_run_cancel(agent)?;
     let tool_cancel = combined_cancellation(agent.runtime.cancel_token.clone(), run_cancel.clone());
     let _active_run = ActiveRunGuard { agent };
+    clear_request_local_runtime_state(agent);
     load_context_for_run(agent, &event_tx, &input).await?;
     let mut state = StreamingRunState::new(agent, &input, tool_cancel);
 
@@ -85,6 +87,15 @@ pub async fn run_agent_streaming(
 
     history::persist_session_history(agent, &event_tx).await?;
     Ok(build_output_and_report(agent, state.last_stop_reason, state.turn, state.tool_calls).await)
+}
+
+fn clear_request_local_runtime_state(agent: &Agent) {
+    if let Some(session_id) = agent.conversation.session_id.as_deref() {
+        agent
+            .runtime
+            .tool_runtime
+            .clear_graph_submit_lock(session_id);
+    }
 }
 
 struct StreamingRunState {
@@ -191,6 +202,7 @@ async fn stream_model_turn(
     guidance: &mut GuidanceQueue,
 ) -> Result<CompletionResponse> {
     let nudges = guidance.drain_nudges();
+    let nudge_names = nudge_trace_names(&nudges);
     let mut request_bundle = request::build_completion_request_with_nudges(
         agent,
         turn,
@@ -238,6 +250,7 @@ async fn stream_model_turn(
         turn,
         request_bundle.message_count,
         analysis.total_tokens,
+        nudge_names,
     )
     .await;
 
@@ -281,6 +294,14 @@ async fn stream_model_turn(
             Err(error) => return Err(error),
         }
     }
+}
+
+fn nudge_trace_names(nudges: &[ContractNudge]) -> Vec<String> {
+    nudges
+        .iter()
+        .map(ContractNudge::trace_name)
+        .map(ToString::to_string)
+        .collect()
 }
 
 async fn record_completed_model_turn(
@@ -350,6 +371,9 @@ async fn handle_stop_reason(
             ) == StopDecision::Break
             {
                 return TurnAction::Break;
+            }
+            if let Some(status) = state.stop_policy.take_graph_nudge_status() {
+                emit_status(agent, event_tx, status).await;
             }
             if state.stop_policy.detect_doom_loop(&state.tool_calls) {
                 state.guidance.push_doom_loop();
