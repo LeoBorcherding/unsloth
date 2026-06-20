@@ -58,8 +58,6 @@ struct ReadCodeContextInput {
     #[serde(default)]
     question: Option<String>,
     #[serde(default)]
-    literal_terms: Option<Vec<String>>,
-    #[serde(default)]
     max_targets: Option<u64>,
 }
 
@@ -250,7 +248,6 @@ pub(super) async fn execute_open_code_context(
     if targets.is_empty() {
         return contract_error("targets is required");
     }
-    let literal_terms = clean_terms(input.literal_terms.as_deref(), MAX_LITERAL_TERMS);
 
     let mut lines = vec![
         "open_code_context source evidence".to_string(),
@@ -324,23 +321,6 @@ pub(super) async fn execute_open_code_context(
             &format!("Opened source for {target}"),
             &open_result,
             result_section_lines,
-        );
-    }
-
-    for term in literal_terms {
-        let result = call_wrapped(
-            client,
-            CodebaseToolKind::SearchText,
-            text_search_input(&term, None, Some(5), Some(false)),
-        )
-        .await;
-        successes += usize::from(!result.is_error);
-        calls.push(json!({"tool": CodebaseToolKind::SearchText.name(), "pattern": term}));
-        append_result_section(
-            &mut lines,
-            &format!("Literal anchors for {term:?}"),
-            &result,
-            MAX_CONTEXT_SECTION_LINES,
         );
     }
 

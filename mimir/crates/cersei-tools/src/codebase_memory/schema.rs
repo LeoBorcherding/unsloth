@@ -64,11 +64,6 @@ pub(super) fn input_schema(kind: CodebaseToolKind) -> Value {
                     "type": "string",
                     "description": "Optional planning question to keep the evidence focused."
                 },
-                "literal_terms": {
-                    "type": "array",
-                    "items": { "type": "string", "minLength": 1 },
-                    "description": "Optional exact text anchors to check while opening source."
-                },
                 "max_targets": {
                     "type": "integer",
                     "minimum": 1,
