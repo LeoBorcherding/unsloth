@@ -26,6 +26,7 @@ impl App {
             return;
         }
 
+        self.session.set_mode(self.session_mode());
         if let Err(error) = self.session.start(input) {
             self.state.fail_stream(error.to_string());
             return;
@@ -97,11 +98,14 @@ impl App {
     }
 
     pub(super) fn sync_agent_mode(&self) {
-        let mode = if self.state.is_plan_mode() {
+        self.session.set_mode(self.session_mode());
+    }
+
+    fn session_mode(&self) -> cersei::SessionMode {
+        if self.state.is_plan_mode() {
             cersei::SessionMode::Plan
         } else {
             cersei::SessionMode::Build
-        };
-        self.session.set_mode(mode);
+        }
     }
 }

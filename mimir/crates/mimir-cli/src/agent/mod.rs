@@ -17,8 +17,10 @@ use cersei::tools::permissions::{AllowAll, PermissionPolicy};
 use tokio::sync::mpsc;
 
 use self::provider::provider_for_session;
-use self::runtime::{mimir_permission_policy, mimir_runtime_options};
+use self::runtime::mimir_permission_policy;
 use self::tools::{mimir_toolset, model_visible_tool_names};
+
+const AGENT_BUILDER_DEFAULT_TOOL_RESULT_BUDGET: usize = 50_000;
 
 pub async fn build_agent(
     connection: &Connection,
@@ -35,7 +37,6 @@ pub async fn build_agent(
     let tool_runtime = cersei::tools::ToolRuntimeState::new();
     let toolset = mimir_toolset(session, mode, interactive);
     let guideline_context = cersei::memory::MemoryStack::new(&session.cwd).build_context();
-    let runtime_options = mimir_runtime_options(session);
     let available_tools = model_visible_tool_names(mode, &toolset.tools);
 
     let mut builder = cersei::Agent::builder()
@@ -49,8 +50,6 @@ pub async fn build_agent(
         .inherited_tool_runtime(tool_runtime)
         .session_id(session.id.clone());
 
-    builder = runtime_options.apply_to(builder);
-
     if let Some(tokens) =
         thinking_budget_for_capabilities(session.model.thinking_effort, capabilities)
     {
@@ -60,7 +59,7 @@ pub async fn build_agent(
     if let Some(trace) = &trace_recorder {
         let compression_level = "off".to_string();
         trace.record_agent_rebuilt(
-            runtime_options.effective_tool_result_budget(),
+            AGENT_BUILDER_DEFAULT_TOOL_RESULT_BUDGET,
             &compression_level,
             &toolset.active_names,
             &available_tools,

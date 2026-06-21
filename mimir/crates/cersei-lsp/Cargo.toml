@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "LSP client for the Cersei coding agent SDK"
+description = "LSP client for the Mimir coding-agent runtime"
 
 [dependencies]
 tokio = { workspace = true, features = ["process", "io-util", "sync", "time", "rt"] }

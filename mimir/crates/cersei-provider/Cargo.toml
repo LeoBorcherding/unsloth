@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "Provider trait and built-in LLM providers for the Cersei SDK"
+description = "Provider trait and built-in LLM providers for the Mimir runtime"
 
 [dependencies]
 cersei-types = { workspace = true }

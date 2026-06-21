@@ -793,21 +793,12 @@ pub(crate) fn push_thinking_part(parts: &mut Vec<TurnPart>, text: &str) {
 pub(crate) fn find_tool_mut<'a>(
     parts: &'a mut [TurnPart],
     id: &str,
-    name: &str,
+    _name: &str,
 ) -> Option<&'a mut ToolCall> {
-    let exact_match = (!id.is_empty()).then(|| find_tool_index_rev(parts, |tool| tool.id == id));
-    let pending_empty_id_match = find_tool_index(parts, |tool| {
-        tool.id.is_empty() && tool.name == name && tool.status == ToolStatus::Running
-    });
-    let completed_empty_id_match = id
-        .is_empty()
-        .then(|| find_tool_index_rev(parts, |tool| tool.id.is_empty() && tool.name == name));
-
-    let index = exact_match
-        .flatten()
-        .or(pending_empty_id_match)
-        .or_else(|| completed_empty_id_match.flatten())?;
-    tool_at_mut(parts, index)
+    if id.is_empty() {
+        return None;
+    }
+    find_tool_matching_mut(parts, |tool| tool.id == id)
 }
 
 pub(crate) fn find_tool_by_id_mut<'a>(
@@ -823,15 +814,6 @@ fn find_tool_matching_mut(
 ) -> Option<&mut ToolCall> {
     let index = find_tool_index_rev(parts, matches_tool)?;
     tool_at_mut(parts, index)
-}
-
-fn find_tool_index(parts: &[TurnPart], matches_tool: impl Fn(&ToolCall) -> bool) -> Option<usize> {
-    parts.iter().position(|part| match part {
-        TurnPart::Tool(tool) => matches_tool(tool),
-        TurnPart::Text(_) | TurnPart::Thinking(_) | TurnPart::Bash(_) | TurnPart::Compaction(_) => {
-            false
-        }
-    })
 }
 
 fn find_tool_index_rev(
@@ -925,7 +907,7 @@ fn apply_tool_result_message(
 }
 
 fn duration_ms_from_details(details: &Value) -> Option<u64> {
-    const DURATION_KEYS: &[&str] = &["duration_ms", "durationMs", "elapsed_ms", "elapsedMs"];
+    const DURATION_KEYS: &[&str] = &["duration_ms", "durationMs"];
 
     DURATION_KEYS
         .iter()

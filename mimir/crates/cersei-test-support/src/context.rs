@@ -3,7 +3,7 @@
 //! The agent runtime already exposes a `test_support` module inside
 //! `cersei-tools`, but that helper is `pub(crate)`. This module re-implements
 //! an equivalent factory so external crates (notably `mimir-cli` and the
-//! future mimir SDK tests) can build a context without poking into
+//! future Mimir runtime tests) can build a context without poking into
 //! `cersei-tools` internals.
 
 use std::path::{Path, PathBuf};

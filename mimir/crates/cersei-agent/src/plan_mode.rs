@@ -106,10 +106,11 @@ impl PlanModeContract {
     }
 
     fn plan_tool_visible(tool: &dyn Tool) -> bool {
-        matches!(
-            tool.permission_level(),
-            PermissionLevel::None | PermissionLevel::ReadOnly
-        )
+        tool.use_scope().visible_in_plan_mode()
+            && matches!(
+                tool.permission_level(),
+                PermissionLevel::None | PermissionLevel::ReadOnly
+            )
     }
 }
 
@@ -165,6 +166,7 @@ mod tests {
     struct NoopProvider;
     struct TestReadTool;
     struct TestWriteTool;
+    struct TestDefaultOnlyTool;
     struct TestPlanOnlyTool;
 
     #[async_trait]
@@ -235,6 +237,37 @@ mod tests {
 
         fn permission_level(&self) -> PermissionLevel {
             PermissionLevel::Write
+        }
+
+        async fn execute(&self, _input: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
+            ToolResult::success("ok")
+        }
+    }
+
+    #[async_trait]
+    impl Tool for TestDefaultOnlyTool {
+        fn name(&self) -> &str {
+            "DefaultOnlyRead"
+        }
+
+        fn display_kind(&self) -> cersei_tools::ToolDisplayKind {
+            cersei_tools::ToolDisplayKind::Generic
+        }
+
+        fn description(&self) -> &str {
+            "default only"
+        }
+
+        fn input_schema(&self) -> serde_json::Value {
+            json!({ "type": "object" })
+        }
+
+        fn permission_level(&self) -> PermissionLevel {
+            PermissionLevel::ReadOnly
+        }
+
+        fn use_scope(&self) -> cersei_tools::ToolUseScope {
+            cersei_tools::ToolUseScope::DefaultModeOnly
         }
 
         async fn execute(&self, _input: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
@@ -345,9 +378,11 @@ mod tests {
         let bash = cersei_tools::bash::BashTool;
 
         assert!(contract.tool_visible(SessionMode::Build, &TestReadTool));
+        assert!(contract.tool_visible(SessionMode::Build, &TestDefaultOnlyTool));
         assert!(!contract.tool_visible(SessionMode::Build, &TestPlanOnlyTool));
         assert!(contract.tool_visible(SessionMode::Plan, &TestReadTool));
         assert!(contract.tool_visible(SessionMode::Plan, &TestPlanOnlyTool));
+        assert!(!contract.tool_visible(SessionMode::Plan, &TestDefaultOnlyTool));
         assert!(!contract.tool_visible(SessionMode::Plan, &bash));
         assert!(!contract.tool_visible(SessionMode::Plan, &TestWriteTool));
     }

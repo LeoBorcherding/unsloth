@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "agentskills.io-compatible skill registry for the Cersei SDK"
+description = "agentskills.io-compatible skill registry for the Mimir runtime"
 
 [dependencies]
 cersei-types = { workspace = true }

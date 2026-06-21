@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "Memory trait and backends for the Cersei SDK"
+description = "Memory trait and backends for the Mimir runtime"
 
 [dependencies]
 cersei-types = { workspace = true }

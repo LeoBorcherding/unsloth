@@ -1,4 +1,4 @@
-//! cersei-memory: Memory trait and backends for the Cersei SDK.
+//! cersei-memory: Memory trait and backends for the Mimir runtime.
 //!
 //! Memory provides session persistence and retrieval, enabling resumable
 //! conversations and long-term knowledge storage.

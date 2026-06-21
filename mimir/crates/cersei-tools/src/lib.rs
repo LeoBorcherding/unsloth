@@ -350,6 +350,12 @@ impl ToolUseScope {
         !matches!(self, Self::PlanOnly)
     }
 
+    /// Returns whether this scope can be exposed during plan turns.
+    #[must_use]
+    pub const fn visible_in_plan_mode(self) -> bool {
+        matches!(self, Self::AllModes | Self::PlanOnly)
+    }
+
     /// Returns whether this scope belongs in the default Mimir toolset.
     #[must_use]
     pub const fn visible_in_default_mode(self) -> bool {

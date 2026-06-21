@@ -1,4 +1,4 @@
-//! cersei-skills — agentskills.io-compatible skill registry for the Cersei SDK.
+//! cersei-skills — agentskills.io-compatible skill registry for the Mimir runtime.
 //!
 //! A **skill** is a markdown file with YAML frontmatter that documents
 //! reusable procedural knowledge an agent can consult before acting. The

@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "Provider-agnostic types for the Cersei coding agent SDK"
+description = "Provider-agnostic types for the Mimir coding-agent runtime"
 
 [dependencies]
 serde = { workspace = true }

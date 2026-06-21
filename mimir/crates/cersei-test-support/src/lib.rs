@@ -1,4 +1,4 @@
-//! Test-only helpers shared by Cersei SDK, the agent runtime, and mimir-cli.
+//! Test-only helpers shared by Cersei runtime crates and mimir-cli.
 //!
 //! This crate is **not** intended for production use. Everything is gated behind
 //! the `test-support` cargo feature. Pulling it in without that feature yields

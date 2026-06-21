@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "MCP (Model Context Protocol) client for the Cersei SDK"
+description = "MCP (Model Context Protocol) client for the Mimir runtime"
 
 [dependencies]
 cersei-types = { workspace = true }

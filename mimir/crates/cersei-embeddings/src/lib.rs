@@ -1,7 +1,7 @@
 //! # cersei-embeddings
 //!
 //! Provider-agnostic text embeddings + a `usearch`-backed vector index,
-//! packaged as a standalone crate so any application can build semantic
+//! packaged as a separate crate so Mimir runtime code can build semantic
 //! search, retrieval-augmented generation, or custom clustering on top.
 //!
 //! ## Quick start

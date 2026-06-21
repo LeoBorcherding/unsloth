@@ -1,4 +1,4 @@
-//! cersei-hooks: Hook/middleware system for the Cersei SDK.
+//! cersei-hooks: Hook/middleware system for the Mimir runtime.
 //!
 //! Hooks intercept events in the agent lifecycle (pre/post tool use, model turns, etc.)
 //! and can block or modify operations.

@@ -1,4 +1,4 @@
-//! cersei-lsp: Language Server Protocol client for the Cersei SDK.
+//! cersei-lsp: Language Server Protocol client for the Mimir runtime.
 //!
 //! Provides on-demand LSP server management with JSON-RPC 2.0 over stdio.
 //! Built-in configs for 13+ language servers. Exposed as a reusable library

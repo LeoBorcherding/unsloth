@@ -13,7 +13,7 @@ use crate::session::{SessionConfig, ThinkingEffort};
 use super::{
     permission_policy_for_session,
     provider::{ContextWindowOverrideProvider, provider_for_session},
-    runtime::{mimir_permission_policy, mimir_runtime_options},
+    runtime::mimir_permission_policy,
     thinking_budget_for_capabilities,
     tools::{mimir_toolset, model_visible_tool_names},
 };
@@ -194,16 +194,6 @@ fn plan_mode_trace_available_tools_exclude_shell_tools() {
     assert!(available_tools.contains(&cersei::tools::tool_names::SUBMIT_PLAN.to_string()));
     assert!(!available_tools.contains(&cersei::tools::tool_names::BASH.to_string()));
     assert!(!available_tools.contains(&cersei::tools::tool_names::POWERSHELL.to_string()));
-}
-
-#[test]
-fn normal_mode_uses_mimir_runtime_defaults() {
-    let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
-
-    let options = mimir_runtime_options(&session);
-
-    assert_eq!(options.tool_result_budget, None);
-    assert_eq!(options.effective_tool_result_budget(), 50_000);
 }
 
 #[tokio::test]
