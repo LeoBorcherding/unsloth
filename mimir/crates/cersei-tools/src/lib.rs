@@ -1,5 +1,6 @@
 //! cersei-tools: Tool trait, built-in tool implementations, and permission system.
 
+pub mod anchor_edit;
 pub mod apply_patch;
 pub mod ask_user;
 pub mod bash;
@@ -15,6 +16,7 @@ pub mod file_watcher;
 pub mod file_write;
 pub mod glob_tool;
 pub mod grep_tool;
+pub mod line_anchors;
 pub mod lsp_tool;
 pub mod notebook_edit;
 mod path_guidance;
@@ -568,6 +570,8 @@ pub enum ToolOutputProfile {
     FileRead {
         path: String,
         #[serde(skip_serializing_if = "Option::is_none")]
+        anchors: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         start_line: Option<u64>,
         #[serde(skip_serializing_if = "Option::is_none")]
         end_line: Option<u64>,
@@ -621,10 +625,11 @@ impl ToolOutputProfile {
             Self::Generic => None,
             Self::FileRead {
                 path,
+                anchors,
                 start_line,
                 end_line,
                 ..
-            } => Some(compact_file_read(path, *start_line, *end_line)),
+            } => Some(compact_file_read(path, *anchors, *start_line, *end_line)),
             Self::FileChange(profile) => Some(compact_file_change(profile)),
             Self::Retrieval(profile) => Some(compact_retrieval(tool_name, profile, max_anchors)),
         }
@@ -642,7 +647,12 @@ impl ToolOutputProfile {
     }
 }
 
-fn compact_file_read(path: &str, start_line: Option<u64>, end_line: Option<u64>) -> String {
+fn compact_file_read(
+    path: &str,
+    anchors: Option<bool>,
+    start_line: Option<u64>,
+    end_line: Option<u64>,
+) -> String {
     let anchor = RetrievalAnchor {
         label: None,
         read_path: Some(path.to_string()),
@@ -651,9 +661,15 @@ fn compact_file_read(path: &str, start_line: Option<u64>, end_line: Option<u64>)
     }
     .read_hint()
     .unwrap_or_else(|| path.to_string());
-    format!(
-        "File content was compacted before model context: {anchor}.\nRecovery: call open with this file path and the needed line_number, then scroll if needed; do not claim these contents were inspected until specific lines are opened."
-    )
+    if anchors == Some(true) {
+        format!(
+            "Anchored file content was compacted before model context: {anchor}.\nRecovery: call open with this file path and the needed line_number and include_anchors=true before using edit_file."
+        )
+    } else {
+        format!(
+            "File content was compacted before model context: {anchor}.\nRecovery: call open with this file path and the needed line_number, then scroll if needed; do not claim these contents were inspected until specific lines are opened."
+        )
+    }
 }
 
 fn compact_file_change(profile: &FileChangeProfile) -> String {
@@ -918,6 +934,7 @@ pub mod tool_names {
     pub const SCROLL_UP: &str = "scroll_up";
     pub const WRITE: &str = "create_file";
     pub const EDIT: &str = "search_replace";
+    pub const EDIT_FILE: &str = "edit_file";
     pub const APPLY_PATCH: &str = "apply_patch";
     pub const GLOB: &str = "search_paths_by_glob";
     pub const GREP: &str = "search_contents_by_grep";
@@ -987,6 +1004,8 @@ pub struct FileViewport {
     pub path: String,
     pub start_line: usize,
     pub total_lines: usize,
+    #[serde(default)]
+    pub include_anchors: bool,
 }
 
 /// Owned state shared by tools in one agent runtime.
@@ -1002,6 +1021,7 @@ pub struct ToolRuntimeState {
         Arc<dashmap::DashMap<String, Arc<parking_lot::Mutex<file_snapshot::SnapshotManager>>>>,
     ask_user_requests: Arc<dashmap::DashMap<String, Arc<AskUserPending>>>,
     file_viewports: Arc<dashmap::DashMap<String, FileViewport>>,
+    line_anchor_state: line_anchors::LineAnchorStore,
 }
 
 /// Background process started by an agent shell tool.
@@ -1116,6 +1136,26 @@ impl ToolRuntimeState {
         self.file_viewports
             .get(session_id)
             .map(|viewport| viewport.clone())
+    }
+
+    /// Reconciles model-visible line anchors for a file in this session.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the file is too large for anchored tracking.
+    pub fn reconcile_line_anchors(
+        &self,
+        session_id: &str,
+        path: &std::path::Path,
+        lines: &[String],
+    ) -> Result<Vec<String>, line_anchors::AnchorStateError> {
+        self.line_anchor_state.reconcile(session_id, path, lines)
+    }
+
+    /// Returns true when line anchors exist for the file in this session.
+    #[must_use]
+    pub fn has_line_anchor_state(&self, session_id: &str, path: &std::path::Path) -> bool {
+        self.line_anchor_state.has_document(session_id, path)
     }
 
     /// Adds an inbox message for a session.
@@ -1308,8 +1348,9 @@ pub fn coding() -> Vec<Box<dyn Tool>> {
 }
 
 /// File system tools: `open`, `open_entire_file`, `scroll_down`, `scroll_up`,
-/// `create_file`, `search_replace`, `apply_patch`, `search_paths_by_glob`,
-/// `search_contents_by_grep`, `search_code`, `edit_notebook`.
+/// `create_file`, `search_replace`, `edit_file`, `apply_patch`,
+/// `search_paths_by_glob`, `search_contents_by_grep`, `search_code`,
+/// `edit_notebook`.
 #[must_use]
 pub fn filesystem() -> Vec<Box<dyn Tool>> {
     vec![
@@ -1319,6 +1360,7 @@ pub fn filesystem() -> Vec<Box<dyn Tool>> {
         Box::new(file_read::ScrollUpTool),
         Box::new(file_write::FileWriteTool),
         Box::new(file_edit::FileEditTool),
+        Box::new(anchor_edit::EditFileTool),
         Box::new(apply_patch::ApplyPatchTool),
         Box::new(glob_tool::GlobTool),
         Box::new(grep_tool::GrepTool),

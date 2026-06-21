@@ -283,6 +283,7 @@ fn read_preview_shows_compact_event_and_total_range() {
     );
     tool.output_profile = Some(ToolOutputProfile::FileRead {
         path: "/abs/big-file.ts".to_string(),
+        anchors: None,
         start_line: Some(1),
         end_line: Some(700),
         total_lines: Some(5_000),
@@ -315,6 +316,7 @@ fn scroll_read_lead_uses_profile_path_and_scroll_label() {
     );
     tool.output_profile = Some(ToolOutputProfile::FileRead {
         path: "/repo/Cargo.toml".to_string(),
+        anchors: None,
         start_line: Some(31),
         end_line: Some(130),
         total_lines: Some(130),
@@ -350,6 +352,7 @@ fn scroll_up_preview_shows_compact_event_without_body() {
     );
     tool.output_profile = Some(ToolOutputProfile::FileRead {
         path: "/repo/Cargo.toml".to_string(),
+        anchors: None,
         start_line: Some(1),
         end_line: Some(100),
         total_lines: Some(130),
@@ -379,6 +382,7 @@ fn file_view_full_output_shows_model_visibility_notes() {
     );
     tool.output_profile = Some(ToolOutputProfile::FileRead {
         path: "/abs/big-file.ts".to_string(),
+        anchors: None,
         start_line: Some(1),
         end_line: Some(700),
         total_lines: Some(5_000),

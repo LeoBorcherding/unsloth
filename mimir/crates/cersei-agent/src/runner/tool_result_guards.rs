@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use cersei_tools::{
-    ToolDisplayKind, ToolDisplayLabels, ToolPresentation, ToolResult, ToolRetryPolicy,
+    ToolContext, ToolDisplayKind, ToolDisplayLabels, ToolPresentation, ToolResult, ToolRetryPolicy,
 };
 
 use super::tool_state::ToolExecutionState;
@@ -10,10 +10,14 @@ const MAX_TOOL_ERRORS_PER_TOOL: u32 = 3;
 
 pub(super) fn read_before_edit_preflight(
     files_read: &std::collections::HashSet<String>,
-    working_dir: &Path,
+    tool_ctx: &ToolContext,
     tool_name: &str,
     tool_input: &serde_json::Value,
 ) -> Option<ToolResult> {
+    let working_dir = &tool_ctx.working_dir;
+    if tool_name.eq_ignore_ascii_case(cersei_tools::tool_names::EDIT_FILE) {
+        return anchored_read_before_edit_preflight(tool_ctx, tool_input);
+    }
     if !tool_name.eq_ignore_ascii_case(cersei_tools::tool_names::EDIT) {
         return None;
     }
@@ -39,6 +43,45 @@ pub(super) fn read_before_edit_preflight(
                     .with_summary(path),
             )
     })
+}
+
+fn anchored_read_before_edit_preflight(
+    tool_ctx: &ToolContext,
+    tool_input: &serde_json::Value,
+) -> Option<ToolResult> {
+    let files = tool_input
+        .get("files")
+        .and_then(serde_json::Value::as_array)?;
+    for file in files {
+        let Some(path) = file.get("path").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let resolved_path = cersei_tools::permissions::resolve_path(path, &tool_ctx.working_dir);
+        if !resolved_path.exists() {
+            continue;
+        }
+        if tool_ctx
+            .tool_runtime
+            .has_line_anchor_state(&tool_ctx.session_id, &resolved_path)
+        {
+            continue;
+        }
+        return Some(
+            ToolResult::error(format!(
+                "open {path} with include_anchors=true before using edit_file."
+            ))
+            .with_retry_policy(ToolRetryPolicy::ContractRejected)
+            .with_model_guidance(format!(
+                "Call open on `{path}` with include_anchors=true before retrying edit_file. Do not retry the same edit_file call unchanged."
+            ))
+            .with_presentation(
+                ToolPresentation::new(ToolDisplayKind::FileChange)
+                    .with_labels(ToolDisplayLabels::new().error("edit_file needs anchored read first"))
+                    .with_summary(path),
+            ),
+        );
+    }
+    None
 }
 
 pub(super) fn record_read_before_edit_observation(

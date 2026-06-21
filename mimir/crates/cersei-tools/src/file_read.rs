@@ -1,5 +1,6 @@
 //! File viewport tools.
 
+use crate::line_anchors;
 use crate::tool_primitives::fs as pfs;
 use crate::{
     FILE_SCROLL_LINES, FILE_VIEWPORT_LINES, FileViewport, PermissionLevel, Tool, ToolCategory,
@@ -58,7 +59,8 @@ impl Tool for OpenTool {
             "additionalProperties": false,
             "properties": {
                 "file_path": { "type": "string", "description": crate::path_guidance::FILE_PATH_DESCRIPTION },
-                "line_number": { "type": "integer", "description": "Optional 1-based line number for the first visible line. Defaults to 1." }
+                "line_number": { "type": "integer", "description": "Optional 1-based line number for the first visible line. Defaults to 1." },
+                "include_anchors": { "type": "boolean", "description": "When true, return Anchor§line output for use with edit_file instead of numeric line prefixes.", "default": false }
             },
             "required": ["file_path"]
         })
@@ -68,9 +70,12 @@ impl Tool for OpenTool {
         crate::explicit_contract(
             self,
             "Open a 100-line viewport into a text file.",
-            "Use open when you already have a concrete file path. It returns exactly one viewport starting at line_number or line 1 and records that viewport for scroll_down and scroll_up. Prefer workspace-relative file_path values and copy paths exactly from search results.",
-            &[r#"{"file_path":"crates/mimir-cli/src/app/mod.rs","line_number":120}"#],
-            "If the path is missing, copy an exact path from search results and retry. If you need nearby context, call scroll_down or scroll_up instead of opening a broad range.",
+            "Use open when you already have a concrete file path. It returns exactly one viewport starting at line_number or line 1 and records that viewport for scroll_down and scroll_up. Set include_anchors=true when you intend to use edit_file; anchored output uses Anchor§line and does not include numeric prefixes.",
+            &[
+                r#"{"file_path":"crates/mimir-cli/src/app/mod.rs","line_number":120}"#,
+                r#"{"file_path":"src/lib.rs","include_anchors":true}"#,
+            ],
+            "If the path is missing, copy an exact path from search results and retry. If you need nearby context, call scroll_down or scroll_up instead of opening a broad range. Before edit_file, reopen the needed range with include_anchors=true.",
         )
     }
 
@@ -79,6 +84,8 @@ impl Tool for OpenTool {
         struct Input {
             file_path: String,
             line_number: Option<usize>,
+            #[serde(default)]
+            include_anchors: bool,
         }
 
         let input: Input = match serde_json::from_value(input) {
@@ -93,6 +100,7 @@ impl Tool for OpenTool {
             ctx,
             true,
             None,
+            input.include_anchors,
         )
         .await
     }
@@ -141,7 +149,8 @@ impl Tool for OpenEntireFileTool {
             "type": "object",
             "additionalProperties": false,
             "properties": {
-                "file_path": { "type": "string", "description": crate::path_guidance::FILE_PATH_DESCRIPTION }
+                "file_path": { "type": "string", "description": crate::path_guidance::FILE_PATH_DESCRIPTION },
+                "include_anchors": { "type": "boolean", "description": "When true, return Anchor§line output for use with edit_file instead of numeric line prefixes.", "default": false }
             },
             "required": ["file_path"]
         })
@@ -151,9 +160,12 @@ impl Tool for OpenEntireFileTool {
         crate::explicit_contract(
             self,
             "Open an entire text file as an exceptional full-file read.",
-            "Use open_entire_file only when the full file is genuinely required, such as reviewing a short file or preserving exact generated output. It is costly for large files; prefer open plus scroll_down/scroll_up for normal investigation.",
-            &[r#"{"file_path":"crates/cersei-tools/src/submit_plan.rs"}"#],
-            "If output is compacted or capped, do not claim you inspected the file; use open at the exact line range you still need instead of repeating another full-file read.",
+            "Use open_entire_file only when the full file is genuinely required, such as reviewing a short file or preserving exact generated output. Set include_anchors=true only when you need every line addressable by edit_file. It is costly for large files; prefer open plus scroll_down/scroll_up for normal investigation.",
+            &[
+                r#"{"file_path":"crates/cersei-tools/src/submit_plan.rs"}"#,
+                r#"{"file_path":"src/lib.rs","include_anchors":true}"#,
+            ],
+            "If output is compacted or capped, do not claim you inspected the file; use open at the exact line range you still need. Before edit_file, reopen the affected range with include_anchors=true.",
         )
     }
 
@@ -161,6 +173,8 @@ impl Tool for OpenEntireFileTool {
         #[derive(Deserialize)]
         struct Input {
             file_path: String,
+            #[serde(default)]
+            include_anchors: bool,
         }
 
         let input: Input = match serde_json::from_value(input) {
@@ -174,6 +188,7 @@ impl Tool for OpenEntireFileTool {
             ctx,
             true,
             Some("Full-file reads are costly; prefer open plus scroll tools for normal investigation."),
+            input.include_anchors,
         )
         .await
     }
@@ -404,6 +419,7 @@ async fn scroll_file_view(ctx: &ToolContext, direction: ScrollDirection) -> Tool
         ctx,
         true,
         None,
+        viewport.include_anchors,
     )
     .await
 }
@@ -435,6 +451,7 @@ async fn open_file_view(
     ctx: &ToolContext,
     record_viewport: bool,
     model_guidance: Option<&str>,
+    include_anchors: bool,
 ) -> ToolResult {
     let path = crate::permissions::resolve_path(requested_path, &ctx.working_dir);
     if !path.exists() {
@@ -448,6 +465,19 @@ async fn open_file_view(
     }
 
     let offset = start_line.saturating_sub(1);
+    if include_anchors {
+        return open_anchored_file_view(
+            requested_path,
+            &path,
+            offset,
+            limit,
+            ctx,
+            record_viewport,
+            model_guidance,
+        )
+        .await;
+    }
+
     match pfs::read_file(&path, offset, limit).await {
         Ok(fc) => {
             let actual_start_line = (fc.lines_returned > 0)
@@ -463,12 +493,14 @@ async fn open_file_view(
                         path: fc.path.clone(),
                         start_line: viewport_start,
                         total_lines: fc.total_lines,
+                        include_anchors,
                     },
                 );
             }
             let mut result =
                 ToolResult::success(fc.content).with_output_profile(ToolOutputProfile::FileRead {
                     path: fc.path,
+                    anchors: Some(false),
                     start_line: actual_start_line,
                     end_line: actual_end_line,
                     total_lines: Some(u64::try_from(fc.total_lines).unwrap_or(u64::MAX)),
@@ -490,6 +522,88 @@ async fn open_file_view(
             &ctx.working_dir,
         )),
     }
+}
+
+async fn open_anchored_file_view(
+    requested_path: &str,
+    path: &std::path::Path,
+    offset: usize,
+    limit: usize,
+    ctx: &ToolContext,
+    record_viewport: bool,
+    model_guidance: Option<&str>,
+) -> ToolResult {
+    let raw = match tokio::fs::read_to_string(path).await {
+        Ok(raw) => raw,
+        Err(e) => {
+            return ToolResult::error(crate::path_guidance::path_io_error(
+                "Failed to open file",
+                &e,
+                "file_path",
+                requested_path,
+                path,
+                &ctx.working_dir,
+            ));
+        }
+    };
+    let split = line_anchors::split_file_text(&raw);
+    let total_lines = split.lines.len();
+    let anchors = match ctx
+        .tool_runtime
+        .reconcile_line_anchors(&ctx.session_id, path, &split.lines)
+    {
+        Ok(anchors) => anchors,
+        Err(line_anchors::AnchorStateError::MassiveFile { line_count }) => {
+            return ToolResult::error(format!(
+                "Anchored mode is unavailable for {requested_path}: file has {line_count} lines, above the {} line limit.\nRecovery: use apply_patch or a smaller exact search_replace edit instead of edit_file for this file.",
+                line_anchors::MAX_TRACKED_LINES
+            ));
+        }
+    };
+
+    let end = if limit == 0 {
+        total_lines
+    } else {
+        offset.saturating_add(limit).min(total_lines)
+    };
+    let bounded_offset = offset.min(total_lines);
+    let visible_lines = &split.lines[bounded_offset..end];
+    let visible_anchors = &anchors[bounded_offset..end];
+    let lines_returned = visible_lines.len();
+    let actual_start_line =
+        (lines_returned > 0).then(|| u64::try_from(bounded_offset + 1).unwrap_or(u64::MAX));
+    let actual_end_line = (lines_returned > 0)
+        .then(|| u64::try_from(bounded_offset + lines_returned).unwrap_or(u64::MAX));
+
+    if record_viewport {
+        let viewport_start = usize::try_from(actual_start_line.unwrap_or(1)).unwrap_or(1);
+        ctx.tool_runtime.set_file_viewport(
+            &ctx.session_id,
+            FileViewport {
+                path: path.display().to_string(),
+                start_line: viewport_start,
+                total_lines,
+                include_anchors: true,
+            },
+        );
+    }
+
+    let mut result =
+        ToolResult::success(line_anchors::format_lines(visible_lines, visible_anchors))
+            .with_output_profile(ToolOutputProfile::FileRead {
+                path: path.display().to_string(),
+                anchors: Some(true),
+                start_line: actual_start_line,
+                end_line: actual_end_line,
+                total_lines: Some(u64::try_from(total_lines).unwrap_or(u64::MAX)),
+                lines_returned: Some(u64::try_from(lines_returned).unwrap_or(u64::MAX)),
+                requested_offset: Some(u64::try_from(offset).unwrap_or(u64::MAX)),
+                requested_limit: Some(u64::try_from(limit).unwrap_or(u64::MAX)),
+            });
+    if let Some(guidance) = model_guidance {
+        result = result.with_model_guidance(guidance);
+    }
+    result
 }
 
 fn max_viewport_start(total_lines: usize) -> usize {
@@ -611,6 +725,78 @@ mod tests {
         assert!(result.content.contains("1  line 1"));
         assert!(result.content.contains("100  line 100"));
         assert!(!result.content.contains("101  line 101"));
+    }
+
+    #[tokio::test]
+    async fn anchored_open_outputs_anchor_prefixed_lines() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        std::fs::write(temp.path().join("sample.txt"), "alpha\nbeta\ngamma")
+            .expect("fixture file should be written");
+        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
+
+        let result = OpenTool
+            .execute(
+                serde_json::json!({
+                    "file_path": "sample.txt",
+                    "line_number": 2,
+                    "include_anchors": true
+                }),
+                &ctx,
+            )
+            .await;
+
+        assert!(!result.is_error);
+        assert!(!result.content.contains("2  beta"));
+        assert!(result.content.contains("§beta"));
+        assert!(result.content.contains("§gamma"));
+        assert!(matches!(
+            result.output_profile,
+            ToolOutputProfile::FileRead {
+                anchors: Some(true),
+                start_line: Some(2),
+                end_line: Some(3),
+                ..
+            }
+        ));
+    }
+
+    #[tokio::test]
+    async fn scroll_preserves_anchored_mode() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        std::fs::write(
+            temp.path().join("long.txt"),
+            (1..=700)
+                .map(|index| format!("line {index}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+        .expect("fixture file should be written");
+        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
+
+        let open = OpenTool
+            .execute(
+                serde_json::json!({
+                    "file_path": "long.txt",
+                    "include_anchors": true
+                }),
+                &ctx,
+            )
+            .await;
+        assert!(!open.is_error);
+
+        let down = ScrollDownTool.execute(serde_json::json!({}), &ctx).await;
+
+        assert!(!down.is_error);
+        assert!(!down.content.contains("301  line 301"));
+        assert!(down.content.contains("§line 301"));
+        assert!(matches!(
+            down.output_profile,
+            ToolOutputProfile::FileRead {
+                anchors: Some(true),
+                start_line: Some(301),
+                ..
+            }
+        ));
     }
 
     #[tokio::test]

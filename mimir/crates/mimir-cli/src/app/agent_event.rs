@@ -524,6 +524,7 @@ mod tests {
         let mut app = app();
         let output_profile = ToolOutputProfile::FileRead {
             path: "src/main.rs".to_string(),
+            anchors: None,
             start_line: Some(1),
             end_line: Some(2),
             total_lines: Some(10),

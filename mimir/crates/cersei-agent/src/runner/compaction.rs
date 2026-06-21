@@ -736,6 +736,7 @@ mod tests {
         let mut details = serde_json::Value::Null;
         cersei_tools::ToolOutputProfile::FileRead {
             path: path.to_string(),
+            anchors: None,
             start_line: Some(start_line),
             end_line: Some(end_line),
             total_lines: None,

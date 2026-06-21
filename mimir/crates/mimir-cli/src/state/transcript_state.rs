@@ -621,6 +621,8 @@ impl ProgressingTranscript {
             tool.finish(update);
             self.ids.complete(&update.id);
             true
+        } else if update.id.is_empty() {
+            false
         } else {
             self.ids.track(&update.id);
             let mut tool = ToolCall::from_started(ToolStartedUpdate {

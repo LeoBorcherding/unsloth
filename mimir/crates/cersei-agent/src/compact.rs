@@ -1102,6 +1102,7 @@ mod tests {
         let mut read_details = serde_json::Value::Null;
         ToolOutputProfile::FileRead {
             path: "crates/read.rs".to_string(),
+            anchors: None,
             start_line: Some(10),
             end_line: Some(20),
             total_lines: None,

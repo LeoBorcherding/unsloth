@@ -675,6 +675,7 @@ mod tests {
         let mut read_details = serde_json::Value::Null;
         ToolOutputProfile::FileRead {
             path: "crates/read.rs".to_string(),
+            anchors: None,
             start_line: Some(10),
             end_line: Some(20),
             total_lines: None,
@@ -751,6 +752,7 @@ mod tests {
         let mut read_details = serde_json::Value::Null;
         ToolOutputProfile::FileRead {
             path: "crates/read.rs".to_string(),
+            anchors: None,
             start_line: Some(1),
             end_line: Some(80),
             total_lines: None,
@@ -846,6 +848,7 @@ mod tests {
         let mut details = serde_json::Value::Null;
         ToolOutputProfile::FileRead {
             path: path.to_string(),
+            anchors: None,
             start_line: Some(start_line),
             end_line: Some(end_line),
             total_lines: None,

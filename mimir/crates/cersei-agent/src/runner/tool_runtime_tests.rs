@@ -354,7 +354,7 @@ mod tests {
 
         let edit_preflight = read_before_edit_preflight(
             &state.files_read,
-            &state.tool_ctx.working_dir,
+            &state.tool_ctx,
             cersei_tools::tool_names::EDIT,
             &json!({ "file_path": "src/lib.rs" }),
         );
@@ -384,7 +384,7 @@ mod tests {
         let state = tool_state(&agent);
         let edit_preflight = read_before_edit_preflight(
             &state.files_read,
-            &state.tool_ctx.working_dir,
+            &state.tool_ctx,
             cersei_tools::tool_names::EDIT,
             &json!({ "file_path": src.join("lib.rs").display().to_string() }),
         );
@@ -414,12 +414,79 @@ mod tests {
         let state = tool_state(&agent);
         let edit_preflight = read_before_edit_preflight(
             &state.files_read,
-            &state.tool_ctx.working_dir,
+            &state.tool_ctx,
             cersei_tools::tool_names::EDIT,
             &json!({ "file_path": "src/lib.rs" }),
         );
 
         assert!(edit_preflight.is_some());
+    }
+
+    #[test]
+    fn edit_file_guard_requires_anchored_runtime_state() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let src = temp.path().join("src");
+        std::fs::create_dir(&src).expect("src dir should be created");
+        let file = src.join("lib.rs");
+        std::fs::write(&file, "fn main() {}\n").expect("fixture should be written");
+
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .working_dir(temp.path())
+            .auto_compact(false)
+            .build_sync()
+            .expect("agent should build");
+        let state = tool_state(&agent);
+        let input = json!({
+            "files": [{
+                "path": "src/lib.rs",
+                "edits": [{
+                    "edit_type": "replace",
+                    "anchor": "Apple§fn main() {}",
+                    "end_anchor": "Apple§fn main() {}",
+                    "text": "fn changed() {}"
+                }]
+            }]
+        });
+
+        let missing = read_before_edit_preflight(
+            &state.files_read,
+            &state.tool_ctx,
+            cersei_tools::tool_names::EDIT_FILE,
+            &input,
+        )
+        .expect("missing anchored state should reject");
+
+        assert!(missing.is_error);
+        assert_eq!(
+            missing.content,
+            "open src/lib.rs with include_anchors=true before using edit_file."
+        );
+        assert!(matches!(
+            missing.retry_policy,
+            ToolRetryPolicy::ContractRejected
+        ));
+        assert!(
+            missing
+                .model_guidance
+                .as_deref()
+                .is_some_and(|guidance| guidance.contains("include_anchors=true"))
+        );
+
+        let split = cersei_tools::line_anchors::split_file_text("fn main() {}\n");
+        state
+            .tool_ctx
+            .tool_runtime
+            .reconcile_line_anchors(&state.tool_ctx.session_id, &file, &split.lines)
+            .expect("anchors should reconcile");
+        let present = read_before_edit_preflight(
+            &state.files_read,
+            &state.tool_ctx,
+            cersei_tools::tool_names::EDIT_FILE,
+            &input,
+        );
+
+        assert!(present.is_none());
     }
 
     fn prior_read_messages(tool_call_id: &str, path: &str, is_error: bool) -> Vec<Message> {

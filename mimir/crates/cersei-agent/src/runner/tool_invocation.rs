@@ -127,7 +127,7 @@ async fn run_single_tool(agent: &Agent, request: ToolRunRequest) -> ToolExecutio
 
     if let Some(result) = read_before_edit_preflight(
         &request.files_read,
-        &request.tool_ctx.working_dir,
+        &request.tool_ctx,
         &request.tool_name,
         &final_input,
     ) {

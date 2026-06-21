@@ -217,6 +217,7 @@ mod tests {
     fn full_file_read_profile(line_count: u64) -> ToolOutputProfile {
         ToolOutputProfile::FileRead {
             path: "src/lib.rs".to_string(),
+            anchors: None,
             start_line: Some(1),
             end_line: Some(line_count),
             total_lines: Some(line_count),

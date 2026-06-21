@@ -537,8 +537,10 @@ impl ToolInput {
                 .first()
                 .map(|question| question.prompt.clone())
         });
-        let tool_path_arg =
-            string_argument(arguments, "file_path").or_else(|| string_argument(arguments, "path"));
+        let file_paths = file_paths_argument(arguments);
+        let tool_path_arg = string_argument(arguments, "file_path")
+            .or_else(|| string_argument(arguments, "path"))
+            .or_else(|| single_file_path(&file_paths));
         let search_path = string_argument(arguments, "path");
         let glob = string_argument(arguments, "glob");
         let pattern = string_argument(arguments, "pattern");
@@ -549,6 +551,7 @@ impl ToolInput {
         let summary = patch
             .as_deref()
             .and_then(summarize_patch_input)
+            .or_else(|| summarize_file_paths(&file_paths))
             .or_else(|| {
                 [
                     "command",
@@ -793,10 +796,12 @@ pub(crate) fn push_thinking_part(parts: &mut Vec<TurnPart>, text: &str) {
 pub(crate) fn find_tool_mut<'a>(
     parts: &'a mut [TurnPart],
     id: &str,
-    _name: &str,
+    name: &str,
 ) -> Option<&'a mut ToolCall> {
     if id.is_empty() {
-        return None;
+        return find_tool_matching_first_mut(parts, |tool| {
+            tool.name == name && tool.status == ToolStatus::Running
+        });
     }
     find_tool_matching_mut(parts, |tool| tool.id == id)
 }
@@ -814,6 +819,23 @@ fn find_tool_matching_mut(
 ) -> Option<&mut ToolCall> {
     let index = find_tool_index_rev(parts, matches_tool)?;
     tool_at_mut(parts, index)
+}
+
+fn find_tool_matching_first_mut(
+    parts: &mut [TurnPart],
+    matches_tool: impl Fn(&ToolCall) -> bool,
+) -> Option<&mut ToolCall> {
+    let index = find_tool_index(parts, matches_tool)?;
+    tool_at_mut(parts, index)
+}
+
+fn find_tool_index(parts: &[TurnPart], matches_tool: impl Fn(&ToolCall) -> bool) -> Option<usize> {
+    parts.iter().position(|part| match part {
+        TurnPart::Tool(tool) => matches_tool(tool),
+        TurnPart::Text(_) | TurnPart::Thinking(_) | TurnPart::Bash(_) | TurnPart::Compaction(_) => {
+            false
+        }
+    })
 }
 
 fn find_tool_index_rev(
@@ -953,6 +975,33 @@ fn clean_patch_path(path: &str) -> &str {
         .unwrap_or(path)
 }
 
+fn file_paths_argument(arguments: &Value) -> Vec<String> {
+    arguments
+        .get("files")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|file| file.get("path").and_then(Value::as_str))
+        .filter(|path| !path.is_empty())
+        .map(ToOwned::to_owned)
+        .collect()
+}
+
+fn single_file_path(paths: &[String]) -> Option<String> {
+    match paths {
+        [path] => Some(path.clone()),
+        [] | [_, ..] => None,
+    }
+}
+
+fn summarize_file_paths(paths: &[String]) -> Option<String> {
+    match paths {
+        [] => None,
+        [path] => Some(path.clone()),
+        paths => Some(format!("{} files", paths.len())),
+    }
+}
+
 fn string_argument(arguments: &Value, key: &str) -> Option<String> {
     arguments
         .get(key)
@@ -1049,6 +1098,37 @@ mod tests {
             .expect("status input should be parsed");
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].step, "Inspect Python package");
+    }
+
+    #[test]
+    fn tool_input_summarizes_files_array_paths() {
+        let input = ToolInput::from_arguments(&serde_json::json!({
+            "files": [{
+                "path": "sample.txt",
+                "edits": [{
+                    "edit_type": "replace",
+                    "anchor": "Anchor§old",
+                    "end_anchor": "Anchor§old",
+                    "text": "new"
+                }]
+            }]
+        }));
+
+        assert_eq!(input.summary, "sample.txt");
+        assert_eq!(input.path.as_deref(), Some("sample.txt"));
+    }
+
+    #[test]
+    fn tool_input_summarizes_multiple_files_array_paths() {
+        let input = ToolInput::from_arguments(&serde_json::json!({
+            "files": [
+                {"path": "a.txt", "edits": []},
+                {"path": "b.txt", "edits": []}
+            ]
+        }));
+
+        assert_eq!(input.summary, "2 files");
+        assert!(input.path.is_none());
     }
 
     #[test]
