@@ -216,7 +216,7 @@ impl AutoDream {
             3. **Consolidate**: Merge new signal into existing files, convert relative dates to absolute\n\
             4. **Prune**: Keep MEMORY.md under 200 lines / 25KB, remove contradicted facts\n\n\
             Use open and other read-only discovery tools for inspection.\n\
-            Write changes to memory files using create_file, search_replace, or apply_patch.",
+            Write changes to memory files using create_file, edit_file, or replace_symbol.",
             self.memory_dir.display()
         )
     }

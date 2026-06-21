@@ -9,40 +9,15 @@ use super::tool_state::ToolExecutionState;
 const MAX_TOOL_ERRORS_PER_TOOL: u32 = 3;
 
 pub(super) fn read_before_edit_preflight(
-    files_read: &std::collections::HashSet<String>,
+    _files_read: &std::collections::HashSet<String>,
     tool_ctx: &ToolContext,
     tool_name: &str,
     tool_input: &serde_json::Value,
 ) -> Option<ToolResult> {
-    let working_dir = &tool_ctx.working_dir;
     if tool_name.eq_ignore_ascii_case(cersei_tools::tool_names::EDIT_FILE) {
         return anchored_read_before_edit_preflight(tool_ctx, tool_input);
     }
-    if !tool_name.eq_ignore_ascii_case(cersei_tools::tool_names::EDIT) {
-        return None;
-    }
-
-    let path = tool_input
-        .get("file_path")
-        .and_then(serde_json::Value::as_str)?;
-    let path_key = tool_path_key(path, working_dir);
-    if files_read.contains(&path_key) {
-        return None;
-    }
-
-    let resolved_path = cersei_tools::permissions::resolve_path(path, working_dir);
-    resolved_path.exists().then(|| {
-        ToolResult::error(format!("open {path} before editing it."))
-            .with_retry_policy(ToolRetryPolicy::ContractRejected)
-            .with_model_guidance(format!(
-                "Call open on `{path}` before retrying search_replace. Do not retry the same search_replace call unchanged."
-            ))
-            .with_presentation(
-                ToolPresentation::new(ToolDisplayKind::FileChange)
-                    .with_labels(ToolDisplayLabels::new().error("search_replace needs a read first"))
-                    .with_summary(path),
-            )
-    })
+    None
 }
 
 fn anchored_read_before_edit_preflight(

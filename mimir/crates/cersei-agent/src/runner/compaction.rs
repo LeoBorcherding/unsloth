@@ -1140,9 +1140,15 @@ mod tests {
                         provider_data: serde_json::Value::Null,
                     },
                     cersei_types::ContentBlock::ToolCall {
-                        id: "old_patch".to_string(),
-                        name: "apply_patch".to_string(),
-                        arguments: serde_json::json!({ "patch": "*** Begin Patch" }),
+                        id: "old_replace".to_string(),
+                        name: cersei_tools::tool_names::REPLACE_SYMBOL.to_string(),
+                        arguments: serde_json::json!({
+                            "replacements": [{
+                                "path": "crates/write.rs",
+                                "symbol": "write",
+                                "text": "fn write() {}\n"
+                            }]
+                        }),
                         provider_data: serde_json::Value::Null,
                     },
                 ]),
@@ -1154,9 +1160,9 @@ mod tests {
                     file_read_details("crates/read.rs", 10, 20),
                 ),
                 Message::tool_result_with_details(
-                    "old_patch",
-                    "apply_patch",
-                    cersei_types::ToolResultContent::Text("patched".to_string()),
+                    "old_replace",
+                    cersei_tools::tool_names::REPLACE_SYMBOL,
+                    cersei_types::ToolResultContent::Text("replaced".to_string()),
                     false,
                     file_change_details("crates/write.rs"),
                 ),

@@ -41,7 +41,8 @@ pub const BUNDLED_SKILLS: &[BundledSkill] = &[
         allowed_tools: Some(&[
             "open",
             "create_file",
-            "search_replace",
+            "edit_file",
+            "replace_symbol",
             "search_paths_by_glob",
         ]),
         user_invocable: true,

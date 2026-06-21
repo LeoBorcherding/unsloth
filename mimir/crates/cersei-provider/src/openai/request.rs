@@ -214,12 +214,14 @@ mod tests {
         let mut request = CompletionRequest::new("local");
         request.messages.push(Message::tool_result_with_details(
             "tool-1",
-            "search_replace",
-            cersei_types::ToolResultContent::Text("open src/lib.rs before editing it.".to_string()),
+            "edit_file",
+            cersei_types::ToolResultContent::Text(
+                "open src/lib.rs with include_anchors=true before using edit_file.".to_string(),
+            ),
             true,
             serde_json::json!({
                 cersei_types::TOOL_RESULT_MODEL_GUIDANCE_KEY:
-                    "Call open on `src/lib.rs` before retrying search_replace.",
+                    "Call open on `src/lib.rs` with include_anchors=true before retrying edit_file.",
             }),
         ));
 
@@ -227,15 +229,15 @@ mod tests {
 
         assert_eq!(
             body["messages"][0]["content"],
-            "open src/lib.rs before editing it.\n\nCall open on `src/lib.rs` before retrying search_replace."
+            "open src/lib.rs with include_anchors=true before using edit_file.\n\nCall open on `src/lib.rs` with include_anchors=true before retrying edit_file."
         );
         assert_eq!(
             request.messages[0].display_text(),
-            "open src/lib.rs before editing it."
+            "open src/lib.rs with include_anchors=true before using edit_file."
         );
         assert_eq!(
             request.messages[0].model_text(),
-            "open src/lib.rs before editing it.\n\nCall open on `src/lib.rs` before retrying search_replace."
+            "open src/lib.rs with include_anchors=true before using edit_file.\n\nCall open on `src/lib.rs` with include_anchors=true before retrying edit_file."
         );
     }
 

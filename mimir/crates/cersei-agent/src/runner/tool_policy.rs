@@ -180,19 +180,23 @@ mod tests {
     #[test]
     fn permission_request_includes_tool_preview() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
-        std::fs::write(temp.path().join("sample.txt"), "old\n").expect("fixture should be written");
+        std::fs::write(temp.path().join("sample.rs"), "fn sample() -> i32 { 1 }\n")
+            .expect("fixture should be written");
         let mut ctx = plan_mode_ctx();
         ctx.working_dir = temp.path().to_path_buf();
-        let tool = cersei_tools::file_edit::FileEditTool;
+        let tool = cersei_tools::replace_symbol::ReplaceSymbolTool;
 
         let request = permission_request(
             "edit-1",
             &tool,
-            cersei_tools::tool_names::EDIT,
+            cersei_tools::tool_names::REPLACE_SYMBOL,
             serde_json::json!({
-                "file_path": "sample.txt",
-                "old_string": "old",
-                "new_string": "new"
+                "replacements": [{
+                    "path": "sample.rs",
+                    "symbol": "sample",
+                    "type": "function",
+                    "text": "fn sample() -> i32 { 2 }\n"
+                }]
             }),
             &ctx,
         );

@@ -303,7 +303,7 @@ fn dedicated_tool_denial(command: &str) -> Option<String> {
     let analysis = analyze_command(trimmed);
     if !analysis.write_paths.is_empty() {
         return Some(
-            "bash is not for file writes. Use create_file, search_replace, or apply_patch."
+            "bash is not for file writes. Use create_file, edit_file, or replace_symbol."
                 .to_string(),
         );
     }
@@ -322,7 +322,7 @@ fn dedicated_tool_denial(command: &str) -> Option<String> {
         }
         if writes_file(invocation) {
             return Some(
-                "bash is not for file writes. Use create_file, search_replace, or apply_patch."
+                "bash is not for file writes. Use create_file, edit_file, or replace_symbol."
                     .to_string(),
             );
         }

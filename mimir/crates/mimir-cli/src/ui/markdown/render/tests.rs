@@ -146,23 +146,23 @@ fn adjacent_paragraph_lines_do_not_get_extra_spacing() {
 
 #[test]
 fn ordered_list_markers_are_preserved() {
-    let lines = render_markdown("1. Edit\n2. ApplyPatch", 80);
+    let lines = render_markdown("1. EditFile\n2. ReplaceSymbol", 80);
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
-    assert_eq!(rendered, ["1. Edit", "2. ApplyPatch"]);
+    assert_eq!(rendered, ["1. EditFile", "2. ReplaceSymbol"]);
 }
 
 #[test]
 fn ordered_list_items_remain_tight() {
-    let lines = render_markdown("1. Edit Tool\n2. ApplyPatch Tool", 80);
+    let lines = render_markdown("1. Edit File\n2. Replace Symbol", 80);
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
     assert!(
         !rendered
             .windows(2)
-            .any(|pair| pair == ["", "2. ApplyPatch Tool"])
+            .any(|pair| pair == ["", "2. Replace Symbol"])
     );
-    assert_eq!(rendered, ["1. Edit Tool", "2. ApplyPatch Tool"]);
+    assert_eq!(rendered, ["1. Edit File", "2. Replace Symbol"]);
 }
 
 #[test]

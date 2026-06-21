@@ -1,6 +1,6 @@
 //! Async file operation primitives.
 //!
-//! Read, write, edit, diff, and patch files. All async via tokio::fs.
+//! Read, write, and diff files. All async via tokio::fs.
 
 use super::diff;
 use std::fmt::Write as _;
@@ -26,47 +26,6 @@ pub struct FileMetadata {
     pub is_symlink: bool,
     pub modified: Option<u64>,
     pub readonly: bool,
-}
-
-/// Result of an edit operation.
-#[derive(Debug, Clone)]
-pub struct EditResult {
-    pub replacements_made: usize,
-}
-
-/// Edit errors.
-#[derive(Debug)]
-pub enum EditError {
-    Io(std::io::Error),
-    /// The old text was not found in the file.
-    NotFound,
-    /// The old text appears multiple times and replace_all is false.
-    AmbiguousMatch {
-        count: usize,
-    },
-}
-
-impl std::fmt::Display for EditError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Io(e) => write!(f, "I/O error: {e}"),
-            Self::NotFound => write!(f, "old text not found in file"),
-            Self::AmbiguousMatch { count } => {
-                write!(
-                    f,
-                    "old text found {count} times (use replace_all=true to replace all)"
-                )
-            }
-        }
-    }
-}
-
-impl std::error::Error for EditError {}
-
-impl From<std::io::Error> for EditError {
-    fn from(e: std::io::Error) -> Self {
-        Self::Io(e)
-    }
 }
 
 /// Read a file with optional line offset and limit.
@@ -113,40 +72,6 @@ pub async fn write_file(path: &Path, content: &str) -> Result<(), std::io::Error
     tokio::fs::write(path, content).await
 }
 
-/// String replacement in a file.
-///
-/// If `replace_all` is false and the old text appears more than once,
-/// returns `EditError::AmbiguousMatch`. If old text is not found,
-/// returns `EditError::NotFound`.
-pub async fn edit_file(
-    path: &Path,
-    old_text: &str,
-    new_text: &str,
-    replace_all: bool,
-) -> Result<EditResult, EditError> {
-    let content = tokio::fs::read_to_string(path).await?;
-
-    let count = content.matches(old_text).count();
-    if count == 0 {
-        return Err(EditError::NotFound);
-    }
-    if count > 1 && !replace_all {
-        return Err(EditError::AmbiguousMatch { count });
-    }
-
-    let new_content = if replace_all {
-        content.replace(old_text, new_text)
-    } else {
-        content.replacen(old_text, new_text, 1)
-    };
-
-    tokio::fs::write(path, &new_content).await?;
-
-    Ok(EditResult {
-        replacements_made: if replace_all { count } else { 1 },
-    })
-}
-
 /// Produce a unified diff between the file's current content and proposed new content.
 pub async fn diff_file(
     path: &Path,
@@ -156,37 +81,6 @@ pub async fn diff_file(
     let old_content = tokio::fs::read_to_string(path).await?;
     Ok(diff::unified_diff(&old_content, new_content, context_lines))
 }
-
-/// Apply a unified diff patch to a file.
-pub async fn patch_file(path: &Path, patch_text: &str) -> Result<(), PatchFileError> {
-    let original = tokio::fs::read_to_string(path)
-        .await
-        .map_err(PatchFileError::Io)?;
-    let patched =
-        diff::apply_patch(&original, patch_text).map_err(|e| PatchFileError::Patch(e.message))?;
-    tokio::fs::write(path, &patched)
-        .await
-        .map_err(PatchFileError::Io)?;
-    Ok(())
-}
-
-/// Errors from patch_file.
-#[derive(Debug)]
-pub enum PatchFileError {
-    Io(std::io::Error),
-    Patch(String),
-}
-
-impl std::fmt::Display for PatchFileError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Io(e) => write!(f, "I/O error: {e}"),
-            Self::Patch(msg) => write!(f, "patch failed: {msg}"),
-        }
-    }
-}
-
-impl std::error::Error for PatchFileError {}
 
 /// Check if a file exists.
 pub async fn file_exists(path: &Path) -> bool {
@@ -265,46 +159,6 @@ mod tests {
         let fc = read_file(&path, 8, 3).await.unwrap();
 
         assert_eq!(fc.content, "9  line9\n10  line10\n11  line11\n");
-    }
-
-    #[tokio::test]
-    async fn test_edit_single() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("test.txt");
-        write_file(&path, "hello world").await.unwrap();
-
-        let result = edit_file(&path, "world", "earth", false).await.unwrap();
-        assert_eq!(result.replacements_made, 1);
-
-        let content = tokio::fs::read_to_string(&path).await.unwrap();
-        assert_eq!(content, "hello earth");
-    }
-
-    #[tokio::test]
-    async fn test_edit_not_found() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("test.txt");
-        write_file(&path, "hello").await.unwrap();
-
-        let result = edit_file(&path, "xyz", "abc", false).await;
-        assert!(matches!(result, Err(EditError::NotFound)));
-    }
-
-    #[tokio::test]
-    async fn test_edit_ambiguous() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("test.txt");
-        write_file(&path, "aaa bbb aaa").await.unwrap();
-
-        let result = edit_file(&path, "aaa", "ccc", false).await;
-        assert!(matches!(
-            result,
-            Err(EditError::AmbiguousMatch { count: 2 })
-        ));
-
-        // replace_all works
-        let result = edit_file(&path, "aaa", "ccc", true).await.unwrap();
-        assert_eq!(result.replacements_made, 2);
     }
 
     #[tokio::test]

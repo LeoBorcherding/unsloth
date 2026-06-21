@@ -452,7 +452,7 @@ mod tests {
             session_id: "session-1".into(),
             permission_scope_id: "scope-1".into(),
             working_dir: std::env::current_dir().unwrap_or_default(),
-            tool_name: "Write".into(),
+            tool_name: crate::tool_names::WRITE.into(),
             tool_category: ToolCategory::FileSystem,
             permission_level: PermissionLevel::Write,
             tool_input: serde_json::json!({ "file_path": "src/main.rs" }),
@@ -473,7 +473,7 @@ mod tests {
     async fn path_glob_matches_absolute_and_relative_candidates() {
         let abs = std::env::current_dir().unwrap().join("src/main.rs");
         let policy = RuleBased::new(vec![PermissionRule {
-            tool_name: Some("Write".into()),
+            tool_name: Some(crate::tool_names::WRITE.into()),
             tool_category: None,
             path_pattern: Some("src/*.rs".into()),
             action: PermissionAction::Allow,
@@ -492,7 +492,7 @@ mod tests {
     #[tokio::test]
     async fn path_glob_requires_every_path_target_to_match() {
         let policy = RuleBased::new(vec![PermissionRule {
-            tool_name: Some("ApplyPatch".into()),
+            tool_name: Some(crate::tool_names::WRITE.into()),
             tool_category: None,
             path_pattern: Some("src/**".into()),
             action: PermissionAction::Allow,

@@ -290,12 +290,12 @@ fn tool_contract_block(tools: &[ToolContract]) -> String {
         .iter()
         .any(|tool| tool.name == cersei_tools::tool_names::WRITE);
     let has_edit = tools.iter().any(|tool| {
-        tool.name == cersei_tools::tool_names::EDIT
-            || tool.name == cersei_tools::tool_names::APPLY_PATCH
+        tool.name == cersei_tools::tool_names::EDIT_FILE
+            || tool.name == cersei_tools::tool_names::REPLACE_SYMBOL
     });
     if has_create && has_edit {
         text.push_str(
-            "\n- create_file is only for new files; use search_replace or apply_patch for existing files.",
+            "\n- create_file is only for new files; use edit_file for anchored edits or replace_symbol for whole-symbol replacements in existing files.",
         );
     }
     if tools

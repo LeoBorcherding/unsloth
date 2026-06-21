@@ -1,10 +1,8 @@
 //! Text diffing primitives using the `similar` crate.
 //!
-//! Pure functions — no I/O, no async. Produces unified diffs,
-//! structured line diffs, and can apply patches.
+//! Pure functions: no I/O and no async.
 
 use similar::{ChangeTag as SimilarTag, TextDiff};
-use std::fmt;
 
 /// Type of change for a diff line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,20 +20,6 @@ pub struct DiffLine {
     pub line_number_new: Option<usize>,
     pub content: String,
 }
-
-/// Error when applying a patch fails.
-#[derive(Debug)]
-pub struct PatchError {
-    pub message: String,
-}
-
-impl fmt::Display for PatchError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "patch error: {}", self.message)
-    }
-}
-
-impl std::error::Error for PatchError {}
 
 impl DiffLine {
     /// Returns the old-side line number as `u64`.
@@ -116,83 +100,6 @@ fn diff_line_from_change(change: similar::Change<&str>) -> DiffLine {
     }
 }
 
-/// Apply a unified diff patch to the original text.
-///
-/// Returns the patched text, or an error if the patch doesn't apply cleanly.
-/// This is a simple line-based patch applicator — it handles standard unified
-/// diff format with `@@` hunk headers and `+`/`-`/` ` line prefixes.
-pub fn apply_patch(original: &str, patch: &str) -> Result<String, PatchError> {
-    let original_lines: Vec<&str> = original.lines().collect();
-    let mut result_lines: Vec<String> = Vec::new();
-    let mut orig_idx: usize = 0;
-
-    let patch_lines: Vec<&str> = patch.lines().collect();
-    let mut patch_idx: usize = 0;
-
-    // Skip header lines (---, +++, etc.)
-    while patch_idx < patch_lines.len() {
-        let line = patch_lines[patch_idx];
-        if line.starts_with("@@") {
-            break;
-        }
-        patch_idx += 1;
-    }
-
-    while patch_idx < patch_lines.len() {
-        let line = patch_lines[patch_idx];
-
-        if line.starts_with("@@") {
-            // Parse hunk header: @@ -old_start,old_count +new_start,new_count @@
-            let parts: Vec<&str> = line.split_whitespace().collect();
-            if parts.len() < 3 {
-                return Err(PatchError {
-                    message: format!("malformed hunk header: {}", line),
-                });
-            }
-
-            let old_part = parts[1].trim_start_matches('-');
-            let old_start: usize = old_part
-                .split(',')
-                .next()
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(1);
-
-            // Copy unchanged lines before this hunk
-            while orig_idx + 1 < old_start && orig_idx < original_lines.len() {
-                result_lines.push(original_lines[orig_idx].to_string());
-                orig_idx += 1;
-            }
-
-            patch_idx += 1;
-            continue;
-        }
-
-        if line.starts_with('-') {
-            // Remove line — skip it in original
-            orig_idx += 1;
-        } else if let Some(stripped) = line.strip_prefix('+') {
-            // Add line
-            result_lines.push(stripped.to_string());
-        } else if line.starts_with(' ') || line.is_empty() {
-            // Context line — copy from original
-            if orig_idx < original_lines.len() {
-                result_lines.push(original_lines[orig_idx].to_string());
-                orig_idx += 1;
-            }
-        }
-
-        patch_idx += 1;
-    }
-
-    // Copy remaining original lines after last hunk
-    while orig_idx < original_lines.len() {
-        result_lines.push(original_lines[orig_idx].to_string());
-        orig_idx += 1;
-    }
-
-    Ok(result_lines.join("\n"))
-}
-
 // ─── Tests ─────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
@@ -238,16 +145,6 @@ mod tests {
     fn test_line_diff_empty() {
         let lines = line_diff("", "");
         assert!(lines.is_empty());
-    }
-
-    #[test]
-    fn test_apply_patch_basic() {
-        let old = "hello\nworld\nfoo\n";
-        let new = "hello\nearth\nfoo\n";
-        let patch = unified_diff(old, new, 3);
-        let result = apply_patch(old, &patch).unwrap();
-        assert!(result.contains("earth"));
-        assert!(!result.contains("world"));
     }
 
     #[test]

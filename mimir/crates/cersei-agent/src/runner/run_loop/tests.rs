@@ -1193,7 +1193,8 @@ async fn plan_mode_request_exposes_only_planning_and_read_tools() {
         .provider(provider)
         .tool(cersei_tools::file_read::OpenTool)
         .tool(cersei_tools::file_write::FileWriteTool)
-        .tool(cersei_tools::file_edit::FileEditTool)
+        .tool(cersei_tools::anchor_edit::EditFileTool)
+        .tool(cersei_tools::replace_symbol::ReplaceSymbolTool)
         .tool(cersei_tools::bash::BashTool)
         .tool(cersei_tools::powershell::PowerShellTool)
         .tool(cersei_tools::status_update::StatusUpdateTool)
@@ -1222,7 +1223,8 @@ async fn plan_mode_request_exposes_only_planning_and_read_tools() {
         .collect();
     assert!(default_tools.contains(&cersei_tools::tool_names::OPEN));
     assert!(default_tools.contains(&cersei_tools::tool_names::WRITE));
-    assert!(default_tools.contains(&cersei_tools::tool_names::EDIT));
+    assert!(default_tools.contains(&cersei_tools::tool_names::EDIT_FILE));
+    assert!(default_tools.contains(&cersei_tools::tool_names::REPLACE_SYMBOL));
     assert!(default_tools.contains(&cersei_tools::tool_names::BASH));
     assert_eq!(
         default_tools.contains(&cersei_tools::tool_names::POWERSHELL),
@@ -1242,7 +1244,8 @@ async fn plan_mode_request_exposes_only_planning_and_read_tools() {
     assert!(!plan_tools.contains(&cersei_tools::tool_names::BASH));
     assert!(!plan_tools.contains(&cersei_tools::tool_names::POWERSHELL));
     assert!(!plan_tools.contains(&cersei_tools::tool_names::WRITE));
-    assert!(!plan_tools.contains(&cersei_tools::tool_names::EDIT));
+    assert!(!plan_tools.contains(&cersei_tools::tool_names::EDIT_FILE));
+    assert!(!plan_tools.contains(&cersei_tools::tool_names::REPLACE_SYMBOL));
 }
 
 #[tokio::test]

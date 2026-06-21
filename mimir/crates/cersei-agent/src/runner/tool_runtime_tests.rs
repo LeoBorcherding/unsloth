@@ -8,9 +8,7 @@ use super::{
     tool_invocation::{ToolBatchMetadata, run_tools_parallel},
     tool_plan_events::plan_event_after_tool_end,
     tool_policy::ToolInvocationOrigin,
-    tool_result_guards::{
-        annotate_tool_error_counts, read_before_edit_preflight, record_read_before_edit_observation,
-    },
+    tool_result_guards::{annotate_tool_error_counts, read_before_edit_preflight},
     tool_state::ToolExecutionState,
 };
 
@@ -20,7 +18,7 @@ mod tests {
     use cersei_hooks::{Hook, HookAction, HookContext, HookEvent};
     use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
     use cersei_tools::{PermissionLevel, Tool, ToolContext, ToolResult, ToolRetryPolicy};
-    use cersei_types::{ContentBlock, Message, PlanProposal};
+    use cersei_types::PlanProposal;
     use serde_json::json;
     use std::sync::{
         Arc,
@@ -329,100 +327,6 @@ mod tests {
     }
 
     #[test]
-    fn read_before_edit_guard_matches_absolute_and_relative_paths() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        let src = temp.path().join("src");
-        std::fs::create_dir(&src).expect("src dir should be created");
-        let file = src.join("lib.rs");
-        std::fs::write(&file, "fn main() {}\n").expect("fixture should be written");
-
-        let agent = Agent::builder()
-            .provider(NoopProvider)
-            .working_dir(temp.path())
-            .auto_compact(false)
-            .build_sync()
-            .expect("agent should build");
-        let mut state = tool_state(&agent);
-
-        let read_result = ToolResult::success("file contents");
-        record_read_before_edit_observation(
-            &mut state,
-            cersei_tools::tool_names::OPEN,
-            &json!({ "file_path": file.display().to_string() }),
-            &read_result,
-        );
-
-        let edit_preflight = read_before_edit_preflight(
-            &state.files_read,
-            &state.tool_ctx,
-            cersei_tools::tool_names::EDIT,
-            &json!({ "file_path": "src/lib.rs" }),
-        );
-
-        assert!(edit_preflight.is_none());
-    }
-
-    #[test]
-    fn read_before_edit_guard_uses_successful_read_from_history() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        let src = temp.path().join("src");
-        std::fs::create_dir(&src).expect("src dir should be created");
-        std::fs::write(src.join("lib.rs"), "fn main() {}\n").expect("fixture should be written");
-
-        let agent = Agent::builder()
-            .provider(NoopProvider)
-            .working_dir(temp.path())
-            .auto_compact(false)
-            .build_sync()
-            .expect("agent should build");
-        agent
-            .conversation
-            .messages
-            .lock()
-            .extend(prior_read_messages("read-1", "src/lib.rs", false));
-
-        let state = tool_state(&agent);
-        let edit_preflight = read_before_edit_preflight(
-            &state.files_read,
-            &state.tool_ctx,
-            cersei_tools::tool_names::EDIT,
-            &json!({ "file_path": src.join("lib.rs").display().to_string() }),
-        );
-
-        assert!(edit_preflight.is_none());
-    }
-
-    #[test]
-    fn read_before_edit_guard_ignores_failed_read_from_history() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        let src = temp.path().join("src");
-        std::fs::create_dir(&src).expect("src dir should be created");
-        std::fs::write(src.join("lib.rs"), "fn main() {}\n").expect("fixture should be written");
-
-        let agent = Agent::builder()
-            .provider(NoopProvider)
-            .working_dir(temp.path())
-            .auto_compact(false)
-            .build_sync()
-            .expect("agent should build");
-        agent
-            .conversation
-            .messages
-            .lock()
-            .extend(prior_read_messages("read-1", "src/lib.rs", true));
-
-        let state = tool_state(&agent);
-        let edit_preflight = read_before_edit_preflight(
-            &state.files_read,
-            &state.tool_ctx,
-            cersei_tools::tool_names::EDIT,
-            &json!({ "file_path": "src/lib.rs" }),
-        );
-
-        assert!(edit_preflight.is_some());
-    }
-
-    #[test]
     fn edit_file_guard_requires_anchored_runtime_state() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         let src = temp.path().join("src");
@@ -489,48 +393,33 @@ mod tests {
         assert!(present.is_none());
     }
 
-    fn prior_read_messages(tool_call_id: &str, path: &str, is_error: bool) -> Vec<Message> {
-        vec![
-            Message::assistant_blocks(vec![ContentBlock::ToolCall {
-                id: tool_call_id.to_string(),
-                name: cersei_tools::tool_names::OPEN.to_string(),
-                arguments: json!({ "file_path": path }),
-                provider_data: serde_json::Value::Null,
-            }]),
-            Message::tool_result(
-                tool_call_id,
-                cersei_tools::tool_names::OPEN,
-                "file contents",
-                is_error,
+    #[tokio::test]
+    async fn legacy_edit_tool_calls_are_unknown() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let src = temp.path().join("src");
+        std::fs::create_dir(&src).expect("src dir should be created");
+        let file = src.join("lib.rs");
+        std::fs::write(&file, "fn main() {}\n").expect("fixture should be written");
+
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .working_dir(temp.path())
+            .auto_compact(false)
+            .build_sync()
+            .expect("agent should build");
+        let state = tool_state(&agent);
+        let blocks = vec![
+            (
+                "tool-1".to_string(),
+                ["search", "replace"].join("_"),
+                json!({ "file_path": "src/lib.rs" }),
             ),
-        ]
-    }
-
-    #[tokio::test]
-    async fn unread_edit_guard_rejects_before_file_mutation() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        let src = temp.path().join("src");
-        std::fs::create_dir(&src).expect("src dir should be created");
-        let file = src.join("lib.rs");
-        std::fs::write(&file, "fn main() {}\n").expect("fixture should be written");
-
-        let agent = Agent::builder()
-            .provider(NoopProvider)
-            .tool(cersei_tools::file_edit::FileEditTool)
-            .working_dir(temp.path())
-            .auto_compact(false)
-            .build_sync()
-            .expect("agent should build");
-        let state = tool_state(&agent);
-        let blocks = vec![(
-            "tool-1".to_string(),
-            cersei_tools::tool_names::EDIT.to_string(),
-            json!({
-                "file_path": "src/lib.rs",
-                "old_string": "fn main() {}",
-                "new_string": "fn changed() {}",
-            }),
-        )];
+            (
+                "tool-2".to_string(),
+                ["apply", "patch"].join("_"),
+                json!({ "patch": "*** Begin Patch" }),
+            ),
+        ];
 
         let results = run_tools_parallel(
             &agent,
@@ -540,90 +429,15 @@ mod tests {
         )
         .await;
 
-        assert_eq!(results.len(), 1);
-        assert!(results[0].3.is_error);
-        assert_eq!(results[0].3.content, "open src/lib.rs before editing it.");
-        assert_eq!(
-            results[0]
-                .3
-                .presentation
-                .as_ref()
-                .and_then(|presentation| { presentation.labels.error.as_deref() }),
-            Some("search_replace needs a read first")
-        );
-        assert!(
-            results[0]
-                .3
-                .model_guidance
-                .as_deref()
-                .is_some_and(|guidance| guidance.contains("Call open on `src/lib.rs`"))
-        );
-        assert!(matches!(
-            results[0].3.retry_policy,
-            ToolRetryPolicy::ContractRejected
-        ));
-        assert_eq!(
-            std::fs::read_to_string(&file).expect("fixture should still be readable"),
-            "fn main() {}\n"
-        );
-    }
-
-    #[tokio::test]
-    async fn unread_edit_guard_rechecks_hook_modified_input() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        let src = temp.path().join("src");
-        std::fs::create_dir(&src).expect("src dir should be created");
-        let file = src.join("lib.rs");
-        std::fs::write(&file, "fn main() {}\n").expect("fixture should be written");
-
-        let calls = Arc::new(AtomicUsize::new(0));
-        let modified_input = json!({
-            "file_path": "src/lib.rs",
-            "old_string": "fn main() {}",
-            "new_string": "fn changed() {}",
-        });
-        let agent = Agent::builder()
-            .provider(NoopProvider)
-            .tool(cersei_tools::file_edit::FileEditTool)
-            .hook(CountingHook {
-                calls: Arc::clone(&calls),
-                action: HookAction::ModifyInput(modified_input.clone()),
-            })
-            .working_dir(temp.path())
-            .auto_compact(false)
-            .build_sync()
-            .expect("agent should build");
-        let state = tool_state(&agent);
-        let blocks = vec![(
-            "tool-1".to_string(),
-            cersei_tools::tool_names::EDIT.to_string(),
-            json!({
-                "file_path": "missing.rs",
-                "old_string": "missing",
-                "new_string": "still missing",
-            }),
-        )];
-
-        let results = run_tools_parallel(
-            &agent,
-            &state.tool_ctx,
-            &blocks,
-            tool_batch_metadata(&state, ToolInvocationOrigin::Model),
-        )
-        .await;
-
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-        assert_eq!(results.len(), 1);
-        assert_eq!(results[0].2, modified_input);
-        assert!(results[0].3.is_error);
-        assert_eq!(results[0].3.content, "open src/lib.rs before editing it.");
-        assert!(
-            results[0]
-                .3
-                .model_guidance
-                .as_deref()
-                .is_some_and(|guidance| guidance.contains("Call open on `src/lib.rs`"))
-        );
+        assert_eq!(results.len(), 2);
+        for (_, tool_name, _, result, _) in &results {
+            assert!(result.is_error);
+            assert_eq!(result.content, format!("Unknown tool: {tool_name}"));
+            assert!(matches!(
+                result.retry_policy,
+                ToolRetryPolicy::ContractRejected
+            ));
+        }
         assert_eq!(
             std::fs::read_to_string(&file).expect("fixture should still be readable"),
             "fn main() {}\n"

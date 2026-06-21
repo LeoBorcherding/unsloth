@@ -6,7 +6,7 @@
 //! Tests:
 //! 1. open                     — open a file viewport
 //! 2. create_file              — write a temp file
-//! 3. search_replace           — string replacement in a file
+//! 3. replace_symbol           — whole-symbol source replacement
 //! 4. search_paths_by_glob     — find *.rs files
 //! 5. search_contents_by_grep  — search for a pattern
 //! 6. bash                     — execute a shell command
@@ -88,6 +88,7 @@ async fn main() -> anyhow::Result<()> {
 
     // Create a test file for read/edit benchmarks
     let test_file = tmp.path().join("test_file.txt");
+    let symbol_file = tmp.path().join("symbol_file.rs");
     let test_content =
         "Hello, world!\nThis is a test file.\nLine three.\nLine four.\nLine five.\n".repeat(100);
     std::fs::write(&test_file, &test_content)?;
@@ -165,20 +166,25 @@ async fn main() -> anyhow::Result<()> {
     r.print();
     results.push(r);
 
-    // ── 3. search_replace ────────────────────────────────────────────────
-    // Re-create the file each iteration since edit modifies it
-    let edit_tool = find_tool(cersei::tools::tool_names::EDIT);
+    // ── 3. replace_symbol ────────────────────────────────────────────────
+    // Re-create the file each iteration since replacement modifies it.
+    let edit_tool = find_tool(cersei::tools::tool_names::REPLACE_SYMBOL);
     {
         let mut total = Duration::ZERO;
         let mut min = Duration::MAX;
         let mut max = Duration::ZERO;
         for _ in 0..ITERATIONS {
-            // Reset file
-            std::fs::write(&test_file, &test_content)?;
+            std::fs::write(
+                &symbol_file,
+                "fn greeting() -> &'static str {\n    \"old\"\n}\n",
+            )?;
             let input = serde_json::json!({
-                "file_path": test_file.display().to_string(),
-                "old_string": "Hello, world!",
-                "new_string": "Hello, Cersei!",
+                "replacements": [{
+                    "path": symbol_file.display().to_string(),
+                    "symbol": "greeting",
+                    "type": "function",
+                    "text": "fn greeting() -> &'static str {\n    \"new\"\n}\n"
+                }],
             });
             let start = Instant::now();
             edit_tool.execute(input, &ctx).await;
@@ -188,7 +194,7 @@ async fn main() -> anyhow::Result<()> {
             max = max.max(elapsed);
         }
         let r = BenchResult {
-            name: "search_replace".into(),
+            name: "replace_symbol".into(),
             total,
             min,
             max,

@@ -161,33 +161,37 @@ async fn run() {
             r.content.contains("Hello, Phase 2!")
         );
 
-        // Search/replace it
-        let edit_tool = tools
+        // Replace a whole source symbol
+        let symbol_file = tmp.path().join("symbol.rs");
+        std::fs::write(
+            &symbol_file,
+            "fn greeting() -> &'static str {\n    \"old\"\n}\n",
+        )
+        .unwrap();
+        let replace_symbol_tool = tools
             .iter()
-            .find(|t| t.name() == cersei::tools::tool_names::EDIT)
+            .find(|t| t.name() == cersei::tools::tool_names::REPLACE_SYMBOL)
             .unwrap();
-        let r = edit_tool
+        let r = replace_symbol_tool
             .execute(
                 serde_json::json!({
-                    "file_path": tmp.path().join("test.txt").display().to_string(),
-                    "old_string": "Hello, Phase 2!",
-                    "new_string": "Hello, Cersei!"
+                    "replacements": [{
+                        "path": symbol_file.display().to_string(),
+                        "symbol": "greeting",
+                        "type": "function",
+                        "text": "fn greeting() -> &'static str {\n    \"new\"\n}\n"
+                    }]
                 }),
                 &ctx,
             )
             .await;
-        check!("search_replace replaces string", !r.is_error);
+        check!("replace_symbol replaces function", !r.is_error);
 
-        // Verify edit
-        let r = read_tool
-            .execute(
-                serde_json::json!({
-                    "file_path": tmp.path().join("test.txt").display().to_string()
-                }),
-                &ctx,
-            )
-            .await;
-        check!("search_replace persisted", r.content.contains("Cersei"));
+        let updated_symbol = std::fs::read_to_string(&symbol_file).unwrap();
+        check!(
+            "replace_symbol persisted",
+            updated_symbol.contains("\"new\"")
+        );
 
         // search_paths_by_glob
         for i in 0..5 {
@@ -541,7 +545,7 @@ async fn run() {
             .unwrap();
 
         // Create test file
-        let test_file = tmp.path().join("perf_test.txt");
+        let test_file = tmp.path().join("perf_test.rs");
         std::fs::write(&test_file, "x\n".repeat(500)).unwrap();
 
         let iters = 100u32;
@@ -559,27 +563,35 @@ async fn run() {
             avg_us < 500
         );
 
-        let edit = tools
+        let replace_symbol = tools
             .iter()
-            .find(|t| t.name() == cersei::tools::tool_names::EDIT)
+            .find(|t| t.name() == cersei::tools::tool_names::REPLACE_SYMBOL)
             .unwrap();
         let start = std::time::Instant::now();
         for _ in 0..iters {
-            std::fs::write(&test_file, "Hello, world!\nLine 2\n").unwrap();
-            edit.execute(
-                serde_json::json!({
-                    "file_path": test_file.display().to_string(),
-                    "old_string": "Hello, world!",
-                    "new_string": "Hello, Cersei!"
-                }),
-                &ctx,
+            std::fs::write(
+                &test_file,
+                "fn greeting() -> &'static str {\n    \"old\"\n}\n",
             )
-            .await;
+            .unwrap();
+            replace_symbol
+                .execute(
+                    serde_json::json!({
+                        "replacements": [{
+                            "path": test_file.display().to_string(),
+                            "symbol": "greeting",
+                            "type": "function",
+                            "text": "fn greeting() -> &'static str {\n    \"new\"\n}\n"
+                        }]
+                    }),
+                    &ctx,
+                )
+                .await;
         }
         let avg_us = start.elapsed().as_micros() / u128::from(iters);
         check!(
-            &format!("search_replace avg {avg_us}μs (< 500μs target)"),
-            avg_us < 500
+            &format!("replace_symbol avg {avg_us}μs (< 5000μs target)"),
+            avg_us < 5000
         );
 
         let glob_tool = tools

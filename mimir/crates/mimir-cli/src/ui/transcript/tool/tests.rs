@@ -788,14 +788,14 @@ fn failed_file_change_uses_error_lifecycle_label() {
 }
 
 #[test]
-fn apply_patch_profile_renders_semantic_file_change() {
+fn replace_symbol_profile_renders_semantic_file_change() {
     let mut tool = tool_with_input_kind(
-        "ApplyPatch",
+        "replace_symbol",
         ToolDisplayKind::FileChange,
         json!({
-            "patch": "--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-old\n+new\n"
+            "replacements": [{"path": "README.md", "symbol": "title", "text": "new\n"}]
         }),
-        Some("Patch applied to 1 file(s):\n  README.md"),
+        Some("Replaced 1 symbol(s) across 1 file(s):\n  README.md: title"),
     );
     tool.output_profile = Some(ToolOutputProfile::FileChange(FileChangeProfile::single(
         FileChangeFile::from_text_diff(
@@ -816,28 +816,54 @@ fn apply_patch_profile_renders_semantic_file_change() {
     assert_eq!(rendered[1], "  README.md · +1 -1");
     assert!(rendered.iter().any(|line| line.contains("-1  old")));
     assert!(rendered.iter().any(|line| line.contains("+1  new")));
-    assert!(!rendered.iter().any(|line| line.contains("--- a/README.md")));
-    assert!(!rendered.iter().any(|line| line.contains("@@")));
-    assert!(!rendered.iter().any(|line| line.contains("Patch applied")));
+    assert!(!rendered.iter().any(|line| line.contains("replacements")));
+    assert!(
+        !rendered
+            .iter()
+            .any(|line| line.contains("Replaced 1 symbol"))
+    );
 }
 
 #[test]
-fn apply_patch_lead_is_plural_for_multi_file_patch() {
-    let tool = tool_with_input_kind(
-        "ApplyPatch",
+fn replace_symbol_lead_is_plural_for_multi_file_change() {
+    let mut tool = tool_with_input_kind(
+        "replace_symbol",
         ToolDisplayKind::FileChange,
         json!({
-            "patch": "--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-old\n+new\n--- a/Cargo.toml\n+++ b/Cargo.toml\n@@ -1 +1 @@\n-old\n+new\n"
+            "replacements": [
+                {"path": "README.md", "symbol": "title", "text": "new\n"},
+                {"path": "Cargo.toml", "symbol": "package", "text": "new\n"}
+            ]
         }),
-        Some("Patch applied to 2 file(s):\n  README.md\n  Cargo.toml"),
+        Some("Replaced 2 symbol(s) across 2 file(s):\n  README.md: title\n  Cargo.toml: package"),
     );
+    tool.output_profile = Some(ToolOutputProfile::FileChange(FileChangeProfile {
+        files: vec![
+            FileChangeFile::from_text_diff(
+                "README.md",
+                FileChangeStatus::Updated,
+                "old\n",
+                "new\n",
+                Some(1),
+                3,
+            ),
+            FileChangeFile::from_text_diff(
+                "Cargo.toml",
+                FileChangeStatus::Updated,
+                "old\n",
+                "new\n",
+                Some(1),
+                3,
+            ),
+        ],
+    }));
 
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[1], "  2 files");
+    assert_eq!(rendered[1], "  2 files · +2 -2");
 }
 
 #[test]

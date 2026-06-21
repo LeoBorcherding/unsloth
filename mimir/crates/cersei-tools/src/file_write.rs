@@ -39,7 +39,7 @@ impl Tool for FileWriteTool {
     }
 
     fn description(&self) -> &'static str {
-        "Create a new file with exact content. Fails if the file already exists; use search_replace or apply_patch for existing files."
+        "Create a new file with exact content. Fails if the file already exists; use edit_file or replace_symbol for existing files."
     }
     fn permission_level(&self) -> PermissionLevel {
         PermissionLevel::Write
@@ -109,11 +109,11 @@ impl Tool for FileWriteTool {
         crate::explicit_contract(
             self,
             "Create a new file with complete content.",
-            "Use create_file only when the target file does not exist and you can provide the full final content. Do not use it to overwrite existing files; use search_replace or apply_patch instead.",
+            "Use create_file only when the target file does not exist and you can provide the full final content. Do not use it to overwrite existing files; use edit_file for anchored edits or replace_symbol for whole-symbol replacements instead.",
             &[
                 r##"{"file_path":"docs/notes.md","content":"# Notes\n\nImplementation details.\n"}"##,
             ],
-            "If the file already exists, switch to search_replace for exact substitutions or apply_patch for multi-hunk edits. If path validation fails, retry with a workspace-relative path.",
+            "If the file already exists, switch to edit_file for anchored edits or replace_symbol for whole-symbol replacements. If path validation fails, retry with a workspace-relative path.",
         )
     }
 
@@ -132,7 +132,7 @@ impl Tool for FileWriteTool {
         let path = crate::permissions::resolve_path(&input.file_path, &ctx.working_dir);
         if path.exists() {
             return ToolResult::error(format!(
-                "create_file refuses to overwrite existing files: {}\nUse search_replace or apply_patch for existing files.",
+                "create_file refuses to overwrite existing files: {}\nUse edit_file or replace_symbol for existing files.",
                 path.display()
             ));
         }

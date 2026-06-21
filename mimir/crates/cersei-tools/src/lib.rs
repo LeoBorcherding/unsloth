@@ -1,14 +1,12 @@
 //! cersei-tools: Tool trait, built-in tool implementations, and permission system.
 
 pub mod anchor_edit;
-pub mod apply_patch;
 pub mod ask_user;
 pub mod bash;
 pub mod code_search;
 pub mod config_tool;
 pub mod cron;
 pub mod exa_search;
-pub mod file_edit;
 pub mod file_history;
 pub mod file_read;
 pub mod file_snapshot;
@@ -23,6 +21,7 @@ mod path_guidance;
 pub mod permissions;
 pub mod powershell;
 pub mod remote_trigger;
+pub mod replace_symbol;
 pub mod send_message;
 pub mod skill_tool;
 pub mod skills;
@@ -933,9 +932,8 @@ pub mod tool_names {
     pub const SCROLL_DOWN: &str = "scroll_down";
     pub const SCROLL_UP: &str = "scroll_up";
     pub const WRITE: &str = "create_file";
-    pub const EDIT: &str = "search_replace";
     pub const EDIT_FILE: &str = "edit_file";
-    pub const APPLY_PATCH: &str = "apply_patch";
+    pub const REPLACE_SYMBOL: &str = "replace_symbol";
     pub const GLOB: &str = "search_paths_by_glob";
     pub const GREP: &str = "search_contents_by_grep";
     pub const CODE_SEARCH: &str = "search_code";
@@ -1348,7 +1346,7 @@ pub fn coding() -> Vec<Box<dyn Tool>> {
 }
 
 /// File system tools: `open`, `open_entire_file`, `scroll_down`, `scroll_up`,
-/// `create_file`, `search_replace`, `edit_file`, `apply_patch`,
+/// `create_file`, `edit_file`, `replace_symbol`,
 /// `search_paths_by_glob`, `search_contents_by_grep`, `search_code`,
 /// `edit_notebook`.
 #[must_use]
@@ -1359,9 +1357,8 @@ pub fn filesystem() -> Vec<Box<dyn Tool>> {
         Box::new(file_read::ScrollDownTool),
         Box::new(file_read::ScrollUpTool),
         Box::new(file_write::FileWriteTool),
-        Box::new(file_edit::FileEditTool),
         Box::new(anchor_edit::EditFileTool),
-        Box::new(apply_patch::ApplyPatchTool),
+        Box::new(replace_symbol::ReplaceSymbolTool),
         Box::new(glob_tool::GlobTool),
         Box::new(grep_tool::GrepTool),
         Box::new(code_search::CodeSearchTool::new()),

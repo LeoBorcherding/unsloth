@@ -555,7 +555,7 @@ async fn open_anchored_file_view(
         Ok(anchors) => anchors,
         Err(line_anchors::AnchorStateError::MassiveFile { line_count }) => {
             return ToolResult::error(format!(
-                "Anchored mode is unavailable for {requested_path}: file has {line_count} lines, above the {} line limit.\nRecovery: use apply_patch or a smaller exact search_replace edit instead of edit_file for this file.",
+                "Anchored mode is unavailable for {requested_path}: file has {line_count} lines, above the {} line limit.\nRecovery: open a smaller range with include_anchors=true before edit_file, or use replace_symbol for whole-symbol source edits.",
                 line_anchors::MAX_TRACKED_LINES
             ));
         }

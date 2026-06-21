@@ -45,7 +45,7 @@ tantivy = "0.26"
 cersei-embeddings = { workspace = true, optional = true }
 
 [features]
-default = ["file-watch"]
+default = ["file-watch", "local-code-intel"]
 pty = ["dep:portable-pty"]
 file-watch = ["dep:notify"]
 semantic-code-search = ["dep:cersei-embeddings"]
