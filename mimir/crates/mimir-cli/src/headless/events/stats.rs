@@ -2,7 +2,6 @@ use cersei::events::{
     ContextEvent, PlanEvent, RunEvent, SessionEvent, ToolEvent, ToolResultCompactionStage,
     TurnEvent,
 };
-use cersei::tools::ToolDisplayKind;
 
 use super::util::evidence_anchor_count;
 
@@ -16,8 +15,6 @@ pub(super) struct RunStats {
     compaction_count: u64,
     plan_nudge_count: u64,
     tool_error_count: u64,
-    graph_tool_usage_count: u64,
-    fallback_classic_tool_usage_count: u64,
     evidence_anchor_count: u64,
     largest_tool_result: Option<LargestToolResult>,
     final_output_length: usize,
@@ -31,7 +28,6 @@ impl RunStats {
                 result,
                 is_error,
                 details,
-                presentation,
                 ..
             }) => {
                 let bytes = result.len();
@@ -48,7 +44,6 @@ impl RunStats {
                 if *is_error {
                     self.tool_error_count = self.tool_error_count.saturating_add(1);
                 }
-                self.record_tool_family(presentation.display_kind);
                 self.evidence_anchor_count = self
                     .evidence_anchor_count
                     .saturating_add(evidence_anchor_count(details));
@@ -109,27 +104,6 @@ impl RunStats {
         }
     }
 
-    fn record_tool_family(&mut self, display_kind: ToolDisplayKind) {
-        match display_kind {
-            ToolDisplayKind::Graph => {
-                self.graph_tool_usage_count = self.graph_tool_usage_count.saturating_add(1);
-            }
-            ToolDisplayKind::Shell
-            | ToolDisplayKind::FileOpen
-            | ToolDisplayKind::FileContentSearch
-            | ToolDisplayKind::FilePathSearch => {
-                self.fallback_classic_tool_usage_count =
-                    self.fallback_classic_tool_usage_count.saturating_add(1);
-            }
-            ToolDisplayKind::Generic
-            | ToolDisplayKind::Web
-            | ToolDisplayKind::FileChange
-            | ToolDisplayKind::Status
-            | ToolDisplayKind::Plan
-            | ToolDisplayKind::UserRequest => {}
-        }
-    }
-
     pub(super) fn finish(&self, final_text: &str) -> RunStatsSummary {
         RunStatsSummary {
             max_token_estimate: self.max_token_estimate,
@@ -139,8 +113,6 @@ impl RunStats {
             compaction_count: self.compaction_count,
             plan_nudge_count: self.plan_nudge_count,
             tool_error_count: self.tool_error_count,
-            graph_tool_usage_count: self.graph_tool_usage_count,
-            fallback_classic_tool_usage_count: self.fallback_classic_tool_usage_count,
             evidence_anchor_count: self.evidence_anchor_count,
             largest_tool_result: self.largest_tool_result.clone(),
             final_output_length: self.final_output_length.max(final_text.len()),
@@ -187,8 +159,6 @@ pub(super) struct RunStatsSummary {
     pub(super) compaction_count: u64,
     pub(super) plan_nudge_count: u64,
     pub(super) tool_error_count: u64,
-    pub(super) graph_tool_usage_count: u64,
-    pub(super) fallback_classic_tool_usage_count: u64,
     pub(super) evidence_anchor_count: u64,
     pub(super) largest_tool_result: Option<LargestToolResult>,
     pub(super) final_output_length: usize,

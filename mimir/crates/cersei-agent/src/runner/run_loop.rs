@@ -362,9 +362,6 @@ async fn handle_stop_reason(
             {
                 return TurnAction::Break;
             }
-            if let Some(status) = state.stop_policy.take_graph_nudge_status() {
-                emit_status(agent, event_tx, status).await;
-            }
             if state.stop_policy.detect_doom_loop(&state.tool_calls) {
                 state.guidance.push_doom_loop();
                 emit_status(agent, event_tx, "Repeated failing tool pattern detected").await;

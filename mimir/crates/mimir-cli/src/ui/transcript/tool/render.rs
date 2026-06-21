@@ -2,7 +2,7 @@ use std::path::Path;
 
 use cersei::tools::{
     FileChangeFile, FileChangeHunk, FileChangeLine, FileChangeLineKind, FileChangeProfile,
-    FileChangeStatus, RetrievalKind, RetrievalProfile, ToolDisplayKind, ToolOutputProfile,
+    FileChangeStatus, RetrievalProfile, ToolDisplayKind, ToolOutputProfile,
 };
 use ratatui::{
     buffer::CellWidth,
@@ -22,8 +22,7 @@ use super::super::super::{
 };
 use super::super::formatting::{
     DiffLineKind, classify_diff_line, diff_continuation_indent, first_diff_path,
-    normalize_tool_output_line, parse_numbered_line, parse_pipe_numbered_line, prefixed_line,
-    tool_body_continuation_indent,
+    normalize_tool_output_line, parse_numbered_line, prefixed_line, tool_body_continuation_indent,
 };
 use super::ToolOutputMode;
 use super::metadata::{file_change_profile, format_count, tool_path};
@@ -61,9 +60,6 @@ pub(super) fn tool_output_lines(
         }
         let lang = diff_language(tool, content);
         return diff_output_lines(content, lang.as_deref(), width);
-    }
-    if kind == ToolDisplayKind::Graph {
-        return codebase_output_lines(tool, content, width);
     }
     plain_output_lines(content, width)
 }
@@ -131,7 +127,7 @@ fn search_result_profile(tool: &ToolCall, kind: ToolDisplayKind) -> Option<&Retr
     let ToolOutputProfile::Retrieval(profile) = tool.output_profile.as_ref()? else {
         return None;
     };
-    (profile.kind == RetrievalKind::Search).then_some(profile)
+    Some(profile)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -187,7 +183,6 @@ fn search_anchor_path(anchor: &cersei::tools::RetrievalAnchor) -> Option<&str> {
         .read_path
         .as_deref()
         .or(anchor.label.as_deref())
-        .or(anchor.open_handle.as_deref())
         .filter(|path| !path.is_empty())
 }
 
@@ -245,16 +240,6 @@ fn read_output_lines(content: &str, path: Option<&str>, width: u16) -> Vec<Line<
     highlighted_code_body_lines(&parsed, lang, width)
 }
 
-fn source_output_lines(content: &str, lang: Option<&str>, width: u16) -> Vec<Line<'static>> {
-    let parsed = content
-        .lines()
-        .map(normalize_tool_output_line)
-        .map(|line| parse_pipe_numbered_line(&line).unwrap_or_else(|| (String::new(), line)))
-        .collect::<Vec<_>>();
-
-    highlighted_code_body_lines(&parsed, lang, width)
-}
-
 fn highlighted_code_body_lines(
     parsed: &[(String, String)],
     lang: Option<&str>,
@@ -286,26 +271,6 @@ fn highlighted_code_body_lines(
         ));
     }
     lines
-}
-
-fn codebase_output_lines(tool: &ToolCall, content: &str, width: u16) -> Vec<Line<'static>> {
-    if let Some(lang) = codebase_source_language(tool) {
-        return source_output_lines(content, Some(lang), width);
-    }
-    plain_output_lines(content, width)
-}
-
-fn codebase_source_language(tool: &ToolCall) -> Option<&str> {
-    let ToolOutputProfile::Retrieval(profile) = tool.output_profile.as_ref()? else {
-        return None;
-    };
-    (profile.kind == RetrievalKind::Source).then_some(())?;
-    profile
-        .anchors
-        .first()?
-        .read_path
-        .as_deref()
-        .and_then(lang_for_path)
 }
 
 fn diff_output_lines(content: &str, lang: Option<&str>, width: u16) -> Vec<Line<'static>> {

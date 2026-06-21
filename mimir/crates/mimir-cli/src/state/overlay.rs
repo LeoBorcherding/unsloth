@@ -1,4 +1,3 @@
-mod graph;
 mod login;
 mod model;
 mod sessions;
@@ -8,7 +7,6 @@ mod tests;
 
 use crate::commands::CommandPalette;
 
-pub use self::graph::{GraphOverlay, GraphOverlayItem};
 pub use self::login::{LoginField, LoginOverlay, LoginStage, ProviderStatus};
 pub use self::model::{ModelChoice, ModelOverlay, ModelOverlayAction, ModelOverlayMode};
 pub use self::sessions::SessionsOverlay;
@@ -19,7 +17,6 @@ pub enum Overlay {
     None,
     CommandMenu(Box<CommandPalette>),
     Commands(Box<CommandPalette>),
-    Graph(Box<GraphOverlay>),
     Login(Box<LoginOverlay>),
     Model(Box<ModelOverlay>),
     Sessions(Box<SessionsOverlay>),
@@ -44,7 +41,7 @@ impl Overlay {
                 sessions.clamp_selection();
                 true
             }
-            Self::None | Self::Graph(_) => false,
+            Self::None => false,
         }
     }
 }

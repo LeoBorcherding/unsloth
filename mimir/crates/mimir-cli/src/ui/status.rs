@@ -360,7 +360,6 @@ mod tests {
             position += found + needle.len();
         }
 
-        assert!(!text.contains("[Graph:"));
         assert_eq!(span_exact(&line, "↑").style.fg, Some(GREEN));
         assert_eq!(span_exact(&line, "2.8k").style.fg, Some(TEXT));
         assert_eq!(span_exact(&line, "↓").style.fg, Some(RED));

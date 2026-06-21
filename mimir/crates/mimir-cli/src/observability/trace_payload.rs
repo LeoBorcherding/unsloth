@@ -317,7 +317,7 @@ fn tool_details_capture(details: &Value) -> Value {
 }
 
 fn copy_detail_fields(details: &Map<String, Value>, capture: &mut Map<String, Value>) {
-    const DETAIL_FIELDS: [&str; 15] = [
+    const DETAIL_FIELDS: [&str; 16] = [
         "source",
         "mcp_tool",
         "tool",
@@ -325,6 +325,7 @@ fn copy_detail_fields(details: &Map<String, Value>, capture: &mut Map<String, Va
         "project",
         "total",
         "shown",
+        "matches",
         "has_more",
         "zero_result",
         "anchor_count",
@@ -404,13 +405,7 @@ fn anchor_capture(anchor: &Value) -> Value {
     };
 
     let mut capture = Map::new();
-    for field in [
-        "label",
-        "read_path",
-        "open_handle",
-        "start_line",
-        "end_line",
-    ] {
+    for field in ["label", "read_path", "start_line", "end_line"] {
         if let Some(value) = object.get(field) {
             capture.insert(field.to_string(), value.clone());
         }
@@ -570,7 +565,6 @@ mod tests {
                 json!({
                     "label": format!("symbol-{index}"),
                     "read_path": format!("src/file_{index}.rs"),
-                    "open_handle": format!("crate::symbol_{index}"),
                     "start_line": index + 1,
                     "end_line": index + 3,
                     "ignored": "large field"
@@ -578,9 +572,9 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let capture = tool_details_capture(&json!({
-            "source": "codebase_memory",
-            "mcp_tool": "search_graph",
-            "project": "home-alice-code-cersei",
+            "source": "local_search",
+            "tool": "Grep",
+            "project": "cersei",
             "total": 12,
             "shown": 12,
             "has_more": false,
@@ -598,9 +592,9 @@ mod tests {
             }
         }));
 
-        assert_eq!(capture["source"], "codebase_memory");
-        assert_eq!(capture["mcp_tool"], "search_graph");
-        assert_eq!(capture["project"], "home-alice-code-cersei");
+        assert_eq!(capture["source"], "local_search");
+        assert_eq!(capture["tool"], "Grep");
+        assert_eq!(capture["project"], "cersei");
         assert_eq!(capture["total"], 12);
         assert_eq!(capture["arguments"]["query"], "tool output");
         assert!(capture["arguments"].get("api_key").is_none());

@@ -1,5 +1,4 @@
 mod commands;
-mod graph;
 mod login;
 mod model;
 mod sessions;
@@ -24,7 +23,6 @@ pub(super) fn render_overlay(
         Overlay::Commands(commands) => {
             commands::render_command_palette(commands, area, cursor_visible, buf);
         }
-        Overlay::Graph(graph) => graph::render_graph_overlay(graph, area, buf),
         Overlay::Login(login) => login::render_login_overlay(login, area, cursor_visible, buf),
         Overlay::Model(model) => model::render_model_overlay(model, area, cursor_visible, buf),
         Overlay::Sessions(sessions) => {

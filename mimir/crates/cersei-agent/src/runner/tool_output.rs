@@ -1,7 +1,7 @@
 pub(in crate::runner) mod budget;
 pub(in crate::runner) mod cap;
 
-use cersei_tools::{RetrievalKind, ToolOutputProfile};
+use cersei_tools::ToolOutputProfile;
 
 use crate::events::{ToolResultCompaction, ToolResultCompactionStage};
 
@@ -46,14 +46,7 @@ impl CompactedToolText {
 }
 
 fn is_source_bearing_profile(profile: &ToolOutputProfile) -> bool {
-    matches!(
-        profile,
-        ToolOutputProfile::FileRead { .. }
-            | ToolOutputProfile::Retrieval(cersei_tools::RetrievalProfile {
-                kind: RetrievalKind::Source,
-                ..
-            })
-    )
+    matches!(profile, ToolOutputProfile::FileRead { .. })
 }
 
 fn tool_output_profile(details: &serde_json::Value) -> ToolOutputProfile {

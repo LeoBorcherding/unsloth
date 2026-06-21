@@ -24,7 +24,6 @@ pub async fn build_agent(
     connection: &Connection,
     session: &SessionConfig,
     mode: SessionMode,
-    graph_mcp_manager: Option<Arc<cersei::mcp::McpManager>>,
     trace_recorder: Option<AgentTraceRecorder>,
     permission_events: Option<mpsc::UnboundedSender<Event>>,
 ) -> color_eyre::Result<cersei::Agent> {
@@ -35,7 +34,6 @@ pub async fn build_agent(
     let interactive = permission_events.is_some();
     let tool_runtime = cersei::tools::ToolRuntimeState::new();
     let toolset = mimir_toolset(session, mode, interactive);
-    tool_runtime.set_graph_mode(&session.id, toolset.profile.is_graph());
     let guideline_context = cersei::memory::MemoryStack::new(&session.cwd).build_context();
     let runtime_options = mimir_runtime_options(session);
     let available_tools = model_visible_tool_names(mode, &toolset.tools);
@@ -59,14 +57,9 @@ pub async fn build_agent(
         builder = builder.thinking_budget(tokens);
     }
 
-    if let Some(manager) = graph_mcp_manager {
-        builder = builder.mcp_manager(manager);
-    }
-
     if let Some(trace) = &trace_recorder {
         let compression_level = "off".to_string();
         trace.record_agent_rebuilt(
-            session.tool_profile.is_graph(),
             runtime_options.effective_tool_result_budget(),
             &compression_level,
             &toolset.active_names,

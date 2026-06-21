@@ -4,7 +4,6 @@ pub mod apply_patch;
 pub mod ask_user;
 pub mod bash;
 pub mod code_search;
-pub mod codebase_memory;
 pub mod config_tool;
 pub mod cron;
 pub mod exa_search;
@@ -229,12 +228,10 @@ pub enum PermissionLevel {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolUseScope {
-    /// Visible in default and Graph Mode toolsets.
+    /// Visible in default toolsets.
     AllModes,
-    /// Visible only when Graph Mode is disabled.
+    /// Visible only in the default built-in toolset.
     DefaultModeOnly,
-    /// Visible only when Graph Mode is enabled.
-    GraphModeOnly,
     /// The tool is only visible while plan mode is active.
     PlanOnly,
 }
@@ -250,12 +247,6 @@ impl ToolUseScope {
     #[must_use]
     pub const fn visible_in_default_mode(self) -> bool {
         matches!(self, Self::AllModes | Self::DefaultModeOnly)
-    }
-
-    /// Returns whether this scope belongs in the Graph Mode toolset.
-    #[must_use]
-    pub const fn visible_in_graph_mode(self) -> bool {
-        matches!(self, Self::AllModes | Self::GraphModeOnly)
     }
 }
 
@@ -286,8 +277,6 @@ pub struct RetrievalAnchor {
     pub start_line: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub end_line: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub open_handle: Option<String>,
 }
 
 impl RetrievalAnchor {
@@ -300,13 +289,6 @@ impl RetrievalAnchor {
         }
         if let Some(read_path) = self.read_hint() {
             parts.push(format!("read: {read_path}"));
-        }
-        if let Some(open_handle) = self
-            .open_handle
-            .as_deref()
-            .filter(|handle| !handle.is_empty())
-        {
-            parts.push(format!("open: {open_handle}"));
         }
 
         (!parts.is_empty()).then(|| parts.join("; "))
@@ -324,37 +306,9 @@ impl RetrievalAnchor {
     }
 }
 
-/// Kind of structured retrieval result.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RetrievalKind {
-    Search,
-    Trace,
-    Source,
-    Overview,
-}
-
-impl RetrievalKind {
-    #[must_use]
-    pub const fn is_source_bearing(self) -> bool {
-        matches!(self, Self::Source)
-    }
-
-    #[must_use]
-    pub const fn default_label(self) -> &'static str {
-        match self {
-            Self::Search => "RetrievalSearch",
-            Self::Trace => "RetrievalTrace",
-            Self::Source => "RetrievalSource",
-            Self::Overview => "RetrievalOverview",
-        }
-    }
-}
-
 /// Structured summary of a retrieval result.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RetrievalProfile {
-    pub kind: RetrievalKind,
     pub subject: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub total: Option<u64>,
@@ -581,7 +535,6 @@ fn compact_file_read(path: &str, start_line: Option<u64>, end_line: Option<u64>)
         read_path: Some(path.to_string()),
         start_line,
         end_line,
-        open_handle: None,
     }
     .read_hint()
     .unwrap_or_else(|| path.to_string());
@@ -612,7 +565,7 @@ fn compact_file_change(profile: &FileChangeProfile) -> String {
 
 fn compact_retrieval(tool_name: &str, profile: &RetrievalProfile, max_anchors: usize) -> String {
     let label = if tool_name.trim().is_empty() {
-        profile.kind.default_label()
+        "RetrievalSearch"
     } else {
         tool_name.trim()
     };
@@ -647,13 +600,9 @@ fn compact_retrieval(tool_name: &str, profile: &RetrievalProfile, max_anchors: u
         }
     }
 
-    let retry = if matches!(profile.kind, RetrievalKind::Search) {
-        format!("rerun {tool_name} with a narrower query")
-    } else {
-        format!("rerun {tool_name} with narrower input")
-    };
+    let retry = format!("rerun {tool_name} with a narrower query");
     lines.push(format!(
-        "Recovery: use an `open:` handle when present; otherwise narrow the request with the shown path/scope, or {retry}."
+        "Recovery: narrow the request with the shown path/scope, read the referenced path/range, or {retry}."
     ));
     lines.join("\n")
 }
@@ -857,14 +806,6 @@ pub mod tool_names {
     pub const GLOB: &str = "search_paths_by_glob";
     pub const GREP: &str = "search_contents_by_grep";
     pub const CODE_SEARCH: &str = "search_code";
-    pub const GRAPH_FIND_CODE_CONTEXT: &str = "find_code_context";
-    pub const GRAPH_OPEN_CODE_CONTEXT: &str = "open_code_context";
-    pub const GRAPH_CHECK_CODE_IMPACT: &str = "check_code_impact";
-    pub const GRAPH_FIND_CODE: &str = "find_code";
-    pub const GRAPH_FIND_CALLERS: &str = "find_callers";
-    pub const GRAPH_SEARCH_TEXT: &str = "search_text";
-    pub const GRAPH_TRACE_SYMBOL: &str = "trace_symbol";
-    pub const GRAPH_OPEN_SYMBOL: &str = "open_symbol";
     pub const LSP: &str = "lsp";
     pub const TOOL_SEARCH: &str = "search_tools";
     pub const SKILL: &str = "agent_skill_read_doc";
@@ -895,28 +836,6 @@ pub mod tool_names {
     pub const EXIT_WORKTREE: &str = "exit_worktree";
 
     pub const DIRECT_USER_MESSAGE_TOOLS: &[&str] = &[SEND_MESSAGE, ASK_USER, SYNTHETIC_OUTPUT];
-    pub const GRAPH_RAW_DISCOVERY_TOOLS: &[&str] = &[
-        GRAPH_FIND_CODE,
-        GRAPH_FIND_CALLERS,
-        GRAPH_SEARCH_TEXT,
-        GRAPH_TRACE_SYMBOL,
-        GRAPH_OPEN_SYMBOL,
-    ];
-    pub const GRAPH_PLAN_CONTEXT_TOOLS: &[&str] = &[
-        GRAPH_FIND_CODE_CONTEXT,
-        GRAPH_OPEN_CODE_CONTEXT,
-        GRAPH_CHECK_CODE_IMPACT,
-    ];
-
-    #[must_use]
-    pub fn is_graph_raw_discovery_tool(name: &str) -> bool {
-        GRAPH_RAW_DISCOVERY_TOOLS.contains(&name)
-    }
-
-    #[must_use]
-    pub fn is_graph_plan_context_tool(name: &str) -> bool {
-        GRAPH_PLAN_CONTEXT_TOOLS.contains(&name)
-    }
 }
 
 /// Type-map for injecting custom data into the tool context.
@@ -949,7 +868,6 @@ pub struct ShellState {
 /// Owned state shared by tools in one agent runtime.
 #[derive(Clone, Default)]
 pub struct ToolRuntimeState {
-    graph_modes: Arc<dashmap::DashMap<String, bool>>,
     planning: PlanningRuntimeState,
     inboxes: Arc<dashmap::DashMap<String, Vec<send_message::InboxMessage>>>,
     triggers: Arc<dashmap::DashMap<String, Vec<remote_trigger::TriggerEvent>>>,
@@ -974,7 +892,6 @@ pub struct BackgroundProcess {
 struct PlanningRuntimeState {
     status_updates: Arc<dashmap::DashMap<String, status_update::StatusSnapshot>>,
     plan_modes: Arc<dashmap::DashMap<String, bool>>,
-    plan_graph_submit_only_modes: Arc<dashmap::DashMap<String, bool>>,
 }
 
 struct AskUserPending {
@@ -987,24 +904,6 @@ impl ToolRuntimeState {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
-    }
-
-    /// Sets Graph Mode state for a session.
-    pub fn set_graph_mode(&self, session_id: &str, active: bool) {
-        if active {
-            self.graph_modes.insert(session_id.to_string(), true);
-        } else {
-            self.graph_modes.remove(session_id);
-            self.set_plan_graph_submit_only(session_id, false);
-        }
-    }
-
-    /// Returns whether Graph Mode is active for a session.
-    #[must_use]
-    pub fn is_graph_mode(&self, session_id: &str) -> bool {
-        self.graph_modes
-            .get(session_id)
-            .is_some_and(|active| *active)
     }
 
     /// Starts a pending `ask_user` request for a session.
@@ -1132,7 +1031,6 @@ impl ToolRuntimeState {
                 .insert(session_id.to_string(), true);
         } else {
             self.planning.plan_modes.remove(session_id);
-            self.set_plan_graph_submit_only(session_id, false);
         }
     }
 
@@ -1141,28 +1039,6 @@ impl ToolRuntimeState {
     pub fn is_plan_mode(&self, session_id: &str) -> bool {
         self.planning
             .plan_modes
-            .get(session_id)
-            .is_some_and(|active| *active)
-    }
-
-    /// Sets submit-only Plan+Graph state for a session.
-    pub fn set_plan_graph_submit_only(&self, session_id: &str, active: bool) {
-        if active {
-            self.planning
-                .plan_graph_submit_only_modes
-                .insert(session_id.to_string(), true);
-        } else {
-            self.planning
-                .plan_graph_submit_only_modes
-                .remove(session_id);
-        }
-    }
-
-    /// Returns whether Plan+Graph is accepting only plan submission tools.
-    #[must_use]
-    pub fn is_plan_graph_submit_only(&self, session_id: &str) -> bool {
-        self.planning
-            .plan_graph_submit_only_modes
             .get(session_id)
             .is_some_and(|active| *active)
     }
@@ -1264,7 +1140,7 @@ fn cleanup_background_processes(processes: &[BackgroundProcess]) {
 
 // ─── Built-in tool sets ──────────────────────────────────────────────────────
 
-/// All built-in tools (32 tools).
+/// All built-in tools.
 #[must_use]
 pub fn all() -> Vec<Box<dyn Tool>> {
     let mut tools: Vec<Box<dyn Tool>> = Vec::new();
@@ -1291,26 +1167,6 @@ pub fn coding() -> Vec<Box<dyn Tool>> {
         .into_iter()
         .filter(|tool| tool.use_scope().visible_in_default_mode())
         .collect()
-}
-
-/// Graph Mode coding tools.
-#[must_use]
-pub fn graph_coding() -> Vec<Box<dyn Tool>> {
-    let mut tools = codebase_memory::raw_tools();
-    tools.extend(
-        coding()
-            .into_iter()
-            .filter(|tool| tool.use_scope().visible_in_graph_mode()),
-    );
-    tools
-}
-
-/// Plan+Graph coding tools.
-#[must_use]
-pub fn graph_plan_coding() -> Vec<Box<dyn Tool>> {
-    let mut tools = codebase_memory::plan_context_tools();
-    tools.push(Box::new(web_fetch::WebFetchTool));
-    tools
 }
 
 /// File system tools: `read_file`, `create_file`, `search_replace`,

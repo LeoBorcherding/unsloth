@@ -278,8 +278,8 @@ mod tests {
             .with_retry_policy(ToolRetryPolicy::ContractRejected);
         annotate_tool_error_counts(
             &mut state,
-            cersei_tools::tool_names::GRAPH_FIND_CODE,
-            &json!({ "query": "x", "path": [] }),
+            cersei_tools::tool_names::GREP,
+            &json!({ "pattern": "x", "path": [] }),
             &mut contract_error,
         );
 
@@ -315,8 +315,8 @@ mod tests {
         let mut retryable = ToolResult::error("temporary failure");
         annotate_tool_error_counts(
             &mut state,
-            cersei_tools::tool_names::GRAPH_FIND_CODE,
-            &json!({ "query": "x", "path": [] }),
+            cersei_tools::tool_names::GREP,
+            &json!({ "pattern": "x", "path": [] }),
             &mut retryable,
         );
         assert_eq!(retryable.content, "temporary failure");
@@ -497,61 +497,6 @@ mod tests {
         assert!(matches!(
             results[0].3.retry_policy,
             ToolRetryPolicy::ContractRejected
-        ));
-        assert_eq!(
-            std::fs::read_to_string(&file).expect("fixture should still be readable"),
-            "fn main() {}\n"
-        );
-    }
-
-    #[tokio::test]
-    async fn plan_graph_stale_edit_call_is_denied_before_read_guard() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        let src = temp.path().join("src");
-        std::fs::create_dir(&src).expect("src dir should be created");
-        let file = src.join("lib.rs");
-        std::fs::write(&file, "fn main() {}\n").expect("fixture should be written");
-
-        let agent = Agent::builder()
-            .provider(NoopProvider)
-            .session_id("plan-graph-session")
-            .tool(cersei_tools::file_edit::FileEditTool)
-            .working_dir(temp.path())
-            .auto_compact(false)
-            .build_sync()
-            .expect("agent should build");
-        agent.set_mode(crate::SessionMode::Plan);
-        agent
-            .runtime
-            .tool_runtime
-            .set_graph_mode("plan-graph-session", true);
-
-        let state = tool_state(&agent);
-        let blocks = vec![(
-            "tool-1".to_string(),
-            cersei_tools::tool_names::EDIT.to_string(),
-            json!({
-                "file_path": "src/lib.rs",
-                "old_string": "fn main() {}",
-                "new_string": "fn changed() {}",
-            }),
-        )];
-
-        let results = run_tools_parallel(
-            &agent,
-            &state.tool_ctx,
-            &blocks,
-            tool_batch_metadata(&state, ToolInvocationOrigin::Model),
-        )
-        .await;
-
-        assert_eq!(results.len(), 1);
-        assert!(results[0].3.is_error);
-        assert!(results[0].3.content.contains("is not visible in Plan mode"));
-        assert!(!results[0].3.content.contains("read_file"));
-        assert!(matches!(
-            results[0].3.retry_policy,
-            ToolRetryPolicy::PolicyDenied
         ));
         assert_eq!(
             std::fs::read_to_string(&file).expect("fixture should still be readable"),
@@ -741,49 +686,6 @@ mod tests {
         assert_eq!(post_calls.load(Ordering::SeqCst), 2);
         assert_eq!(batch_calls.load(Ordering::SeqCst), 1);
         assert_eq!(batch_items.load(Ordering::SeqCst), 2);
-    }
-
-    #[tokio::test]
-    async fn model_graph_mode_rechecks_bash_after_hook_input_modification() {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let tool_runtime = cersei_tools::ToolRuntimeState::new();
-        tool_runtime.set_graph_mode("graph-session", true);
-        let agent = Agent::builder()
-            .provider(NoopProvider)
-            .tool(cersei_tools::bash::BashTool)
-            .hook(CountingHook {
-                calls: Arc::clone(&calls),
-                action: HookAction::ModifyInput(json!({ "command": "rg \"save_directory\"" })),
-            })
-            .inherited_tool_runtime(tool_runtime)
-            .session_id("graph-session")
-            .auto_compact(false)
-            .build_sync()
-            .expect("agent should build");
-        let state = tool_state(&agent);
-        let blocks = vec![(
-            "tool-1".to_string(),
-            cersei_tools::tool_names::BASH.to_string(),
-            json!({ "command": "pwd" }),
-        )];
-
-        let results = run_tools_parallel(
-            &agent,
-            &state.tool_ctx,
-            &blocks,
-            tool_batch_metadata(&state, ToolInvocationOrigin::Model),
-        )
-        .await;
-
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-        assert_eq!(results.len(), 1);
-        assert!(results[0].3.is_error);
-        assert!(
-            results[0]
-                .3
-                .content
-                .contains("Graph Mode blocks unbounded shell discovery")
-        );
     }
 
     #[test]

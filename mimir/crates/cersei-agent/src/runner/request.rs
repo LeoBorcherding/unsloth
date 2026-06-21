@@ -8,8 +8,8 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     Agent,
     contract::{
-        AgentContractOptions, AgentToolProfile, ContractBlock, ContractNudge, StatusItem,
-        StatusItemState, StatusUpdate, render_agent_contract,
+        AgentContractOptions, ContractBlock, ContractNudge, StatusItem, StatusItemState,
+        StatusUpdate, render_agent_contract,
     },
     events::{AgentControl, SessionEvent},
     plan_mode::PlanModeContract,
@@ -55,19 +55,17 @@ pub(super) fn build_completion_request_with_nudges(
     }
 
     let mode = agent.mode();
-    let plan_submit_only = plan_graph_submit_only(agent, mode, &nudges);
-    sync_plan_graph_submit_only(agent, plan_submit_only);
     let visible_tools = agent
         .tools
         .iter()
-        .filter(|tool| model_visible_tool(agent, mode, tool.as_ref(), plan_submit_only))
+        .filter(|tool| model_visible_tool(mode, tool.as_ref()))
         .collect::<Vec<_>>();
     let tool_contracts = visible_tools
         .iter()
         .map(|tool| tool.contract())
         .collect::<Vec<_>>();
     let contract = render_agent_contract(
-        &contract_options_for_turn(agent, turn, nudges, plan_submit_only),
+        &contract_options_for_turn(agent, turn, nudges),
         tool_contracts,
     );
     let message_count = messages.len();
@@ -88,74 +86,8 @@ pub(super) fn build_completion_request_with_nudges(
     }
 }
 
-fn model_visible_tool(
-    agent: &Agent,
-    mode: crate::SessionMode,
-    tool: &dyn cersei_tools::Tool,
-    plan_submit_only: bool,
-) -> bool {
-    if !PlanModeContract::new().tool_visible(mode, tool) {
-        return false;
-    }
-
-    if mode == crate::SessionMode::Plan
-        && agent
-            .conversation
-            .session_id
-            .as_deref()
-            .is_some_and(|session_id| agent.runtime.tool_runtime.is_graph_mode(session_id))
-    {
-        return plan_graph_model_visible_tool(tool.name(), plan_submit_only);
-    }
-
-    if mode != crate::SessionMode::Plan
-        && cersei_tools::tool_names::is_graph_plan_context_tool(tool.name())
-    {
-        return false;
-    }
-
-    true
-}
-
-fn plan_graph_model_visible_tool(tool_name: &str, plan_submit_only: bool) -> bool {
-    if plan_submit_only {
-        return matches!(
-            tool_name,
-            cersei_tools::tool_names::SUBMIT_PLAN | cersei_tools::tool_names::UPDATE_STATUS
-        );
-    }
-
-    tool_name != cersei_tools::tool_names::READ
-        && !cersei_tools::tool_names::is_graph_raw_discovery_tool(tool_name)
-}
-
-fn plan_graph_submit_only(
-    agent: &Agent,
-    mode: crate::SessionMode,
-    nudges: &[ContractNudge],
-) -> bool {
-    if mode != crate::SessionMode::Plan
-        || !nudges
-            .iter()
-            .any(|nudge| matches!(nudge, ContractNudge::GraphSubmitPlanNow))
-    {
-        return false;
-    }
-
-    agent
-        .conversation
-        .session_id
-        .as_deref()
-        .is_some_and(|session_id| agent.runtime.tool_runtime.is_graph_mode(session_id))
-}
-
-fn sync_plan_graph_submit_only(agent: &Agent, active: bool) {
-    if let Some(session_id) = agent.conversation.session_id.as_deref() {
-        agent
-            .runtime
-            .tool_runtime
-            .set_plan_graph_submit_only(session_id, active);
-    }
+fn model_visible_tool(mode: crate::SessionMode, tool: &dyn cersei_tools::Tool) -> bool {
+    PlanModeContract::new().tool_visible(mode, tool)
 }
 
 pub(super) async fn open_stream_with_retry(
@@ -261,7 +193,6 @@ fn contract_options_for_turn(
     agent: &Agent,
     turn: u32,
     mut nudges: Vec<ContractNudge>,
-    plan_submit_only: bool,
 ) -> AgentContractOptions {
     if let Some(nudge) = stale_status_nudge(agent, turn) {
         nudges.push(nudge);
@@ -275,11 +206,6 @@ fn contract_options_for_turn(
 
     AgentContractOptions {
         mode: agent.mode(),
-        tool_profile: if agent.runtime.tool_runtime.is_graph_mode(session_id) {
-            AgentToolProfile::Graph
-        } else {
-            AgentToolProfile::Default
-        },
         provider: Some(agent.provider.name().to_string()),
         model: agent.model.model.clone(),
         working_directory: Some(agent.runtime.working_dir.display().to_string()),
@@ -287,8 +213,6 @@ fn contract_options_for_turn(
         status_update: status_update(agent, session_id),
         nudges,
         has_auto_compact: agent.runtime.auto_compact,
-        graph_available: agent.integrations.mcp_manager.is_some(),
-        plan_submit_only,
         ..Default::default()
     }
 }
@@ -464,23 +388,6 @@ mod tests {
             .expect("planning agent should build")
     }
 
-    fn planning_agent_with_graph_tools() -> Agent {
-        let mut tools = vec![
-            Box::new(cersei_tools::file_read::FileReadTool) as Box<dyn cersei_tools::Tool>,
-            Box::new(cersei_tools::status_update::StatusUpdateTool),
-            Box::new(cersei_tools::submit_plan::SubmitPlanTool),
-            Box::new(cersei_tools::web_fetch::WebFetchTool),
-            Box::new(cersei_tools::skill_tool::SkillTool::new()),
-        ];
-        tools.extend(cersei_tools::codebase_memory::tools());
-        Agent::builder()
-            .provider(NoopProvider)
-            .tools(tools)
-            .auto_compact(false)
-            .build_sync()
-            .expect("planning agent should build")
-    }
-
     fn request_for(agent: &Agent) -> CompletionRequest {
         let mut guidance = GuidanceQueue::new();
         build_completion_request(agent, 0, Vec::new(), &mut guidance).request
@@ -519,113 +426,5 @@ mod tests {
         assert!(system.contains("Planning only"));
         assert!(system.contains("call submit_plan"));
         assert!(system.contains("delivery_plan is required"));
-    }
-
-    #[test]
-    fn plan_graph_request_hides_read_file_from_model() {
-        let agent = planning_agent_with_graph_tools();
-        agent.set_mode(crate::SessionMode::Plan);
-
-        let plan_request = request_for(&agent);
-        assert!(has_tool(&plan_request, cersei_tools::tool_names::READ));
-
-        let session_id = agent
-            .conversation
-            .session_id
-            .as_deref()
-            .expect("agent session id should be assigned");
-        agent.runtime.tool_runtime.set_graph_mode(session_id, true);
-
-        let graph_request = request_for(&agent);
-        assert!(!has_tool(&graph_request, cersei_tools::tool_names::READ));
-        assert!(has_tool(
-            &graph_request,
-            cersei_tools::tool_names::GRAPH_FIND_CODE_CONTEXT
-        ));
-        assert!(has_tool(
-            &graph_request,
-            cersei_tools::tool_names::GRAPH_OPEN_CODE_CONTEXT
-        ));
-        assert!(has_tool(
-            &graph_request,
-            cersei_tools::tool_names::GRAPH_CHECK_CODE_IMPACT
-        ));
-        assert!(has_tool(
-            &graph_request,
-            cersei_tools::tool_names::WEB_FETCH
-        ));
-        assert!(has_tool(&graph_request, cersei_tools::tool_names::SKILL));
-        assert!(!has_tool(
-            &graph_request,
-            cersei_tools::tool_names::GRAPH_FIND_CODE
-        ));
-        assert!(!has_tool(
-            &graph_request,
-            cersei_tools::tool_names::GRAPH_OPEN_SYMBOL
-        ));
-        assert!(!has_tool(
-            &graph_request,
-            cersei_tools::tool_names::GRAPH_SEARCH_TEXT
-        ));
-        assert!(has_tool(
-            &graph_request,
-            cersei_tools::tool_names::UPDATE_STATUS
-        ));
-        assert!(has_tool(
-            &graph_request,
-            cersei_tools::tool_names::SUBMIT_PLAN
-        ));
-        assert_eq!(graph_request.tools.len(), 7);
-    }
-
-    #[test]
-    fn graph_submit_plan_nudge_switches_to_submit_only_tools() {
-        let agent = planning_agent_with_graph_tools();
-        agent.set_mode(crate::SessionMode::Plan);
-        let session_id = agent
-            .conversation
-            .session_id
-            .as_deref()
-            .expect("agent session id should be assigned");
-        agent.runtime.tool_runtime.set_graph_mode(session_id, true);
-
-        let request = build_completion_request_with_nudges(
-            &agent,
-            10,
-            Vec::new(),
-            vec![ContractNudge::GraphSubmitPlanNow],
-        )
-        .request;
-        let system = request.system.as_deref().unwrap_or_default();
-
-        assert!(
-            agent
-                .runtime
-                .tool_runtime
-                .is_plan_graph_submit_only(session_id)
-        );
-        assert!(!has_tool(
-            &request,
-            cersei_tools::tool_names::GRAPH_FIND_CODE_CONTEXT
-        ));
-        assert!(!has_tool(
-            &request,
-            cersei_tools::tool_names::GRAPH_OPEN_CODE_CONTEXT
-        ));
-        assert!(!has_tool(
-            &request,
-            cersei_tools::tool_names::GRAPH_CHECK_CODE_IMPACT
-        ));
-        assert!(!has_tool(
-            &request,
-            cersei_tools::tool_names::GRAPH_FIND_CODE
-        ));
-        assert!(has_tool(&request, cersei_tools::tool_names::UPDATE_STATUS));
-        assert!(has_tool(&request, cersei_tools::tool_names::SUBMIT_PLAN));
-        assert_eq!(request.tools.len(), 2);
-        assert!(system.contains("Submit the plan now unless"));
-        assert!(system.contains("Planning investigation is complete"));
-        assert!(!system.contains("<graph_contract>"));
-        assert!(!system.contains("find_code_context"));
     }
 }

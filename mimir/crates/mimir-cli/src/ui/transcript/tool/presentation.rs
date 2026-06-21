@@ -1,6 +1,4 @@
-use cersei::tools::RetrievalKind;
 use cersei::tools::ToolDisplayKind;
-use cersei::tools::ToolOutputProfile;
 use cersei::tools::ToolResultState;
 use cersei::tools::status_update::{StatusItem, StatusItemStatus};
 
@@ -35,10 +33,6 @@ pub(super) fn tool_presentation(tool: &ToolCall, kind: ToolDisplayKind) -> ToolR
                 lead: None,
             }
         }
-        ToolDisplayKind::Graph => ToolRenderPresentation {
-            heading: codebase_heading(tool),
-            lead: codebase_lead(tool),
-        },
         ToolDisplayKind::FileOpen => ToolRenderPresentation {
             heading: ToolHeading {
                 title: lifecycle_title(tool, "Opened file"),
@@ -90,13 +84,6 @@ pub(super) fn tool_presentation(tool: &ToolCall, kind: ToolDisplayKind) -> ToolR
             },
             lead: tool.input.question.clone(),
         },
-    }
-}
-
-fn labeled_heading(tool: &ToolCall, fallback: &str) -> ToolHeading {
-    ToolHeading {
-        title: lifecycle_title(tool, fallback),
-        inline_summary: non_empty_summary(tool),
     }
 }
 
@@ -188,53 +175,6 @@ fn search_lifecycle_title(tool: &ToolCall, kind: SearchPresentationKind) -> Stri
         ) => "No files matched".to_string(),
         (ToolStatus::Error, _, _) => lifecycle_title(tool, "Search failed"),
     }
-}
-
-fn codebase_heading(tool: &ToolCall) -> ToolHeading {
-    if is_codebase_search(tool)
-        && let Some(summary) = codebase_search_summary(tool)
-    {
-        return ToolHeading {
-            title: codebase_search_lifecycle_title(tool),
-            inline_summary: Some(summary),
-        };
-    }
-
-    labeled_heading(tool, "Graph tool")
-}
-
-fn is_codebase_search(tool: &ToolCall) -> bool {
-    matches!(tool.name.as_str(), "find_code" | "search_text")
-        || matches!(
-            tool.output_profile.as_ref(),
-            Some(ToolOutputProfile::Retrieval(profile)) if profile.kind == RetrievalKind::Search
-        )
-}
-
-fn codebase_search_lifecycle_title(tool: &ToolCall) -> String {
-    match tool.status {
-        ToolStatus::Running => "Searching graph".to_string(),
-        ToolStatus::Error => lifecycle_title(tool, "Graph search failed"),
-        ToolStatus::Done if tool.presentation.result_state == ToolResultState::NoMatches => {
-            "No graph matches".to_string()
-        }
-        ToolStatus::Done => "Searched graph".to_string(),
-    }
-}
-
-fn codebase_search_summary(tool: &ToolCall) -> Option<String> {
-    search_query_scope_summary(
-        tool,
-        tool.input
-            .query
-            .as_deref()
-            .or(tool.input.pattern.as_deref()),
-    )
-    .or_else(|| {
-        codebase_profile_subject(tool)
-            .or_else(|| summary_text(tool).map(ToOwned::to_owned))
-            .map(|subject| quote_summary(&subject))
-    })
 }
 
 fn lifecycle_title(tool: &ToolCall, fallback: &str) -> String {
@@ -356,31 +296,6 @@ fn search_query_scope_summary(tool: &ToolCall, query: Option<&str>) -> Option<St
 
 fn quote_summary(summary: &str) -> String {
     format!("\"{summary}\"")
-}
-
-fn codebase_lead(tool: &ToolCall) -> Option<String> {
-    tool.presentation
-        .primary_anchor
-        .clone()
-        .or_else(|| codebase_profile_anchor(tool))
-}
-
-fn codebase_profile_anchor(tool: &ToolCall) -> Option<String> {
-    let ToolOutputProfile::Retrieval(profile) = tool.output_profile.as_ref()? else {
-        return None;
-    };
-    let anchor = profile.anchors.first()?;
-    anchor
-        .read_hint()
-        .or_else(|| anchor.label.clone())
-        .or_else(|| anchor.open_handle.clone())
-}
-
-fn codebase_profile_subject(tool: &ToolCall) -> Option<String> {
-    let ToolOutputProfile::Retrieval(profile) = tool.output_profile.as_ref()? else {
-        return None;
-    };
-    (!profile.subject.trim().is_empty()).then(|| profile.subject.clone())
 }
 
 fn status_inline_summary(tool: &ToolCall) -> Option<String> {

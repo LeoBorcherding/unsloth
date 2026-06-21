@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use tokio::sync::mpsc;
 
 use crate::{
@@ -15,14 +13,6 @@ const MAX_TOKENS_RETRY_LIMIT: u32 = 3;
 const BENCHMARK_MAX_RETRIES: u32 = 4;
 const DOOM_LOOP_WINDOW: usize = 6;
 const DOOM_LOOP_IDENTICAL_FAILURES: usize = 3;
-// Mimir-style soft checkpoint cadence: multiple graph-backed model steps without
-// a plan submission are a trajectory signal, not a cap.
-const GRAPH_DISCOVERY_BATCH_NUDGE_THRESHOLD: u32 = 3;
-const GRAPH_DISCOVERY_TOOL_NUDGE_THRESHOLD: usize = 8;
-const GRAPH_POST_CHECKPOINT_NUDGE_GAP: u32 = 2;
-// The repetition window catches local loops without scanning the entire run history.
-const GRAPH_REPEAT_WINDOW: usize = 8;
-const GRAPH_REPEATED_INVOCATION_THRESHOLD: usize = 3;
 // Tool inputs can contain long commands or generated JSON. Keep signatures bounded so
 // loop detection remains cheap while still distinguishing meaningful argument changes.
 const MAX_SIGNATURE_STRING_CHARS: usize = 256;
@@ -42,12 +32,6 @@ pub(super) struct StopPolicy {
     benchmark_retries: u32,
     doom_loop_warned: bool,
     completion_verified: bool,
-    graph_tool_calls_seen: usize,
-    graph_tool_batches: u32,
-    graph_checkpoint_nudged: bool,
-    graph_repetition_nudged: bool,
-    graph_submit_plan_nudged: bool,
-    last_graph_nudge_status: Option<&'static str>,
 }
 
 pub(super) struct EndTurnContext<'a> {
@@ -144,14 +128,7 @@ impl StopPolicy {
                 guidance.push_plan_nudge(nudge);
                 StopDecision::Continue
             }
-            None => {
-                self.handle_graph_investigation_nudge(
-                    graph_plan_mode_active(agent),
-                    tool_calls,
-                    guidance,
-                );
-                StopDecision::Continue
-            }
+            None => StopDecision::Continue,
         }
     }
 
@@ -163,10 +140,6 @@ impl StopPolicy {
 
         guidance.push_max_tokens_continuation();
         StopDecision::Continue
-    }
-
-    pub(super) fn take_graph_nudge_status(&mut self) -> Option<&'static str> {
-        self.last_graph_nudge_status.take()
     }
 
     pub(super) fn detect_doom_loop(&mut self, tool_calls: &[ToolCallRecord]) -> bool {
@@ -294,220 +267,6 @@ impl StopPolicy {
             self.plan_submit_nudges
         )
     }
-
-    fn handle_graph_investigation_nudge(
-        &mut self,
-        graph_plan_mode_active: bool,
-        tool_calls: &[ToolCallRecord],
-        guidance: &mut GuidanceQueue,
-    ) {
-        if !graph_plan_mode_active {
-            return;
-        }
-
-        let graph_calls = graph_discovery_tool_count(tool_calls);
-
-        if graph_calls == 0 || graph_calls == self.graph_tool_calls_seen {
-            return;
-        }
-
-        self.graph_tool_batches = self.graph_tool_batches.saturating_add(1);
-        self.graph_tool_calls_seen = graph_calls;
-
-        if self.should_nudge_graph_submit_plan(tool_calls) {
-            self.enqueue_graph_submit_plan_nudge(graph_calls, guidance);
-            return;
-        }
-
-        if !self.graph_repetition_nudged && repeated_graph_investigation(tool_calls) {
-            self.graph_repetition_nudged = true;
-            guidance.push_graph_repeated_investigation();
-            self.last_graph_nudge_status = Some("Graph Mode: nudging repeated investigation");
-            return;
-        }
-
-        if !self.graph_checkpoint_nudged
-            && (self.graph_tool_batches >= GRAPH_DISCOVERY_BATCH_NUDGE_THRESHOLD
-                || graph_calls >= GRAPH_DISCOVERY_TOOL_NUDGE_THRESHOLD)
-        {
-            self.graph_checkpoint_nudged = true;
-            guidance.push_graph_checkpoint();
-            self.last_graph_nudge_status = Some("Graph Mode: checkpointing investigation");
-            return;
-        }
-
-        if self.graph_checkpoint_nudged
-            && !self.graph_repetition_nudged
-            && self.graph_tool_batches
-                >= GRAPH_DISCOVERY_BATCH_NUDGE_THRESHOLD + GRAPH_POST_CHECKPOINT_NUDGE_GAP
-        {
-            self.graph_repetition_nudged = true;
-            guidance.push_graph_repeated_investigation();
-            self.last_graph_nudge_status = Some("Graph Mode: nudging continued investigation");
-        }
-    }
-
-    fn should_nudge_graph_submit_plan(&self, tool_calls: &[ToolCallRecord]) -> bool {
-        if self.graph_submit_plan_nudged {
-            return false;
-        }
-
-        latest_graph_evidence_enough_for_plan(tool_calls)
-    }
-
-    fn enqueue_graph_submit_plan_nudge(
-        &mut self,
-        graph_calls: usize,
-        guidance: &mut GuidanceQueue,
-    ) {
-        self.graph_submit_plan_nudged = true;
-        self.graph_tool_calls_seen = graph_calls;
-        guidance.push_graph_submit_plan_now();
-        self.last_graph_nudge_status = Some("Graph Mode: nudging plan submission");
-    }
-}
-
-fn graph_plan_mode_active(agent: &Agent) -> bool {
-    let session_id = agent
-        .conversation
-        .session_id
-        .as_deref()
-        .expect("agent session id is assigned during build");
-    agent.mode() == crate::SessionMode::Plan && agent.runtime.tool_runtime.is_graph_mode(session_id)
-}
-
-fn graph_discovery_tool_count(tool_calls: &[ToolCallRecord]) -> usize {
-    tool_calls
-        .iter()
-        .filter(|tool_call| is_graph_discovery_tool(&tool_call.name))
-        .count()
-}
-
-fn repeated_graph_investigation(tool_calls: &[ToolCallRecord]) -> bool {
-    repeated_recent_key(tool_calls, graph_invocation_key)
-        || repeated_recent_key(tool_calls, graph_scope_key)
-}
-
-fn repeated_recent_key(
-    tool_calls: &[ToolCallRecord],
-    key_for: fn(&ToolCallRecord) -> Option<String>,
-) -> bool {
-    let mut counts = HashMap::<String, usize>::new();
-    for key in tool_calls
-        .iter()
-        .rev()
-        .filter_map(key_for)
-        .take(GRAPH_REPEAT_WINDOW)
-    {
-        let count = counts.entry(key).or_default();
-        *count = count.saturating_add(1);
-        if *count >= GRAPH_REPEATED_INVOCATION_THRESHOLD {
-            return true;
-        }
-    }
-    false
-}
-
-fn graph_invocation_key(tool_call: &ToolCallRecord) -> Option<String> {
-    if !is_graph_discovery_tool(&tool_call.name) {
-        return None;
-    }
-    let mut key = String::with_capacity(tool_call.name.len() + 64);
-    key.push_str(&tool_call.name);
-    key.push('\n');
-    append_canonical_json(&tool_call.input, &mut key);
-    Some(key)
-}
-
-fn graph_scope_key(tool_call: &ToolCallRecord) -> Option<String> {
-    let input = &tool_call.input;
-    match tool_call.name.as_str() {
-        cersei_tools::tool_names::GRAPH_OPEN_SYMBOL => {
-            input_string(input, "qualified_name").map(|handle| format!("open_symbol:{handle}"))
-        }
-        cersei_tools::tool_names::GRAPH_FIND_CODE_CONTEXT => {
-            input_string(input, "query").map(|query| format!("find_code_context:{query}"))
-        }
-        cersei_tools::tool_names::GRAPH_OPEN_CODE_CONTEXT => input
-            .get("targets")
-            .map(serde_json::Value::to_string)
-            .map(|targets| format!("open_code_context:{targets}")),
-        cersei_tools::tool_names::GRAPH_CHECK_CODE_IMPACT => input
-            .get("targets")
-            .map(serde_json::Value::to_string)
-            .map(|targets| format!("check_code_impact:{targets}")),
-        cersei_tools::tool_names::GRAPH_SEARCH_TEXT => input_string(input, "path")
-            .or_else(|| input_string(input, "path_filter"))
-            .or_else(|| input_string(input, "file_pattern"))
-            .map(|scope| format!("search_text:{scope}")),
-        cersei_tools::tool_names::GRAPH_FIND_CALLERS => {
-            input_string(input, "function_name").map(|name| format!("find_callers:{name}"))
-        }
-        cersei_tools::tool_names::GRAPH_TRACE_SYMBOL => {
-            input_string(input, "function_name").map(|name| format!("trace_symbol:{name}"))
-        }
-        cersei_tools::tool_names::GRAPH_FIND_CODE => {
-            graph_find_code_subject(input).map(|subject| format!("find_code:{subject}"))
-        }
-        _ => None,
-    }
-}
-
-fn graph_find_code_subject(input: &serde_json::Value) -> Option<String> {
-    input_string(input, "query")
-        .or_else(|| input_string(input, "name_pattern"))
-        .or_else(|| input_string(input, "qn_pattern"))
-        .or_else(|| {
-            input
-                .get("semantic_query")
-                .map(serde_json::Value::to_string)
-        })
-}
-
-fn input_string(input: &serde_json::Value, key: &str) -> Option<String> {
-    input
-        .get(key)
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
-}
-
-fn is_graph_discovery_tool(tool_name: &str) -> bool {
-    matches!(
-        tool_name,
-        cersei_tools::tool_names::GRAPH_FIND_CODE_CONTEXT
-            | cersei_tools::tool_names::GRAPH_OPEN_CODE_CONTEXT
-            | cersei_tools::tool_names::GRAPH_CHECK_CODE_IMPACT
-            | cersei_tools::tool_names::GRAPH_FIND_CODE
-            | cersei_tools::tool_names::GRAPH_FIND_CALLERS
-            | cersei_tools::tool_names::GRAPH_SEARCH_TEXT
-            | cersei_tools::tool_names::GRAPH_TRACE_SYMBOL
-            | cersei_tools::tool_names::GRAPH_OPEN_SYMBOL
-    )
-}
-
-fn latest_graph_evidence_enough_for_plan(tool_calls: &[ToolCallRecord]) -> bool {
-    for tool_call in tool_calls.iter().rev() {
-        match tool_call.name.as_str() {
-            cersei_tools::tool_names::SUBMIT_PLAN => return false,
-            name if is_graph_discovery_tool(name) && !tool_call.is_error => {
-                if tool_result_says_enough_for_plan(&tool_call.result) {
-                    return true;
-                }
-            }
-            _ => {}
-        }
-    }
-    false
-}
-
-fn tool_result_says_enough_for_plan(result: &str) -> bool {
-    result
-        .lines()
-        .any(|line| line.trim().eq_ignore_ascii_case("enough_for_plan: true"))
-        || result.contains("\"enough_for_plan\":true")
-        || result.contains("\"enough_for_plan\": true")
 }
 
 fn failed_invocation_key(tool_call: &ToolCallRecord) -> Option<String> {
@@ -632,32 +391,7 @@ async fn send_event(agent: &Agent, event_tx: &mpsc::Sender<SessionEvent>, event:
 mod tests {
     use super::*;
     use crate::contract::ContractNudge;
-    use async_trait::async_trait;
-    use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
     use std::time::Duration;
-
-    struct NoopProvider;
-
-    #[async_trait]
-    impl Provider for NoopProvider {
-        fn name(&self) -> &str {
-            "noop"
-        }
-
-        fn context_window(&self, _: &str) -> u64 {
-            4096
-        }
-
-        fn capabilities(&self, _: &str) -> ProviderCapabilities {
-            ProviderCapabilities::default()
-        }
-
-        async fn complete(&self, _: CompletionRequest) -> cersei_types::Result<CompletionStream> {
-            Err(cersei_types::CerseiError::Provider(
-                "noop provider should not run".to_string(),
-            ))
-        }
-    }
 
     fn tool_call(name: &str, input: serde_json::Value, is_error: bool) -> ToolCallRecord {
         tool_call_with_result(name, input, if is_error { "error" } else { "ok" }, is_error)
@@ -684,88 +418,6 @@ mod tests {
         }
     }
 
-    fn graph_find_calls(count: usize) -> Vec<ToolCallRecord> {
-        (0..count)
-            .map(|index| {
-                tool_call(
-                    cersei_tools::tool_names::GRAPH_FIND_CODE,
-                    serde_json::json!({ "query": format!("symbol {index}") }),
-                    false,
-                )
-            })
-            .collect()
-    }
-
-    fn graph_context_calls(count: usize) -> Vec<ToolCallRecord> {
-        (0..count)
-            .map(|index| {
-                tool_call(
-                    cersei_tools::tool_names::GRAPH_FIND_CODE_CONTEXT,
-                    serde_json::json!({ "query": format!("symbol {index}") }),
-                    false,
-                )
-            })
-            .collect()
-    }
-
-    fn impact_enough_evidence_calls(count: usize) -> Vec<ToolCallRecord> {
-        (0..count)
-            .map(|index| {
-                tool_call_with_result(
-                    cersei_tools::tool_names::GRAPH_CHECK_CODE_IMPACT,
-                    serde_json::json!({ "targets": [format!("project.Symbol{index}")] }),
-                    "coverage:\nenough_for_plan: true\nmissing_facts: []",
-                    false,
-                )
-            })
-            .collect()
-    }
-
-    fn opened_source_calls(count: usize) -> Vec<ToolCallRecord> {
-        (0..count)
-            .map(|index| {
-                tool_call_with_result(
-                    cersei_tools::tool_names::GRAPH_OPEN_CODE_CONTEXT,
-                    serde_json::json!({ "targets": [format!("project.Symbol{index}")] }),
-                    "coverage:\nsource_targets_opened: 1\nmissing_facts: []",
-                    false,
-                )
-            })
-            .collect()
-    }
-
-    fn has_submit_nudge(nudges: &[ContractNudge]) -> bool {
-        nudges
-            .iter()
-            .any(|nudge| matches!(nudge, ContractNudge::GraphSubmitPlanNow))
-    }
-
-    fn has_checkpoint_nudge(nudges: &[ContractNudge]) -> bool {
-        nudges
-            .iter()
-            .any(|nudge| matches!(nudge, ContractNudge::GraphInvestigationCheckpoint))
-    }
-
-    fn has_repeated_nudge(nudges: &[ContractNudge]) -> bool {
-        nudges
-            .iter()
-            .any(|nudge| matches!(nudge, ContractNudge::GraphRepeatedInvestigation))
-    }
-
-    fn drive_graph_batches(
-        policy: &mut StopPolicy,
-        guidance: &mut GuidanceQueue,
-        batches: std::ops::Range<u32>,
-    ) {
-        for batch in batches {
-            policy.handle_graph_investigation_nudge(
-                true,
-                &graph_find_calls((batch + 1) as usize),
-                guidance,
-            );
-        }
-    }
-
     #[test]
     fn max_tokens_enqueue_request_local_continuation() {
         let mut policy = StopPolicy::new();
@@ -785,286 +437,37 @@ mod tests {
     }
 
     #[test]
-    fn graph_investigation_checkpoint_nudges_after_batch_cadence() {
-        let mut policy = StopPolicy::new();
-        let mut guidance = GuidanceQueue::new();
-
-        drive_graph_batches(
-            &mut policy,
-            &mut guidance,
-            0..GRAPH_DISCOVERY_BATCH_NUDGE_THRESHOLD,
-        );
-
-        let nudges = guidance.drain_nudges();
-        assert!(has_checkpoint_nudge(&nudges));
-        assert_eq!(
-            policy.take_graph_nudge_status(),
-            Some("Graph Mode: checkpointing investigation")
-        );
-    }
-
-    #[test]
-    fn graph_investigation_checkpoint_uses_agent_plan_and_graph_modes() {
-        let session_id = "graph-plan-session";
-        let agent = Agent::builder()
-            .provider(NoopProvider)
-            .working_dir(std::env::temp_dir())
-            .session_id(session_id)
-            .auto_compact(false)
-            .build_sync()
-            .expect("agent should build");
-        agent.set_mode(crate::SessionMode::Plan);
-        agent.runtime.tool_runtime.set_graph_mode(session_id, true);
-        let mut policy = StopPolicy::new();
-        let mut guidance = GuidanceQueue::new();
-
-        for batch in 0..GRAPH_DISCOVERY_BATCH_NUDGE_THRESHOLD {
-            let calls = graph_find_calls((batch + 1) as usize);
-
-            assert_eq!(
-                policy.handle_after_tool_use(&agent, &calls, &mut guidance),
-                StopDecision::Continue
-            );
-        }
-
-        let nudges = guidance.drain_nudges();
-        assert!(has_checkpoint_nudge(&nudges));
-    }
-
-    #[test]
-    fn graph_investigation_ignores_default_mode() {
-        let mut policy = StopPolicy::new();
-        let mut guidance = GuidanceQueue::new();
-
-        for batch in 0..GRAPH_DISCOVERY_BATCH_NUDGE_THRESHOLD {
-            let calls = graph_find_calls((batch + 1) as usize);
-
-            policy.handle_graph_investigation_nudge(false, &calls, &mut guidance);
-        }
-
-        assert!(guidance.drain_nudges().is_empty());
-    }
-
-    #[test]
-    fn graph_repeated_investigation_nudges_before_checkpoint() {
-        let mut policy = StopPolicy::new();
-        let mut guidance = GuidanceQueue::new();
-        let calls = (0..GRAPH_REPEATED_INVOCATION_THRESHOLD)
-            .map(|_| {
-                tool_call(
-                    cersei_tools::tool_names::GRAPH_OPEN_SYMBOL,
-                    serde_json::json!({ "qualified_name": "project.module.Symbol" }),
-                    false,
-                )
-            })
-            .collect::<Vec<_>>();
-
-        policy.handle_graph_investigation_nudge(true, &calls, &mut guidance);
-
-        let nudges = guidance.drain_nudges();
-        assert!(has_repeated_nudge(&nudges));
-        assert_eq!(
-            policy.take_graph_nudge_status(),
-            Some("Graph Mode: nudging repeated investigation")
-        );
-        assert!(!has_checkpoint_nudge(&nudges));
-    }
-
-    #[test]
-    fn graph_continued_investigation_nudges_after_checkpoint() {
-        let mut policy = StopPolicy::new();
-        let mut guidance = GuidanceQueue::new();
-
-        drive_graph_batches(
-            &mut policy,
-            &mut guidance,
-            0..GRAPH_DISCOVERY_BATCH_NUDGE_THRESHOLD,
-        );
-
-        assert!(has_checkpoint_nudge(&guidance.drain_nudges()));
-
-        drive_graph_batches(
-            &mut policy,
-            &mut guidance,
-            GRAPH_DISCOVERY_BATCH_NUDGE_THRESHOLD
-                ..GRAPH_DISCOVERY_BATCH_NUDGE_THRESHOLD + GRAPH_POST_CHECKPOINT_NUDGE_GAP,
-        );
-
-        let nudges = guidance.drain_nudges();
-        assert!(has_repeated_nudge(&nudges));
-        assert_eq!(
-            policy.take_graph_nudge_status(),
-            Some("Graph Mode: nudging continued investigation")
-        );
-    }
-
-    #[test]
-    fn graph_submit_plan_nudge_requires_explicit_plan_ready_evidence() {
-        let cases = [
-            (
-                "late tool count without evidence",
-                graph_context_calls(GRAPH_DISCOVERY_TOOL_NUDGE_THRESHOLD * 4),
-                GRAPH_DISCOVERY_BATCH_NUDGE_THRESHOLD * 4,
-                true,
-                true,
-                false,
-            ),
-            (
-                "opened source without explicit plan-ready evidence",
-                opened_source_calls(GRAPH_DISCOVERY_TOOL_NUDGE_THRESHOLD),
-                GRAPH_DISCOVERY_BATCH_NUDGE_THRESHOLD * 4,
-                false,
-                false,
-                false,
-            ),
-            (
-                "explicit impact evidence",
-                impact_enough_evidence_calls(1),
-                0,
-                false,
-                false,
-                true,
-            ),
-        ];
-
-        for (
-            name,
-            calls,
-            graph_tool_batches,
-            checkpoint_nudged,
-            repetition_nudged,
-            expect_submit,
-        ) in cases
-        {
-            let mut policy = StopPolicy::new();
-            policy.graph_tool_batches = graph_tool_batches;
-            policy.graph_checkpoint_nudged = checkpoint_nudged;
-            policy.graph_repetition_nudged = repetition_nudged;
-            let mut guidance = GuidanceQueue::new();
-
-            policy.handle_graph_investigation_nudge(true, &calls, &mut guidance);
-
-            assert_eq!(
-                has_submit_nudge(&guidance.drain_nudges()),
-                expect_submit,
-                "{name}"
-            );
-            let status = policy.take_graph_nudge_status();
-            if expect_submit {
-                assert_eq!(
-                    status,
-                    Some("Graph Mode: nudging plan submission"),
-                    "{name}"
-                );
-            } else {
-                assert_ne!(
-                    status,
-                    Some("Graph Mode: nudging plan submission"),
-                    "{name}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn graph_submit_plan_does_not_use_status_text_as_ready_evidence() {
-        let mut policy = StopPolicy::new();
-        let mut guidance = GuidanceQueue::new();
-        let calls = vec![tool_call(
-            cersei_tools::tool_names::UPDATE_STATUS,
-            serde_json::json!({
-                "items": [
-                    { "status": "in_progress", "step": "Submit plan" }
-                ],
-                "next_step": "Submit the plan with all integration points covered."
-            }),
-            false,
-        )];
-
-        policy.handle_graph_investigation_nudge(true, &calls, &mut guidance);
-
-        assert!(!has_submit_nudge(&guidance.drain_nudges()));
-        assert_eq!(policy.take_graph_nudge_status(), None);
-    }
-
-    #[test]
-    fn graph_submit_plan_nudge_does_not_fire_after_submission() {
-        let mut policy = StopPolicy::new();
-        let mut guidance = GuidanceQueue::new();
-        let calls = vec![
-            tool_call(
-                cersei_tools::tool_names::UPDATE_STATUS,
-                serde_json::json!({ "next_step": "Submit the plan." }),
-                false,
-            ),
-            tool_call(
-                cersei_tools::tool_names::SUBMIT_PLAN,
-                serde_json::json!({ "plan": "Change the code and test it." }),
-                false,
-            ),
-        ];
-
-        policy.handle_graph_investigation_nudge(true, &calls, &mut guidance);
-
-        assert!(guidance.drain_nudges().is_empty());
-        assert_eq!(policy.take_graph_nudge_status(), None);
-    }
-
-    #[test]
-    fn graph_submit_plan_guidance_persists_after_ignored_graph_call() {
-        let mut policy = StopPolicy::new();
-        policy.graph_checkpoint_nudged = true;
-        policy.graph_repetition_nudged = true;
-        let mut guidance = GuidanceQueue::new();
-        let initial_calls = impact_enough_evidence_calls(1);
-
-        policy.handle_graph_investigation_nudge(true, &initial_calls, &mut guidance);
-        assert!(has_submit_nudge(&guidance.drain_nudges()));
-        assert_eq!(
-            policy.take_graph_nudge_status(),
-            Some("Graph Mode: nudging plan submission")
-        );
-
-        let mut ignored_calls = initial_calls.clone();
-        ignored_calls.extend(graph_context_calls(3));
-
-        policy.handle_graph_investigation_nudge(true, &ignored_calls, &mut guidance);
-        assert!(has_submit_nudge(&guidance.drain_nudges()));
-        assert_eq!(policy.take_graph_nudge_status(), None);
-    }
-
-    #[test]
     fn doom_loop_ignores_successful_repeated_tool_patterns() {
         let mut policy = StopPolicy::new();
         let calls = vec![
             tool_call(
-                "find_code",
-                serde_json::json!({ "query": "provider" }),
+                "Grep",
+                serde_json::json!({ "pattern": "provider", "path": "src" }),
                 false,
             ),
             tool_call(
-                "open_symbol",
-                serde_json::json!({ "handle": "project.Provider" }),
+                "Read",
+                serde_json::json!({ "file_path": "src/provider.rs" }),
                 false,
             ),
             tool_call(
-                "find_code",
-                serde_json::json!({ "query": "provider" }),
+                "Grep",
+                serde_json::json!({ "pattern": "provider", "path": "src" }),
                 false,
             ),
             tool_call(
-                "open_symbol",
-                serde_json::json!({ "handle": "project.Provider" }),
+                "Read",
+                serde_json::json!({ "file_path": "src/provider.rs" }),
                 false,
             ),
             tool_call(
-                "find_code",
-                serde_json::json!({ "query": "provider" }),
+                "Grep",
+                serde_json::json!({ "pattern": "provider", "path": "src" }),
                 false,
             ),
             tool_call(
-                "open_symbol",
-                serde_json::json!({ "handle": "project.Provider" }),
+                "Read",
+                serde_json::json!({ "file_path": "src/provider.rs" }),
                 false,
             ),
         ];
@@ -1077,18 +480,18 @@ mod tests {
         let mut policy = StopPolicy::new();
         let calls = vec![
             tool_call(
-                "find_code",
-                serde_json::json!({ "query": "provider" }),
+                "Grep",
+                serde_json::json!({ "pattern": "provider", "path": "src" }),
                 true,
             ),
             tool_call(
-                "find_code",
-                serde_json::json!({ "query": "provider enum" }),
+                "Grep",
+                serde_json::json!({ "pattern": "provider enum", "path": "src" }),
                 true,
             ),
             tool_call(
-                "find_code",
-                serde_json::json!({ "query": "provider trait" }),
+                "Grep",
+                serde_json::json!({ "pattern": "provider trait", "path": "src" }),
                 true,
             ),
         ];

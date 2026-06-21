@@ -21,8 +21,8 @@ pub use conversation::{
 pub(crate) use conversation::{ToolFinishedUpdate, ToolStartedUpdate};
 pub use input_mode::InputMode;
 pub use overlay::{
-    GraphOverlay, GraphOverlayItem, LoginField, LoginOverlay, LoginStage, ModelChoice,
-    ModelOverlay, ModelOverlayAction, ModelOverlayMode, Overlay, ProviderStatus, SessionsOverlay,
+    LoginField, LoginOverlay, LoginStage, ModelChoice, ModelOverlay, ModelOverlayAction,
+    ModelOverlayMode, Overlay, ProviderStatus, SessionsOverlay,
 };
 pub(crate) use overlay_input::{OverlayEffect, OverlayInputAction};
 pub(crate) use permission::{PendingPermissionRequest, PermissionApprovalAction, PermissionState};

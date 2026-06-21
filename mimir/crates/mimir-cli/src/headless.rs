@@ -15,11 +15,10 @@ use tokio::io::AsyncReadExt;
 
 use crate::{
     agent,
-    graph::{self, GraphStatus},
     llm::connection::{self, Connection},
     observability::AgentTraceRecorder,
     plan::PlanStore,
-    session::{CerseiSession, SessionConfig, ToolProfile},
+    session::{CerseiSession, SessionConfig},
 };
 
 mod events;
@@ -29,8 +28,8 @@ use events::{RunState, event_record, summary_record};
 const USAGE: &str = "\
 Usage:
   mimir [--yolo]
-  mimir run [--yolo] [--mode build|plan] [--graph|--no-graph] [--output text|json|jsonl] [--trace-dir <path>] [PROMPT|-]
-  mimir contract dump --mode build|plan --tool-profile default|graph --provider <provider> [--interactive|--headless] --format json|markdown
+  mimir run [--yolo] [--mode build|plan] [--output text|json|jsonl] [--trace-dir <path>] [PROMPT|-]
+  mimir contract dump --mode build|plan --provider <provider> [--interactive|--headless] --format json|markdown
 ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,7 +45,6 @@ pub(crate) struct RunArgs {
     prompt: PromptSource,
     mode: SessionMode,
     yolo: bool,
-    graph_enabled: Option<bool>,
     output: OutputFormat,
     trace_dir: Option<PathBuf>,
 }
@@ -54,7 +52,6 @@ pub(crate) struct RunArgs {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ContractDumpArgs {
     mode: SessionMode,
-    tool_profile: ToolProfile,
     provider: String,
     interactive: bool,
     format: ContractDumpFormat,
@@ -91,13 +88,6 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
     let prompt = read_prompt(&args.prompt).await?;
     let mut session_config = SessionConfig::new();
     session_config.yolo = args.yolo;
-    if let Some(graph_enabled) = args.graph_enabled {
-        session_config.tool_profile = if graph_enabled {
-            ToolProfile::Graph
-        } else {
-            ToolProfile::Default
-        };
-    }
     session_config.trace.enabled = true;
     session_config.trace.dir.clone_from(&args.trace_dir);
 
@@ -108,20 +98,12 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
         .or_else(|| connection::first_configured_connection(&session_config, &auth_keys))
         .map_or_else(connection::environment_default_connection, Ok)
         .map_err(|error| eyre!(error))?;
-    let (graph_status, graph_mcp_manager) = graph::prepare_mcp_manager(
-        session_config.tool_profile,
-        &session_config.graph,
-        &session_config.cwd,
-    )
-    .await;
-    let graph_mcp_manager = graph_mcp_manager?;
     let trace_recorder = AgentTraceRecorder::start(&session_config)?
         .ok_or_else(|| eyre!("agent trace did not start"))?;
     let agent = agent::build_agent(
         &connection,
         &session_config,
         args.mode,
-        graph_mcp_manager,
         Some(trace_recorder.clone()),
         None,
     )
@@ -133,13 +115,7 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
 
     let plan_store = PlanStore::for_cwd(&session_config.cwd);
     let mut state = RunState::new();
-    let mut output = RunOutput::new(
-        args.output,
-        args.mode,
-        &session_config,
-        &connection,
-        &graph_status,
-    );
+    let mut output = RunOutput::new(args.output, args.mode, &session_config, &connection);
     output.write_start()?;
 
     session.start(RunInput::new(prompt))?;
@@ -153,7 +129,6 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
         &session_config,
         args.mode,
         &connection,
-        &graph_status,
         &state,
     );
     trace_recorder.record_run_complete(&summary);
@@ -210,7 +185,6 @@ fn parse_contract_args(args: &[String]) -> Result<Command> {
     }
 
     let mut mode = None;
-    let mut tool_profile = None;
     let mut provider = None;
     let mut interactive = true;
     let mut format = ContractDumpFormat::Markdown;
@@ -221,14 +195,6 @@ fn parse_contract_args(args: &[String]) -> Result<Command> {
             "--mode" => {
                 index += 1;
                 mode = Some(parse_mode(required_value(args, index, "--mode")?)?);
-            }
-            "--tool-profile" => {
-                index += 1;
-                tool_profile = Some(parse_tool_profile(required_value(
-                    args,
-                    index,
-                    "--tool-profile",
-                )?)?);
             }
             "--provider" => {
                 index += 1;
@@ -252,7 +218,6 @@ fn parse_contract_args(args: &[String]) -> Result<Command> {
 
     Ok(Command::ContractDump(ContractDumpArgs {
         mode: mode.ok_or_else(|| eyre!("--mode is required\n\n{USAGE}"))?,
-        tool_profile: tool_profile.ok_or_else(|| eyre!("--tool-profile is required\n\n{USAGE}"))?,
         provider: provider.ok_or_else(|| eyre!("--provider is required\n\n{USAGE}"))?,
         interactive,
         format,
@@ -262,7 +227,6 @@ fn parse_contract_args(args: &[String]) -> Result<Command> {
 fn parse_run_args(args: &[String]) -> Result<Command> {
     let mut mode = SessionMode::Build;
     let mut yolo = false;
-    let mut graph_enabled = None;
     let mut output = OutputFormat::Text;
     let mut trace_dir = None;
     let mut prompt_parts = Vec::new();
@@ -277,8 +241,6 @@ fn parse_run_args(args: &[String]) -> Result<Command> {
                 index += 1;
                 mode = parse_mode(required_value(args, index, "--mode")?)?;
             }
-            "--graph" => graph_enabled = Some(true),
-            "--no-graph" => graph_enabled = Some(false),
             "--yolo" => yolo = true,
             "--output" => {
                 index += 1;
@@ -313,7 +275,6 @@ fn parse_run_args(args: &[String]) -> Result<Command> {
         prompt,
         mode,
         yolo,
-        graph_enabled,
         output,
         trace_dir,
     }))
@@ -343,14 +304,6 @@ fn parse_output(value: &str) -> Result<OutputFormat> {
     }
 }
 
-fn parse_tool_profile(value: &str) -> Result<ToolProfile> {
-    match value {
-        "default" => Ok(ToolProfile::Default),
-        "graph" => Ok(ToolProfile::Graph),
-        _ => Err(eyre!("--tool-profile must be default or graph\n\n{USAGE}")),
-    }
-}
-
 fn parse_contract_format(value: &str) -> Result<ContractDumpFormat> {
     match value {
         "json" => Ok(ContractDumpFormat::Json),
@@ -361,7 +314,7 @@ fn parse_contract_format(value: &str) -> Result<ContractDumpFormat> {
 
 pub(crate) fn dump_contract(args: &ContractDumpArgs) -> Result<()> {
     let cwd = std::env::current_dir().wrap_err("failed to resolve current directory")?;
-    let tools = contract_dump_tools(args.mode, args.tool_profile, &cwd, args.interactive);
+    let tools = contract_dump_tools(args.mode, &cwd, args.interactive);
     let skills = cersei::tools::skills::discovery::discover_all(Some(&cwd), &[])
         .into_iter()
         .map(|skill| cersei::contract::SkillSummary {
@@ -373,20 +326,15 @@ pub(crate) fn dump_contract(args: &ContractDumpArgs) -> Result<()> {
     let mode_contract = cersei::plan_mode::PlanModeContract::new();
     let tool_contracts = tools
         .iter()
-        .filter(|tool| contract_dump_tool_visible(args, &mode_contract, tool.as_ref()))
+        .filter(|tool| contract_dump_tool_visible(args, mode_contract, tool.as_ref()))
         .map(|tool| tool.contract())
         .collect::<Vec<_>>();
     let contract = cersei::contract::render_agent_contract(
         &cersei::contract::AgentContractOptions {
             mode: args.mode,
-            tool_profile: match args.tool_profile {
-                ToolProfile::Default => cersei::contract::AgentToolProfile::Default,
-                ToolProfile::Graph => cersei::contract::AgentToolProfile::Graph,
-            },
             provider: Some(args.provider.clone()),
             working_directory: Some(cwd.display().to_string()),
             memory_content: Some(cersei::memory::MemoryStack::new(&cwd).build_context()),
-            graph_available: args.tool_profile.is_graph(),
             available_skills: skills,
             has_auto_compact: true,
             ..Default::default()
@@ -418,7 +366,7 @@ pub(crate) fn dump_contract(args: &ContractDumpArgs) -> Result<()> {
 
 fn contract_dump_tool_visible(
     args: &ContractDumpArgs,
-    mode_contract: &cersei::plan_mode::PlanModeContract,
+    mode_contract: cersei::plan_mode::PlanModeContract,
     tool: &dyn cersei::tools::Tool,
 ) -> bool {
     mode_contract.tool_visible(args.mode, tool)
@@ -426,12 +374,10 @@ fn contract_dump_tool_visible(
 
 fn contract_dump_tools(
     mode: SessionMode,
-    profile: ToolProfile,
     cwd: &Path,
     interactive: bool,
 ) -> Vec<Box<dyn cersei::tools::Tool>> {
-    let mut session = crate::session::SessionConfig::with_id(cwd, "contract-dump");
-    session.tool_profile = profile;
+    let session = crate::session::SessionConfig::with_id(cwd, "contract-dump");
     crate::agent::tools::mimir_toolset(&session, mode, interactive).tools
 }
 
@@ -465,7 +411,6 @@ struct RunOutput<'a> {
     mode: SessionMode,
     session: &'a SessionConfig,
     connection: &'a Connection,
-    graph_status: &'a GraphStatus,
 }
 
 impl<'a> RunOutput<'a> {
@@ -474,14 +419,12 @@ impl<'a> RunOutput<'a> {
         mode: SessionMode,
         session: &'a SessionConfig,
         connection: &'a Connection,
-        graph_status: &'a GraphStatus,
     ) -> Self {
         Self {
             format,
             mode,
             session,
             connection,
-            graph_status,
         }
     }
 
@@ -496,7 +439,6 @@ impl<'a> RunOutput<'a> {
             "session_id": &self.session.id,
             "mode": mode_name(self.mode),
             "provider": self.connection.display_label(),
-            "graph_enabled": self.session.tool_profile.is_graph(),
             "trace_path": path_string(self.session.trace_path()),
         });
         Self::write_json_line(&record)
@@ -547,15 +489,6 @@ impl<'a> RunOutput<'a> {
         writeln!(stdout, "Trace: {}", self.session.trace_path().display())?;
         writeln!(stdout, "Session: {}", self.session.id)?;
         writeln!(stdout, "Mode: {}", mode_name(self.mode))?;
-        writeln!(
-            stdout,
-            "Graph: {}",
-            if self.session.tool_profile.is_graph() {
-                "on"
-            } else {
-                "off"
-            }
-        )?;
         Ok(())
     }
 
@@ -568,7 +501,6 @@ impl<'a> RunOutput<'a> {
                 self.session,
                 self.mode,
                 self.connection,
-                self.graph_status,
                 state,
             ),
         )?;
@@ -614,7 +546,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_run_defaults_to_build_text_without_graph_override() {
+    fn parse_run_defaults_to_build_text() {
         let command = parse_args(["mimir", "run", "hello"]).unwrap();
 
         let Command::Run(args) = command else {
@@ -623,7 +555,6 @@ mod tests {
         assert_eq!(args.prompt, PromptSource::Text("hello".to_string()));
         assert_eq!(args.mode, SessionMode::Build);
         assert!(!args.yolo);
-        assert_eq!(args.graph_enabled, None);
         assert_eq!(args.output, OutputFormat::Text);
         assert_eq!(args.trace_dir, None);
     }
@@ -635,7 +566,6 @@ mod tests {
             "run",
             "--mode",
             "plan",
-            "--graph",
             "--output",
             "jsonl",
             "--trace-dir",
@@ -650,7 +580,6 @@ mod tests {
         assert_eq!(args.prompt, PromptSource::Stdin);
         assert_eq!(args.mode, SessionMode::Plan);
         assert!(!args.yolo);
-        assert_eq!(args.graph_enabled, Some(true));
         assert_eq!(args.output, OutputFormat::Jsonl);
         assert_eq!(args.trace_dir, Some(PathBuf::from("/tmp/traces")));
     }
@@ -663,16 +592,6 @@ mod tests {
             panic!("expected run command");
         };
         assert!(args.yolo);
-    }
-
-    #[test]
-    fn parse_run_supports_no_graph() {
-        let command = parse_args(["mimir", "run", "--no-graph", "hello"]).unwrap();
-
-        let Command::Run(args) = command else {
-            panic!("expected run command");
-        };
-        assert_eq!(args.graph_enabled, Some(false));
     }
 
     #[test]
@@ -703,8 +622,6 @@ mod tests {
             "dump",
             "--mode",
             "build",
-            "--tool-profile",
-            "default",
             "--provider",
             "openai",
         ])
@@ -721,8 +638,6 @@ mod tests {
             "dump",
             "--mode",
             "plan",
-            "--tool-profile",
-            "graph",
             "--provider",
             "anthropic",
             "--headless",
@@ -736,25 +651,14 @@ mod tests {
         };
         assert!(!args.interactive);
         assert_eq!(args.mode, SessionMode::Plan);
-        assert_eq!(args.tool_profile, ToolProfile::Graph);
         assert_eq!(args.format, ContractDumpFormat::Json);
     }
 
     #[test]
     fn contract_dump_tools_include_ask_user_only_when_interactive() {
         let tempdir = tempfile::tempdir().unwrap();
-        let interactive = contract_dump_tools(
-            SessionMode::Build,
-            ToolProfile::Default,
-            tempdir.path(),
-            true,
-        );
-        let headless = contract_dump_tools(
-            SessionMode::Build,
-            ToolProfile::Default,
-            tempdir.path(),
-            false,
-        );
+        let interactive = contract_dump_tools(SessionMode::Build, tempdir.path(), true);
+        let headless = contract_dump_tools(SessionMode::Build, tempdir.path(), false);
 
         assert!(
             interactive
@@ -766,59 +670,5 @@ mod tests {
                 .iter()
                 .any(|tool| tool.name() == cersei::tools::tool_names::ASK_USER)
         );
-    }
-
-    #[test]
-    fn plan_graph_contract_dump_hides_raw_source_tools() {
-        let tempdir = tempfile::tempdir().unwrap();
-        let mode_contract = cersei::plan_mode::PlanModeContract::new();
-        let graph_args = ContractDumpArgs {
-            mode: SessionMode::Plan,
-            tool_profile: ToolProfile::Graph,
-            provider: "anthropic".to_string(),
-            interactive: false,
-            format: ContractDumpFormat::Json,
-        };
-        let default_args = ContractDumpArgs {
-            mode: SessionMode::Plan,
-            tool_profile: ToolProfile::Default,
-            provider: "anthropic".to_string(),
-            interactive: false,
-            format: ContractDumpFormat::Json,
-        };
-
-        let graph_tools =
-            contract_dump_tools(SessionMode::Plan, ToolProfile::Graph, tempdir.path(), false);
-        let default_tools = contract_dump_tools(
-            SessionMode::Plan,
-            ToolProfile::Default,
-            tempdir.path(),
-            false,
-        );
-        let graph_visible = graph_tools
-            .iter()
-            .filter(|tool| contract_dump_tool_visible(&graph_args, &mode_contract, tool.as_ref()))
-            .map(|tool| tool.name().to_string())
-            .collect::<Vec<_>>();
-        let default_visible = default_tools
-            .iter()
-            .filter(|tool| contract_dump_tool_visible(&default_args, &mode_contract, tool.as_ref()))
-            .map(|tool| tool.name().to_string())
-            .collect::<Vec<_>>();
-
-        assert!(!graph_visible.contains(&cersei::tools::tool_names::READ.to_string()));
-        assert!(
-            graph_visible.contains(&cersei::tools::tool_names::GRAPH_FIND_CODE_CONTEXT.to_string())
-        );
-        assert!(
-            graph_visible.contains(&cersei::tools::tool_names::GRAPH_OPEN_CODE_CONTEXT.to_string())
-        );
-        assert!(
-            graph_visible.contains(&cersei::tools::tool_names::GRAPH_CHECK_CODE_IMPACT.to_string())
-        );
-        assert!(!graph_visible.contains(&cersei::tools::tool_names::GRAPH_FIND_CODE.to_string()));
-        assert!(!graph_visible.contains(&cersei::tools::tool_names::GRAPH_OPEN_SYMBOL.to_string()));
-        assert!(!graph_visible.contains(&cersei::tools::tool_names::GRAPH_SEARCH_TEXT.to_string()));
-        assert!(default_visible.contains(&cersei::tools::tool_names::READ.to_string()));
     }
 }

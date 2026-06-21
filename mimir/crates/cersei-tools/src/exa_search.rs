@@ -210,7 +210,7 @@ impl Tool for ExaSearchTool {
             "Search the web with Exa.",
             "Use search_exa for AI-oriented web search when EXA_API_KEY is configured, especially for research, company, news, or domain-filtered queries. Choose a content_mode that matches the needed evidence.",
             &[
-                r#"{"query":"codebase-memory graph code search","num_results":5,"content_mode":"summary"}"#,
+                r#"{"query":"Rust async cancellation patterns","num_results":5,"content_mode":"summary"}"#,
             ],
             "If unavailable, EXA_API_KEY is not configured; use search_web if configured or fetch_url for a known URL. Narrow noisy results with include_domains, exclude_domains, dates, or category.",
         )

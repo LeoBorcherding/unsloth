@@ -129,7 +129,6 @@ pub enum ToolDisplayKind {
     Plan,
     UserRequest,
     Web,
-    Graph,
 }
 
 /// State-specific transcript labels for a tool.

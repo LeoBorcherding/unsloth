@@ -1,7 +1,6 @@
 mod agent_event;
 mod bash_flow;
 pub mod events;
-mod graph_flow;
 mod input;
 mod model_flow;
 mod plan_flow;
@@ -12,11 +11,11 @@ mod session_flow;
 mod tests;
 mod ui_action;
 
+use crate::agent;
 use crate::app::events::{AppEvent, Event, EventHandler};
 use crate::app::plan_watcher::PlanArtifactWatcher;
 use crate::config::ConfigStore;
 use crate::file_reference::FileReferenceSearchSession;
-use crate::graph::GraphStatus;
 use crate::llm::connection::Connection;
 use crate::observability::AgentTraceRecorder;
 use crate::plan::PlanStore;
@@ -47,7 +46,6 @@ pub struct App {
     connected_provider: Option<Connection>,
     connected_model_supports_thinking: bool,
     provider_api_keys: HashMap<String, String>,
-    graph_status: GraphStatus,
     git_branch: Option<String>,
     git_branch_refresh_in_flight: bool,
     last_git_branch_refresh: Option<Instant>,
@@ -115,7 +113,6 @@ impl App {
             connected_provider: None,
             connected_model_supports_thinking: false,
             provider_api_keys: HashMap::new(),
-            graph_status: GraphStatus::default(),
             git_branch: None,
             git_branch_refresh_in_flight: false,
             last_git_branch_refresh: None,
@@ -170,6 +167,50 @@ impl App {
 
     pub(crate) fn footer_git_branch(&self) -> Option<&str> {
         self.git_branch.as_deref()
+    }
+
+    pub(super) async fn build_agent_for_connection(
+        &mut self,
+        connection: &Connection,
+    ) -> color_eyre::Result<cersei::Agent> {
+        let trace_recorder = self.trace_recorder_for_current_session()?;
+        let mode = if self.state.is_plan_mode() {
+            cersei::SessionMode::Plan
+        } else {
+            cersei::SessionMode::Build
+        };
+        agent::build_agent(
+            connection,
+            &self.session_config,
+            mode,
+            trace_recorder,
+            Some(self.events.sender()),
+        )
+        .await
+    }
+
+    fn trace_recorder_for_current_session(
+        &mut self,
+    ) -> color_eyre::Result<Option<AgentTraceRecorder>> {
+        if !self.session_config.trace.enabled {
+            self.trace_recorder = None;
+            return Ok(None);
+        }
+
+        let session_id = self.session_config.id.as_str();
+        if self
+            .trace_recorder
+            .as_ref()
+            .is_some_and(|recorder| recorder.session_id() != session_id)
+        {
+            self.trace_recorder = None;
+        }
+
+        if self.trace_recorder.is_none() {
+            self.trace_recorder = AgentTraceRecorder::start(&self.session_config)?;
+        }
+
+        Ok(self.trace_recorder.clone())
     }
 
     #[cfg(test)]

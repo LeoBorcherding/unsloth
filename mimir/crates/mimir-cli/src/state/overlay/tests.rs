@@ -1,8 +1,6 @@
 use crate::commands::CommandPalette;
-use crate::graph::{GraphSettings, GraphStatus};
-use crate::session::ToolProfile;
 
-use super::{GraphOverlay, LoginOverlay, Overlay};
+use super::{LoginOverlay, Overlay};
 
 #[test]
 fn overlay_paste_updates_filter_overlays() {
@@ -33,11 +31,7 @@ fn overlay_paste_updates_login_editing_stage() {
 
 #[test]
 fn overlay_paste_ignores_non_editing_stage() {
-    let mut overlay = Overlay::Graph(Box::new(GraphOverlay::new(
-        ToolProfile::Default,
-        GraphSettings::default(),
-        GraphStatus::disabled(),
-    )));
+    let mut overlay = Overlay::None;
 
     assert!(!overlay.insert_paste_text("ignored"));
 }

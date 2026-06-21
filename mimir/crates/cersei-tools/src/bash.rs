@@ -126,12 +126,12 @@ impl Tool for BashTool {
         crate::explicit_contract(
             self,
             "Execute standard non-interactive terminal commands.",
-            "Terminal state: every result includes Terminal status with cwd, exit/timing, added environment variables, and all active agent-started background processes. Rules: do not use terminal commands like cat or echo to create or open files; use designated file tools instead. Do not use grep, find, fd, or glob-style shell commands for searching; use designated search or graph tools instead. Do not combine other tool work inside command. Do not run interactive commands. Choose timeouts greedily from realistic estimates instead of defaulting to the maximum. In Plan Mode, bash is read-only inspection only.",
+            "Terminal state: every result includes Terminal status with cwd, exit/timing, added environment variables, and all active agent-started background processes. Rules: do not use terminal commands like cat or echo to create or open files; use designated file tools instead. Do not use grep, find, fd, or glob-style shell commands for searching; use designated search tools instead. Do not combine other tool work inside command. Do not run interactive commands. Choose timeouts greedily from realistic estimates instead of defaulting to the maximum. In Plan Mode, bash is read-only inspection only.",
             &[
                 r#"{"command":"pwd"}"#,
                 r#"{"command":"cargo test -p cersei-tools bash::tests","timeout_seconds":120}"#,
             ],
-            "If denied for file reads, writes, or discovery, use the designated read/edit/search/graph tool. For long-running services, set background=true instead of shell background syntax; tracked processes are listed in Terminal status and cleaned up at session end.",
+            "If denied for file reads, writes, or discovery, use the designated read/edit/search tool. For long-running services, set background=true instead of shell background syntax; tracked processes are listed in Terminal status and cleaned up at session end.",
         )
     }
 

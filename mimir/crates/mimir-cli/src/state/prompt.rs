@@ -106,13 +106,6 @@ impl TextEdit {
         matches!(self.key, TextEditKey::Backspace)
     }
 
-    pub(crate) const fn is_plain_char(self, expected: char) -> bool {
-        matches!(self.key, TextEditKey::Char(character) if character == expected)
-            && !self.modifiers.ctrl
-            && !self.modifiers.alt
-            && !self.modifiers.shift
-    }
-
     pub(crate) const fn is_tab(self) -> bool {
         matches!(self.key, TextEditKey::Tab)
     }

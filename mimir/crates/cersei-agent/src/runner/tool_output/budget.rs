@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use cersei_tools::{RetrievalAnchor, RetrievalKind, ToolOutputProfile};
+use cersei_tools::ToolOutputProfile;
 use cersei_types::{ContentBlock, Message, ToolResultContent};
 
 use crate::{
@@ -193,7 +193,7 @@ fn dedupe_source_results(messages: &mut [Message]) -> Vec<ToolResultCompaction> 
             continue;
         };
         let profile = tool_output_profile(&tool_result.details);
-        let Some(source) = source_range_from_result(&profile, &tool_result.details) else {
+        let Some(source) = source_range_from_result(&profile) else {
             continue;
         };
 
@@ -210,10 +210,7 @@ fn dedupe_source_results(messages: &mut [Message]) -> Vec<ToolResultCompaction> 
     compactions
 }
 
-fn source_range_from_result(
-    profile: &ToolOutputProfile,
-    details: &serde_json::Value,
-) -> Option<SourceRange> {
+fn source_range_from_result(profile: &ToolOutputProfile) -> Option<SourceRange> {
     match profile {
         ToolOutputProfile::FileRead {
             path,
@@ -221,38 +218,10 @@ fn source_range_from_result(
             end_line,
             ..
         } => SourceRange::new(path.clone(), *start_line, *end_line),
-        ToolOutputProfile::Retrieval(profile) if profile.kind == RetrievalKind::Source => profile
-            .anchors
-            .iter()
-            .find_map(source_range_from_anchor)
-            .or_else(|| source_range_from_open_details(details)),
         ToolOutputProfile::Generic
         | ToolOutputProfile::FileChange(_)
         | ToolOutputProfile::Retrieval(_) => None,
     }
-}
-
-fn source_range_from_anchor(anchor: &RetrievalAnchor) -> Option<SourceRange> {
-    SourceRange::new(
-        anchor.read_path.as_deref()?,
-        anchor.start_line,
-        anchor.end_line,
-    )
-}
-
-fn source_range_from_open_details(details: &serde_json::Value) -> Option<SourceRange> {
-    if details.get("format").and_then(serde_json::Value::as_str) != Some("codebase_open") {
-        return None;
-    }
-    SourceRange::new(
-        details
-            .get("file_path")
-            .and_then(serde_json::Value::as_str)?,
-        details
-            .get("start_line")
-            .and_then(serde_json::Value::as_u64),
-        details.get("end_line").and_then(serde_json::Value::as_u64),
-    )
 }
 
 fn compact_source_dedupe(
@@ -291,7 +260,7 @@ fn compact_source_dedupe(
 
 fn source_dedupe_replacement(source: &SourceRange) -> String {
     format!(
-        "source result deduped: {}.\nCovered by a later source result in this conversation.\nRecovery: use the later source result, re-open the symbol, or read this exact path/range if needed.",
+        "source result deduped: {}.\nCovered by a later source result in this conversation.\nRecovery: use the later source result, or read this exact path/range if needed.",
         source.read_hint()
     )
 }
@@ -425,7 +394,7 @@ fn tool_result_content_text(content: &ToolResultContent) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cersei_tools::{RetrievalAnchor, RetrievalKind, RetrievalProfile, ToolOutputProfile};
+    use cersei_tools::{RetrievalAnchor, RetrievalProfile, ToolOutputProfile};
     use serde_json::json;
 
     #[test]
@@ -512,38 +481,6 @@ mod tests {
     }
 
     #[test]
-    fn source_dedupe_compacts_older_graph_source_covered_by_later_read() {
-        let mut messages = vec![
-            Message::user("covered source reads"),
-            Message::tool_result_with_details(
-                "old_graph_source",
-                cersei_tools::tool_names::GRAPH_OPEN_SYMBOL,
-                ToolResultContent::Text("verified source line\n".repeat(200)),
-                false,
-                graph_source_details("crates/read.rs", 10, 20),
-            ),
-            Message::tool_result_with_details(
-                "later_read",
-                cersei_tools::tool_names::READ,
-                ToolResultContent::Text("wider source line\n".repeat(200)),
-                false,
-                file_read_details("crates/read.rs", 1, 80),
-            ),
-        ];
-
-        let compactions = apply_tool_result_budget(&mut messages, 100_000);
-
-        let source = find_tool_result(&messages, "old_graph_source");
-        let source_text = tool_result_content_text(&source.content);
-        assert!(source_text.contains("source result deduped: crates/read.rs:10-20"));
-        assert!(compactions.iter().any(|compaction| {
-            compaction.tool_call_id.as_deref() == Some("old_graph_source")
-                && compaction.strategy == "source-dedupe"
-                && compaction.profile_kind == "retrieval"
-        }));
-    }
-
-    #[test]
     fn source_dedupe_compacts_older_mostly_overlapping_ranges_under_budget() {
         let mut messages = vec![
             Message::user("overlapping source reads"),
@@ -612,39 +549,38 @@ mod tests {
     }
 
     #[test]
-    fn tool_result_budget_compacts_old_graph_results_to_anchors() {
-        let mut messages = vec![Message::user("old graph results")];
-        let graph_output = format!(
-            "find_code: query=\"provider\"; 30 total bm25 results; showing 10.\n{}\n{}",
+    fn tool_result_budget_compacts_old_retrieval_results_to_anchors() {
+        let mut messages = vec![Message::user("old retrieval results")];
+        let search_output = format!(
+            "Grep: pattern=\"provider\"; 30 total matches; showing 10.\n{}\n{}",
             (1..=10)
                 .map(|i| format!(
-                    "{i}. Provider{i} [Struct] crates/provider/{i}.rs:{i}; read: crates/provider/{i}.rs:{i}; open: project.provider.Provider{i}"
+                    "{i}. Provider{i} crates/provider/{i}.rs:{i}; read: crates/provider/{i}.rs:{i}"
                 ))
                 .collect::<Vec<_>>()
                 .join("\n"),
             "source line\n".repeat(2_000)
         );
-        let mut graph_details = json!({
-            "source": "codebase_memory",
-            "format": "codebase_graph_search",
-            "arguments": {"query": "provider"},
+        let mut search_details = json!({
+            "source": "local_search",
+            "format": "retrieval_search",
+            "arguments": {"pattern": "provider"},
             "total": 30,
             "shown": 10
         });
         ToolOutputProfile::Retrieval(RetrievalProfile {
-            kind: RetrievalKind::Search,
-            subject: "query=\"provider\"".to_string(),
+            subject: "pattern=\"provider\"".to_string(),
             total: Some(30),
             shown: Some(10),
             anchors: provider_anchors(10),
         })
-        .write_to_details(&mut graph_details);
+        .write_to_details(&mut search_details);
         messages.push(Message::tool_result_with_details(
-            "old_graph",
-            cersei_tools::tool_names::GRAPH_FIND_CODE,
-            ToolResultContent::Text(graph_output),
+            "old_search",
+            cersei_tools::tool_names::GREP,
+            ToolResultContent::Text(search_output),
             false,
-            graph_details,
+            search_details,
         ));
         let mut read_details = serde_json::Value::Null;
         ToolOutputProfile::FileRead {
@@ -670,14 +606,15 @@ mod tests {
 
         let compactions = apply_tool_result_budget(&mut messages, 1_000);
 
-        let graph = find_tool_result(&messages, "old_graph");
-        let graph_text = tool_result_content_text(&graph.content);
-        assert!(graph_text.contains("find_code compacted"));
-        assert!(graph_text.contains("query=\"provider\""));
-        assert!(graph_text.contains("read: crates/provider/1.rs:1"));
-        assert!(graph_text.contains("open: project.provider.Provider1"));
-        assert!(graph_text.contains("Recovery: use an `open:` handle"));
-        assert!(!graph_text.contains("[truncated"));
+        let search = find_tool_result(&messages, "old_search");
+        let search_result_text = tool_result_content_text(&search.content);
+        assert!(
+            search_result_text.contains(&format!("{} compacted", cersei_tools::tool_names::GREP))
+        );
+        assert!(search_result_text.contains("pattern=\"provider\""));
+        assert!(search_result_text.contains("read: crates/provider/1.rs:1"));
+        assert!(search_result_text.contains("Recovery: narrow the request"));
+        assert!(!search_result_text.contains("[truncated"));
 
         let read = find_tool_result(&messages, "old_read");
         let read_text = tool_result_content_text(&read.content);
@@ -694,15 +631,14 @@ mod tests {
     fn tool_result_budget_compacts_search_before_recent_source_read() {
         let mut messages = vec![Message::user("old retrieval results")];
         let mut search_details = json!({
-            "source": "codebase_memory",
-            "format": "codebase_graph_search",
-            "arguments": {"query": "provider"},
+            "source": "local_search",
+            "format": "retrieval_search",
+            "arguments": {"pattern": "provider"},
             "total": 20,
             "shown": 10
         });
         ToolOutputProfile::Retrieval(RetrievalProfile {
-            kind: RetrievalKind::Search,
-            subject: "query=\"provider\"".to_string(),
+            subject: "pattern=\"provider\"".to_string(),
             total: Some(20),
             shown: Some(10),
             anchors: provider_anchors(10),
@@ -710,9 +646,9 @@ mod tests {
         .write_to_details(&mut search_details);
         messages.push(Message::tool_result_with_details(
             "old_search",
-            cersei_tools::tool_names::GRAPH_FIND_CODE,
+            cersei_tools::tool_names::GREP,
             ToolResultContent::Text(format!(
-                "find_code: query=\"provider\"\n{}",
+                "Grep: pattern=\"provider\"\n{}",
                 "search result\n".repeat(2_000)
             )),
             false,
@@ -745,104 +681,40 @@ mod tests {
         apply_tool_result_budget(&mut messages, 7_000);
 
         let search = find_tool_result(&messages, "old_search");
-        let search_text = tool_result_content_text(&search.content);
-        assert!(search_text.contains("find_code compacted"));
-        assert!(search_text.contains("Provider4"));
-        assert!(!search_text.contains("Provider5"));
+        let search_result_text = tool_result_content_text(&search.content);
+        assert!(
+            search_result_text.contains(&format!("{} compacted", cersei_tools::tool_names::GREP))
+        );
+        assert!(search_result_text.contains("Provider4"));
+        assert!(!search_result_text.contains("Provider5"));
 
         let read = find_tool_result(&messages, "recent_read");
         assert_eq!(tool_result_content_text(&read.content), original_read);
     }
 
     #[test]
-    fn tool_result_budget_compacts_search_before_source_retrieval() {
-        let mut messages = vec![Message::user("old retrieval results")];
-        let mut search_details = json!({
-            "source": "codebase_memory",
-            "format": "codebase_graph_search",
-            "arguments": {"query": "provider"},
-            "total": 20,
-            "shown": 10
-        });
-        ToolOutputProfile::Retrieval(RetrievalProfile {
-            kind: RetrievalKind::Search,
-            subject: "query=\"provider\"".to_string(),
-            total: Some(20),
-            shown: Some(10),
-            anchors: provider_anchors(10),
-        })
-        .write_to_details(&mut search_details);
-        messages.push(Message::tool_result_with_details(
-            "old_search",
-            cersei_tools::tool_names::GRAPH_FIND_CODE,
-            ToolResultContent::Text(format!(
-                "find_code: query=\"provider\"\n{}",
-                "search result\n".repeat(2_000)
-            )),
-            false,
-            search_details,
-        ));
-
-        let mut source_details = serde_json::Value::Null;
-        ToolOutputProfile::Retrieval(RetrievalProfile {
-            kind: RetrievalKind::Source,
-            subject: "project.Provider".to_string(),
-            total: Some(1),
-            shown: Some(1),
-            anchors: Vec::new(),
-        })
-        .write_to_details(&mut source_details);
-        let original_source = "verified source line\n".repeat(100);
-        messages.push(Message::tool_result_with_details(
-            "old_source",
-            cersei_tools::tool_names::GRAPH_OPEN_SYMBOL,
-            ToolResultContent::Text(original_source.clone()),
-            false,
-            source_details,
-        ));
-        for i in 0..7 {
-            messages.push(Message::assistant(format!("recent message {i}")));
-        }
-
-        apply_tool_result_budget(&mut messages, 7_000);
-
-        let search = find_tool_result(&messages, "old_search");
-        assert!(
-            tool_result_content_text(&search.content)
-                .contains("find_code compacted: query=\"provider\"")
-        );
-
-        let source = find_tool_result(&messages, "old_source");
-        assert_eq!(tool_result_content_text(&source.content), original_source);
-    }
-
-    #[test]
     fn tool_result_budget_does_not_degrade_structured_summaries_on_repeat_cleanup() {
         let profile = ToolOutputProfile::Retrieval(RetrievalProfile {
-            kind: RetrievalKind::Search,
-            subject: "query=\"provider\"".to_string(),
+            subject: "pattern=\"provider\"".to_string(),
             total: Some(50),
             shown: Some(10),
             anchors: provider_anchors(10),
         });
         let compacted = profile
-            .compact_replacement(
-                cersei_tools::tool_names::GRAPH_FIND_CODE,
-                STRUCTURED_BUDGET_ANCHORS,
-            )
-            .expect("graph profile should compact");
+            .compact_replacement(cersei_tools::tool_names::GREP, STRUCTURED_BUDGET_ANCHORS)
+            .expect("retrieval profile should compact");
         assert!(compacted.len() > 200);
 
         let mut details = json!({
-            "source": "codebase_memory",
-            "format": "codebase_graph_search",
+            "source": "local_search",
+            "format": "retrieval_search",
         });
         profile.write_to_details(&mut details);
         let mut messages = vec![
-            Message::user("old graph results"),
+            Message::user("old retrieval results"),
             Message::tool_result_with_details(
-                "old_graph",
-                cersei_tools::tool_names::GRAPH_FIND_CODE,
+                "old_search",
+                cersei_tools::tool_names::GREP,
                 ToolResultContent::Text(compacted.clone()),
                 false,
                 details,
@@ -856,8 +728,8 @@ mod tests {
         apply_tool_result_budget(&mut messages, 1_000);
         apply_tool_result_budget(&mut messages, 1_000);
 
-        let graph = find_tool_result(&messages, "old_graph");
-        assert_eq!(tool_result_content_text(&graph.content), compacted);
+        let search = find_tool_result(&messages, "old_search");
+        assert_eq!(tool_result_content_text(&search.content), compacted);
 
         let generic = find_tool_result(&messages, "old_generic");
         assert_eq!(
@@ -873,7 +745,6 @@ mod tests {
                 read_path: Some(format!("crates/provider/{i}.rs")),
                 start_line: Some(i),
                 end_line: None,
-                open_handle: Some(format!("project.provider.Provider{i}")),
             })
             .collect()
     }
@@ -889,30 +760,6 @@ mod tests {
             requested_offset: Some(start_line - 1),
             requested_limit: Some(end_line - start_line + 1),
         }
-        .write_to_details(&mut details);
-        details
-    }
-
-    fn graph_source_details(path: &str, start_line: u64, end_line: u64) -> serde_json::Value {
-        let mut details = json!({
-            "format": "codebase_open",
-            "file_path": path,
-            "start_line": start_line,
-            "end_line": end_line,
-        });
-        ToolOutputProfile::Retrieval(RetrievalProfile {
-            kind: RetrievalKind::Source,
-            subject: "project.Source".to_string(),
-            total: Some(1),
-            shown: Some(1),
-            anchors: vec![RetrievalAnchor {
-                label: Some(format!("Source [Function] {path}:{start_line}-{end_line}")),
-                read_path: Some(path.to_string()),
-                start_line: Some(start_line),
-                end_line: Some(end_line),
-                open_handle: Some("project.Source".to_string()),
-            }],
-        })
         .write_to_details(&mut details);
         details
     }

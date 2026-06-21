@@ -102,14 +102,12 @@ impl AgentTraceRecorder {
 
     pub fn record_agent_rebuilt(
         &self,
-        graph_enabled: bool,
         tool_result_budget: usize,
         compression_level: &str,
         active_tools: &[String],
         available_tools: &[String],
     ) {
         let payload = json!({
-            "graph_enabled": graph_enabled,
             "tool_result_budget": tool_result_budget,
             "compression_level": compression_level,
             "active_tools": active_tools,
@@ -215,23 +213,22 @@ mod tests {
 
     fn record_trace_fixture(recorder: &AgentTraceRecorder) {
         recorder.record_agent_rebuilt(
-            true,
             50_000,
             "off",
             &[
-                "find_code".to_string(),
-                "search_text".to_string(),
+                cersei::tools::tool_names::READ.to_string(),
+                cersei::tools::tool_names::GREP.to_string(),
                 cersei::tools::tool_names::BASH.to_string(),
                 cersei::tools::tool_names::POWERSHELL.to_string(),
             ],
-            &["find_code".to_string(), "search_text".to_string()],
+            &[cersei::tools::tool_names::READ.to_string()],
         );
         record_read_tool_fixture(recorder);
-        record_codebase_tool_fixture(recorder);
+        record_grep_tool_fixture(recorder);
         recorder.record(&SessionEvent::Tool(
             cersei::events::ToolEvent::ResultCompacted(ToolResultCompaction::new(
                 ToolResultCompactionStage::PreContextCap,
-                "search_text",
+                cersei::tools::tool_names::GREP,
                 12_000,
                 1_200,
                 "structured-cap-profile",
@@ -288,38 +285,31 @@ mod tests {
         }));
     }
 
-    fn record_codebase_tool_fixture(recorder: &AgentTraceRecorder) {
+    fn record_grep_tool_fixture(recorder: &AgentTraceRecorder) {
         recorder.record(&SessionEvent::Tool(cersei::events::ToolEvent::Started {
-            name: "search_text".to_string(),
+            name: cersei::tools::tool_names::GREP.to_string(),
             id: "tool-2".to_string(),
             input: json!({
                 "pattern": "reconnect",
                 "path": "studio/frontend",
-                "path_filter": "^studio/frontend(/|$)",
                 "limit": 10
             }),
             presentation: cersei::tools::ToolPresentation::new(
-                cersei::tools::ToolDisplayKind::Graph,
+                cersei::tools::ToolDisplayKind::FileContentSearch,
             ),
         }));
         recorder.record(&SessionEvent::Tool(cersei::events::ToolEvent::Finished {
-            name: "search_text".to_string(),
+            name: cersei::tools::tool_names::GREP.to_string(),
             id: "tool-2".to_string(),
-            result: "search_text: pattern=\"reconnect\"; 0 total text results; showing 0."
-                .to_string(),
+            result: "studio/frontend/app.ts:12: reconnect".to_string(),
             is_error: false,
             details: json!({
-                "source": "codebase_memory",
-                "mcp_tool": "search_code",
-                "total": 0,
-                "shown": 0,
-                "zero_result": true,
-                "path_filter": "^studio/frontend(/|$)",
-                "anchor_count": 0
+                "duration_ms": 8,
+                "matches": 1
             }),
             output_profile: cersei::tools::ToolOutputProfile::default(),
             presentation: cersei::tools::ToolPresentation::new(
-                cersei::tools::ToolDisplayKind::Graph,
+                cersei::tools::ToolDisplayKind::FileContentSearch,
             ),
             duration: Duration::from_millis(8),
         }));
@@ -337,7 +327,6 @@ mod tests {
     fn assert_trace_records(records: &[Value]) {
         assert_eq!(records.len(), 9);
         assert_eq!(records[0]["event"], "trace_start");
-        assert!(records[0]["payload"].get("graph_enabled").is_none());
         assert_eq!(
             records
                 .iter()
@@ -349,7 +338,6 @@ mod tests {
             assert_eq!(record["sequence"], u64::try_from(index + 1).unwrap());
         }
         assert_eq!(records[1]["event"], "agent_rebuilt");
-        assert_eq!(records[1]["payload"]["graph_enabled"], true);
         assert_eq!(records[1]["payload"]["tool_result_budget"], 50_000);
         assert_eq!(records[1]["payload"]["compression_level"], "off");
         assert!(
@@ -364,7 +352,7 @@ mod tests {
                 .as_array()
                 .expect("available tools should be an array")
                 .iter()
-                .any(|tool| tool == "search_text")
+                .any(|tool| tool == cersei::tools::tool_names::READ)
         );
         assert!(
             records[1]["payload"]["available_tools"]
@@ -397,17 +385,19 @@ mod tests {
             records[4]["payload"]["input"]["fields"]["path"],
             "studio/frontend"
         );
-        assert_eq!(
-            records[4]["payload"]["input"]["fields"]["path_filter"],
-            "^studio/frontend(/|$)"
+        assert!(
+            records[4]["payload"]["input"]["fields"]
+                .get("path_filter")
+                .is_none()
         );
         assert_eq!(records[5]["event"], "tool_end");
-        assert_eq!(records[5]["payload"]["details"]["mcp_tool"], "search_code");
-        assert_eq!(records[5]["payload"]["details"]["zero_result"], true);
-        assert_eq!(records[5]["payload"]["details"]["anchor_count"], 0);
+        assert_eq!(records[5]["payload"]["details"]["matches"], 1);
         assert_eq!(records[6]["event"], "tool_result_compacted");
         assert_eq!(records[6]["payload"]["stage"], "pre_context_cap");
-        assert_eq!(records[6]["payload"]["tool_name"], "search_text");
+        assert_eq!(
+            records[6]["payload"]["tool_name"],
+            cersei::tools::tool_names::GREP
+        );
         assert_eq!(records[6]["payload"]["original_bytes"], 12_000);
         assert_eq!(records[6]["payload"]["compacted_bytes"], 1_200);
         assert_eq!(records[6]["payload"]["saved_bytes"], 10_800);

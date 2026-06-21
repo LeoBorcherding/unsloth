@@ -2,8 +2,8 @@ use crate::commands::{CommandId, CommandPalette};
 use crate::session::SessionListItem;
 use crate::state::prompt::TextEdit;
 use crate::state::{
-    GraphOverlay, GraphOverlayItem, LoginOverlay, LoginStage, ModelChoice, ModelOverlay,
-    ModelOverlayAction, ModelOverlayMode, Overlay, SessionsOverlay,
+    LoginOverlay, LoginStage, ModelChoice, ModelOverlay, ModelOverlayAction, ModelOverlayMode,
+    Overlay, SessionsOverlay,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,13 +24,10 @@ pub(crate) enum OverlayEffect {
     Close,
     OpenCommands,
     OpenSessions,
-    OpenGraph,
     OpenModel,
     OpenProviderConnector,
     ConnectModelChoice(ModelChoice),
     ToggleModelVisibility(ModelChoice),
-    ToggleGraphMode,
-    ToggleGraphAutoIndex,
     SubmitPlanPrompt(String),
     TogglePlanMode,
     ShowHelp,
@@ -45,7 +42,6 @@ impl Overlay {
             Self::None => OverlayEffect::None,
             Self::CommandMenu(commands) => handle_command_menu_key(commands, action),
             Self::Commands(commands) => handle_command_key(commands, action),
-            Self::Graph(graph) => handle_graph_key(graph, action),
             Self::Login(login) => handle_login_key(login, action),
             Self::Model(model) => handle_model_key(model, action),
             Self::Sessions(sessions) => handle_sessions_key(sessions, action),
@@ -121,36 +117,9 @@ const fn dispatch_command(command: Option<CommandId>) -> OverlayEffect {
     match command {
         Some(CommandId::Model) => OverlayEffect::OpenModel,
         Some(CommandId::Sessions) => OverlayEffect::OpenSessions,
-        Some(CommandId::Graph) => OverlayEffect::OpenGraph,
         Some(CommandId::Plan) => OverlayEffect::TogglePlanMode,
         Some(CommandId::Help) => OverlayEffect::ShowHelp,
         None => OverlayEffect::None,
-    }
-}
-
-fn handle_graph_key(graph: &mut GraphOverlay, action: OverlayInputAction) -> OverlayEffect {
-    match action {
-        OverlayInputAction::Back => OverlayEffect::OpenCommands,
-        OverlayInputAction::Previous | OverlayInputAction::BackTab => {
-            graph.select_previous();
-            OverlayEffect::None
-        }
-        OverlayInputAction::Next => {
-            graph.select_next();
-            OverlayEffect::None
-        }
-        OverlayInputAction::Activate => graph_overlay_effect(graph.selected_item()),
-        OverlayInputAction::EditText(edit) if edit.is_plain_char(' ') => {
-            graph_overlay_effect(graph.selected_item())
-        }
-        _ => OverlayEffect::None,
-    }
-}
-
-const fn graph_overlay_effect(item: GraphOverlayItem) -> OverlayEffect {
-    match item {
-        GraphOverlayItem::Mode => OverlayEffect::ToggleGraphMode,
-        GraphOverlayItem::AutoIndex => OverlayEffect::ToggleGraphAutoIndex,
     }
 }
 
@@ -330,8 +299,6 @@ fn handle_login_model_picker(
 }
 #[cfg(test)]
 mod tests {
-    use crate::graph::{GraphSettings, GraphStatus};
-    use crate::session::ToolProfile;
     use crate::state::PromptEditor;
 
     use super::*;
@@ -357,20 +324,6 @@ mod tests {
         let effect = overlay.handle_input(OverlayInputAction::Activate);
 
         assert_eq!(effect, OverlayEffect::OpenModel);
-    }
-
-    #[test]
-    fn graph_space_toggles_selected_item() {
-        let graph = GraphOverlay::new(
-            ToolProfile::Default,
-            GraphSettings::default(),
-            GraphStatus::disabled(),
-        );
-        let mut overlay = Overlay::Graph(Box::new(graph));
-
-        let effect = overlay.handle_input(OverlayInputAction::EditText(TextEdit::plain_char(' ')));
-
-        assert_eq!(effect, OverlayEffect::ToggleGraphMode);
     }
 
     #[test]

@@ -1,8 +1,8 @@
 use cersei::events::{ToolResultCompaction, ToolResultCompactionStage};
 use cersei::tools::{
-    FileChangeFile, FileChangeProfile, FileChangeStatus, RetrievalAnchor, RetrievalKind,
-    RetrievalProfile, ToolDisplayKind, ToolDisplayLabels, ToolOutputProfile,
-    ToolPresentation as RuntimeToolPresentation, ToolPreviewPolicy, ToolResultState,
+    FileChangeFile, FileChangeProfile, FileChangeStatus, RetrievalAnchor, RetrievalProfile,
+    ToolDisplayKind, ToolDisplayLabels, ToolOutputProfile,
+    ToolPresentation as RuntimeToolPresentation, ToolPreviewPolicy,
 };
 use ratatui::text::Line;
 use serde_json::json;
@@ -880,79 +880,6 @@ fn runtime_display_kind_drives_search_rendering_for_unknown_tool_name() {
 }
 
 #[test]
-fn graph_graph_no_matches_uses_presentation_state() {
-    let tool = no_match_tool(
-        tool_with_input_presentation(
-            "find_code",
-            labeled_presentation(
-                ToolDisplayKind::Graph,
-                "Searched code graph",
-                Some("No code graph matches"),
-            ),
-            json!({ "query": "missing provider" }),
-            Some("No indexed symbols matched."),
-        ),
-        ToolDisplayKind::Graph,
-    );
-
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-
-    assert_eq!(tool.presentation.result_state, ToolResultState::NoMatches);
-    assert_eq!(rendered[0], "● No graph matches: \"missing provider\"");
-}
-
-#[test]
-fn graph_text_no_matches_uses_presentation_state() {
-    let tool = no_match_tool(
-        tool_with_input_presentation(
-            "search_text",
-            labeled_presentation(
-                ToolDisplayKind::Graph,
-                "Searched text",
-                Some("No text matches"),
-            ),
-            json!({ "pattern": "missing symbol" }),
-            Some("No exact text matches found."),
-        ),
-        ToolDisplayKind::Graph,
-    );
-
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-
-    assert_eq!(rendered[0], "● No graph matches: \"missing symbol\"");
-}
-
-#[test]
-fn graph_trace_no_matches_uses_presentation_state() {
-    let tool = no_match_tool(
-        tool_with_input_presentation(
-            "trace_symbol",
-            labeled_presentation(
-                ToolDisplayKind::Graph,
-                "Traced symbol",
-                Some("No trace results"),
-            ),
-            json!({ "function_name": "project.src.missing" }),
-            Some("No callers found.\nNo callees found."),
-        ),
-        ToolDisplayKind::Graph,
-    );
-
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-
-    assert_eq!(rendered[0], "● No trace results: project.src.missing");
-}
-
-#[test]
 fn shell_full_output_keeps_lines_beyond_preview_cap() {
     let output = (0..30)
         .map(|index| format!("line-{index}"))
@@ -1028,7 +955,6 @@ fn grep_search_preview_groups_files_and_shows_more_count() {
         Some("raw output is not parsed for preview rows"),
     );
     tool.output_profile = Some(ToolOutputProfile::Retrieval(RetrievalProfile {
-        kind: RetrievalKind::Search,
         subject: "pattern=\"def main\"; path=\".\"".to_string(),
         total: Some(7),
         shown: Some(7),
@@ -1038,7 +964,6 @@ fn grep_search_preview_groups_files_and_shows_more_count() {
                 read_path: Some(format!("scripts/file_{index}.py")),
                 start_line: Some(10 + index),
                 end_line: Some(10 + index),
-                open_handle: None,
             })
             .collect(),
     }));
@@ -1093,7 +1018,6 @@ fn glob_search_preview_shows_ellipsis_and_more_files() {
         Some("raw output is not parsed for preview rows"),
     );
     tool.output_profile = Some(ToolOutputProfile::Retrieval(RetrievalProfile {
-        kind: RetrievalKind::Search,
         subject: "pattern=\"**/*.md\"; path=\".\"".to_string(),
         total: Some(9),
         shown: Some(9),
@@ -1103,7 +1027,6 @@ fn glob_search_preview_shows_ellipsis_and_more_files() {
                 read_path: Some(format!("docs/page_{index}.md")),
                 start_line: None,
                 end_line: None,
-                open_handle: None,
             })
             .collect(),
     }));
@@ -1150,187 +1073,6 @@ fn web_tools_get_specific_titles() {
 
     assert_eq!(fetch_rendered[0], "● Fetched URL: https://example.com");
     assert_eq!(search_rendered[0], "● Searched web for \"rust tui\"");
-}
-
-#[test]
-fn graph_tools_get_specific_titles() {
-    let find = tool_with_input_presentation(
-        "find_code",
-        labeled_presentation(ToolDisplayKind::Graph, "Searched code graph", None),
-        json!({ "query": "provider routing" }),
-        Some("find_code: query=\"provider routing\""),
-    );
-    let open = tool_with_input_presentation(
-        "open_symbol",
-        labeled_presentation(ToolDisplayKind::Graph, "Opened symbol", None),
-        json!({ "qualified_name": "crate::provider::Router" }),
-        Some("open_symbol: Router [Struct] src/provider.rs:10-20"),
-    );
-    let trace = tool_with_input_presentation(
-        "trace_symbol",
-        labeled_presentation(ToolDisplayKind::Graph, "Traced symbol", None),
-        json!({ "function_name": "build_agent" }),
-        Some("trace_symbol: build_agent (calls, both)."),
-    );
-    let search = tool_with_input_presentation(
-        "search_text",
-        labeled_presentation(ToolDisplayKind::Graph, "Searched text", None),
-        json!({ "pattern": "connection refused" }),
-        Some("search_text: pattern=\"connection refused\""),
-    );
-
-    let find_rendered = tool_lines(&find, 80, ToolOutputMode::Preview)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-    let open_rendered = tool_lines(&open, 80, ToolOutputMode::Preview)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-    let trace_rendered = tool_lines(&trace, 80, ToolOutputMode::Preview)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-    let search_rendered = tool_lines(&search, 80, ToolOutputMode::Preview)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-
-    assert_eq!(find_rendered[0], "● Searched graph: \"provider routing\"");
-    assert_eq!(open_rendered[0], "● Opened symbol: crate::provider::Router");
-    assert_eq!(trace_rendered[0], "● Traced symbol: build_agent");
-    assert_eq!(
-        search_rendered[0],
-        "● Searched graph: \"connection refused\""
-    );
-}
-
-#[test]
-fn graph_search_header_uses_retrieval_subject() {
-    let mut tool = tool_with_input_presentation(
-        "find_code",
-        labeled_presentation(ToolDisplayKind::Graph, "Searched code graph", None),
-        json!({}),
-        Some("find_code results\nquery: \"ignored output text\""),
-    );
-    tool.output_profile = Some(ToolOutputProfile::Retrieval(RetrievalProfile {
-        kind: RetrievalKind::Search,
-        subject: "how mermaid diagrams are rendered".to_string(),
-        total: Some(2),
-        shown: Some(2),
-        anchors: Vec::new(),
-    }));
-
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-
-    assert_eq!(
-        rendered[0],
-        "● Searched graph: \"how mermaid diagrams are rendered\""
-    );
-}
-
-#[test]
-fn graph_open_symbol_renders_source_without_fences() {
-    let mut tool = tool_with_input_presentation(
-        "open_symbol",
-        RuntimeToolPresentation::new(ToolDisplayKind::Graph)
-            .with_labels(labels("Opened symbol", None))
-            .with_summary("project.src.widget.Widget")
-            .with_primary_anchor("/repo/src/widget.rs:10-11"),
-        json!({ "qualified_name": "project.src.widget.Widget" }),
-        Some("  10 | pub fn widget() {}\n  11 | "),
-    );
-    tool.output_profile = Some(ToolOutputProfile::Retrieval(RetrievalProfile {
-        kind: RetrievalKind::Source,
-        subject: "project.src.widget.Widget".to_string(),
-        total: Some(1),
-        shown: Some(1),
-        anchors: vec![RetrievalAnchor {
-            label: Some("Widget [Function] /repo/src/widget.rs:10-11".to_string()),
-            read_path: Some("/repo/src/widget.rs".to_string()),
-            start_line: Some(10),
-            end_line: Some(11),
-            open_handle: Some("project.src.widget.Widget".to_string()),
-        }],
-    }));
-
-    let lines = tool_lines(&tool, 100, ToolOutputMode::Preview);
-    let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
-    let source_line = lines
-        .iter()
-        .find(|line| line_text(line).contains("pub fn widget"))
-        .expect("source line should render");
-
-    assert_eq!(rendered[0], "● Opened symbol: project.src.widget.Widget");
-    assert_eq!(rendered[1], "  /repo/src/widget.rs:10-11");
-    assert!(!rendered.iter().any(|line| line.contains("```")));
-    assert!(!rendered.iter().any(|line| line.contains("name: Widget")));
-    assert!(!rendered.iter().any(|line| line.contains("file: ")));
-    assert_eq!(source_line.spans[1].style.fg, Some(theme::MUTED_TEXT));
-    assert!(
-        source_line
-            .spans
-            .iter()
-            .skip(2)
-            .any(|span| span.style.fg.is_some())
-    );
-}
-
-#[test]
-fn graph_search_renders_plain_rows_with_typed_anchor() {
-    let mut tool = tool_with_input_presentation(
-        "find_code",
-        RuntimeToolPresentation::new(ToolDisplayKind::Graph)
-            .with_labels(labels("Searched code graph", None))
-            .with_summary("query=\"widget builder\""),
-        json!({ "query": "widget builder" }),
-        Some(
-            "find_code results\nquery: \"widget builder\"\nmode: bm25\ntotal: 2\nshown: 1\n1.\nname: build_widget\nkind: Function\nfile: /repo/src/widget.rs:24-31\nread: /repo/src/widget.rs:24-31\nopen: project.src.widget.build_widget",
-        ),
-    );
-    tool.output_profile = Some(ToolOutputProfile::Retrieval(RetrievalProfile {
-        kind: RetrievalKind::Search,
-        subject: "query=\"widget builder\"".to_string(),
-        total: Some(2),
-        shown: Some(1),
-        anchors: vec![RetrievalAnchor {
-            label: Some("build_widget [Function] /repo/src/widget.rs:24-31".to_string()),
-            read_path: Some("/repo/src/widget.rs".to_string()),
-            start_line: Some(24),
-            end_line: Some(31),
-            open_handle: Some("project.src.widget.build_widget".to_string()),
-        }],
-    }));
-
-    let lines = tool_lines(&tool, 100, ToolOutputMode::Preview);
-    let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
-    let query_line = lines
-        .iter()
-        .find(|line| line_text(line).contains("query: \"widget builder\""))
-        .expect("query field should render");
-    let open_line = lines
-        .iter()
-        .find(|line| line_text(line).contains("open: project.src.widget.build_widget"))
-        .expect("open command should render");
-
-    assert!(rendered.iter().any(|line| line == "  │ 1."));
-    assert!(
-        rendered
-            .iter()
-            .any(|line| line.contains("name: build_widget"))
-    );
-    assert_eq!(rendered[1], "  /repo/src/widget.rs:24-31");
-    assert_eq!(query_line.spans[1].style.fg, Some(theme::TEXT));
-    assert!(
-        !open_line
-            .spans
-            .iter()
-            .any(|span| span.content.as_ref() == "qualified_name="
-                && span.style.fg == Some(theme::ORANGE))
-    );
 }
 
 #[test]

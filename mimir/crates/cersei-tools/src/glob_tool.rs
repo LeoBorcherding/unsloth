@@ -2,9 +2,9 @@
 
 use crate::tool_primitives::search as psearch;
 use crate::{
-    PermissionLevel, RetrievalAnchor, RetrievalKind, RetrievalProfile, Tool, ToolCategory,
-    ToolContext, ToolDisplayKind, ToolDisplayLabels, ToolOutputProfile, ToolPresentation,
-    ToolResult, ToolUseScope,
+    PermissionLevel, RetrievalAnchor, RetrievalProfile, Tool, ToolCategory, ToolContext,
+    ToolDisplayKind, ToolDisplayLabels, ToolOutputProfile, ToolPresentation, ToolResult,
+    ToolUseScope,
 };
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -172,13 +172,11 @@ fn glob_output_profile(
                 read_path: Some(path),
                 start_line: None,
                 end_line: None,
-                open_handle: None,
             }
         })
         .collect();
 
     ToolOutputProfile::Retrieval(RetrievalProfile {
-        kind: RetrievalKind::Search,
         subject: format!(
             "pattern=\"{pattern}\"; path=\"{}\"",
             display_path_hint(base_dir, working_dir)
@@ -280,10 +278,6 @@ mod tests {
             .await;
 
         assert!(!result.is_error);
-        assert_eq!(
-            result.details()["output_profile"]["kind"].as_str(),
-            Some("search")
-        );
         assert_eq!(result.details()["output_profile"]["total"], 2);
         assert_eq!(result.details()["output_profile"]["shown"], 2);
         assert!(

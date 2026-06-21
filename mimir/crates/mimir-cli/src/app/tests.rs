@@ -1581,7 +1581,7 @@ async fn inline_command_menu_filters_live() {
     };
     let filtered = commands.filtered_commands();
     assert_eq!(commands.filter.text(), "/se");
-    assert_eq!(filtered.len(), 3);
+    assert_eq!(filtered.len(), 2);
     assert_eq!(filtered[0].id, crate::commands::CommandId::Sessions);
 }
 
@@ -1612,8 +1612,6 @@ async fn inline_sessions_command_opens_sessions_overlay() {
         dir: tempdir.path().to_path_buf(),
         cwd: PathBuf::from("/workspace/app"),
         model: crate::session::ModelSettings::default(),
-        tool_profile: crate::session::ToolProfile::Default,
-        graph: crate::graph::GraphSettings::default(),
         default_provider: None,
         default_model: None,
         hidden_models: std::collections::HashMap::new(),
@@ -1639,27 +1637,6 @@ async fn inline_sessions_command_opens_sessions_overlay() {
 }
 
 #[tokio::test]
-async fn inline_graph_command_opens_graph_overlay() {
-    let tempdir = tempfile::tempdir().expect("tempdir should be created");
-    let session_config = SessionConfig::with_id(tempdir.path(), "fresh-session");
-    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
-
-    app.handle_key_events(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE))
-        .await
-        .unwrap();
-    for character in ['g', 'r', 'a', 'p', 'h'] {
-        app.handle_key_events(KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE))
-            .await
-            .unwrap();
-    }
-    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
-        .await
-        .unwrap();
-
-    assert!(matches!(app.state.view.overlay, Overlay::Graph(_)));
-}
-
-#[tokio::test]
 async fn inline_model_command_opens_model_overlay() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let session_config = SessionConfig::with_id(tempdir.path(), "fresh-session");
@@ -1682,49 +1659,6 @@ async fn inline_model_command_opens_model_overlay() {
     };
     assert!(model.choices.is_empty());
     assert_eq!(app.state.view.status, "Select model");
-}
-
-#[tokio::test]
-async fn graph_overlay_toggles_mode_without_connected_agent() {
-    let tempdir = tempfile::tempdir().expect("tempdir should be created");
-    let session_config = SessionConfig::with_id(tempdir.path(), "fresh-session");
-    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
-
-    app.open_graph_settings();
-    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
-        .await
-        .unwrap();
-
-    assert_eq!(
-        app.session_config.tool_profile,
-        crate::session::ToolProfile::Graph
-    );
-    let Overlay::Graph(graph) = &app.state.view.overlay else {
-        panic!("expected graph overlay");
-    };
-    assert_eq!(graph.profile, crate::session::ToolProfile::Graph);
-    assert_eq!(graph.status.index.to_string(), "not a git repo");
-}
-
-#[tokio::test]
-async fn graph_overlay_space_toggles_mode_without_connected_agent() {
-    let tempdir = tempfile::tempdir().expect("tempdir should be created");
-    let session_config = SessionConfig::with_id(tempdir.path(), "fresh-session");
-    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
-
-    app.open_graph_settings();
-    app.handle_key_events(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE))
-        .await
-        .unwrap();
-
-    assert_eq!(
-        app.session_config.tool_profile,
-        crate::session::ToolProfile::Graph
-    );
-    let Overlay::Graph(graph) = &app.state.view.overlay else {
-        panic!("expected graph overlay");
-    };
-    assert_eq!(graph.profile, crate::session::ToolProfile::Graph);
 }
 
 #[tokio::test]
@@ -1912,8 +1846,6 @@ async fn enter_on_session_resumes_full_transcript() {
         dir: tempdir.path().to_path_buf(),
         cwd: PathBuf::from("/workspace/app"),
         model: crate::session::ModelSettings::default(),
-        tool_profile: crate::session::ToolProfile::Default,
-        graph: crate::graph::GraphSettings::default(),
         default_provider: None,
         default_model: None,
         hidden_models: std::collections::HashMap::new(),

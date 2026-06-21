@@ -1,24 +1,18 @@
 use cersei::SessionMode;
 
-use crate::session::{SessionConfig, ToolProfile};
+use crate::session::SessionConfig;
 
 pub(crate) struct MimirToolset {
-    pub profile: ToolProfile,
     pub tools: Vec<Box<dyn cersei::tools::Tool>>,
     pub active_names: Vec<String>,
 }
 
 pub(crate) fn mimir_toolset(
     session: &SessionConfig,
-    mode: SessionMode,
+    _mode: SessionMode,
     interactive: bool,
 ) -> MimirToolset {
-    let profile = session.tool_profile;
-    let mut tools = match (profile, mode) {
-        (ToolProfile::Default, _) => cersei::tools::coding(),
-        (ToolProfile::Graph, SessionMode::Plan) => cersei::tools::graph_plan_coding(),
-        (ToolProfile::Graph, _) => cersei::tools::graph_coding(),
-    };
+    let mut tools = cersei::tools::coding();
     tools.push(Box::new(cersei::tools::status_update::StatusUpdateTool));
     tools.push(Box::new(cersei::tools::submit_plan::SubmitPlanTool));
     if interactive {
@@ -29,7 +23,6 @@ pub(crate) fn mimir_toolset(
     ));
     let active_names = available_tool_names(&tools);
     MimirToolset {
-        profile,
         tools,
         active_names,
     }

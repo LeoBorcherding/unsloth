@@ -16,7 +16,6 @@ pub mod app;
 pub mod commands;
 pub mod config;
 pub mod file_reference;
-pub mod graph;
 pub mod headless;
 pub mod llm;
 pub mod observability;

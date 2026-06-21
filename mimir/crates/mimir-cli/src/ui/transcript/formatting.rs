@@ -36,26 +36,6 @@ pub(super) fn parse_numbered_line(line: &str) -> Option<(String, String)> {
     Some((line[..index].to_string(), line[index..].to_string()))
 }
 
-pub(super) fn parse_pipe_numbered_line(line: &str) -> Option<(String, String)> {
-    let bytes = line.as_bytes();
-    let mut index = consume_ascii_spaces(bytes, 0);
-    let digit_start = index;
-    index = consume_ascii_digits(bytes, index);
-    if index == digit_start {
-        return None;
-    }
-
-    index = consume_ascii_spaces(bytes, index);
-    if bytes.get(index) != Some(&b'|') {
-        return None;
-    }
-    index = index.saturating_add(1);
-    if bytes.get(index) == Some(&b' ') {
-        index = index.saturating_add(1);
-    }
-    Some((line[..index].to_string(), line[index..].to_string()))
-}
-
 fn consume_ascii_spaces(bytes: &[u8], mut index: usize) -> usize {
     while bytes.get(index).is_some_and(|byte| *byte == b' ') {
         index = index.saturating_add(1);
