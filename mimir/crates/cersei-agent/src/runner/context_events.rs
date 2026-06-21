@@ -31,13 +31,18 @@ pub(super) async fn emit_model_request_start(
     event_tx: &mpsc::Sender<SessionEvent>,
     turn: u32,
     message_count: usize,
-    token_estimate: u64,
+    analysis: &ContextAnalysis,
     request_local_guidance: Vec<String>,
 ) {
     let event = SessionEvent::Turn(TurnEvent::ModelRequestStarted {
         turn,
         message_count,
-        token_estimate,
+        token_estimate: analysis.total_tokens,
+        system_prompt_tokens: analysis.system_prompt_tokens,
+        tool_definitions_tokens: analysis.tool_definitions_tokens,
+        conversation_history_tokens: analysis.conversation_history_tokens,
+        tool_results_tokens: analysis.tool_results_tokens,
+        attachments_tokens: analysis.attachments_tokens,
         request_local_guidance,
     });
     emit_agent_event(agent, event_tx, event).await;
@@ -56,6 +61,11 @@ pub(super) async fn emit_context_snapshot(
         turn,
         message_count: messages.len(),
         token_estimate: analysis.total_tokens,
+        system_prompt_tokens: analysis.system_prompt_tokens,
+        tool_definitions_tokens: analysis.tool_definitions_tokens,
+        conversation_history_tokens: analysis.conversation_history_tokens,
+        tool_results_tokens: analysis.tool_results_tokens,
+        attachments_tokens: analysis.attachments_tokens,
         input_token_estimate: analysis.active_input_tokens,
         output_token_estimate: analysis.active_output_tokens,
         context_window: agent.provider.context_window(model),

@@ -618,8 +618,11 @@ mod tests {
 
         let read = find_tool_result(&messages, "old_read");
         let read_text = tool_result_content_text(&read.content);
-        assert!(read_text.contains("File content compacted: crates/read.rs:10-20"));
-        assert!(read_text.contains("Recovery: call open for this file path/range"));
+        assert!(
+            read_text
+                .contains("File content was compacted before model context: crates/read.rs:10-20")
+        );
+        assert!(read_text.contains("do not claim these contents were inspected"));
         assert!(
             compactions
                 .iter()

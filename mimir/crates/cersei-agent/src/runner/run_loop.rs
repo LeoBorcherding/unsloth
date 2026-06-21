@@ -232,7 +232,7 @@ async fn stream_model_turn(
         event_tx,
         turn,
         request_bundle.message_count,
-        analysis.total_tokens,
+        &analysis,
         nudge_names,
     )
     .await;

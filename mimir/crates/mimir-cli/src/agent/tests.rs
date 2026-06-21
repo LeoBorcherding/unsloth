@@ -181,10 +181,11 @@ fn plan_mode_trace_available_tools_exclude_shell_tools() {
             .active_names
             .contains(&cersei::tools::tool_names::BASH.to_string())
     );
-    assert!(
+    assert_eq!(
         toolset
             .active_names
-            .contains(&cersei::tools::tool_names::POWERSHELL.to_string())
+            .contains(&cersei::tools::tool_names::POWERSHELL.to_string()),
+        cfg!(windows)
     );
 
     let available_tools = model_visible_tool_names(cersei::SessionMode::Plan, &toolset.tools);

@@ -10,6 +10,7 @@ use cersei::{
     events::{SessionEvent, StreamEvent},
 };
 use color_eyre::eyre::{Result, WrapErr, eyre};
+use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
 
@@ -29,7 +30,7 @@ const USAGE: &str = "\
 Usage:
   mimir [--yolo]
   mimir run [--yolo] [--mode build|plan] [--output text|json|jsonl] [--trace-dir <path>] [PROMPT|-]
-  mimir contract dump --mode build|plan --provider <provider> [--interactive|--headless] --format json|markdown
+  mimir contract dump --mode build|plan --provider <provider> [--interactive|--headless] --format json|markdown [--stats]
 ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,6 +56,7 @@ pub(crate) struct ContractDumpArgs {
     provider: String,
     interactive: bool,
     format: ContractDumpFormat,
+    stats: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -188,6 +190,7 @@ fn parse_contract_args(args: &[String]) -> Result<Command> {
     let mut provider = None;
     let mut interactive = true;
     let mut format = ContractDumpFormat::Markdown;
+    let mut stats = false;
     let mut index = 1;
     while index < args.len() {
         match args[index].as_str() {
@@ -210,6 +213,9 @@ fn parse_contract_args(args: &[String]) -> Result<Command> {
                 index += 1;
                 format = parse_contract_format(required_value(args, index, "--format")?)?;
             }
+            "--stats" => {
+                stats = true;
+            }
             flag if flag.starts_with('-') => return Err(eyre!("unknown flag: {flag}\n\n{USAGE}")),
             extra => return Err(eyre!("unexpected argument: {extra}\n\n{USAGE}")),
         }
@@ -221,6 +227,7 @@ fn parse_contract_args(args: &[String]) -> Result<Command> {
         provider: provider.ok_or_else(|| eyre!("--provider is required\n\n{USAGE}"))?,
         interactive,
         format,
+        stats,
     }))
 }
 
@@ -341,10 +348,14 @@ pub(crate) fn dump_contract(args: &ContractDumpArgs) -> Result<()> {
         },
         tool_contracts,
     );
+    let stats = args
+        .stats
+        .then(|| contract_dump_stats(&args.provider, &contract))
+        .transpose()?;
 
     match args.format {
         ContractDumpFormat::Json => {
-            println!("{}", serde_json::to_string_pretty(&contract)?);
+            print_contract_json(&contract, stats.as_ref())?;
         }
         ContractDumpFormat::Markdown => {
             println!(
@@ -352,16 +363,171 @@ pub(crate) fn dump_contract(args: &ContractDumpArgs) -> Result<()> {
                 contract.system_prompt
             );
             println!("## Tools");
-            for tool in contract.tools {
+            for tool in &contract.tools {
                 println!("\n### {}\n\n{}", tool.name, tool.description);
                 println!(
                     "\n```json\n{}\n```",
                     serde_json::to_string_pretty(&tool.input_schema)?
                 );
             }
+            if let Some(stats) = &stats {
+                print_contract_stats_markdown(stats);
+            }
         }
     }
     Ok(())
+}
+
+fn print_contract_json(
+    contract: &cersei::contract::AgentContract,
+    stats: Option<&ContractDumpStats>,
+) -> Result<()> {
+    let mut value = serde_json::to_value(contract)?;
+    if let Some(stats) = stats {
+        let Some(object) = value.as_object_mut() else {
+            return Err(eyre!("agent contract did not serialize to a JSON object"));
+        };
+        object.insert("stats".to_string(), serde_json::to_value(stats)?);
+    }
+    println!("{}", serde_json::to_string_pretty(&value)?);
+    Ok(())
+}
+
+fn print_contract_stats_markdown(stats: &ContractDumpStats) {
+    println!("\n## Stats");
+    println!(
+        "- System prompt: {} bytes (~{} tokens)",
+        stats.system_prompt_bytes, stats.system_prompt_tokens
+    );
+    println!(
+        "- Provider tool JSON: {} bytes (~{} tokens)",
+        stats.provider_tool_json_bytes, stats.provider_tool_json_tokens
+    );
+    println!("- Tool count: {}", stats.tool_count);
+    println!("- Tool names: {}", stats.tool_names.join(", "));
+    println!("- Per-tool sizes:");
+    for tool in &stats.per_tool {
+        println!(
+            "  - {}: description {} bytes (~{} tokens), schema {} bytes (~{} tokens)",
+            tool.name,
+            tool.description_bytes,
+            tool.description_tokens,
+            tool.schema_bytes,
+            tool.schema_tokens
+        );
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct ContractDumpStats {
+    system_prompt_bytes: usize,
+    system_prompt_tokens: u64,
+    provider_tool_json_bytes: usize,
+    provider_tool_json_tokens: u64,
+    tool_count: usize,
+    tool_names: Vec<String>,
+    per_tool: Vec<ContractDumpToolStats>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct ContractDumpToolStats {
+    name: String,
+    description_bytes: usize,
+    description_tokens: u64,
+    schema_bytes: usize,
+    schema_tokens: u64,
+}
+
+fn contract_dump_stats(
+    provider: &str,
+    contract: &cersei::contract::AgentContract,
+) -> Result<ContractDumpStats> {
+    let provider_tool_json =
+        serde_json::to_string(&provider_tools_json(provider, &contract.tools))?;
+    let per_tool = contract
+        .tools
+        .iter()
+        .map(tool_stats)
+        .collect::<Result<Vec<_>>>()?;
+    Ok(ContractDumpStats {
+        system_prompt_bytes: contract.system_prompt.len(),
+        system_prompt_tokens: estimate_tokens(&contract.system_prompt),
+        provider_tool_json_bytes: provider_tool_json.len(),
+        provider_tool_json_tokens: estimate_tokens(&provider_tool_json),
+        tool_count: contract.tools.len(),
+        tool_names: contract
+            .tools
+            .iter()
+            .map(|tool| tool.name.clone())
+            .collect(),
+        per_tool,
+    })
+}
+
+fn tool_stats(tool: &cersei::types::ToolDefinition) -> Result<ContractDumpToolStats> {
+    let schema_json = serde_json::to_string(&tool.input_schema)?;
+    Ok(ContractDumpToolStats {
+        name: tool.name.clone(),
+        description_bytes: tool.description.len(),
+        description_tokens: estimate_tokens(&tool.description),
+        schema_bytes: schema_json.len(),
+        schema_tokens: estimate_tokens(&schema_json),
+    })
+}
+
+fn provider_tools_json(provider: &str, tools: &[cersei::types::ToolDefinition]) -> Value {
+    if tools.is_empty() {
+        return Value::Array(Vec::new());
+    }
+
+    let provider = provider.to_ascii_lowercase();
+    if provider.contains("openai") || provider.contains("gpt") || provider.contains("o1") {
+        return Value::Array(
+            tools
+                .iter()
+                .map(|tool| {
+                    json!({
+                        "type": "function",
+                        "function": {
+                            "name": &tool.name,
+                            "description": &tool.description,
+                            "parameters": &tool.input_schema,
+                        },
+                    })
+                })
+                .collect(),
+        );
+    }
+    if provider.contains("gemini") || provider.contains("google") {
+        let function_declarations = tools
+            .iter()
+            .map(|tool| {
+                json!({
+                    "name": &tool.name,
+                    "description": &tool.description,
+                    "parameters": &tool.input_schema,
+                })
+            })
+            .collect::<Vec<_>>();
+        return json!([{ "functionDeclarations": function_declarations }]);
+    }
+
+    Value::Array(
+        tools
+            .iter()
+            .map(|tool| {
+                json!({
+                    "name": &tool.name,
+                    "description": &tool.description,
+                    "input_schema": &tool.input_schema,
+                })
+            })
+            .collect(),
+    )
+}
+
+fn estimate_tokens(text: &str) -> u64 {
+    u64::try_from(text.len() / 4).unwrap_or(u64::MAX)
 }
 
 fn contract_dump_tool_visible(
@@ -643,6 +809,7 @@ mod tests {
             "--headless",
             "--format",
             "json",
+            "--stats",
         ])
         .unwrap();
 
@@ -652,6 +819,7 @@ mod tests {
         assert!(!args.interactive);
         assert_eq!(args.mode, SessionMode::Plan);
         assert_eq!(args.format, ContractDumpFormat::Json);
+        assert!(args.stats);
     }
 
     #[test]
@@ -670,5 +838,59 @@ mod tests {
                 .iter()
                 .any(|tool| tool.name() == cersei::tools::tool_names::ASK_USER)
         );
+    }
+
+    #[test]
+    fn contract_dump_visibility_hides_unavailable_powershell() {
+        let tempdir = tempfile::tempdir().unwrap();
+        let args = ContractDumpArgs {
+            mode: SessionMode::Build,
+            provider: "anthropic".to_string(),
+            interactive: false,
+            format: ContractDumpFormat::Json,
+            stats: false,
+        };
+        let mode_contract = cersei::plan_mode::PlanModeContract::new();
+        let visible_names = contract_dump_tools(SessionMode::Build, tempdir.path(), false)
+            .iter()
+            .filter(|tool| contract_dump_tool_visible(&args, mode_contract, tool.as_ref()))
+            .map(|tool| tool.name().to_string())
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            visible_names.contains(&cersei::tools::tool_names::POWERSHELL.to_string()),
+            cfg!(windows)
+        );
+    }
+
+    #[test]
+    fn contract_dump_stats_reports_prompt_provider_and_tool_sizes() {
+        let contract = cersei::contract::AgentContract {
+            system_prompt: "system prompt text".to_string(),
+            tools: vec![cersei::types::ToolDefinition {
+                name: "open".to_string(),
+                description: "Open a file".to_string(),
+                input_schema: serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "file_path": { "type": "string" }
+                    },
+                }),
+            }],
+            tool_contracts: Vec::new(),
+        };
+
+        let stats = contract_dump_stats("openai", &contract).unwrap();
+
+        assert_eq!(stats.system_prompt_bytes, "system prompt text".len());
+        assert_eq!(stats.tool_count, 1);
+        assert_eq!(stats.tool_names, vec!["open"]);
+        assert_eq!(stats.per_tool[0].name, "open");
+        assert!(stats.per_tool[0].description_bytes > 0);
+        assert!(stats.per_tool[0].schema_bytes > 0);
+        assert!(stats.provider_tool_json_bytes > stats.per_tool[0].schema_bytes);
+        let provider_json = provider_tools_json("openai", &contract.tools);
+        assert_eq!(provider_json[0]["type"], "function");
+        assert_eq!(provider_json[0]["function"]["name"], "open");
     }
 }

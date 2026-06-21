@@ -109,9 +109,13 @@ impl Tool for OpenEntireFileTool {
     }
 
     fn presentation(&self) -> ToolPresentation {
-        file_view_presentation()
+        entire_file_presentation()
     }
 
+    #[expect(
+        clippy::unnecessary_literal_bound,
+        reason = "Tool trait requires borrowed string descriptions"
+    )]
     fn description(&self) -> &str {
         "Open an entire text file. This is costly and should be used only when a complete file read is truly necessary."
     }
@@ -149,7 +153,7 @@ impl Tool for OpenEntireFileTool {
             "Open an entire text file as an exceptional full-file read.",
             "Use open_entire_file only when the full file is genuinely required, such as reviewing a short file or preserving exact generated output. It is costly for large files; prefer open plus scroll_down/scroll_up for normal investigation.",
             &[r#"{"file_path":"crates/cersei-tools/src/submit_plan.rs"}"#],
-            "If output is compacted or capped, use open at the exact line range you still need instead of repeating another full-file read.",
+            "If output is compacted or capped, do not claim you inspected the file; use open at the exact line range you still need instead of repeating another full-file read.",
         )
     }
 
@@ -186,9 +190,13 @@ impl Tool for ScrollDownTool {
     }
 
     fn presentation(&self) -> ToolPresentation {
-        file_view_presentation()
+        scroll_down_presentation()
     }
 
+    #[expect(
+        clippy::unnecessary_literal_bound,
+        reason = "Tool trait requires borrowed string descriptions"
+    )]
     fn description(&self) -> &str {
         "Move the current file viewport down by 300 lines."
     }
@@ -242,9 +250,13 @@ impl Tool for ScrollUpTool {
     }
 
     fn presentation(&self) -> ToolPresentation {
-        file_view_presentation()
+        scroll_up_presentation()
     }
 
+    #[expect(
+        clippy::unnecessary_literal_bound,
+        reason = "Tool trait requires borrowed string descriptions"
+    )]
     fn description(&self) -> &str {
         "Move the current file viewport up by 300 lines."
     }
@@ -303,6 +315,33 @@ fn file_view_presentation() -> ToolPresentation {
             .running("Opening file")
             .success("Opened file")
             .error("File open failed"),
+    )
+}
+
+fn entire_file_presentation() -> ToolPresentation {
+    ToolPresentation::new(crate::ToolDisplayKind::FileOpen).with_labels(
+        ToolDisplayLabels::new()
+            .running("Opening entire file")
+            .success("Opened entire file")
+            .error("Full-file open failed"),
+    )
+}
+
+fn scroll_down_presentation() -> ToolPresentation {
+    ToolPresentation::new(crate::ToolDisplayKind::FileOpen).with_labels(
+        ToolDisplayLabels::new()
+            .running("Scrolling down")
+            .success("Scrolled down")
+            .error("Scroll down failed"),
+    )
+}
+
+fn scroll_up_presentation() -> ToolPresentation {
+    ToolPresentation::new(crate::ToolDisplayKind::FileOpen).with_labels(
+        ToolDisplayLabels::new()
+            .running("Scrolling up")
+            .success("Scrolled up")
+            .error("Scroll up failed"),
     )
 }
 
@@ -606,6 +645,19 @@ mod tests {
         assert!(up.content.contains("124  line 124"));
     }
 
+    #[test]
+    fn scroll_tools_use_scroll_presentation_labels() {
+        let down = ScrollDownTool.presentation();
+        assert_eq!(down.labels.running.as_deref(), Some("Scrolling down"));
+        assert_eq!(down.labels.success.as_deref(), Some("Scrolled down"));
+        assert_eq!(down.labels.error.as_deref(), Some("Scroll down failed"));
+
+        let up = ScrollUpTool.presentation();
+        assert_eq!(up.labels.running.as_deref(), Some("Scrolling up"));
+        assert_eq!(up.labels.success.as_deref(), Some("Scrolled up"));
+        assert_eq!(up.labels.error.as_deref(), Some("Scroll up failed"));
+    }
+
     #[tokio::test]
     async fn scroll_down_from_tail_viewport_does_not_move_upward() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
@@ -683,6 +735,24 @@ mod tests {
                 .model_guidance
                 .as_deref()
                 .is_some_and(|guidance| guidance.contains("Full-file reads are costly"))
+        );
+    }
+
+    #[test]
+    fn open_entire_file_uses_full_file_presentation_labels() {
+        let presentation = OpenEntireFileTool.presentation();
+
+        assert_eq!(
+            presentation.labels.running.as_deref(),
+            Some("Opening entire file")
+        );
+        assert_eq!(
+            presentation.labels.success.as_deref(),
+            Some("Opened entire file")
+        );
+        assert_eq!(
+            presentation.labels.error.as_deref(),
+            Some("Full-file open failed")
         );
     }
 }

@@ -249,7 +249,12 @@ mod tests {
         assert!(
             capped
                 .content
-                .contains("File content compacted: src/lib.rs:1-300")
+                .contains("File content was compacted before model context: src/lib.rs:1-300")
+        );
+        assert!(
+            capped
+                .content
+                .contains("do not claim these contents were inspected")
         );
         assert!(!capped.content.contains("lines omitted"));
         assert_eq!(

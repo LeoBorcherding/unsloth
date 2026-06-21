@@ -312,6 +312,39 @@ fn read_preview_shows_highlighted_snippet_and_total_range() {
 }
 
 #[test]
+fn scroll_read_lead_uses_profile_path_and_scroll_label() {
+    let mut tool = tool_with_input_presentation(
+        "scroll_down",
+        RuntimeToolPresentation::new(ToolDisplayKind::FileOpen).with_labels(
+            ToolDisplayLabels::new()
+                .running("Scrolling down")
+                .success("Scrolled down")
+                .error("Scroll down failed"),
+        ),
+        json!({}),
+        Some("31  [workspace]\n32  resolver = \"2\""),
+    );
+    tool.output_profile = Some(ToolOutputProfile::FileRead {
+        path: "/repo/Cargo.toml".to_string(),
+        start_line: Some(31),
+        end_line: Some(130),
+        total_lines: Some(130),
+        lines_returned: Some(100),
+        requested_offset: Some(30),
+        requested_limit: Some(100),
+    });
+
+    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(rendered[0], "● Scrolled down");
+    assert_eq!(rendered[1], "  /repo/Cargo.toml [31 – 130 of 130]");
+    assert!(!rendered.iter().any(|line| line.contains("{}")));
+}
+
+#[test]
 fn file_view_full_output_shows_model_visibility_notes() {
     let mut tool = tool_with_input_kind(
         "Read",

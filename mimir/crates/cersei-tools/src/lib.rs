@@ -646,7 +646,7 @@ fn compact_file_read(path: &str, start_line: Option<u64>, end_line: Option<u64>)
     .read_hint()
     .unwrap_or_else(|| path.to_string());
     format!(
-        "File content compacted: {anchor}.\nRecovery: call open for this file path/range again if the contents are needed."
+        "File content was compacted before model context: {anchor}.\nRecovery: call open with this file path and the needed line_number, then scroll if needed; do not claim these contents were inspected until specific lines are opened."
     )
 }
 
@@ -1321,7 +1321,7 @@ pub fn filesystem() -> Vec<Box<dyn Tool>> {
     ]
 }
 
-/// Shell tools: `bash`, `powershell`.
+/// Shell tools: `bash`, and Windows-only `powershell`.
 #[must_use]
 pub fn shell() -> Vec<Box<dyn Tool>> {
     vec![

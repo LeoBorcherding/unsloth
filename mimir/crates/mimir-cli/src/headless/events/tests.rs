@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use crate::{llm::connection::Connection, plan::PlanStore, session::SessionConfig};
 
-use super::{RunState, summary_record};
+use super::{RunState, event_record, summary_record};
 
 #[test]
 #[expect(
@@ -34,12 +34,22 @@ fn run_summary_exposes_behavior_metrics_from_events() {
             turn: 1,
             message_count: 3,
             token_estimate: 1_100,
+            system_prompt_tokens: 500,
+            tool_definitions_tokens: 400,
+            conversation_history_tokens: 200,
+            tool_results_tokens: 0,
+            attachments_tokens: 0,
             request_local_guidance: Vec::new(),
         }),
         SessionEvent::Context(ContextEvent::Snapshot(ContextSnapshot {
             turn: 1,
             message_count: 3,
             token_estimate: 1_500,
+            system_prompt_tokens: 600,
+            tool_definitions_tokens: 500,
+            conversation_history_tokens: 300,
+            tool_results_tokens: 100,
+            attachments_tokens: 0,
             input_token_estimate: 1_200,
             output_token_estimate: 300,
             context_window: 200_000,
@@ -147,6 +157,56 @@ fn run_summary_exposes_behavior_metrics_from_events() {
             .len(),
         2
     );
+}
+
+#[test]
+fn event_records_include_context_breakdown_fields() {
+    let state = RunState::new();
+    let request_record = event_record(
+        &SessionEvent::Turn(TurnEvent::ModelRequestStarted {
+            turn: 1,
+            message_count: 3,
+            token_estimate: 1_100,
+            system_prompt_tokens: 500,
+            tool_definitions_tokens: 400,
+            conversation_history_tokens: 200,
+            tool_results_tokens: 0,
+            attachments_tokens: 0,
+            request_local_guidance: Vec::new(),
+        }),
+        &state,
+    );
+    let context_record = event_record(
+        &SessionEvent::Context(ContextEvent::Snapshot(ContextSnapshot {
+            turn: 1,
+            message_count: 3,
+            token_estimate: 1_500,
+            system_prompt_tokens: 600,
+            tool_definitions_tokens: 500,
+            conversation_history_tokens: 300,
+            tool_results_tokens: 100,
+            attachments_tokens: 0,
+            input_token_estimate: 1_200,
+            output_token_estimate: 300,
+            context_window: 200_000,
+            tool_result_chars: 30_000,
+            tool_result_budget: 50_000,
+            compression_level: "off".to_string(),
+            tool_results_by_tool: Vec::new(),
+        })),
+        &state,
+    );
+
+    assert_eq!(request_record["system_prompt_tokens"], 500);
+    assert_eq!(request_record["tool_definitions_tokens"], 400);
+    assert_eq!(request_record["conversation_history_tokens"], 200);
+    assert_eq!(request_record["tool_results_tokens"], 0);
+    assert_eq!(request_record["attachments_tokens"], 0);
+    assert_eq!(context_record["system_prompt_tokens"], 600);
+    assert_eq!(context_record["tool_definitions_tokens"], 500);
+    assert_eq!(context_record["conversation_history_tokens"], 300);
+    assert_eq!(context_record["tool_results_tokens"], 100);
+    assert_eq!(context_record["attachments_tokens"], 0);
 }
 
 #[test]

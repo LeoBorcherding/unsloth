@@ -1,4 +1,4 @@
-//! PowerShell tool: execute PowerShell commands (Windows/cross-platform).
+//! PowerShell tool: execute PowerShell commands on Windows.
 
 use super::*;
 use serde::Deserialize;
@@ -25,8 +25,8 @@ impl Tool for PowerShellTool {
         )
     }
 
-    fn description(&self) -> &str {
-        "Execute a PowerShell command. Available on Windows; on macOS/Linux uses pwsh if installed."
+    fn description(&self) -> &'static str {
+        "Execute a PowerShell command. Available only on Windows in Mimir."
     }
     fn permission_level(&self) -> PermissionLevel {
         PermissionLevel::Execute
@@ -35,20 +35,23 @@ impl Tool for PowerShellTool {
         ToolCategory::Shell
     }
 
+    fn is_available(&self) -> bool {
+        cfg!(windows)
+    }
+
     fn permission_targets(
         &self,
         input: &Value,
         _ctx: &ToolContext,
     ) -> Vec<crate::permissions::PermissionTarget> {
-        input
-            .get("command")
-            .and_then(Value::as_str)
-            .map(|command| vec![crate::permissions::PermissionTarget::command(command)])
-            .unwrap_or_else(|| {
+        input.get("command").and_then(Value::as_str).map_or_else(
+            || {
                 vec![crate::permissions::PermissionTarget::category(
                     ToolCategory::Shell,
                 )]
-            })
+            },
+            |command| vec![crate::permissions::PermissionTarget::command(command)],
+        )
     }
 
     fn input_schema(&self) -> Value {
@@ -66,9 +69,9 @@ impl Tool for PowerShellTool {
         crate::explicit_contract(
             self,
             "Run a non-interactive PowerShell command.",
-            "Use powershell only when PowerShell-specific behavior is required. Prefer dedicated file/search tools for filesystem operations and avoid interactive commands.",
+            "Use powershell only on Windows and only when PowerShell-specific behavior is required. Prefer bash on macOS/Linux. Prefer dedicated file/search tools for filesystem operations and avoid interactive commands.",
             &[r#"{"command":"Get-Location","timeout":30000}"#],
-            "If pwsh is unavailable, use bash or a dedicated tool. If a command is denied in Plan Mode, switch to read-only inspection or a read-only tool.",
+            "On macOS/Linux, use bash or a dedicated tool. If a command is denied in Plan Mode, switch to read-only inspection or a read-only tool.",
         )
     }
 
@@ -81,7 +84,7 @@ impl Tool for PowerShellTool {
 
         let input: Input = match serde_json::from_value(input) {
             Ok(i) => i,
-            Err(e) => return ToolResult::error(format!("Invalid input: {}", e)),
+            Err(e) => return ToolResult::error(format!("Invalid input: {e}")),
         };
 
         let ps = if cfg!(windows) { "powershell" } else { "pwsh" };
@@ -136,11 +139,11 @@ impl Tool for PowerShellTool {
                     })
                     .with_metadata(details)
                 } else {
-                    ToolResult::error(format!("Exit code {}\n{}", exit_code, content))
+                    ToolResult::error(format!("Exit code {exit_code}\n{content}"))
                         .with_metadata(details)
                 }
             }
-            Ok(Err(e)) => ToolResult::error(format!("Failed to execute: {}", e)).with_metadata(
+            Ok(Err(e)) => ToolResult::error(format!("Failed to execute: {e}")).with_metadata(
                 serde_json::json!({
                     "shell": ps,
                     "command": input.command,
@@ -150,7 +153,7 @@ impl Tool for PowerShellTool {
                     "timedOut": false,
                 }),
             ),
-            Err(_) => ToolResult::error(format!("Timed out after {}ms", timeout_ms)).with_metadata(
+            Err(_) => ToolResult::error(format!("Timed out after {timeout_ms}ms")).with_metadata(
                 serde_json::json!({
                     "shell": ps,
                     "command": input.command,
@@ -161,5 +164,25 @@ impl Tool for PowerShellTool {
                 }),
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn powershell_is_model_available_only_on_windows() {
+        assert_eq!(PowerShellTool.is_available(), cfg!(windows));
+    }
+
+    #[test]
+    fn powershell_contract_describes_windows_only_availability() {
+        let contract = PowerShellTool.contract();
+        let documentation = contract.render_documentation();
+
+        assert!(PowerShellTool.description().contains("only on Windows"));
+        assert!(documentation.contains("only on Windows"));
+        assert!(documentation.contains("Prefer bash on macOS/Linux"));
     }
 }

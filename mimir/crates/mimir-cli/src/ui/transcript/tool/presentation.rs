@@ -5,7 +5,7 @@ use cersei::tools::status_update::{StatusItem, StatusItemStatus};
 use crate::state::{ToolCall, ToolStatus};
 
 use super::super::formatting::{normalize_tool_output_line, parse_numbered_line};
-use super::metadata::{file_read_view, format_count, tool_path};
+use super::metadata::{file_read_path, file_read_view, format_count, tool_path};
 
 pub(super) struct ToolHeading {
     pub(super) title: String,
@@ -198,9 +198,7 @@ fn lifecycle_label(tool: &ToolCall) -> Option<&str> {
 
 fn read_lead(tool: &ToolCall) -> Option<String> {
     let view = file_read_view(tool);
-    let path = tool_path(tool)
-        .or_else(|| view.map(|view| view.path))
-        .map(ToOwned::to_owned)?;
+    let path = file_read_path(tool).map(ToOwned::to_owned)?;
     let mut lead = match read_line_range(tool) {
         Some((start, end)) => match view.and_then(|view| view.total_lines) {
             Some(total) => format!("{path} [{start} – {end} of {}]", format_count(total)),

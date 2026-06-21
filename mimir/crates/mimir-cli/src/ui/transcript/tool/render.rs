@@ -25,7 +25,7 @@ use super::super::formatting::{
     normalize_tool_output_line, parse_numbered_line, prefixed_line, tool_body_continuation_indent,
 };
 use super::ToolOutputMode;
-use super::metadata::{file_change_profile, format_count, tool_path};
+use super::metadata::{file_change_profile, file_read_path, format_count, tool_path};
 use super::presentation::ToolHeading;
 
 const ASSISTANT_CONTINUATION_MARKER: &str = "  ";
@@ -52,7 +52,7 @@ pub(super) fn tool_output_lines(
     width: u16,
 ) -> Vec<Line<'static>> {
     if kind == ToolDisplayKind::FileOpen {
-        return read_output_lines(content, tool_path(tool), width);
+        return read_output_lines(content, file_read_path(tool), width);
     }
     if kind == ToolDisplayKind::FileChange {
         if let Some(lines) = file_change_profile_output_lines(tool, width) {

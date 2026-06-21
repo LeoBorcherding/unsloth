@@ -56,9 +56,21 @@ pub(super) fn file_change_profile(tool: &ToolCall) -> Option<&FileChangeProfile>
     Some(profile)
 }
 
+pub(super) fn file_read_path(tool: &ToolCall) -> Option<&str> {
+    tool.input
+        .path
+        .as_deref()
+        .or_else(|| file_read_view(tool).map(|view| view.path))
+        .or_else(|| non_empty_summary(tool))
+}
+
 pub(super) fn tool_path(tool: &ToolCall) -> Option<&str> {
     tool.input
         .path
         .as_deref()
-        .or_else(|| (!tool.input.summary.is_empty()).then_some(tool.input.summary.as_str()))
+        .or_else(|| non_empty_summary(tool))
+}
+
+fn non_empty_summary(tool: &ToolCall) -> Option<&str> {
+    (!tool.input.summary.is_empty()).then_some(tool.input.summary.as_str())
 }

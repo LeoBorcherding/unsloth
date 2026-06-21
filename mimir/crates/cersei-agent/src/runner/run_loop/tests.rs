@@ -720,6 +720,14 @@ async fn model_request_events_include_context_snapshot_and_token_estimate() {
             event,
             SessionEvent::Context(ContextEvent::Snapshot(snapshot))
                 if snapshot.token_estimate > 0
+                    && snapshot.system_prompt_tokens > 0
+                    && snapshot.conversation_history_tokens > 0
+                    && snapshot.system_prompt_tokens
+                        + snapshot.tool_definitions_tokens
+                        + snapshot.conversation_history_tokens
+                        + snapshot.tool_results_tokens
+                        + snapshot.attachments_tokens
+                        == snapshot.token_estimate
                     && snapshot.input_token_estimate > 0
                     && snapshot.input_token_estimate + snapshot.output_token_estimate
                         == snapshot.token_estimate
@@ -732,9 +740,71 @@ async fn model_request_events_include_context_snapshot_and_token_estimate() {
             event,
             SessionEvent::Turn(TurnEvent::ModelRequestStarted {
                 token_estimate,
+                system_prompt_tokens,
+                conversation_history_tokens,
                 message_count,
                 ..
-            }) if *token_estimate > 0 && *message_count > 0
+            }) if *token_estimate > 0
+                && *system_prompt_tokens > 0
+                && *conversation_history_tokens > 0
+                && *message_count > 0
+        )
+    }));
+}
+
+#[tokio::test]
+async fn simple_chat_smoke_records_context_breakdown_without_tool_activity() {
+    let provider = CapturingProvider::new([StopReason::EndTurn]);
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider)
+            .auto_compact(false)
+            .build()
+            .await
+            .expect("agent should build"),
+    );
+
+    let events = collect_stream_events(agent, "hi").await;
+
+    assert!(events.iter().any(|event| {
+        matches!(
+            event,
+            SessionEvent::Run(RunEvent::Complete(output)) if output.text() == "answer"
+        )
+    }));
+    assert!(!events.iter().any(|event| matches!(
+        event,
+        SessionEvent::Tool(_) | SessionEvent::Run(RunEvent::Status(_))
+    )));
+    assert!(events.iter().any(|event| {
+        matches!(
+            event,
+            SessionEvent::Turn(TurnEvent::ModelRequestStarted {
+                token_estimate,
+                system_prompt_tokens,
+                tool_definitions_tokens,
+                conversation_history_tokens,
+                tool_results_tokens,
+                attachments_tokens,
+                ..
+            }) if *token_estimate
+                == *system_prompt_tokens
+                    + *tool_definitions_tokens
+                    + *conversation_history_tokens
+                    + *tool_results_tokens
+                    + *attachments_tokens
+        )
+    }));
+    assert!(events.iter().any(|event| {
+        matches!(
+            event,
+            SessionEvent::Context(ContextEvent::Snapshot(snapshot))
+                if snapshot.token_estimate
+                    == snapshot.system_prompt_tokens
+                        + snapshot.tool_definitions_tokens
+                        + snapshot.conversation_history_tokens
+                        + snapshot.tool_results_tokens
+                        + snapshot.attachments_tokens
         )
     }));
 }
@@ -970,7 +1040,10 @@ async fn plan_mode_request_exposes_only_planning_and_read_tools() {
     assert!(default_tools.contains(&cersei_tools::tool_names::WRITE));
     assert!(default_tools.contains(&cersei_tools::tool_names::EDIT));
     assert!(default_tools.contains(&cersei_tools::tool_names::BASH));
-    assert!(default_tools.contains(&cersei_tools::tool_names::POWERSHELL));
+    assert_eq!(
+        default_tools.contains(&cersei_tools::tool_names::POWERSHELL),
+        cfg!(windows)
+    );
     assert!(default_tools.contains(&cersei_tools::tool_names::UPDATE_STATUS));
     assert!(!default_tools.contains(&cersei_tools::tool_names::SUBMIT_PLAN));
 
