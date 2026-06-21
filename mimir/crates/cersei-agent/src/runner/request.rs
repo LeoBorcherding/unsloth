@@ -34,12 +34,12 @@ pub(super) fn build_completion_request(
     messages: Vec<Message>,
     guidance: &mut GuidanceQueue,
 ) -> CompletionRequestBundle {
-    build_completion_request_with_nudges(agent, turn, messages, guidance.drain_nudges())
+    let nudges = request_local_nudges(agent, turn, guidance.drain_nudges());
+    build_completion_request_with_nudges(agent, messages, nudges)
 }
 
 pub(super) fn build_completion_request_with_nudges(
     agent: &Agent,
-    turn: u32,
     messages: Vec<Message>,
     nudges: Vec<ContractNudge>,
 ) -> CompletionRequestBundle {
@@ -64,10 +64,7 @@ pub(super) fn build_completion_request_with_nudges(
         .iter()
         .map(|tool| tool.contract())
         .collect::<Vec<_>>();
-    let contract = render_agent_contract(
-        &contract_options_for_turn(agent, turn, nudges),
-        tool_contracts,
-    );
+    let contract = render_agent_contract(&contract_options_for_turn(agent, nudges), tool_contracts);
     let message_count = messages.len();
 
     CompletionRequestBundle {
@@ -189,18 +186,7 @@ pub(super) async fn collect_stream_response(
     accumulator.into_response()
 }
 
-fn contract_options_for_turn(
-    agent: &Agent,
-    turn: u32,
-    mut nudges: Vec<ContractNudge>,
-) -> AgentContractOptions {
-    if let Some(nudge) = stale_status_nudge(agent, turn) {
-        nudges.push(nudge);
-    }
-    if let Some(nudge) = investigation_progress_nudge(agent) {
-        nudges.push(nudge);
-    }
-
+fn contract_options_for_turn(agent: &Agent, nudges: Vec<ContractNudge>) -> AgentContractOptions {
     let session_id = agent
         .conversation
         .session_id
@@ -218,6 +204,20 @@ fn contract_options_for_turn(
         has_auto_compact: agent.runtime.auto_compact,
         ..Default::default()
     }
+}
+
+pub(super) fn request_local_nudges(
+    agent: &Agent,
+    turn: u32,
+    mut nudges: Vec<ContractNudge>,
+) -> Vec<ContractNudge> {
+    if let Some(nudge) = stale_status_nudge(agent, turn) {
+        nudges.push(nudge);
+    }
+    if let Some(nudge) = investigation_progress_nudge(agent) {
+        nudges.push(nudge);
+    }
+    nudges
 }
 
 fn subordinate_guidelines(agent: &Agent) -> Vec<ContractBlock> {

@@ -191,14 +191,11 @@ async fn stream_model_turn(
     turn: u32,
     guidance: &mut GuidanceQueue,
 ) -> Result<CompletionResponse> {
-    let nudges = guidance.drain_nudges();
+    let nudges = request::request_local_nudges(agent, turn, guidance.drain_nudges());
     let nudge_names = nudge_trace_names(&nudges);
-    let mut request_bundle = request::build_completion_request_with_nudges(
-        agent,
-        turn,
-        agent.conversation.messages.lock().clone(),
-        nudges.clone(),
-    );
+    let messages = agent.conversation.messages.lock().clone();
+    let mut request_bundle =
+        request::build_completion_request_with_nudges(agent, messages, nudges.clone());
     let mut analysis = request_context_analysis(&request_bundle.request);
     if compaction::preflight_compact_if_needed(
         agent,
@@ -210,12 +207,8 @@ async fn stream_model_turn(
     )
     .await
     {
-        request_bundle = request::build_completion_request_with_nudges(
-            agent,
-            turn,
-            agent.conversation.messages.lock().clone(),
-            nudges,
-        );
+        let messages = agent.conversation.messages.lock().clone();
+        request_bundle = request::build_completion_request_with_nudges(agent, messages, nudges);
         analysis = request_context_analysis(&request_bundle.request);
     }
     let context_window = agent.provider.context_window(&request_bundle.model);

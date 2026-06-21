@@ -79,7 +79,7 @@ impl ToolContract {
     pub fn to_definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: self.name.clone(),
-            description: self.render_model_documentation(false),
+            description: self.render_provider_description(),
             input_schema: self.schema.clone(),
         }
     }
@@ -87,17 +87,26 @@ impl ToolContract {
     /// Renders compact model-facing documentation for this tool.
     #[must_use]
     pub fn render_documentation(&self) -> String {
-        self.render_model_documentation(true)
+        self.render_prompt_documentation()
     }
 
-    fn render_model_documentation(&self, include_heading: bool) -> String {
+    fn render_prompt_documentation(&self) -> String {
         let mut text = String::new();
-        if include_heading {
-            let _ = writeln!(text, "### {}", self.name);
-        }
+        let _ = writeln!(text, "### {}", self.name);
         let _ = writeln!(text, "Signature: `{}`", self.signature());
         text.push_str("Arguments:\n");
         text.push_str(&self.arguments_documentation());
+        self.write_description_examples_and_recovery(&mut text);
+        text.trim().to_string()
+    }
+
+    fn render_provider_description(&self) -> String {
+        let mut text = String::new();
+        self.write_description_examples_and_recovery(&mut text);
+        text.trim().to_string()
+    }
+
+    fn write_description_examples_and_recovery(&self, text: &mut String) {
         text.push_str("\nDescription:\n");
         text.push_str(self.summary.trim());
         if self.usage.trim() != self.summary.trim() && !self.usage.trim().is_empty() {
@@ -113,7 +122,6 @@ impl ToolContract {
         if !self.recovery.trim().is_empty() {
             let _ = write!(text, "\nRecovery: {}", self.recovery.trim());
         }
-        text.trim().to_string()
     }
 
     fn signature(&self) -> String {

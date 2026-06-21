@@ -740,6 +740,50 @@ async fn model_request_events_include_context_snapshot_and_token_estimate() {
 }
 
 #[tokio::test]
+async fn investigation_nudge_does_not_deadlock_request_build() {
+    let provider = CapturingProvider::new([StopReason::EndTurn]);
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider)
+            .auto_compact(false)
+            .build()
+            .await
+            .expect("agent should build"),
+    );
+
+    {
+        let mut messages = agent.conversation.messages.lock();
+        for index in 0..5 {
+            messages.push(cersei_types::Message::tool_result(
+                format!("open-{index}"),
+                cersei_tools::tool_names::OPEN,
+                "ok",
+                false,
+            ));
+        }
+    }
+
+    let events = tokio::time::timeout(
+        Duration::from_secs(2),
+        collect_stream_events(agent, "summarize findings"),
+    )
+    .await
+    .expect("request build should not wait on the message lock");
+
+    assert!(events.iter().any(|event| {
+        matches!(
+            event,
+            SessionEvent::Turn(TurnEvent::ModelRequestStarted {
+                request_local_guidance,
+                ..
+            }) if request_local_guidance.iter().any(|name| {
+                name == "investigation_progress_build"
+            })
+        )
+    }));
+}
+
+#[tokio::test]
 async fn full_request_pressure_triggers_preflight_compaction() {
     let provider = CapturingProvider::with_context_window([StopReason::EndTurn], 128_000);
     let captured = provider.clone();

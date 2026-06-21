@@ -554,6 +554,7 @@ mod tests {
         assert!(!contract.system_prompt.contains("Visible tools:"));
         assert!(!contract.system_prompt.contains("CORE_CAPABILITIES"));
         assert_eq!(contract.tools[0].name, "open");
-        assert!(contract.tools[0].description.contains("Signature: `open("));
+        assert!(contract.tools[0].description.contains("open summary"));
+        assert!(!contract.tools[0].description.contains("Signature: `open("));
     }
 }
