@@ -698,6 +698,13 @@ fn wide_diff_output_uses_split_old_new_layout() {
 
     assert!(!rendered.iter().any(|line| line.contains("before")));
     assert!(!rendered.iter().any(|line| line.contains("after")));
+    let context_line = rendered
+        .iter()
+        .find(|line| line.contains("context"))
+        .expect("split diff should include context");
+    assert!(context_line.contains(" 9  context"));
+    assert!(!context_line.contains("-9  context"));
+    assert!(!context_line.contains("+9  context"));
     assert!(
         rendered
             .iter()

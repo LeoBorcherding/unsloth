@@ -678,7 +678,7 @@ fn split_diff_side(
     };
 
     spans.push(Span::styled(
-        split_diff_meta(line_number, side, layout.line_number_width),
+        split_diff_meta(line_number, side, kind, layout.line_number_width),
         split_diff_meta_style(kind),
     ));
     spans.push(Span::styled(
@@ -688,11 +688,17 @@ fn split_diff_side(
     spans
 }
 
-fn split_diff_meta(line_number: Option<usize>, side: DiffSide, width: usize) -> String {
+fn split_diff_meta(
+    line_number: Option<usize>,
+    side: DiffSide,
+    kind: DiffLineKind,
+    width: usize,
+) -> String {
     let number = line_number.map_or_else(String::new, |line| line.to_string());
-    let sign = match side {
-        DiffSide::Old => '-',
-        DiffSide::New => '+',
+    let sign = match (side, kind) {
+        (DiffSide::Old, DiffLineKind::Delete) => '-',
+        (DiffSide::New, DiffLineKind::Insert) => '+',
+        _ => ' ',
     };
     if line_number.is_some() {
         format!("{sign}{number:>width$}  ")

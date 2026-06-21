@@ -30,6 +30,8 @@ const BASH_PLACEHOLDER: &str = "Type your command...";
 const PROMPT_BORDER_SYMBOL: &str = "▌";
 const PROMPT_BORDER_WIDTH: u16 = 1;
 const PROMPT_LEFT_PADDING: u16 = 1;
+const USER_REQUEST_ROW_OFFSET: u16 = 2;
+const USER_REQUEST_MARKER_WIDTH: u16 = 2;
 
 pub(super) fn prompt_area_height(app: &App) -> u16 {
     if permission_action_chooser_is_visible(app) {
@@ -290,7 +292,7 @@ fn render_user_request_option_row(
     buf: &mut Buffer,
 ) {
     let marker = if option.highlighted {
-        "› "
+        "→ "
     } else if option.selected {
         "✓ "
     } else {
@@ -339,7 +341,7 @@ fn render_user_request_answer_editor(
     }
 
     let marker_area = user_request_row_rect(area, row).intersection(area);
-    Paragraph::new(Span::styled("› ", request_title_style())).render(marker_area, buf);
+    Paragraph::new(Span::styled("> ", request_title_style())).render(marker_area, buf);
     let editor_area = Rect::new(
         marker_area.x.saturating_add(2),
         marker_area.y,
@@ -370,11 +372,8 @@ fn render_user_request_footer(request: &ActiveRequest, area: Rect, buf: &mut Buf
         return;
     }
     let footer = user_request_footer(request);
-    render_user_request_text(
-        &footer,
-        area,
-        area.height.saturating_sub(1),
-        prompt_style().fg(SUBTLE_TEXT),
+    Paragraph::new(user_request_footer_line(&footer)).render(
+        user_request_text_rect(area, area.height.saturating_sub(1)),
         buf,
     );
 }
@@ -423,6 +422,64 @@ fn user_request_footer(request: &ActiveRequest) -> String {
         .join(" | ")
 }
 
+fn user_request_footer_line(footer: &str) -> Line<'static> {
+    let mut spans = Vec::new();
+    let mut plain_start = 0;
+    let mut index = 0;
+    while index < footer.len() {
+        if let Some((key, style)) = footer_key_at(footer, index) {
+            if plain_start < index {
+                spans.push(Span::styled(
+                    footer[plain_start..index].to_string(),
+                    prompt_style().fg(SUBTLE_TEXT),
+                ));
+            }
+            spans.push(Span::styled(key.to_string(), style));
+            index += key.len();
+            plain_start = index;
+            continue;
+        }
+
+        let Some(ch) = footer[index..].chars().next() else {
+            break;
+        };
+        index += ch.len_utf8();
+    }
+
+    if plain_start < footer.len() {
+        spans.push(Span::styled(
+            footer[plain_start..].to_string(),
+            prompt_style().fg(SUBTLE_TEXT),
+        ));
+    }
+
+    Line::from(spans)
+}
+
+fn footer_key_at(footer: &str, index: usize) -> Option<(&'static str, Style)> {
+    for key in ["tab", "enter", "esc"] {
+        let tail = &footer[index..];
+        if tail.starts_with(key)
+            && footer_key_boundary(footer[..index].chars().next_back())
+            && footer_key_boundary(footer[index + key.len()..].chars().next())
+        {
+            return Some((key, footer_key_style()));
+        }
+    }
+    None
+}
+
+fn footer_key_boundary(ch: Option<char>) -> bool {
+    match ch {
+        Some(ch) => !ch.is_ascii_alphanumeric(),
+        None => true,
+    }
+}
+
+fn footer_key_style() -> Style {
+    prompt_style().fg(ACCENT).add_modifier(Modifier::BOLD)
+}
+
 fn request_title_style() -> Style {
     prompt_style().fg(ACCENT).add_modifier(Modifier::BOLD)
 }
@@ -441,7 +498,7 @@ fn numbered_label(index: usize, label: &str) -> String {
 
 fn render_user_request_text(text: &str, area: Rect, row: u16, style: Style, buf: &mut Buffer) {
     Paragraph::new(Span::styled(text.to_string(), style))
-        .render(user_request_row_rect(area, row), buf);
+        .render(user_request_text_rect(area, row), buf);
 }
 
 fn render_user_request_line(line: Line<'static>, area: Rect, row: u16, buf: &mut Buffer) {
@@ -449,12 +506,23 @@ fn render_user_request_line(line: Line<'static>, area: Rect, row: u16, buf: &mut
 }
 
 fn user_request_row_rect(area: Rect, row: u16) -> Rect {
-    let x_offset = 2.min(area.width);
+    let x_offset = USER_REQUEST_ROW_OFFSET.min(area.width);
     Rect::new(
         area.x.saturating_add(x_offset),
         area.y.saturating_add(row),
         area.width.saturating_sub(x_offset),
         1,
+    )
+}
+
+fn user_request_text_rect(area: Rect, row: u16) -> Rect {
+    let row_area = user_request_row_rect(area, row);
+    let x_offset = USER_REQUEST_MARKER_WIDTH.min(row_area.width);
+    Rect::new(
+        row_area.x.saturating_add(x_offset),
+        row_area.y,
+        row_area.width.saturating_sub(x_offset),
+        row_area.height,
     )
 }
 
@@ -700,6 +768,31 @@ mod tests {
         (area.x..area.right()).all(|column| buffer[(column, row)].symbol() == " ")
     }
 
+    fn char_index(value: &str, needle: &str) -> Option<usize> {
+        value
+            .find(needle)
+            .map(|byte_index| value[..byte_index].chars().count())
+    }
+
+    fn cell_x_for_text(buffer: &Buffer, area: Rect, row: u16, needle: &str) -> u16 {
+        let index = char_index(&row_text(buffer, area, row), needle)
+            .unwrap_or_else(|| panic!("expected row {row} to contain {needle:?}"));
+        area.x
+            .saturating_add(u16::try_from(index).expect("test row index should fit u16"))
+    }
+
+    fn assert_bold_key_cell(
+        buffer: &Buffer,
+        area: Rect,
+        row: u16,
+        needle: &str,
+        color: ratatui::style::Color,
+    ) {
+        let x = cell_x_for_text(buffer, area, row, needle);
+        assert_eq!(buffer[(x, row)].fg, color);
+        assert!(buffer[(x, row)].modifier.contains(Modifier::BOLD));
+    }
+
     fn prompt_background_fills(buffer: &Buffer) -> bool {
         buffer
             .content
@@ -929,7 +1022,19 @@ mod tests {
         let nearest_match_row = row_text(&buffer, area, 5);
         let none_row = row_text(&buffer, area, 6);
         let footer_row = row_text(&buffer, area, 8);
-        assert!(current_file_row.starts_with("  › 1. Current file (Recommended)"));
+        assert_eq!(
+            char_index(&row_text(&buffer, area, 1), "Question"),
+            char_index(&current_file_row, "1.")
+        );
+        assert_eq!(
+            char_index(&row_text(&buffer, area, 2), "Which"),
+            char_index(&current_file_row, "1.")
+        );
+        assert_eq!(
+            char_index(&footer_row, "tab"),
+            char_index(&current_file_row, "1.")
+        );
+        assert!(current_file_row.starts_with("  → 1. Current file (Recommended)"));
         assert!(current_file_row.contains("Use the file already under discussion."));
         assert!(nearest_match_row.starts_with("    2. Nearest match"));
         assert!(nearest_match_row.contains("Use the closest codebase match."));
@@ -938,6 +1043,9 @@ mod tests {
         assert!(footer_row.contains("tab to add notes"));
         assert!(footer_row.contains("enter to submit answer"));
         assert!(footer_row.contains("esc to interrupt"));
+        assert_bold_key_cell(&buffer, area, 8, "tab", super::super::theme::ACCENT);
+        assert_bold_key_cell(&buffer, area, 8, "enter", super::super::theme::ACCENT);
+        assert_bold_key_cell(&buffer, area, 8, "esc", super::super::theme::ACCENT);
         assert!(prompt_background_fills(&buffer));
     }
 
@@ -970,7 +1078,7 @@ mod tests {
             "What exact behavior should I preserve?"
         );
         let prompt_row = row_text(&buffer, area, 4);
-        assert!(prompt_row.contains("›"));
+        assert!(prompt_row.contains(">"));
         assert!(prompt_row.contains("Type your answer (optional)"));
         assert!(row_text(&buffer, area, 9).contains("enter to submit answer"));
         assert!(prompt_or_cursor_background_fills(&buffer));
@@ -1015,7 +1123,7 @@ mod tests {
             row_text(&buffer, area, 2).trim_start().trim_end(),
             "Which provider are you testing right now?"
         );
-        assert!(row_text(&buffer, area, 4).starts_with("  › 1. Both (Recommended)"));
+        assert!(row_text(&buffer, area, 4).starts_with("  → 1. Both (Recommended)"));
         assert!(row_text(&buffer, area, 7).starts_with("    4. None of the above"));
         let footer = row_text(&buffer, area, 9);
         assert!(footer.contains("tab to add notes"));
@@ -1099,7 +1207,9 @@ mod tests {
         let mut buffer = Buffer::empty(area);
         render_prompt_area(&app, area, &mut buffer);
 
-        assert!(row_text(&buffer, area, 9).contains("Add notes"));
+        let notes_row = row_text(&buffer, area, 9);
+        assert!(notes_row.contains(">"));
+        assert!(notes_row.contains("Add notes"));
         assert!(row_is_blank(&buffer, area, 10));
         assert!(row_text(&buffer, area, 11).contains("tab or esc to clear notes"));
     }

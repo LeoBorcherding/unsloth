@@ -14,7 +14,7 @@ use super::{
 };
 
 const CHOOSER_DESCRIPTION_GAP: usize = 4;
-const CHOOSER_OPTION_LABEL_COLUMN: u16 = 5;
+const CHOOSER_MARKER_WIDTH: u16 = 2;
 
 #[derive(Clone, Debug)]
 pub(super) struct ActionChoice<'a> {
@@ -64,7 +64,7 @@ fn render_title(title: &str, area: Rect, row: u16, buf: &mut Buffer) {
         return;
     }
 
-    let x_offset = CHOOSER_OPTION_LABEL_COLUMN.min(area.width);
+    let x_offset = CHOOSER_MARKER_WIDTH.min(area.width);
     let width = area.width.saturating_sub(x_offset);
     Paragraph::new(Span::styled(
         pad_to_width(title.to_string(), width),
@@ -195,7 +195,7 @@ mod tests {
     }
 
     #[test]
-    fn aligns_title_to_option_label_text() {
+    fn aligns_title_to_option_number() {
         let area = Rect::new(0, 0, 48, 5);
         let mut buffer = Buffer::empty(area);
         let choices = [choice("First option", "", true)];
@@ -204,7 +204,7 @@ mod tests {
 
         assert_eq!(
             char_index(&row_text(&buffer, area, 1), "Choose"),
-            char_index(&row_text(&buffer, area, 3), "First")
+            char_index(&row_text(&buffer, area, 3), "1.")
         );
     }
 

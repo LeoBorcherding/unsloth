@@ -102,13 +102,15 @@ pub(crate) fn prepare_app_view(
     area: Rect,
     transcript_cache: &mut TranscriptRenderCache,
 ) -> PreparedAppFrame {
+    let prompt_full_width = prompt_area_uses_full_width(app);
     let areas = app_areas(
         area,
         work_status_height(app),
         plan_action_gap_height(app),
         prompt_area_height(app),
-        prompt_area_uses_full_width(app),
+        prompt_full_width,
         app.state.view.is_streaming,
+        prompt_full_width,
     );
     app.state.view.messages_area = Some(areas.messages);
 
@@ -163,13 +165,15 @@ fn prepare_app_view_readonly(
     area: Rect,
     transcript_cache: &mut TranscriptRenderCache,
 ) -> PreparedAppFrame {
+    let prompt_full_width = prompt_area_uses_full_width(app);
     let areas = app_areas(
         area,
         work_status_height(app),
         plan_action_gap_height(app),
         prompt_area_height(app),
-        prompt_area_uses_full_width(app),
+        prompt_full_width,
         app.state.view.is_streaming,
+        prompt_full_width,
     );
 
     let content = if app.state.plan.is_view_open() {
@@ -237,6 +241,7 @@ fn app_areas(
     prompt_height: u16,
     prompt_full_width: bool,
     working_status_visible: bool,
+    inline_prompt_visible: bool,
 ) -> AppAreas {
     let mut constraints = vec![Constraint::Min(1)];
     if work_status_height > 0 {
@@ -256,10 +261,13 @@ fn app_areas(
             constraints.push(Constraint::Length(prompt_gap_height));
         }
     }
-    constraints.extend([
-        Constraint::Length(prompt_height),
-        Constraint::Length(STATUS_HEIGHT),
-    ]);
+    if inline_prompt_visible {
+        constraints.push(Constraint::Length(1));
+    }
+    constraints.push(Constraint::Length(prompt_height));
+    if !inline_prompt_visible {
+        constraints.push(Constraint::Length(STATUS_HEIGHT));
+    }
     let chunks = Layout::vertical(constraints).split(area);
     let messages = chunks[0];
     let mut index = 1;
@@ -284,12 +292,20 @@ fn app_areas(
         }
         None
     };
+    if inline_prompt_visible {
+        index += 1;
+    }
+    let input_area = chunks[index];
     let input = if prompt_full_width {
-        chunks[index]
+        input_area
     } else {
-        inset_x(chunks[index], 1)
+        inset_x(input_area, 1)
     };
-    let status = chunks[index + 1];
+    let status = if inline_prompt_visible {
+        Rect::new(area.x, input_area.bottom(), area.width, 0)
+    } else {
+        chunks[index + 1]
+    };
 
     AppAreas {
         root: area,
@@ -534,7 +550,15 @@ mod tests {
 
     #[test]
     fn app_areas_place_status_below_prompt_without_gap() {
-        let areas = app_areas(Rect::new(0, 0, 80, 12), 0, 0, PROMPT_HEIGHT, false, false);
+        let areas = app_areas(
+            Rect::new(0, 0, 80, 12),
+            0,
+            0,
+            PROMPT_HEIGHT,
+            false,
+            false,
+            false,
+        );
 
         assert!(areas.working_status.is_none());
         assert_eq!(areas.status.y, areas.input.y + PROMPT_HEIGHT);
@@ -544,7 +568,15 @@ mod tests {
 
     #[test]
     fn app_areas_leave_blank_row_between_work_status_and_prompt() {
-        let areas = app_areas(Rect::new(0, 0, 80, 12), 3, 0, PROMPT_HEIGHT, false, false);
+        let areas = app_areas(
+            Rect::new(0, 0, 80, 12),
+            3,
+            0,
+            PROMPT_HEIGHT,
+            false,
+            false,
+            false,
+        );
         let status = areas.work_status.expect("status should be visible");
 
         assert_eq!(areas.input.y, status.y + status.height + 1);
@@ -560,6 +592,7 @@ mod tests {
             PROMPT_HEIGHT,
             false,
             false,
+            false,
         );
 
         assert_eq!(areas.input.y, areas.messages.y + areas.messages.height + 1);
@@ -569,12 +602,22 @@ mod tests {
     #[test]
     fn app_areas_use_dynamic_full_width_prompt_for_choosers() {
         let chooser_height = 7;
-        let areas = app_areas(Rect::new(0, 0, 80, 14), 0, 0, chooser_height, true, false);
+        let areas = app_areas(
+            Rect::new(0, 0, 80, 14),
+            0,
+            0,
+            chooser_height,
+            true,
+            false,
+            true,
+        );
 
         assert_eq!(areas.input.x, 0);
         assert_eq!(areas.input.width, 80);
         assert_eq!(areas.input.height, chooser_height);
+        assert_eq!(areas.input.y, areas.messages.y + areas.messages.height + 1);
         assert_eq!(areas.status.y, areas.input.y + chooser_height);
+        assert_eq!(areas.status.height, 0);
     }
 
     #[tokio::test]
