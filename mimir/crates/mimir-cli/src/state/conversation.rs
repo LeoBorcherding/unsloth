@@ -1080,4 +1080,54 @@ mod tests {
             "tell me about this\n\n[system hint: old polluted analysis guidance]"
         );
     }
+
+    #[test]
+    fn turns_from_transcript_renders_projected_compaction_entry() {
+        let transcript = SessionTranscript {
+            entries: vec![
+                cersei::memory::SessionEntry::new_message(
+                    "old".to_string(),
+                    None,
+                    "2026-06-02T08:23:49.000Z".to_string(),
+                    Message::user("old request"),
+                ),
+                cersei::memory::SessionEntry::new_message(
+                    "kept".to_string(),
+                    Some("old".to_string()),
+                    "2026-06-02T08:23:50.000Z".to_string(),
+                    Message::assistant("kept answer"),
+                ),
+                cersei::memory::SessionEntry::new_compaction(
+                    "compact".to_string(),
+                    Some("kept".to_string()),
+                    "2026-06-02T08:23:51.000Z".to_string(),
+                    SessionCompaction {
+                        summary: "latest summary".to_string(),
+                        first_kept_entry_id: "kept".to_string(),
+                        tokens_before: 120,
+                        details: Some(cersei::memory::SessionCompactionDetails {
+                            status: Some(ContextCompactionStatus::Succeeded),
+                            messages_before: Some(3),
+                            messages_after: Some(2),
+                            file_ledger: Some("- Read: crates/lib.rs:1-5".to_string()),
+                            ..Default::default()
+                        }),
+                    },
+                ),
+            ],
+            ..Default::default()
+        };
+
+        let turns = turns_from_transcript(&transcript).expect("transcript should render");
+
+        assert_eq!(turns.len(), 2);
+        let TurnPart::Compaction(outcome) = &turns[0].parts[0] else {
+            panic!("first turn should be compaction");
+        };
+        assert_eq!(turns[0].role, TurnRole::System);
+        assert_eq!(outcome.summary, "latest summary");
+        assert_eq!(outcome.tokens_before, 120);
+        assert_eq!(outcome.messages_after, 2);
+        assert_eq!(turns[1].text_content(), "kept answer");
+    }
 }

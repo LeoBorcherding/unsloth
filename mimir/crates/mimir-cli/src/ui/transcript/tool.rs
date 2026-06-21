@@ -56,6 +56,10 @@ pub(super) fn tool_lines(
         return lines;
     }
 
+    if output_mode == ToolOutputMode::Preview && kind == cersei::tools::ToolDisplayKind::FileOpen {
+        return lines;
+    }
+
     let display = display_text(tool, kind, output_mode);
     if !display.content.is_empty() {
         lines.extend(tool_output_lines(tool, kind, &display.content, width));

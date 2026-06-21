@@ -92,22 +92,24 @@ pub(super) fn search_result_output_lines(
     let mut lines = rows
         .iter()
         .take(visible_count)
-        .flat_map(|row| styled_body_lines(&search_result_row_line(row), width, Some(0)))
+        .flat_map(|row| {
+            search_result_display_lines(&search_result_row_line(row), output_mode, width)
+        })
         .collect::<Vec<_>>();
 
     if more_count > 0 {
-        lines.extend(styled_body_lines(
+        lines.extend(search_result_display_lines(
             &Line::from(Span::styled("...", theme::muted_style())),
+            output_mode,
             width,
-            Some(0),
         ));
-        lines.extend(styled_body_lines(
+        lines.extend(search_result_display_lines(
             &Line::from(Span::styled(
                 search_result_more_label(more_count),
                 theme::muted_style(),
             )),
+            output_mode,
             width,
-            Some(0),
         ));
     }
 
@@ -115,6 +117,17 @@ pub(super) fn search_result_output_lines(
         lines,
         preview_hidden,
     })
+}
+
+fn search_result_display_lines(
+    line: &Line<'_>,
+    output_mode: ToolOutputMode,
+    width: u16,
+) -> Vec<Line<'static>> {
+    match output_mode {
+        ToolOutputMode::Preview => styled_tool_lead_line(line, width, Some(0)),
+        ToolOutputMode::Full => styled_body_lines(line, width, Some(0)),
+    }
 }
 
 fn search_result_profile(tool: &ToolCall, kind: ToolDisplayKind) -> Option<&RetrievalProfile> {

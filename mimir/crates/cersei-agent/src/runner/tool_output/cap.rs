@@ -6,6 +6,7 @@ use super::{CompactedToolText, is_source_bearing_profile, log_tool_result_compac
 
 const MAX_HEAD_LINES: usize = 80;
 const MAX_TAIL_LINES: usize = 80;
+const FULL_FILE_PRE_CONTEXT_CAP_LINES: usize = 500;
 const MAX_SINGLE_RESULT_CHARS: usize = 20_000;
 const STRUCTURED_CAP_ANCHORS: usize = 8;
 
@@ -32,9 +33,10 @@ fn cap_profiled_text(
 ) -> CompactedToolText {
     let lines = content.lines().collect::<Vec<_>>();
     let total_lines = lines.len();
+    let full_file_read = is_full_file_read(profile);
 
-    if total_lines > MAX_HEAD_LINES + MAX_TAIL_LINES + 5 {
-        match structured_cap_choice(tool_name, profile, content, is_full_file_read(profile)) {
+    if total_lines > pre_context_line_cap(full_file_read) {
+        match structured_cap_choice(tool_name, profile, content, full_file_read) {
             StructuredCapChoice::Compact(compacted) => {
                 return pre_context_compacted(
                     tool_call_id,
@@ -86,6 +88,14 @@ fn cap_profiled_text(
     }
 
     CompactedToolText::unchanged(content)
+}
+
+fn pre_context_line_cap(full_file_read: bool) -> usize {
+    if full_file_read {
+        FULL_FILE_PRE_CONTEXT_CAP_LINES
+    } else {
+        MAX_HEAD_LINES + MAX_TAIL_LINES + 5
+    }
 }
 
 fn is_full_file_read(profile: &ToolOutputProfile) -> bool {
@@ -197,6 +207,25 @@ mod tests {
     use super::*;
     use cersei_tools::ToolOutputProfile;
 
+    fn numbered_lines(line_count: u64) -> String {
+        (1..=line_count)
+            .map(|line| format!("{line}  line {line}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn full_file_read_profile(line_count: u64) -> ToolOutputProfile {
+        ToolOutputProfile::FileRead {
+            path: "src/lib.rs".to_string(),
+            start_line: Some(1),
+            end_line: Some(line_count),
+            total_lines: Some(line_count),
+            lines_returned: Some(line_count),
+            requested_offset: Some(0),
+            requested_limit: Some(0),
+        }
+    }
+
     #[test]
     fn cap_tool_result_truncates_utf8_on_char_boundaries() {
         let content = "é".repeat(12_000);
@@ -224,20 +253,25 @@ mod tests {
     }
 
     #[test]
-    fn cap_tool_result_uses_structured_profile_for_full_file_reads() {
-        let content = (1..=300)
-            .map(|line| format!("{line}  line {line}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let profile = ToolOutputProfile::FileRead {
-            path: "src/lib.rs".to_string(),
-            start_line: Some(1),
-            end_line: Some(300),
-            total_lines: Some(300),
-            lines_returned: Some(300),
-            requested_offset: Some(0),
-            requested_limit: Some(0),
-        };
+    fn open_entire_file_at_500_lines_is_not_pre_context_compacted() {
+        let content = numbered_lines(500);
+        let profile = full_file_read_profile(500);
+
+        let capped = cap_profiled_text(
+            "tool-1",
+            cersei_tools::tool_names::OPEN_ENTIRE_FILE,
+            &profile,
+            &content,
+        );
+
+        assert_eq!(capped.content, content);
+        assert!(capped.compaction.is_none());
+    }
+
+    #[test]
+    fn open_entire_file_above_500_lines_uses_structured_profile() {
+        let content = numbered_lines(501);
+        let profile = full_file_read_profile(501);
 
         let capped = cap_profiled_text(
             "tool-1",
@@ -249,7 +283,7 @@ mod tests {
         assert!(
             capped
                 .content
-                .contains("File content was compacted before model context: src/lib.rs:1-300")
+                .contains("File content was compacted before model context: src/lib.rs:1-501")
         );
         assert!(
             capped

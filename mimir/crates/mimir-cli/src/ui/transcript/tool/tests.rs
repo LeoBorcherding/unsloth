@@ -274,7 +274,7 @@ fn read_output_uses_muted_line_gutter_and_highlighted_code() {
 }
 
 #[test]
-fn read_preview_shows_highlighted_snippet_and_total_range() {
+fn read_preview_shows_compact_event_and_total_range() {
     let mut tool = tool_with_input_kind(
         "Read",
         ToolDisplayKind::FileOpen,
@@ -293,22 +293,11 @@ fn read_preview_shows_highlighted_snippet_and_total_range() {
 
     let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
-    let first_code_line = lines
-        .iter()
-        .find(|line| line_text(line).contains("const x"))
-        .expect("preview should include highlighted code");
 
     assert_eq!(rendered[0], "● Opened file");
     assert_eq!(rendered[1], "  big-file.ts [1 – 700 of 5,000]");
-    assert!(rendered.iter().any(|line| line == "  │ 1  const x = 1;"));
-    assert!(rendered.iter().any(|line| line == "  │ 2  const y = 2;"));
-    assert!(
-        first_code_line
-            .spans
-            .iter()
-            .skip(2)
-            .any(|span| span.style.fg.is_some())
-    );
+    assert!(!rendered.iter().any(|line| line.contains("const x")));
+    assert!(!rendered.iter().any(|line| line.starts_with("  │ ")));
 }
 
 #[test]
@@ -341,7 +330,43 @@ fn scroll_read_lead_uses_profile_path_and_scroll_label() {
 
     assert_eq!(rendered[0], "● Scrolled down");
     assert_eq!(rendered[1], "  /repo/Cargo.toml [31 – 130 of 130]");
+    assert!(!rendered.iter().any(|line| line.contains("[workspace]")));
+    assert!(!rendered.iter().any(|line| line.contains("resolver")));
     assert!(!rendered.iter().any(|line| line.contains("{}")));
+}
+
+#[test]
+fn scroll_up_preview_shows_compact_event_without_body() {
+    let mut tool = tool_with_input_presentation(
+        "scroll_up",
+        RuntimeToolPresentation::new(ToolDisplayKind::FileOpen).with_labels(
+            ToolDisplayLabels::new()
+                .running("Scrolling up")
+                .success("Scrolled up")
+                .error("Scroll up failed"),
+        ),
+        json!({}),
+        Some("1  [package]\n2  name = \"cersei\""),
+    );
+    tool.output_profile = Some(ToolOutputProfile::FileRead {
+        path: "/repo/Cargo.toml".to_string(),
+        start_line: Some(1),
+        end_line: Some(100),
+        total_lines: Some(130),
+        lines_returned: Some(100),
+        requested_offset: Some(0),
+        requested_limit: Some(100),
+    });
+
+    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(rendered[0], "● Scrolled up");
+    assert_eq!(rendered[1], "  /repo/Cargo.toml [1 – 100 of 130]");
+    assert!(!rendered.iter().any(|line| line.contains("[package]")));
+    assert!(!rendered.iter().any(|line| line.starts_with("  │ ")));
 }
 
 #[test]
@@ -408,7 +433,7 @@ fn full_output_shows_model_compaction_note() {
 }
 
 #[test]
-fn read_preview_shows_only_short_returned_snippet() {
+fn read_preview_omits_returned_snippet_and_truncation_footer() {
     let output = (1..=20)
         .map(|line| format!("{line}  const value{line} = {line};"))
         .collect::<Vec<_>>()
@@ -425,10 +450,12 @@ fn read_preview_shows_only_short_returned_snippet() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert!(rendered.iter().any(|line| line.contains("value12")));
-    assert!(!rendered.iter().any(|line| line.contains("value13")));
+    assert_eq!(rendered[0], "● Opened file");
+    assert_eq!(rendered[1], "  src/lib.ts [1 – 20]");
+    assert!(!rendered.iter().any(|line| line.contains("value")));
+    assert!(!rendered.iter().any(|line| line.starts_with("  │ ")));
     assert!(
-        rendered
+        !rendered
             .iter()
             .any(|line| line.contains("ctrl+t to see the full output"))
     );
@@ -1007,9 +1034,9 @@ fn grep_search_preview_groups_files_and_shows_more_count() {
         .collect::<Vec<_>>();
 
     assert_eq!(rendered[0], "● Found \"def main\"");
-    assert_eq!(rendered[1], "  │ scripts/file_0.py [10]");
-    assert!(rendered.iter().any(|line| line == "  │ ..."));
-    assert!(rendered.iter().any(|line| line == "  │ 2 files more"));
+    assert_eq!(rendered[1], "  scripts/file_0.py [10]");
+    assert!(rendered.iter().any(|line| line == "  ..."));
+    assert!(rendered.iter().any(|line| line == "  2 files more"));
     assert!(
         rendered
             .iter()
@@ -1070,9 +1097,9 @@ fn glob_search_preview_shows_ellipsis_and_more_files() {
         .collect::<Vec<_>>();
 
     assert_eq!(rendered[0], "● Found \"**/*.md\"");
-    assert_eq!(rendered[1], "  │ docs/page_0.md");
-    assert!(rendered.iter().any(|line| line == "  │ ..."));
-    assert!(rendered.iter().any(|line| line == "  │ 4 files more"));
+    assert_eq!(rendered[1], "  docs/page_0.md");
+    assert!(rendered.iter().any(|line| line == "  ..."));
+    assert!(rendered.iter().any(|line| line == "  4 files more"));
     assert!(
         rendered
             .iter()

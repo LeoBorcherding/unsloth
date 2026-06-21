@@ -1195,6 +1195,7 @@ mod tests {
                     tokens_before: 123,
                     details: Some(SessionCompactionDetails {
                         strategy: Some(cersei_types::ContextCompactionStrategy::LlmSummary),
+                        file_ledger: Some("- Read: crates/lib.rs:1-5".to_string()),
                         ..Default::default()
                     }),
                 },
@@ -1211,12 +1212,22 @@ mod tests {
         assert_eq!(messages[1].display_text(), "kept request");
         assert_eq!(transcript.entries.len(), 4);
         assert_eq!(transcript.entries[3].id(), compaction);
+        let persisted = transcript.entries[3]
+            .compaction()
+            .expect("compaction entry should be typed");
+        assert_eq!(
+            persisted
+                .details
+                .and_then(|details| details.file_ledger.as_deref()),
+            Some("- Read: crates/lib.rs:1-5")
+        );
         let stored = tokio::fs::read_to_string(temp.path().join("session-a.jsonl"))
             .await
             .unwrap();
         assert_eq!(stored.matches("\"type\":\"message\"").count(), 3);
         assert_eq!(stored.matches("\"type\":\"compaction\"").count(), 1);
         assert!(stored.contains(&format!("\"firstKeptEntryId\":\"{kept}\"")));
+        assert!(stored.contains("\"fileLedger\":\"- Read: crates/lib.rs:1-5\""));
     }
 
     #[tokio::test]

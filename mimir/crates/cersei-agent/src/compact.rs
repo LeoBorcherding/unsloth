@@ -54,6 +54,15 @@ pub struct CompactResult {
     pub strategy: ContextCompactionStrategy,
     pub summary: String,
     pub recent_start: usize,
+    pub file_ledger: Option<String>,
+}
+
+/// Prior compaction context for repeated summarization.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CompactContext {
+    pub compact_start: usize,
+    pub previous_summary: Option<String>,
+    pub previous_file_ledger: Option<String>,
 }
 
 /// Budgets used when building a compaction summary.
@@ -418,6 +427,35 @@ struct FileOperationLedger {
 }
 
 impl FileOperationLedger {
+    fn merge(&mut self, other: Self) {
+        self.reads.extend(other.reads);
+        self.changes.extend(other.changes);
+    }
+
+    fn from_rendered(rendered: &str) -> Result<Self> {
+        let mut ledger = Self::default();
+        for line in rendered
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+        {
+            if let Some(read) = line.strip_prefix("- Read: ") {
+                if read.trim().is_empty() {
+                    return Err(malformed_file_ledger(line));
+                }
+                ledger.reads.insert(read.to_string());
+            } else if let Some(change) = line.strip_prefix("- Modified: ") {
+                if change.trim().is_empty() {
+                    return Err(malformed_file_ledger(line));
+                }
+                ledger.changes.insert(change.to_string());
+            } else {
+                return Err(malformed_file_ledger(line));
+            }
+        }
+        Ok(ledger)
+    }
+
     fn from_messages(messages: &[Message]) -> Self {
         let mut ledger = Self::default();
         for result in messages.iter().filter_map(Message::as_tool_result) {
@@ -460,6 +498,25 @@ impl FileOperationLedger {
         );
         lines.join("\n")
     }
+}
+
+fn merged_file_operation_ledger(
+    previous_file_ledger: Option<&str>,
+    messages: &[Message],
+) -> Result<String> {
+    let mut ledger = if let Some(previous_file_ledger) = previous_file_ledger {
+        FileOperationLedger::from_rendered(previous_file_ledger)?
+    } else {
+        FileOperationLedger::default()
+    };
+    ledger.merge(FileOperationLedger::from_messages(messages));
+    Ok(ledger.render())
+}
+
+fn malformed_file_ledger(line: &str) -> cersei_types::CerseiError {
+    cersei_types::CerseiError::Config(format!(
+        "Malformed prior file operation ledger line: {line}"
+    ))
 }
 
 fn read_hint(path: &str, start_line: Option<u64>, end_line: Option<u64>) -> String {
@@ -563,8 +620,20 @@ pub async fn compact_conversation(
     messages: &[Message],
     model: &str,
     budget: CompactBudget,
+    context: CompactContext,
     custom_instructions: Option<&str>,
 ) -> Result<CompactResult> {
+    if context.compact_start > messages.len() {
+        return Err(cersei_types::CerseiError::Config(format!(
+            "Compaction start {} exceeds message count {}",
+            context.compact_start,
+            messages.len()
+        )));
+    }
+    if let Some(previous_file_ledger) = context.previous_file_ledger.as_deref() {
+        FileOperationLedger::from_rendered(previous_file_ledger)?;
+    }
+
     let messages_before = messages.len();
     let tokens_before = estimate_messages_tokens(messages);
 
@@ -577,28 +646,34 @@ pub async fn compact_conversation(
             strategy: ContextCompactionStrategy::LlmSummary,
             summary: String::new(),
             recent_start: 0,
+            file_ledger: None,
         });
     }
 
     let split_idx = recent_messages_start_for_token_budget(messages, budget.recent_token_budget);
     let recent_tokens = estimate_messages_tokens(&messages[split_idx..]);
-    if (split_idx == 0 || recent_tokens > budget.recent_token_budget)
+    if (split_idx <= context.compact_start || recent_tokens > budget.recent_token_budget)
         && let Some(split_turn_idx) =
             split_turn_recent_start_for_token_budget(messages, budget.recent_token_budget)
+        && split_turn_idx > context.compact_start
     {
-        return summarize_prefix(
+        let input = SummaryInput {
             provider,
             messages,
-            split_turn_idx,
             model,
             budget,
+            context: &context,
             custom_instructions,
+        };
+        return summarize_prefix(
+            &input,
+            split_turn_idx,
             ContextCompactionStrategy::SplitTurnLlmSummary,
         )
         .await;
     }
 
-    if split_idx == 0 {
+    if split_idx <= context.compact_start {
         return Ok(CompactResult {
             messages_before,
             messages_after: messages_before,
@@ -607,124 +682,145 @@ pub async fn compact_conversation(
             strategy: ContextCompactionStrategy::LlmSummary,
             summary: String::new(),
             recent_start: 0,
+            file_ledger: None,
         });
     }
-    summarize_prefix(
+    let input = SummaryInput {
         provider,
         messages,
-        split_idx,
         model,
         budget,
+        context: &context,
         custom_instructions,
-        ContextCompactionStrategy::LlmSummary,
-    )
-    .await
+    };
+    summarize_prefix(&input, split_idx, ContextCompactionStrategy::LlmSummary).await
+}
+
+struct SummaryInput<'a> {
+    provider: &'a dyn Provider,
+    messages: &'a [Message],
+    model: &'a str,
+    budget: CompactBudget,
+    context: &'a CompactContext,
+    custom_instructions: Option<&'a str>,
 }
 
 async fn summarize_prefix(
-    provider: &dyn Provider,
-    messages: &[Message],
+    input: &SummaryInput<'_>,
     split_idx: usize,
-    model: &str,
-    budget: CompactBudget,
-    custom_instructions: Option<&str>,
     strategy: ContextCompactionStrategy,
 ) -> Result<CompactResult> {
-    let old_messages = &messages[..split_idx];
-    let recent_messages = &messages[split_idx..];
-    let ledger = file_operation_ledger_summary(old_messages);
+    let old_messages = &input.messages[input.context.compact_start..split_idx];
+    let recent_messages = &input.messages[split_idx..];
+    let ledger =
+        merged_file_operation_ledger(input.context.previous_file_ledger.as_deref(), old_messages)?;
     let summary_text = match strategy {
         ContextCompactionStrategy::SplitTurnLlmSummary => {
-            summarize_split_turn_prefix(
-                provider,
-                messages,
-                split_idx,
-                model,
-                budget,
-                custom_instructions,
-            )
-            .await?
+            summarize_split_turn_prefix(input, split_idx).await?
         }
         ContextCompactionStrategy::LlmSummary => {
-            let old_text =
-                serialize_messages_for_summary(old_messages, budget.summary_input_char_budget);
+            let old_text = serialize_messages_for_summary(
+                old_messages,
+                input.budget.summary_input_char_budget,
+            );
             complete_summary(
-                provider,
-                model,
+                input.provider,
+                input.model,
                 "conversation history",
                 &old_text,
-                &get_compact_prompt(custom_instructions),
-                budget.summary_max_tokens,
+                input.context.previous_summary.as_deref(),
+                &get_compact_prompt(input.custom_instructions),
+                input.budget.summary_max_tokens,
             )
             .await?
         }
     };
 
     let formatted_summary = format_compact_summary_with_ledger(&summary_text, &ledger);
+    let file_ledger = (!ledger.trim().is_empty()).then_some(ledger);
     let messages_after = 1 + recent_messages.len();
     let tokens_after = estimate_tokens(&formatted_summary)
         .saturating_add(estimate_messages_tokens(recent_messages));
 
     Ok(CompactResult {
-        messages_before: messages.len(),
+        messages_before: input.messages.len(),
         messages_after,
-        tokens_before: estimate_messages_tokens(messages),
+        tokens_before: estimate_messages_tokens(input.messages),
         tokens_after,
         strategy,
         summary: formatted_summary,
         recent_start: split_idx,
+        file_ledger,
     })
 }
 
-async fn summarize_split_turn_prefix(
-    provider: &dyn Provider,
-    messages: &[Message],
-    split_idx: usize,
-    model: &str,
-    budget: CompactBudget,
-    custom_instructions: Option<&str>,
-) -> Result<String> {
-    let active_turn_start = latest_user_message_index(messages).unwrap_or(0);
-    if active_turn_start == 0 || active_turn_start >= split_idx {
+async fn summarize_split_turn_prefix(input: &SummaryInput<'_>, split_idx: usize) -> Result<String> {
+    let compact_start = input.context.compact_start;
+    let previous_summary = input.context.previous_summary.as_deref();
+    let active_turn_start = input.messages[compact_start..split_idx]
+        .iter()
+        .rposition(|message| message.role() == Role::User)
+        .map_or(compact_start, |index| compact_start + index);
+    if previous_summary.is_none() && active_turn_start <= compact_start {
         let turn_text = serialize_messages_for_summary(
-            &messages[..split_idx],
-            budget.summary_input_char_budget,
+            &input.messages[compact_start..split_idx],
+            input.budget.summary_input_char_budget,
         );
         return complete_summary(
-            provider,
-            model,
+            input.provider,
+            input.model,
             "older prefix of the current turn",
             &turn_text,
-            &get_split_turn_compact_prompt(custom_instructions),
-            budget.summary_max_tokens,
+            None,
+            &get_split_turn_compact_prompt(input.custom_instructions),
+            input.budget.summary_max_tokens,
         )
         .await;
     }
 
-    let per_summary_max_tokens = (budget.summary_max_tokens / 2).max(128);
+    if active_turn_start >= split_idx {
+        let history_text = serialize_messages_for_summary(
+            &input.messages[compact_start..split_idx],
+            input.budget.summary_input_char_budget,
+        );
+        return complete_summary(
+            input.provider,
+            input.model,
+            "conversation history",
+            &history_text,
+            previous_summary,
+            &get_compact_prompt(input.custom_instructions),
+            input.budget.summary_max_tokens,
+        )
+        .await;
+    }
+
+    let per_summary_max_tokens = (input.budget.summary_max_tokens / 2).max(128);
     let history_text = serialize_messages_for_summary(
-        &messages[..active_turn_start],
-        budget.summary_input_char_budget,
+        &input.messages[compact_start..active_turn_start],
+        input.budget.summary_input_char_budget,
     );
     let turn_prefix_text = serialize_messages_for_summary(
-        &messages[active_turn_start..split_idx],
-        budget.summary_input_char_budget,
+        &input.messages[active_turn_start..split_idx],
+        input.budget.summary_input_char_budget,
     );
     let history_summary = complete_summary(
-        provider,
-        model,
+        input.provider,
+        input.model,
         "conversation history",
         &history_text,
-        &get_compact_prompt(custom_instructions),
+        previous_summary,
+        &get_compact_prompt(input.custom_instructions),
         per_summary_max_tokens,
     )
     .await?;
     let turn_summary = complete_summary(
-        provider,
-        model,
+        input.provider,
+        input.model,
         "older prefix of the current turn",
         &turn_prefix_text,
-        &get_split_turn_compact_prompt(custom_instructions),
+        None,
+        &get_split_turn_compact_prompt(input.custom_instructions),
         per_summary_max_tokens,
     )
     .await?;
@@ -741,14 +837,15 @@ async fn complete_summary(
     model: &str,
     history_label: &str,
     old_text: &str,
+    previous_summary: Option<&str>,
     compact_prompt: &str,
     max_tokens: u32,
 ) -> Result<String> {
+    let request_text =
+        summary_request_text(history_label, old_text, previous_summary, compact_prompt);
     let request = cersei_provider::CompletionRequest {
         model: model.to_string(),
-        messages: vec![Message::user(format!(
-            "Here is the {history_label} to summarize:\n\n{old_text}\n\n{compact_prompt}"
-        ))],
+        messages: vec![Message::user(request_text)],
         system: Some("You are a conversation summarizer. Be concise and preserve all actionable information.".into()),
         tools: Vec::new(),
         max_tokens,
@@ -767,11 +864,35 @@ async fn complete_summary(
     Ok(response.message.display_text())
 }
 
+fn summary_request_text(
+    history_label: &str,
+    old_text: &str,
+    previous_summary: Option<&str>,
+    compact_prompt: &str,
+) -> String {
+    if let Some(previous_summary) = previous_summary {
+        return format!(
+            "Update the existing summary using the new {history_label} segment.\n\n\
+            <previous-summary>\n{previous_summary}\n</previous-summary>\n\n\
+            <conversation>\n{old_text}\n</conversation>\n\n\
+            Incorporate only new information from <conversation> while preserving still-relevant \
+            information from <previous-summary>.\n\n\
+            {compact_prompt}"
+        );
+    }
+
+    format!("Here is the {history_label} to summarize:\n\n{old_text}\n\n{compact_prompt}")
+}
+
 // ─── Tests ───────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use async_trait::async_trait;
+    use cersei_provider::{CompletionRequest, CompletionStream, ProviderCapabilities};
+    use cersei_types::{StopReason, StreamEvent, Usage};
+    use std::sync::{Arc, Mutex};
 
     fn make_messages(n: usize) -> Vec<Message> {
         (0..n)
@@ -783,6 +904,90 @@ mod tests {
                 }
             })
             .collect()
+    }
+
+    #[derive(Clone, Default)]
+    struct CapturingProvider {
+        requests: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl CapturingProvider {
+        fn requests(&self) -> Vec<String> {
+            self.requests
+                .lock()
+                .expect("request capture mutex should not be poisoned")
+                .clone()
+        }
+    }
+
+    #[async_trait]
+    impl Provider for CapturingProvider {
+        fn name(&self) -> &'static str {
+            "capturing"
+        }
+
+        fn context_window(&self, _: &str) -> u64 {
+            10_000
+        }
+
+        fn capabilities(&self, _: &str) -> ProviderCapabilities {
+            ProviderCapabilities::default()
+        }
+
+        async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream> {
+            self.requests
+                .lock()
+                .expect("request capture mutex should not be poisoned")
+                .push(request.messages[0].display_text());
+            Ok(summary_stream("Updated summary."))
+        }
+    }
+
+    fn summary_stream(summary: &'static str) -> CompletionStream {
+        let (tx, rx) = tokio::sync::mpsc::channel(16);
+        tokio::spawn(async move {
+            let _ = tx
+                .send(StreamEvent::MessageStart {
+                    id: "summary-message".to_string(),
+                    model: "capturing".to_string(),
+                })
+                .await;
+            let _ = tx
+                .send(StreamEvent::ContentBlockStart {
+                    index: 0,
+                    block_type: "text".to_string(),
+                    id: None,
+                    name: None,
+                    provider_data: serde_json::Value::Null,
+                })
+                .await;
+            let _ = tx
+                .send(StreamEvent::TextDelta {
+                    index: 0,
+                    text: summary.to_string(),
+                })
+                .await;
+            let _ = tx.send(StreamEvent::ContentBlockStop { index: 0 }).await;
+            let _ = tx
+                .send(StreamEvent::MessageDelta {
+                    stop_reason: Some(StopReason::EndTurn),
+                    usage: Some(Usage::default()),
+                })
+                .await;
+            let _ = tx.send(StreamEvent::MessageStop).await;
+        });
+        CompletionStream::new(rx)
+    }
+
+    fn text_between<'a>(text: &'a str, start: &str, end: &str) -> &'a str {
+        let after_start = text
+            .split_once(start)
+            .expect("start marker should be present")
+            .1;
+        after_start
+            .split_once(end)
+            .expect("end marker should be present")
+            .0
     }
 
     #[test]
@@ -938,6 +1143,172 @@ mod tests {
 
         assert!(ledger.contains("- Read: crates/read.rs:10-20"));
         assert!(ledger.contains("- Modified: crates/write.rs (updated, +3 -1)"));
+    }
+
+    #[tokio::test]
+    async fn repeated_compaction_prompt_updates_previous_summary_without_resummarizing_it() {
+        let provider = CapturingProvider::default();
+        let messages = vec![
+            Message::user("<context_summary>OLD SUMMARY UNIQUE</context_summary>"),
+            Message::user("new compacted history ".repeat(1_000)),
+            Message::user("recent request"),
+        ];
+
+        let result = compact_conversation(
+            &provider,
+            &messages,
+            "model",
+            CompactBudget {
+                recent_token_budget: estimate_messages_tokens(&messages[2..]),
+                summary_input_char_budget: usize::MAX,
+                summary_max_tokens: 512,
+            },
+            CompactContext {
+                compact_start: 1,
+                previous_summary: Some("OLD SUMMARY UNIQUE".to_string()),
+                previous_file_ledger: None,
+            },
+            None,
+        )
+        .await
+        .expect("repeated compaction should summarize");
+
+        let requests = provider.requests();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].contains("Update the existing summary"));
+        assert!(requests[0].contains("<previous-summary>"));
+        assert!(requests[0].contains("OLD SUMMARY UNIQUE"));
+        assert!(requests[0].contains("<conversation>"));
+        assert!(requests[0].contains("new compacted history"));
+        assert!(
+            !text_between(&requests[0], "<conversation>", "</conversation>")
+                .contains("OLD SUMMARY UNIQUE")
+        );
+        assert_eq!(result.recent_start, 2);
+    }
+
+    #[tokio::test]
+    async fn split_turn_repeated_compaction_uses_previous_summary_only_for_history() {
+        let provider = CapturingProvider::default();
+        let messages = vec![
+            Message::user("<context_summary>OLD SUMMARY UNIQUE</context_summary>"),
+            Message::user("inspect current implementation"),
+            Message::assistant_blocks(vec![ContentBlock::ToolCall {
+                id: "old_read".to_string(),
+                name: "open".to_string(),
+                arguments: serde_json::json!({ "file_path": "src/old.rs" }),
+                provider_data: serde_json::Value::Null,
+            }]),
+            Message::tool_result("old_read", "open", "old result ".repeat(1_000), false),
+            Message::assistant_blocks(vec![ContentBlock::ToolCall {
+                id: "latest_read".to_string(),
+                name: "open".to_string(),
+                arguments: serde_json::json!({ "file_path": "src/latest.rs" }),
+                provider_data: serde_json::Value::Null,
+            }]),
+            Message::tool_result("latest_read", "open", "latest result ".repeat(1_000), false),
+        ];
+
+        let result = compact_conversation(
+            &provider,
+            &messages,
+            "model",
+            CompactBudget {
+                recent_token_budget: 0,
+                summary_input_char_budget: usize::MAX,
+                summary_max_tokens: 512,
+            },
+            CompactContext {
+                compact_start: 1,
+                previous_summary: Some("OLD SUMMARY UNIQUE".to_string()),
+                previous_file_ledger: None,
+            },
+            None,
+        )
+        .await
+        .expect("split-turn repeated compaction should summarize");
+
+        let requests = provider.requests();
+        assert_eq!(
+            result.strategy,
+            ContextCompactionStrategy::SplitTurnLlmSummary
+        );
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].contains("<previous-summary>"));
+        assert!(requests[0].contains("OLD SUMMARY UNIQUE"));
+        assert!(!requests[1].contains("<previous-summary>"));
+        assert!(!requests[1].contains("OLD SUMMARY UNIQUE"));
+    }
+
+    #[tokio::test]
+    async fn malformed_previous_file_ledger_fails_strictly() {
+        let provider = CapturingProvider::default();
+        let messages = vec![
+            Message::user("<context_summary>old summary</context_summary>"),
+            Message::user("new compacted history ".repeat(1_000)),
+            Message::user("recent request"),
+        ];
+
+        let error = compact_conversation(
+            &provider,
+            &messages,
+            "model",
+            CompactBudget {
+                recent_token_budget: estimate_messages_tokens(&messages[2..]),
+                summary_input_char_budget: usize::MAX,
+                summary_max_tokens: 512,
+            },
+            CompactContext {
+                compact_start: 1,
+                previous_summary: Some("old summary".to_string()),
+                previous_file_ledger: Some("Read: missing bullet".to_string()),
+            },
+            None,
+        )
+        .await
+        .expect_err("malformed prior ledger should fail");
+
+        assert!(
+            error
+                .to_string()
+                .contains("Malformed prior file operation ledger")
+        );
+        assert!(provider.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn no_op_compaction_validates_malformed_previous_file_ledger() {
+        let provider = CapturingProvider::default();
+        let messages = vec![
+            Message::user("<context_summary>old summary</context_summary>"),
+            Message::user("recent request"),
+        ];
+
+        let error = compact_conversation(
+            &provider,
+            &messages,
+            "model",
+            CompactBudget {
+                recent_token_budget: u64::MAX,
+                summary_input_char_budget: usize::MAX,
+                summary_max_tokens: 512,
+            },
+            CompactContext {
+                compact_start: 1,
+                previous_summary: Some("old summary".to_string()),
+                previous_file_ledger: Some("Read: missing bullet".to_string()),
+            },
+            None,
+        )
+        .await
+        .expect_err("malformed prior ledger should fail before no-op return");
+
+        assert!(
+            error
+                .to_string()
+                .contains("Malformed prior file operation ledger")
+        );
+        assert!(provider.requests().is_empty());
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use cersei_hooks::{HookAction, HookContext, HookEvent};
-use cersei_memory::{SessionCompaction, SessionCompactionDetails};
+use cersei_memory::{ProjectedSessionEntry, SessionCompaction, SessionCompactionDetails};
 use cersei_types::{
-    ContextCompactionReason, ContextCompactionStatus, ContextCompactionStrategy,
+    CerseiError, ContextCompactionReason, ContextCompactionStatus, ContextCompactionStrategy,
     ContextTokenBreakdown, Message, Result,
 };
 use tokio::sync::mpsc;
@@ -332,12 +332,14 @@ async fn compact_conversation_for_pressure(
     pressure: &ContextPressure,
 ) -> Result<AppliedCompaction> {
     let msgs_snapshot = agent.conversation.messages.lock().clone();
+    let compact_context = compact_context_for_agent(agent).await?;
     let budget = compact_budget(agent, pressure);
     match compact::compact_conversation(
         agent.provider.as_ref(),
         &msgs_snapshot,
         &pressure.model_name,
         budget,
+        compact_context,
         None,
     )
     .await
@@ -357,6 +359,7 @@ async fn compact_conversation_for_pressure(
                 budget.recent_token_budget,
             )),
         }),
+        Err(error @ CerseiError::Config(_)) => Err(error),
         Err(error) => {
             tracing::warn!(
                 summary_error = %error,
@@ -373,6 +376,43 @@ async fn compact_conversation_for_pressure(
             })
         }
     }
+}
+
+async fn compact_context_for_agent(agent: &Agent) -> Result<compact::CompactContext> {
+    let (Some(memory), Some(session_id)) =
+        (&agent.integrations.memory, &agent.conversation.session_id)
+    else {
+        return Ok(compact::CompactContext::default());
+    };
+    if !memory.supports_ordered_transcripts() {
+        return Ok(compact::CompactContext::default());
+    }
+
+    let transcript = memory.load_transcript(session_id).await?;
+    let projected = transcript.active_projected_entries(None)?;
+    let Some((index, compaction)) =
+        projected
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(index, entry)| match entry {
+                ProjectedSessionEntry::Compaction(compaction) => {
+                    Some((index, &compaction.compaction))
+                }
+                ProjectedSessionEntry::Message(_) => None,
+            })
+    else {
+        return Ok(compact::CompactContext::default());
+    };
+
+    Ok(compact::CompactContext {
+        compact_start: index + 1,
+        previous_summary: Some(compaction.summary.clone()),
+        previous_file_ledger: compaction
+            .details
+            .as_ref()
+            .and_then(|details| details.file_ledger.clone()),
+    })
 }
 
 fn compact_budget(agent: &Agent, pressure: &ContextPressure) -> compact::CompactBudget {
@@ -414,9 +454,7 @@ async fn apply_llm_summary(
 ) -> Result<AppliedCompaction> {
     let first_kept_entry_id =
         first_kept_entry_id(agent, messages_before_compaction, result.recent_start).await?;
-    let file_ledger = non_empty_string(compact::file_operation_ledger_summary(
-        &messages_before_compaction[..result.recent_start.min(messages_before_compaction.len())],
-    ));
+    let file_ledger = result.file_ledger.clone();
     let (before, after) = {
         let mut msgs = agent.conversation.messages.lock();
         let before = msgs.len();
@@ -518,10 +556,6 @@ async fn append_persisted_compaction(
     };
     memory.append_compaction(session_id, compaction).await?;
     Ok(())
-}
-
-fn non_empty_string(value: String) -> Option<String> {
-    (!value.trim().is_empty()).then_some(value)
 }
 
 async fn run_compact_hook(agent: &Agent, event: HookEvent, turn: u32) -> bool {
@@ -907,6 +941,82 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn repeated_compaction_persists_merged_file_ledger() {
+        let memory = InMemory::new();
+        let memory_handle = memory.clone();
+        let session_id = "persist-repeated-ledger";
+        memory
+            .store(
+                session_id,
+                &[
+                    Message::user("old request"),
+                    Message::assistant("kept answer"),
+                ],
+            )
+            .await
+            .unwrap();
+        let kept_id = memory.load_transcript(session_id).await.unwrap().entries[1]
+            .id()
+            .to_string();
+        memory
+            .append_compaction(
+                session_id,
+                SessionCompaction {
+                    summary: "previous summary".to_string(),
+                    first_kept_entry_id: kept_id,
+                    tokens_before: 100,
+                    details: Some(SessionCompactionDetails {
+                        file_ledger: Some("- Read: crates/old.rs:1-2".to_string()),
+                        ..Default::default()
+                    }),
+                },
+            )
+            .await
+            .unwrap();
+        let mut messages = memory.load(session_id).await.unwrap();
+        messages.push(Message::tool_result_with_details(
+            "new_read",
+            cersei_tools::tool_names::OPEN,
+            cersei_types::ToolResultContent::Text("new source lines ".repeat(2_000)),
+            false,
+            file_read_details("crates/new.rs", 10, 20),
+        ));
+        messages.push(Message::user("latest request"));
+        let agent = Agent::builder()
+            .provider(CompactingProvider::summary(10_000))
+            .model("custom/tiny-context")
+            .compact_threshold(0.1)
+            .memory(memory)
+            .session_id(session_id)
+            .with_messages(messages)
+            .build_sync()
+            .expect("agent should build");
+
+        let events = compact_events(&agent).await;
+        let completed = completed_compaction(&events);
+        let transcript = memory_handle
+            .load_transcript(session_id)
+            .await
+            .expect("typed transcript should be persisted");
+        let persisted = transcript
+            .entries
+            .iter()
+            .filter_map(cersei_memory::SessionEntry::compaction)
+            .next_back()
+            .expect("second compaction entry should be appended");
+        let ledger = persisted
+            .details
+            .and_then(|details| details.file_ledger.as_deref())
+            .expect("merged file ledger should be persisted");
+
+        assert_eq!(completed.status, ContextCompactionStatus::Succeeded);
+        assert!(ledger.contains("- Read: crates/old.rs:1-2"));
+        assert!(ledger.contains("- Read: crates/new.rs:10-20"));
+        assert!(completed.summary.contains("- Read: crates/old.rs:1-2"));
+        assert!(completed.summary.contains("- Read: crates/new.rs:10-20"));
+    }
+
+    #[tokio::test]
     async fn preflight_compaction_skips_persistence_for_search_only_memory() {
         let provider = CompactingProvider::summary(10_000);
         let captured = provider.clone();
@@ -1227,6 +1337,86 @@ mod tests {
             completed.reason,
             Some(ContextCompactionReason::StillOverTarget)
         );
+    }
+
+    #[tokio::test]
+    async fn repeated_compaction_rejects_malformed_prior_file_ledger() {
+        let memory = InMemory::new();
+        let session_id = "malformed-prior-ledger";
+        memory
+            .store(
+                session_id,
+                &[
+                    Message::user("old request"),
+                    Message::assistant("kept answer"),
+                ],
+            )
+            .await
+            .unwrap();
+        let kept_id = memory.load_transcript(session_id).await.unwrap().entries[1]
+            .id()
+            .to_string();
+        memory
+            .append_compaction(
+                session_id,
+                SessionCompaction {
+                    summary: "previous summary".to_string(),
+                    first_kept_entry_id: kept_id,
+                    tokens_before: 100,
+                    details: Some(SessionCompactionDetails {
+                        file_ledger: Some("Read: missing bullet".to_string()),
+                        ..Default::default()
+                    }),
+                },
+            )
+            .await
+            .unwrap();
+        let mut messages = memory.load(session_id).await.unwrap();
+        messages.push(Message::user("new compacted history ".repeat(1_000)));
+        messages.push(Message::user("latest request"));
+        let provider = CompactingProvider::summary(10_000);
+        let captured = provider.clone();
+        let agent = Agent::builder()
+            .provider(provider)
+            .model("custom/tiny-context")
+            .compact_threshold(0.1)
+            .memory(memory)
+            .session_id(session_id)
+            .with_messages(messages)
+            .build_sync()
+            .expect("agent should build");
+        let (analysis, message_count) = {
+            let messages = agent.conversation.messages.lock();
+            (
+                ContextAnalysis {
+                    total_tokens: compact::estimate_messages_tokens(&messages),
+                    conversation_history_tokens: compact::estimate_messages_tokens(&messages),
+                    ..Default::default()
+                },
+                messages.len(),
+            )
+        };
+        let (event_tx, _event_rx) = tokio::sync::mpsc::channel(16);
+
+        let error = preflight_compact_if_needed(
+            &agent,
+            &event_tx,
+            2,
+            "custom/tiny-context",
+            &analysis,
+            message_count,
+            agent.model.max_tokens,
+        )
+        .await
+        .expect_err("malformed prior ledger should fail as configuration");
+
+        assert!(matches!(error, CerseiError::Config(_)));
+        assert!(
+            error
+                .to_string()
+                .contains("Malformed prior file operation ledger")
+        );
+        assert_eq!(captured.summary_calls(), 0);
     }
 
     #[test]
