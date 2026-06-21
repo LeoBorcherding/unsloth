@@ -446,7 +446,7 @@ mod tests {
                 false,
             ),
             tool_call(
-                "Read",
+                cersei_tools::tool_names::OPEN,
                 serde_json::json!({ "file_path": "src/provider.rs" }),
                 false,
             ),
@@ -456,7 +456,7 @@ mod tests {
                 false,
             ),
             tool_call(
-                "Read",
+                cersei_tools::tool_names::OPEN,
                 serde_json::json!({ "file_path": "src/provider.rs" }),
                 false,
             ),
@@ -466,7 +466,7 @@ mod tests {
                 false,
             ),
             tool_call(
-                "Read",
+                cersei_tools::tool_names::OPEN,
                 serde_json::json!({ "file_path": "src/provider.rs" }),
                 false,
             ),
@@ -504,17 +504,17 @@ mod tests {
         let mut policy = StopPolicy::new();
         let calls = vec![
             tool_call(
-                "Read",
+                cersei_tools::tool_names::OPEN,
                 serde_json::json!({ "file_path": "missing.rs" }),
                 true,
             ),
             tool_call(
-                "Read",
+                cersei_tools::tool_names::OPEN,
                 serde_json::json!({ "file_path": "missing.rs" }),
                 true,
             ),
             tool_call(
-                "Read",
+                cersei_tools::tool_names::OPEN,
                 serde_json::json!({ "file_path": "missing.rs" }),
                 true,
             ),
@@ -528,7 +528,7 @@ mod tests {
         let mut policy = StopPolicy::new();
         let calls = vec![
             tool_call(
-                "Read",
+                cersei_tools::tool_names::OPEN,
                 serde_json::json!({ "file_path": "missing.rs" }),
                 true,
             ),
@@ -538,7 +538,7 @@ mod tests {
                 true,
             ),
             tool_call(
-                "Read",
+                cersei_tools::tool_names::OPEN,
                 serde_json::json!({ "file_path": "missing.rs" }),
                 true,
             ),
@@ -548,7 +548,7 @@ mod tests {
                 true,
             ),
             tool_call(
-                "Read",
+                cersei_tools::tool_names::OPEN,
                 serde_json::json!({ "file_path": "missing.rs" }),
                 true,
             ),
@@ -570,9 +570,13 @@ mod tests {
         second.insert("limit".to_string(), serde_json::json!(20));
         second.insert("file_path".to_string(), serde_json::json!("missing.rs"));
         let calls = vec![
-            tool_call("Read", first.clone(), true),
-            tool_call("Read", serde_json::Value::Object(second), true),
-            tool_call("Read", first, true),
+            tool_call(cersei_tools::tool_names::OPEN, first.clone(), true),
+            tool_call(
+                cersei_tools::tool_names::OPEN,
+                serde_json::Value::Object(second),
+                true,
+            ),
+            tool_call(cersei_tools::tool_names::OPEN, first, true),
         ];
 
         assert!(policy.detect_doom_loop(&calls));

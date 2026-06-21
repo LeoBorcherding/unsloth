@@ -874,19 +874,16 @@ async fn plan_mode_instructions_are_request_local_system_text() {
             .as_deref()
             .is_some_and(|system| system.contains("Planning only"))
     );
-    assert!(
-        requests[1]
-            .system
-            .as_deref()
-            .is_some_and(|system| system.contains("<mode_contract>")
-                && system.contains("Planning only")
-                && system.contains(cersei_tools::tool_names::SUBMIT_PLAN))
-    );
+    assert!(requests[1].system.as_deref().is_some_and(
+        |system| system.contains("## Mode Contract")
+            && system.contains("Planning only")
+            && system.contains(cersei_tools::tool_names::SUBMIT_PLAN)
+    ));
     assert!(
         agent
             .messages()
             .iter()
-            .all(|message| { !message.display_text().contains("<mode_contract>") })
+            .all(|message| { !message.display_text().contains("## Mode Contract") })
     );
 }
 
@@ -896,7 +893,7 @@ async fn plan_mode_request_exposes_only_planning_and_read_tools() {
     let captured = provider.clone();
     let agent = Agent::builder()
         .provider(provider)
-        .tool(cersei_tools::file_read::FileReadTool)
+        .tool(cersei_tools::file_read::OpenTool)
         .tool(cersei_tools::file_write::FileWriteTool)
         .tool(cersei_tools::file_edit::FileEditTool)
         .tool(cersei_tools::bash::BashTool)
@@ -925,7 +922,7 @@ async fn plan_mode_request_exposes_only_planning_and_read_tools() {
         .iter()
         .map(|tool| tool.name.as_str())
         .collect();
-    assert!(default_tools.contains(&cersei_tools::tool_names::READ));
+    assert!(default_tools.contains(&cersei_tools::tool_names::OPEN));
     assert!(default_tools.contains(&cersei_tools::tool_names::WRITE));
     assert!(default_tools.contains(&cersei_tools::tool_names::EDIT));
     assert!(default_tools.contains(&cersei_tools::tool_names::BASH));
@@ -938,7 +935,7 @@ async fn plan_mode_request_exposes_only_planning_and_read_tools() {
         .iter()
         .map(|tool| tool.name.as_str())
         .collect();
-    assert!(plan_tools.contains(&cersei_tools::tool_names::READ));
+    assert!(plan_tools.contains(&cersei_tools::tool_names::OPEN));
     assert!(plan_tools.contains(&cersei_tools::tool_names::UPDATE_STATUS));
     assert!(plan_tools.contains(&cersei_tools::tool_names::SUBMIT_PLAN));
     assert!(!plan_tools.contains(&cersei_tools::tool_names::BASH));
@@ -1311,7 +1308,7 @@ async fn unavailable_tools_are_hidden_from_model_requests() {
     let captured = provider.clone();
     let agent = Agent::builder()
         .provider(provider)
-        .tool(cersei_tools::file_read::FileReadTool)
+        .tool(cersei_tools::file_read::OpenTool)
         .tool(UnavailableReadTool)
         .auto_compact(false)
         .build()
@@ -1329,7 +1326,7 @@ async fn unavailable_tools_are_hidden_from_model_requests() {
         .iter()
         .map(|tool| tool.name.as_str())
         .collect();
-    assert!(tools.contains(&cersei_tools::tool_names::READ));
+    assert!(tools.contains(&cersei_tools::tool_names::OPEN));
     assert!(!tools.contains(&"UnavailableRead"));
 }
 

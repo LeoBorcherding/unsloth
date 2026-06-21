@@ -197,6 +197,9 @@ fn contract_options_for_turn(
     if let Some(nudge) = stale_status_nudge(agent, turn) {
         nudges.push(nudge);
     }
+    if let Some(nudge) = investigation_progress_nudge(agent) {
+        nudges.push(nudge);
+    }
 
     let session_id = agent
         .conversation
@@ -245,6 +248,51 @@ fn stale_status_nudge(agent: &Agent, turn: u32) -> Option<ContractNudge> {
         .iter()
         .any(|item| !item.status.is_terminal())
         .then_some(ContractNudge::StaleStatus)
+}
+
+fn investigation_progress_nudge(agent: &Agent) -> Option<ContractNudge> {
+    const INVESTIGATION_WINDOW: usize = 5;
+
+    let messages = agent.conversation.messages.lock();
+    let tool_names = messages
+        .iter()
+        .rev()
+        .filter_map(Message::as_tool_result)
+        .filter(|result| !result.is_error)
+        .map(|result| result.tool_name.as_str())
+        .take(INVESTIGATION_WINDOW)
+        .collect::<Vec<_>>();
+
+    if tool_names.len() < INVESTIGATION_WINDOW
+        || !tool_names.iter().all(|name| is_investigation_tool(name))
+    {
+        return None;
+    }
+
+    match agent.mode() {
+        crate::SessionMode::Build => Some(ContractNudge::InvestigationProgressBuild),
+        crate::SessionMode::Plan => Some(ContractNudge::InvestigationProgressPlan),
+    }
+}
+
+fn is_investigation_tool(name: &str) -> bool {
+    [
+        cersei_tools::tool_names::OPEN,
+        cersei_tools::tool_names::OPEN_ENTIRE_FILE,
+        cersei_tools::tool_names::SCROLL_DOWN,
+        cersei_tools::tool_names::SCROLL_UP,
+        cersei_tools::tool_names::CODE_SEARCH,
+        cersei_tools::tool_names::GREP,
+        cersei_tools::tool_names::GLOB,
+        cersei_tools::tool_names::LSP,
+        cersei_tools::tool_names::TOOL_SEARCH,
+        cersei_tools::tool_names::SKILL,
+        cersei_tools::tool_names::WEB_FETCH,
+        cersei_tools::tool_names::WEB_SEARCH,
+        cersei_tools::tool_names::EXA_SEARCH,
+    ]
+    .iter()
+    .any(|tool| name.eq_ignore_ascii_case(tool))
 }
 
 fn status_update(agent: &Agent, session_id: &str) -> Option<StatusUpdate> {
@@ -397,6 +445,14 @@ mod tests {
         request.tools.iter().any(|tool| tool.name == name)
     }
 
+    fn push_successful_tool_result(agent: &Agent, id: &str, tool_name: &str) {
+        agent
+            .conversation
+            .messages
+            .lock()
+            .push(Message::tool_result(id, tool_name, "ok", false));
+    }
+
     #[test]
     fn build_mode_request_excludes_submit_plan_and_plan_instructions() {
         let agent = planning_agent();
@@ -422,9 +478,65 @@ mod tests {
 
         assert!(has_tool(&request, cersei_tools::tool_names::SUBMIT_PLAN));
         assert!(has_tool(&request, cersei_tools::tool_names::UPDATE_STATUS));
-        assert!(system.contains("<mode_contract>"));
+        assert!(system.contains("## Mode Contract"));
+        assert!(!system.contains("<mode_contract>"));
         assert!(system.contains("Planning only"));
         assert!(system.contains("call submit_plan"));
         assert!(system.contains("delivery_plan is required"));
+    }
+
+    #[test]
+    fn build_request_nudges_after_five_investigation_tools() {
+        let agent = planning_agent();
+        for index in 0..5 {
+            push_successful_tool_result(
+                &agent,
+                &format!("open-{index}"),
+                cersei_tools::tool_names::OPEN,
+            );
+        }
+
+        let request = request_for(&agent);
+        let system = request.system.as_deref().unwrap_or_default();
+
+        assert!(system.contains("<request_local_guidance>"));
+        assert!(system.contains("last five successful tool calls"));
+        assert!(system.contains("proceed to edit/answer"));
+    }
+
+    #[test]
+    fn plan_request_nudges_after_five_investigation_tools() {
+        let agent = planning_agent();
+        agent.set_mode(crate::SessionMode::Plan);
+        for index in 0..5 {
+            push_successful_tool_result(
+                &agent,
+                &format!("open-{index}"),
+                cersei_tools::tool_names::OPEN,
+            );
+        }
+
+        let request = request_for(&agent);
+        let system = request.system.as_deref().unwrap_or_default();
+
+        assert!(system.contains("call submit_plan if enough context exists"));
+    }
+
+    #[test]
+    fn request_does_not_nudge_when_status_update_interrupts_investigation_run() {
+        let agent = planning_agent();
+        for index in 0..4 {
+            push_successful_tool_result(
+                &agent,
+                &format!("open-{index}"),
+                cersei_tools::tool_names::OPEN,
+            );
+        }
+        push_successful_tool_result(&agent, "status-1", cersei_tools::tool_names::UPDATE_STATUS);
+
+        let request = request_for(&agent);
+        let system = request.system.as_deref().unwrap_or_default();
+
+        assert!(!system.contains("last five successful tool calls"));
     }
 }

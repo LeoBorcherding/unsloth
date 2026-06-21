@@ -75,11 +75,7 @@ fn files_read_from_history(messages: &[Message], working_dir: &Path) -> HashSet<
         .iter()
         .filter_map(Message::as_tool_result)
         .filter(|result| !result.is_error)
-        .filter(|result| {
-            result
-                .tool_name
-                .eq_ignore_ascii_case(cersei_tools::tool_names::READ)
-        })
+        .filter(|result| is_file_open_tool(&result.tool_name))
         .filter_map(|result| read_calls.get(&result.tool_call_id))
         .map(|path| tool_path_key(path, working_dir))
         .collect()
@@ -98,7 +94,7 @@ fn read_tool_calls_by_id(messages: &[Message]) -> HashMap<String, String> {
             else {
                 continue;
             };
-            if name.eq_ignore_ascii_case(cersei_tools::tool_names::READ)
+            if is_file_open_tool(name)
                 && let Some(path) = arguments
                     .get("file_path")
                     .and_then(serde_json::Value::as_str)
@@ -108,4 +104,9 @@ fn read_tool_calls_by_id(messages: &[Message]) -> HashMap<String, String> {
         }
     }
     calls
+}
+
+fn is_file_open_tool(name: &str) -> bool {
+    name.eq_ignore_ascii_case(cersei_tools::tool_names::OPEN)
+        || name.eq_ignore_ascii_case(cersei_tools::tool_names::OPEN_ENTIRE_FILE)
 }

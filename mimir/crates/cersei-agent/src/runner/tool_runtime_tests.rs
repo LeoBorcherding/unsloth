@@ -218,7 +218,7 @@ mod tests {
         let mut first_path = ToolResult::error("File not found: src/missing.rs");
         annotate_tool_error_counts(
             &mut state,
-            "Read",
+            cersei_tools::tool_names::OPEN,
             &json!({ "file_path": "src/missing.rs" }),
             &mut first_path,
         );
@@ -226,7 +226,7 @@ mod tests {
         let mut second_path = ToolResult::error("File not found: src/other.rs");
         annotate_tool_error_counts(
             &mut state,
-            "Read",
+            cersei_tools::tool_names::OPEN,
             &json!({ "file_path": "src/other.rs" }),
             &mut second_path,
         );
@@ -234,7 +234,7 @@ mod tests {
         let mut repeated_first_path = ToolResult::error("File not found: src/missing.rs");
         annotate_tool_error_counts(
             &mut state,
-            "Read",
+            cersei_tools::tool_names::OPEN,
             &json!({ "file_path": "src/missing.rs" }),
             &mut repeated_first_path,
         );
@@ -347,7 +347,7 @@ mod tests {
         let read_result = ToolResult::success("file contents");
         record_read_before_edit_observation(
             &mut state,
-            cersei_tools::tool_names::READ,
+            cersei_tools::tool_names::OPEN,
             &json!({ "file_path": file.display().to_string() }),
             &read_result,
         );
@@ -426,13 +426,13 @@ mod tests {
         vec![
             Message::assistant_blocks(vec![ContentBlock::ToolCall {
                 id: tool_call_id.to_string(),
-                name: cersei_tools::tool_names::READ.to_string(),
+                name: cersei_tools::tool_names::OPEN.to_string(),
                 arguments: json!({ "file_path": path }),
                 provider_data: serde_json::Value::Null,
             }]),
             Message::tool_result(
                 tool_call_id,
-                cersei_tools::tool_names::READ,
+                cersei_tools::tool_names::OPEN,
                 "file contents",
                 is_error,
             ),
@@ -475,10 +475,7 @@ mod tests {
 
         assert_eq!(results.len(), 1);
         assert!(results[0].3.is_error);
-        assert_eq!(
-            results[0].3.content,
-            "read_file src/lib.rs before editing it."
-        );
+        assert_eq!(results[0].3.content, "open src/lib.rs before editing it.");
         assert_eq!(
             results[0]
                 .3
@@ -492,7 +489,7 @@ mod tests {
                 .3
                 .model_guidance
                 .as_deref()
-                .is_some_and(|guidance| guidance.contains("Call read_file on `src/lib.rs`"))
+                .is_some_and(|guidance| guidance.contains("Call open on `src/lib.rs`"))
         );
         assert!(matches!(
             results[0].3.retry_policy,
@@ -552,16 +549,13 @@ mod tests {
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].2, modified_input);
         assert!(results[0].3.is_error);
-        assert_eq!(
-            results[0].3.content,
-            "read_file src/lib.rs before editing it."
-        );
+        assert_eq!(results[0].3.content, "open src/lib.rs before editing it.");
         assert!(
             results[0]
                 .3
                 .model_guidance
                 .as_deref()
-                .is_some_and(|guidance| guidance.contains("Call read_file on `src/lib.rs`"))
+                .is_some_and(|guidance| guidance.contains("Call open on `src/lib.rs`"))
         );
         assert_eq!(
             std::fs::read_to_string(&file).expect("fixture should still be readable"),

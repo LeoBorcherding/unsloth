@@ -451,11 +451,11 @@ impl Tool for CodeSearchTool {
         crate::explicit_contract(
             self,
             "Search code semantically in default mode.",
-            "Use search_code in default mode to find relevant implementations, behavior, and concepts before editing. It returns paths and snippets; read exact files before making changes.",
+            "Use search_code in default mode to find relevant implementations, behavior, and concepts before editing. It is the default discovery tool for behavior. Use path and limit filters for large projects. It returns paths and snippets; open exact files before making changes.",
             &[
                 r#"{"query":"where plan mode filters visible tools","path":"crates/cersei-agent/src","limit":10}"#,
             ],
-            "If results are too broad, add concrete identifiers or a path. If you need exact strings, use search_contents_by_grep.",
+            "If results are too broad, add concrete identifiers or a path. If you need exact strings or regex, use search_contents_by_grep. If you only need paths, use search_paths_by_glob.",
         )
     }
 

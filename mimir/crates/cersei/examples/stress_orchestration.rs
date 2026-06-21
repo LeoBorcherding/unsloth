@@ -164,9 +164,9 @@ async fn run() {
             .any(|t| t.name() == cersei::tools::tool_names::BASH);
         let has_read = worker_tools
             .iter()
-            .any(|t| t.name() == cersei::tools::tool_names::READ);
+            .any(|t| t.name() == cersei::tools::tool_names::OPEN);
         check!("Workers have bash", has_bash);
-        check!("Workers have read_file", has_read);
+        check!("Workers have open", has_read);
 
         // Coordinator prompt
         let prompt = coordinator_system_prompt();
@@ -179,7 +179,7 @@ async fn run() {
         let ctx_text = coordinator_context(&all_tools);
         check!(
             "Context lists available tools",
-            ctx_text.contains(cersei::tools::tool_names::READ)
+            ctx_text.contains(cersei::tools::tool_names::OPEN)
                 && ctx_text.contains(cersei::tools::tool_names::BASH)
         );
         println!();

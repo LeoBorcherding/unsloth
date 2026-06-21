@@ -312,7 +312,7 @@ fn read_preview_shows_highlighted_snippet_and_total_range() {
 }
 
 #[test]
-fn read_full_output_shows_model_visibility_notes() {
+fn file_view_full_output_shows_model_visibility_notes() {
     let mut tool = tool_with_input_kind(
         "Read",
         ToolDisplayKind::FileOpen,
@@ -338,12 +338,12 @@ fn read_full_output_shows_model_visibility_notes() {
     assert!(
         rendered
             .iter()
-            .any(|line| line.contains("read returned: lines 1-700 of 5,000"))
+            .any(|line| line.contains("file view: lines 1-700 of 5,000"))
     );
     assert!(
         rendered
             .iter()
-            .any(|line| line.contains("read more: use offset=700 to continue"))
+            .any(|line| line.contains("more below: call open with line_number=701 or scroll_down"))
     );
 }
 

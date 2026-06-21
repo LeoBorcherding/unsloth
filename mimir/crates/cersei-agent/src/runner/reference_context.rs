@@ -10,9 +10,9 @@ use cersei_types::{CerseiError, ContentBlock, Message, Result};
 
 use crate::{LineRange, RunInput, RunReference, RunReferenceKind};
 
-// Mirrors the built-in Read tool's default range so `@file` context does not
+// Mirrors the built-in open tool's default viewport so `@file` context does not
 // give the model a larger first read than an explicit tool call would.
-const MAX_REFERENCE_LINES: usize = 2_000;
+const MAX_REFERENCE_LINES: usize = cersei_tools::FILE_VIEWPORT_LINES;
 // Match the runner's pre-context single-result cap to avoid bypassing
 // tool-output compaction with prompt references.
 const MAX_REFERENCE_CHARS: usize = 20_000;
@@ -387,6 +387,23 @@ mod tests {
     }
 
     #[test]
+    fn file_reference_defaults_to_first_viewport() {
+        let temp = tempdir().expect("temp dir");
+        let file_body = (1..=150)
+            .map(|line| format!("line {line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        fs::write(temp.path().join("sample.txt"), file_body).expect("write sample");
+        let reference = RunReference::new("@sample.txt", "sample.txt", RunReferenceKind::File);
+
+        let context = resolve_references(temp.path(), &[reference]).expect("context");
+
+        assert!(context.contains(" 100 │ line 100"));
+        assert!(!context.contains(" 101 │ line 101"));
+        assert!(context.contains("[truncated:"));
+    }
+
+    #[test]
     fn directory_reference_is_recursive_repo_relative_map() {
         let temp = tempdir().expect("temp dir");
         fs::create_dir_all(temp.path().join("docs/content/docs/nested")).expect("create dirs");
@@ -420,7 +437,7 @@ mod tests {
         let temp = tempdir().expect("temp dir");
         let dir = temp.path().join("many");
         fs::create_dir(&dir).expect("create dir");
-        for index in 0..MAX_DIRECTORY_ENTRIES + 1 {
+        for index in 0..=MAX_DIRECTORY_ENTRIES {
             fs::write(dir.join(format!("file-{index:03}.txt")), "").expect("write file");
         }
         let reference = RunReference::new("@many/", "many", RunReferenceKind::Directory);

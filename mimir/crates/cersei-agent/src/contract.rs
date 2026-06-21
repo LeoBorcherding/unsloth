@@ -46,6 +46,8 @@ pub enum ContractNudge {
     PreCompactionStatusRefresh,
     BenchmarkVerification,
     CompletionVerification,
+    InvestigationProgressBuild,
+    InvestigationProgressPlan,
     PlanIntent(String),
     Custom(String),
 }
@@ -62,6 +64,8 @@ impl ContractNudge {
             Self::PreCompactionStatusRefresh => "pre_compaction_status_refresh",
             Self::BenchmarkVerification => "benchmark_verification",
             Self::CompletionVerification => "completion_verification",
+            Self::InvestigationProgressBuild => "investigation_progress_build",
+            Self::InvestigationProgressPlan => "investigation_progress_plan",
             Self::PlanIntent(_) => "plan_intent",
             Self::Custom(_) => "custom",
         }
@@ -94,6 +98,14 @@ impl ContractNudge {
             }
             Self::CompletionVerification => {
                 "Before finishing, verify the solution when feasible and re-check the user request."
+                    .to_string()
+            }
+            Self::InvestigationProgressBuild => {
+                "The last five successful tool calls were investigation-only. Consolidate findings now and either proceed to edit/answer, or record update_status before one more targeted open/search."
+                    .to_string()
+            }
+            Self::InvestigationProgressPlan => {
+                "The last five successful tool calls were investigation-only. Consolidate findings now and call submit_plan if enough context exists; otherwise run one targeted remaining open/search."
                     .to_string()
             }
             Self::PlanIntent(text) | Self::Custom(text) => text.clone(),
@@ -181,31 +193,39 @@ pub fn render_agent_contract(
 
 fn render_system_prompt(opts: &AgentContractOptions, tools: &[ToolContract]) -> String {
     let mut blocks = Vec::new();
-    push_block(&mut blocks, "role", &role_block(opts.mode));
-    push_block(
+    push_markdown_section(&mut blocks, "Role", &role_block(opts.mode));
+    push_xml_block(
         &mut blocks,
         "effective_request",
         &effective_request_block(opts.effective_request.as_deref()),
     );
-    push_block(&mut blocks, "environment", &environment_block(opts));
-    push_block(&mut blocks, "mode_contract", &mode_contract(opts));
-    push_block(&mut blocks, "tool_contract", &tool_contract_block(tools));
-    push_block(&mut blocks, "skills", &skills_block(opts));
-    push_block(&mut blocks, "git_cleanup", &git_cleanup_block(opts));
-    push_block(&mut blocks, "status_updates", &status_updates_block(opts));
-    push_block(&mut blocks, "response_format", &response_format_block(opts));
-    push_block(&mut blocks, "dynamic_context", &dynamic_context_block(opts));
+    push_markdown_section(&mut blocks, "Environment", &environment_block(opts));
+    push_markdown_section(&mut blocks, "Mode Contract", &mode_contract(opts));
+    push_markdown_section(&mut blocks, "Tool Docs", &tool_contract_block(tools));
+    push_markdown_section(&mut blocks, "Skills", &skills_block(opts));
+    push_markdown_section(&mut blocks, "Git Cleanup", &git_cleanup_block(opts));
+    push_markdown_section(&mut blocks, "Status Updates", &status_updates_block());
+    push_xml_block(&mut blocks, "current_status", &current_status_block(opts));
+    push_markdown_section(&mut blocks, "Response Format", &response_format_block(opts));
+    push_xml_block(&mut blocks, "dynamic_context", &dynamic_context_block(opts));
     if !opts.nudges.is_empty() {
-        push_block(&mut blocks, "request_local_guidance", &nudges_block(opts));
+        push_xml_block(&mut blocks, "request_local_guidance", &nudges_block(opts));
     }
     blocks.join("\n\n")
 }
 
-fn push_block(blocks: &mut Vec<String>, name: &str, content: &str) {
+fn push_xml_block(blocks: &mut Vec<String>, name: &str, content: &str) {
     if content.trim().is_empty() {
         return;
     }
     blocks.push(format!("<{name}>\n{}\n</{name}>", content.trim()));
+}
+
+fn push_markdown_section(blocks: &mut Vec<String>, name: &str, content: &str) {
+    if content.trim().is_empty() {
+        return;
+    }
+    blocks.push(format!("## {name}\n{}", content.trim()));
 }
 
 fn role_block(mode: SessionMode) -> String {
@@ -283,16 +303,13 @@ fn tool_contract_block(tools: &[ToolContract]) -> String {
         .any(|tool| tool.name == cersei_tools::tool_names::BASH)
     {
         text.push_str(
-            "\n- bash follows the active mode contract; use dedicated tools for file reads, writes, and code discovery.",
+            "\n- bash follows the active mode contract; use dedicated tools for file viewing, writes, and code discovery.",
         );
     }
-    text.push_str("\n\nVisible tools:");
+    text.push_str("\n\nAvailable tool contracts:");
     for tool in tools {
-        let _ = write!(
-            text,
-            "\n- {} [{:?}/{:?}]: {}",
-            tool.name, tool.permission_level, tool.mode_scope, tool.summary
-        );
+        text.push_str("\n\n");
+        text.push_str(&tool.render_documentation());
     }
     text
 }
@@ -341,16 +358,20 @@ fn git_cleanup_block(opts: &AgentContractOptions) -> String {
     text
 }
 
-fn status_updates_block(opts: &AgentContractOptions) -> String {
-    let mut text = String::from(
+fn status_updates_block() -> String {
+    String::from(
         "- Use update_status for non-trivial multi-step work.\n\
          - Keep updates concise: critical findings, decisions, blockers, verified outcomes, structured items, and next step.\n\
          - Do not use update_status as a transcript of obvious actions.\n\
          - At most one item may be in_progress.",
-    );
+    )
+}
+
+fn current_status_block(opts: &AgentContractOptions) -> String {
+    let mut text = String::new();
     if let Some(status) = &opts.status_update {
         if let Some(analysis) = &status.analysis {
-            let _ = write!(text, "\n\nCurrent analysis: {analysis}");
+            let _ = write!(text, "Current analysis: {analysis}");
         }
         if !status.items.is_empty() {
             text.push_str("\nCurrent items:");
@@ -416,7 +437,14 @@ fn nudges_block(opts: &AgentContractOptions) -> String {
         .join("\n\n")
 }
 
-const BUILD_MODE_CONTRACT: &str = r"- Inspect relevant code before editing.
+const BUILD_MODE_CONTRACT: &str = r"## Interaction Router
+- [CHAT] Answer directly without project inspection when the user is asking a general question, social question, or clarification that does not depend on local files.
+- [ANALYZE] Use read-only context and no edits when the user asks for explanation, diagnosis, review, or investigation without asking for implementation.
+- [CODE] Default for implementation requests: inspect relevant code, edit, and verify.
+- [RUN_VERIFY] Run the requested checks and report results when the user asks only to test, lint, build, benchmark, or verify.
+
+## Build Rules
+- Inspect relevant code before editing.
 - For explanation or analysis requests, gather targeted read-only context and answer without modifying files.
 - Avoid heavy full-repo scans when a symbol, path, endpoint, or focused text search can answer the question.
 - Use the narrowest file/tool operation that can complete the task.
@@ -494,28 +522,38 @@ mod tests {
     }
 
     #[test]
-    fn build_contract_uses_named_blocks_and_tool_definitions() {
+    fn build_contract_uses_markdown_sections_and_tool_definitions() {
         let opts = AgentContractOptions {
             mode: SessionMode::Build,
             working_directory: Some("/repo".to_string()),
             ..Default::default()
         };
-        let contract = render_agent_contract(&opts, vec![tool("read_file")]);
+        let contract = render_agent_contract(&opts, vec![tool("open")]);
 
-        assert!(contract.system_prompt.contains("<role>"));
-        assert!(contract.system_prompt.contains("<mode_contract>"));
+        assert!(contract.system_prompt.contains("## Role"));
+        assert!(contract.system_prompt.contains("## Mode Contract"));
+        assert!(!contract.system_prompt.contains("<role>"));
+        assert!(!contract.system_prompt.contains("<mode_contract>"));
+        assert!(!contract.system_prompt.contains("<tool_contract>"));
         assert!(
             contract
                 .system_prompt
                 .contains("gather targeted read-only context")
         );
+        assert!(contract.system_prompt.contains("[CHAT]"));
+        assert!(contract.system_prompt.contains("[ANALYZE]"));
+        assert!(contract.system_prompt.contains("[CODE]"));
+        assert!(contract.system_prompt.contains("[RUN_VERIFY]"));
         assert!(
             contract
                 .system_prompt
                 .contains("Avoid heavy full-repo scans")
         );
-        assert!(contract.system_prompt.contains("read_file"));
+        assert!(contract.system_prompt.contains("### open"));
+        assert!(contract.system_prompt.contains("Signature: `open("));
+        assert!(!contract.system_prompt.contains("Visible tools:"));
         assert!(!contract.system_prompt.contains("CORE_CAPABILITIES"));
-        assert_eq!(contract.tools[0].name, "read_file");
+        assert_eq!(contract.tools[0].name, "open");
+        assert!(contract.tools[0].description.contains("Signature: `open("));
     }
 }

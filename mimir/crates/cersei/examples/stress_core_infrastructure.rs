@@ -1,7 +1,7 @@
 //! # Phase 1 Stress Test
 //!
 //! End-to-end validation of Phase 1 infrastructure:
-//! 1. Agent contract renderer — build and verify named sections
+//! 1. Agent contract renderer — build and verify prompt sections
 //! 2. bash safety analyzer — parse commands, verify risk levels
 //! 3. Context analyzer — analyze multi-message conversations
 //! 4. Auto-compact — trigger compaction on large conversations
@@ -42,12 +42,27 @@ fn main() {
         let opts = AgentContractOptions::default();
         let prompt = render_agent_contract(&opts, Vec::new()).system_prompt;
 
-        check!("Contains role block", prompt.contains("<role>"));
-        check!("Contains mode contract", prompt.contains("<mode_contract>"));
-        check!("Contains tool contract", prompt.contains("<tool_contract>"));
+        check!("Contains role section", prompt.contains("## Role"));
         check!(
-            "Contains response format",
-            prompt.contains("<response_format>")
+            "Contains mode contract section",
+            prompt.contains("## Mode Contract")
+        );
+        check!(
+            "Contains tool docs section",
+            prompt.contains("## Tool Docs")
+        );
+        check!(
+            "Contains response format section",
+            prompt.contains("## Response Format")
+        );
+        check!("No stale role XML", !prompt.contains("<role>"));
+        check!(
+            "No stale mode contract XML",
+            !prompt.contains("<mode_contract>")
+        );
+        check!(
+            "No stale tool contract XML",
+            !prompt.contains("<tool_contract>")
         );
 
         let opts = AgentContractOptions {
@@ -140,28 +155,28 @@ fn main() {
         // Build a realistic conversation
         let mut messages = Vec::new();
         for i in 0..20 {
-            messages.push(Message::user(format!("read_file src/mod_{}.rs", i)));
+            messages.push(Message::user(format!("open src/mod_{}.rs", i)));
             messages.push(Message::assistant_blocks(vec![
                 ContentBlock::Text {
                     text: format!("Here's mod_{}:", i),
                 },
                 ContentBlock::ToolCall {
                     id: format!("t{}", i),
-                    name: cersei::tools::tool_names::READ.into(),
+                    name: cersei::tools::tool_names::OPEN.into(),
                     arguments: serde_json::json!({"file_path": format!("src/mod_{}.rs", i)}),
                     provider_data: serde_json::Value::Null,
                 },
             ]));
             messages.push(Message::tool_result(
                 format!("t{}", i),
-                cersei::tools::tool_names::READ,
+                cersei::tools::tool_names::OPEN,
                 format!("// module {}\nfn func_{}() {{}}\n", i, i).repeat(50),
                 false,
             ));
         }
 
         let sys_prompt = "You are a helpful coding assistant with many capabilities.";
-        let tool_defs = r#"[{"name":"read_file","description":"Read files"},{"name":"create_file","description":"Create files"},{"name":"search_replace","description":"Edit files"},{"name":"bash","description":"Run commands"}]"#;
+        let tool_defs = r#"[{"name":"open","description":"Open file viewports"},{"name":"create_file","description":"Create files"},{"name":"search_replace","description":"Edit files"},{"name":"bash","description":"Run commands"}]"#;
 
         let analysis = analyze_context(Some(sys_prompt), Some(tool_defs), &messages);
 
@@ -302,10 +317,10 @@ fn main() {
         // Build messages with large tool results
         let mut messages: Vec<Message> = Vec::new();
         for i in 0..20 {
-            messages.push(Message::user(format!("read_file {}", i)));
+            messages.push(Message::user(format!("open {}", i)));
             messages.push(Message::tool_result(
                 format!("t{}", i),
-                cersei::tools::tool_names::READ,
+                cersei::tools::tool_names::OPEN,
                 format!("Content of file {} ", i).repeat(500), // ~10KB per result
                 false,
             ));

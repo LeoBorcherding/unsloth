@@ -221,11 +221,11 @@ impl ScriptedTurn {
         }))
     }
 
-    /// Build a turn that emits a `read_file` tool call.
+    /// Build a turn that emits an `open` tool call.
     #[must_use]
     pub fn read(path: impl Into<String>) -> ScriptedTurnBuilder {
         Self::tool_use(
-            cersei_tools::tool_names::READ,
+            cersei_tools::tool_names::OPEN,
             serde_json::json!({ "file_path": path.into() }),
         )
     }

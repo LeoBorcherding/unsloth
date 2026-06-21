@@ -260,7 +260,7 @@ fn compact_source_dedupe(
 
 fn source_dedupe_replacement(source: &SourceRange) -> String {
     format!(
-        "source result deduped: {}.\nCovered by a later source result in this conversation.\nRecovery: use the later source result, or read this exact path/range if needed.",
+        "source result deduped: {}.\nCovered by a later source result in this conversation.\nRecovery: use the later source result, or open this exact path/range if needed.",
         source.read_hint()
     )
 }
@@ -403,7 +403,7 @@ mod tests {
         for i in 0..5 {
             messages.push(Message::tool_result(
                 format!("old_{i}"),
-                "Read",
+                cersei_tools::tool_names::OPEN,
                 "old result ".repeat(150),
                 false,
             ));
@@ -412,7 +412,7 @@ mod tests {
         let tool_calls = (0..10)
             .map(|i| ContentBlock::ToolCall {
                 id: format!("new_{i}"),
-                name: "Read".to_string(),
+                name: cersei_tools::tool_names::OPEN.to_string(),
                 arguments: json!({ "file_path": format!("src/{i}.rs") }),
                 provider_data: serde_json::Value::Null,
             })
@@ -421,7 +421,7 @@ mod tests {
         for i in 0..10 {
             messages.push(Message::tool_result(
                 format!("new_{i}"),
-                "Read",
+                cersei_tools::tool_names::OPEN,
                 "new result ".repeat(150),
                 false,
             ));
@@ -450,14 +450,14 @@ mod tests {
             Message::user("duplicate source reads"),
             Message::tool_result_with_details(
                 "old_read",
-                cersei_tools::tool_names::READ,
+                cersei_tools::tool_names::OPEN,
                 ToolResultContent::Text("old source line\n".repeat(200)),
                 false,
                 file_read_details("crates/read.rs", 10, 20),
             ),
             Message::tool_result_with_details(
                 "later_read",
-                cersei_tools::tool_names::READ,
+                cersei_tools::tool_names::OPEN,
                 ToolResultContent::Text("later source line\n".repeat(200)),
                 false,
                 file_read_details("crates/read.rs", 10, 20),
@@ -486,14 +486,14 @@ mod tests {
             Message::user("overlapping source reads"),
             Message::tool_result_with_details(
                 "old_read",
-                cersei_tools::tool_names::READ,
+                cersei_tools::tool_names::OPEN,
                 ToolResultContent::Text("old overlapping source line\n".repeat(200)),
                 false,
                 file_read_details("crates/read.rs", 10, 20),
             ),
             Message::tool_result_with_details(
                 "later_read",
-                cersei_tools::tool_names::READ,
+                cersei_tools::tool_names::OPEN,
                 ToolResultContent::Text("new overlapping source line\n".repeat(200)),
                 false,
                 file_read_details("crates/read.rs", 12, 20),
@@ -523,14 +523,14 @@ mod tests {
             Message::user("distinct source reads"),
             Message::tool_result_with_details(
                 "old_read",
-                cersei_tools::tool_names::READ,
+                cersei_tools::tool_names::OPEN,
                 ToolResultContent::Text(original_old.clone()),
                 false,
                 file_read_details("crates/read.rs", 10, 20),
             ),
             Message::tool_result_with_details(
                 "later_read",
-                cersei_tools::tool_names::READ,
+                cersei_tools::tool_names::OPEN,
                 ToolResultContent::Text("new narrow source line\n".repeat(200)),
                 false,
                 file_read_details("crates/read.rs", 18, 22),
@@ -555,7 +555,7 @@ mod tests {
             "Grep: pattern=\"provider\"; 30 total matches; showing 10.\n{}\n{}",
             (1..=10)
                 .map(|i| format!(
-                    "{i}. Provider{i} crates/provider/{i}.rs:{i}; read: crates/provider/{i}.rs:{i}"
+                    "{i}. Provider{i} crates/provider/{i}.rs:{i}; open: crates/provider/{i}.rs:{i}"
                 ))
                 .collect::<Vec<_>>()
                 .join("\n"),
@@ -595,7 +595,7 @@ mod tests {
         .write_to_details(&mut read_details);
         messages.push(Message::tool_result_with_details(
             "old_read",
-            "Read",
+            cersei_tools::tool_names::OPEN,
             ToolResultContent::Text("old result ".repeat(400)),
             false,
             read_details,
@@ -612,14 +612,14 @@ mod tests {
             search_result_text.contains(&format!("{} compacted", cersei_tools::tool_names::GREP))
         );
         assert!(search_result_text.contains("pattern=\"provider\""));
-        assert!(search_result_text.contains("read: crates/provider/1.rs:1"));
+        assert!(search_result_text.contains("open: crates/provider/1.rs:1"));
         assert!(search_result_text.contains("Recovery: narrow the request"));
         assert!(!search_result_text.contains("[truncated"));
 
         let read = find_tool_result(&messages, "old_read");
         let read_text = tool_result_content_text(&read.content);
         assert!(read_text.contains("File content compacted: crates/read.rs:10-20"));
-        assert!(read_text.contains("Recovery: request this file path/range"));
+        assert!(read_text.contains("Recovery: call open for this file path/range"));
         assert!(
             compactions
                 .iter()
@@ -669,7 +669,7 @@ mod tests {
         let original_read = "exact source line\n".repeat(200);
         messages.push(Message::tool_result_with_details(
             "recent_read",
-            "Read",
+            cersei_tools::tool_names::OPEN,
             ToolResultContent::Text(original_read.clone()),
             false,
             read_details,

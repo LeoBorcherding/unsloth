@@ -146,7 +146,7 @@ async fn run() {
         // Read it back
         let read_tool = tools
             .iter()
-            .find(|t| t.name() == cersei::tools::tool_names::READ)
+            .find(|t| t.name() == cersei::tools::tool_names::OPEN)
             .unwrap();
         let r = read_tool
             .execute(
@@ -157,7 +157,7 @@ async fn run() {
             )
             .await;
         check!(
-            "read_file returns content",
+            "open returns content",
             r.content.contains("Hello, Phase 2!")
         );
 
@@ -503,7 +503,7 @@ async fn run() {
             .await;
         check!(
             "ToolSearch finds file tools",
-            r.content.contains(cersei::tools::tool_names::READ)
+            r.content.contains(cersei::tools::tool_names::OPEN)
                 && r.content.contains(cersei::tools::tool_names::WRITE)
         );
 
@@ -537,7 +537,7 @@ async fn run() {
         let tools = cersei::tools::filesystem();
         let read = tools
             .iter()
-            .find(|t| t.name() == cersei::tools::tool_names::READ)
+            .find(|t| t.name() == cersei::tools::tool_names::OPEN)
             .unwrap();
 
         // Create test file
@@ -555,7 +555,7 @@ async fn run() {
         }
         let avg_us = start.elapsed().as_micros() / u128::from(iters);
         check!(
-            &format!("read_file avg {avg_us}μs (< 500μs target)"),
+            &format!("open avg {avg_us}μs (< 500μs target)"),
             avg_us < 500
         );
 

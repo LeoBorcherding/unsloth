@@ -92,11 +92,11 @@ fn main() {
         let debug = find_bundled_skill("debug").unwrap();
         check!("debug has allowed_tools", debug.allowed_tools.is_some());
         check!(
-            "debug allows read_file",
+            "debug allows open",
             debug
                 .allowed_tools
                 .unwrap()
-                .contains(&cersei::tools::tool_names::READ)
+                .contains(&cersei::tools::tool_names::OPEN)
         );
 
         let simplify = find_bundled_skill("simplify").unwrap();
@@ -136,7 +136,7 @@ fn main() {
 ---
 description: Deploy the application
 argument-hint: <environment>
-allowed-tools: bash, read_file
+allowed-tools: bash, open
 ---
 
 Deploy $ARGUMENTS to the target environment.

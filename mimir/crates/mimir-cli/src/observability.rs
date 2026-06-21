@@ -216,12 +216,12 @@ mod tests {
             50_000,
             "off",
             &[
-                cersei::tools::tool_names::READ.to_string(),
+                cersei::tools::tool_names::OPEN.to_string(),
                 cersei::tools::tool_names::GREP.to_string(),
                 cersei::tools::tool_names::BASH.to_string(),
                 cersei::tools::tool_names::POWERSHELL.to_string(),
             ],
-            &[cersei::tools::tool_names::READ.to_string()],
+            &[cersei::tools::tool_names::OPEN.to_string()],
         );
         record_read_tool_fixture(recorder);
         record_grep_tool_fixture(recorder);
@@ -254,7 +254,7 @@ mod tests {
                 tool_result_budget: 50_000,
                 compression_level: "off".to_string(),
                 tool_results_by_tool: vec![ToolResultStats {
-                    tool_name: "Read".to_string(),
+                    tool_name: cersei::tools::tool_names::OPEN.to_string(),
                     count: 1,
                     chars: 32,
                 }],
@@ -264,7 +264,7 @@ mod tests {
 
     fn record_read_tool_fixture(recorder: &AgentTraceRecorder) {
         recorder.record(&SessionEvent::Tool(cersei::events::ToolEvent::Started {
-            name: "Read".to_string(),
+            name: cersei::tools::tool_names::OPEN.to_string(),
             id: "tool-1".to_string(),
             input: json!({ "file_path": "src/lib.rs" }),
             presentation: cersei::tools::ToolPresentation::new(
@@ -272,7 +272,7 @@ mod tests {
             ),
         }));
         recorder.record(&SessionEvent::Tool(cersei::events::ToolEvent::Finished {
-            name: "Read".to_string(),
+            name: cersei::tools::tool_names::OPEN.to_string(),
             id: "tool-1".to_string(),
             result: "hello".to_string(),
             is_error: false,
@@ -352,7 +352,7 @@ mod tests {
                 .as_array()
                 .expect("available tools should be an array")
                 .iter()
-                .any(|tool| tool == cersei::tools::tool_names::READ)
+                .any(|tool| tool == cersei::tools::tool_names::OPEN)
         );
         assert!(
             records[1]["payload"]["available_tools"]
@@ -406,7 +406,7 @@ mod tests {
         assert_eq!(records[7]["payload"]["count"], 1);
         assert_eq!(
             records[8]["payload"]["tool_results_by_tool"][0]["tool_name"],
-            "Read"
+            cersei::tools::tool_names::OPEN
         );
     }
 }

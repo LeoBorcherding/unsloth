@@ -82,12 +82,12 @@ impl Tool for ToolSearchTool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::file_read::FileReadTool;
+    use crate::file_read::OpenTool;
     use crate::file_write::FileWriteTool;
 
     #[tokio::test]
     async fn test_search_file() {
-        let tools: Vec<Box<dyn Tool>> = vec![Box::new(FileReadTool), Box::new(FileWriteTool)];
+        let tools: Vec<Box<dyn Tool>> = vec![Box::new(OpenTool), Box::new(FileWriteTool)];
         let search = ToolSearchTool::new(&tools);
         let result = search
             .execute(
@@ -96,13 +96,13 @@ mod tests {
             )
             .await;
         assert!(!result.is_error);
-        assert!(result.content.contains(crate::tool_names::READ));
+        assert!(result.content.contains(crate::tool_names::OPEN));
         assert!(result.content.contains(crate::tool_names::WRITE));
     }
 
     #[tokio::test]
     async fn test_search_no_match() {
-        let tools: Vec<Box<dyn Tool>> = vec![Box::new(FileReadTool)];
+        let tools: Vec<Box<dyn Tool>> = vec![Box::new(OpenTool)];
         let search = ToolSearchTool::new(&tools);
         let result = search
             .execute(

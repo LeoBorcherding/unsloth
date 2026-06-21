@@ -45,12 +45,18 @@ use permissions::PermissionTarget;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 pub use tool_presentation::{
     ToolDisplayKind, ToolDisplayLabels, ToolPresentation, ToolPreviewPolicy, ToolResultState,
 };
+
+/// Number of lines returned by the default file viewport.
+pub const FILE_VIEWPORT_LINES: usize = 100;
+/// Number of lines moved by viewport scroll tools.
+pub const FILE_SCROLL_LINES: usize = 300;
 
 // ─── Model-facing tool contracts ────────────────────────────────────────────
 
@@ -73,27 +79,120 @@ impl ToolContract {
     pub fn to_definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: self.name.clone(),
-            description: self.model_description(),
+            description: self.render_model_documentation(false),
             input_schema: self.schema.clone(),
         }
     }
 
-    fn model_description(&self) -> String {
-        let mut parts = vec![self.summary.clone()];
-        if self.usage.trim() != self.summary.trim() {
-            parts.push(self.usage.clone());
+    /// Renders compact model-facing documentation for this tool.
+    #[must_use]
+    pub fn render_documentation(&self) -> String {
+        self.render_model_documentation(true)
+    }
+
+    fn render_model_documentation(&self, include_heading: bool) -> String {
+        let mut text = String::new();
+        if include_heading {
+            let _ = writeln!(text, "### {}", self.name);
+        }
+        let _ = writeln!(text, "Signature: `{}`", self.signature());
+        text.push_str("Arguments:\n");
+        text.push_str(&self.arguments_documentation());
+        text.push_str("\nDescription:\n");
+        text.push_str(self.summary.trim());
+        if self.usage.trim() != self.summary.trim() && !self.usage.trim().is_empty() {
+            text.push('\n');
+            text.push_str(self.usage.trim());
         }
         if !self.examples.is_empty() {
-            parts.push(format!("Examples:\n{}", self.examples.join("\n")));
+            text.push_str("\n\nExamples:\n");
+            for example in &self.examples {
+                let _ = writeln!(text, "- `{example}`");
+            }
         }
         if !self.recovery.trim().is_empty() {
-            parts.push(format!("Recovery: {}", self.recovery));
+            let _ = write!(text, "\nRecovery: {}", self.recovery.trim());
         }
-        parts
-            .into_iter()
-            .filter(|part| !part.trim().is_empty())
+        text.trim().to_string()
+    }
+
+    fn signature(&self) -> String {
+        let Some(properties) = self.schema.get("properties").and_then(Value::as_object) else {
+            return format!("{}()", self.name);
+        };
+        let required = required_schema_fields(&self.schema);
+        let args = properties
+            .iter()
+            .map(|(name, schema)| {
+                let optional_marker = if required.iter().any(|field| field == name) {
+                    ""
+                } else {
+                    "?"
+                };
+                format!("{name}{optional_marker}: {}", schema_type_name(schema))
+            })
             .collect::<Vec<_>>()
-            .join("\n\n")
+            .join(", ");
+        format!("{}({args})", self.name)
+    }
+
+    fn arguments_documentation(&self) -> String {
+        let Some(properties) = self.schema.get("properties").and_then(Value::as_object) else {
+            return "- none\n".to_string();
+        };
+        if properties.is_empty() {
+            return "- none\n".to_string();
+        }
+
+        let required = required_schema_fields(&self.schema);
+        let mut text = String::new();
+        for (name, schema) in properties {
+            let presence = if required.iter().any(|field| field == name) {
+                "required"
+            } else {
+                "optional"
+            };
+            let description = schema
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("No description provided.");
+            let _ = writeln!(
+                text,
+                "- `{name}` ({}, {presence}): {description}",
+                schema_type_name(schema)
+            );
+        }
+        text
+    }
+}
+
+fn required_schema_fields(schema: &Value) -> Vec<&str> {
+    schema
+        .get("required")
+        .and_then(Value::as_array)
+        .map(|fields| fields.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default()
+}
+
+fn schema_type_name(schema: &Value) -> String {
+    if let Some(values) = schema.get("enum").and_then(Value::as_array) {
+        let rendered = values
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|value| format!("\"{value}\""))
+            .collect::<Vec<_>>();
+        if !rendered.is_empty() {
+            return rendered.join(" | ");
+        }
+    }
+    match schema.get("type") {
+        Some(Value::String(kind)) => kind.clone(),
+        Some(Value::Array(kinds)) => kinds
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(" | "),
+        _ => "value".to_string(),
     }
 }
 
@@ -288,13 +387,13 @@ impl RetrievalAnchor {
             parts.push(label.to_string());
         }
         if let Some(read_path) = self.read_hint() {
-            parts.push(format!("read: {read_path}"));
+            parts.push(format!("open: {read_path}"));
         }
 
         (!parts.is_empty()).then(|| parts.join("; "))
     }
 
-    /// Returns the `read_file` hint for this anchor.
+    /// Returns the file-open hint for this anchor.
     #[must_use]
     pub fn read_hint(&self) -> Option<String> {
         let path = self.read_path.as_deref().filter(|path| !path.is_empty())?;
@@ -539,7 +638,7 @@ fn compact_file_read(path: &str, start_line: Option<u64>, end_line: Option<u64>)
     .read_hint()
     .unwrap_or_else(|| path.to_string());
     format!(
-        "File content compacted: {anchor}.\nRecovery: request this file path/range again if the contents are needed."
+        "File content compacted: {anchor}.\nRecovery: call open for this file path/range again if the contents are needed."
     )
 }
 
@@ -602,7 +701,7 @@ fn compact_retrieval(tool_name: &str, profile: &RetrievalProfile, max_anchors: u
 
     let retry = format!("rerun {tool_name} with a narrower query");
     lines.push(format!(
-        "Recovery: narrow the request with the shown path/scope, read the referenced path/range, or {retry}."
+        "Recovery: narrow the request with the shown path/scope, open the referenced path/range, or {retry}."
     ));
     lines.join("\n")
 }
@@ -799,7 +898,10 @@ pub struct ToolContext {
 
 /// Built-in tool names used in policy and delegation filters.
 pub mod tool_names {
-    pub const READ: &str = "read_file";
+    pub const OPEN: &str = "open";
+    pub const OPEN_ENTIRE_FILE: &str = "open_entire_file";
+    pub const SCROLL_DOWN: &str = "scroll_down";
+    pub const SCROLL_UP: &str = "scroll_up";
     pub const WRITE: &str = "create_file";
     pub const EDIT: &str = "search_replace";
     pub const APPLY_PATCH: &str = "apply_patch";
@@ -865,6 +967,14 @@ pub struct ShellState {
     pub env_vars: HashMap<String, String>,
 }
 
+/// Current file viewport for a session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileViewport {
+    pub path: String,
+    pub start_line: usize,
+    pub total_lines: usize,
+}
+
 /// Owned state shared by tools in one agent runtime.
 #[derive(Clone, Default)]
 pub struct ToolRuntimeState {
@@ -877,6 +987,7 @@ pub struct ToolRuntimeState {
     snapshots:
         Arc<dashmap::DashMap<String, Arc<parking_lot::Mutex<file_snapshot::SnapshotManager>>>>,
     ask_user_requests: Arc<dashmap::DashMap<String, Arc<AskUserPending>>>,
+    file_viewports: Arc<dashmap::DashMap<String, FileViewport>>,
 }
 
 /// Background process started by an agent shell tool.
@@ -978,6 +1089,19 @@ impl ToolRuntimeState {
     /// Clears the status snapshot for a session.
     pub fn clear_status_update(&self, session_id: &str) {
         self.planning.status_updates.remove(session_id);
+    }
+
+    /// Replaces the current file viewport for a session.
+    pub fn set_file_viewport(&self, session_id: &str, viewport: FileViewport) {
+        self.file_viewports.insert(session_id.to_string(), viewport);
+    }
+
+    /// Returns the current file viewport for a session.
+    #[must_use]
+    pub fn file_viewport(&self, session_id: &str) -> Option<FileViewport> {
+        self.file_viewports
+            .get(session_id)
+            .map(|viewport| viewport.clone())
     }
 
     /// Adds an inbox message for a session.
@@ -1169,13 +1293,16 @@ pub fn coding() -> Vec<Box<dyn Tool>> {
         .collect()
 }
 
-/// File system tools: `read_file`, `create_file`, `search_replace`,
-/// `apply_patch`, `search_paths_by_glob`, `search_contents_by_grep`,
-/// `search_code`, `edit_notebook`.
+/// File system tools: `open`, `open_entire_file`, `scroll_down`, `scroll_up`,
+/// `create_file`, `search_replace`, `apply_patch`, `search_paths_by_glob`,
+/// `search_contents_by_grep`, `search_code`, `edit_notebook`.
 #[must_use]
 pub fn filesystem() -> Vec<Box<dyn Tool>> {
     vec![
-        Box::new(file_read::FileReadTool),
+        Box::new(file_read::OpenTool),
+        Box::new(file_read::OpenEntireFileTool),
+        Box::new(file_read::ScrollDownTool),
+        Box::new(file_read::ScrollUpTool),
         Box::new(file_write::FileWriteTool),
         Box::new(file_edit::FileEditTool),
         Box::new(apply_patch::ApplyPatchTool),

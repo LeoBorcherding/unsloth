@@ -4,7 +4,7 @@
 //! operations and compares against `claude` CLI when available.
 //!
 //! Tests:
-//! 1. read_file                — read a file
+//! 1. open                     — open a file viewport
 //! 2. create_file              — write a temp file
 //! 3. search_replace           — string replacement in a file
 //! 4. search_paths_by_glob     — find *.rs files
@@ -126,10 +126,10 @@ async fn main() -> anyhow::Result<()> {
 
     let mut results: Vec<BenchResult> = Vec::new();
 
-    // ── 1. read_file ─────────────────────────────────────────────────────
+    // ── 1. open ──────────────────────────────────────────────────────────
     let r = bench_tool(
-        "read_file",
-        find_tool(cersei::tools::tool_names::READ),
+        "open",
+        find_tool(cersei::tools::tool_names::OPEN),
         serde_json::json!({ "file_path": test_file.display().to_string() }),
         &ctx,
         ITERATIONS,
@@ -309,9 +309,9 @@ async fn main() -> anyhow::Result<()> {
                 r.print();
 
                 // Compare Cersei tool dispatch vs External CLI startup
-                let cersei_avg = results[0].avg(); // read_file
+                let cersei_avg = results[0].avg(); // open
                 let cli_avg = r.avg();
-                println!("\n  \x1b[36mCersei read_file vs Claude startup:\x1b[0m");
+                println!("\n  \x1b[36mCersei open vs Claude startup:\x1b[0m");
                 println!("    Cersei:  {:.3}ms", cersei_avg.as_secs_f64() * 1000.0);
                 println!("    Claude:  {:.3}ms", cli_avg.as_secs_f64() * 1000.0);
                 if cli_avg > cersei_avg && cersei_avg.as_nanos() > 0 {
@@ -344,7 +344,7 @@ async fn main() -> anyhow::Result<()> {
         let std_write = start.elapsed() / iters;
 
         println!(
-            "  std::fs::read  {:.3}ms  vs  Cersei read_file  {:.3}ms  (overhead: {:.3}ms)",
+            "  std::fs::read  {:.3}ms  vs  Cersei open  {:.3}ms  (overhead: {:.3}ms)",
             std_read.as_secs_f64() * 1000.0,
             results[0].avg().as_secs_f64() * 1000.0,
             results[0].avg().saturating_sub(std_read).as_secs_f64() * 1000.0,

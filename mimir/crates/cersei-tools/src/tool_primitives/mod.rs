@@ -1,6 +1,6 @@
 //! Tool primitives — low-level building blocks for agent tools.
 //!
-//! These are the foundational async functions that the 34 built-in tools
+//! These are the foundational async functions that the built-in tools
 //! are built on. Use them directly to build custom tools with fine-grained control.
 //!
 //! ```rust,ignore

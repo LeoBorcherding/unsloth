@@ -131,7 +131,7 @@ impl Tool for BashTool {
                 r#"{"command":"pwd"}"#,
                 r#"{"command":"cargo test -p cersei-tools bash::tests","timeout_seconds":120}"#,
             ],
-            "If denied for file reads, writes, or discovery, use the designated read/edit/search tool. For long-running services, set background=true instead of shell background syntax; tracked processes are listed in Terminal status and cleaned up at session end.",
+            "If denied for file viewing, writes, or discovery, use open, edit, or search tools. For long-running services, set background=true instead of shell background syntax; tracked processes are listed in Terminal status and cleaned up at session end.",
         )
     }
 
@@ -311,8 +311,7 @@ fn dedicated_tool_denial(command: &str) -> Option<String> {
     for invocation in &analysis.invocations {
         if reads_file(invocation) {
             return Some(
-                "bash is not for reading files. Use read_file with an exact path instead."
-                    .to_string(),
+                "bash is not for reading files. Use open with an exact path instead.".to_string(),
             );
         }
         if should_use_discovery_tool(invocation) {

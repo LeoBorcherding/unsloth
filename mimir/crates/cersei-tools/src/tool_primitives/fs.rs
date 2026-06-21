@@ -86,7 +86,7 @@ pub async fn read_file(
     let end = if limit == 0 {
         total_lines
     } else {
-        (offset + limit).min(total_lines)
+        offset.saturating_add(limit).min(total_lines)
     };
 
     let selected = &all_lines[offset.min(total_lines)..end];

@@ -39,7 +39,7 @@ pub const BUNDLED_SKILLS: &[BundledSkill] = &[
         argument_hint: Some("<what to remember>"),
         prompt_template: "Save the following to memory: $ARGUMENTS",
         allowed_tools: Some(&[
-            "read_file",
+            "open",
             "create_file",
             "search_replace",
             "search_paths_by_glob",
@@ -57,11 +57,7 @@ pub const BUNDLED_SKILLS: &[BundledSkill] = &[
             2. Identify the root cause\n\
             3. Suggest a fix with code changes\n\
             4. Explain why it was broken",
-        allowed_tools: Some(&[
-            "read_file",
-            "search_contents_by_grep",
-            "search_paths_by_glob",
-        ]),
+        allowed_tools: Some(&["open", "search_contents_by_grep", "search_paths_by_glob"]),
         user_invocable: true,
     },
     BundledSkill {

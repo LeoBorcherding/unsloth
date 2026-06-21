@@ -34,7 +34,7 @@ fn cap_profiled_text(
     let total_lines = lines.len();
 
     if total_lines > MAX_HEAD_LINES + MAX_TAIL_LINES + 5 {
-        match structured_cap_choice(tool_name, profile, content, false) {
+        match structured_cap_choice(tool_name, profile, content, is_full_file_read(profile)) {
             StructuredCapChoice::Compact(compacted) => {
                 return pre_context_compacted(
                     tool_call_id,
@@ -86,6 +86,16 @@ fn cap_profiled_text(
     }
 
     CompactedToolText::unchanged(content)
+}
+
+fn is_full_file_read(profile: &ToolOutputProfile) -> bool {
+    matches!(
+        profile,
+        ToolOutputProfile::FileRead {
+            requested_limit: Some(0),
+            ..
+        }
+    )
 }
 
 enum StructuredCapChoice {
@@ -191,7 +201,12 @@ mod tests {
     fn cap_tool_result_truncates_utf8_on_char_boundaries() {
         let content = "é".repeat(12_000);
 
-        let capped = cap_profiled_text("tool-1", "Read", &ToolOutputProfile::Generic, &content);
+        let capped = cap_profiled_text(
+            "tool-1",
+            cersei_tools::tool_names::OPEN,
+            &ToolOutputProfile::Generic,
+            &content,
+        );
 
         assert!(capped.content.contains("chars omitted"));
         assert!(capped.content.is_char_boundary(capped.content.len()));
@@ -205,6 +220,44 @@ mod tests {
                 .as_ref()
                 .and_then(|event| event.tool_call_id.as_deref()),
             Some("tool-1")
+        );
+    }
+
+    #[test]
+    fn cap_tool_result_uses_structured_profile_for_full_file_reads() {
+        let content = (1..=300)
+            .map(|line| format!("{line}  line {line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let profile = ToolOutputProfile::FileRead {
+            path: "src/lib.rs".to_string(),
+            start_line: Some(1),
+            end_line: Some(300),
+            total_lines: Some(300),
+            lines_returned: Some(300),
+            requested_offset: Some(0),
+            requested_limit: Some(0),
+        };
+
+        let capped = cap_profiled_text(
+            "tool-1",
+            cersei_tools::tool_names::OPEN_ENTIRE_FILE,
+            &profile,
+            &content,
+        );
+
+        assert!(
+            capped
+                .content
+                .contains("File content compacted: src/lib.rs:1-300")
+        );
+        assert!(!capped.content.contains("lines omitted"));
+        assert_eq!(
+            capped
+                .compaction
+                .as_ref()
+                .map(|event| event.strategy.as_str()),
+            Some("structured-cap-profile")
         );
     }
 }

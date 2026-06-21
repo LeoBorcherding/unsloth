@@ -28,10 +28,10 @@ pub(super) fn read_before_edit_preflight(
 
     let resolved_path = cersei_tools::permissions::resolve_path(path, working_dir);
     resolved_path.exists().then(|| {
-        ToolResult::error(format!("read_file {path} before editing it."))
+        ToolResult::error(format!("open {path} before editing it."))
             .with_retry_policy(ToolRetryPolicy::ContractRejected)
             .with_model_guidance(format!(
-                "Call read_file on `{path}` before retrying search_replace. Do not retry the same search_replace call unchanged."
+                "Call open on `{path}` before retrying search_replace. Do not retry the same search_replace call unchanged."
             ))
             .with_presentation(
                 ToolPresentation::new(ToolDisplayKind::FileChange)
@@ -51,7 +51,7 @@ pub(super) fn record_read_before_edit_observation(
         return;
     }
 
-    if tool_name.eq_ignore_ascii_case(cersei_tools::tool_names::READ)
+    if is_file_open_tool(tool_name)
         && let Some(path) = tool_input
             .get("file_path")
             .and_then(serde_json::Value::as_str)
@@ -60,6 +60,11 @@ pub(super) fn record_read_before_edit_observation(
             .files_read
             .insert(tool_path_key(path, &state.tool_ctx.working_dir));
     }
+}
+
+fn is_file_open_tool(tool_name: &str) -> bool {
+    tool_name.eq_ignore_ascii_case(cersei_tools::tool_names::OPEN)
+        || tool_name.eq_ignore_ascii_case(cersei_tools::tool_names::OPEN_ENTIRE_FILE)
 }
 
 pub(super) fn annotate_tool_error_counts(
