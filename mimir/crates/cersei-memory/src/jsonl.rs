@@ -1,22 +1,23 @@
 //! JSONL memory backend.
 
 use crate::session_tree::{
-    SessionHeader, SessionMessageEntry, SessionTranscript, TREE_SESSION_VERSION, parse_tree,
+    ProjectedMessage, SessionCompaction, SessionEntry, SessionHeader, SessionTranscript,
+    TREE_SESSION_VERSION, parse_tree,
 };
 use crate::{Memory, is_valid_session_id};
 use async_trait::async_trait;
 use cersei_types::{CerseiError, MemoryEntry, Message, Result, Role, SessionInfo};
 use parking_lot::Mutex;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::AsyncWriteExt;
 
 /// File-based memory backend using tree-shaped JSONL.
 ///
 /// Each session is stored as a `.jsonl` file with a session header followed by
-/// append-only message entries linked through `parentId`.
+/// append-only typed entries linked through `parentId`.
 pub struct JsonlMemory {
     dir: PathBuf,
     cwd: String,
@@ -77,6 +78,7 @@ impl JsonlMemory {
 
         let content = tokio::fs::read_to_string(&path).await?;
         let mut transcript = parse_tree(&content)?;
+        validate_header_session_id(&transcript, session_id)?;
         transcript.path = Some(path);
         Ok(transcript)
     }
@@ -87,30 +89,14 @@ impl JsonlMemory {
             return Ok(AppendState::default());
         }
 
-        let file = tokio::fs::File::open(path).await?;
-        let mut lines = BufReader::new(file).lines();
-        let mut state = AppendState::default();
-
-        while let Some(line) = lines.next_line().await? {
-            if line.trim().is_empty() {
-                continue;
-            }
-
-            let value: serde_json::Value = serde_json::from_str(&line)?;
-            match value.get("type").and_then(serde_json::Value::as_str) {
-                Some("session") => {
-                    state.header_present = true;
-                }
-                Some("message") => {
-                    let entry: MessageEntryMeta = serde_json::from_value(value)?;
-                    state.message_count = state.message_count.saturating_add(1);
-                    state.leaf_id = non_empty_id(entry.id);
-                }
-                _ => {}
-            }
-        }
-
-        Ok(state)
+        let content = tokio::fs::read_to_string(path).await?;
+        let transcript = parse_tree(&content)?;
+        validate_header_session_id(&transcript, session_id)?;
+        Ok(AppendState {
+            header_present: transcript.header.is_some(),
+            entry_count: transcript.entries.len(),
+            leaf_id: transcript.default_leaf_id(),
+        })
     }
 
     /// Loads the full tree-shaped transcript for a session.
@@ -134,16 +120,11 @@ impl JsonlMemory {
             .and_then(|session| session.active_leaf_id.clone())
             .or_else(|| loaded.default_leaf_id());
         let path = loaded.active_path_entries(active_leaf_id.as_deref())?;
-        let messages = path
-            .iter()
-            .map(|entry| entry.message.clone())
-            .collect::<Vec<_>>();
+        let messages = loaded.active_model_messages(active_leaf_id.as_deref())?;
         self.persisted.lock().insert(
             session_id.to_string(),
             PersistedSession {
-                file_message_count: loaded.messages.len(),
-                active_path_len: messages.len(),
-                active_leaf_id: path.last().map(|entry| entry.id.clone()),
+                active_leaf_id: path.last().map(|entry| entry.id().to_string()),
             },
         );
         Ok(messages)
@@ -173,15 +154,10 @@ impl JsonlMemory {
     pub async fn set_active_leaf(&self, session_id: &str, leaf_id: Option<&str>) -> Result<()> {
         let loaded = self.load_tree(session_id).await?;
         let active_path = loaded.active_path_entries(leaf_id)?;
-        let active_leaf_id = active_path.last().map(|entry| entry.id.clone());
-        self.persisted.lock().insert(
-            session_id.to_string(),
-            PersistedSession {
-                file_message_count: loaded.messages.len(),
-                active_path_len: active_path.len(),
-                active_leaf_id,
-            },
-        );
+        let active_leaf_id = active_path.last().map(|entry| entry.id().to_string());
+        self.persisted
+            .lock()
+            .insert(session_id.to_string(), PersistedSession { active_leaf_id });
         Ok(())
     }
 
@@ -212,24 +188,17 @@ impl JsonlMemory {
 
         let loaded = self.load_tree(source_session_id).await?;
         let active_path = loaded.active_path_entries(leaf_id)?;
-        let active_path_len = active_path.len();
+        let active_leaf_id = active_path.last().map(|entry| entry.id().to_string());
         self.ensure_header(target_session_id, false).await?;
 
-        let mut parent_id = None;
-        for entry in active_path {
-            parent_id = Some(
-                self.append_stored_message(target_session_id, entry.message.clone(), parent_id)
-                    .await?,
-            );
+        for entry in &active_path {
+            let entry = (*entry).clone();
+            self.append_entry(target_session_id, &entry).await?;
         }
 
         self.persisted.lock().insert(
             target_session_id.to_string(),
-            PersistedSession {
-                file_message_count: active_path_len,
-                active_path_len,
-                active_leaf_id: parent_id,
-            },
+            PersistedSession { active_leaf_id },
         );
         Ok(())
     }
@@ -273,13 +242,19 @@ impl JsonlMemory {
         parent_id: Option<String>,
     ) -> Result<String> {
         let id = uuid::Uuid::new_v4().to_string();
-        let entry = SessionMessageEntry {
-            entry_type: "message".to_string(),
-            id: id.clone(),
-            parent_id,
-            timestamp: timestamp(),
-            message,
-        };
+        let entry = SessionEntry::new_message(id.clone(), parent_id, timestamp(), message);
+        self.append_entry(session_id, &entry).await?;
+        Ok(id)
+    }
+
+    async fn append_stored_compaction(
+        &self,
+        session_id: &str,
+        compaction: SessionCompaction,
+        parent_id: Option<String>,
+    ) -> Result<String> {
+        let id = uuid::Uuid::new_v4().to_string();
+        let entry = SessionEntry::new_compaction(id.clone(), parent_id, timestamp(), compaction);
         self.append_entry(session_id, &entry).await?;
         Ok(id)
     }
@@ -307,15 +282,11 @@ impl JsonlMemory {
                     .and_then(|session| session.active_leaf_id.clone())
             })
             .or(state.leaf_id);
-        let active_path_len = match parent_id.as_deref() {
-            Some(parent) => self
-                .load_tree(session_id)
+        if let Some(parent) = parent_id.as_deref() {
+            self.load_tree(session_id)
                 .await?
-                .active_path_entries(Some(parent))?
-                .len()
-                .saturating_add(1),
-            None => 1,
-        };
+                .active_path_entries(Some(parent))?;
+        }
         self.ensure_header(session_id, state.header_present).await?;
         let id = self
             .append_stored_message(session_id, message, parent_id)
@@ -323,8 +294,47 @@ impl JsonlMemory {
         self.persisted.lock().insert(
             session_id.to_string(),
             PersistedSession {
-                file_message_count: state.message_count.saturating_add(1),
-                active_path_len,
+                active_leaf_id: Some(id.clone()),
+            },
+        );
+
+        Ok(id)
+    }
+
+    /// Append one compaction entry to a session transcript and return its entry id.
+    ///
+    /// # Errors
+    /// Returns an error if the transcript cannot be read, validated, or written.
+    pub async fn append_compaction(
+        &self,
+        session_id: &str,
+        compaction: SessionCompaction,
+        parent_id: Option<&str>,
+    ) -> Result<String> {
+        let state = self.load_append_state(session_id).await?;
+        let parent_id = parent_id
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(ToString::to_string)
+            .or_else(|| {
+                self.persisted
+                    .lock()
+                    .get(session_id)
+                    .and_then(|session| session.active_leaf_id.clone())
+            })
+            .or(state.leaf_id);
+
+        let loaded = self.load_tree(session_id).await?;
+        loaded
+            .validate_compaction_boundary(parent_id.as_deref(), &compaction.first_kept_entry_id)?;
+
+        self.ensure_header(session_id, state.header_present).await?;
+        let id = self
+            .append_stored_compaction(session_id, compaction, parent_id)
+            .await?;
+        self.persisted.lock().insert(
+            session_id.to_string(),
+            PersistedSession {
                 active_leaf_id: Some(id.clone()),
             },
         );
@@ -337,20 +347,15 @@ impl JsonlMemory {
 impl Memory for JsonlMemory {
     async fn store(&self, session_id: &str, messages: &[Message]) -> Result<()> {
         if messages.is_empty() {
+            if tokio::fs::try_exists(self.checked_session_path(session_id)?).await? {
+                self.load_tree(session_id).await?;
+            }
             return Ok(());
         }
 
         let state = self.load_append_state(session_id).await?;
         let persisted = self.persisted.lock().get(session_id).cloned();
-        let cached_append = persisted.clone().filter(|persisted| {
-            persisted.file_message_count == state.message_count
-                && persisted.active_path_len <= messages.len()
-                && persisted.active_leaf_id.is_some()
-        });
-        let (common_len, mut parent_id) = if let Some(persisted) = cached_append {
-            self.ensure_header(session_id, state.header_present).await?;
-            (persisted.active_path_len, persisted.active_leaf_id)
-        } else if state.message_count == 0 {
+        let (common_len, mut parent_id) = if state.entry_count == 0 {
             self.ensure_header(session_id, state.header_present).await?;
             (0, None)
         } else {
@@ -360,19 +365,24 @@ impl Memory for JsonlMemory {
             let active_leaf_id = persisted
                 .and_then(|session| session.active_leaf_id)
                 .or_else(|| loaded.default_leaf_id());
-            let existing_messages = loaded.active_path_entries(active_leaf_id.as_deref())?;
+            loaded.active_path_entries(active_leaf_id.as_deref())?;
+            let existing_messages = loaded.active_projection(active_leaf_id.as_deref())?;
             let common_len = common_prefix_len(&existing_messages, messages);
-            let parent_id = if common_len == 0 {
-                None
-            } else {
-                existing_messages
-                    .get(common_len - 1)
-                    .map(|entry| entry.id.clone())
-            };
-            (common_len, parent_id)
+            if common_len < existing_messages.len() {
+                return Err(CerseiError::Config(
+                    "Session store cannot rewrite the active projected transcript".to_string(),
+                ));
+            }
+            (common_len, active_leaf_id)
         };
 
         if common_len == messages.len() {
+            self.persisted.lock().insert(
+                session_id.to_string(),
+                PersistedSession {
+                    active_leaf_id: parent_id,
+                },
+            );
             return Ok(());
         }
 
@@ -386,10 +396,6 @@ impl Memory for JsonlMemory {
         self.persisted.lock().insert(
             session_id.to_string(),
             PersistedSession {
-                file_message_count: state
-                    .message_count
-                    .saturating_add(messages.len().saturating_sub(common_len)),
-                active_path_len: messages.len(),
                 active_leaf_id: parent_id.filter(|id| !id.trim().is_empty()),
             },
         );
@@ -399,6 +405,18 @@ impl Memory for JsonlMemory {
 
     async fn load(&self, session_id: &str) -> Result<Vec<Message>> {
         self.load_active_path(session_id).await
+    }
+
+    async fn append_compaction(
+        &self,
+        session_id: &str,
+        compaction: SessionCompaction,
+    ) -> Result<String> {
+        JsonlMemory::append_compaction(self, session_id, compaction, None).await
+    }
+
+    async fn load_transcript(&self, session_id: &str) -> Result<SessionTranscript> {
+        JsonlMemory::load_transcript(self, session_id).await
     }
 
     async fn search(&self, _query: &str, _limit: usize) -> Result<Vec<MemoryEntry>> {
@@ -445,24 +463,17 @@ impl Memory for JsonlMemory {
 
 #[derive(Debug, Clone, Default)]
 struct PersistedSession {
-    file_message_count: usize,
-    active_path_len: usize,
     active_leaf_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
 struct AppendState {
     header_present: bool,
-    message_count: usize,
+    entry_count: usize,
     leaf_id: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
-struct MessageEntryMeta {
-    id: String,
-}
-
-fn common_prefix_len(existing: &[&SessionMessageEntry], messages: &[Message]) -> usize {
+fn common_prefix_len(existing: &[ProjectedMessage], messages: &[Message]) -> usize {
     existing
         .iter()
         .zip(messages.iter())
@@ -472,10 +483,6 @@ fn common_prefix_len(existing: &[&SessionMessageEntry], messages: &[Message]) ->
 
 fn messages_match(left: &Message, right: &Message) -> bool {
     left == right
-}
-
-fn non_empty_id(id: String) -> Option<String> {
-    (!id.trim().is_empty()).then_some(id)
 }
 
 fn timestamp() -> String {
@@ -496,66 +503,40 @@ fn system_time_to_utc(time: std::time::SystemTime) -> Option<chrono::DateTime<ch
 async fn session_info_from_file(
     id: String,
     path: &Path,
-    fallback_created_at: Option<chrono::DateTime<chrono::Utc>>,
-    fallback_updated_at: Option<chrono::DateTime<chrono::Utc>>,
+    file_created_at: Option<chrono::DateTime<chrono::Utc>>,
+    file_updated_at: Option<chrono::DateTime<chrono::Utc>>,
 ) -> Result<SessionInfo> {
-    let file = tokio::fs::File::open(path).await?;
-    let mut lines = BufReader::new(file).lines();
-    let mut header: Option<SessionHeader> = None;
-    let mut title = None;
-    let mut latest_message_at: Option<chrono::DateTime<chrono::Utc>> = None;
-    let mut message_count = 0;
-    let mut model = None;
-
-    while let Some(line) = lines.next_line().await? {
-        if line.trim().is_empty() {
-            continue;
-        }
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
-            continue;
-        };
-        match value.get("type").and_then(serde_json::Value::as_str) {
-            Some("session") => {
-                if let Ok(parsed) = serde_json::from_value(value) {
-                    header = Some(parsed);
-                }
-            }
-            Some("message") => {
-                let Ok(entry) = serde_json::from_value::<SessionMessageEntry>(value) else {
-                    continue;
-                };
-                message_count += 1;
-                if title.is_none() {
-                    title = title_from_message(&entry.message);
-                }
-                if let Some(timestamp) = parse_timestamp(&entry.timestamp) {
-                    latest_message_at = Some(match latest_message_at {
-                        Some(latest) => latest.max(timestamp),
-                        None => timestamp,
-                    });
-                }
-                if let Some(metadata) = entry.message.metadata()
-                    && let Some(message_model) = metadata.model.clone()
-                {
-                    model = Some(message_model);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    let header_created_at = header
+    let content = tokio::fs::read_to_string(path).await?;
+    let transcript = parse_tree(&content)?;
+    validate_header_session_id(&transcript, &id)?;
+    let active_path = transcript.active_path_entries(None)?;
+    let projected = transcript.active_model_messages(None)?;
+    let header_created_at = transcript
+        .header
         .as_ref()
         .and_then(|header| parse_timestamp(&header.timestamp));
     let created_at = header_created_at
-        .or(fallback_created_at)
+        .or(file_created_at)
         .unwrap_or_else(chrono::Utc::now);
-    let updated_at = latest_message_at
+    let latest_entry_at = active_path
+        .iter()
+        .filter_map(|entry| parse_timestamp(entry.timestamp()))
+        .max();
+    let updated_at = latest_entry_at
         .or(header_created_at)
-        .or(fallback_updated_at)
+        .or(file_updated_at)
         .unwrap_or(created_at);
-    let title = title.unwrap_or_else(|| "Untitled session".to_string());
-    let cwd = header
+    let title = projected
+        .iter()
+        .find_map(title_from_message)
+        .unwrap_or_else(|| "Untitled session".to_string());
+    let model = projected
+        .iter()
+        .filter_map(Message::metadata)
+        .filter_map(|metadata| metadata.model.clone())
+        .next_back();
+    let cwd = transcript
+        .header
         .as_ref()
         .map(|header| header.cwd.trim())
         .filter(|cwd| !cwd.is_empty())
@@ -568,9 +549,23 @@ async fn session_info_from_file(
         created_at,
         updated_at,
         title,
-        message_count,
+        message_count: projected.len(),
         model,
     })
+}
+
+fn validate_header_session_id(transcript: &SessionTranscript, session_id: &str) -> Result<()> {
+    let Some(header) = transcript.header.as_ref() else {
+        return Ok(());
+    };
+    if header.id == session_id {
+        return Ok(());
+    }
+
+    Err(CerseiError::Config(format!(
+        "Session transcript header id '{}' does not match session id '{session_id}'",
+        header.id
+    )))
 }
 
 fn title_from_message(message: &Message) -> Option<String> {
@@ -586,8 +581,54 @@ fn title_from_message(message: &Message) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{new_session_id, sanitize_session_cwd};
+    use crate::{SessionCompactionDetails, new_session_id, sanitize_session_cwd};
     use serde_json::json;
+
+    fn jsonl_lines(lines: impl IntoIterator<Item = serde_json::Value>) -> String {
+        format!(
+            "{}\n",
+            lines
+                .into_iter()
+                .map(|value| value.to_string())
+                .collect::<Vec<_>>()
+                .join("\n")
+        )
+    }
+
+    fn canonical_header() -> serde_json::Value {
+        json!({
+            "type": "session",
+            "version": TREE_SESSION_VERSION,
+            "id": "session-a",
+            "timestamp": "2026-06-02T08:23:48.917Z",
+            "cwd": "/workspace/app"
+        })
+    }
+
+    fn canonical_message(id: &str, parent_id: Option<&str>, text: &str) -> serde_json::Value {
+        json!({
+            "type": "message",
+            "id": id,
+            "parentId": parent_id,
+            "timestamp": "2026-06-02T08:23:49.000Z",
+            "message": Message::user(text)
+        })
+    }
+
+    async fn append_message_rejects_without_rewriting(raw: String, expected_error: &str) {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("session-a.jsonl");
+        tokio::fs::write(&path, &raw).await.unwrap();
+
+        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let error = memory
+            .append_message("session-a", Message::user("new"), None)
+            .await
+            .expect_err("append should reject noncanonical JSONL");
+
+        assert!(error.to_string().contains(expected_error));
+        assert_eq!(tokio::fs::read_to_string(path).await.unwrap(), raw);
+    }
 
     #[test]
     fn sanitizes_cwd_with_wrapping_hyphens() {
@@ -672,7 +713,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn store_uses_cached_leaf_after_in_memory_context_changes() {
+    async fn store_rejects_active_projection_rewrite() {
         let temp = tempfile::tempdir().unwrap();
         let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
 
@@ -683,7 +724,7 @@ mod tests {
             )
             .await
             .unwrap();
-        memory
+        let error = memory
             .store(
                 "session-a",
                 &[
@@ -693,19 +734,9 @@ mod tests {
                 ],
             )
             .await
-            .unwrap();
+            .expect_err("store should reject active projection rewrites");
 
-        let content = tokio::fs::read_to_string(temp.path().join("session-a.jsonl"))
-            .await
-            .unwrap();
-        let lines = content
-            .lines()
-            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-            .collect::<Vec<_>>();
-
-        assert_eq!(lines.len(), 4);
-        assert_eq!(lines[3]["message"]["content"], "next");
-        assert_eq!(lines[3]["parentId"], lines[2]["id"]);
+        assert!(error.to_string().contains("cannot rewrite"));
     }
 
     #[tokio::test]
@@ -757,9 +788,9 @@ mod tests {
         assert_eq!(messages[0].display_text(), "root");
         assert_eq!(messages[1].display_text(), "new");
         let transcript = memory.load_transcript("session-a").await.unwrap();
-        assert_eq!(transcript.messages[0].id, "root");
-        assert_eq!(transcript.messages[1].id, "old-leaf");
-        assert_eq!(transcript.messages[2].id, "new-leaf");
+        assert_eq!(transcript.entries[0].id(), "root");
+        assert_eq!(transcript.entries[1].id(), "old-leaf");
+        assert_eq!(transcript.entries[2].id(), "new-leaf");
     }
 
     #[tokio::test]
@@ -845,6 +876,61 @@ mod tests {
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[0].display_text(), "root");
         assert_eq!(messages[1].display_text(), "old");
+    }
+
+    #[tokio::test]
+    async fn create_branched_session_preserves_compaction_entry() {
+        let temp = tempfile::tempdir().unwrap();
+        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+
+        memory
+            .append_message("source", Message::user("old request"), None)
+            .await
+            .unwrap();
+        memory
+            .append_message("source", Message::assistant("old answer"), None)
+            .await
+            .unwrap();
+        let kept = memory
+            .append_message("source", Message::user("kept request"), None)
+            .await
+            .unwrap();
+        let compaction = memory
+            .append_compaction(
+                "source",
+                SessionCompaction {
+                    summary: "summary of old request".to_string(),
+                    first_kept_entry_id: kept.clone(),
+                    tokens_before: 456,
+                    details: Some(SessionCompactionDetails {
+                        status: Some(cersei_types::ContextCompactionStatus::Succeeded),
+                        ..Default::default()
+                    }),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+
+        memory
+            .create_branched_session("source", "target", Some(&compaction))
+            .await
+            .unwrap();
+
+        let messages = memory.load("target").await.unwrap();
+        let transcript = memory.load_transcript("target").await.unwrap();
+        let stored = tokio::fs::read_to_string(temp.path().join("target.jsonl"))
+            .await
+            .unwrap();
+
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].display_text(), "summary of old request");
+        assert_eq!(messages[1].display_text(), "kept request");
+        assert_eq!(transcript.entries.len(), 4);
+        assert_eq!(transcript.entries[3].id(), compaction);
+        assert_eq!(stored.matches("\"type\":\"message\"").count(), 3);
+        assert_eq!(stored.matches("\"type\":\"compaction\"").count(), 1);
+        assert!(stored.contains(&format!("\"firstKeptEntryId\":\"{kept}\"")));
     }
 
     #[tokio::test]
@@ -973,7 +1059,7 @@ mod tests {
             .await
             .expect_err("parent cycles should be rejected");
 
-        assert!(error.to_string().contains("parent cycle"));
+        assert!(error.to_string().contains("parentId"));
     }
 
     #[tokio::test]
@@ -1021,10 +1107,10 @@ mod tests {
         let transcript = memory.load_transcript("session-a").await.unwrap();
 
         assert_eq!(transcript.header.as_ref().unwrap().cwd, "/workspace/app");
-        assert_eq!(transcript.messages.len(), 2);
+        assert_eq!(transcript.entries.len(), 2);
         assert_eq!(
-            transcript.messages[1].parent_id,
-            Some(transcript.messages[0].id.clone())
+            transcript.entries[1].parent_id(),
+            Some(transcript.entries[0].id())
         );
         assert_eq!(
             transcript.path.as_ref().unwrap(),
@@ -1084,6 +1170,563 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn compaction_entry_projects_active_messages() {
+        let temp = tempfile::tempdir().unwrap();
+        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+
+        memory
+            .append_message("session-a", Message::user("old request"), None)
+            .await
+            .unwrap();
+        memory
+            .append_message("session-a", Message::assistant("old answer"), None)
+            .await
+            .unwrap();
+        let kept = memory
+            .append_message("session-a", Message::user("kept request"), None)
+            .await
+            .unwrap();
+        let compaction = memory
+            .append_compaction(
+                "session-a",
+                SessionCompaction {
+                    summary: "summary of old request".to_string(),
+                    first_kept_entry_id: kept.clone(),
+                    tokens_before: 123,
+                    details: Some(SessionCompactionDetails {
+                        strategy: Some(cersei_types::ContextCompactionStrategy::LlmSummary),
+                        ..Default::default()
+                    }),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+
+        let messages = memory.load("session-a").await.unwrap();
+        let transcript = memory.load_transcript("session-a").await.unwrap();
+
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].display_text(), "summary of old request");
+        assert_eq!(messages[1].display_text(), "kept request");
+        assert_eq!(transcript.entries.len(), 4);
+        assert_eq!(transcript.entries[3].id(), compaction);
+        let stored = tokio::fs::read_to_string(temp.path().join("session-a.jsonl"))
+            .await
+            .unwrap();
+        assert_eq!(stored.matches("\"type\":\"message\"").count(), 3);
+        assert_eq!(stored.matches("\"type\":\"compaction\"").count(), 1);
+        assert!(stored.contains(&format!("\"firstKeptEntryId\":\"{kept}\"")));
+    }
+
+    #[tokio::test]
+    async fn store_after_compaction_attaches_to_compaction_leaf() {
+        let temp = tempfile::tempdir().unwrap();
+        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+
+        memory
+            .append_message("session-a", Message::user("old request"), None)
+            .await
+            .unwrap();
+        let kept = memory
+            .append_message("session-a", Message::assistant("kept answer"), None)
+            .await
+            .unwrap();
+        let compaction = memory
+            .append_compaction(
+                "session-a",
+                SessionCompaction {
+                    summary: "summary".to_string(),
+                    first_kept_entry_id: kept,
+                    tokens_before: 50,
+                    details: None,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        let mut projected = memory.load("session-a").await.unwrap();
+        projected.push(Message::user("next request"));
+
+        memory.store("session-a", &projected).await.unwrap();
+
+        let content = tokio::fs::read_to_string(temp.path().join("session-a.jsonl"))
+            .await
+            .unwrap();
+        let lines = content
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(lines.last().unwrap()["type"], "message");
+        assert_eq!(lines.last().unwrap()["parentId"], compaction);
+
+        let restored = memory.load("session-a").await.unwrap();
+        assert_eq!(
+            restored
+                .iter()
+                .map(Message::display_text)
+                .collect::<Vec<_>>(),
+            ["summary", "kept answer", "next request"]
+        );
+    }
+
+    #[tokio::test]
+    async fn repeated_compaction_keeps_projected_suffix_without_previous_summary() {
+        let temp = tempfile::tempdir().unwrap();
+        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+
+        memory
+            .append_message("session-a", Message::user("old request"), None)
+            .await
+            .unwrap();
+        let kept = memory
+            .append_message("session-a", Message::assistant("kept answer"), None)
+            .await
+            .unwrap();
+        memory
+            .append_compaction(
+                "session-a",
+                SessionCompaction {
+                    summary: "first summary".to_string(),
+                    first_kept_entry_id: kept.clone(),
+                    tokens_before: 50,
+                    details: None,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        memory
+            .append_message("session-a", Message::user("next request"), None)
+            .await
+            .unwrap();
+        memory
+            .append_compaction(
+                "session-a",
+                SessionCompaction {
+                    summary: "second summary".to_string(),
+                    first_kept_entry_id: kept,
+                    tokens_before: 80,
+                    details: None,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+
+        let restored = memory.load("session-a").await.unwrap();
+
+        assert_eq!(
+            restored
+                .iter()
+                .map(Message::display_text)
+                .collect::<Vec<_>>(),
+            ["second summary", "kept answer", "next request"]
+        );
+    }
+
+    #[tokio::test]
+    async fn store_rejects_rewrite_inside_compacted_projection() {
+        let temp = tempfile::tempdir().unwrap();
+        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+
+        memory
+            .append_message("session-a", Message::user("old request"), None)
+            .await
+            .unwrap();
+        let kept = memory
+            .append_message("session-a", Message::assistant("kept answer"), None)
+            .await
+            .unwrap();
+        memory
+            .append_message("session-a", Message::user("later kept"), None)
+            .await
+            .unwrap();
+        memory
+            .append_compaction(
+                "session-a",
+                SessionCompaction {
+                    summary: "summary".to_string(),
+                    first_kept_entry_id: kept,
+                    tokens_before: 50,
+                    details: None,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+
+        let error = memory
+            .store(
+                "session-a",
+                &[
+                    Message::user("summary"),
+                    Message::assistant("kept answer"),
+                    Message::user("different branch"),
+                ],
+            )
+            .await
+            .expect_err("store should reject rewrites inside compacted projections");
+
+        assert!(error.to_string().contains("cannot rewrite"));
+    }
+
+    #[tokio::test]
+    async fn malformed_first_kept_entry_returns_error() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("session-a.jsonl");
+        let content = [
+            json!({
+                "type": "session",
+                "version": TREE_SESSION_VERSION,
+                "id": "session-a",
+                "timestamp": "2026-06-02T08:23:48.917Z",
+                "cwd": "/workspace/app"
+            }),
+            json!({
+                "type": "message",
+                "id": "root",
+                "parentId": null,
+                "timestamp": "2026-06-02T08:23:49.000Z",
+                "message": Message::user("root")
+            }),
+            json!({
+                "type": "compaction",
+                "id": "compact",
+                "parentId": "root",
+                "timestamp": "2026-06-02T08:23:50.000Z",
+                "summary": "summary",
+                "firstKeptEntryId": "missing",
+                "tokensBefore": 10
+            }),
+        ]
+        .into_iter()
+        .map(|value| value.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+        tokio::fs::write(&path, format!("{content}\n"))
+            .await
+            .unwrap();
+
+        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let error = memory
+            .load("session-a")
+            .await
+            .expect_err("malformed compaction boundary should be rejected");
+
+        assert!(error.to_string().contains("firstKeptEntryId"));
+    }
+
+    #[tokio::test]
+    async fn untyped_jsonl_returns_error() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("session-a.jsonl");
+        tokio::fs::write(
+            &path,
+            format!("{}\n", json!({ "role": "user", "content": "untyped" })),
+        )
+        .await
+        .unwrap();
+
+        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let error = memory
+            .load("session-a")
+            .await
+            .expect_err("untyped JSONL should not be accepted");
+
+        assert!(error.to_string().contains("typed entry kind"));
+    }
+
+    #[tokio::test]
+    async fn untyped_jsonl_append_rejects_without_rewriting() {
+        append_message_rejects_without_rewriting(
+            format!("{}\n", json!({ "role": "user", "content": "untyped" })),
+            "typed entry kind",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn untyped_jsonl_store_rejects_without_rewriting() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("session-a.jsonl");
+        let raw = format!("{}\n", json!({ "role": "user", "content": "untyped" }));
+        tokio::fs::write(&path, &raw).await.unwrap();
+
+        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let error = memory
+            .store("session-a", &[Message::user("new")])
+            .await
+            .expect_err("store should reject untyped JSONL before writing");
+
+        assert!(error.to_string().contains("typed entry kind"));
+        assert_eq!(tokio::fs::read_to_string(path).await.unwrap(), raw);
+    }
+
+    #[tokio::test]
+    async fn untyped_jsonl_empty_store_rejects_without_rewriting() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("session-a.jsonl");
+        let raw = format!("{}\n", json!({ "role": "user", "content": "untyped" }));
+        tokio::fs::write(&path, &raw).await.unwrap();
+
+        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let error = memory
+            .store("session-a", &[])
+            .await
+            .expect_err("empty store should still reject untyped JSONL");
+
+        assert!(error.to_string().contains("typed entry kind"));
+        assert_eq!(tokio::fs::read_to_string(path).await.unwrap(), raw);
+    }
+
+    #[tokio::test]
+    async fn header_id_mismatch_append_rejects_without_rewriting() {
+        let raw = jsonl_lines([
+            json!({
+                "type": "session",
+                "version": TREE_SESSION_VERSION,
+                "id": "other-session",
+                "timestamp": "2026-06-02T08:23:48.917Z",
+                "cwd": "/workspace/app"
+            }),
+            canonical_message("root", None, "root"),
+        ]);
+
+        append_message_rejects_without_rewriting(raw, "does not match session id").await;
+    }
+
+    #[tokio::test]
+    async fn header_id_mismatch_empty_store_rejects_without_rewriting() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("session-a.jsonl");
+        let raw = jsonl_lines([
+            json!({
+                "type": "session",
+                "version": TREE_SESSION_VERSION,
+                "id": "other-session",
+                "timestamp": "2026-06-02T08:23:48.917Z",
+                "cwd": "/workspace/app"
+            }),
+            canonical_message("root", None, "root"),
+        ]);
+        tokio::fs::write(&path, &raw).await.unwrap();
+
+        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let error = memory
+            .store("session-a", &[])
+            .await
+            .expect_err("empty store should reject header/session mismatch");
+
+        assert!(error.to_string().contains("does not match session id"));
+        assert_eq!(tokio::fs::read_to_string(path).await.unwrap(), raw);
+    }
+
+    #[tokio::test]
+    async fn header_id_mismatch_branch_rejects_without_creating_target() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("source.jsonl");
+        let raw = jsonl_lines([
+            json!({
+                "type": "session",
+                "version": TREE_SESSION_VERSION,
+                "id": "other-session",
+                "timestamp": "2026-06-02T08:23:48.917Z",
+                "cwd": "/workspace/app"
+            }),
+            canonical_message("root", None, "root"),
+        ]);
+        tokio::fs::write(&path, &raw).await.unwrap();
+
+        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let error = memory
+            .create_branched_session("source", "target", None)
+            .await
+            .expect_err("branching should reject header/session mismatch");
+
+        assert!(error.to_string().contains("does not match session id"));
+        assert_eq!(tokio::fs::read_to_string(path).await.unwrap(), raw);
+        assert!(!temp.path().join("target.jsonl").exists());
+    }
+
+    #[tokio::test]
+    async fn empty_existing_jsonl_append_rejects_without_rewriting() {
+        append_message_rejects_without_rewriting(String::new(), "empty").await;
+    }
+
+    #[tokio::test]
+    async fn header_after_entry_append_rejects_without_rewriting() {
+        append_message_rejects_without_rewriting(
+            jsonl_lines([canonical_message("root", None, "root"), canonical_header()]),
+            "before the session header",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn duplicate_header_append_rejects_without_rewriting() {
+        append_message_rejects_without_rewriting(
+            jsonl_lines([canonical_header(), canonical_header()]),
+            "duplicate session header",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn empty_entry_id_append_rejects_without_rewriting() {
+        append_message_rejects_without_rewriting(
+            jsonl_lines([canonical_header(), canonical_message("", None, "root")]),
+            "empty id",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn malformed_compaction_append_rejects_without_rewriting() {
+        append_message_rejects_without_rewriting(
+            jsonl_lines([
+                canonical_header(),
+                canonical_message("root", None, "root"),
+                json!({
+                    "type": "compaction",
+                    "id": "compact",
+                    "parentId": "root",
+                    "timestamp": "2026-06-02T08:23:50.000Z",
+                    "summary": "summary",
+                    "firstKeptEntryId": "missing",
+                    "tokensBefore": 10
+                }),
+            ]),
+            "firstKeptEntryId",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn malformed_compaction_branch_rejects_without_creating_target() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("source.jsonl");
+        let raw = jsonl_lines([
+            json!({
+                "type": "session",
+                "version": TREE_SESSION_VERSION,
+                "id": "source",
+                "timestamp": "2026-06-02T08:23:48.917Z",
+                "cwd": "/workspace/app"
+            }),
+            canonical_message("root", None, "root"),
+            json!({
+                "type": "compaction",
+                "id": "compact",
+                "parentId": "root",
+                "timestamp": "2026-06-02T08:23:50.000Z",
+                "summary": "summary",
+                "firstKeptEntryId": "missing",
+                "tokensBefore": 10
+            }),
+        ]);
+        tokio::fs::write(&path, &raw).await.unwrap();
+
+        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let error = memory
+            .create_branched_session("source", "target", None)
+            .await
+            .expect_err("branching should reject malformed source JSONL");
+
+        assert!(error.to_string().contains("firstKeptEntryId"));
+        assert_eq!(tokio::fs::read_to_string(path).await.unwrap(), raw);
+        assert!(!temp.path().join("target.jsonl").exists());
+    }
+
+    #[tokio::test]
+    async fn append_compaction_rejects_first_kept_outside_active_branch() {
+        let temp = tempfile::tempdir().unwrap();
+        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+
+        let root = memory
+            .append_message("session-a", Message::user("root"), None)
+            .await
+            .unwrap();
+        let old_leaf = memory
+            .append_message("session-a", Message::assistant("old"), Some(&root))
+            .await
+            .unwrap();
+        let new_leaf = memory
+            .append_message("session-a", Message::assistant("new"), Some(&root))
+            .await
+            .unwrap();
+        memory
+            .set_active_leaf("session-a", Some(&new_leaf))
+            .await
+            .unwrap();
+
+        let error = memory
+            .append_compaction(
+                "session-a",
+                SessionCompaction {
+                    summary: "summary".to_string(),
+                    first_kept_entry_id: old_leaf,
+                    tokens_before: 10,
+                    details: None,
+                },
+                None,
+            )
+            .await
+            .expect_err("firstKeptEntryId outside active branch should be rejected");
+
+        assert!(error.to_string().contains("firstKeptEntryId"));
+    }
+
+    #[tokio::test]
+    async fn append_compaction_rejects_first_kept_outside_active_projection() {
+        let temp = tempfile::tempdir().unwrap();
+        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+
+        let old = memory
+            .append_message("session-a", Message::user("old request"), None)
+            .await
+            .unwrap();
+        let kept = memory
+            .append_message("session-a", Message::assistant("kept answer"), None)
+            .await
+            .unwrap();
+        memory
+            .append_compaction(
+                "session-a",
+                SessionCompaction {
+                    summary: "first summary".to_string(),
+                    first_kept_entry_id: kept,
+                    tokens_before: 50,
+                    details: None,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+
+        let error = memory
+            .append_compaction(
+                "session-a",
+                SessionCompaction {
+                    summary: "second summary".to_string(),
+                    first_kept_entry_id: old,
+                    tokens_before: 80,
+                    details: None,
+                },
+                None,
+            )
+            .await
+            .expect_err("firstKeptEntryId outside active projection should be rejected");
+
+        assert!(error.to_string().contains("active projection"));
+
+        let stored = tokio::fs::read_to_string(temp.path().join("session-a.jsonl"))
+            .await
+            .unwrap();
+        assert_eq!(stored.matches("\"type\":\"compaction\"").count(), 1);
+    }
+
+    #[tokio::test]
     async fn sessions_counts_message_entries() {
         let temp = tempfile::tempdir().unwrap();
         let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
@@ -1109,6 +1752,71 @@ mod tests {
         assert_eq!(
             sessions[0].path.as_ref().unwrap(),
             &temp.path().join("session-a.jsonl")
+        );
+    }
+
+    #[tokio::test]
+    async fn sessions_use_active_projection_metadata() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("session-a.jsonl");
+        let content = [
+            json!({
+                "type": "session",
+                "version": TREE_SESSION_VERSION,
+                "id": "session-a",
+                "timestamp": "2026-06-02T08:23:48.000Z",
+                "cwd": "/workspace/app"
+            }),
+            json!({
+                "type": "message",
+                "id": "old",
+                "parentId": null,
+                "timestamp": "2026-06-02T08:23:49.000Z",
+                "message": Message::user("old request")
+            }),
+            json!({
+                "type": "message",
+                "id": "old-answer",
+                "parentId": "old",
+                "timestamp": "2026-06-02T08:23:50.000Z",
+                "message": Message::assistant("old answer")
+            }),
+            json!({
+                "type": "message",
+                "id": "kept",
+                "parentId": "old-answer",
+                "timestamp": "2026-06-02T08:23:51.000Z",
+                "message": Message::assistant("kept answer")
+            }),
+            json!({
+                "type": "compaction",
+                "id": "compact",
+                "parentId": "kept",
+                "timestamp": "2026-06-02T08:23:52.000Z",
+                "summary": "summary title",
+                "firstKeptEntryId": "kept",
+                "tokensBefore": 100
+            }),
+        ]
+        .into_iter()
+        .map(|value| value.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+        tokio::fs::write(&path, format!("{content}\n"))
+            .await
+            .unwrap();
+
+        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let sessions = memory.sessions().await.unwrap();
+
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].message_count, 2);
+        assert_eq!(sessions[0].title, "summary title");
+        assert_eq!(
+            sessions[0]
+                .updated_at
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            "2026-06-02T08:23:52.000Z"
         );
     }
 }

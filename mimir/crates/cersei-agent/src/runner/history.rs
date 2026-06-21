@@ -2,7 +2,6 @@ use tokio::sync::mpsc;
 
 use crate::{
     Agent,
-    conversation::normalize_consecutive_assistant_messages,
     events::{LifecycleEvent, SessionEvent},
 };
 use cersei_types::Result;
@@ -21,12 +20,11 @@ pub(super) async fn load_session_history(
         return Ok(());
     };
 
-    let mut history = memory.load(session_id).await?;
+    let history = memory.load(session_id).await?;
     if history.is_empty() {
         return Ok(());
     }
 
-    normalize_consecutive_assistant_messages(&mut history);
     let count = history.len();
     agent.restore_status_state(&history);
     *agent.conversation.cumulative_usage.lock() =
@@ -51,11 +49,7 @@ pub(super) async fn persist_session_history(
         return Ok(());
     };
 
-    let messages = {
-        let mut messages = agent.conversation.messages.lock();
-        normalize_consecutive_assistant_messages(&mut messages);
-        messages.clone()
-    };
+    let messages = agent.conversation.messages.lock().clone();
     memory.store(session_id, &messages).await?;
     let event = SessionEvent::Lifecycle(LifecycleEvent::Saved {
         session_id: session_id.clone(),

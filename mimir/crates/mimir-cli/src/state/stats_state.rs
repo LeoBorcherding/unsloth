@@ -1,4 +1,4 @@
-use cersei::events::ContextSnapshot;
+use cersei::events::{ContextCompactionOutcome, ContextSnapshot};
 
 #[derive(Debug, Clone)]
 pub struct StatsState {
@@ -62,6 +62,14 @@ impl StatsState {
         self.tool_result_budget = snapshot.tool_result_budget;
         self.compression_level
             .clone_from(&snapshot.compression_level);
+    }
+
+    pub const fn update_context_compaction_outcome(&mut self, outcome: &ContextCompactionOutcome) {
+        self.context_token_estimate = outcome.tokens_after;
+        self.context_input_token_estimate = outcome.input_token_estimate;
+        self.context_output_token_estimate = outcome.output_token_estimate;
+        self.context_message_count = outcome.messages_after;
+        self.context_window = outcome.context_window;
     }
 
     pub fn replace_transcript_counts(&mut self, assistant_turn_count: usize, tool_count: usize) {

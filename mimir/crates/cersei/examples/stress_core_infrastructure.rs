@@ -255,29 +255,6 @@ fn main() {
             should_context_collapse(196_000, 200_000)
         );
 
-        // Test circuit breaker
-        let mut state = AutoCompactState::default();
-        check!("Circuit breaker starts open", !state.disabled);
-        state.on_failure();
-        state.on_failure();
-        state.on_failure();
-        check!("3 failures trips breaker", state.disabled);
-        check!(
-            "Disabled state blocks compact",
-            !should_auto_compact(195_000, 200_000, &state)
-        );
-
-        // Test snip compact
-        let msgs: Vec<Message> = (0..50)
-            .map(|i| Message::user(format!("Message {} with some content to take up space", i)))
-            .collect();
-        let (kept, freed) = snip_compact(msgs, KEEP_RECENT_MESSAGES);
-        check!(
-            &format!("Snip keeps {} recent", KEEP_RECENT_MESSAGES),
-            kept.len() == KEEP_RECENT_MESSAGES
-        );
-        check!("Snip frees tokens", freed > 0);
-
         // Test message grouping
         let mut conv = Vec::new();
         for i in 0..6 {

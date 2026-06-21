@@ -2,7 +2,7 @@
 //!
 //! Optional feature: enable with `features = ["graph"]` in Cargo.toml.
 //!
-//! ## Schema (v2)
+//! ## Schema
 //! ```text
 //! (:Memory {id, content, mem_type, confidence, created_at, updated_at,
 //!           last_validated_at, decay_rate, embedding_model_version})
@@ -13,19 +13,14 @@
 //!
 //! (:Topic {name})
 //!   -[:TAGGED]-> (:Memory)
-//!
-//! (:SchemaVersion {singleton, version, migrated_at, code_version})
 //! ```
 
 #[cfg(feature = "graph")]
 use grafeo::GrafeoDB;
 
 use crate::memdir::MemoryType;
-use cersei_types::*;
+use cersei_types::{CerseiError, Result};
 use std::path::Path;
-
-// Re-export migration utilities
-pub use crate::graph_migrate::{self, CURRENT_SCHEMA_VERSION, VersionCheck, effective_confidence};
 
 /// Graph-backed memory store.
 pub struct GraphMemory {
@@ -113,52 +108,29 @@ mod gql {
 
 impl GraphMemory {
     /// Open a persistent graph database at the given path.
-    /// Automatically checks schema version and runs migrations if needed.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when Grafeo cannot open the configured database.
     #[cfg(feature = "graph")]
     pub fn open(path: &Path) -> Result<Self> {
         let db = GrafeoDB::open(path)
-            .map_err(|e| CerseiError::Config(format!("Failed to open graph DB: {}", e)))?;
-
-        // Version check and auto-migrate
-        match graph_migrate::check_version(&db) {
-            VersionCheck::UpToDate => {}
-            VersionCheck::NeedsMigration { from, to } => {
-                graph_migrate::run_migrations(&db, from, to)?;
-            }
-            VersionCheck::CodeBehind {
-                graph_version,
-                code_version,
-            } => {
-                tracing::warn!(
-                    "Graph schema v{} is newer than code v{}. Forward-compatible reads will be used.",
-                    graph_version,
-                    code_version
-                );
-            }
-        }
-
+            .map_err(|e| CerseiError::Config(format!("Failed to open graph DB: {e}")))?;
         Ok(Self { db })
     }
 
     /// Create an in-memory graph database (no persistence).
-    /// Automatically stamps the current schema version.
+    ///
+    /// # Errors
+    ///
+    /// This currently cannot fail when the `graph` feature is enabled.
     #[cfg(feature = "graph")]
     pub fn open_in_memory() -> Result<Self> {
         let db = GrafeoDB::new_in_memory();
-
-        // Fresh in-memory graph always needs version stamp
-        match graph_migrate::check_version(&db) {
-            VersionCheck::UpToDate => {}
-            VersionCheck::NeedsMigration { from, to } => {
-                graph_migrate::run_migrations(&db, from, to)?;
-            }
-            _ => {}
-        }
-
         Ok(Self { db })
     }
 
-    /// Fallback: graph feature not enabled.
+    /// Graph feature is not enabled.
     #[cfg(not(feature = "graph"))]
     pub fn open(_path: &Path) -> Result<Self> {
         Err(CerseiError::Config(
@@ -166,7 +138,7 @@ impl GraphMemory {
         ))
     }
 
-    /// Fallback: graph feature not enabled.
+    /// Graph feature is not enabled.
     #[cfg(not(feature = "graph"))]
     pub fn open_in_memory() -> Result<Self> {
         Err(CerseiError::Config(
@@ -176,7 +148,11 @@ impl GraphMemory {
 
     // ─── Write operations ────────────────────────────────────────────────
 
-    /// Store a memory as a graph node (v2 schema: includes decay and embedding fields).
+    /// Store a memory as a graph node.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when Grafeo rejects the insert query.
     #[cfg(feature = "graph")]
     pub fn store_memory(
         &self,
@@ -185,7 +161,7 @@ impl GraphMemory {
         confidence: f32,
     ) -> Result<String> {
         let session = self.db.session();
-        let mem_type_str = format!("{:?}", mem_type);
+        let mem_type_str = format!("{mem_type:?}");
         let now = chrono::Utc::now().to_rfc3339();
         let id = uuid::Uuid::new_v4().to_string();
         let escaped = gql::escape(content);
@@ -193,34 +169,46 @@ impl GraphMemory {
         let query = gql::insert_memory(&id, &escaped, &mem_type_str, confidence, &now);
         session
             .execute(&query)
-            .map_err(|e| CerseiError::Config(format!("Graph insert failed: {}", e)))?;
+            .map_err(|e| CerseiError::Config(format!("Graph insert failed: {e}")))?;
 
         Ok(id)
     }
 
     /// Link two memories with a named relationship.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when Grafeo rejects the relationship query.
     #[cfg(feature = "graph")]
     pub fn link_memories(&self, from_id: &str, to_id: &str, relationship: &str) -> Result<()> {
         let session = self.db.session();
         let query = gql::link_memories(from_id, to_id, relationship);
         session
             .execute(&query)
-            .map_err(|e| CerseiError::Config(format!("Graph link failed: {}", e)))?;
+            .map_err(|e| CerseiError::Config(format!("Graph link failed: {e}")))?;
         Ok(())
     }
 
     /// Tag a memory with a topic.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when Grafeo rejects the tag query.
     #[cfg(feature = "graph")]
     pub fn tag_memory(&self, memory_id: &str, topic: &str) -> Result<()> {
         let session = self.db.session();
         let query = gql::tag_memory(memory_id, topic);
         session
             .execute(&query)
-            .map_err(|e| CerseiError::Config(format!("Graph tag failed: {}", e)))?;
+            .map_err(|e| CerseiError::Config(format!("Graph tag failed: {e}")))?;
         Ok(())
     }
 
     /// Record a session in the graph.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when Grafeo rejects the session insert query.
     #[cfg(feature = "graph")]
     pub fn record_session(&self, session_id: &str, model: Option<&str>, turns: u32) -> Result<()> {
         let session = self.db.session();
@@ -229,7 +217,7 @@ impl GraphMemory {
         let query = gql::insert_session(session_id, &now, model_str, turns);
         session
             .execute(&query)
-            .map_err(|e| CerseiError::Config(format!("Graph session record failed: {}", e)))?;
+            .map_err(|e| CerseiError::Config(format!("Graph session record failed: {e}")))?;
         Ok(())
     }
 
@@ -244,7 +232,7 @@ impl GraphMemory {
         let query = gql::memory_exists(memory_id);
         match session.execute(&query) {
             Ok(result) => Ok(result.iter().next().is_some()),
-            Err(e) => Err(CerseiError::Config(format!("Graph lookup failed: {}", e))),
+            Err(e) => Err(CerseiError::Config(format!("Graph lookup failed: {e}"))),
         }
     }
 
@@ -259,7 +247,7 @@ impl GraphMemory {
         match session.execute(&query) {
             Ok(result) => result
                 .iter()
-                .filter_map(|row| row.first().map(|v| format!("{}", v)))
+                .filter_map(|row| row.first().map(|v| format!("{v}")))
                 .collect(),
             Err(_) => Vec::new(),
         }
@@ -302,7 +290,9 @@ impl GraphMemory {
             .map(|c| {
                 let lower = c.to_lowercase();
                 let hits = words.iter().filter(|w| lower.contains(w.as_str())).count();
-                (c, hits as f32 / words.len() as f32)
+                let hits = u16::try_from(hits).unwrap_or(u16::MAX);
+                let total = u16::try_from(words.len()).unwrap_or(u16::MAX).max(1);
+                (c, f32::from(hits) / f32::from(total))
             })
             .collect();
         scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
@@ -314,12 +304,12 @@ impl GraphMemory {
     #[cfg(feature = "graph")]
     pub fn by_type(&self, mem_type: MemoryType) -> Vec<String> {
         let session = self.db.session();
-        let type_str = format!("{:?}", mem_type);
+        let type_str = format!("{mem_type:?}");
         let query = gql::by_type(&type_str);
         match session.execute(&query) {
             Ok(result) => result
                 .iter()
-                .filter_map(|row| row.first().map(|v| format!("{}", v)))
+                .filter_map(|row| row.first().map(|v| format!("{v}")))
                 .collect(),
             Err(_) => Vec::new(),
         }
@@ -333,7 +323,7 @@ impl GraphMemory {
         match session.execute(&query) {
             Ok(result) => result
                 .iter()
-                .filter_map(|row| row.first().map(|v| format!("{}", v)))
+                .filter_map(|row| row.first().map(|v| format!("{v}")))
                 .collect(),
             Err(_) => Vec::new(),
         }
@@ -348,7 +338,7 @@ impl GraphMemory {
                 .execute(query)
                 .ok()
                 .and_then(|r| r.scalar::<i64>().ok())
-                .map(|v| v as usize)
+                .and_then(|v| usize::try_from(v).ok())
                 .unwrap_or(0)
         };
 
@@ -360,13 +350,7 @@ impl GraphMemory {
         }
     }
 
-    /// Get the current schema version of the graph.
-    #[cfg(feature = "graph")]
-    pub fn schema_version(&self) -> VersionCheck {
-        graph_migrate::check_version(&self.db)
-    }
-
-    // ─── Fallback implementations (no graph feature) ─────────────────────
+    // ─── Graph feature disabled implementations ──────────────────────────
 
     #[cfg(not(feature = "graph"))]
     pub fn store_memory(&self, _: &str, _: MemoryType, _: f32) -> Result<String> {
@@ -422,14 +406,40 @@ impl GraphMemory {
     pub fn stats(&self) -> GraphStats {
         GraphStats::default()
     }
-
-    #[cfg(not(feature = "graph"))]
-    pub fn schema_version(&self) -> VersionCheck {
-        VersionCheck::UpToDate
-    }
 }
 
 /// Check if graph memory is available (compiled with the feature).
+#[must_use]
 pub fn is_graph_available() -> bool {
     cfg!(feature = "graph")
+}
+
+#[cfg(all(test, feature = "graph"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn graph_memory_opens_stores_recalls_and_counts() {
+        let graph = GraphMemory::open_in_memory().expect("in-memory graph should open");
+        let id = graph
+            .store_memory(
+                "Rust compaction keeps strict JSONL sessions",
+                MemoryType::Project,
+                0.9,
+            )
+            .expect("memory should be stored in graph");
+
+        assert!(
+            graph
+                .memory_exists(&id)
+                .expect("stored memory should exist")
+        );
+        assert!(
+            graph
+                .recall("compaction", 10)
+                .iter()
+                .any(|memory| memory.contains("compaction"))
+        );
+        assert_eq!(graph.stats().memory_count, 1);
+    }
 }

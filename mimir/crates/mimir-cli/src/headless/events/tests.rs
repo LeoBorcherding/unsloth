@@ -1,11 +1,12 @@
 use std::time::Duration;
 
 use cersei::{
-    AgentOutput, SessionMode,
+    AgentOutput, ContextCompactionReason, ContextCompactionStatus, ContextCompactionStrategy,
+    ContextTokenBreakdown, SessionMode,
     events::{
-        ContextEvent, ContextSnapshot, PlanEvent, PlanModeNudgeEvent, PlanModeNudgeKind, RunEvent,
-        SessionEvent, ToolEvent, ToolResultCompaction, ToolResultCompactionStage, TurnEvent,
-        UsageEvent,
+        ContextCompactionOutcome, ContextEvent, ContextSnapshot, PlanEvent, PlanModeNudgeEvent,
+        PlanModeNudgeKind, RunEvent, SessionEvent, ToolEvent, ToolResultCompaction,
+        ToolResultCompactionStage, TurnEvent, UsageEvent,
     },
     provider::router::RegistryAuth,
     tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation},
@@ -207,6 +208,55 @@ fn event_records_include_context_breakdown_fields() {
     assert_eq!(context_record["conversation_history_tokens"], 300);
     assert_eq!(context_record["tool_results_tokens"], 100);
     assert_eq!(context_record["attachments_tokens"], 0);
+}
+
+#[test]
+fn event_records_include_compaction_outcome_fields() {
+    let state = RunState::new();
+    let breakdown = ContextTokenBreakdown {
+        total_tokens: 11_133,
+        system_prompt_tokens: 4_000,
+        tool_definitions_tokens: 4_500,
+        conversation_history_tokens: 2_000,
+        tool_results_tokens: 633,
+        attachments_tokens: 0,
+    };
+
+    let record = event_record(
+        &SessionEvent::Context(ContextEvent::CompactionCompleted(
+            ContextCompactionOutcome {
+                turn: 3,
+                tokens_before: 11_133,
+                tokens_after: 10_950,
+                input_token_estimate: 9_800,
+                output_token_estimate: 1_150,
+                messages_before: 12,
+                messages_after: 4,
+                context_window: 10_000,
+                target_tokens: 8_000,
+                status: ContextCompactionStatus::Ineffective,
+                reason: Some(ContextCompactionReason::StillOverTarget),
+                strategy: Some(ContextCompactionStrategy::LlmSummary),
+                before_breakdown: breakdown,
+                after_breakdown: ContextTokenBreakdown {
+                    total_tokens: 10_950,
+                    conversation_history_tokens: 1_817,
+                    ..breakdown
+                },
+                summary: "Kept current task state.".to_string(),
+            },
+        )),
+        &state,
+    );
+
+    assert_eq!(record["event"], "context_compaction_completed");
+    assert_eq!(record["status"], "ineffective");
+    assert_eq!(record["reason"], "still_over_target");
+    assert_eq!(record["strategy"], "llm_summary");
+    assert_eq!(record["input_token_estimate"], 9_800);
+    assert_eq!(record["output_token_estimate"], 1_150);
+    assert_eq!(record["before_breakdown"]["total_tokens"], 11_133);
+    assert_eq!(record["after_breakdown"]["total_tokens"], 10_950);
 }
 
 #[test]

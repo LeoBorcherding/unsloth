@@ -1,6 +1,7 @@
 use std::time::Duration;
 
-use cersei::events::{ContextCompactionResult, ToolResultCompaction};
+use cersei::events::{ContextCompactionOutcome, ToolResultCompaction};
+use cersei::memory::SessionTranscript;
 use cersei::prelude::Message;
 use cersei::tools::permissions::{PermissionDecision, PermissionRequest};
 use tokio::sync::oneshot;
@@ -172,12 +173,13 @@ impl AppState {
         self.scroll_to_bottom();
     }
 
-    pub fn finish_context_compaction(&mut self, result: ContextCompactionResult) {
+    pub fn complete_context_compaction(&mut self, outcome: ContextCompactionOutcome) {
         let stream_started_at = self.view.stream_started_at;
+        self.stats.update_context_compaction_outcome(&outcome);
         if self.transcript.has_progressing_parts() {
             self.commit_assistant();
         }
-        self.transcript.push_context_compaction(result);
+        self.transcript.push_context_compaction(outcome);
         self.view
             .resume_stream_after_context_compaction(stream_started_at);
         self.scroll_to_bottom();
@@ -226,6 +228,29 @@ impl AppState {
         );
         self.view.finish_stream("Ready");
         self.scroll_to_bottom();
+    }
+
+    pub fn replace_history_transcript(
+        &mut self,
+        transcript: &SessionTranscript,
+    ) -> cersei::prelude::Result<Vec<Message>> {
+        let messages = transcript.active_model_messages(None)?;
+        self.transcript.replace_history_transcript(transcript)?;
+        self.status = StatusState::from_messages(&messages);
+        let usage = cersei::persisted_usage_from_messages(&messages);
+        self.stats.update_cumulative_usage(
+            usage.input_tokens,
+            usage.output_tokens,
+            usage.reasoning_tokens,
+            usage.cost_usd.unwrap_or(0.0),
+        );
+        self.stats.replace_transcript_counts(
+            self.transcript.assistant_turn_count(),
+            self.transcript.tool_count(),
+        );
+        self.view.finish_stream("Ready");
+        self.scroll_to_bottom();
+        Ok(messages)
     }
 
     pub fn input_is_empty(&self) -> bool {

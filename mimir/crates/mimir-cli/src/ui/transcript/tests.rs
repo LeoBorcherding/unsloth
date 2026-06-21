@@ -1,7 +1,8 @@
 use ratatui::text::Line;
 
-use cersei::events::{ContextCompactionResult, ContextCompactionStrategy};
+use cersei::events::ContextCompactionOutcome;
 use cersei::tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
+use cersei::{ContextCompactionStatus, ContextCompactionStrategy, ContextTokenBreakdown};
 
 use crate::{
     app::App,
@@ -67,14 +68,36 @@ fn finished(
     )
 }
 
-fn compaction_result() -> ContextCompactionResult {
-    ContextCompactionResult {
+fn compaction_outcome() -> ContextCompactionOutcome {
+    ContextCompactionOutcome {
         turn: 2,
         tokens_before: 233_509,
         tokens_after: 21_004,
+        input_token_estimate: 18_000,
+        output_token_estimate: 3_004,
         messages_before: 44,
         messages_after: 11,
-        strategy: ContextCompactionStrategy::LlmSummary,
+        context_window: 200_000,
+        target_tokens: 180_000,
+        status: ContextCompactionStatus::Succeeded,
+        reason: None,
+        strategy: Some(ContextCompactionStrategy::LlmSummary),
+        before_breakdown: ContextTokenBreakdown {
+            total_tokens: 233_509,
+            system_prompt_tokens: 8_000,
+            tool_definitions_tokens: 6_000,
+            conversation_history_tokens: 200_000,
+            tool_results_tokens: 19_509,
+            attachments_tokens: 0,
+        },
+        after_breakdown: ContextTokenBreakdown {
+            total_tokens: 21_004,
+            system_prompt_tokens: 8_000,
+            tool_definitions_tokens: 6_000,
+            conversation_history_tokens: 7_004,
+            tool_results_tokens: 0,
+            attachments_tokens: 0,
+        },
         summary: "- Preserved repository findings.".to_string(),
     }
 }
@@ -438,7 +461,7 @@ async fn ctrl_t_transcript_expands_latest_compaction_notice() {
     });
     app.state.transcript.turns.push(Turn {
         role: TurnRole::System,
-        parts: vec![TurnPart::Compaction(compaction_result())],
+        parts: vec![TurnPart::Compaction(compaction_outcome())],
     });
 
     let normal = transcript_lines(&app, 100, &mut cache)
@@ -446,9 +469,17 @@ async fn ctrl_t_transcript_expands_latest_compaction_notice() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert!(normal.iter().any(|line| line.contains(
-        "[compaction] Compacted from 233,509 tokens (Ctrl+T to see the full transcript)"
-    )));
+    let compaction_index = normal
+        .iter()
+        .position(|line| line.contains("[compaction] Compacted context: 233,509 -> 21,004 tokens"))
+        .expect("compaction notice should render");
+    assert!(compaction_index > 0);
+    assert!(normal[compaction_index - 1].trim().is_empty());
+    assert!(
+        normal
+            .get(compaction_index + 1)
+            .is_some_and(|line| line.trim().is_empty())
+    );
     assert!(!normal.iter().any(|line| line.contains("strategy:")));
 
     app.state.open_latest_assistant_transcript();
@@ -461,6 +492,11 @@ async fn ctrl_t_transcript_expands_latest_compaction_notice() {
         expanded
             .iter()
             .any(|line| line.contains("strategy: llm_summary"))
+    );
+    assert!(
+        expanded
+            .iter()
+            .any(|line| line.contains("status: succeeded"))
     );
     assert!(
         expanded

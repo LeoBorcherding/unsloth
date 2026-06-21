@@ -3,10 +3,7 @@ use std::collections::HashSet;
 use cersei_tools::ToolOutputProfile;
 use cersei_types::{ContentBlock, Message, ToolResultContent};
 
-use crate::{
-    compact,
-    events::{ToolResultCompaction, ToolResultCompactionStage},
-};
+use crate::events::{ToolResultCompaction, ToolResultCompactionStage};
 
 use super::{is_source_bearing_profile, log_tool_result_compaction, tool_output_profile};
 
@@ -32,6 +29,25 @@ pub fn apply_tool_result_budget(
     messages: &mut [Message],
     budget_chars: usize,
 ) -> Vec<ToolResultCompaction> {
+    apply_tool_result_budget_with_recent_messages(messages, budget_chars, RECENT_MESSAGES_TO_KEEP)
+}
+
+/// Applies the per-request tool-result context budget.
+///
+/// This protects the latest tool batch but may compact older tool results from
+/// the same user turn once the model has already consumed them.
+pub fn apply_request_tool_result_budget(
+    messages: &mut [Message],
+    budget_chars: usize,
+) -> Vec<ToolResultCompaction> {
+    apply_tool_result_budget_with_recent_messages(messages, budget_chars, 0)
+}
+
+fn apply_tool_result_budget_with_recent_messages(
+    messages: &mut [Message],
+    budget_chars: usize,
+    recent_messages_to_keep: usize,
+) -> Vec<ToolResultCompaction> {
     let mut compactions = dedupe_source_results(messages);
     let total: usize = messages
         .iter()
@@ -45,7 +61,7 @@ pub fn apply_tool_result_budget(
         return compactions;
     }
 
-    let truncatable_end = compact::recent_messages_start(messages, RECENT_MESSAGES_TO_KEEP);
+    let truncatable_end = recent_message_start(messages, recent_messages_to_keep);
     let protected_source_results = protected_source_result_indices(messages, truncatable_end);
     let mut freed = 0usize;
     let target_free = total - budget_chars;
@@ -64,7 +80,9 @@ pub fn apply_tool_result_budget(
                 continue;
             };
             let protected = protected_source_results.contains(&index);
-            if let Some(compaction) = compact_tool_result_for_budget(tool_result, tier, protected) {
+            if let Some(compaction) =
+                compact_tool_result_for_budget(&mut *tool_result, tier, protected)
+            {
                 freed = freed.saturating_add(compaction.saved_bytes());
                 compactions.push(compaction);
             }
@@ -75,6 +93,35 @@ pub fn apply_tool_result_budget(
     }
 
     compactions
+}
+
+fn recent_message_start(messages: &[Message], keep_n: usize) -> usize {
+    let count_start = messages.len().saturating_sub(keep_n);
+    trailing_tool_round_start(messages)
+        .map_or(count_start, |round_start| count_start.min(round_start))
+}
+
+fn trailing_tool_round_start(messages: &[Message]) -> Option<usize> {
+    let mut first_trailing_result = messages.len();
+    while first_trailing_result > 0 {
+        if matches!(
+            messages.get(first_trailing_result - 1),
+            Some(Message::ToolResult(_))
+        ) {
+            first_trailing_result -= 1;
+        } else {
+            break;
+        }
+    }
+
+    if first_trailing_result == messages.len() {
+        return None;
+    }
+
+    first_trailing_result
+        .checked_sub(1)
+        .filter(|idx| messages[*idx].role() == cersei_types::Role::Assistant)
+        .filter(|idx| messages[*idx].has_tool_call())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -442,6 +489,49 @@ mod tests {
 
         assert!(old_truncated);
         assert!(!new_truncated);
+    }
+
+    #[test]
+    fn request_tool_result_budget_compacts_active_turn_prefix() {
+        let mut messages = vec![Message::user("inspect auto_dream.rs")];
+        messages.push(Message::assistant_blocks(vec![ContentBlock::ToolCall {
+            id: "old_open".to_string(),
+            name: cersei_tools::tool_names::OPEN.to_string(),
+            arguments: json!({ "file_path": "src/auto_dream.rs", "start_line": 1 }),
+            provider_data: serde_json::Value::Null,
+        }]));
+        messages.push(Message::tool_result(
+            "old_open",
+            cersei_tools::tool_names::OPEN,
+            "old source lines ".repeat(1_000),
+            false,
+        ));
+        messages.push(Message::assistant_blocks(vec![ContentBlock::ToolCall {
+            id: "latest_open".to_string(),
+            name: cersei_tools::tool_names::OPEN.to_string(),
+            arguments: json!({ "file_path": "src/auto_dream.rs", "start_line": 225 }),
+            provider_data: serde_json::Value::Null,
+        }]));
+        messages.push(Message::tool_result(
+            "latest_open",
+            cersei_tools::tool_names::OPEN,
+            "latest source lines ".repeat(1_000),
+            false,
+        ));
+
+        apply_request_tool_result_budget(&mut messages, 20_000);
+
+        let old = find_tool_result(&messages, "old_open");
+        let latest = find_tool_result(&messages, "latest_open");
+
+        assert_eq!(
+            old.content,
+            ToolResultContent::Text(GENERIC_BUDGET_MARKER.into())
+        );
+        assert_ne!(
+            latest.content,
+            ToolResultContent::Text(GENERIC_BUDGET_MARKER.into())
+        );
     }
 
     #[test]

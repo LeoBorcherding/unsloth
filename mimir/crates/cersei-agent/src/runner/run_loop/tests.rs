@@ -854,6 +854,190 @@ async fn investigation_nudge_does_not_deadlock_request_build() {
 }
 
 #[tokio::test]
+async fn request_pressure_compacts_active_turn_tool_prefix_before_model_call() {
+    let provider = CapturingProvider::with_context_window([StopReason::EndTurn], 20_000);
+    let captured = provider.clone();
+    let agent = Agent::builder()
+        .provider(provider)
+        .auto_compact(false)
+        .tool_result_budget(200_000)
+        .with_messages(vec![
+            cersei_types::Message::user("inspect auto_dream.rs"),
+            cersei_types::Message::assistant_blocks(vec![cersei_types::ContentBlock::ToolCall {
+                id: "old_open".to_string(),
+                name: cersei_tools::tool_names::OPEN.to_string(),
+                arguments: serde_json::json!({
+                    "file_path": "src/auto_dream.rs",
+                    "start_line": 1
+                }),
+                provider_data: serde_json::Value::Null,
+            }]),
+            cersei_types::Message::tool_result(
+                "old_open",
+                cersei_tools::tool_names::OPEN,
+                "old source lines ".repeat(2_500),
+                false,
+            ),
+            cersei_types::Message::assistant_blocks(vec![cersei_types::ContentBlock::ToolCall {
+                id: "latest_open".to_string(),
+                name: cersei_tools::tool_names::OPEN.to_string(),
+                arguments: serde_json::json!({
+                    "file_path": "src/auto_dream.rs",
+                    "start_line": 225
+                }),
+                provider_data: serde_json::Value::Null,
+            }]),
+            cersei_types::Message::tool_result(
+                "latest_open",
+                cersei_tools::tool_names::OPEN,
+                "latest source lines ".repeat(2_500),
+                false,
+            ),
+        ])
+        .build()
+        .await
+        .expect("agent should build");
+    let (event_tx, mut event_rx) = mpsc::channel(64);
+    let (_control_tx, mut control_rx) = mpsc::channel(1);
+    let run_cancel = CancellationToken::new();
+    let mut guidance = GuidanceQueue::new();
+
+    stream_model_turn(
+        &agent,
+        &event_tx,
+        &mut control_rx,
+        &run_cancel,
+        1,
+        &mut guidance,
+    )
+    .await
+    .expect("model turn should complete");
+
+    let request = captured
+        .requests()
+        .into_iter()
+        .next()
+        .expect("provider should receive one request");
+    let old_result = request
+        .messages
+        .iter()
+        .filter_map(cersei_types::Message::as_tool_result)
+        .find(|result| result.tool_call_id == "old_open")
+        .expect("old tool result should be present");
+    let latest_result = request
+        .messages
+        .iter()
+        .filter_map(cersei_types::Message::as_tool_result)
+        .find(|result| result.tool_call_id == "latest_open")
+        .expect("latest tool result should be present");
+
+    assert!(old_result.model_content_text().contains("truncated"));
+    assert!(
+        latest_result
+            .model_content_text()
+            .contains("latest source lines")
+    );
+    assert!(
+        std::iter::from_fn(|| event_rx.try_recv().ok()).any(|event| {
+            matches!(
+                event,
+                SessionEvent::Tool(ToolEvent::ResultCompacted(compaction))
+                    if compaction.tool_call_id.as_deref() == Some("old_open")
+            )
+        })
+    );
+}
+
+#[tokio::test]
+async fn request_tool_result_budget_does_not_rewrite_persisted_history() {
+    let provider = CapturingProvider::with_context_window([StopReason::EndTurn], 20_000);
+    let captured = provider.clone();
+    let memory = cersei_memory::InMemory::new();
+    let old_source = "old source lines ".repeat(2_500);
+    let latest_source = "latest source lines ".repeat(2_500);
+    let persisted = vec![
+        cersei_types::Message::user("inspect auto_dream.rs"),
+        cersei_types::Message::assistant_blocks(vec![cersei_types::ContentBlock::ToolCall {
+            id: "old_open".to_string(),
+            name: cersei_tools::tool_names::OPEN.to_string(),
+            arguments: serde_json::json!({
+                "file_path": "src/auto_dream.rs",
+                "start_line": 1
+            }),
+            provider_data: serde_json::Value::Null,
+        }]),
+        cersei_types::Message::tool_result(
+            "old_open",
+            cersei_tools::tool_names::OPEN,
+            old_source.clone(),
+            false,
+        ),
+        cersei_types::Message::assistant_blocks(vec![cersei_types::ContentBlock::ToolCall {
+            id: "latest_open".to_string(),
+            name: cersei_tools::tool_names::OPEN.to_string(),
+            arguments: serde_json::json!({
+                "file_path": "src/auto_dream.rs",
+                "start_line": 225
+            }),
+            provider_data: serde_json::Value::Null,
+        }]),
+        cersei_types::Message::tool_result(
+            "latest_open",
+            cersei_tools::tool_names::OPEN,
+            latest_source,
+            false,
+        ),
+    ];
+    cersei_memory::Memory::store(&memory, "session-a", &persisted)
+        .await
+        .expect("initial history should store");
+
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider)
+            .auto_compact(false)
+            .tool_result_budget(200_000)
+            .memory(memory.clone())
+            .session_id("session-a")
+            .build()
+            .await
+            .expect("agent should build"),
+    );
+
+    collect_stream_events(agent, "continue")
+        .await
+        .into_iter()
+        .for_each(drop);
+
+    let request = captured
+        .requests()
+        .into_iter()
+        .next()
+        .expect("provider should receive one request");
+    let old_request_result = request
+        .messages
+        .iter()
+        .filter_map(cersei_types::Message::as_tool_result)
+        .find(|result| result.tool_call_id == "old_open")
+        .expect("old request tool result should be present");
+    assert!(
+        old_request_result
+            .model_content_text()
+            .contains("truncated")
+    );
+
+    let stored = cersei_memory::Memory::load(&memory, "session-a")
+        .await
+        .expect("history should load after run");
+    let old_stored_result = stored
+        .iter()
+        .filter_map(cersei_types::Message::as_tool_result)
+        .find(|result| result.tool_call_id == "old_open")
+        .expect("old stored tool result should be present");
+    assert_eq!(old_stored_result.model_content_text(), old_source);
+}
+
+#[tokio::test]
 async fn full_request_pressure_triggers_preflight_compaction() {
     let provider = CapturingProvider::with_context_window([StopReason::EndTurn], 128_000);
     let captured = provider.clone();
@@ -895,9 +1079,9 @@ async fn guidance_nudges_survive_preflight_compaction() {
         .expect("agent should complete");
 
     let requests = captured.requests();
-    assert_eq!(requests.len(), 2);
+    let final_request = requests.last().expect("provider should receive requests");
     assert!(
-        requests[1]
+        final_request
             .system
             .as_deref()
             .is_some_and(|system| system.contains("Continue from exactly where you stopped."))

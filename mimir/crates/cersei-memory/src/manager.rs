@@ -11,7 +11,7 @@
 use crate::graph::{GraphMemory, GraphStats};
 use crate::instructions;
 use crate::memdir::{self, MemoryFile, MemoryFileMeta, MemoryType};
-use crate::{JsonlMemory, Memory, SessionTranscript, session_dir_for_cwd};
+use crate::{JsonlMemory, Memory, SessionCompaction, SessionTranscript, session_dir_for_cwd};
 use cersei_types::{Message, Result, SessionInfo};
 use std::path::{Path, PathBuf};
 
@@ -137,7 +137,7 @@ impl MemoryStack {
 
     /// Recall memories matching a query.
     ///
-    /// Uses graph if available, falls back to memdir scan + text matching.
+    /// Uses graph when available, otherwise scans memdir and text matches.
     #[must_use]
     pub fn recall(&self, query: &str, limit: usize) -> Vec<String> {
         // Try graph first
@@ -148,7 +148,7 @@ impl MemoryStack {
             }
         }
 
-        // Fallback: scan memdir and text-match
+        // Graph is optional; text memory remains the non-graph implementation.
         let query_lower = query.to_lowercase();
         let metas = self.scan();
         let mut results = Vec::new();
@@ -229,6 +229,21 @@ impl MemoryStack {
     ) -> Result<String> {
         self.session_memory
             .append_message(session_id, message, parent_uuid)
+            .await
+    }
+
+    /// Write a compaction entry to the session transcript.
+    ///
+    /// # Errors
+    /// Returns an error if the session transcript cannot be written.
+    pub async fn write_compaction(
+        &self,
+        session_id: &str,
+        compaction: SessionCompaction,
+        parent_uuid: Option<&str>,
+    ) -> Result<String> {
+        self.session_memory
+            .append_compaction(session_id, compaction, parent_uuid)
             .await
     }
 
@@ -412,7 +427,7 @@ mod tests {
     }
 
     #[test]
-    fn test_manager_recall_fallback() {
+    fn test_manager_recall_uses_memdir_without_graph_hits() {
         let tmp = tempfile::tempdir().unwrap();
         let mem_dir = tmp.path().join("memory");
         std::fs::create_dir_all(&mem_dir).unwrap();
@@ -457,8 +472,16 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let sessions_dir = tmp.path().join("sessions");
         std::fs::create_dir_all(&sessions_dir).unwrap();
-        std::fs::write(sessions_dir.join("s1.jsonl"), "{}").unwrap();
-        std::fs::write(sessions_dir.join("s2.jsonl"), "{}").unwrap();
+        std::fs::write(
+            sessions_dir.join("s1.jsonl"),
+            r#"{"type":"session","version":3,"id":"s1","timestamp":"2026-06-02T08:23:48.000Z","cwd":"/workspace/app"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            sessions_dir.join("s2.jsonl"),
+            r#"{"type":"session","version":3,"id":"s2","timestamp":"2026-06-02T08:23:49.000Z","cwd":"/workspace/app"}"#,
+        )
+        .unwrap();
         std::fs::write(sessions_dir.join("not-a-session.txt"), "x").unwrap();
 
         let manager = MemoryStack::new(tmp.path()).with_sessions_dir(sessions_dir);

@@ -21,6 +21,7 @@ pub enum EffortLevel {
 
 impl EffortLevel {
     /// Thinking budget in tokens for this effort level.
+    #[must_use]
     pub fn thinking_budget_tokens(&self) -> u32 {
         match self {
             Self::Low => 1024,
@@ -31,11 +32,11 @@ impl EffortLevel {
     }
 
     /// Temperature override for this effort level.
+    #[must_use]
     pub fn temperature(&self) -> Option<f32> {
         match self {
             Self::Low => Some(0.3),
-            Self::Medium => None, // use default
-            Self::High => None,
+            Self::Medium | Self::High => None, // use default
             Self::Max => Some(1.0),
         }
     }
@@ -47,7 +48,6 @@ impl FromStr for EffortLevel {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let level = match s.trim().to_lowercase().as_str() {
             "low" | "min" => Self::Low,
-            "medium" | "med" | "default" => Self::Medium,
             "high" => Self::High,
             "max" | "maximum" => Self::Max,
             _ => Self::Medium,

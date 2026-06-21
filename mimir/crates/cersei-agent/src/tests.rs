@@ -2,8 +2,9 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use cersei_mcp::McpServerConfig;
+use cersei_memory::{InMemory, Memory};
 use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
-use cersei_types::CerseiError;
+use cersei_types::{CerseiError, Message};
 
 use crate::{Agent, SessionMode};
 
@@ -70,6 +71,41 @@ async fn attached_mcp_manager_does_not_add_raw_mcp_tools() {
 
     assert!(agent.integrations.mcp_manager.is_some());
     assert!(agent.tools.is_empty());
+}
+
+#[tokio::test]
+async fn append_message_preserves_loaded_history_shape() {
+    let memory = InMemory::new();
+    memory
+        .store(
+            "session-a",
+            &[Message::assistant("first"), Message::assistant("second")],
+        )
+        .await
+        .expect("initial history should store");
+
+    let agent = Agent::builder()
+        .provider(NoopProvider)
+        .memory(memory.clone())
+        .session_id("session-a")
+        .build_sync()
+        .expect("agent should build");
+
+    agent
+        .append_message(Message::user("next"))
+        .await
+        .expect("append should not rewrite loaded history");
+
+    let messages = memory
+        .load("session-a")
+        .await
+        .expect("history should load after append");
+    let texts = messages
+        .iter()
+        .map(Message::display_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(texts, ["first", "second", "next"]);
 }
 
 #[tokio::test]

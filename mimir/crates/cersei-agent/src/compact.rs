@@ -3,48 +3,27 @@
 //! When the conversation approaches the context window limit, older messages
 //! are summarized to free space while preserving essential context.
 
-use cersei_provider::Provider;
-use cersei_types::*;
-use serde_json::Value;
+use std::collections::BTreeSet;
 
-use crate::events::ContextCompactionStrategy;
+use cersei_provider::Provider;
+use cersei_tools::{FileChangeStatus, ToolOutputProfile};
+use cersei_types::{
+    ContentBlock, ContextCompactionReason, ContextCompactionStrategy, Message, Result, Role,
+};
+use serde_json::Value;
 
 // ─── Constants ───────────────────────────────────────────────────────────────
 
 /// Fraction of context window that triggers auto-compact.
 pub const AUTOCOMPACT_TRIGGER_FRACTION: f64 = 0.90;
-/// Number of recent messages to always preserve (never compacted).
-pub const KEEP_RECENT_MESSAGES: usize = 10;
-/// Max consecutive failures before disabling auto-compact.
-pub const MAX_CONSECUTIVE_FAILURES: u32 = 3;
+/// Characters from a single tool result to include in summary input.
+pub const TOOL_RESULT_SUMMARY_CHAR_LIMIT: usize = 2_000;
 /// Warning threshold (80% of context window).
 pub const WARNING_PCT: f64 = 0.80;
 /// Critical threshold (95% of context window).
 pub const CRITICAL_PCT: f64 = 0.95;
 
 // ─── Types ───────────────────────────────────────────────────────────────────
-
-/// Session-level compaction tracking.
-#[derive(Debug, Clone, Default)]
-pub struct AutoCompactState {
-    pub compaction_count: u32,
-    pub consecutive_failures: u32,
-    pub disabled: bool,
-}
-
-impl AutoCompactState {
-    pub fn on_success(&mut self) {
-        self.compaction_count += 1;
-        self.consecutive_failures = 0;
-    }
-
-    pub fn on_failure(&mut self) {
-        self.consecutive_failures += 1;
-        if self.consecutive_failures >= MAX_CONSECUTIVE_FAILURES {
-            self.disabled = true;
-        }
-    }
-}
 
 /// Context window fullness level.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,6 +53,15 @@ pub struct CompactResult {
     pub tokens_after: u64,
     pub strategy: ContextCompactionStrategy,
     pub summary: String,
+    pub recent_start: usize,
+}
+
+/// Budgets used when building a compaction summary.
+#[derive(Debug, Clone, Copy)]
+pub struct CompactBudget {
+    pub recent_token_budget: u64,
+    pub summary_input_char_budget: usize,
+    pub summary_max_tokens: u32,
 }
 
 /// What triggered the compaction.
@@ -87,11 +75,13 @@ pub enum CompactTrigger {
 // ─── Token estimation ────────────────────────────────────────────────────────
 
 /// Rough token estimate for a message (~4 chars per token).
+#[must_use]
 pub fn estimate_tokens(text: &str) -> u64 {
     (text.len() as u64) / 4
 }
 
 /// Estimate tokens for a list of messages.
+#[must_use]
 pub fn estimate_messages_tokens(messages: &[Message]) -> u64 {
     messages
         .iter()
@@ -99,14 +89,19 @@ pub fn estimate_messages_tokens(messages: &[Message]) -> u64 {
         .sum()
 }
 
+fn tokens_as_f64(tokens: u64) -> f64 {
+    u32::try_from(tokens).map_or(f64::from(u32::MAX), f64::from)
+}
+
 // ─── Warning state ───────────────────────────────────────────────────────────
 
 /// Calculate the token warning state given current usage.
+#[must_use]
 pub fn calculate_token_warning_state(tokens_used: u64, context_limit: u64) -> TokenWarningState {
     if context_limit == 0 {
         return TokenWarningState::Ok;
     }
-    let pct = tokens_used as f64 / context_limit as f64;
+    let pct = tokens_as_f64(tokens_used) / tokens_as_f64(context_limit);
     if pct >= CRITICAL_PCT {
         TokenWarningState::Critical
     } else if pct >= WARNING_PCT {
@@ -119,27 +114,21 @@ pub fn calculate_token_warning_state(tokens_used: u64, context_limit: u64) -> To
 // ─── Should compact ──────────────────────────────────────────────────────────
 
 /// Check if compaction should trigger.
+#[must_use]
 pub fn should_compact(tokens_used: u64, context_limit: u64) -> bool {
     if context_limit == 0 {
         return false;
     }
-    (tokens_used as f64 / context_limit as f64) >= AUTOCOMPACT_TRIGGER_FRACTION
-}
-
-/// Check if auto-compact should run (considering state/circuit breaker).
-pub fn should_auto_compact(tokens_used: u64, context_limit: u64, state: &AutoCompactState) -> bool {
-    if state.disabled {
-        return false;
-    }
-    should_compact(tokens_used, context_limit)
+    tokens_as_f64(tokens_used) / tokens_as_f64(context_limit) >= AUTOCOMPACT_TRIGGER_FRACTION
 }
 
 /// Check if context collapse is needed (emergency, >98%).
+#[must_use]
 pub fn should_context_collapse(tokens_used: u64, context_limit: u64) -> bool {
     if context_limit == 0 {
         return false;
     }
-    (tokens_used as f64 / context_limit as f64) >= 0.98
+    tokens_as_f64(tokens_used) / tokens_as_f64(context_limit) >= 0.98
 }
 
 // ─── Message grouping ────────────────────────────────────────────────────────
@@ -164,6 +153,7 @@ fn extract_topic_hint(messages: &[Message]) -> Option<String> {
 
 /// Group messages into semantically coherent chunks at API-round boundaries.
 /// Each group = one assistant response + its tool results.
+#[must_use]
 pub fn group_messages_for_compact(messages: &[Message]) -> Vec<MessageGroup> {
     let mut groups: Vec<MessageGroup> = Vec::new();
     let mut current: Vec<Message> = Vec::new();
@@ -194,29 +184,114 @@ pub fn group_messages_for_compact(messages: &[Message]) -> Vec<MessageGroup> {
     groups
 }
 
-// ─── Snip compact (simple truncation) ────────────────────────────────────────
+/// Returns where the token-budgeted recent slice should start.
+#[must_use]
+pub fn recent_messages_start_for_token_budget(messages: &[Message], token_budget: u64) -> usize {
+    let Some(mut start) = protected_recent_start(messages) else {
+        return 0;
+    };
+    let mut tokens = estimate_messages_tokens(&messages[start..]);
 
-/// Remove oldest messages, keeping only the newest `keep_n`.
-/// Returns (remaining messages, estimated tokens freed).
-pub fn snip_compact(messages: Vec<Message>, keep_n: usize) -> (Vec<Message>, u64) {
-    let keep_from = recent_messages_start(&messages, keep_n);
-    if keep_from == 0 {
-        return (messages, 0);
+    while start > 0 {
+        let candidate = start - 1;
+        let candidate_tokens = estimate_tokens(&messages[candidate].model_text());
+        if tokens.saturating_add(candidate_tokens) > token_budget {
+            break;
+        }
+        tokens = tokens.saturating_add(candidate_tokens);
+        start = candidate;
     }
-    let removed = &messages[..keep_from];
-    let freed = estimate_messages_tokens(removed);
-    let kept = messages[keep_from..].to_vec();
-    (kept, freed)
+
+    while start > 0 && !is_safe_split_boundary(messages, start) {
+        start -= 1;
+    }
+
+    start
 }
 
-/// Returns where the recent-message slice should start.
-///
-/// The returned index keeps at least `keep_n` newest messages and expands the
-/// slice when those messages end inside a trailing assistant tool-call round.
-pub fn recent_messages_start(messages: &[Message], keep_n: usize) -> usize {
-    let count_start = messages.len().saturating_sub(keep_n);
-    trailing_tool_round_start(messages)
-        .map_or(count_start, |round_start| count_start.min(round_start))
+/// Returns a safe suffix start inside the active turn for split-turn compaction.
+#[must_use]
+pub fn split_turn_recent_start_for_token_budget(
+    messages: &[Message],
+    token_budget: u64,
+) -> Option<usize> {
+    let active_start = latest_user_message_index(messages)?;
+    let mut start = split_turn_protected_suffix_start(messages)?;
+    if start <= active_start || !is_safe_split_boundary(messages, start) {
+        return None;
+    }
+
+    while let Some(candidate) = previous_safe_split_boundary(messages, active_start, start) {
+        if estimate_messages_tokens(&messages[candidate..]) > token_budget {
+            break;
+        }
+        start = candidate;
+    }
+
+    (start > active_start).then_some(start)
+}
+
+/// Returns why an empty compaction result could not safely compact.
+#[must_use]
+pub fn empty_compaction_reason(
+    messages: &[Message],
+    recent_token_budget: u64,
+) -> ContextCompactionReason {
+    let normal_start = recent_messages_start_for_token_budget(messages, recent_token_budget);
+    if normal_start == 0
+        && latest_user_message_index(messages).is_some()
+        && split_turn_recent_start_for_token_budget(messages, recent_token_budget).is_none()
+    {
+        return ContextCompactionReason::NoSafeCompactionBoundary;
+    }
+    ContextCompactionReason::NoCompactableHistory
+}
+
+fn protected_recent_start(messages: &[Message]) -> Option<usize> {
+    if messages.is_empty() {
+        return None;
+    }
+
+    let tail_start = trailing_tool_round_start(messages).unwrap_or(messages.len() - 1);
+    messages[..=tail_start]
+        .iter()
+        .rposition(|message| message.role() == Role::User)
+        .or(Some(tail_start))
+}
+
+fn latest_user_message_index(messages: &[Message]) -> Option<usize> {
+    messages
+        .iter()
+        .rposition(|message| message.role() == Role::User)
+}
+
+fn split_turn_protected_suffix_start(messages: &[Message]) -> Option<usize> {
+    if messages.is_empty() {
+        return None;
+    }
+    trailing_tool_round_start(messages).or_else(|| messages.len().checked_sub(1))
+}
+
+fn previous_safe_split_boundary(
+    messages: &[Message],
+    active_start: usize,
+    before: usize,
+) -> Option<usize> {
+    (active_start + 1..before)
+        .rev()
+        .find(|boundary| is_safe_split_boundary(messages, *boundary))
+}
+
+fn is_safe_split_boundary(messages: &[Message], boundary: usize) -> bool {
+    if boundary == 0 || boundary >= messages.len() {
+        return false;
+    }
+    if matches!(messages.get(boundary), Some(Message::ToolResult(_))) {
+        return false;
+    }
+    !messages
+        .get(boundary - 1)
+        .is_some_and(|message| message.role() == Role::Assistant && message.has_tool_call())
 }
 
 fn trailing_tool_round_start(messages: &[Message]) -> Option<usize> {
@@ -242,6 +317,7 @@ fn trailing_tool_round_start(messages: &[Message]) -> Option<usize> {
 }
 
 /// Calculate how many messages to keep given a token budget.
+#[must_use]
 pub fn calculate_messages_to_keep_index(messages: &[Message], token_budget: u64) -> usize {
     let mut total: u64 = 0;
     for (i, msg) in messages.iter().rev().enumerate() {
@@ -256,6 +332,7 @@ pub fn calculate_messages_to_keep_index(messages: &[Message], token_budget: u64)
 // ─── Collapse strategies ─────────────────────────────────────────────────────
 
 /// Compact older source reads covered by later same-file reads.
+#[must_use]
 pub fn collapse_read_tool_results(mut messages: Vec<Message>) -> Vec<Message> {
     crate::runner::apply_tool_result_budget(&mut messages, usize::MAX);
     messages
@@ -264,6 +341,7 @@ pub fn collapse_read_tool_results(mut messages: Vec<Message>) -> Vec<Message> {
 // ─── Compact prompt ──────────────────────────────────────────────────────────
 
 /// Build the compaction prompt for the LLM.
+#[must_use]
 pub fn get_compact_prompt(custom_instructions: Option<&str>) -> String {
     let mut prompt = String::from(
         "Summarize the conversation so far. Focus on:\n\
@@ -282,15 +360,191 @@ pub fn get_compact_prompt(custom_instructions: Option<&str>) -> String {
     prompt
 }
 
+/// Build the compaction prompt for an active-turn prefix.
+#[must_use]
+pub fn get_split_turn_compact_prompt(custom_instructions: Option<&str>) -> String {
+    let mut prompt = String::from(
+        "Summarize the older prefix of the current user turn. \
+        The recent suffix will remain verbatim after this summary. Focus on:\n\
+        1. The user's active request and constraints\n\
+        2. Tool calls already made and the results that matter for the kept suffix\n\
+        3. Files that were read, created, or modified (with paths and ranges)\n\
+        4. Decisions, errors, and unresolved next steps\n\n\
+        Be concise but preserve all actionable information. \
+        Use bullet points. Include file paths verbatim.",
+    );
+    if let Some(instructions) = custom_instructions {
+        prompt.push_str("\n\nAdditional context: ");
+        prompt.push_str(instructions);
+    }
+    prompt
+}
+
 /// Format raw compact output into a summary message.
+#[must_use]
 pub fn format_compact_summary(raw: &str) -> String {
+    format_compact_summary_with_ledger(raw, "")
+}
+
+fn format_compact_summary_with_ledger(raw: &str, ledger: &str) -> String {
+    let mut body = raw.trim().to_string();
+    let ledger = ledger.trim();
+    if !ledger.is_empty() {
+        if !body.is_empty() {
+            body.push_str("\n\n");
+        }
+        body.push_str("File operation ledger:\n");
+        body.push_str(ledger);
+    }
     format!(
         "<context_summary>\n\
         The following is a summary of the conversation so far:\n\n\
-        {}\n\
-        </context_summary>",
-        raw.trim()
+        {body}\n\
+        </context_summary>"
     )
+}
+
+/// Build a compact file-operation ledger from structured tool profiles.
+#[must_use]
+pub fn file_operation_ledger_summary(messages: &[Message]) -> String {
+    let ledger = FileOperationLedger::from_messages(messages);
+    ledger.render()
+}
+
+#[derive(Debug, Default)]
+struct FileOperationLedger {
+    reads: BTreeSet<String>,
+    changes: BTreeSet<String>,
+}
+
+impl FileOperationLedger {
+    fn from_messages(messages: &[Message]) -> Self {
+        let mut ledger = Self::default();
+        for result in messages.iter().filter_map(Message::as_tool_result) {
+            let Some(profile) = ToolOutputProfile::from_details(&result.details) else {
+                continue;
+            };
+            match profile {
+                ToolOutputProfile::FileRead {
+                    path,
+                    start_line,
+                    end_line,
+                    ..
+                } => {
+                    ledger.reads.insert(read_hint(&path, start_line, end_line));
+                }
+                ToolOutputProfile::FileChange(profile) => {
+                    for file in profile.files {
+                        ledger.changes.insert(format!(
+                            "{} ({}, +{} -{})",
+                            file.path,
+                            file_change_status_label(file.status),
+                            file.additions,
+                            file.deletions
+                        ));
+                    }
+                }
+                ToolOutputProfile::Generic | ToolOutputProfile::Retrieval(_) => {}
+            }
+        }
+        ledger
+    }
+
+    fn render(&self) -> String {
+        let mut lines = Vec::new();
+        lines.extend(self.reads.iter().map(|read| format!("- Read: {read}")));
+        lines.extend(
+            self.changes
+                .iter()
+                .map(|change| format!("- Modified: {change}")),
+        );
+        lines.join("\n")
+    }
+}
+
+fn read_hint(path: &str, start_line: Option<u64>, end_line: Option<u64>) -> String {
+    match (
+        start_line.filter(|line| *line > 0),
+        end_line.filter(|line| *line > 0),
+    ) {
+        (Some(start), Some(end)) if start != end => {
+            format!("{}:{}-{}", path, start.min(end), start.max(end))
+        }
+        (Some(line), _) | (_, Some(line)) => format!("{path}:{line}"),
+        (None, None) => path.to_string(),
+    }
+}
+
+fn file_change_status_label(status: FileChangeStatus) -> &'static str {
+    match status {
+        FileChangeStatus::Created => "created",
+        FileChangeStatus::Updated => "updated",
+        FileChangeStatus::Deleted => "deleted",
+    }
+}
+
+/// Serialize old messages for the summarizer.
+#[must_use]
+pub fn serialize_messages_for_summary(messages: &[Message], char_budget: usize) -> String {
+    let old_text = messages
+        .iter()
+        .map(message_summary_text)
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    truncate_middle_chars(&old_text, char_budget)
+}
+
+fn message_summary_text(message: &Message) -> String {
+    let role = match message.role() {
+        Role::User => "User",
+        Role::Assistant => "Assistant",
+        Role::System => "System",
+        Role::ToolResult => "ToolResult",
+    };
+    let text = if message.role() == Role::ToolResult {
+        truncate_end_chars(&message.model_text(), TOOL_RESULT_SUMMARY_CHAR_LIMIT)
+    } else {
+        message.model_text()
+    };
+    format!("{role}: {text}")
+}
+
+fn truncate_end_chars(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    let omitted = "\n[... tool result truncated for compaction summary ...]";
+    let keep_chars = max_chars.saturating_sub(omitted.chars().count());
+    let mut truncated = text.chars().take(keep_chars).collect::<String>();
+    truncated.push_str(omitted);
+    truncated
+}
+
+fn truncate_middle_chars(text: &str, max_chars: usize) -> String {
+    let char_count = text.chars().count();
+    if char_count <= max_chars {
+        return text.to_string();
+    }
+
+    let omitted = "\n[... old conversation omitted for compaction summary ...]\n";
+    let omitted_chars = omitted.chars().count();
+    if max_chars <= omitted_chars {
+        return omitted.trim().to_string();
+    }
+
+    let keep_chars = max_chars - omitted_chars;
+    let head_chars = keep_chars / 2;
+    let tail_chars = keep_chars - head_chars;
+    let head = text.chars().take(head_chars).collect::<String>();
+    let tail = text
+        .chars()
+        .rev()
+        .take(tail_chars)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect::<String>();
+    format!("{head}{omitted}{tail}")
 }
 
 // ─── Full compaction (requires provider call) ────────────────────────────────
@@ -301,17 +555,20 @@ pub fn format_compact_summary(raw: &str) -> String {
 /// 2. Group old messages by topic
 /// 3. Send to provider for summarization
 /// 4. Replace old messages with summary
+///
+/// # Errors
+/// Returns provider or stream accumulation errors from the summary request.
 pub async fn compact_conversation(
     provider: &dyn Provider,
     messages: &[Message],
     model: &str,
-    keep_recent: usize,
+    budget: CompactBudget,
     custom_instructions: Option<&str>,
 ) -> Result<CompactResult> {
     let messages_before = messages.len();
     let tokens_before = estimate_messages_tokens(messages);
 
-    if messages.len() <= keep_recent {
+    if messages.is_empty() {
         return Ok(CompactResult {
             messages_before,
             messages_after: messages_before,
@@ -319,10 +576,28 @@ pub async fn compact_conversation(
             tokens_after: tokens_before,
             strategy: ContextCompactionStrategy::LlmSummary,
             summary: String::new(),
+            recent_start: 0,
         });
     }
 
-    let split_idx = recent_messages_start(messages, keep_recent);
+    let split_idx = recent_messages_start_for_token_budget(messages, budget.recent_token_budget);
+    let recent_tokens = estimate_messages_tokens(&messages[split_idx..]);
+    if (split_idx == 0 || recent_tokens > budget.recent_token_budget)
+        && let Some(split_turn_idx) =
+            split_turn_recent_start_for_token_budget(messages, budget.recent_token_budget)
+    {
+        return summarize_prefix(
+            provider,
+            messages,
+            split_turn_idx,
+            model,
+            budget,
+            custom_instructions,
+            ContextCompactionStrategy::SplitTurnLlmSummary,
+        )
+        .await;
+    }
+
     if split_idx == 0 {
         return Ok(CompactResult {
             messages_before,
@@ -331,44 +606,157 @@ pub async fn compact_conversation(
             tokens_after: tokens_before,
             strategy: ContextCompactionStrategy::LlmSummary,
             summary: String::new(),
+            recent_start: 0,
         });
     }
+    summarize_prefix(
+        provider,
+        messages,
+        split_idx,
+        model,
+        budget,
+        custom_instructions,
+        ContextCompactionStrategy::LlmSummary,
+    )
+    .await
+}
+
+async fn summarize_prefix(
+    provider: &dyn Provider,
+    messages: &[Message],
+    split_idx: usize,
+    model: &str,
+    budget: CompactBudget,
+    custom_instructions: Option<&str>,
+    strategy: ContextCompactionStrategy,
+) -> Result<CompactResult> {
     let old_messages = &messages[..split_idx];
     let recent_messages = &messages[split_idx..];
+    let ledger = file_operation_ledger_summary(old_messages);
+    let summary_text = match strategy {
+        ContextCompactionStrategy::SplitTurnLlmSummary => {
+            summarize_split_turn_prefix(
+                provider,
+                messages,
+                split_idx,
+                model,
+                budget,
+                custom_instructions,
+            )
+            .await?
+        }
+        ContextCompactionStrategy::LlmSummary => {
+            let old_text =
+                serialize_messages_for_summary(old_messages, budget.summary_input_char_budget);
+            complete_summary(
+                provider,
+                model,
+                "conversation history",
+                &old_text,
+                &get_compact_prompt(custom_instructions),
+                budget.summary_max_tokens,
+            )
+            .await?
+        }
+    };
 
-    // Build compaction request
-    let old_text: String = old_messages
-        .iter()
-        .map(|m| {
-            let role = match m.role() {
-                Role::User => "User",
-                Role::Assistant => "Assistant",
-                Role::System => "System",
-                Role::ToolResult => "ToolResult",
-            };
-            format!("{}: {}", role, m.model_text())
-        })
-        .collect::<Vec<_>>()
-        .join("\n\n");
+    let formatted_summary = format_compact_summary_with_ledger(&summary_text, &ledger);
+    let messages_after = 1 + recent_messages.len();
+    let tokens_after = estimate_tokens(&formatted_summary)
+        .saturating_add(estimate_messages_tokens(recent_messages));
 
-    let compact_prompt = get_compact_prompt(custom_instructions);
+    Ok(CompactResult {
+        messages_before: messages.len(),
+        messages_after,
+        tokens_before: estimate_messages_tokens(messages),
+        tokens_after,
+        strategy,
+        summary: formatted_summary,
+        recent_start: split_idx,
+    })
+}
+
+async fn summarize_split_turn_prefix(
+    provider: &dyn Provider,
+    messages: &[Message],
+    split_idx: usize,
+    model: &str,
+    budget: CompactBudget,
+    custom_instructions: Option<&str>,
+) -> Result<String> {
+    let active_turn_start = latest_user_message_index(messages).unwrap_or(0);
+    if active_turn_start == 0 || active_turn_start >= split_idx {
+        let turn_text = serialize_messages_for_summary(
+            &messages[..split_idx],
+            budget.summary_input_char_budget,
+        );
+        return complete_summary(
+            provider,
+            model,
+            "older prefix of the current turn",
+            &turn_text,
+            &get_split_turn_compact_prompt(custom_instructions),
+            budget.summary_max_tokens,
+        )
+        .await;
+    }
+
+    let per_summary_max_tokens = (budget.summary_max_tokens / 2).max(128);
+    let history_text = serialize_messages_for_summary(
+        &messages[..active_turn_start],
+        budget.summary_input_char_budget,
+    );
+    let turn_prefix_text = serialize_messages_for_summary(
+        &messages[active_turn_start..split_idx],
+        budget.summary_input_char_budget,
+    );
+    let history_summary = complete_summary(
+        provider,
+        model,
+        "conversation history",
+        &history_text,
+        &get_compact_prompt(custom_instructions),
+        per_summary_max_tokens,
+    )
+    .await?;
+    let turn_summary = complete_summary(
+        provider,
+        model,
+        "older prefix of the current turn",
+        &turn_prefix_text,
+        &get_split_turn_compact_prompt(custom_instructions),
+        per_summary_max_tokens,
+    )
+    .await?;
+
+    Ok(format!(
+        "History summary:\n{}\n\n---\n\nTurn context (split turn):\n{}",
+        history_summary.trim(),
+        turn_summary.trim()
+    ))
+}
+
+async fn complete_summary(
+    provider: &dyn Provider,
+    model: &str,
+    history_label: &str,
+    old_text: &str,
+    compact_prompt: &str,
+    max_tokens: u32,
+) -> Result<String> {
     let request = cersei_provider::CompletionRequest {
         model: model.to_string(),
-        messages: vec![
-            Message::user(format!(
-                "Here is the conversation history to summarize:\n\n{}\n\n{}",
-                old_text, compact_prompt
-            )),
-        ],
+        messages: vec![Message::user(format!(
+            "Here is the {history_label} to summarize:\n\n{old_text}\n\n{compact_prompt}"
+        ))],
         system: Some("You are a conversation summarizer. Be concise and preserve all actionable information.".into()),
         tools: Vec::new(),
-        max_tokens: 4096,
+        max_tokens,
         temperature: Some(0.0),
         stop_sequences: Vec::new(),
         options: cersei_provider::ProviderOptions::default(),
     };
 
-    // Collect streaming response into a complete message
     let stream = provider.complete(request).await?;
     let mut rx = stream.into_receiver();
     let mut accumulator = cersei_provider::StreamAccumulator::new();
@@ -376,47 +764,7 @@ pub async fn compact_conversation(
         accumulator.process_event(event);
     }
     let response = accumulator.into_response()?;
-    let summary_text = response.message.display_text();
-    let formatted_summary = format_compact_summary(&summary_text);
-
-    // Build compacted messages: summary + recent
-    let messages_after = 1 + recent_messages.len(); // summary message + recent
-    let tokens_after = estimate_tokens(&formatted_summary)
-        .saturating_add(estimate_messages_tokens(recent_messages));
-
-    Ok(CompactResult {
-        messages_before,
-        messages_after,
-        tokens_before,
-        tokens_after,
-        strategy: ContextCompactionStrategy::LlmSummary,
-        summary: formatted_summary,
-    })
-}
-
-/// Check and run auto-compact if needed. Returns None if no compaction needed.
-pub async fn auto_compact_if_needed(
-    provider: &dyn Provider,
-    messages: &[Message],
-    model: &str,
-    tokens_used: u64,
-    state: &mut AutoCompactState,
-) -> Option<CompactResult> {
-    let context_limit = provider.context_window(model);
-    if !should_auto_compact(tokens_used, context_limit, state) {
-        return None;
-    }
-
-    match compact_conversation(provider, messages, model, KEEP_RECENT_MESSAGES, None).await {
-        Ok(result) => {
-            state.on_success();
-            Some(result)
-        }
-        Err(_) => {
-            state.on_failure();
-            None
-        }
-    }
+    Ok(response.message.display_text())
 }
 
 // ─── Tests ───────────────────────────────────────────────────────────────────
@@ -429,9 +777,9 @@ mod tests {
         (0..n)
             .map(|i| {
                 if i % 2 == 0 {
-                    Message::user(format!("User message {}", i))
+                    Message::user(format!("User message {i}"))
                 } else {
-                    Message::assistant(format!("Assistant response {} with some longer text to simulate real content that takes up tokens in the context window.", i))
+                    Message::assistant(format!("Assistant response {i} with some longer text to simulate real content that takes up tokens in the context window."))
                 }
             })
             .collect()
@@ -470,72 +818,126 @@ mod tests {
     }
 
     #[test]
-    fn test_should_auto_compact_disabled() {
-        let state = AutoCompactState {
-            disabled: true,
-            ..Default::default()
-        };
-        assert!(!should_auto_compact(195_000, 200_000, &state));
+    fn token_budget_recent_slice_preserves_final_user_request() {
+        let messages = make_messages(6);
+        let start = recent_messages_start_for_token_budget(&messages, 0);
+
+        assert_eq!(messages[start].role(), Role::User);
+        assert!(start > 0);
     }
 
     #[test]
-    fn test_circuit_breaker() {
-        let mut state = AutoCompactState::default();
-        state.on_failure();
-        state.on_failure();
-        assert!(!state.disabled);
-        state.on_failure(); // 3rd failure
-        assert!(state.disabled);
-    }
-
-    #[test]
-    fn test_snip_compact() {
-        let messages = make_messages(20);
-        let (kept, freed) = snip_compact(messages, 10);
-        assert_eq!(kept.len(), 10);
-        assert!(freed > 0);
-    }
-
-    #[test]
-    fn test_snip_compact_already_small() {
-        let messages = make_messages(5);
-        let (kept, freed) = snip_compact(messages, 10);
-        assert_eq!(kept.len(), 5);
-        assert_eq!(freed, 0);
-    }
-
-    #[test]
-    fn snip_compact_keeps_trailing_tool_round_intact() {
-        let mut messages = make_messages(12);
-        let tool_calls = (0..10)
-            .map(|i| ContentBlock::ToolCall {
-                id: format!("call_{i}"),
-                name: "Read".to_string(),
-                arguments: serde_json::json!({ "file_path": format!("src/{i}.rs") }),
+    fn token_budget_recent_slice_never_starts_at_tool_result() {
+        let messages = vec![
+            Message::user("inspect files"),
+            Message::assistant_blocks(vec![ContentBlock::ToolCall {
+                id: "open_1".to_string(),
+                name: "open".to_string(),
+                arguments: serde_json::json!({ "file_path": "src/lib.rs", "payload": "x".repeat(20_000) }),
                 provider_data: serde_json::Value::Null,
-            })
-            .collect();
-        messages.push(Message::assistant_blocks(tool_calls));
-        for i in 0..10 {
-            messages.push(Message::tool_result(
-                format!("call_{i}"),
-                "Read",
-                format!("content {i}"),
-                false,
-            ));
+            }]),
+            Message::tool_result("open_1", "open", "ok", false),
+            Message::user("latest request"),
+        ];
+        let budget = estimate_messages_tokens(&messages[2..]);
+
+        let start = recent_messages_start_for_token_budget(&messages, budget);
+
+        assert_eq!(start, 1);
+        assert!(messages[start].has_tool_call());
+    }
+
+    #[test]
+    fn summary_serializer_caps_tool_results() {
+        let messages = vec![Message::tool_result(
+            "call-1",
+            "open",
+            "x".repeat(TOOL_RESULT_SUMMARY_CHAR_LIMIT * 3),
+            false,
+        )];
+
+        let serialized = serialize_messages_for_summary(&messages, usize::MAX);
+
+        assert!(serialized.contains("ToolResult:"));
+        assert!(serialized.contains("tool result truncated"));
+        assert!(serialized.len() < TOOL_RESULT_SUMMARY_CHAR_LIMIT * 2);
+    }
+
+    #[test]
+    fn split_turn_recent_slice_starts_at_safe_tool_call_batch() {
+        let messages = vec![
+            Message::user("inspect files"),
+            Message::assistant_blocks(vec![ContentBlock::ToolCall {
+                id: "old_open".to_string(),
+                name: "open".to_string(),
+                arguments: serde_json::json!({ "file_path": "src/old.rs" }),
+                provider_data: serde_json::Value::Null,
+            }]),
+            Message::tool_result("old_open", "open", "old result ".repeat(100), false),
+            Message::assistant_blocks(vec![ContentBlock::ToolCall {
+                id: "latest_open".to_string(),
+                name: "open".to_string(),
+                arguments: serde_json::json!({ "file_path": "src/latest.rs" }),
+                provider_data: serde_json::Value::Null,
+            }]),
+            Message::tool_result("latest_open", "open", "latest result ".repeat(100), false),
+        ];
+
+        let start = split_turn_recent_start_for_token_budget(&messages, 0)
+            .expect("active turn should have a safe split boundary");
+
+        assert_eq!(start, 3);
+        assert_eq!(messages[start].role(), Role::Assistant);
+        assert!(messages[start].has_tool_call());
+        assert_eq!(messages[start + 1].role(), Role::ToolResult);
+    }
+
+    #[test]
+    fn file_operation_ledger_uses_structured_tool_profiles() {
+        let mut read_details = serde_json::Value::Null;
+        ToolOutputProfile::FileRead {
+            path: "crates/read.rs".to_string(),
+            start_line: Some(10),
+            end_line: Some(20),
+            total_lines: None,
+            lines_returned: None,
+            requested_offset: None,
+            requested_limit: None,
         }
+        .write_to_details(&mut read_details);
+        let mut change_details = serde_json::Value::Null;
+        ToolOutputProfile::FileChange(cersei_tools::FileChangeProfile::single(
+            cersei_tools::FileChangeFile {
+                path: "crates/write.rs".to_string(),
+                status: FileChangeStatus::Updated,
+                additions: 3,
+                deletions: 1,
+                replacements: None,
+                hunks: Vec::new(),
+            },
+        ))
+        .write_to_details(&mut change_details);
+        let messages = vec![
+            Message::tool_result_with_details(
+                "read",
+                "open",
+                cersei_types::ToolResultContent::Text("body".to_string()),
+                false,
+                read_details,
+            ),
+            Message::tool_result_with_details(
+                "write",
+                "edit",
+                cersei_types::ToolResultContent::Text("edited".to_string()),
+                false,
+                change_details,
+            ),
+        ];
 
-        let (kept, freed) = snip_compact(messages, 6);
+        let ledger = file_operation_ledger_summary(&messages);
 
-        assert_eq!(kept.len(), 11);
-        assert!(freed > 0);
-        assert_eq!(kept[0].role(), Role::Assistant);
-        assert!(kept[0].has_tool_call());
-        assert!(
-            kept[1..]
-                .iter()
-                .all(|message| message.role() == Role::ToolResult)
-        );
+        assert!(ledger.contains("- Read: crates/read.rs:10-20"));
+        assert!(ledger.contains("- Modified: crates/write.rs (updated, +3 -1)"));
     }
 
     #[test]

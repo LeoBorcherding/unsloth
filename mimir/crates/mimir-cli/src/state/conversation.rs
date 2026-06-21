@@ -1,7 +1,9 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use cersei::events::{ContextCompactionResult, ToolResultCompaction};
+use cersei::ContextCompactionStatus;
+use cersei::events::{ContextCompactionOutcome, ToolResultCompaction};
+use cersei::memory::{ProjectedSessionEntry, SessionCompaction, SessionTranscript};
 use cersei::prelude::{ContentBlock, Message, Role};
 use cersei::tools::ask_user::{AskUserOption, AskUserQuestion};
 use cersei::tools::status_update::StatusItem;
@@ -26,7 +28,7 @@ pub enum TurnPart {
     Thinking(String),
     Tool(ToolCall),
     Bash(BashTranscript),
-    Compaction(ContextCompactionResult),
+    Compaction(ContextCompactionOutcome),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -669,6 +671,91 @@ pub(crate) fn turns_from_messages(messages: &[Message]) -> Vec<Turn> {
     }
 
     turns
+}
+
+pub(crate) fn turns_from_transcript(
+    transcript: &SessionTranscript,
+) -> cersei::prelude::Result<Vec<Turn>> {
+    let projected = transcript.active_projected_entries(None)?;
+    let items = projected
+        .into_iter()
+        .map(|entry| match entry {
+            ProjectedSessionEntry::Message(message) => Ok(TranscriptItem::Message(message.message)),
+            ProjectedSessionEntry::Compaction(compaction) => Ok(TranscriptItem::Compaction(
+                compaction_outcome(&compaction.compaction),
+            )),
+        })
+        .collect::<cersei::prelude::Result<Vec<_>>>()?;
+    Ok(turns_from_transcript_items(&items))
+}
+
+#[derive(Debug, Clone)]
+enum TranscriptItem {
+    Message(Message),
+    Compaction(ContextCompactionOutcome),
+}
+
+fn turns_from_transcript_items(items: &[TranscriptItem]) -> Vec<Turn> {
+    let mut turns = Vec::new();
+    let mut messages = Vec::new();
+
+    for item in items {
+        match item {
+            TranscriptItem::Message(message) => messages.push(message.clone()),
+            TranscriptItem::Compaction(outcome) => {
+                turns.extend(turns_from_messages(&messages));
+                messages.clear();
+                turns.push(Turn {
+                    role: TurnRole::System,
+                    parts: vec![TurnPart::Compaction(outcome.clone())],
+                });
+            }
+        }
+    }
+
+    turns.extend(turns_from_messages(&messages));
+    turns
+}
+
+fn compaction_outcome(compaction: &SessionCompaction) -> ContextCompactionOutcome {
+    let details = compaction.details.as_ref();
+    ContextCompactionOutcome {
+        turn: details.and_then(|details| details.turn).unwrap_or_default(),
+        tokens_before: compaction.tokens_before,
+        tokens_after: details
+            .and_then(|details| details.tokens_after)
+            .unwrap_or(compaction.tokens_before),
+        input_token_estimate: details
+            .and_then(|details| details.input_token_estimate)
+            .unwrap_or_default(),
+        output_token_estimate: details
+            .and_then(|details| details.output_token_estimate)
+            .unwrap_or_default(),
+        messages_before: details
+            .and_then(|details| details.messages_before)
+            .unwrap_or_default(),
+        messages_after: details
+            .and_then(|details| details.messages_after)
+            .unwrap_or_default(),
+        context_window: details
+            .and_then(|details| details.context_window)
+            .unwrap_or_default(),
+        target_tokens: details
+            .and_then(|details| details.target_tokens)
+            .unwrap_or_default(),
+        status: details
+            .and_then(|details| details.status)
+            .unwrap_or(ContextCompactionStatus::Succeeded),
+        reason: details.and_then(|details| details.reason),
+        strategy: details.and_then(|details| details.strategy),
+        before_breakdown: details
+            .and_then(|details| details.before_breakdown)
+            .unwrap_or_default(),
+        after_breakdown: details
+            .and_then(|details| details.after_breakdown)
+            .unwrap_or_default(),
+        summary: compaction.summary.clone(),
+    }
 }
 
 pub(crate) fn push_text_part(parts: &mut Vec<TurnPart>, text: &str) {

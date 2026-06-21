@@ -6,7 +6,6 @@
 #[cfg(feature = "embed")]
 pub mod embedding_memory;
 pub mod graph;
-pub mod graph_migrate;
 mod in_memory;
 pub mod instructions;
 mod jsonl;
@@ -26,7 +25,10 @@ pub use paths::{
     is_valid_session_id, new_session_id, sanitize_session_cwd, session_dir_for_cwd, sessions_root,
 };
 #[doc(inline)]
-pub use session_tree::{SessionHeader, SessionMessageEntry, SessionTranscript};
+pub use session_tree::{
+    ProjectedCompaction, ProjectedMessage, ProjectedSessionEntry, SessionCompaction,
+    SessionCompactionDetails, SessionCompactionRef, SessionEntry, SessionHeader, SessionTranscript,
+};
 
 use async_trait::async_trait;
 use cersei_types::{MemoryEntry, Message, Result, SessionInfo};
@@ -47,11 +49,26 @@ pub fn strip_frontmatter(content: &str) -> String {
 /// Memory backend for storing and retrieving agent transcripts.
 #[async_trait]
 pub trait Memory: Send + Sync {
+    /// Return whether this backend supports ordered session transcripts.
+    fn supports_ordered_transcripts(&self) -> bool {
+        true
+    }
+
     /// Store conversation messages for a session.
     async fn store(&self, session_id: &str, messages: &[Message]) -> Result<()>;
 
     /// Load conversation history for a session.
     async fn load(&self, session_id: &str) -> Result<Vec<Message>>;
+
+    /// Append a typed context compaction entry for a session.
+    async fn append_compaction(
+        &self,
+        session_id: &str,
+        compaction: SessionCompaction,
+    ) -> Result<String>;
+
+    /// Load typed session entries for a session.
+    async fn load_transcript(&self, session_id: &str) -> Result<SessionTranscript>;
 
     /// Search memories relevant to a query.
     async fn search(&self, query: &str, limit: usize) -> Result<Vec<MemoryEntry>>;

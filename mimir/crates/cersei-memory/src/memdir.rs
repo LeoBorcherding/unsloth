@@ -2,6 +2,7 @@
 //!
 //! Scans .md files with YAML frontmatter, sorts by recency, caps at 200 files.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -72,6 +73,7 @@ const MAX_INDEX_BYTES: usize = 25_000;
 
 /// Sanitize a path component for use as a directory name.
 /// Keeps alphanumeric, `-`, `_`, `.`. Replaces everything else with `_`.
+#[must_use]
 pub fn sanitize_path_component(path: &str) -> String {
     path.chars()
         .map(|c| {
@@ -86,6 +88,7 @@ pub fn sanitize_path_component(path: &str) -> String {
 
 /// Resolve the memory directory for a project.
 /// Default: `~/.mimir/agent/memory/<sanitized-root>/`
+#[must_use]
 pub fn auto_memory_path(project_root: &Path) -> PathBuf {
     // Check override env var first
     if let Ok(override_path) = std::env::var("CERSEI_MEMORY_PATH_OVERRIDE") {
@@ -110,7 +113,7 @@ pub fn ensure_memory_dir_exists(dir: &Path) {
 // ─── Scanning ────────────────────────────────────────────────────────────────
 
 /// Parse YAML frontmatter from the first ~30 lines of a file.
-/// Returns (name, description, memory_type).
+/// Returns (name, description, `memory_type`).
 fn parse_frontmatter_quick(content: &str) -> (Option<String>, Option<String>, Option<MemoryType>) {
     let mut name = None;
     let mut description = None;
@@ -154,12 +157,12 @@ fn parse_frontmatter_quick(content: &str) -> (Option<String>, Option<String>, Op
 /// Scan a memory directory for .md files.
 /// Returns metadata sorted newest-first, capped at 200 files.
 /// Excludes MEMORY.md (the index file).
+#[must_use]
 pub fn scan_memory_dir(dir: &Path) -> Vec<MemoryFileMeta> {
     let mut results: Vec<MemoryFileMeta> = Vec::new();
 
-    let _walker = match std::fs::read_dir(dir) {
-        Ok(w) => w,
-        Err(_) => return results,
+    let Ok(_walker) = std::fs::read_dir(dir) else {
+        return results;
     };
 
     // Recursive scan
@@ -174,9 +177,8 @@ pub fn scan_memory_dir(dir: &Path) -> Vec<MemoryFileMeta> {
 }
 
 fn scan_dir_recursive(base: &Path, dir: &Path, results: &mut Vec<MemoryFileMeta>) {
-    let entries = match std::fs::read_dir(dir) {
-        Ok(e) => e,
-        Err(_) => return,
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
     };
 
     for entry in entries.flatten() {
@@ -206,8 +208,7 @@ fn scan_dir_recursive(base: &Path, dir: &Path, results: &mut Vec<MemoryFileMeta>
             .and_then(|m| m.modified())
             .ok()
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+            .map_or(0, |d| d.as_secs());
 
         // Quick frontmatter parse
         let content = std::fs::read_to_string(&path).unwrap_or_default();
@@ -228,6 +229,7 @@ fn scan_dir_recursive(base: &Path, dir: &Path, results: &mut Vec<MemoryFileMeta>
 
 /// Load the MEMORY.md index file with truncation.
 /// Returns None if the file doesn't exist or is empty.
+#[must_use]
 pub fn load_memory_index(memory_dir: &Path) -> Option<MemoryIndex> {
     let index_path = memory_dir.join("MEMORY.md");
     let content = std::fs::read_to_string(&index_path).ok()?;
@@ -245,11 +247,12 @@ pub fn load_memory_index(memory_dir: &Path) -> Option<MemoryIndex> {
         if result.len() > MAX_INDEX_BYTES {
             result.truncate(MAX_INDEX_BYTES);
         }
-        result.push_str(&format!(
+        let _ = write!(
+            result,
             "\n\n<!-- MEMORY.md truncated: {} total lines, showing {} -->",
             total_lines,
             MAX_INDEX_LINES.min(total_lines)
-        ));
+        );
         result
     } else {
         content
@@ -263,6 +266,7 @@ pub fn load_memory_index(memory_dir: &Path) -> Option<MemoryIndex> {
 }
 
 /// Build the complete memory prompt content for the system prompt.
+#[must_use]
 pub fn build_memory_prompt_content(memory_dir: &Path) -> String {
     let index = load_memory_index(memory_dir);
     match index {
@@ -274,11 +278,11 @@ pub fn build_memory_prompt_content(memory_dir: &Path) -> String {
 // ─── Staleness ───────────────────────────────────────────────────────────────
 
 /// How many days ago a memory was modified.
+#[must_use]
 pub fn memory_age_days(modified_secs: u64) -> u64 {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+        .map_or(0, |d| d.as_secs());
     if now > modified_secs {
         (now - modified_secs) / 86400
     } else {
@@ -287,16 +291,18 @@ pub fn memory_age_days(modified_secs: u64) -> u64 {
 }
 
 /// Human-readable age string.
+#[must_use]
 pub fn memory_age_text(modified_secs: u64) -> String {
     let days = memory_age_days(modified_secs);
     match days {
         0 => "today".to_string(),
         1 => "yesterday".to_string(),
-        d => format!("{} days ago", d),
+        d => format!("{d} days ago"),
     }
 }
 
 /// Freshness warning for stale memories (>1 day old).
+#[must_use]
 pub fn memory_freshness_text(modified_secs: u64) -> Option<String> {
     let days = memory_age_days(modified_secs);
     if days > 1 {
@@ -312,6 +318,7 @@ pub fn memory_freshness_text(modified_secs: u64) -> Option<String> {
 // ─── Load full file ──────────────────────────────────────────────────────────
 
 /// Load a memory file with its full content, stripping frontmatter.
+#[must_use]
 pub fn load_memory_file(path: &Path) -> Option<MemoryFile> {
     let content = std::fs::read_to_string(path).ok()?;
     let (name, description, memory_type) = parse_frontmatter_quick(&content);
@@ -320,8 +327,7 @@ pub fn load_memory_file(path: &Path) -> Option<MemoryFile> {
         .and_then(|m| m.modified())
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+        .map_or(0, |d| d.as_secs());
 
     // Strip frontmatter from content
     let body = crate::strip_frontmatter(&content);

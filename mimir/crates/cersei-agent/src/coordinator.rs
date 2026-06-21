@@ -25,6 +25,7 @@ pub const COORDINATOR_ONLY_TOOLS: &[&str] = &[
 ];
 
 /// Check if coordinator mode is active via environment variable.
+#[must_use]
 pub fn is_coordinator_mode() -> bool {
     match std::env::var("CERSEI_COORDINATOR_MODE") {
         Ok(v) => !v.is_empty() && v != "0" && v != "false",
@@ -34,6 +35,7 @@ pub fn is_coordinator_mode() -> bool {
 
 /// Filter tools based on agent mode.
 /// Workers lose coordinator-only tools. Coordinators and Normal keep everything.
+#[must_use]
 pub fn filter_tools_for_mode(tools: Vec<Box<dyn Tool>>, mode: AgentMode) -> Vec<Box<dyn Tool>> {
     match mode {
         AgentMode::Worker => tools
@@ -45,6 +47,7 @@ pub fn filter_tools_for_mode(tools: Vec<Box<dyn Tool>>, mode: AgentMode) -> Vec<
 }
 
 /// System prompt section for coordinator mode.
+#[must_use]
 pub fn coordinator_system_prompt() -> &'static str {
     "## Coordinator Mode\n\n\
     You are operating as an orchestrator. Your role is to:\n\
@@ -58,6 +61,7 @@ pub fn coordinator_system_prompt() -> &'static str {
 }
 
 /// Format a context section listing available tools for the coordinator.
+#[must_use]
 pub fn coordinator_context(tools: &[Box<dyn Tool>]) -> String {
     let tool_list: Vec<String> = tools
         .iter()

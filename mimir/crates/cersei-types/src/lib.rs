@@ -859,6 +859,98 @@ pub enum StreamEvent {
 
 // ─── Errors ──────────────────────────────────────────────────────────────────
 
+/// Token counts by request category.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextTokenBreakdown {
+    pub total_tokens: u64,
+    pub system_prompt_tokens: u64,
+    pub tool_definitions_tokens: u64,
+    pub conversation_history_tokens: u64,
+    pub tool_results_tokens: u64,
+    pub attachments_tokens: u64,
+}
+
+impl std::fmt::Display for ContextTokenBreakdown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "system={}, tools={}, conversation={}, tool_results={}, attachments={}",
+            self.system_prompt_tokens,
+            self.tool_definitions_tokens,
+            self.conversation_history_tokens,
+            self.tool_results_tokens,
+            self.attachments_tokens
+        )
+    }
+}
+
+/// Identifies whether compaction solved request pressure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextCompactionStatus {
+    Succeeded,
+    Ineffective,
+    Failed,
+}
+
+impl ContextCompactionStatus {
+    /// Returns the stable serialized status name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Succeeded => "succeeded",
+            Self::Ineffective => "ineffective",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// Explains why context compaction did not fully solve pressure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextCompactionReason {
+    StaticOverheadExceedsContextWindow,
+    NoCompactableHistory,
+    NoSafeCompactionBoundary,
+    NoReduction,
+    StillOverTarget,
+    SummaryFailed,
+}
+
+impl ContextCompactionReason {
+    /// Returns the stable serialized reason name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::StaticOverheadExceedsContextWindow => "static_overhead_exceeds_context_window",
+            Self::NoCompactableHistory => "no_compactable_history",
+            Self::NoSafeCompactionBoundary => "no_safe_compaction_boundary",
+            Self::NoReduction => "no_reduction",
+            Self::StillOverTarget => "still_over_target",
+            Self::SummaryFailed => "summary_failed",
+        }
+    }
+}
+
+/// Identifies how context was compacted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextCompactionStrategy {
+    LlmSummary,
+    SplitTurnLlmSummary,
+}
+
+impl ContextCompactionStrategy {
+    /// Returns the stable serialized strategy name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::LlmSummary => "llm_summary",
+            Self::SplitTurnLlmSummary => "split_turn_llm_summary",
+        }
+    }
+}
+
 #[derive(thiserror::Error, Debug)]
 pub enum CerseiError {
     #[error("Provider error: {0}")]
@@ -879,8 +971,12 @@ pub enum CerseiError {
     #[error("Rate limit exceeded")]
     RateLimit { retry_after: Option<Duration> },
 
-    #[error("Context overflow: {used}/{limit} tokens")]
-    ContextOverflow { used: u64, limit: u64 },
+    #[error("Context overflow: {used}/{limit} tokens ({breakdown})")]
+    ContextOverflow {
+        used: u64,
+        limit: u64,
+        breakdown: ContextTokenBreakdown,
+    },
 
     #[error("Cancelled")]
     Cancelled,
@@ -1148,7 +1244,8 @@ mod tests {
         assert!(
             !CerseiError::ContextOverflow {
                 used: 200_000,
-                limit: 128_000
+                limit: 128_000,
+                breakdown: ContextTokenBreakdown::default()
             }
             .is_retryable()
         );

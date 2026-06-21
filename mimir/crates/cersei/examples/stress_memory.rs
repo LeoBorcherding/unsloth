@@ -273,10 +273,10 @@ fn main() {
             .unwrap();
 
         let transcript = runtime.block_on(memory.load_transcript("s1")).unwrap();
-        check!("4 entries written", transcript.messages.len() == 4);
+        check!("4 entries written", transcript.entries.len() == 4);
         check!(
             "Assistant linked to user parent",
-            transcript.messages[1].parent_id.as_deref() == Some(&u1)
+            transcript.entries[1].parent_id() == Some(u1.as_str())
         );
 
         let messages = runtime.block_on(memory.load("s1")).unwrap();

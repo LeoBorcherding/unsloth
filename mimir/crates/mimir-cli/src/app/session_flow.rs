@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::llm::connection::Connection;
-use crate::session::{SessionListItem, load_messages};
+use crate::session::{SessionListItem, load_transcript};
 use crate::state::{Overlay, SessionsOverlay};
 
 use super::{App, QUIT_CONFIRM_STATUS, events::AppEvent};
@@ -148,8 +148,8 @@ impl App {
     ) -> color_eyre::Result<()> {
         self.session.cancel();
         self.session_config.id = session.id;
-        let messages = load_messages(&self.session_config).await?;
-        self.state.replace_history(&messages);
+        let transcript = load_transcript(&self.session_config).await?;
+        let messages = self.state.replace_history_transcript(&transcript)?;
         self.restore_plan_for_session()?;
 
         let status = if let Some(provider) = &self.connected_provider {

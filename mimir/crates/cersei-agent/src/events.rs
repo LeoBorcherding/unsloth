@@ -1,7 +1,10 @@
 //! Session events: the runtime event enum, `AgentStream`, and control messages.
 
 use cersei_tools::{ToolOutputProfile, ToolPresentation};
-use cersei_types::{CerseiError, PlanProposal, StopReason, Usage};
+use cersei_types::{
+    CerseiError, ContextCompactionReason, ContextCompactionStatus, ContextCompactionStrategy,
+    ContextTokenBreakdown, PlanProposal, StopReason, Usage,
+};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
@@ -172,7 +175,7 @@ impl TurnEvent {
 pub enum ContextEvent {
     Snapshot(ContextSnapshot),
     CompactionStarted(ContextCompactionStart),
-    CompactionFinished(ContextCompactionResult),
+    CompactionCompleted(ContextCompactionOutcome),
     TokenWarning { pct_used: f64, state: WarningState },
 }
 
@@ -182,7 +185,7 @@ impl ContextEvent {
         match self {
             Self::Snapshot(_) => "context_snapshot",
             Self::CompactionStarted(_) => "context_compaction_started",
-            Self::CompactionFinished(_) => "context_compaction_finished",
+            Self::CompactionCompleted(_) => "context_compaction_completed",
             Self::TokenWarning { .. } => "token_warning",
         }
     }
@@ -358,35 +361,28 @@ pub struct ContextCompactionStart {
     pub turn: u32,
     pub tokens_before: u64,
     pub messages_before: usize,
+    pub context_window: u64,
+    pub target_tokens: u64,
 }
 
-/// Describes a completed context compaction.
+/// Describes the final context compaction outcome.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ContextCompactionResult {
+pub struct ContextCompactionOutcome {
     pub turn: u32,
     pub tokens_before: u64,
     pub tokens_after: u64,
+    pub input_token_estimate: u64,
+    pub output_token_estimate: u64,
     pub messages_before: usize,
     pub messages_after: usize,
-    pub strategy: ContextCompactionStrategy,
+    pub context_window: u64,
+    pub target_tokens: u64,
+    pub status: ContextCompactionStatus,
+    pub reason: Option<ContextCompactionReason>,
+    pub strategy: Option<ContextCompactionStrategy>,
+    pub before_breakdown: ContextTokenBreakdown,
+    pub after_breakdown: ContextTokenBreakdown,
     pub summary: String,
-}
-
-/// Identifies how context was compacted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ContextCompactionStrategy {
-    LlmSummary,
-    FallbackSnip,
-}
-
-impl ContextCompactionStrategy {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::LlmSummary => "llm_summary",
-            Self::FallbackSnip => "fallback_snip",
-        }
-    }
 }
 
 #[derive(Debug, Clone, Default)]

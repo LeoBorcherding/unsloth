@@ -6,19 +6,19 @@
 
 use async_trait::async_trait;
 use cersei_embeddings::{EmbeddingProvider, EmbeddingStore, Metric};
-use cersei_types::*;
+use cersei_types::{CerseiError, MemoryEntry, Message, Result, SessionInfo};
 use parking_lot::RwLock;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::Memory;
+use crate::{Memory, SessionCompaction, SessionTranscript};
 
 /// Memory backend backed by a vector index. Each call to `store` embeds
 /// every non-empty text block in the message list and inserts it. `search`
 /// runs a k-NN query and returns hits as ranked `MemoryEntry`s.
 ///
 /// This is deliberately simple — it's designed to power evaluations like
-/// LongMemEval and as a starting point for RAG-style applications. For more
+/// `LongMemEval` and as a starting point for RAG-style applications. For more
 /// control, drop down to `EmbeddingStore` directly.
 pub struct EmbeddingMemory<P: EmbeddingProvider> {
     store: EmbeddingStore<P>,
@@ -28,6 +28,11 @@ pub struct EmbeddingMemory<P: EmbeddingProvider> {
 }
 
 impl<P: EmbeddingProvider> EmbeddingMemory<P> {
+    /// Create an embedding-backed memory store.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the underlying embedding store cannot be initialized.
     pub fn new(provider: P, metric: Metric) -> Result<Self> {
         let store = EmbeddingStore::new(provider, metric)
             .map_err(|e| CerseiError::Config(format!("EmbeddingStore init failed: {e}")))?;
@@ -39,16 +44,23 @@ impl<P: EmbeddingProvider> EmbeddingMemory<P> {
     }
 
     /// Number of stored vectors.
+    #[must_use]
     pub fn len(&self) -> usize {
         self.payloads.read().len()
     }
 
+    /// Return whether this memory contains no vectors.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
     /// Add a single text snippet with an explicit source label (e.g. a
     /// session id or fact-extractor tag). Returns the assigned key.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when embedding or vector insertion fails.
     pub async fn add(&self, text: impl Into<String>, source: impl Into<String>) -> Result<u64> {
         let text = text.into();
         let source = source.into();
@@ -65,6 +77,10 @@ impl<P: EmbeddingProvider> EmbeddingMemory<P> {
     }
 
     /// Batch version of [`add`] — embeds everything in one provider call.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when embedding or vector insertion fails.
     pub async fn add_batch(&self, items: &[(String, String)]) -> Result<Vec<u64>> {
         let items: Vec<(u64, String, String)> = items
             .iter()
@@ -94,6 +110,10 @@ impl<P: EmbeddingProvider> EmbeddingMemory<P> {
 
 #[async_trait]
 impl<P: EmbeddingProvider> Memory for EmbeddingMemory<P> {
+    fn supports_ordered_transcripts(&self) -> bool {
+        false
+    }
+
     async fn store(&self, session_id: &str, messages: &[Message]) -> Result<()> {
         let items: Vec<(String, String)> = messages
             .iter()
@@ -111,6 +131,22 @@ impl<P: EmbeddingProvider> Memory for EmbeddingMemory<P> {
     async fn load(&self, _session_id: &str) -> Result<Vec<Message>> {
         // Vector memory has no ordering semantics. Use `search` for retrieval.
         Ok(Vec::new())
+    }
+
+    async fn append_compaction(
+        &self,
+        _session_id: &str,
+        _compaction: SessionCompaction,
+    ) -> Result<String> {
+        Err(CerseiError::Config(
+            "EmbeddingMemory does not support ordered session compaction".to_string(),
+        ))
+    }
+
+    async fn load_transcript(&self, _session_id: &str) -> Result<SessionTranscript> {
+        Err(CerseiError::Config(
+            "EmbeddingMemory does not support ordered session transcripts".to_string(),
+        ))
     }
 
     async fn search(&self, query: &str, limit: usize) -> Result<Vec<MemoryEntry>> {

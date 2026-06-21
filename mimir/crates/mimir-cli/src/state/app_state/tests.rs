@@ -1,5 +1,8 @@
 use std::time::Duration;
 
+use cersei::memory::{
+    SessionCompaction, SessionCompactionDetails, SessionEntry, SessionTranscript,
+};
 use cersei::prelude::{ContentBlock, Message};
 use cersei::tools::{ToolOutputProfile, ToolPresentation};
 use cersei::types::{MessageContent, MessageMetadata, ToolResultContent, Usage};
@@ -277,6 +280,118 @@ fn replace_history_maps_runtime_messages_to_turns() {
     assert_eq!(state.stats.turn_count, 1);
     assert!(state.is_sticky_bottom());
     assert!(state.transcript.transcript_generation() > generation);
+}
+
+#[test]
+fn replace_history_transcript_restores_compaction_entries() {
+    let mut state = AppState::new();
+    let transcript = SessionTranscript {
+        header: None,
+        entries: vec![
+            SessionEntry::new_message(
+                "old".to_string(),
+                None,
+                "2026-06-02T08:23:49.000Z".to_string(),
+                Message::user("old request"),
+            ),
+            SessionEntry::new_message(
+                "kept".to_string(),
+                Some("old".to_string()),
+                "2026-06-02T08:23:50.000Z".to_string(),
+                Message::assistant("kept answer"),
+            ),
+            SessionEntry::new_compaction(
+                "compact".to_string(),
+                Some("kept".to_string()),
+                "2026-06-02T08:23:51.000Z".to_string(),
+                SessionCompaction {
+                    summary: "summary".to_string(),
+                    first_kept_entry_id: "kept".to_string(),
+                    tokens_before: 120,
+                    details: Some(SessionCompactionDetails {
+                        turn: Some(7),
+                        status: Some(cersei::ContextCompactionStatus::Succeeded),
+                        strategy: Some(cersei::ContextCompactionStrategy::LlmSummary),
+                        tokens_after: Some(40),
+                        input_token_estimate: Some(20),
+                        output_token_estimate: Some(5),
+                        messages_before: Some(2),
+                        messages_after: Some(2),
+                        context_window: Some(200),
+                        target_tokens: Some(100),
+                        before_breakdown: Some(cersei::ContextTokenBreakdown::default()),
+                        after_breakdown: Some(cersei::ContextTokenBreakdown::default()),
+                        ..Default::default()
+                    }),
+                },
+            ),
+        ],
+        path: None,
+    };
+
+    let messages = state
+        .replace_history_transcript(&transcript)
+        .expect("typed transcript should restore");
+
+    assert_eq!(
+        messages
+            .iter()
+            .map(Message::display_text)
+            .collect::<Vec<_>>(),
+        ["summary", "kept answer"]
+    );
+    assert_eq!(state.transcript.turns.len(), 2);
+    assert_eq!(state.transcript.turns[0].role, TurnRole::System);
+    assert!(
+        matches!(state.transcript.turns[0].parts.as_slice(), [TurnPart::Compaction(outcome)] if outcome.summary == "summary")
+    );
+    assert_eq!(state.transcript.turns[1].role, TurnRole::Assistant);
+}
+
+#[test]
+fn replace_history_transcript_restores_compaction_without_details() {
+    let mut state = AppState::new();
+    let transcript = SessionTranscript {
+        header: None,
+        entries: vec![
+            SessionEntry::new_message(
+                "old".to_string(),
+                None,
+                "2026-06-02T08:23:49.000Z".to_string(),
+                Message::user("old request"),
+            ),
+            SessionEntry::new_message(
+                "kept".to_string(),
+                Some("old".to_string()),
+                "2026-06-02T08:23:50.000Z".to_string(),
+                Message::assistant("kept answer"),
+            ),
+            SessionEntry::new_compaction(
+                "compact".to_string(),
+                Some("kept".to_string()),
+                "2026-06-02T08:23:51.000Z".to_string(),
+                SessionCompaction {
+                    summary: "summary".to_string(),
+                    first_kept_entry_id: "kept".to_string(),
+                    tokens_before: 120,
+                    details: None,
+                },
+            ),
+        ],
+        path: None,
+    };
+
+    state
+        .replace_history_transcript(&transcript)
+        .expect("details-free compaction should restore");
+
+    assert!(matches!(
+        state.transcript.turns[0].parts.as_slice(),
+        [TurnPart::Compaction(outcome)]
+            if outcome.summary == "summary"
+                && outcome.tokens_before == 120
+                && outcome.tokens_after == 120
+    ));
 }
 
 #[test]

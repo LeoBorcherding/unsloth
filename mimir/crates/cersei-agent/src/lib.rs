@@ -40,11 +40,14 @@ use tokio::sync::{broadcast, mpsc};
 
 // Re-exports
 pub use builder::AgentBuilder;
+pub use cersei_types::{
+    ContextCompactionReason, ContextCompactionStatus, ContextCompactionStrategy,
+    ContextTokenBreakdown,
+};
 pub use conversation::persisted_usage_from_messages;
 pub use events::{
-    AgentStream, ContextCompactionResult, ContextCompactionStart, ContextCompactionStrategy,
-    ContextEvent, LifecycleEvent, PlanEvent, RunEvent, SessionEvent, StreamEvent, ToolEvent,
-    TurnEvent, UsageEvent, WarningState,
+    AgentStream, ContextCompactionOutcome, ContextCompactionStart, ContextEvent, LifecycleEvent,
+    PlanEvent, RunEvent, SessionEvent, StreamEvent, ToolEvent, TurnEvent, UsageEvent, WarningState,
 };
 pub use reporters::Reporter;
 
@@ -248,8 +251,6 @@ impl Agent {
         {
             let history = memory.load(session_id).await?;
             if !history.is_empty() {
-                let mut history = history;
-                conversation::normalize_consecutive_assistant_messages(&mut history);
                 self.restore_status_state(&history);
                 *self.conversation.cumulative_usage.lock() =
                     conversation::persisted_usage_from_messages(&history);

@@ -125,8 +125,8 @@ impl App {
                 self.state.request_redraw();
             }
             ContextEvent::CompactionStarted(_) => self.state.begin_context_compaction(),
-            ContextEvent::CompactionFinished(result) => {
-                self.state.finish_context_compaction(result);
+            ContextEvent::CompactionCompleted(outcome) => {
+                self.state.complete_context_compaction(outcome);
             }
             ContextEvent::TokenWarning { .. } => {}
         }
@@ -179,11 +179,12 @@ mod tests {
     use std::time::Duration;
 
     use cersei::events::{
-        ContextCompactionResult, ContextCompactionStart, ContextEvent, ContextSnapshot,
+        ContextCompactionOutcome, ContextCompactionStart, ContextEvent, ContextSnapshot,
         SessionEvent, StreamEvent, ToolEvent, ToolResultCompaction, TurnEvent, UsageEvent,
     };
     use cersei::tools::{ToolOutputProfile, ToolPresentation};
     use cersei::types::{StopReason, Usage};
+    use cersei::{ContextCompactionStatus, ContextCompactionStrategy, ContextTokenBreakdown};
 
     use super::super::events::EventHandler;
     use super::*;
@@ -338,6 +339,8 @@ mod tests {
                 turn: 2,
                 tokens_before: 233_509,
                 messages_before: 44,
+                context_window: 200_000,
+                target_tokens: 180_000,
             }),
         )));
 
@@ -346,13 +349,35 @@ mod tests {
         assert_eq!(app.state.view.status, "Compacting context");
 
         app.handle_agent_event(Some(SessionEvent::Context(
-            ContextEvent::CompactionFinished(ContextCompactionResult {
+            ContextEvent::CompactionCompleted(ContextCompactionOutcome {
                 turn: 2,
                 tokens_before: 233_509,
                 tokens_after: 21_004,
+                input_token_estimate: 18_000,
+                output_token_estimate: 3_004,
                 messages_before: 44,
                 messages_after: 11,
-                strategy: cersei::events::ContextCompactionStrategy::LlmSummary,
+                context_window: 200_000,
+                target_tokens: 180_000,
+                status: ContextCompactionStatus::Succeeded,
+                reason: None,
+                strategy: Some(ContextCompactionStrategy::LlmSummary),
+                before_breakdown: ContextTokenBreakdown {
+                    total_tokens: 233_509,
+                    system_prompt_tokens: 8_000,
+                    tool_definitions_tokens: 6_000,
+                    conversation_history_tokens: 200_000,
+                    tool_results_tokens: 19_509,
+                    attachments_tokens: 0,
+                },
+                after_breakdown: ContextTokenBreakdown {
+                    total_tokens: 21_004,
+                    system_prompt_tokens: 8_000,
+                    tool_definitions_tokens: 6_000,
+                    conversation_history_tokens: 7_004,
+                    tool_results_tokens: 0,
+                    attachments_tokens: 0,
+                },
                 summary: "Kept the important context.".to_string(),
             }),
         )));
@@ -365,6 +390,36 @@ mod tests {
             app.state.transcript.turns[1].parts[0],
             TurnPart::Compaction(_)
         ));
+        assert_eq!(app.state.stats.context_token_estimate, 21_004);
+        assert_eq!(app.state.stats.context_input_token_estimate, 18_000);
+        assert_eq!(app.state.stats.context_output_token_estimate, 3_004);
+        assert_eq!(app.state.stats.context_message_count, 11);
+        assert_eq!(app.state.stats.context_window, 200_000);
+
+        app.handle_agent_event(Some(SessionEvent::Context(ContextEvent::Snapshot(
+            ContextSnapshot {
+                turn: 2,
+                message_count: 12,
+                token_estimate: 22_000,
+                system_prompt_tokens: 8_000,
+                tool_definitions_tokens: 6_000,
+                conversation_history_tokens: 8_000,
+                tool_results_tokens: 0,
+                attachments_tokens: 0,
+                input_token_estimate: 19_000,
+                output_token_estimate: 3_000,
+                context_window: 200_000,
+                tool_result_chars: 0,
+                tool_result_budget: 50_000,
+                compression_level: "off".to_string(),
+                tool_results_by_tool: Vec::new(),
+            },
+        ))));
+
+        assert_eq!(app.state.stats.context_token_estimate, 22_000);
+        assert_eq!(app.state.stats.context_input_token_estimate, 19_000);
+        assert_eq!(app.state.stats.context_output_token_estimate, 3_000);
+        assert_eq!(app.state.stats.context_message_count, 12);
     }
 
     #[test]

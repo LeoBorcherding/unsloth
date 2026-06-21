@@ -19,14 +19,6 @@ pub fn persisted_usage_from_messages(messages: &[Message]) -> Usage {
     cumulative
 }
 
-pub(crate) fn normalize_consecutive_assistant_messages(messages: &mut Vec<Message>) {
-    let mut normalized = Vec::with_capacity(messages.len());
-    for message in std::mem::take(messages) {
-        push_message(&mut normalized, message);
-    }
-    *messages = normalized;
-}
-
 pub(crate) fn push_message(messages: &mut Vec<Message>, message: Message) {
     if let Some(Message::Assistant(existing)) = messages.last_mut()
         && let Message::Assistant(incoming) = message
@@ -117,24 +109,6 @@ mod tests {
 
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[1].display_text(), "first");
-    }
-
-    #[test]
-    fn normalizes_loaded_history_without_crossing_user_boundaries() {
-        let mut messages = vec![
-            Message::user("start"),
-            Message::assistant("first"),
-            Message::assistant("second"),
-            Message::user("next"),
-            Message::assistant("third"),
-        ];
-
-        normalize_consecutive_assistant_messages(&mut messages);
-
-        assert_eq!(messages.len(), 4);
-        assert_eq!(messages[1].display_text(), "first\n\nsecond");
-        assert_eq!(messages[2].role(), Role::User);
-        assert_eq!(messages[3].display_text(), "third");
     }
 
     #[test]

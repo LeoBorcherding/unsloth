@@ -4,8 +4,9 @@
 //! last extraction), the extractor calls the LLM to identify reusable facts
 //! and persists them to the memory directory.
 
-use cersei_types::*;
+use cersei_types::{Message, Role};
 use serde::{Deserialize, Serialize};
+use std::fmt::Write as _;
 use std::path::Path;
 use std::str::FromStr;
 
@@ -27,6 +28,7 @@ pub enum MemoryCategory {
 }
 
 impl MemoryCategory {
+    #[must_use]
     pub fn label(&self) -> &'static str {
         match self {
             Self::UserPreference => "preference",
@@ -75,6 +77,7 @@ pub struct SessionMemoryState {
 // ─── Gate checks ─────────────────────────────────────────────────────────────
 
 /// Check if enough conversation has happened to warrant extraction.
+#[must_use]
 pub fn should_extract(messages: &[Message], state: &SessionMemoryState) -> bool {
     // Need enough messages
     if messages.len() < MIN_MESSAGES_TO_EXTRACT {
@@ -99,6 +102,7 @@ pub fn should_extract(messages: &[Message], state: &SessionMemoryState) -> bool 
 }
 
 /// Count tool calls in messages since a given index.
+#[must_use]
 pub fn count_tool_calls_since(messages: &[Message], since_index: usize) -> usize {
     messages[since_index..]
         .iter()
@@ -109,6 +113,7 @@ pub fn count_tool_calls_since(messages: &[Message], since_index: usize) -> usize
 // ─── Extraction prompt ──────────────────────────────────────────────────────
 
 /// Build the extraction system prompt.
+#[must_use]
 pub fn extraction_prompt() -> &'static str {
     "You are a memory extraction system. Read the conversation and extract \
     key facts worth remembering for future sessions.\n\n\
@@ -120,6 +125,7 @@ pub fn extraction_prompt() -> &'static str {
 }
 
 /// Parse extraction output into structured memories.
+#[must_use]
 pub fn parse_extraction_output(output: &str) -> Vec<ExtractedMemory> {
     output
         .lines()
@@ -154,6 +160,10 @@ pub fn parse_extraction_output(output: &str) -> Vec<ExtractedMemory> {
 // ─── Persistence ─────────────────────────────────────────────────────────────
 
 /// Persist extracted memories to a file under `## Auto-extracted memories`.
+///
+/// # Errors
+/// Returns an error if the memory directory cannot be created or the target
+/// file cannot be written.
 pub fn persist_memories(memories: &[ExtractedMemory], target_path: &Path) -> std::io::Result<()> {
     if memories.is_empty() {
         return Ok(());
@@ -167,40 +177,44 @@ pub fn persist_memories(memories: &[ExtractedMemory], target_path: &Path) -> std
 
     let date = chrono::Utc::now().format("%Y-%m-%d").to_string();
     let section_header = "## Auto-extracted memories";
-    let date_header = format!("### Session memories — {}", date);
+    let date_header = format!("### Session memories — {date}");
 
     let mut new_entries = String::new();
     for mem in memories {
-        new_entries.push_str(&format!(
-            "- **[{}]** {} *(confidence: {:.0}%)*\n",
+        let _ = writeln!(
+            new_entries,
+            "- **[{}]** {} *(confidence: {:.0}%)*",
             mem.category.label(),
             mem.content,
             mem.confidence * 100.0,
-        ));
+        );
     }
 
     let output = if existing.contains(section_header) {
         // Append under existing section
         if existing.contains(&date_header) {
             // Append to existing date block
-            existing.replace(&date_header, &format!("{}\n{}", date_header, new_entries))
+            existing.replace(&date_header, &format!("{date_header}\n{new_entries}"))
         } else {
             // Add new date block at end of section
-            let insert_pos = existing.find(section_header).unwrap() + section_header.len();
-            let (before, after) = existing.split_at(insert_pos);
-            format!("{}\n\n{}\n{}\n{}", before, date_header, new_entries, after)
+            if let Some(insert_pos) = existing
+                .find(section_header)
+                .map(|position| position.saturating_add(section_header.len()))
+            {
+                let (before, after) = existing.split_at(insert_pos);
+                format!("{before}\n\n{date_header}\n{new_entries}\n{after}")
+            } else {
+                existing
+            }
         }
     } else {
         // Create section
         if existing.is_empty() {
-            format!("{}\n\n{}\n{}", section_header, date_header, new_entries)
+            format!("{section_header}\n\n{date_header}\n{new_entries}")
         } else {
             format!(
-                "{}\n\n{}\n\n{}\n{}",
-                existing.trim(),
-                section_header,
-                date_header,
-                new_entries
+                "{}\n\n{section_header}\n\n{date_header}\n{new_entries}",
+                existing.trim()
             )
         }
     };

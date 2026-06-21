@@ -23,8 +23,8 @@
 // Re-export sub-crates
 pub use cersei_agent::effort::EffortLevel;
 pub use cersei_agent::events::{
-    self as events, AgentStream, ContextCompactionResult, ContextCompactionStart,
-    ContextCompactionStrategy, SessionEvent, WarningState,
+    self as events, AgentStream, ContextCompactionOutcome, ContextCompactionStart, SessionEvent,
+    WarningState,
 };
 pub use cersei_agent::reporters;
 pub use cersei_agent::{
@@ -39,6 +39,10 @@ pub use cersei_memory as memory;
 pub use cersei_provider as provider;
 pub use cersei_tools as tools;
 pub use cersei_types as types;
+pub use cersei_types::{
+    ContextCompactionReason, ContextCompactionStatus, ContextCompactionStrategy,
+    ContextTokenBreakdown,
+};
 
 // Convenience re-exports for common providers
 pub use cersei_provider::anthropic::Anthropic;
@@ -52,8 +56,8 @@ pub mod prelude {
         ToolCallRecord,
     };
     pub use crate::{
-        AgentStream, ContextCompactionResult, ContextCompactionStart, ContextCompactionStrategy,
-        Reporter, SessionEvent,
+        AgentStream, ContextCompactionOutcome, ContextCompactionReason, ContextCompactionStart,
+        ContextCompactionStatus, ContextCompactionStrategy, Reporter, SessionEvent,
     };
 
     // Providers
@@ -62,8 +66,9 @@ pub mod prelude {
 
     // Types
     pub use cersei_types::{
-        CerseiError, ContentBlock, Message, MessageContent, MessageMetadata, PlanDeliveryStage,
-        PlanProposal, PlanTab, Result, Role, StopReason, StreamEvent, ToolDefinition, Usage,
+        CerseiError, ContentBlock, ContextTokenBreakdown, Message, MessageContent, MessageMetadata,
+        PlanDeliveryStage, PlanProposal, PlanTab, Result, Role, StopReason, StreamEvent,
+        ToolDefinition, Usage,
     };
 
     // Tools
@@ -77,7 +82,11 @@ pub mod prelude {
     };
 
     // Memory
-    pub use cersei_memory::{Memory, MemoryStack};
+    pub use cersei_memory::{
+        Memory, MemoryStack, ProjectedCompaction, ProjectedMessage, ProjectedSessionEntry,
+        SessionCompaction, SessionCompactionDetails, SessionCompactionRef, SessionEntry,
+        SessionHeader, SessionTranscript,
+    };
 
     // Hooks
     pub use cersei_hooks::{Hook, HookAction, HookContext, HookEvent};

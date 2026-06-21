@@ -179,18 +179,28 @@ fn context_event_payload(event: &ContextEvent) -> (&'static str, Value) {
                 "turn": start.turn,
                 "tokens_before": start.tokens_before,
                 "messages_before": start.messages_before,
+                "context_window": start.context_window,
+                "target_tokens": start.target_tokens,
             }),
         ),
-        ContextEvent::CompactionFinished(result) => (
-            "context_compaction_finished",
+        ContextEvent::CompactionCompleted(outcome) => (
+            "context_compaction_completed",
             json!({
-                "turn": result.turn,
-                "tokens_before": result.tokens_before,
-                "tokens_after": result.tokens_after,
-                "messages_before": result.messages_before,
-                "messages_after": result.messages_after,
-                "strategy": result.strategy.as_str(),
-                "summary": text_capture(&result.summary),
+                "turn": outcome.turn,
+                "tokens_before": outcome.tokens_before,
+                "tokens_after": outcome.tokens_after,
+                "input_token_estimate": outcome.input_token_estimate,
+                "output_token_estimate": outcome.output_token_estimate,
+                "messages_before": outcome.messages_before,
+                "messages_after": outcome.messages_after,
+                "context_window": outcome.context_window,
+                "target_tokens": outcome.target_tokens,
+                "status": outcome.status.as_str(),
+                "reason": outcome.reason.map(cersei::ContextCompactionReason::as_str),
+                "strategy": outcome.strategy.map(cersei::ContextCompactionStrategy::as_str),
+                "before_breakdown": outcome.before_breakdown,
+                "after_breakdown": outcome.after_breakdown,
+                "summary": text_capture(&outcome.summary),
             }),
         ),
         ContextEvent::TokenWarning { pct_used, state } => (
@@ -539,6 +549,7 @@ fn warning_state(state: WarningState) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use cersei::ContextTokenBreakdown;
     use serde_json::json;
 
     use super::*;
@@ -547,6 +558,52 @@ mod tests {
     fn text_preview_keeps_utf8_boundary() {
         assert_eq!(text_preview("abc", 8), "abc");
         assert_eq!(text_preview("aéb", 2), "a");
+    }
+
+    #[test]
+    fn compaction_completed_payload_includes_outcome_breakdowns() {
+        let breakdown = ContextTokenBreakdown {
+            total_tokens: 11_133,
+            system_prompt_tokens: 4_000,
+            tool_definitions_tokens: 4_500,
+            conversation_history_tokens: 2_000,
+            tool_results_tokens: 633,
+            attachments_tokens: 0,
+        };
+        let event = SessionEvent::Context(ContextEvent::CompactionCompleted(
+            cersei::events::ContextCompactionOutcome {
+                turn: 3,
+                tokens_before: 11_133,
+                tokens_after: 10_950,
+                input_token_estimate: 9_800,
+                output_token_estimate: 1_150,
+                messages_before: 12,
+                messages_after: 4,
+                context_window: 10_000,
+                target_tokens: 8_000,
+                status: cersei::ContextCompactionStatus::Ineffective,
+                reason: Some(cersei::ContextCompactionReason::StillOverTarget),
+                strategy: Some(cersei::ContextCompactionStrategy::LlmSummary),
+                before_breakdown: breakdown,
+                after_breakdown: ContextTokenBreakdown {
+                    total_tokens: 10_950,
+                    conversation_history_tokens: 1_817,
+                    ..breakdown
+                },
+                summary: "Kept current task state.".to_string(),
+            },
+        ));
+
+        let (name, payload) = event_payload(&event);
+
+        assert_eq!(name, "context_compaction_completed");
+        assert_eq!(payload["status"], "ineffective");
+        assert_eq!(payload["reason"], "still_over_target");
+        assert_eq!(payload["strategy"], "llm_summary");
+        assert_eq!(payload["input_token_estimate"], 9_800);
+        assert_eq!(payload["output_token_estimate"], 1_150);
+        assert_eq!(payload["before_breakdown"]["total_tokens"], 11_133);
+        assert_eq!(payload["after_breakdown"]["total_tokens"], 10_950);
     }
 
     #[test]

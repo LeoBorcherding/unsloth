@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use cersei::events::{ContextCompactionResult, ToolResultCompaction};
+use cersei::events::{ContextCompactionOutcome, ToolResultCompaction};
 use cersei::prelude::Message;
 use cersei::tools::ToolDisplayKind;
 
@@ -8,7 +8,7 @@ use super::{
     ActiveRequest, BashTranscript, ToolCall, Turn, TurnPart, TurnRole,
     conversation::{
         ToolFinishedUpdate, ToolInput, ToolStartedUpdate, find_tool_by_id_mut, find_tool_mut,
-        push_text_part, push_thinking_part, turns_from_messages,
+        push_text_part, push_thinking_part, turns_from_messages, turns_from_transcript,
     },
     scroll::TranscriptScroll,
 };
@@ -345,8 +345,8 @@ impl TranscriptState {
         false
     }
 
-    pub(crate) fn push_context_compaction(&mut self, result: ContextCompactionResult) {
-        self.push_turn(TurnRole::System, vec![TurnPart::Compaction(result)]);
+    pub(crate) fn push_context_compaction(&mut self, outcome: ContextCompactionOutcome) {
+        self.push_turn(TurnRole::System, vec![TurnPart::Compaction(outcome)]);
     }
 
     pub(crate) fn commit_assistant(&mut self) -> bool {
@@ -371,6 +371,20 @@ impl TranscriptState {
         self.mark_progressing_changed();
         self.close_expansion();
         self.reset_scrolls_to_bottom();
+    }
+
+    pub(crate) fn replace_history_transcript(
+        &mut self,
+        transcript: &cersei::memory::SessionTranscript,
+    ) -> cersei::prelude::Result<()> {
+        self.turns = turns_from_transcript(transcript)?;
+        self.progressing.clear();
+        self.active_requests.clear();
+        self.mark_transcript_changed();
+        self.mark_progressing_changed();
+        self.close_expansion();
+        self.reset_scrolls_to_bottom();
+        Ok(())
     }
 
     pub(crate) const fn mark_transcript_changed(&mut self) {

@@ -79,9 +79,9 @@ impl RunStats {
                 self.max_token_estimate = self.max_token_estimate.max(start.tokens_before);
                 self.record_turn(Some(start.turn));
             }
-            SessionEvent::Context(ContextEvent::CompactionFinished(result)) => {
-                self.max_token_estimate = self.max_token_estimate.max(result.tokens_before);
-                self.record_turn(Some(result.turn));
+            SessionEvent::Context(ContextEvent::CompactionCompleted(outcome)) => {
+                self.max_token_estimate = self.max_token_estimate.max(outcome.tokens_before);
+                self.record_turn(Some(outcome.turn));
             }
             SessionEvent::Run(RunEvent::Complete(output)) => {
                 self.final_output_length = output.text().len();
@@ -178,7 +178,7 @@ fn event_turn(event: &SessionEvent) -> Option<u32> {
         ) => Some(*turn),
         SessionEvent::Context(ContextEvent::Snapshot(snapshot)) => Some(snapshot.turn),
         SessionEvent::Context(ContextEvent::CompactionStarted(start)) => Some(start.turn),
-        SessionEvent::Context(ContextEvent::CompactionFinished(result)) => Some(result.turn),
+        SessionEvent::Context(ContextEvent::CompactionCompleted(outcome)) => Some(outcome.turn),
         SessionEvent::Run(RunEvent::Complete(output)) => Some(output.turns),
         SessionEvent::Stream(_)
         | SessionEvent::Tool(_)

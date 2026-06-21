@@ -5,6 +5,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     Agent, AgentOutput, RunInput, ToolCallRecord,
+    context_analyzer::ContextAnalysis,
     contract::ContractNudge,
     events::{AgentControl, RunEvent, SessionEvent, ToolEvent},
 };
@@ -25,6 +26,8 @@ use super::{
     tool_output, tool_pipeline,
     tool_state::ToolExecutionState,
 };
+
+const TOOL_RESULT_CHARS_PER_TOKEN: u64 = 4;
 
 /// Run the agent without streaming (blocking until complete).
 pub async fn run_agent(agent: &Agent, input: RunInput) -> Result<AgentOutput> {
@@ -134,6 +137,79 @@ enum TurnAction {
     Break,
 }
 
+async fn apply_request_tool_result_budget(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    request_bundle: &mut request::CompletionRequestBundle,
+    analysis: &ContextAnalysis,
+) -> bool {
+    let budget_chars = request_tool_result_budget_chars(
+        agent,
+        &request_bundle.model,
+        analysis,
+        request_bundle.request.max_tokens,
+    );
+    if budget_chars >= agent.runtime.tool_result_budget {
+        return false;
+    }
+
+    let compactions = tool_output::budget::apply_request_tool_result_budget(
+        &mut request_bundle.request.messages,
+        budget_chars,
+    );
+    for compaction in &compactions {
+        emit_agent_event(
+            agent,
+            event_tx,
+            SessionEvent::Tool(ToolEvent::ResultCompacted(compaction.clone())),
+        )
+        .await;
+    }
+    !compactions.is_empty()
+}
+
+fn request_tool_result_budget_chars(
+    agent: &Agent,
+    model: &str,
+    analysis: &ContextAnalysis,
+    max_tokens: u32,
+) -> usize {
+    if analysis.tool_results_tokens == 0 {
+        return agent.runtime.tool_result_budget;
+    }
+
+    let context_window = agent.provider.context_window(model);
+    if context_window == 0 {
+        return agent.runtime.tool_result_budget;
+    }
+
+    let target_tokens = compaction::compaction_target_tokens(
+        context_window,
+        u64::from(max_tokens),
+        agent.runtime.compact_threshold,
+    );
+    let non_tool_tokens = analysis
+        .total_tokens
+        .saturating_sub(analysis.tool_results_tokens);
+    let tool_budget_tokens = target_tokens.saturating_sub(non_tool_tokens);
+    token_budget_to_chars(tool_budget_tokens).min(agent.runtime.tool_result_budget)
+}
+
+fn token_budget_to_chars(tokens: u64) -> usize {
+    usize::try_from(tokens.saturating_mul(TOOL_RESULT_CHARS_PER_TOKEN)).unwrap_or(usize::MAX)
+}
+
+fn build_analyzed_request(
+    agent: &Agent,
+    nudges: &[ContractNudge],
+) -> (request::CompletionRequestBundle, ContextAnalysis) {
+    let messages = agent.conversation.messages.lock().clone();
+    let request_bundle =
+        request::build_completion_request_with_nudges(agent, messages, nudges.to_vec());
+    let analysis = request_context_analysis(&request_bundle.request);
+    (request_bundle, analysis)
+}
+
 async fn load_context_for_run(
     agent: &Agent,
     event_tx: &mpsc::Sender<SessionEvent>,
@@ -141,7 +217,6 @@ async fn load_context_for_run(
 ) -> Result<()> {
     history::load_session_history(agent, event_tx).await?;
     let mut messages = agent.conversation.messages.lock();
-    crate::conversation::normalize_consecutive_assistant_messages(&mut messages);
     messages.push(reference_context::user_message_for_input(agent, input)?);
     Ok(())
 }
@@ -164,21 +239,6 @@ async fn prepare_next_turn(
     }
 
     emit_turn_start(agent, event_tx, turn).await;
-    let compactions = {
-        let mut messages = agent.conversation.messages.lock();
-        tool_output::budget::apply_tool_result_budget(
-            &mut messages,
-            agent.runtime.tool_result_budget,
-        )
-    };
-    for compaction in compactions {
-        emit_agent_event(
-            agent,
-            event_tx,
-            SessionEvent::Tool(ToolEvent::ResultCompacted(compaction)),
-        )
-        .await;
-    }
     run_pre_model_hooks(agent, turn).await?;
     Ok(Some(turn))
 }
@@ -193,29 +253,31 @@ async fn stream_model_turn(
 ) -> Result<CompletionResponse> {
     let nudges = request::request_local_nudges(agent, turn, guidance.drain_nudges());
     let nudge_names = nudge_trace_names(&nudges);
-    let messages = agent.conversation.messages.lock().clone();
-    let mut request_bundle =
-        request::build_completion_request_with_nudges(agent, messages, nudges.clone());
-    let mut analysis = request_context_analysis(&request_bundle.request);
-    if compaction::preflight_compact_if_needed(
+    let (mut request_bundle, mut analysis) = build_analyzed_request(agent, &nudges);
+    if apply_request_tool_result_budget(agent, event_tx, &mut request_bundle, &analysis).await {
+        analysis = request_context_analysis(&request_bundle.request);
+    }
+    if let Some(pending_compaction) = compaction::preflight_compact_if_needed(
         agent,
         event_tx,
         turn,
         &request_bundle.model,
         &analysis,
         request_bundle.message_count,
+        request_bundle.request.max_tokens,
     )
-    .await
+    .await?
     {
-        let messages = agent.conversation.messages.lock().clone();
-        request_bundle = request::build_completion_request_with_nudges(agent, messages, nudges);
-        analysis = request_context_analysis(&request_bundle.request);
+        (request_bundle, analysis) = build_analyzed_request(agent, &nudges);
+        compaction::complete_preflight_compaction(agent, event_tx, pending_compaction, &analysis)
+            .await?;
     }
     let context_window = agent.provider.context_window(&request_bundle.model);
     if context_window > 0 && analysis.total_tokens > context_window {
         return Err(CerseiError::ContextOverflow {
             used: analysis.total_tokens,
             limit: context_window,
+            breakdown: compaction::token_breakdown(&analysis),
         });
     }
     emit_context_snapshot(

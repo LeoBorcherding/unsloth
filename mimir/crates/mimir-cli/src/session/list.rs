@@ -39,6 +39,31 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn session_fixture(id: &str, timestamp: &str, content: &str) -> String {
+        [
+            json!({
+                "type": "session",
+                "version": 3,
+                "id": id,
+                "timestamp": timestamp,
+                "cwd": "/tmp",
+            })
+            .to_string(),
+            json!({
+                "type": "message",
+                "id": "m1",
+                "parentId": null,
+                "timestamp": timestamp,
+                "message": {
+                    "role": "user",
+                    "content": content,
+                },
+            })
+            .to_string(),
+        ]
+        .join("\n")
+    }
+
     #[tokio::test]
     async fn loads_sessions_from_runtime_metadata() {
         let tempdir = tempfile::tempdir().expect("tempdir should be created");
@@ -84,12 +109,12 @@ mod tests {
         let tempdir = tempfile::tempdir().expect("tempdir should be created");
         std::fs::write(
             tempdir.path().join("older.jsonl"),
-            r#"{"type":"message","id":"m1","timestamp":"2026-06-08T10:00:00Z","message":{"role":"user","content":"older"}}"#,
+            session_fixture("older", "2026-06-08T10:00:00Z", "older"),
         )
         .expect("older session file should be written");
         std::fs::write(
             tempdir.path().join("newer.jsonl"),
-            r#"{"type":"message","id":"m1","timestamp":"2026-06-08T11:00:00Z","message":{"role":"user","content":"newer"}}"#,
+            session_fixture("newer", "2026-06-08T11:00:00Z", "newer"),
         )
         .expect("newer session file should be written");
 

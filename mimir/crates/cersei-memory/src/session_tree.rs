@@ -1,6 +1,9 @@
 //! Tree-shaped session transcript types.
 
-use cersei_types::{CerseiError, Message, Result};
+use cersei_types::{
+    CerseiError, ContextCompactionReason, ContextCompactionStatus, ContextCompactionStrategy,
+    ContextTokenBreakdown, Message, Result,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -11,7 +14,7 @@ pub(crate) const TREE_SESSION_VERSION: u8 = 3;
 #[derive(Debug, Clone, Default)]
 pub struct SessionTranscript {
     pub header: Option<SessionHeader>,
-    pub messages: Vec<SessionMessageEntry>,
+    pub entries: Vec<SessionEntry>,
     pub path: Option<PathBuf>,
 }
 
@@ -19,9 +22,9 @@ impl SessionTranscript {
     /// Returns the default active leaf for this transcript.
     #[must_use]
     pub fn default_leaf_id(&self) -> Option<String> {
-        self.messages
+        self.entries
             .last()
-            .map(|entry| entry.id.as_str())
+            .map(SessionEntry::id)
             .filter(|id| !id.trim().is_empty())
             .map(ToString::to_string)
     }
@@ -31,20 +34,24 @@ impl SessionTranscript {
     /// # Errors
     ///
     /// Returns an error if the selected leaf or one of its ancestors is absent.
-    pub fn active_path_entries(&self, leaf_id: Option<&str>) -> Result<Vec<&SessionMessageEntry>> {
+    pub fn active_path_entries(&self, leaf_id: Option<&str>) -> Result<Vec<&SessionEntry>> {
         let Some(leaf_id) = leaf_id
             .map(str::trim)
             .filter(|id| !id.is_empty())
-            .or_else(|| self.messages.last().map(|entry| entry.id.as_str()))
+            .or_else(|| self.entries.last().map(SessionEntry::id))
         else {
             return Ok(Vec::new());
         };
 
-        let by_id = self
-            .messages
-            .iter()
-            .map(|entry| (entry.id.as_str(), entry))
-            .collect::<HashMap<_, _>>();
+        let mut by_id = HashMap::new();
+        for entry in &self.entries {
+            if by_id.insert(entry.id(), entry).is_some() {
+                return Err(CerseiError::Config(format!(
+                    "Session transcript contains duplicate entry id '{}'",
+                    entry.id()
+                )));
+            }
+        }
         let mut path = Vec::new();
         let mut current_id = Some(leaf_id);
         let mut seen = HashSet::new();
@@ -59,16 +66,80 @@ impl SessionTranscript {
                 CerseiError::Config(format!("Session branch references missing entry '{id}'"))
             })?;
             path.push(entry);
-            current_id = entry.parent_id.as_deref();
+            current_id = entry.parent_id();
         }
 
         path.reverse();
         Ok(path)
     }
+
+    /// Returns active entries projected into model messages.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the active path or compaction boundary is invalid.
+    pub fn active_model_messages(&self, leaf_id: Option<&str>) -> Result<Vec<Message>> {
+        Ok(self
+            .active_projection(leaf_id)?
+            .into_iter()
+            .map(|projected| projected.message)
+            .collect())
+    }
+
+    /// Returns active projected model messages with their source entry ids.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the active path or compaction boundary is invalid.
+    pub fn active_projection(&self, leaf_id: Option<&str>) -> Result<Vec<ProjectedMessage>> {
+        Ok(self
+            .active_projected_entries(leaf_id)?
+            .into_iter()
+            .map(ProjectedSessionEntry::into_message)
+            .collect())
+    }
+
+    /// Returns active projected entries with compactions preserved as entries.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the active path or compaction boundary is invalid.
+    pub fn active_projected_entries(
+        &self,
+        leaf_id: Option<&str>,
+    ) -> Result<Vec<ProjectedSessionEntry>> {
+        let path = self.active_path_entries(leaf_id)?;
+        project_entries(&path)
+    }
+
+    /// Validate that a new compaction boundary is visible in the active projection.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the active path is invalid or the boundary entry was
+    /// already summarized away by an earlier compaction.
+    pub fn validate_compaction_boundary(
+        &self,
+        leaf_id: Option<&str>,
+        first_kept_entry_id: &str,
+    ) -> Result<()> {
+        if self
+            .active_projected_entries(leaf_id)?
+            .iter()
+            .any(|entry| entry.entry_id() == first_kept_entry_id)
+        {
+            return Ok(());
+        }
+
+        Err(CerseiError::Config(format!(
+            "Compaction firstKeptEntryId '{first_kept_entry_id}' is not in the active projection"
+        )))
+    }
 }
 
 /// Header metadata for a tree-shaped session transcript.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SessionHeader {
     #[serde(rename = "type")]
     pub(crate) entry_type: String,
@@ -78,38 +149,404 @@ pub struct SessionHeader {
     pub cwd: String,
 }
 
-/// A message entry in a tree-shaped session transcript.
+/// A typed entry in a tree-shaped session transcript.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SessionMessageEntry {
-    #[serde(rename = "type")]
-    pub(crate) entry_type: String,
-    pub id: String,
-    #[serde(rename = "parentId")]
-    pub parent_id: Option<String>,
-    pub timestamp: String,
-    pub message: Message,
+#[serde(tag = "type", deny_unknown_fields)]
+pub enum SessionEntry {
+    #[serde(rename = "message")]
+    Message {
+        id: String,
+        #[serde(rename = "parentId")]
+        parent_id: Option<String>,
+        timestamp: String,
+        message: Message,
+    },
+    #[serde(rename = "compaction")]
+    Compaction {
+        id: String,
+        #[serde(rename = "parentId")]
+        parent_id: Option<String>,
+        timestamp: String,
+        summary: String,
+        #[serde(rename = "firstKeptEntryId")]
+        first_kept_entry_id: String,
+        #[serde(rename = "tokensBefore")]
+        tokens_before: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        details: Option<Box<SessionCompactionDetails>>,
+    },
 }
 
-pub(crate) fn parse_tree(content: &str) -> Result<SessionTranscript> {
-    let mut header = None;
-    let mut messages = Vec::new();
-
-    for line in content.lines().filter(|line| !line.trim().is_empty()) {
-        let value: serde_json::Value = serde_json::from_str(line)?;
-        match value.get("type").and_then(serde_json::Value::as_str) {
-            Some("session") => {
-                header = Some(serde_json::from_value(value)?);
-            }
-            Some("message") => {
-                messages.push(serde_json::from_value(value)?);
-            }
-            _ => {}
+impl SessionEntry {
+    /// Creates a message entry.
+    #[must_use]
+    pub fn new_message(
+        id: String,
+        parent_id: Option<String>,
+        timestamp: String,
+        message: Message,
+    ) -> Self {
+        Self::Message {
+            id,
+            parent_id,
+            timestamp,
+            message,
         }
     }
 
-    Ok(SessionTranscript {
+    /// Creates a compaction entry.
+    #[must_use]
+    pub fn new_compaction(
+        id: String,
+        parent_id: Option<String>,
+        timestamp: String,
+        compaction: SessionCompaction,
+    ) -> Self {
+        Self::Compaction {
+            id,
+            parent_id,
+            timestamp,
+            summary: compaction.summary,
+            first_kept_entry_id: compaction.first_kept_entry_id,
+            tokens_before: compaction.tokens_before,
+            details: compaction.details.map(Box::new),
+        }
+    }
+
+    /// Returns this entry's stable id.
+    #[must_use]
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Message { id, .. } | Self::Compaction { id, .. } => id,
+        }
+    }
+
+    /// Returns this entry's parent id.
+    #[must_use]
+    pub fn parent_id(&self) -> Option<&str> {
+        match self {
+            Self::Message { parent_id, .. } | Self::Compaction { parent_id, .. } => {
+                parent_id.as_deref()
+            }
+        }
+    }
+
+    /// Returns this entry's timestamp.
+    #[must_use]
+    pub fn timestamp(&self) -> &str {
+        match self {
+            Self::Message { timestamp, .. } | Self::Compaction { timestamp, .. } => timestamp,
+        }
+    }
+
+    /// Returns this entry's message when it is a message entry.
+    #[must_use]
+    pub fn message(&self) -> Option<&Message> {
+        match self {
+            Self::Message { message, .. } => Some(message),
+            Self::Compaction { .. } => None,
+        }
+    }
+
+    /// Returns this entry's compaction details when it is a compaction entry.
+    #[must_use]
+    pub fn compaction(&self) -> Option<SessionCompactionRef<'_>> {
+        match self {
+            Self::Message { .. } => None,
+            Self::Compaction {
+                summary,
+                first_kept_entry_id,
+                tokens_before,
+                details,
+                ..
+            } => Some(SessionCompactionRef {
+                summary,
+                first_kept_entry_id,
+                tokens_before: *tokens_before,
+                details: details.as_deref(),
+            }),
+        }
+    }
+}
+
+/// A compaction entry without generated tree metadata.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionCompaction {
+    pub summary: String,
+    pub first_kept_entry_id: String,
+    pub tokens_before: u64,
+    pub details: Option<SessionCompactionDetails>,
+}
+
+/// Borrowed compaction fields from a session entry.
+#[derive(Debug, Clone, Copy)]
+pub struct SessionCompactionRef<'a> {
+    pub summary: &'a str,
+    pub first_kept_entry_id: &'a str,
+    pub tokens_before: u64,
+    pub details: Option<&'a SessionCompactionDetails>,
+}
+
+/// Mimir-specific context compaction metadata.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionCompactionDetails {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<ContextCompactionStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<ContextCompactionReason>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub strategy: Option<ContextCompactionStrategy>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tokens_after: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_token_estimate: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_token_estimate: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub messages_before: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub messages_after: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before_breakdown: Option<ContextTokenBreakdown>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after_breakdown: Option<ContextTokenBreakdown>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_ledger: Option<String>,
+}
+
+/// A projected model message and the entry that produced it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProjectedMessage {
+    pub entry_id: String,
+    pub message: Message,
+}
+
+/// A projected transcript entry.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ProjectedSessionEntry {
+    Message(ProjectedMessage),
+    Compaction(ProjectedCompaction),
+}
+
+impl ProjectedSessionEntry {
+    /// Returns the source session entry id.
+    #[must_use]
+    pub fn entry_id(&self) -> &str {
+        match self {
+            Self::Message(message) => &message.entry_id,
+            Self::Compaction(compaction) => &compaction.entry_id,
+        }
+    }
+
+    fn into_message(self) -> ProjectedMessage {
+        match self {
+            Self::Message(message) => message,
+            Self::Compaction(compaction) => ProjectedMessage {
+                entry_id: compaction.entry_id,
+                message: Message::user(compaction.compaction.summary),
+            },
+        }
+    }
+}
+
+/// A projected compaction entry and its persisted fields.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectedCompaction {
+    pub entry_id: String,
+    pub compaction: SessionCompaction,
+}
+
+pub(crate) fn parse_tree(content: &str) -> Result<SessionTranscript> {
+    let mut header: Option<SessionHeader> = None;
+    let mut entries = Vec::new();
+    let mut non_empty_line_count = 0usize;
+
+    for (line_number, line) in content
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| !line.trim().is_empty())
+    {
+        non_empty_line_count += 1;
+        let value: serde_json::Value = serde_json::from_str(line)?;
+        match value.get("type").and_then(serde_json::Value::as_str) {
+            Some("session") => {
+                if header.is_some() {
+                    return Err(CerseiError::Config(format!(
+                        "Session transcript line {} has a duplicate session header",
+                        line_number.saturating_add(1)
+                    )));
+                }
+                if non_empty_line_count != 1 {
+                    return Err(CerseiError::Config(format!(
+                        "Session transcript line {} has a session header after entries",
+                        line_number.saturating_add(1)
+                    )));
+                }
+                header = Some(serde_json::from_value(value)?);
+            }
+            Some("message" | "compaction") => {
+                if header.is_none() {
+                    return Err(CerseiError::Config(format!(
+                        "Session transcript line {} has an entry before the session header",
+                        line_number.saturating_add(1)
+                    )));
+                }
+                entries.push(serde_json::from_value(value)?);
+            }
+            Some(entry_type) => {
+                return Err(CerseiError::Config(format!(
+                    "Session transcript line {} has unsupported entry type '{entry_type}'",
+                    line_number.saturating_add(1)
+                )));
+            }
+            None => {
+                return Err(CerseiError::Config(format!(
+                    "Session transcript line {} is missing a typed entry kind",
+                    line_number.saturating_add(1)
+                )));
+            }
+        }
+    }
+
+    if non_empty_line_count == 0 {
+        return Err(CerseiError::Config(
+            "Session transcript is empty".to_string(),
+        ));
+    }
+
+    let header_ref = header.as_ref().ok_or_else(|| {
+        CerseiError::Config("Session transcript entries require a session header".to_string())
+    })?;
+    if header_ref.entry_type != "session" {
+        return Err(CerseiError::Config(format!(
+            "Session transcript header has unsupported type '{}'",
+            header_ref.entry_type
+        )));
+    }
+    if header_ref.id.trim().is_empty() {
+        return Err(CerseiError::Config(
+            "Session transcript header id is empty".to_string(),
+        ));
+    }
+    if header_ref.version != TREE_SESSION_VERSION {
+        return Err(CerseiError::Config(format!(
+            "Session transcript version {} is not supported",
+            header_ref.version
+        )));
+    }
+
+    let transcript = SessionTranscript {
         header,
-        messages,
+        entries,
         path: None,
-    })
+    };
+    validate_canonical_transcript(&transcript)?;
+    Ok(transcript)
+}
+
+fn validate_canonical_transcript(transcript: &SessionTranscript) -> Result<()> {
+    let mut seen = HashSet::new();
+
+    for entry in &transcript.entries {
+        let id = entry.id().trim();
+        if id.is_empty() {
+            return Err(CerseiError::Config(
+                "Session transcript contains an entry with an empty id".to_string(),
+            ));
+        }
+        if !seen.insert(id.to_string()) {
+            return Err(CerseiError::Config(format!(
+                "Session transcript contains duplicate entry id '{id}'"
+            )));
+        }
+        if entry.timestamp().trim().is_empty() {
+            return Err(CerseiError::Config(format!(
+                "Session transcript entry '{id}' has an empty timestamp"
+            )));
+        }
+        if let Some(parent_id) = entry.parent_id() {
+            let parent_id = parent_id.trim();
+            if parent_id.is_empty() {
+                return Err(CerseiError::Config(format!(
+                    "Session transcript entry '{id}' has an empty parentId"
+                )));
+            }
+            if !seen.contains(parent_id) {
+                return Err(CerseiError::Config(format!(
+                    "Session transcript entry '{id}' references unknown or later parentId \
+                     '{parent_id}'"
+                )));
+            }
+        }
+        if let Some(compaction) = entry.compaction() {
+            if compaction.first_kept_entry_id.trim().is_empty() {
+                return Err(CerseiError::Config(format!(
+                    "Compaction entry '{id}' has an empty firstKeptEntryId"
+                )));
+            }
+            if compaction.summary.trim().is_empty() {
+                return Err(CerseiError::Config(format!(
+                    "Compaction entry '{id}' has an empty summary"
+                )));
+            }
+        }
+        transcript.active_projected_entries(Some(id))?;
+    }
+
+    Ok(())
+}
+
+fn project_entries(path: &[&SessionEntry]) -> Result<Vec<ProjectedSessionEntry>> {
+    let mut projected = Vec::new();
+
+    for entry in path {
+        match *entry {
+            SessionEntry::Message { id, message, .. } => {
+                projected.push(ProjectedSessionEntry::Message(ProjectedMessage {
+                    entry_id: id.clone(),
+                    message: message.clone(),
+                }));
+            }
+            SessionEntry::Compaction {
+                id,
+                summary,
+                first_kept_entry_id,
+                tokens_before,
+                details,
+                ..
+            } => {
+                let kept_start = projected
+                    .iter()
+                    .position(|entry| entry.entry_id() == first_kept_entry_id)
+                    .ok_or_else(|| {
+                        CerseiError::Config(format!(
+                            "Compaction entry '{id}' references missing firstKeptEntryId \
+                             '{first_kept_entry_id}'"
+                        ))
+                    })?;
+                let kept = projected.split_off(kept_start);
+                projected.clear();
+                projected.push(ProjectedSessionEntry::Compaction(ProjectedCompaction {
+                    entry_id: id.clone(),
+                    compaction: SessionCompaction {
+                        summary: summary.clone(),
+                        first_kept_entry_id: first_kept_entry_id.clone(),
+                        tokens_before: *tokens_before,
+                        details: details.as_deref().cloned(),
+                    },
+                }));
+                projected.extend(kept);
+            }
+        }
+    }
+
+    Ok(projected)
 }

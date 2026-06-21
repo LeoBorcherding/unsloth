@@ -45,6 +45,7 @@ pub struct AutoDream {
 }
 
 impl AutoDream {
+    #[must_use]
     pub fn new(memory_dir: PathBuf, conversations_dir: PathBuf) -> Self {
         Self {
             memory_dir,
@@ -53,6 +54,7 @@ impl AutoDream {
         }
     }
 
+    #[must_use]
     pub fn with_config(mut self, config: AutoDreamConfig) -> Self {
         self.config = config;
         self
@@ -68,6 +70,7 @@ impl AutoDream {
         self.memory_dir.join(".consolidation_lock")
     }
 
+    #[must_use]
     pub fn load_state(&self) -> ConsolidationState {
         let path = self.state_path();
         std::fs::read_to_string(&path)
@@ -76,6 +79,10 @@ impl AutoDream {
             .unwrap_or_default()
     }
 
+    /// Save consolidation state to disk.
+    ///
+    /// # Errors
+    /// Returns an error if the state directory or file cannot be written.
     pub fn save_state(&self, state: &ConsolidationState) -> std::io::Result<()> {
         let path = self.state_path();
         if let Some(parent) = path.parent() {
@@ -84,6 +91,10 @@ impl AutoDream {
         std::fs::write(&path, serde_json::to_string_pretty(state)?)
     }
 
+    /// Record a completed consolidation.
+    ///
+    /// # Errors
+    /// Returns an error if the state file cannot be written.
     pub fn update_state(&self) -> std::io::Result<()> {
         let now = now_secs();
         let state = ConsolidationState {
@@ -96,24 +107,25 @@ impl AutoDream {
     // ─── Gate checks ─────────────────────────────────────────────────────
 
     /// Gate 1: Has enough time passed since last consolidation?
+    #[must_use]
     pub fn time_gate_passes(&self, state: &ConsolidationState) -> bool {
         match state.last_consolidated_at {
             None => true, // never consolidated
             Some(last) => {
                 let now = now_secs();
-                let hours_elapsed = (now - last) as f64 / 3600.0;
+                let hours_elapsed = secs_as_f64(now.saturating_sub(last)) / 3600.0;
                 hours_elapsed >= self.config.min_hours
             }
         }
     }
 
     /// Gate 2: Are there enough new sessions?
+    #[must_use]
     pub fn session_gate_passes(&self, state: &ConsolidationState) -> bool {
         let since = state.last_consolidated_at.unwrap_or(0);
 
-        let entries = match std::fs::read_dir(&self.conversations_dir) {
-            Ok(e) => e,
-            Err(_) => return false,
+        let Ok(entries) = std::fs::read_dir(&self.conversations_dir) else {
+            return false;
         };
 
         let mut count = 0;
@@ -126,8 +138,7 @@ impl AutoDream {
                 .and_then(|m| m.modified())
                 .ok()
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
+                .map_or(0, |duration| duration.as_secs());
 
             if mtime > since {
                 count += 1;
@@ -141,6 +152,7 @@ impl AutoDream {
     }
 
     /// Gate 3: Is there no active consolidation lock?
+    #[must_use]
     pub fn lock_gate_passes(&self) -> bool {
         let lock = self.lock_path();
         if !lock.exists() {
@@ -152,14 +164,14 @@ impl AutoDream {
             .and_then(|m| m.modified())
             .ok()
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+            .map_or(0, |duration| duration.as_secs());
 
         let now = now_secs();
-        (now - mtime) > LOCK_STALE_SECS
+        now.saturating_sub(mtime) > LOCK_STALE_SECS
     }
 
     /// Check all gates in order (cheapest first).
+    #[must_use]
     pub fn should_consolidate(&self) -> bool {
         let state = self.load_state();
         self.time_gate_passes(&state) && self.session_gate_passes(&state) && self.lock_gate_passes()
@@ -167,6 +179,10 @@ impl AutoDream {
 
     // ─── Lock management ─────────────────────────────────────────────────
 
+    /// Create the consolidation lock file.
+    ///
+    /// # Errors
+    /// Returns an error if the lock directory or file cannot be written.
     pub fn acquire_lock(&self) -> std::io::Result<()> {
         let lock = self.lock_path();
         if let Some(parent) = lock.parent() {
@@ -175,6 +191,10 @@ impl AutoDream {
         std::fs::write(&lock, now_secs().to_string())
     }
 
+    /// Remove the consolidation lock file.
+    ///
+    /// # Errors
+    /// Returns an error if the lock file exists but cannot be removed.
     pub fn release_lock(&self) -> std::io::Result<()> {
         let lock = self.lock_path();
         if lock.exists() {
@@ -185,6 +205,7 @@ impl AutoDream {
 
     // ─── Consolidation prompt ────────────────────────────────────────────
 
+    #[must_use]
     pub fn consolidation_prompt(&self) -> String {
         format!(
             "You are a memory consolidation agent. Your job is to organize and \
@@ -204,8 +225,11 @@ impl AutoDream {
 fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+        .map_or(0, |duration| duration.as_secs())
+}
+
+fn secs_as_f64(seconds: u64) -> f64 {
+    u32::try_from(seconds).map_or(f64::from(u32::MAX), f64::from)
 }
 
 // ─── Tests ───────────────────────────────────────────────────────────────────
