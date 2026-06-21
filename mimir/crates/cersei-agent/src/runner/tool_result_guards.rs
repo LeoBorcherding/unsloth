@@ -47,7 +47,7 @@ fn anchored_read_before_edit_preflight(
             ))
             .with_retry_policy(ToolRetryPolicy::ContractRejected)
             .with_model_guidance(format!(
-                "Call open on `{path}` with include_anchors=true before retrying edit_file. Do not retry the same edit_file call unchanged."
+                "Call open on `{path}` with include_anchors=true before retrying edit_file. Do not retry the same edit_file call unchanged; once anchors are current, batch only independent non-overlapping edits you are confident about."
             ))
             .with_presentation(
                 ToolPresentation::new(ToolDisplayKind::FileChange)

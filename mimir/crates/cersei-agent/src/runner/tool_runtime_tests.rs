@@ -376,6 +376,12 @@ mod tests {
                 .as_deref()
                 .is_some_and(|guidance| guidance.contains("include_anchors=true"))
         );
+        assert!(
+            missing
+                .model_guidance
+                .as_deref()
+                .is_some_and(|guidance| guidance.contains("independent non-overlapping edits"))
+        );
 
         let split = cersei_tools::line_anchors::split_file_text("fn main() {}\n");
         state
