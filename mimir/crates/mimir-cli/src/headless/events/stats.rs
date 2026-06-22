@@ -91,7 +91,9 @@ impl RunStats {
             | SessionEvent::Tool(ToolEvent::Started { .. })
             | SessionEvent::Plan(PlanEvent::Submitted { .. } | PlanEvent::Updated { .. })
             | SessionEvent::Turn(
-                TurnEvent::Started { .. }
+                TurnEvent::ModeClassified { .. }
+                | TurnEvent::ModeEscalated { .. }
+                | TurnEvent::Started { .. }
                 | TurnEvent::Completed { .. }
                 | TurnEvent::ModelResponseStarted { .. },
             )
@@ -183,6 +185,7 @@ fn event_turn(event: &SessionEvent) -> Option<u32> {
         SessionEvent::Stream(_)
         | SessionEvent::Tool(_)
         | SessionEvent::Plan(_)
+        | SessionEvent::Turn(TurnEvent::ModeClassified { .. } | TurnEvent::ModeEscalated { .. })
         | SessionEvent::Context(ContextEvent::TokenWarning { .. })
         | SessionEvent::Usage(_)
         | SessionEvent::Lifecycle(_)

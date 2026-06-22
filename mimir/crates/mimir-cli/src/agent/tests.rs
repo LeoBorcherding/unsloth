@@ -172,6 +172,7 @@ async fn built_mimir_agent_traces_the_output_settings() {
         cersei::SessionMode::Build,
         Some(trace_recorder),
         None,
+        &auth,
     )
     .await
     .expect("agent should build");

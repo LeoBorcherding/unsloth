@@ -185,6 +185,7 @@ impl App {
             mode,
             trace_recorder,
             Some(self.events.sender()),
+            &self.provider_api_keys,
         )
         .await
     }

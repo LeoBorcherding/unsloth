@@ -55,12 +55,22 @@ mod tests {
         state: &ToolExecutionState,
         origin: ToolInvocationOrigin,
     ) -> ToolBatchMetadata<'_> {
+        let turn_mode = if state
+            .tool_ctx
+            .tool_runtime
+            .is_plan_mode(&state.tool_ctx.session_id)
+        {
+            crate::turn_mode::TurnMode::Plan
+        } else {
+            crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::Code)
+        };
         ToolBatchMetadata {
             turn: 1,
             cumulative_cost_usd: 0.0,
             message_count: 1,
             files_read: &state.files_read,
             origin,
+            turn_mode,
         }
     }
 
@@ -644,7 +654,7 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 0);
         assert_eq!(results.len(), 1);
         assert!(results[0].3.is_error);
-        assert!(results[0].3.content.contains("not visible in Plan mode"));
+        assert!(results[0].3.content.contains("not visible in plan mode"));
     }
 
     #[tokio::test]

@@ -19,6 +19,7 @@ pub mod reporters;
 mod run_input;
 mod runner;
 pub mod session_memory;
+pub mod turn_mode;
 
 // Re-export runner utilities
 pub use output::{AgentOutput, SessionMode, ToolCallRecord};
@@ -96,6 +97,7 @@ struct RuntimeSettings {
     benchmark_mode: bool,
     cancel_token: tokio_util::sync::CancellationToken,
     active_run_cancel: Arc<parking_lot::Mutex<Option<tokio_util::sync::CancellationToken>>>,
+    turn_classifier: Option<turn_mode::TurnClassifierRuntime>,
 }
 
 struct AgentIntegrations {

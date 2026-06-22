@@ -6,8 +6,8 @@ use cersei_tools::{
     tool_primitives::bash_safety::analyze_command,
 };
 
-use crate::SessionMode;
 use crate::plan_mode::PlanModeContract;
+use crate::turn_mode::{TurnMode, tool_policy as turn_tool_policy};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ToolInvocationOrigin {
@@ -41,7 +41,7 @@ pub(super) fn permission_request(
 }
 
 pub(super) fn availability_denial(
-    mode: SessionMode,
+    mode: TurnMode,
     tool: &dyn Tool,
     origin: ToolInvocationOrigin,
     ctx: &ToolContext,
@@ -49,15 +49,15 @@ pub(super) fn availability_denial(
     match origin {
         ToolInvocationOrigin::Model => {
             let has_existing_plan = ctx.tool_runtime.plan_file(&ctx.session_id).is_some();
-            if PlanModeContract::new().tool_visible_with_plan_file(mode, tool, has_existing_plan) {
+            if turn_tool_policy::model_visible_tool(mode, tool, has_existing_plan) {
                 None
             } else if !tool.is_available() {
                 Some(format!("Tool '{}' is unavailable", tool.name()))
             } else {
                 Some(format!(
-                    "Tool '{}' is not visible in {:?} mode",
+                    "Tool '{}' is not visible in {} mode",
                     tool.name(),
-                    mode
+                    mode.as_str()
                 ))
             }
         }
@@ -269,19 +269,19 @@ mod tests {
 
         assert!(
             availability_denial(
-                crate::SessionMode::Plan,
+                crate::turn_mode::TurnMode::Plan,
                 &bash,
                 ToolInvocationOrigin::Model,
-                &ctx
+                &ctx,
             )
             .is_some()
         );
         assert!(
             availability_denial(
-                crate::SessionMode::Plan,
+                crate::turn_mode::TurnMode::Plan,
                 &bash,
                 ToolInvocationOrigin::User,
-                &ctx
+                &ctx,
             )
             .is_none()
         );
@@ -300,10 +300,10 @@ mod tests {
 
         assert!(
             availability_denial(
-                crate::SessionMode::Plan,
+                crate::turn_mode::TurnMode::Plan,
                 &edit,
                 ToolInvocationOrigin::Model,
-                &ctx
+                &ctx,
             )
             .is_none()
         );
@@ -328,5 +328,21 @@ mod tests {
         )];
         denied.normalize_targets();
         assert!(plan_mode_denial(&ctx, &denied).is_some());
+    }
+
+    #[test]
+    fn run_verify_denies_model_origin_source_edits() {
+        let ctx = plan_mode_ctx();
+        let edit = cersei_tools::anchor_edit::EditFileTool;
+
+        assert!(
+            availability_denial(
+                crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::RunVerify),
+                &edit,
+                ToolInvocationOrigin::Model,
+                &ctx,
+            )
+            .is_some()
+        );
     }
 }

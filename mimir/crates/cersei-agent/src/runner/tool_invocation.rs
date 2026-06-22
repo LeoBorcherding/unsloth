@@ -8,7 +8,7 @@ use cersei_tools::{
     permissions::PermissionDecision,
 };
 
-use crate::Agent;
+use crate::{Agent, turn_mode::TurnMode};
 
 use super::{
     tool_hooks::{run_post_tool_hooks, run_pre_tool_hooks},
@@ -26,6 +26,7 @@ pub(super) struct ToolBatchMetadata<'a> {
     pub(super) message_count: usize,
     pub(super) files_read: &'a HashSet<String>,
     pub(super) origin: ToolInvocationOrigin,
+    pub(super) turn_mode: TurnMode,
 }
 
 pub(super) async fn run_tools_parallel(
@@ -48,6 +49,7 @@ pub(super) async fn run_tools_parallel(
                 message_count: metadata.message_count,
                 files_read: metadata.files_read.clone(),
                 origin: metadata.origin,
+                turn_mode: metadata.turn_mode,
             };
 
             async move { run_single_tool(agent, request).await }
@@ -68,6 +70,7 @@ pub(super) struct ToolRunRequest {
     pub(super) message_count: usize,
     files_read: HashSet<String>,
     pub(super) origin: ToolInvocationOrigin,
+    pub(super) turn_mode: TurnMode,
 }
 
 async fn run_single_tool(agent: &Agent, request: ToolRunRequest) -> ToolExecutionResult {
@@ -84,7 +87,7 @@ async fn run_single_tool(agent: &Agent, request: ToolRunRequest) -> ToolExecutio
     };
 
     if let Some(reason) =
-        tool_policy::availability_denial(agent.mode(), tool, request.origin, &request.tool_ctx)
+        tool_policy::availability_denial(request.turn_mode, tool, request.origin, &request.tool_ctx)
     {
         return finish_tool_execution(
             request,

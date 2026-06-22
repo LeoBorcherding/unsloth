@@ -1,6 +1,6 @@
 use std::{collections::HashMap, path::PathBuf};
 
-use crate::config::CustomProvider;
+use crate::config::{ClassifierSettings, CustomProvider};
 use crate::observability::AgentTraceSettings;
 
 /// Model-related settings for a Mimir session.
@@ -102,6 +102,7 @@ pub struct SessionConfig {
     pub default_model: Option<String>,
     pub hidden_models: HashMap<String, Vec<String>>,
     pub custom_providers: HashMap<String, CustomProvider>,
+    pub classifier: ClassifierSettings,
     pub trace: AgentTraceSettings,
     pub yolo: bool,
 }
@@ -145,6 +146,7 @@ impl SessionConfig {
             default_model: None,
             hidden_models: HashMap::new(),
             custom_providers: HashMap::new(),
+            classifier: ClassifierSettings::default(),
             trace: AgentTraceSettings::from_env(),
             yolo: false,
         }
@@ -170,6 +172,7 @@ impl SessionConfig {
         self.default_model = settings.default_model;
         self.hidden_models = settings.hidden_models;
         self.custom_providers = settings.custom_providers;
+        self.classifier = settings.classifier;
         if let Some(session_dir) = settings.session_dir {
             self.dir = session_dir;
         }

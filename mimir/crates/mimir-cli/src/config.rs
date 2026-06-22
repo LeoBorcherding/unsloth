@@ -20,6 +20,24 @@ pub struct MimirSettings {
     pub default_model: Option<String>,
     pub hidden_models: HashMap<String, Vec<String>>,
     pub custom_providers: HashMap<String, CustomProvider>,
+    pub classifier: ClassifierSettings,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClassifierSettings {
+    pub enabled: bool,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+}
+
+impl Default for ClassifierSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            provider: Some("openrouter".to_string()),
+            model: Some("openai/gpt-4.1-mini".to_string()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -381,6 +399,17 @@ fn apply_settings_json(settings: &mut MimirSettings, value: &Value) {
     if let Some(hidden_models) = value.get("hiddenModels").and_then(Value::as_object) {
         settings.hidden_models = parse_hidden_models(hidden_models);
     }
+    if let Some(classifier) = value.get("classifier").and_then(Value::as_object) {
+        if let Some(enabled) = classifier.get("enabled").and_then(Value::as_bool) {
+            settings.classifier.enabled = enabled;
+        }
+        if let Some(provider) = classifier.get("provider") {
+            settings.classifier.provider = non_empty_string(provider);
+        }
+        if let Some(model) = classifier.get("model") {
+            settings.classifier.model = non_empty_string(model);
+        }
+    }
 }
 
 fn read_optional_json(path: &Path, warnings: &mut Vec<String>) -> Option<Value> {
@@ -629,6 +658,35 @@ mod tests {
         assert!(warnings.is_empty());
         assert_eq!(settings.model.context_window_tokens, Some(64_000));
         assert_eq!(settings.model.thinking_effort, ThinkingEffort::Low);
+    }
+
+    #[test]
+    fn project_settings_override_classifier_settings() {
+        let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+        let tempdir = tempfile::tempdir().expect("tempdir should be created");
+        let cwd = tempdir.path().join("repo");
+        fs::create_dir_all(cwd.join(".mimir")).expect("project config dir should be created");
+        let agent_dir = tempdir.path().join("agent");
+        fs::create_dir_all(&agent_dir).expect("agent config dir should be created");
+        let _env = EnvGuard::set(AGENT_DIR_ENV, &agent_dir);
+
+        fs::write(
+            settings_path(),
+            r#"{"classifier":{"enabled":true,"provider":"openrouter","model":"openai/gpt-4.1-mini"}}"#,
+        )
+        .expect("global settings should be written");
+        fs::write(
+            project_settings_path(&cwd),
+            r#"{"classifier":{"enabled":false,"provider":"local","model":"router"}}"#,
+        )
+        .expect("project settings should be written");
+
+        let (settings, warnings) = load_settings(&cwd);
+
+        assert!(warnings.is_empty());
+        assert!(!settings.classifier.enabled);
+        assert_eq!(settings.classifier.provider.as_deref(), Some("local"));
+        assert_eq!(settings.classifier.model.as_deref(), Some("router"));
     }
 
     #[test]

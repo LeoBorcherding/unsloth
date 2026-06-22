@@ -8,7 +8,10 @@ use cersei_types::{
 use std::time::Duration;
 use tokio::sync::mpsc;
 
-use crate::AgentOutput;
+use crate::{
+    AgentOutput,
+    turn_mode::{BuildSubmode, ClassificationSource, TurnMode},
+};
 
 // ─── Session events ──────────────────────────────────────────────────────────
 
@@ -134,6 +137,18 @@ impl PlanEvent {
 
 #[derive(Debug, Clone)]
 pub enum TurnEvent {
+    ModeClassified {
+        mode: TurnMode,
+        source: ClassificationSource,
+        provider: Option<String>,
+        model: Option<String>,
+        fallback_reason: Option<String>,
+    },
+    ModeEscalated {
+        from: BuildSubmode,
+        to: BuildSubmode,
+        reason: String,
+    },
     Started {
         turn: u32,
     },
@@ -163,6 +178,8 @@ impl TurnEvent {
     #[must_use]
     pub fn kind(&self) -> &'static str {
         match self {
+            Self::ModeClassified { .. } => "mode_classified",
+            Self::ModeEscalated { .. } => "mode_escalated",
             Self::Started { .. } => "turn_started",
             Self::Completed { .. } => "turn_completed",
             Self::ModelRequestStarted { .. } => "model_request_started",

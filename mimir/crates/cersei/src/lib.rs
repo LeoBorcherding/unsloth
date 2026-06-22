@@ -32,7 +32,7 @@ pub use cersei_agent::{
     ParseLineRangeError, PlanRunIntent, Reporter, RunInput, RunReference, RunReferenceKind,
     SessionMode, ToolCallRecord, persisted_usage_from_messages,
 };
-pub use cersei_agent::{contract, plan_mode};
+pub use cersei_agent::{contract, plan_mode, turn_mode};
 pub use cersei_hooks as hooks;
 pub use cersei_mcp as mcp;
 pub use cersei_memory as memory;

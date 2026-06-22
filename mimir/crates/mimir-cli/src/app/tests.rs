@@ -2048,6 +2048,7 @@ async fn inline_sessions_command_opens_sessions_overlay() {
         default_model: None,
         hidden_models: std::collections::HashMap::new(),
         custom_providers: std::collections::HashMap::new(),
+        classifier: crate::config::ClassifierSettings::default(),
         trace: crate::observability::AgentTraceSettings::disabled(),
         yolo: false,
     };
@@ -2282,6 +2283,7 @@ async fn enter_on_session_resumes_full_transcript() {
         default_model: None,
         hidden_models: std::collections::HashMap::new(),
         custom_providers: std::collections::HashMap::new(),
+        classifier: crate::config::ClassifierSettings::default(),
         trace: crate::observability::AgentTraceSettings::disabled(),
         yolo: false,
     };

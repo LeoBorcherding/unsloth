@@ -14,6 +14,7 @@ use tokio::sync::broadcast;
 use crate::{
     Agent, AgentIntegrations, AgentOutput, ConversationState, ModelSettings, PromptSettings,
     Reporter, RunInput, RuntimeSettings, SessionEvent, SessionEventFilter, SessionEventHandler,
+    turn_mode::TurnClassifierRuntime,
 };
 
 pub struct AgentBuilder {
@@ -39,6 +40,7 @@ struct BuilderRuntimeSettings {
     tool_result_budget: usize,
     turns_elapsed_cadence: u32,
     benchmark_mode: bool,
+    turn_classifier: Option<TurnClassifierRuntime>,
 }
 
 struct BuilderIntegrations {
@@ -84,6 +86,7 @@ impl Default for AgentBuilder {
                 tool_result_budget: 50_000,
                 turns_elapsed_cadence: 10,
                 benchmark_mode: false,
+                turn_classifier: None,
             },
             integrations: BuilderIntegrations {
                 memory: None,
@@ -316,6 +319,13 @@ impl AgentBuilder {
         self
     }
 
+    /// Attach a request-local turn classifier resolved by the embedding app.
+    #[must_use]
+    pub fn turn_classifier(mut self, classifier: TurnClassifierRuntime) -> Self {
+        self.runtime.turn_classifier = Some(classifier);
+        self
+    }
+
     /// Builds an agent from this configuration.
     ///
     /// # Errors
@@ -415,6 +425,7 @@ impl AgentBuilder {
                 benchmark_mode: self.runtime.benchmark_mode,
                 cancel_token: self.runtime.cancel_token.unwrap_or_default(),
                 active_run_cancel: Arc::new(parking_lot::Mutex::new(None)),
+                turn_classifier: self.runtime.turn_classifier,
             },
             integrations: AgentIntegrations {
                 memory: self.integrations.memory,

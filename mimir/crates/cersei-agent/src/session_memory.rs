@@ -232,9 +232,9 @@ mod tests {
         (0..n)
             .map(|i| {
                 if i % 2 == 0 {
-                    Message::user(format!("Msg {}", i))
+                    Message::user(format!("Msg {i}"))
                 } else {
-                    Message::assistant(format!("Response {}", i))
+                    Message::assistant(format!("Response {i}"))
                 }
             })
             .collect()

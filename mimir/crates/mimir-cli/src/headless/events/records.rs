@@ -78,6 +78,26 @@ pub(in crate::headless) fn event_record(event: &SessionEvent, state: &RunState) 
             "count": nudge.count,
             "max": nudge.max,
         }),
+        SessionEvent::Turn(TurnEvent::ModeClassified {
+            mode,
+            source,
+            provider,
+            model,
+            fallback_reason,
+        }) => json!({
+            "event": "mode_classified",
+            "mode": mode.as_str(),
+            "source": source.as_str(),
+            "provider": provider,
+            "model": model,
+            "fallback_reason": fallback_reason,
+        }),
+        SessionEvent::Turn(TurnEvent::ModeEscalated { from, to, reason }) => json!({
+            "event": "mode_escalated",
+            "from": from.as_str(),
+            "to": to.as_str(),
+            "reason": reason,
+        }),
         SessionEvent::Turn(TurnEvent::Started { turn }) => json!({
             "event": "turn_start",
             "turn": turn,

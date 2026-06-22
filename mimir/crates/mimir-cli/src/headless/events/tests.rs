@@ -211,6 +211,38 @@ fn event_records_include_context_breakdown_fields() {
 }
 
 #[test]
+fn event_records_include_mode_classification_and_escalation() {
+    let state = RunState::new();
+    let classified = event_record(
+        &SessionEvent::Turn(TurnEvent::ModeClassified {
+            mode: cersei::turn_mode::TurnMode::Build(cersei::turn_mode::BuildSubmode::RunVerify),
+            source: cersei::turn_mode::ClassificationSource::Classifier,
+            provider: Some("openrouter".to_string()),
+            model: Some("openai/gpt-4.1-mini".to_string()),
+            fallback_reason: None,
+        }),
+        &state,
+    );
+    let escalated = event_record(
+        &SessionEvent::Turn(TurnEvent::ModeEscalated {
+            from: cersei::turn_mode::BuildSubmode::RunVerify,
+            to: cersei::turn_mode::BuildSubmode::Code,
+            reason: "source edits are required".to_string(),
+        }),
+        &state,
+    );
+
+    assert_eq!(classified["event"], "mode_classified");
+    assert_eq!(classified["mode"], "run_verify");
+    assert_eq!(classified["source"], "classifier");
+    assert_eq!(classified["provider"], "openrouter");
+    assert_eq!(classified["model"], "openai/gpt-4.1-mini");
+    assert_eq!(escalated["event"], "mode_escalated");
+    assert_eq!(escalated["from"], "run_verify");
+    assert_eq!(escalated["to"], "code");
+}
+
+#[test]
 fn event_records_include_compaction_outcome_fields() {
     let state = RunState::new();
     let breakdown = ContextTokenBreakdown {

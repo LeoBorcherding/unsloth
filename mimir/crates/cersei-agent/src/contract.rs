@@ -6,7 +6,11 @@ use cersei_tools::ToolContract;
 use cersei_types::ToolDefinition;
 use serde::{Deserialize, Serialize};
 
-use crate::{SessionMode, plan_worker::PlanPromptContext};
+use crate::{
+    SessionMode,
+    plan_worker::PlanPromptContext,
+    turn_mode::{BuildSubmode, TurnMode, prompts as turn_mode_prompts},
+};
 
 /// Pre-computed git repository information for the contract.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -154,6 +158,7 @@ pub enum StatusItemState {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AgentContractOptions {
     pub mode: SessionMode,
+    pub turn_mode: Option<TurnMode>,
     pub provider: Option<String>,
     pub model: Option<String>,
     pub working_directory: Option<String>,
@@ -206,25 +211,50 @@ pub fn render_agent_contract(
 
 fn render_system_prompt(opts: &AgentContractOptions, tools: &[ToolContract]) -> String {
     let mut blocks = Vec::new();
-    push_markdown_section(&mut blocks, "Role", &role_block(opts.mode));
+    let turn_mode = selected_turn_mode(opts);
+    push_markdown_section(&mut blocks, "Role", &role_block(turn_mode));
     push_xml_block(
         &mut blocks,
         "effective_request",
         &effective_request_block(opts.effective_request.as_deref()),
     );
     push_markdown_section(&mut blocks, "Environment", &environment_block(opts));
-    push_markdown_section(&mut blocks, "Mode Contract", &mode_contract(opts));
-    push_markdown_section(&mut blocks, "Tool Docs", &tool_contract_block(tools));
-    push_markdown_section(&mut blocks, "Skills", &skills_block(opts));
+    push_markdown_section(
+        &mut blocks,
+        "Mode Contract",
+        &mode_contract(opts, turn_mode),
+    );
+    if !tools.is_empty() {
+        push_markdown_section(&mut blocks, "Tool Docs", &tool_contract_block(tools));
+    }
+    if tools
+        .iter()
+        .any(|tool| tool.name == cersei_tools::tool_names::SKILL)
+    {
+        push_markdown_section(&mut blocks, "Skills", &skills_block(opts));
+    }
     push_markdown_section(&mut blocks, "Git Cleanup", &git_cleanup_block(opts));
-    push_markdown_section(&mut blocks, "Status Updates", &status_updates_block());
-    push_xml_block(&mut blocks, "current_status", &current_status_block(opts));
-    push_markdown_section(&mut blocks, "Response Format", &response_format_block(opts));
+    if turn_mode.allows_status_updates() {
+        push_markdown_section(&mut blocks, "Status Updates", &status_updates_block());
+        push_xml_block(&mut blocks, "current_status", &current_status_block(opts));
+    }
+    push_markdown_section(
+        &mut blocks,
+        "Response Format",
+        &response_format_block(opts, turn_mode),
+    );
     push_xml_block(&mut blocks, "dynamic_context", &dynamic_context_block(opts));
     if !opts.nudges.is_empty() {
         push_xml_block(&mut blocks, "request_local_guidance", &nudges_block(opts));
     }
     blocks.join("\n\n")
+}
+
+fn selected_turn_mode(opts: &AgentContractOptions) -> TurnMode {
+    opts.turn_mode.unwrap_or(match opts.mode {
+        SessionMode::Build => TurnMode::Build(BuildSubmode::Code),
+        SessionMode::Plan => TurnMode::Plan,
+    })
 }
 
 fn push_xml_block(blocks: &mut Vec<String>, name: &str, content: &str) {
@@ -241,14 +271,14 @@ fn push_markdown_section(blocks: &mut Vec<String>, name: &str, content: &str) {
     blocks.push(format!("## {name}\n{}", content.trim()));
 }
 
-fn role_block(mode: SessionMode) -> String {
+fn role_block(mode: TurnMode) -> String {
     match mode {
-        SessionMode::Build => {
+        TurnMode::Build(_) => {
             "You are Mimir, an autonomous programmer running in the user's workspace.\n\
              Your job is to solve the programming task end to end while preserving user changes, project conventions, and runtime contracts."
                 .to_string()
         }
-        SessionMode::Plan => {
+        TurnMode::Plan => {
             "You are Mimir, an autonomous planning assistant running in the user's workspace.\n\
              Your job is to produce a Plan for the programming task. The Plan consists of multiple proposal tabs and a separate Delivery Steps list."
                 .to_string()
@@ -280,18 +310,21 @@ fn environment_block(opts: &AgentContractOptions) -> String {
         let _ = writeln!(text, "- Working directory: {cwd}");
     }
     let _ = writeln!(text, "- Mode: {:?}", opts.mode);
+    let _ = writeln!(
+        text,
+        "- Selected request mode: {}",
+        selected_turn_mode(opts).as_str()
+    );
     if opts.has_auto_compact {
         text.push_str("- Context compaction may summarize old tool output; preserve important facts in concise text.\n");
     }
     text
 }
 
-fn mode_contract(opts: &AgentContractOptions) -> String {
-    match opts.mode {
-        SessionMode::Build => BUILD_MODE_CONTRACT.to_string(),
-        SessionMode::Plan => {
-            crate::plan_worker::PlanWorker::system_instructions(&opts.plan_context)
-        }
+fn mode_contract(opts: &AgentContractOptions, turn_mode: TurnMode) -> String {
+    match turn_mode {
+        TurnMode::Build(submode) => turn_mode_prompts::build_mode_contract(submode).to_string(),
+        TurnMode::Plan => crate::plan_worker::PlanWorker::system_instructions(&opts.plan_context),
     }
 }
 
@@ -401,12 +434,10 @@ fn current_status_block(opts: &AgentContractOptions) -> String {
     text
 }
 
-fn response_format_block(opts: &AgentContractOptions) -> String {
-    match opts.mode {
-        SessionMode::Build => {
-            "Final responses should be concise. Include what changed and what verification ran. If verification was not run, say so.".to_string()
-        }
-        SessionMode::Plan => {
+fn response_format_block(_opts: &AgentContractOptions, turn_mode: TurnMode) -> String {
+    match turn_mode {
+        TurnMode::Build(submode) => turn_mode_prompts::build_response_format(submode).to_string(),
+        TurnMode::Plan => {
             "Do not finish Plan Mode with prose-only plans. Use submit_plan with proposal tabs and delivery_plan.".to_string()
         }
     }
@@ -452,22 +483,6 @@ fn nudges_block(opts: &AgentContractOptions) -> String {
         .join("\n\n")
 }
 
-const BUILD_MODE_CONTRACT: &str = r"## Interaction Router
-- [CHAT] Answer directly without project inspection when the user is asking a general question, social question, or clarification that does not depend on local files.
-- [ANALYZE] Use read-only context and no edits when the user asks for explanation, diagnosis, review, or investigation without asking for implementation.
-- [CODE] Default for implementation requests: inspect relevant code, edit, and verify.
-- [RUN_VERIFY] Run the requested checks and report results when the user asks only to test, lint, build, benchmark, or verify.
-
-## Build Rules
-- Inspect relevant code before editing.
-- For explanation or analysis requests, gather targeted read-only context and answer without modifying files.
-- Avoid heavy full-repo scans when a symbol, path, endpoint, or focused text search can answer the question.
-- Use the narrowest file/tool operation that can complete the task.
-- Keep edits scoped to the request and existing project patterns.
-- Preserve user changes and avoid unrelated refactors.
-- Verify with focused checks when feasible.
-- Continue through implementation and verification unless blocked.";
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -489,6 +504,7 @@ mod tests {
     fn build_contract_uses_markdown_sections_and_tool_definitions() {
         let opts = AgentContractOptions {
             mode: SessionMode::Build,
+            turn_mode: Some(TurnMode::Build(BuildSubmode::Code)),
             working_directory: Some("/repo".to_string()),
             ..Default::default()
         };
@@ -499,19 +515,12 @@ mod tests {
         assert!(!contract.system_prompt.contains("<role>"));
         assert!(!contract.system_prompt.contains("<mode_contract>"));
         assert!(!contract.system_prompt.contains("<tool_contract>"));
-        assert!(
-            contract
-                .system_prompt
-                .contains("gather targeted read-only context")
-        );
-        assert!(contract.system_prompt.contains("[CHAT]"));
-        assert!(contract.system_prompt.contains("[ANALYZE]"));
+        assert!(contract.system_prompt.contains("Review the latest request"));
         assert!(contract.system_prompt.contains("[CODE]"));
-        assert!(contract.system_prompt.contains("[RUN_VERIFY]"));
         assert!(
             contract
                 .system_prompt
-                .contains("Avoid heavy full-repo scans")
+                .contains("Selected request mode: code")
         );
         assert!(contract.system_prompt.contains("### open"));
         assert!(contract.system_prompt.contains("Signature: `open("));
@@ -520,5 +529,27 @@ mod tests {
         assert_eq!(contract.tools[0].name, "open");
         assert!(contract.tools[0].description.contains("open summary"));
         assert!(!contract.tools[0].description.contains("Signature: `open("));
+    }
+
+    #[test]
+    fn chat_contract_omits_tool_docs_and_status_updates_when_no_tools() {
+        let opts = AgentContractOptions {
+            mode: SessionMode::Build,
+            turn_mode: Some(TurnMode::Build(BuildSubmode::Chat)),
+            ..Default::default()
+        };
+
+        let contract = render_agent_contract(&opts, Vec::new());
+
+        assert!(contract.system_prompt.contains("[CHAT]"));
+        assert!(!contract.system_prompt.contains("## Tool Docs"));
+        assert!(!contract.system_prompt.contains("## Skills"));
+        assert!(
+            !contract
+                .system_prompt
+                .contains(cersei_tools::tool_names::SKILL)
+        );
+        assert!(!contract.system_prompt.contains("## Status Updates"));
+        assert!(contract.tools.is_empty());
     }
 }

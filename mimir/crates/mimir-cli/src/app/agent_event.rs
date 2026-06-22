@@ -3,9 +3,10 @@ use cersei::events::{
     TurnEvent, UsageEvent,
 };
 use cersei::tools::ToolDisplayKind;
+use cersei::turn_mode::TurnMode;
 
 use super::App;
-use crate::state::{ToolFinishedUpdate, ToolStartedUpdate};
+use crate::state::{InputMode, ToolFinishedUpdate, ToolStartedUpdate};
 
 impl App {
     pub(super) fn handle_agent_event(&mut self, event: Option<SessionEvent>) {
@@ -105,6 +106,13 @@ impl App {
 
     fn handle_turn_event(&mut self, event: TurnEvent) {
         match event {
+            TurnEvent::ModeClassified { mode, .. } => {
+                if mode == TurnMode::Plan && !self.state.is_plan_mode() {
+                    self.set_input_mode(InputMode::Plan);
+                    self.state.plan.begin_planning();
+                    self.state.request_redraw();
+                }
+            }
             TurnEvent::Completed { usage, .. } => {
                 let tokens_per_second =
                     tokens_per_second(usage.output_tokens, self.state.stream_elapsed());
@@ -116,7 +124,8 @@ impl App {
                     .update_last_tokens_per_second(tokens_per_second);
                 self.state.request_redraw();
             }
-            TurnEvent::Started { .. }
+            TurnEvent::ModeEscalated { .. }
+            | TurnEvent::Started { .. }
             | TurnEvent::ModelRequestStarted { .. }
             | TurnEvent::ModelResponseStarted { .. } => {}
         }

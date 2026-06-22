@@ -121,6 +121,30 @@ fn plan_event_payload(event: &PlanEvent) -> (&'static str, Value) {
 
 fn turn_event_payload(event: &TurnEvent) -> (&'static str, Value) {
     match event {
+        TurnEvent::ModeClassified {
+            mode,
+            source,
+            provider,
+            model,
+            fallback_reason,
+        } => (
+            "mode_classified",
+            json!({
+                "mode": mode.as_str(),
+                "source": source.as_str(),
+                "provider": provider,
+                "model": model,
+                "fallback_reason": fallback_reason,
+            }),
+        ),
+        TurnEvent::ModeEscalated { from, to, reason } => (
+            "mode_escalated",
+            json!({
+                "from": from.as_str(),
+                "to": to.as_str(),
+                "reason": reason,
+            }),
+        ),
         TurnEvent::Started { turn } => ("turn_start", json!({ "turn": turn })),
         TurnEvent::Completed {
             turn,

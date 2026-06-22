@@ -18,6 +18,7 @@ pub(crate) fn mimir_toolset(
     if interactive {
         tools.push(Box::new(cersei::tools::ask_user::AskUserQuestionTool));
     }
+    tools.push(Box::new(cersei::turn_mode::EscalateToCodeTool));
     tools.push(Box::new(
         cersei::tools::skill_tool::SkillTool::new().with_project_root(session.cwd.clone()),
     ));
@@ -40,10 +41,17 @@ pub(crate) fn model_visible_tool_names(
     mode: SessionMode,
     tools: &[Box<dyn cersei::tools::Tool>],
 ) -> Vec<String> {
-    let contract = cersei::plan_mode::PlanModeContract::new();
+    let turn_mode = match mode {
+        SessionMode::Build => {
+            cersei::turn_mode::TurnMode::Build(cersei::turn_mode::BuildSubmode::Code)
+        }
+        SessionMode::Plan => cersei::turn_mode::TurnMode::Plan,
+    };
     tools
         .iter()
-        .filter(|tool| contract.tool_visible(mode, tool.as_ref()))
+        .filter(|tool| {
+            cersei::turn_mode::tool_policy::model_visible_tool(turn_mode, tool.as_ref(), false)
+        })
         .map(|tool| tool.name().to_string())
         .collect()
 }

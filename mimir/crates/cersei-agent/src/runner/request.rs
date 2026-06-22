@@ -12,8 +12,8 @@ use crate::{
         StatusUpdate, render_agent_contract,
     },
     events::{AgentControl, SessionEvent},
-    plan_mode::PlanModeContract,
     plan_worker::{PlanPromptContext, PlanWorker},
+    turn_mode::{BuildSubmode, TurnMode, tool_policy as turn_tool_policy},
 };
 
 use super::context_events::emit_agent_event;
@@ -34,15 +34,17 @@ pub(super) fn build_completion_request(
     turn: u32,
     messages: Vec<Message>,
     guidance: &mut GuidanceQueue,
+    turn_mode: TurnMode,
 ) -> CompletionRequestBundle {
-    let nudges = request_local_nudges(agent, turn, guidance.drain_nudges());
-    build_completion_request_with_nudges(agent, messages, nudges)
+    let nudges = request_local_nudges(agent, turn, turn_mode, guidance.drain_nudges());
+    build_completion_request_with_nudges(agent, messages, nudges, turn_mode)
 }
 
 pub(super) fn build_completion_request_with_nudges(
     agent: &Agent,
     messages: Vec<Message>,
     nudges: Vec<ContractNudge>,
+    turn_mode: TurnMode,
 ) -> CompletionRequestBundle {
     let model = agent
         .model
@@ -55,7 +57,6 @@ pub(super) fn build_completion_request_with_nudges(
         options.set("thinking_budget", budget);
     }
 
-    let mode = agent.mode();
     let session_id = agent
         .conversation
         .session_id
@@ -65,13 +66,16 @@ pub(super) fn build_completion_request_with_nudges(
     let visible_tools = agent
         .tools
         .iter()
-        .filter(|tool| model_visible_tool(mode, tool.as_ref(), has_existing_plan))
+        .filter(|tool| model_visible_tool(turn_mode, tool.as_ref(), has_existing_plan))
         .collect::<Vec<_>>();
     let tool_contracts = visible_tools
         .iter()
         .map(|tool| PlanWorker::tool_contract(tool.contract(), has_existing_plan))
         .collect::<Vec<_>>();
-    let contract = render_agent_contract(&contract_options_for_turn(agent, nudges), tool_contracts);
+    let contract = render_agent_contract(
+        &contract_options_for_turn(agent, nudges, turn_mode),
+        tool_contracts,
+    );
     let message_count = messages.len();
 
     CompletionRequestBundle {
@@ -91,11 +95,11 @@ pub(super) fn build_completion_request_with_nudges(
 }
 
 fn model_visible_tool(
-    mode: crate::SessionMode,
+    mode: TurnMode,
     tool: &dyn cersei_tools::Tool,
     has_existing_plan: bool,
 ) -> bool {
-    PlanModeContract::new().tool_visible_with_plan_file(mode, tool, has_existing_plan)
+    turn_tool_policy::model_visible_tool(mode, tool, has_existing_plan)
 }
 
 pub(super) async fn open_stream_with_retry(
@@ -197,7 +201,11 @@ pub(super) async fn collect_stream_response(
     accumulator.into_response()
 }
 
-fn contract_options_for_turn(agent: &Agent, nudges: Vec<ContractNudge>) -> AgentContractOptions {
+fn contract_options_for_turn(
+    agent: &Agent,
+    nudges: Vec<ContractNudge>,
+    turn_mode: TurnMode,
+) -> AgentContractOptions {
     let session_id = agent
         .conversation
         .session_id
@@ -206,6 +214,7 @@ fn contract_options_for_turn(agent: &Agent, nudges: Vec<ContractNudge>) -> Agent
 
     AgentContractOptions {
         mode: agent.mode(),
+        turn_mode: Some(turn_mode),
         provider: Some(agent.provider.name().to_string()),
         model: agent.model.model.clone(),
         working_directory: Some(agent.runtime.working_dir.display().to_string()),
@@ -231,12 +240,13 @@ fn plan_prompt_context(agent: &Agent, session_id: &str) -> PlanPromptContext {
 pub(super) fn request_local_nudges(
     agent: &Agent,
     turn: u32,
+    turn_mode: TurnMode,
     mut nudges: Vec<ContractNudge>,
 ) -> Vec<ContractNudge> {
-    if let Some(nudge) = stale_status_nudge(agent, turn) {
+    if let Some(nudge) = stale_status_nudge(agent, turn, turn_mode) {
         nudges.push(nudge);
     }
-    if let Some(nudge) = investigation_progress_nudge(agent) {
+    if let Some(nudge) = investigation_progress_nudge(agent, turn_mode) {
         nudges.push(nudge);
     }
     nudges
@@ -253,8 +263,8 @@ fn subordinate_guidelines(agent: &Agent) -> Vec<ContractBlock> {
     blocks
 }
 
-fn stale_status_nudge(agent: &Agent, turn: u32) -> Option<ContractNudge> {
-    if turn <= 2 || agent.mode() == crate::SessionMode::Plan {
+fn stale_status_nudge(agent: &Agent, turn: u32, turn_mode: TurnMode) -> Option<ContractNudge> {
+    if turn <= 2 || !turn_mode.allows_status_updates() || turn_mode == TurnMode::Plan {
         return None;
     }
     let session_id = agent
@@ -272,7 +282,7 @@ fn stale_status_nudge(agent: &Agent, turn: u32) -> Option<ContractNudge> {
         .then_some(ContractNudge::StaleStatus)
 }
 
-fn investigation_progress_nudge(agent: &Agent) -> Option<ContractNudge> {
+fn investigation_progress_nudge(agent: &Agent, turn_mode: TurnMode) -> Option<ContractNudge> {
     const INVESTIGATION_WINDOW: usize = 5;
 
     let messages = agent.conversation.messages.lock();
@@ -291,9 +301,12 @@ fn investigation_progress_nudge(agent: &Agent) -> Option<ContractNudge> {
         return None;
     }
 
-    match agent.mode() {
-        crate::SessionMode::Build => Some(ContractNudge::InvestigationProgressBuild),
-        crate::SessionMode::Plan => Some(ContractNudge::InvestigationProgressPlan),
+    match turn_mode {
+        TurnMode::Build(BuildSubmode::Code | BuildSubmode::Setup | BuildSubmode::Niche) => {
+            Some(ContractNudge::InvestigationProgressBuild)
+        }
+        TurnMode::Build(_) => None,
+        TurnMode::Plan => Some(ContractNudge::InvestigationProgressPlan),
     }
 }
 
@@ -461,6 +474,7 @@ mod tests {
     fn coding_planning_agent() -> Agent {
         let mut tools = cersei_tools::coding();
         tools.extend(cersei_tools::planning());
+        tools.push(Box::new(crate::turn_mode::EscalateToCodeTool));
         Agent::builder()
             .provider(NoopProvider)
             .tools(tools)
@@ -471,7 +485,11 @@ mod tests {
 
     fn request_for(agent: &Agent) -> CompletionRequest {
         let mut guidance = GuidanceQueue::new();
-        build_completion_request(agent, 0, Vec::new(), &mut guidance).request
+        let turn_mode = match agent.mode() {
+            crate::SessionMode::Build => TurnMode::Build(BuildSubmode::Code),
+            crate::SessionMode::Plan => TurnMode::Plan,
+        };
+        build_completion_request(agent, 0, Vec::new(), &mut guidance, turn_mode).request
     }
 
     fn has_tool(request: &CompletionRequest, name: &str) -> bool {
@@ -496,6 +514,68 @@ mod tests {
         assert!(!has_tool(&request, cersei_tools::tool_names::SUBMIT_PLAN));
         assert!(!system.contains("Planning only"));
         assert!(!system.contains("call submit_plan"));
+    }
+
+    #[test]
+    fn chat_submode_request_has_no_tools_or_tool_docs() {
+        let agent = coding_planning_agent();
+        let mut guidance = GuidanceQueue::new();
+
+        let request = build_completion_request(
+            &agent,
+            0,
+            Vec::new(),
+            &mut guidance,
+            TurnMode::Build(BuildSubmode::Chat),
+        )
+        .request;
+        let system = request.system.as_deref().unwrap_or_default();
+
+        assert!(request.tools.is_empty());
+        assert!(!system.contains("## Tool Docs"));
+        assert!(system.contains("[CHAT]"));
+    }
+
+    #[test]
+    fn run_verify_submode_allows_shell_but_not_source_edits() {
+        let agent = coding_planning_agent();
+        let mut guidance = GuidanceQueue::new();
+
+        let request = build_completion_request(
+            &agent,
+            0,
+            Vec::new(),
+            &mut guidance,
+            TurnMode::Build(BuildSubmode::RunVerify),
+        )
+        .request;
+
+        assert!(has_tool(&request, cersei_tools::tool_names::BASH));
+        assert!(!has_tool(&request, cersei_tools::tool_names::EDIT_FILE));
+        assert!(!has_tool(&request, cersei_tools::tool_names::UPDATE_STATUS));
+        assert!(has_tool(&request, crate::turn_mode::ESCALATE_TO_CODE_TOOL));
+    }
+
+    #[test]
+    fn fast_code_submode_allows_edits_without_status_updates() {
+        let agent = coding_planning_agent();
+        let mut guidance = GuidanceQueue::new();
+
+        let request = build_completion_request(
+            &agent,
+            0,
+            Vec::new(),
+            &mut guidance,
+            TurnMode::Build(BuildSubmode::FastCode),
+        )
+        .request;
+        let system = request.system.as_deref().unwrap_or_default();
+
+        assert!(has_tool(&request, cersei_tools::tool_names::EDIT_FILE));
+        assert!(!has_tool(&request, cersei_tools::tool_names::UPDATE_STATUS));
+        assert!(has_tool(&request, crate::turn_mode::ESCALATE_TO_CODE_TOOL));
+        assert!(system.contains("[FAST_CODE]"));
+        assert!(system.contains("escalate_to_code"));
     }
 
     #[test]

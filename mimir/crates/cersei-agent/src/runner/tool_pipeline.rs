@@ -4,7 +4,11 @@ use cersei_tools::{ToolOutputProfile, ToolPresentation};
 use cersei_types::Message;
 use tokio::sync::mpsc;
 
-use crate::{Agent, ToolCallRecord, events::SessionEvent};
+use crate::{
+    Agent, ToolCallRecord,
+    events::SessionEvent,
+    turn_mode::{BuildSubmode, TurnMode},
+};
 
 use super::{
     tool_events::{emit_tool_starts, tool_use_blocks},
@@ -15,14 +19,19 @@ use super::{
     tool_state::ToolExecutionState,
 };
 
+pub(super) struct ToolExecutionRunContext {
+    pub(super) turn: u32,
+    pub(super) cumulative_cost_usd: f64,
+    pub(super) turn_mode: TurnMode,
+}
+
 pub(super) async fn execute_tool_calls(
     agent: &Agent,
     state: &mut ToolExecutionState,
     response_message: &Message,
-    turn: u32,
-    cumulative_cost_usd: f64,
     event_tx: &mpsc::Sender<SessionEvent>,
     tool_calls: &mut Vec<ToolCallRecord>,
+    run_context: ToolExecutionRunContext,
 ) {
     let tool_use_blocks = tool_use_blocks(response_message);
     emit_tool_starts(agent, event_tx, &tool_use_blocks).await;
@@ -33,15 +42,23 @@ pub(super) async fn execute_tool_calls(
         &state.tool_ctx,
         &tool_use_blocks,
         ToolBatchMetadata {
-            turn,
-            cumulative_cost_usd,
+            turn: run_context.turn,
+            cumulative_cost_usd: run_context.cumulative_cost_usd,
             message_count: msg_count,
             files_read: &state.files_read,
             origin: ToolInvocationOrigin::Model,
+            turn_mode: run_context.turn_mode,
         },
     )
     .await;
-    run_post_tool_batch_hooks(agent, &results, turn, cumulative_cost_usd, msg_count).await;
+    run_post_tool_batch_hooks(
+        agent,
+        &results,
+        run_context.turn,
+        run_context.cumulative_cost_usd,
+        msg_count,
+    )
+    .await;
     record_tool_results(agent, state, event_tx, tool_calls, results).await;
 }
 
@@ -73,6 +90,7 @@ pub(super) async fn execute_tool_once(
             message_count,
             files_read: &state.files_read,
             origin: ToolInvocationOrigin::User,
+            turn_mode: TurnMode::Build(BuildSubmode::Code),
         },
     )
     .await;

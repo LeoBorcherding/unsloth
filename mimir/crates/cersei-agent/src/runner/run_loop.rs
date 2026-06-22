@@ -4,10 +4,11 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Agent, AgentOutput, RunInput, ToolCallRecord,
+    Agent, AgentOutput, PlanRunIntent, RunInput, SessionMode, ToolCallRecord,
     context_analyzer::ContextAnalysis,
     contract::ContractNudge,
     events::{AgentControl, RunEvent, SessionEvent, ToolEvent},
+    turn_mode::{BuildSubmode, ESCALATE_TO_CODE_TOOL, ModeClassification, TurnMode, classify_turn},
 };
 
 use super::{
@@ -61,7 +62,9 @@ pub async fn run_agent_streaming(
     let tool_cancel = combined_cancellation(agent.runtime.cancel_token.clone(), run_cancel.clone());
     let _active_run = ActiveRunGuard { agent };
     load_context_for_run(agent, &event_tx, &input).await?;
-    let mut state = StreamingRunState::new(agent, &input, tool_cancel);
+    let classification = classify_mode_for_run(agent, &event_tx, &input, &run_cancel).await?;
+    agent.set_mode(classification.mode.session_mode());
+    let mut state = StreamingRunState::new(agent, &input, tool_cancel, classification.mode);
 
     loop {
         let Some(turn) =
@@ -77,6 +80,7 @@ pub async fn run_agent_streaming(
             &run_cancel,
             turn,
             &mut state.guidance,
+            state.turn_mode,
         )
         .await?;
         let cumulative = record_completed_model_turn(agent, &event_tx, turn, &response).await?;
@@ -99,10 +103,16 @@ struct StreamingRunState {
     tool_calls: Vec<ToolCallRecord>,
     last_stop_reason: StopReason,
     turn: u32,
+    turn_mode: TurnMode,
 }
 
 impl StreamingRunState {
-    fn new(agent: &Agent, input: &RunInput, tool_cancel: CancellationToken) -> Self {
+    fn new(
+        agent: &Agent,
+        input: &RunInput,
+        tool_cancel: CancellationToken,
+        turn_mode: TurnMode,
+    ) -> Self {
         configure_plan_artifact_for_run(agent, input);
         let mut guidance = GuidanceQueue::new();
         if let Some(plan_intent) = input.plan_intent() {
@@ -116,6 +126,7 @@ impl StreamingRunState {
             tool_calls: Vec::new(),
             last_stop_reason: StopReason::EndTurn,
             turn: 0,
+            turn_mode,
         }
     }
 
@@ -223,12 +234,47 @@ fn token_budget_to_chars(tokens: u64) -> usize {
 fn build_analyzed_request(
     agent: &Agent,
     nudges: &[ContractNudge],
+    turn_mode: TurnMode,
 ) -> (request::CompletionRequestBundle, ContextAnalysis) {
     let messages = agent.conversation.messages.lock().clone();
     let request_bundle =
-        request::build_completion_request_with_nudges(agent, messages, nudges.to_vec());
+        request::build_completion_request_with_nudges(agent, messages, nudges.to_vec(), turn_mode);
     let analysis = request_context_analysis(&request_bundle.request);
     (request_bundle, analysis)
+}
+
+async fn classify_mode_for_run(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    input: &RunInput,
+    run_cancel: &CancellationToken,
+) -> Result<ModeClassification> {
+    let session_mode = if matches!(input.plan_intent(), Some(PlanRunIntent::Implement { .. })) {
+        SessionMode::Build
+    } else {
+        agent.mode()
+    };
+    let classification = classify_turn(
+        agent.runtime.turn_classifier.as_ref(),
+        session_mode,
+        input.visible_text(),
+        &agent.runtime.cancel_token,
+        run_cancel,
+    )
+    .await?;
+    emit_agent_event(
+        agent,
+        event_tx,
+        SessionEvent::Turn(crate::events::TurnEvent::ModeClassified {
+            mode: classification.mode,
+            source: classification.source,
+            provider: classification.provider.clone(),
+            model: classification.model.clone(),
+            fallback_reason: classification.fallback_reason.clone(),
+        }),
+    )
+    .await;
+    Ok(classification)
 }
 
 async fn load_context_for_run(
@@ -274,10 +320,11 @@ async fn stream_model_turn(
     run_cancel: &CancellationToken,
     turn: u32,
     guidance: &mut GuidanceQueue,
+    turn_mode: TurnMode,
 ) -> Result<CompletionResponse> {
-    let nudges = request::request_local_nudges(agent, turn, guidance.drain_nudges());
+    let nudges = request::request_local_nudges(agent, turn, turn_mode, guidance.drain_nudges());
     let nudge_names = nudge_trace_names(&nudges);
-    let (mut request_bundle, mut analysis) = build_analyzed_request(agent, &nudges);
+    let (mut request_bundle, mut analysis) = build_analyzed_request(agent, &nudges, turn_mode);
     if apply_request_tool_result_budget(agent, event_tx, &mut request_bundle, &analysis).await {
         analysis = request_context_analysis(&request_bundle.request);
     }
@@ -292,7 +339,7 @@ async fn stream_model_turn(
     )
     .await?
     {
-        (request_bundle, analysis) = build_analyzed_request(agent, &nudges);
+        (request_bundle, analysis) = build_analyzed_request(agent, &nudges, turn_mode);
         compaction::complete_preflight_compaction(agent, event_tx, pending_compaction, &analysis)
             .await?;
     }
@@ -425,16 +472,21 @@ async fn handle_stop_reason(
         }
         StopReason::ToolUse => {
             state.stop_policy.reset_max_tokens();
+            let previous_tool_count = state.tool_calls.len();
             tool_pipeline::execute_tool_calls(
                 agent,
                 &mut state.tool_state,
                 &response.message,
-                turn,
-                cumulative.cost_usd.unwrap_or(0.0),
                 event_tx,
                 &mut state.tool_calls,
+                tool_pipeline::ToolExecutionRunContext {
+                    turn,
+                    cumulative_cost_usd: cumulative.cost_usd.unwrap_or(0.0),
+                    turn_mode: state.turn_mode,
+                },
             )
             .await;
+            handle_mode_escalation(agent, event_tx, state, previous_tool_count).await;
             history::checkpoint_session_history(agent).await?;
             if state.stop_policy.handle_after_tool_use(
                 agent,
@@ -460,6 +512,52 @@ async fn handle_stop_reason(
             handle_terminal_stop(agent, event_tx, state).await
         }
     }
+}
+
+async fn handle_mode_escalation(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    state: &mut StreamingRunState,
+    previous_tool_count: usize,
+) {
+    let Some(from) = state.turn_mode.build_submode() else {
+        return;
+    };
+    if !from.can_escalate_to_code() {
+        return;
+    }
+
+    let Some(reason) = state.tool_calls[previous_tool_count..]
+        .iter()
+        .find(|record| record.name == ESCALATE_TO_CODE_TOOL && !record.is_error)
+        .map(escalation_reason)
+    else {
+        return;
+    };
+
+    state.turn_mode = TurnMode::Build(BuildSubmode::Code);
+    agent.set_mode(SessionMode::Build);
+    emit_agent_event(
+        agent,
+        event_tx,
+        SessionEvent::Turn(crate::events::TurnEvent::ModeEscalated {
+            from,
+            to: BuildSubmode::Code,
+            reason,
+        }),
+    )
+    .await;
+}
+
+fn escalation_reason(record: &ToolCallRecord) -> String {
+    record
+        .input
+        .get("reason")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|reason| !reason.is_empty())
+        .unwrap_or("Code mode requested")
+        .to_string()
 }
 
 async fn handle_terminal_stop(

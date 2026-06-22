@@ -12,7 +12,9 @@ use async_trait::async_trait;
 use cersei_provider::{
     CompletionRequest, CompletionStream, Provider, ProviderCapabilities, StreamAccumulator,
 };
-use cersei_types::{PlanDeliveryStage, PlanProposal, PlanTab, Role, StreamEvent};
+use cersei_types::{
+    CerseiError, Message, PlanDeliveryStage, PlanProposal, PlanTab, Role, StreamEvent,
+};
 
 use crate::events::{ContextEvent, PlanEvent, TurnEvent, UsageEvent};
 
@@ -29,6 +31,11 @@ struct CapturingProvider {
 
 #[derive(Clone, Default)]
 struct PendingProvider {
+    calls: Arc<AtomicUsize>,
+}
+
+#[derive(Clone, Default)]
+struct CountingClassifierProvider {
     calls: Arc<AtomicUsize>,
 }
 
@@ -59,6 +66,17 @@ struct SlowToolOnceProvider {
 
 #[derive(Clone, Default)]
 struct FastToolThenPendingProvider {
+    calls: Arc<AtomicUsize>,
+}
+
+#[derive(Clone, Default)]
+struct FastToolThenEndProvider {
+    calls: Arc<AtomicUsize>,
+}
+
+#[derive(Clone, Default)]
+struct EscalateThenEndProvider {
+    requests: Arc<Mutex<Vec<CompletionRequest>>>,
     calls: Arc<AtomicUsize>,
 }
 
@@ -95,6 +113,12 @@ impl PendingProvider {
     }
 }
 
+impl CountingClassifierProvider {
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
+
 impl SubmitPlanOnceProvider {
     fn after_end_turns(end_turns: usize) -> Self {
         Self {
@@ -114,6 +138,21 @@ impl SubmitPlanOnceProvider {
 impl FastToolThenPendingProvider {
     fn calls(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
+    }
+}
+
+impl FastToolThenEndProvider {
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
+
+impl EscalateThenEndProvider {
+    fn requests(&self) -> Vec<CompletionRequest> {
+        self.requests
+            .lock()
+            .expect("request capture mutex should not be poisoned")
+            .clone()
     }
 }
 
@@ -273,6 +312,39 @@ impl Provider for PendingProvider {
 }
 
 #[async_trait]
+impl Provider for CountingClassifierProvider {
+    fn name(&self) -> &'static str {
+        "classifier"
+    }
+
+    fn context_window(&self, _: &str) -> u64 {
+        TEST_CONTEXT_WINDOW
+    }
+
+    fn capabilities(&self, _: &str) -> ProviderCapabilities {
+        ProviderCapabilities::default()
+    }
+
+    async fn complete(&self, _request: CompletionRequest) -> Result<CompletionStream> {
+        Err(CerseiError::Provider(
+            "streaming should not be used by classifier".to_string(),
+        ))
+    }
+
+    async fn complete_blocking(
+        &self,
+        _request: CompletionRequest,
+    ) -> Result<cersei_provider::CompletionResponse> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(cersei_provider::CompletionResponse {
+            message: Message::assistant("CODE"),
+            usage: Usage::default(),
+            stop_reason: StopReason::EndTurn,
+        })
+    }
+}
+
+#[async_trait]
 impl Provider for SlowToolOnceProvider {
     fn name(&self) -> &'static str {
         "slow-tool-once"
@@ -330,6 +402,72 @@ impl Provider for FastToolThenPendingProvider {
             ))
         } else {
             pending().await
+        }
+    }
+}
+
+#[async_trait]
+impl Provider for FastToolThenEndProvider {
+    fn name(&self) -> &'static str {
+        "fast-tool-then-end"
+    }
+
+    fn context_window(&self, _: &str) -> u64 {
+        TEST_CONTEXT_WINDOW
+    }
+
+    fn capabilities(&self, _: &str) -> ProviderCapabilities {
+        ProviderCapabilities {
+            streaming: true,
+            tool_use: true,
+            ..Default::default()
+        }
+    }
+
+    async fn complete(&self, _request: CompletionRequest) -> Result<CompletionStream> {
+        let call_index = self.calls.fetch_add(1, Ordering::SeqCst);
+        if call_index == 0 {
+            Ok(streaming_tool_call_response(
+                "FastTool",
+                serde_json::json!({}),
+            ))
+        } else {
+            Ok(streaming_text_response(StopReason::EndTurn))
+        }
+    }
+}
+
+#[async_trait]
+impl Provider for EscalateThenEndProvider {
+    fn name(&self) -> &'static str {
+        "escalate-then-end"
+    }
+
+    fn context_window(&self, _: &str) -> u64 {
+        TEST_CONTEXT_WINDOW
+    }
+
+    fn capabilities(&self, _: &str) -> ProviderCapabilities {
+        ProviderCapabilities {
+            streaming: true,
+            tool_use: true,
+            ..Default::default()
+        }
+    }
+
+    async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream> {
+        self.requests
+            .lock()
+            .expect("request capture mutex should not be poisoned")
+            .push(request);
+        let call_index = self.calls.fetch_add(1, Ordering::SeqCst);
+        if call_index == 0 {
+            Ok(streaming_tool_call_response(
+                crate::turn_mode::ESCALATE_TO_CODE_TOOL,
+                serde_json::json!({"reason": "verification showed source edits are needed"}),
+            ))
+        } else {
+            Ok(streaming_text_response(StopReason::EndTurn))
         }
     }
 }
@@ -714,6 +852,81 @@ async fn end_turn_after_tool_use_does_not_force_depth_retry() {
 }
 
 #[tokio::test]
+async fn classifier_runs_once_across_tool_loop() {
+    let provider = FastToolThenEndProvider::default();
+    let classifier = CountingClassifierProvider::default();
+    let agent = Agent::builder()
+        .provider(provider.clone())
+        .tool(FastTool)
+        .turn_classifier(crate::turn_mode::TurnClassifierRuntime::provider(
+            Box::new(classifier.clone()),
+            "classifier",
+            "router",
+        ))
+        .auto_compact(false)
+        .build_sync()
+        .expect("agent should build");
+
+    let output = run_agent(&agent, RunInput::new("go ahead?"))
+        .await
+        .expect("agent should complete");
+
+    assert_eq!(classifier.calls(), 1);
+    assert_eq!(provider.calls(), 2);
+    assert_eq!(output.tool_calls.len(), 1);
+}
+
+#[tokio::test]
+async fn escalate_to_code_rebuilds_next_request_with_code_tools() {
+    let provider = EscalateThenEndProvider::default();
+    let captured = provider.clone();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider)
+            .tool(crate::turn_mode::EscalateToCodeTool)
+            .tool(cersei_tools::status_update::StatusUpdateTool)
+            .auto_compact(false)
+            .build_sync()
+            .expect("agent should build"),
+    );
+
+    let events = collect_stream_events(Arc::clone(&agent), "run the tests").await;
+    let requests = captured.requests();
+
+    assert_eq!(requests.len(), 2);
+    let first_tools = requests[0]
+        .tools
+        .iter()
+        .map(|tool| tool.name.as_str())
+        .collect::<Vec<_>>();
+    let second_tools = requests[1]
+        .tools
+        .iter()
+        .map(|tool| tool.name.as_str())
+        .collect::<Vec<_>>();
+    assert!(first_tools.contains(&crate::turn_mode::ESCALATE_TO_CODE_TOOL));
+    assert!(!first_tools.contains(&cersei_tools::tool_names::UPDATE_STATUS));
+    assert!(!second_tools.contains(&crate::turn_mode::ESCALATE_TO_CODE_TOOL));
+    assert!(second_tools.contains(&cersei_tools::tool_names::UPDATE_STATUS));
+    assert!(
+        requests[1]
+            .system
+            .as_deref()
+            .is_some_and(|system| { system.contains("CODE") && !system.contains("RUN_VERIFY") })
+    );
+    assert!(events.iter().any(|event| {
+        matches!(
+            event,
+            SessionEvent::Turn(TurnEvent::ModeEscalated {
+                from: crate::turn_mode::BuildSubmode::RunVerify,
+                to: crate::turn_mode::BuildSubmode::Code,
+                reason
+            }) if reason.contains("source edits")
+        )
+    }));
+}
+
+#[tokio::test]
 async fn max_tokens_continuation_is_request_local_system_text() {
     let provider = CapturingProvider::new([StopReason::MaxTokens, StopReason::EndTurn]);
     let captured = provider.clone();
@@ -979,6 +1192,7 @@ async fn request_pressure_compacts_active_turn_tool_prefix_before_model_call() {
         &run_cancel,
         1,
         &mut guidance,
+        crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::Code),
     )
     .await
     .expect("model turn should complete");
@@ -1612,7 +1826,7 @@ async fn stale_build_mode_submit_plan_emits_no_plan_event() {
             .expect("agent should build"),
     );
 
-    let events = collect_stream_events(agent, "chat normally").await;
+    let events = collect_stream_events(agent, "fix the bug").await;
 
     assert!(events.iter().any(|event| {
         matches!(
@@ -1641,7 +1855,7 @@ async fn stale_build_mode_submit_plan_model_call_is_rejected() {
         .await
         .expect("agent should build");
 
-    let output = run_agent(&agent, RunInput::new("chat normally"))
+    let output = run_agent(&agent, RunInput::new("fix the bug"))
         .await
         .expect("run should complete");
 
@@ -1651,7 +1865,7 @@ async fn stale_build_mode_submit_plan_model_call_is_rejected() {
         .find(|tool_call| tool_call.name == cersei_tools::tool_names::SUBMIT_PLAN)
         .expect("stale model call should be recorded");
     assert!(submit_plan.is_error);
-    assert!(submit_plan.result.contains("not visible in Build mode"));
+    assert!(submit_plan.result.contains("not visible in code mode"));
 }
 
 #[tokio::test]
@@ -1812,7 +2026,7 @@ async fn unavailable_tools_are_hidden_from_model_requests() {
         .await
         .expect("agent should build");
 
-    run_agent(&agent, RunInput::new("hello"))
+    run_agent(&agent, RunInput::new("fix the bug"))
         .await
         .expect("run should complete");
 

@@ -8,6 +8,7 @@ use std::{
 use cersei::{
     RunInput, SessionMode,
     events::{SessionEvent, StreamEvent},
+    turn_mode::{BuildSubmode, TurnMode},
 };
 use color_eyre::eyre::{Result, WrapErr, eyre};
 use serde::Serialize;
@@ -30,7 +31,7 @@ const USAGE: &str = "\
 Usage:
   mimir [--yolo]
   mimir run [--yolo] [--mode build|plan] [--output text|json|jsonl] [--trace-dir <path>] [PROMPT|-]
-  mimir contract dump --mode build|plan --provider <provider> [--interactive|--headless] --format json|markdown [--stats]
+  mimir contract dump --mode build|plan [--submode chat|analyze|fast-code|code|run-verify|setup|niche] --provider <provider> [--interactive|--headless] --format json|markdown [--stats]
 ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +54,7 @@ pub(crate) struct RunArgs {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ContractDumpArgs {
     mode: SessionMode,
+    submode: Option<BuildSubmode>,
     provider: String,
     interactive: bool,
     format: ContractDumpFormat,
@@ -108,6 +110,7 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
         args.mode,
         Some(trace_recorder.clone()),
         None,
+        &auth_keys,
     )
     .await?;
 
@@ -187,6 +190,7 @@ fn parse_contract_args(args: &[String]) -> Result<Command> {
     }
 
     let mut mode = None;
+    let mut submode = None;
     let mut provider = None;
     let mut interactive = true;
     let mut format = ContractDumpFormat::Markdown;
@@ -202,6 +206,14 @@ fn parse_contract_args(args: &[String]) -> Result<Command> {
             "--provider" => {
                 index += 1;
                 provider = Some(required_value(args, index, "--provider")?.to_string());
+            }
+            "--submode" => {
+                index += 1;
+                submode = Some(parse_build_submode(required_value(
+                    args,
+                    index,
+                    "--submode",
+                )?)?);
             }
             "--interactive" => {
                 interactive = true;
@@ -222,8 +234,16 @@ fn parse_contract_args(args: &[String]) -> Result<Command> {
         index += 1;
     }
 
+    let mode = mode.ok_or_else(|| eyre!("--mode is required\n\n{USAGE}"))?;
+    if mode == SessionMode::Plan && submode.is_some() {
+        return Err(eyre!(
+            "--submode is only valid with --mode build\n\n{USAGE}"
+        ));
+    }
+
     Ok(Command::ContractDump(ContractDumpArgs {
-        mode: mode.ok_or_else(|| eyre!("--mode is required\n\n{USAGE}"))?,
+        mode,
+        submode,
         provider: provider.ok_or_else(|| eyre!("--provider is required\n\n{USAGE}"))?,
         interactive,
         format,
@@ -302,6 +322,21 @@ fn parse_mode(value: &str) -> Result<SessionMode> {
     }
 }
 
+fn parse_build_submode(value: &str) -> Result<BuildSubmode> {
+    match value {
+        "chat" => Ok(BuildSubmode::Chat),
+        "analyze" => Ok(BuildSubmode::Analyze),
+        "fast-code" | "fast_code" => Ok(BuildSubmode::FastCode),
+        "code" => Ok(BuildSubmode::Code),
+        "run-verify" | "run_verify" => Ok(BuildSubmode::RunVerify),
+        "setup" => Ok(BuildSubmode::Setup),
+        "niche" => Ok(BuildSubmode::Niche),
+        _ => Err(eyre!(
+            "--submode must be chat, analyze, fast-code, code, run-verify, setup, or niche\n\n{USAGE}"
+        )),
+    }
+}
+
 fn parse_output(value: &str) -> Result<OutputFormat> {
     match value {
         "text" => Ok(OutputFormat::Text),
@@ -322,6 +357,7 @@ fn parse_contract_format(value: &str) -> Result<ContractDumpFormat> {
 pub(crate) fn dump_contract(args: &ContractDumpArgs) -> Result<()> {
     let cwd = std::env::current_dir().wrap_err("failed to resolve current directory")?;
     let tools = contract_dump_tools(args.mode, &cwd, args.interactive);
+    let turn_mode = contract_dump_turn_mode(args);
     let skills = cersei::tools::skills::discovery::discover_all(Some(&cwd), &[])
         .into_iter()
         .map(|skill| cersei::contract::SkillSummary {
@@ -330,15 +366,15 @@ pub(crate) fn dump_contract(args: &ContractDumpArgs) -> Result<()> {
             path: skill.path,
         })
         .collect::<Vec<_>>();
-    let mode_contract = cersei::plan_mode::PlanModeContract::new();
     let tool_contracts = tools
         .iter()
-        .filter(|tool| contract_dump_tool_visible(args, mode_contract, tool.as_ref()))
+        .filter(|tool| contract_dump_tool_visible(turn_mode, tool.as_ref()))
         .map(|tool| tool.contract())
         .collect::<Vec<_>>();
     let contract = cersei::contract::render_agent_contract(
         &cersei::contract::AgentContractOptions {
             mode: args.mode,
+            turn_mode: Some(turn_mode),
             provider: Some(args.provider.clone()),
             working_directory: Some(cwd.display().to_string()),
             memory_content: Some(cersei::memory::MemoryStack::new(&cwd).build_context()),
@@ -376,6 +412,13 @@ pub(crate) fn dump_contract(args: &ContractDumpArgs) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn contract_dump_turn_mode(args: &ContractDumpArgs) -> TurnMode {
+    match args.mode {
+        SessionMode::Build => TurnMode::Build(args.submode.unwrap_or(BuildSubmode::Code)),
+        SessionMode::Plan => TurnMode::Plan,
+    }
 }
 
 fn print_contract_json(
@@ -530,12 +573,8 @@ fn estimate_tokens(text: &str) -> u64 {
     u64::try_from(text.len() / 4).unwrap_or(u64::MAX)
 }
 
-fn contract_dump_tool_visible(
-    args: &ContractDumpArgs,
-    mode_contract: cersei::plan_mode::PlanModeContract,
-    tool: &dyn cersei::tools::Tool,
-) -> bool {
-    mode_contract.tool_visible(args.mode, tool)
+fn contract_dump_tool_visible(turn_mode: TurnMode, tool: &dyn cersei::tools::Tool) -> bool {
+    cersei::turn_mode::tool_policy::model_visible_tool(turn_mode, tool, false)
 }
 
 fn contract_dump_tools(
@@ -797,6 +836,25 @@ mod tests {
             panic!("expected contract dump command");
         };
         assert!(args.interactive);
+        assert_eq!(args.submode, None);
+
+        let command = parse_args([
+            "mimir",
+            "contract",
+            "dump",
+            "--mode",
+            "build",
+            "--submode",
+            "run-verify",
+            "--provider",
+            "openai",
+        ])
+        .unwrap();
+
+        let Command::ContractDump(args) = command else {
+            panic!("expected contract dump command");
+        };
+        assert_eq!(args.submode, Some(BuildSubmode::RunVerify));
 
         let command = parse_args([
             "mimir",
@@ -845,15 +903,17 @@ mod tests {
         let tempdir = tempfile::tempdir().unwrap();
         let args = ContractDumpArgs {
             mode: SessionMode::Build,
+            submode: None,
             provider: "anthropic".to_string(),
             interactive: false,
             format: ContractDumpFormat::Json,
             stats: false,
         };
-        let mode_contract = cersei::plan_mode::PlanModeContract::new();
         let visible_names = contract_dump_tools(SessionMode::Build, tempdir.path(), false)
             .iter()
-            .filter(|tool| contract_dump_tool_visible(&args, mode_contract, tool.as_ref()))
+            .filter(|tool| {
+                contract_dump_tool_visible(contract_dump_turn_mode(&args), tool.as_ref())
+            })
             .map(|tool| tool.name().to_string())
             .collect::<Vec<_>>();
 
@@ -861,6 +921,59 @@ mod tests {
             visible_names.contains(&cersei::tools::tool_names::POWERSHELL.to_string()),
             cfg!(windows)
         );
+    }
+
+    #[test]
+    fn contract_dump_renders_each_build_submode() {
+        let tempdir = tempfile::tempdir().unwrap();
+        for submode in [
+            BuildSubmode::Chat,
+            BuildSubmode::Analyze,
+            BuildSubmode::FastCode,
+            BuildSubmode::Code,
+            BuildSubmode::RunVerify,
+            BuildSubmode::Setup,
+            BuildSubmode::Niche,
+        ] {
+            let args = ContractDumpArgs {
+                mode: SessionMode::Build,
+                submode: Some(submode),
+                provider: "openai".to_string(),
+                interactive: false,
+                format: ContractDumpFormat::Markdown,
+                stats: false,
+            };
+            let tools = contract_dump_tools(SessionMode::Build, tempdir.path(), false);
+            let turn_mode = contract_dump_turn_mode(&args);
+            let tool_contracts = tools
+                .iter()
+                .filter(|tool| contract_dump_tool_visible(turn_mode, tool.as_ref()))
+                .map(|tool| tool.contract())
+                .collect::<Vec<_>>();
+            let contract = cersei::contract::render_agent_contract(
+                &cersei::contract::AgentContractOptions {
+                    mode: SessionMode::Build,
+                    turn_mode: Some(turn_mode),
+                    provider: Some(args.provider.clone()),
+                    working_directory: Some(tempdir.path().display().to_string()),
+                    memory_content: None,
+                    available_skills: Vec::new(),
+                    status_update: None,
+                    nudges: Vec::new(),
+                    ..Default::default()
+                },
+                tool_contracts,
+            );
+
+            assert!(contract.system_prompt.contains(submode.mode_id()));
+            assert_eq!(
+                contract
+                    .tools
+                    .iter()
+                    .any(|tool| tool.name == cersei::turn_mode::ESCALATE_TO_CODE_TOOL),
+                submode.can_escalate_to_code()
+            );
+        }
     }
 
     #[test]
