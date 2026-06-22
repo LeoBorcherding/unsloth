@@ -216,8 +216,9 @@ fn is_explicit_plan_request(text: &str) -> bool {
 }
 
 fn is_run_only_request(text: &str) -> bool {
-    let has_edit_intent = is_explicit_implementation_request(text)
-        || contains_any(text, &["fix ", "change ", "modify ", "update source"]);
+    let has_edit_intent = !has_no_edit_intent(text)
+        && (is_explicit_implementation_request(text)
+            || contains_any(text, &["fix ", "change ", "modify ", "update source"]));
     !has_edit_intent
         && (starts_with_any(
             text,
@@ -244,6 +245,29 @@ fn is_run_only_request(text: &str) -> bool {
                 "verify this",
             ],
         ))
+}
+
+fn has_no_edit_intent(text: &str) -> bool {
+    contains_any(
+        text,
+        &[
+            "do not edit",
+            "don t edit",
+            "dont edit",
+            "do not modify",
+            "don t modify",
+            "dont modify",
+            "do not change",
+            "don t change",
+            "dont change",
+            "without editing",
+            "without modifying",
+            "without changing",
+            "no edits",
+            "no code changes",
+            "no file changes",
+        ],
+    )
 }
 
 fn is_setup_request(text: &str) -> bool {
@@ -388,5 +412,19 @@ mod tests {
             result.classification.mode,
             TurnMode::Build(BuildSubmode::Code)
         );
+    }
+
+    #[test]
+    fn run_request_with_negative_edit_language_maps_to_run_verify() {
+        let result = classify(
+            SessionMode::Build,
+            "Run pwd and report the output. Do not edit files.",
+        );
+
+        assert_eq!(
+            result.classification.mode,
+            TurnMode::Build(BuildSubmode::RunVerify)
+        );
+        assert_eq!(result.confidence, HeuristicConfidence::Deterministic);
     }
 }
