@@ -591,7 +591,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn plan_review_keeps_one_blank_row_between_shortcuts_and_actions() {
+    async fn plan_review_renders_actions_above_prompt() {
         let mut app = App::new();
         app.state.set_input_mode(crate::state::InputMode::Plan);
         app.state.plan.start_session("session-a");
@@ -610,15 +610,15 @@ mod tests {
 
         render_app_for_test(&mut app, area, &mut buffer, &mut cache);
 
-        let shortcut_row = (area.y..area.bottom())
-            .find(|row| row_text(&buffer, area, *row).contains("Esc/b back"))
-            .expect("plan shortcut row should render");
         let action_title_row = (area.y..area.bottom())
-            .find(|row| row_text(&buffer, area, *row).contains("Implement this plan?"))
+            .find(|row| row_text(&buffer, area, *row).contains("Plan is ready"))
             .expect("plan action title should render");
+        let prompt_row = (area.y..area.bottom())
+            .find(|row| row_text(&buffer, area, *row).contains("Plan >"))
+            .expect("plan prompt should render");
 
-        assert_eq!(action_title_row, shortcut_row.saturating_add(2));
-        assert!(row_is_blank(&buffer, area, shortcut_row.saturating_add(1)));
+        assert!(prompt_row > action_title_row);
+        assert!(row_is_blank(&buffer, area, prompt_row.saturating_sub(2)));
     }
 
     #[tokio::test]

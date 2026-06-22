@@ -1,5 +1,5 @@
 use crate::state::{
-    InputSurface, OverlayInputAction,
+    InputSurface, OverlayInputAction, PlanControlFocus,
     prompt::{TextEdit, TextEditKey, TextEditModifiers},
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -51,24 +51,26 @@ pub(crate) enum UserRequestInputAction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PlanReviewInputAction {
     Activate,
-    Back,
+    FocusActions,
+    FocusPrompt,
     Next,
+    NextOrFocusPrompt,
     Previous,
+    Select(usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PlanViewInputAction {
-    Back,
     End,
+    FocusActions,
+    FocusPrompt,
     Home,
     MoveLeft,
     MoveRight,
     Next,
-    OpenPlanPath,
     PageDown,
     PageUp,
     Previous,
-    SavePlan,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,8 +119,16 @@ impl UiAction {
             InputSurface::Overlay => overlay_action(key_event),
             InputSurface::PermissionRequest => permission_action(key_event),
             InputSurface::UserRequest => user_request_action(key_event),
-            InputSurface::PlanReview => plan_review_action(key_event),
-            InputSurface::PlanView { allow_actions } => plan_view_action(key_event, allow_actions),
+            InputSurface::PlanReview {
+                plan_view_open,
+                prompt_empty,
+                focus,
+            } => plan_review_action(key_event, plan_view_open, prompt_empty, focus),
+            InputSurface::PlanView {
+                prompt_empty,
+                focus,
+                controls_visible,
+            } => plan_view_action(key_event, prompt_empty, focus, controls_visible),
             InputSurface::TranscriptExpansion => transcript_expansion_action(key_event),
             InputSurface::Prompt => prompt_action(key_event),
         }
@@ -154,9 +164,7 @@ fn user_request_action(key_event: KeyEvent) -> UiAction {
         }
         KeyCode::Char(' ') => UserRequestInputAction::ToggleHighlighted,
         KeyCode::Char(ch) if ch.is_ascii_digit() && ch != '0' => {
-            let index =
-                usize::try_from(ch.to_digit(10).unwrap_or(1).saturating_sub(1)).unwrap_or_default();
-            UserRequestInputAction::Select(index)
+            UserRequestInputAction::Select(nonzero_digit_index(ch))
         }
         KeyCode::Down => UserRequestInputAction::Next,
         KeyCode::Up => UserRequestInputAction::Previous,
@@ -181,33 +189,128 @@ fn overlay_action(key_event: KeyEvent) -> UiAction {
     UiAction::Overlay(action)
 }
 
-fn plan_review_action(key_event: KeyEvent) -> UiAction {
+fn plan_review_action(
+    key_event: KeyEvent,
+    plan_view_open: bool,
+    prompt_empty: bool,
+    focus: PlanControlFocus,
+) -> UiAction {
+    if plan_view_open && let Some(action) = plan_view_review_action(key_event) {
+        return UiAction::PlanView(action);
+    }
+
+    match focus {
+        PlanControlFocus::Actions if prompt_empty => {
+            plan_review_actions_action(key_event, plan_view_open)
+        }
+        PlanControlFocus::Actions | PlanControlFocus::Prompt => {
+            plan_review_prompt_action(key_event, prompt_empty)
+        }
+    }
+}
+
+fn plan_review_actions_action(key_event: KeyEvent, plan_view_open: bool) -> UiAction {
     let action = match key_event.code {
-        KeyCode::Esc | KeyCode::Char('b' | 'B') => PlanReviewInputAction::Back,
+        KeyCode::Esc => PlanReviewInputAction::FocusPrompt,
         KeyCode::Up => PlanReviewInputAction::Previous,
-        KeyCode::Down => PlanReviewInputAction::Next,
+        KeyCode::Down => PlanReviewInputAction::NextOrFocusPrompt,
+        KeyCode::BackTab if !plan_view_open => PlanReviewInputAction::Previous,
+        KeyCode::Tab if !plan_view_open => PlanReviewInputAction::Next,
         KeyCode::Enter => PlanReviewInputAction::Activate,
-        _ => return UiAction::Ignore,
+        KeyCode::Char(ch) if ch.is_ascii_digit() && ch != '0' => {
+            PlanReviewInputAction::Select(nonzero_digit_index(ch))
+        }
+        _ => return prompt_action(key_event),
     };
     UiAction::PlanReview(action)
 }
 
-fn plan_view_action(key_event: KeyEvent, allow_actions: bool) -> UiAction {
+fn plan_review_prompt_action(key_event: KeyEvent, prompt_empty: bool) -> UiAction {
     let action = match key_event.code {
-        KeyCode::Esc | KeyCode::Char('b' | 'B') if allow_actions => PlanViewInputAction::Back,
+        KeyCode::Esc => Some(PlanReviewInputAction::FocusPrompt),
+        KeyCode::Up | KeyCode::BackTab if prompt_empty => Some(PlanReviewInputAction::FocusActions),
+        _ => None,
+    };
+    if let Some(action) = action {
+        return UiAction::PlanReview(action);
+    }
+    prompt_action(key_event)
+}
+
+fn plan_view_review_action(key_event: KeyEvent) -> Option<PlanViewInputAction> {
+    let action = match key_event.code {
         KeyCode::Tab | KeyCode::Right => PlanViewInputAction::MoveRight,
-        KeyCode::Left => PlanViewInputAction::MoveLeft,
+        KeyCode::BackTab | KeyCode::Left => PlanViewInputAction::MoveLeft,
+        KeyCode::PageUp => PlanViewInputAction::PageUp,
+        KeyCode::PageDown => PlanViewInputAction::PageDown,
+        KeyCode::Home => PlanViewInputAction::Home,
+        KeyCode::End => PlanViewInputAction::End,
+        _ => return None,
+    };
+    Some(action)
+}
+
+fn plan_view_action(
+    key_event: KeyEvent,
+    prompt_empty: bool,
+    focus: PlanControlFocus,
+    controls_visible: bool,
+) -> UiAction {
+    if !controls_visible {
+        return plan_view_navigation_action(key_event);
+    }
+
+    match focus {
+        PlanControlFocus::Actions if prompt_empty => plan_view_actions_action(key_event),
+        PlanControlFocus::Actions | PlanControlFocus::Prompt => {
+            plan_view_prompt_action(key_event, prompt_empty)
+        }
+    }
+}
+
+fn plan_view_actions_action(key_event: KeyEvent) -> UiAction {
+    let action = match key_event.code {
+        KeyCode::Esc | KeyCode::Down => PlanViewInputAction::FocusPrompt,
+        KeyCode::Enter => return UiAction::Global(GlobalAction::TogglePlanView),
+        KeyCode::Up => PlanViewInputAction::Previous,
+        _ => match plan_view_review_action(key_event) {
+            Some(action) => action,
+            None => return prompt_action(key_event),
+        },
+    };
+    UiAction::PlanView(action)
+}
+
+fn plan_view_prompt_action(key_event: KeyEvent, prompt_empty: bool) -> UiAction {
+    let action = match key_event.code {
+        KeyCode::Esc => Some(PlanViewInputAction::FocusPrompt),
+        KeyCode::Up | KeyCode::BackTab if prompt_empty => Some(PlanViewInputAction::FocusActions),
+        KeyCode::Down if prompt_empty => Some(PlanViewInputAction::Next),
+        _ => plan_view_review_action(key_event),
+    };
+    if let Some(action) = action {
+        return UiAction::PlanView(action);
+    }
+    prompt_action(key_event)
+}
+
+fn plan_view_navigation_action(key_event: KeyEvent) -> UiAction {
+    let action = match key_event.code {
+        KeyCode::Tab | KeyCode::Right => PlanViewInputAction::MoveRight,
+        KeyCode::BackTab | KeyCode::Left => PlanViewInputAction::MoveLeft,
         KeyCode::Up => PlanViewInputAction::Previous,
         KeyCode::Down => PlanViewInputAction::Next,
         KeyCode::PageUp => PlanViewInputAction::PageUp,
         KeyCode::PageDown => PlanViewInputAction::PageDown,
         KeyCode::Home => PlanViewInputAction::Home,
         KeyCode::End => PlanViewInputAction::End,
-        KeyCode::Char('o' | 'O') if allow_actions => PlanViewInputAction::OpenPlanPath,
-        KeyCode::Char('s' | 'S') if allow_actions => PlanViewInputAction::SavePlan,
         _ => return UiAction::Ignore,
     };
     UiAction::PlanView(action)
+}
+
+fn nonzero_digit_index(ch: char) -> usize {
+    usize::try_from(ch.to_digit(10).unwrap_or(1).saturating_sub(1)).unwrap_or_default()
 }
 
 fn transcript_expansion_action(key_event: KeyEvent) -> UiAction {
@@ -346,7 +449,9 @@ mod tests {
     #[test]
     fn plan_view_distinguishes_tab_navigation_from_scroll() {
         let surface = InputSurface::PlanView {
-            allow_actions: true,
+            prompt_empty: true,
+            focus: PlanControlFocus::Actions,
+            controls_visible: false,
         };
 
         assert_eq!(
@@ -356,6 +461,78 @@ mod tests {
         assert_eq!(
             UiAction::from_key(surface, key(KeyCode::Up)),
             UiAction::PlanView(PlanViewInputAction::Previous)
+        );
+    }
+
+    #[test]
+    fn plan_review_routes_arrows_by_focus() {
+        let actions_surface = InputSurface::PlanReview {
+            plan_view_open: false,
+            prompt_empty: true,
+            focus: PlanControlFocus::Actions,
+        };
+        assert_eq!(
+            UiAction::from_key(actions_surface, key(KeyCode::Down)),
+            UiAction::PlanReview(PlanReviewInputAction::NextOrFocusPrompt)
+        );
+        assert_eq!(
+            UiAction::from_key(actions_surface, key(KeyCode::Esc)),
+            UiAction::PlanReview(PlanReviewInputAction::FocusPrompt)
+        );
+
+        let prompt_surface = InputSurface::PlanReview {
+            plan_view_open: false,
+            prompt_empty: true,
+            focus: PlanControlFocus::Prompt,
+        };
+        assert_eq!(
+            UiAction::from_key(prompt_surface, key(KeyCode::Up)),
+            UiAction::PlanReview(PlanReviewInputAction::FocusActions)
+        );
+    }
+
+    #[test]
+    fn plan_review_full_view_keeps_tab_navigation_for_tabs() {
+        let surface = InputSurface::PlanReview {
+            plan_view_open: true,
+            prompt_empty: true,
+            focus: PlanControlFocus::Actions,
+        };
+
+        assert_eq!(
+            UiAction::from_key(surface, key(KeyCode::Tab)),
+            UiAction::PlanView(PlanViewInputAction::MoveRight)
+        );
+        assert_eq!(
+            UiAction::from_key(surface, key(KeyCode::Down)),
+            UiAction::PlanReview(PlanReviewInputAction::NextOrFocusPrompt)
+        );
+    }
+
+    #[test]
+    fn plan_view_control_routes_focus_keys() {
+        let actions_surface = InputSurface::PlanView {
+            prompt_empty: true,
+            focus: PlanControlFocus::Actions,
+            controls_visible: true,
+        };
+        assert_eq!(
+            UiAction::from_key(actions_surface, key(KeyCode::Down)),
+            UiAction::PlanView(PlanViewInputAction::FocusPrompt)
+        );
+        assert_eq!(
+            UiAction::from_key(actions_surface, key(KeyCode::Enter)),
+            UiAction::Global(GlobalAction::TogglePlanView)
+        );
+
+        let prompt_surface = InputSurface::PlanView {
+            prompt_empty: true,
+            focus: PlanControlFocus::Prompt,
+            controls_visible: true,
+        };
+        assert_eq!(
+            UiAction::from_key(prompt_surface, key(KeyCode::Up)),
+            UiAction::PlanView(PlanViewInputAction::FocusActions)
         );
     }
 

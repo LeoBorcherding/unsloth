@@ -90,11 +90,15 @@ impl App {
     fn handle_plan_event(&mut self, event: PlanEvent) {
         match event {
             PlanEvent::Submitted {
-                session_id, plan, ..
+                id,
+                session_id,
+                plan,
             }
             | PlanEvent::Updated {
-                session_id, plan, ..
-            } => self.handle_plan_proposal(&session_id, &plan),
+                id,
+                session_id,
+                plan,
+            } => self.handle_plan_proposal(&id, &session_id, &plan),
             PlanEvent::ModeNudged(_) => {}
         }
     }
@@ -199,6 +203,7 @@ mod tests {
             TurnPart::Tool(tool) => tool,
             TurnPart::Text(_)
             | TurnPart::Thinking(_)
+            | TurnPart::PlanReady(_)
             | TurnPart::Bash(_)
             | TurnPart::Compaction(_) => {
                 panic!("expected tool part");

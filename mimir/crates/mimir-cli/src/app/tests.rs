@@ -1,6 +1,7 @@
 use super::*;
 use crate::plan::PlanDocument;
 use crate::session::load_sessions;
+use crate::state::PlanActionChooser;
 use cersei::events::{PlanEvent, SessionEvent, ToolEvent};
 use cersei::prelude::Message;
 use cersei::tools::permissions::{
@@ -689,10 +690,6 @@ async fn ctrl_p_toggles_plan_review_view_without_clearing_actions() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     open_plan_review(&mut app);
 
-    app.handle_key_events(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
-        .await
-        .unwrap();
-
     assert!(app.state.is_plan_mode());
     assert!(!app.state.plan.is_view_open());
     assert!(app.state.plan.review_is_pending());
@@ -704,6 +701,15 @@ async fn ctrl_p_toggles_plan_review_view_without_clearing_actions() {
 
     assert!(app.state.is_plan_mode());
     assert!(app.state.plan.is_view_open());
+    assert!(app.state.plan.review_is_pending());
+    assert_eq!(app.state.view.status, "Plan review");
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+
+    assert!(app.state.is_plan_mode());
+    assert!(!app.state.plan.is_view_open());
     assert!(app.state.plan.review_is_pending());
     assert_eq!(app.state.view.status, "Plan review");
 }
@@ -825,7 +831,7 @@ async fn raw_submit_plan_tool_end_does_not_save_or_open_actions() {
 }
 
 #[tokio::test]
-async fn plan_submitted_event_saves_and_opens_review() {
+async fn plan_submitted_event_saves_and_shows_inline_review() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
@@ -866,14 +872,51 @@ async fn plan_submitted_event_saves_and_opens_review() {
     assert_eq!(document.sections[3].title, "Delivery Plan");
     assert!(document.sections[3].body.contains("1. Tool metadata"));
     assert!(document.markdown.contains("# Delivery Plan"));
-    assert!(app.state.plan.is_view_open());
+    assert!(!app.state.plan.is_view_open());
     assert!(app.state.plan.review_is_pending());
     assert!(!app.state.view.is_streaming);
     assert!(!app.state.permissions.has_pending());
     assert_eq!(
         app.state.input_surface(),
-        crate::state::InputSurface::PlanReview
+        crate::state::InputSurface::PlanReview {
+            plan_view_open: false,
+            prompt_empty: true,
+            focus: crate::state::PlanControlFocus::Actions
+        }
     );
+    let transcript_parts = app
+        .state
+        .transcript
+        .progressing_parts()
+        .iter()
+        .chain(
+            app.state
+                .transcript
+                .turns
+                .iter()
+                .flat_map(|turn| turn.parts.iter()),
+        )
+        .collect::<Vec<_>>();
+    let preview = transcript_parts
+        .iter()
+        .copied()
+        .find_map(|part| match part {
+            crate::state::TurnPart::PlanReady(preview) => Some(preview),
+            crate::state::TurnPart::Text(_)
+            | crate::state::TurnPart::Thinking(_)
+            | crate::state::TurnPart::Tool(_)
+            | crate::state::TurnPart::Bash(_)
+            | crate::state::TurnPart::Compaction(_) => None,
+        })
+        .expect("plan-ready preview should be shown inline");
+    assert_eq!(preview.name, "Structured plan");
+    assert_eq!(preview.section_title, "Delivery Plan");
+    assert!(preview.section_body.contains("Tool metadata"));
+    assert!(!transcript_parts.iter().any(|part| matches!(
+        part,
+        crate::state::TurnPart::Tool(tool)
+            if tool.name == cersei::tools::tool_names::SUBMIT_PLAN
+    )));
     assert!(
         tmp.path()
             .join(".mimir/plans/session-a-structured-plan.md")
@@ -918,7 +961,11 @@ fn plan_updated_replaces_current_plan_document() {
     assert!(!app.state.view.is_streaming);
     assert_eq!(
         app.state.input_surface(),
-        crate::state::InputSurface::PlanReview
+        crate::state::InputSurface::PlanReview {
+            plan_view_open: false,
+            prompt_empty: true,
+            focus: crate::state::PlanControlFocus::Actions
+        }
     );
     assert!(
         tmp.path()
@@ -1273,7 +1320,7 @@ fn restore_plan_from_history_ignores_untagged_markdown() {
 }
 
 #[tokio::test]
-async fn plan_view_tabs_keep_focus_when_action_chooser_is_open() {
+async fn inline_plan_review_tab_cycles_actions() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.set_input_mode(crate::state::InputMode::Plan);
     app.state.plan.start_session("session-a");
@@ -1296,10 +1343,10 @@ async fn plan_view_tabs_keep_focus_when_action_chooser_is_open() {
             .review_action()
             .expect("action chooser should remain open")
             .selected_index(),
-        0
+        1
     );
 
-    app.handle_key_events(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
+    app.handle_key_events(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT))
         .await
         .unwrap();
 
@@ -1310,8 +1357,111 @@ async fn plan_view_tabs_keep_focus_when_action_chooser_is_open() {
             .review_action()
             .expect("action chooser should remain open")
             .selected_index(),
-        1
+        0
     );
+}
+
+#[tokio::test]
+async fn plan_view_tabs_keep_focus_when_action_chooser_is_open() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.set_input_mode(crate::state::InputMode::Plan);
+    app.state.plan.start_session("session-a");
+    app.state.plan.review_submitted_plan(PlanDocument::new(
+        "session-a".to_string(),
+        "ship-feature".to_string(),
+        "plan.md".into(),
+        None,
+        "# Requirements\nNeed it\n# Testing\nRun tests".to_string(),
+    ));
+    app.state.plan.open_view();
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(app.state.plan.selected_tab(), 1);
+    assert_eq!(
+        app.state
+            .plan
+            .review_action()
+            .expect("action chooser should remain open")
+            .selected_index(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn plan_review_down_from_last_action_focuses_prompt() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    open_plan_review(&mut app);
+
+    for _ in 0..PlanActionChooser::actions().len().saturating_sub(1) {
+        app.handle_key_events(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
+            .await
+            .unwrap();
+    }
+
+    assert_eq!(
+        app.state
+            .plan
+            .review_action()
+            .map(PlanActionChooser::selected_index),
+        Some(PlanActionChooser::actions().len().saturating_sub(1))
+    );
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        app.state.plan.control_focus(),
+        crate::state::PlanControlFocus::Prompt
+    );
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        app.state.plan.control_focus(),
+        crate::state::PlanControlFocus::Actions
+    );
+}
+
+#[tokio::test]
+async fn plan_review_escape_focuses_prompt_without_closing_actions() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    open_plan_review(&mut app);
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert!(app.state.is_plan_mode());
+    assert!(app.state.plan.review_is_pending());
+    assert_eq!(
+        app.state.plan.control_focus(),
+        crate::state::PlanControlFocus::Prompt
+    );
+}
+
+#[tokio::test]
+async fn plan_review_number_selects_action_without_typing() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    open_plan_review(&mut app);
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        app.state
+            .plan
+            .review_action()
+            .map(PlanActionChooser::selected_index),
+        Some(1)
+    );
+    assert_eq!(app.state.prompt.text(), "");
 }
 
 #[tokio::test]
@@ -1326,6 +1476,7 @@ async fn streaming_plan_view_keeps_tab_navigation_enabled() {
         None,
         "# Requirements\nNeed it\n# Testing\nRun tests".to_string(),
     ));
+    app.state.plan.open_view();
     app.state.view.is_streaming = true;
 
     app.handle_key_events(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
@@ -1367,7 +1518,7 @@ async fn streaming_plan_view_keeps_tab_navigation_enabled() {
 }
 
 #[tokio::test]
-async fn plan_action_chooser_blocks_prompt_editing() {
+async fn plan_review_allows_prompt_editing() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     open_plan_review(&mut app);
 
@@ -1375,23 +1526,40 @@ async fn plan_action_chooser_blocks_prompt_editing() {
         .await
         .unwrap();
 
-    assert!(app.state.prompt.is_empty());
+    assert_eq!(app.state.prompt.text(), "x");
     assert!(app.state.plan.review_is_pending());
+    assert_eq!(
+        app.state.plan.control_focus(),
+        crate::state::PlanControlFocus::Prompt
+    );
 }
 
 #[tokio::test]
-async fn back_from_plan_review_preserves_pending_actions() {
+async fn non_empty_plan_review_enter_submits_refinement_text() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     open_plan_review(&mut app);
+    app.state.insert_str("tighten the testing plan");
 
-    app.handle_key_events(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
         .await
         .unwrap();
 
     assert!(app.state.is_plan_mode());
     assert!(!app.state.plan.is_view_open());
     assert!(app.state.plan.review_is_pending());
-    assert_eq!(app.state.view.status, "Plan review");
+    assert_eq!(app.state.prompt.text(), "");
+    match app.events.next().await.unwrap() {
+        Event::App(AppEvent::SubmitInput(prompt)) => {
+            assert_eq!(prompt.text(), "tighten the testing plan");
+        }
+        event => panic!("expected submit app event, got {event:?}"),
+    }
+}
+
+#[tokio::test]
+async fn full_plan_review_typing_focuses_and_edits_prompt() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    open_plan_review(&mut app);
 
     app.handle_key_events(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
         .await
@@ -1401,9 +1569,13 @@ async fn back_from_plan_review_preserves_pending_actions() {
         .unwrap();
 
     assert!(app.state.is_plan_mode());
-    assert!(!app.state.plan.is_view_open());
+    assert!(app.state.plan.is_view_open());
     assert!(app.state.plan.review_is_pending());
-    assert_eq!(app.state.view.status, "Plan review");
+    assert_eq!(app.state.prompt.text(), "b");
+    assert_eq!(
+        app.state.plan.control_focus(),
+        crate::state::PlanControlFocus::Prompt
+    );
 }
 
 #[tokio::test]
@@ -1420,11 +1592,72 @@ async fn bare_enter_implements_plan_by_default() {
     assert!(!app.state.plan.review_is_pending());
     assert!(matches!(
         app.state.plan.protocol_state(),
-        crate::state::PlanProtocolState::Implementing {
-            clear_context: false
-        }
+        crate::state::PlanProtocolState::Implementing
     ));
     assert_eq!(app.state.view.status, "No agent attached");
+}
+
+#[tokio::test]
+async fn save_plan_and_stop_saves_without_implementing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    open_plan_review(&mut app);
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(app.state.input_mode(), crate::state::InputMode::Chat);
+    assert!(!app.state.plan.is_view_open());
+    assert!(!app.state.plan.review_is_pending());
+    assert!(matches!(
+        app.state.plan.protocol_state(),
+        crate::state::PlanProtocolState::Idle
+    ));
+    assert!(tmp.path().join(".mimir/plans/ship-feature.md").exists());
+    assert!(app.state.view.status.starts_with("Plan saved · "));
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+
+    assert!(app.state.plan.is_view_open());
+    assert_eq!(
+        app.state.input_surface(),
+        crate::state::InputSurface::PlanView {
+            prompt_empty: true,
+            focus: crate::state::PlanControlFocus::Actions,
+            controls_visible: true
+        }
+    );
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        app.state.plan.control_focus(),
+        crate::state::PlanControlFocus::Prompt
+    );
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        app.state.plan.control_focus(),
+        crate::state::PlanControlFocus::Actions
+    );
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert!(!app.state.plan.is_view_open());
 }
 
 #[test]

@@ -61,8 +61,8 @@ impl Tool for SubmitPlanTool {
 
 Use this after enough read-only exploration to produce a useful plan. The submitted plan
 replaces any previous plan proposal in this session. The proposal tabs are separate from
-delivery_plan; never include a Delivery Plan tab. The plan name must be kebab-case and the
-delivery_plan must contain two to seven executable stages. Stages must be meaningful
+delivery_plan; never include a Delivery Plan or Delivery Steps tab. The plan name must be
+kebab-case and the delivery_plan must contain two to seven executable stages. Stages must be meaningful
 implementation milestones, not micro-tasks or a final generic testing chore. For codebase tasks,
 cite concrete files, symbols, APIs, and test/verification strategy from the investigation. If
 investigation proved requested functionality already exists, submit only the real remaining delta

@@ -39,7 +39,7 @@ impl App {
                 self.handle_user_request_action(action);
             }
             UiAction::PlanReview(action) => {
-                self.handle_plan_review_action(action).await?;
+                self.handle_plan_review_action(action);
             }
             UiAction::PlanView(action) => {
                 self.handle_plan_view_action(action);
@@ -49,7 +49,12 @@ impl App {
                     self.handle_prompt_action(action).await;
                 }
             }
-            UiAction::Prompt(action) => self.handle_prompt_action(action).await,
+            UiAction::Prompt(action) => {
+                if self.state.plan.review_is_pending() || self.state.plan.is_view_open() {
+                    self.state.plan.focus_control_prompt();
+                }
+                self.handle_prompt_action(action).await;
+            }
             UiAction::Ignore => {}
         }
         Ok(())

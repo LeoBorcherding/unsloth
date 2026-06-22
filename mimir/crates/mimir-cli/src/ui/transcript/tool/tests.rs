@@ -203,35 +203,6 @@ fn update_status_completed_output_is_compact() {
 }
 
 #[test]
-fn submit_plan_output_is_compact() {
-    let tool = tool_with_input_kind(
-        "submit_plan",
-        ToolDisplayKind::Plan,
-        json!({
-            "name": "Structured plan",
-            "proposal": [
-                {"title": "Requirements", "body": "A long requirements section"},
-                {"title": "Technical Design", "body": "A long technical design section"}
-            ],
-            "delivery_plan": [
-                {"title": "Stage one", "body": "Implement the tool"},
-                {"title": "Stage two", "body": "Verify the flow"}
-            ]
-        }),
-        Some("Plan submitted: Structured plan\nTabs: 2\nDelivery stages: 2"),
-    );
-
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-
-    assert_eq!(rendered, vec!["● Submitted plan: Structured plan"]);
-    assert!(!rendered.iter().any(|line| line.contains("Plan submitted")));
-    assert!(!rendered.iter().any(|line| line.contains("requirements")));
-}
-
-#[test]
 fn failed_submit_plan_uses_error_label_and_output() {
     let mut tool = tool_with_input_presentation(
         "submit_plan",

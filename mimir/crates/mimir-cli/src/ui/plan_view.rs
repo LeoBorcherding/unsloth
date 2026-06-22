@@ -9,7 +9,7 @@ use ratatui::{
 
 use crate::{
     app::App,
-    plan::{DEFAULT_PLAN_BODY, PlanDocument, PlanSection, slug_for_prompt},
+    plan::{DEFAULT_PLAN_BODY, PlanSection},
     state::PlanState,
 };
 
@@ -134,7 +134,7 @@ fn render_header(app: &App, area: Rect, buf: &mut Buffer) {
 
     let title = app.state.plan.document().map_or_else(
         || "Plan Mode".to_string(),
-        |document| format!("Plan · {}", document_display_name(document)),
+        |document| format!("Plan · {}", document.display_name()),
     );
     Paragraph::new(Line::from(Span::styled(
         title,
@@ -198,51 +198,6 @@ fn tab_line(app: &App, width: u16) -> Line<'static> {
     Line::from(spans)
 }
 
-fn document_display_name(document: &PlanDocument) -> String {
-    if let Some(proposal) = &document.proposal {
-        let name = proposal.name.trim();
-        if !name.is_empty() {
-            return name.to_string();
-        }
-    }
-
-    let session_prefix = slug_for_prompt(&document.session_id);
-    let scoped_prefix = format!("{session_prefix}-");
-    let slug = document
-        .slug
-        .strip_prefix(&scoped_prefix)
-        .unwrap_or(&document.slug);
-    let slug = strip_leading_noise_tokens(slug).trim_matches('-');
-    if slug.is_empty() {
-        "plan".to_string()
-    } else {
-        slug.to_string()
-    }
-}
-
-fn strip_leading_noise_tokens(slug: &str) -> &str {
-    let mut start = 0usize;
-    for token in slug.split('-') {
-        if token.is_empty() {
-            start = start.saturating_add(1);
-            continue;
-        }
-        if !is_noise_slug_token(token) {
-            break;
-        }
-        start = start.saturating_add(token.len()).saturating_add(1);
-    }
-    slug.get(start.min(slug.len())..).unwrap_or(slug)
-}
-
-fn is_noise_slug_token(token: &str) -> bool {
-    let has_digit = token.chars().any(|ch| ch.is_ascii_digit());
-    has_digit
-        && token
-            .chars()
-            .all(|ch| ch.is_ascii_hexdigit() || matches!(ch, 't' | 'z'))
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct TabSpan {
     index: usize,
@@ -295,7 +250,7 @@ fn render_footer(area: Rect, buf: &mut Buffer) {
         return;
     }
 
-    let text = "Esc/b back · o path · s save · Tab/←/→ tabs";
+    let text = "Back to the chat Ctrl+P · Tab/←/→ tabs";
     Paragraph::new(Span::styled(
         pad_to_width(text.to_string(), area.width),
         Style::default().fg(SUBTLE_TEXT).bg(APP_BG),
@@ -345,11 +300,11 @@ mod tests {
             .collect::<String>();
         assert!(text.contains("Plan · ship-feature"));
         assert!(text.contains("Requirements"));
-        assert!(text.contains("Esc/b back"));
+        assert!(text.contains("Back to the chat Ctrl+P"));
         assert_eq!(buffer[(1, 1)].fg, APP_BG);
         assert_eq!(buffer[(1, 1)].bg, BLUE);
-        assert!(!row_text(&buffer, area, 10).contains("Esc/b back"));
-        assert!(row_text(&buffer, area, 11).contains("Esc/b back"));
+        assert!(!row_text(&buffer, area, 10).contains("Back to the chat Ctrl+P"));
+        assert!(row_text(&buffer, area, 11).contains("Back to the chat Ctrl+P"));
     }
 
     #[tokio::test]

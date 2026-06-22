@@ -10,6 +10,8 @@ use cersei::tools::status_update::StatusItem;
 use cersei::tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
 use serde_json::Value;
 
+use crate::plan::PlanDocument;
+
 const TOOL_INPUT_PREVIEW_CHARS: usize = 80;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,6 +29,7 @@ pub enum TurnPart {
     Text(String),
     Thinking(String),
     Tool(ToolCall),
+    PlanReady(PlanReadyPreview),
     Bash(BashTranscript),
     Compaction(ContextCompactionOutcome),
 }
@@ -44,6 +47,13 @@ pub struct BashTranscript {
     pub output: String,
     pub is_error: bool,
     pub duration_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanReadyPreview {
+    pub name: String,
+    pub section_title: String,
+    pub section_body: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -112,6 +122,7 @@ impl Turn {
                 TurnPart::Text(text) => Some(text.as_str()),
                 TurnPart::Thinking(_)
                 | TurnPart::Tool(_)
+                | TurnPart::PlanReady(_)
                 | TurnPart::Bash(_)
                 | TurnPart::Compaction(_) => None,
             })
@@ -130,6 +141,24 @@ impl Turn {
         Self {
             role,
             parts: vec![TurnPart::Text(content.into())],
+        }
+    }
+}
+
+impl PlanReadyPreview {
+    pub(crate) fn from_document(document: &PlanDocument) -> Self {
+        let Some(section) = document.final_section() else {
+            return Self {
+                name: document.display_name(),
+                section_title: "Plan".to_string(),
+                section_body: document.markdown.clone(),
+            };
+        };
+
+        Self {
+            name: document.display_name(),
+            section_title: section.title.clone(),
+            section_body: section.body.clone(),
         }
     }
 }
@@ -769,7 +798,11 @@ pub(crate) fn push_text_part(parts: &mut Vec<TurnPart>, text: &str) {
     match parts.last_mut() {
         Some(TurnPart::Text(existing)) => existing.push_str(text),
         Some(
-            TurnPart::Thinking(_) | TurnPart::Tool(_) | TurnPart::Bash(_) | TurnPart::Compaction(_),
+            TurnPart::Thinking(_)
+            | TurnPart::Tool(_)
+            | TurnPart::PlanReady(_)
+            | TurnPart::Bash(_)
+            | TurnPart::Compaction(_),
         )
         | None => {
             parts.push(TurnPart::Text(text.to_string()));
@@ -785,7 +818,11 @@ pub(crate) fn push_thinking_part(parts: &mut Vec<TurnPart>, text: &str) {
     match parts.last_mut() {
         Some(TurnPart::Thinking(existing)) => existing.push_str(text),
         Some(
-            TurnPart::Text(_) | TurnPart::Tool(_) | TurnPart::Bash(_) | TurnPart::Compaction(_),
+            TurnPart::Text(_)
+            | TurnPart::Tool(_)
+            | TurnPart::PlanReady(_)
+            | TurnPart::Bash(_)
+            | TurnPart::Compaction(_),
         )
         | None => {
             parts.push(TurnPart::Thinking(text.to_string()));
@@ -832,9 +869,11 @@ fn find_tool_matching_first_mut(
 fn find_tool_index(parts: &[TurnPart], matches_tool: impl Fn(&ToolCall) -> bool) -> Option<usize> {
     parts.iter().position(|part| match part {
         TurnPart::Tool(tool) => matches_tool(tool),
-        TurnPart::Text(_) | TurnPart::Thinking(_) | TurnPart::Bash(_) | TurnPart::Compaction(_) => {
-            false
-        }
+        TurnPart::Text(_)
+        | TurnPart::Thinking(_)
+        | TurnPart::PlanReady(_)
+        | TurnPart::Bash(_)
+        | TurnPart::Compaction(_) => false,
     })
 }
 
@@ -844,9 +883,11 @@ fn find_tool_index_rev(
 ) -> Option<usize> {
     parts.iter().rposition(|part| match part {
         TurnPart::Tool(tool) => matches_tool(tool),
-        TurnPart::Text(_) | TurnPart::Thinking(_) | TurnPart::Bash(_) | TurnPart::Compaction(_) => {
-            false
-        }
+        TurnPart::Text(_)
+        | TurnPart::Thinking(_)
+        | TurnPart::PlanReady(_)
+        | TurnPart::Bash(_)
+        | TurnPart::Compaction(_) => false,
     })
 }
 
@@ -854,7 +895,11 @@ fn tool_at_mut(parts: &mut [TurnPart], index: usize) -> Option<&mut ToolCall> {
     match parts.get_mut(index) {
         Some(TurnPart::Tool(tool)) => Some(tool),
         Some(
-            TurnPart::Text(_) | TurnPart::Thinking(_) | TurnPart::Bash(_) | TurnPart::Compaction(_),
+            TurnPart::Text(_)
+            | TurnPart::Thinking(_)
+            | TurnPart::PlanReady(_)
+            | TurnPart::Bash(_)
+            | TurnPart::Compaction(_),
         )
         | None => None,
     }
@@ -1039,6 +1084,7 @@ mod tests {
             TurnPart::Tool(tool) => tool,
             TurnPart::Text(_)
             | TurnPart::Thinking(_)
+            | TurnPart::PlanReady(_)
             | TurnPart::Bash(_)
             | TurnPart::Compaction(_) => {
                 panic!("expected tool part");

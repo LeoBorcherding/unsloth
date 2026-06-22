@@ -16,9 +16,11 @@ use crate::state::{
 fn tool_part(part: &TurnPart) -> &ToolCall {
     match part {
         TurnPart::Tool(tool) => tool,
-        TurnPart::Text(_) | TurnPart::Thinking(_) | TurnPart::Bash(_) | TurnPart::Compaction(_) => {
-            panic!("expected tool part");
-        }
+        TurnPart::Text(_)
+        | TurnPart::Thinking(_)
+        | TurnPart::PlanReady(_)
+        | TurnPart::Bash(_)
+        | TurnPart::Compaction(_) => panic!("expected tool part"),
     }
 }
 

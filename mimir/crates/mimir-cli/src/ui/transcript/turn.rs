@@ -55,7 +55,10 @@ fn user_turn_lines(turn: &Turn, width: u16) -> Vec<Line<'static>> {
             TurnPart::Bash(transcript) => {
                 lines.extend(TranscriptCell::Bash { transcript }.display_lines(width));
             }
-            TurnPart::Thinking(_) | TurnPart::Tool(_) | TurnPart::Compaction(_) => {}
+            TurnPart::Thinking(_)
+            | TurnPart::Tool(_)
+            | TurnPart::PlanReady(_)
+            | TurnPart::Compaction(_) => {}
         }
         if index + 1 < turn.parts.len() {
             lines.push(Line::default());
@@ -74,7 +77,10 @@ fn system_turn_lines(turn: &Turn, width: u16, output_mode: ToolOutputMode) -> Ve
             TurnPart::Compaction(result) => {
                 lines.extend(compaction_lines(result, width, output_mode));
             }
-            TurnPart::Thinking(_) | TurnPart::Tool(_) | TurnPart::Bash(_) => {}
+            TurnPart::Thinking(_)
+            | TurnPart::Tool(_)
+            | TurnPart::PlanReady(_)
+            | TurnPart::Bash(_) => {}
         }
         if index + 1 < turn.parts.len() {
             push_blank_if_needed(&mut lines);
@@ -117,6 +123,10 @@ pub(super) fn render_parts(
             TurnPart::Tool(tool) => {
                 push_blank_if_needed(&mut lines);
                 lines.extend(TranscriptCell::Tool { tool, output_mode }.display_lines(width));
+            }
+            TurnPart::PlanReady(preview) => {
+                push_blank_if_needed(&mut lines);
+                lines.extend(TranscriptCell::PlanReady { preview }.display_lines(width));
             }
             TurnPart::Bash(_) | TurnPart::Compaction(_) => {}
         }

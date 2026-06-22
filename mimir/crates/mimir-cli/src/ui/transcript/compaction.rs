@@ -19,9 +19,11 @@ pub(super) fn latest_compaction_result(app: &App) -> Option<&ContextCompactionOu
         .flat_map(|turn| turn.parts.iter().rev())
         .find_map(|part| match part {
             TurnPart::Compaction(result) => Some(result),
-            TurnPart::Text(_) | TurnPart::Thinking(_) | TurnPart::Tool(_) | TurnPart::Bash(_) => {
-                None
-            }
+            TurnPart::Text(_)
+            | TurnPart::Thinking(_)
+            | TurnPart::Tool(_)
+            | TurnPart::PlanReady(_)
+            | TurnPart::Bash(_) => None,
         })
 }
 

@@ -3,15 +3,23 @@ use std::time::Instant;
 use ratatui::layout::Rect;
 
 use super::overlay::Overlay;
-use super::{PermissionState, PlanState, TranscriptState};
+use super::{PermissionState, PlanControlFocus, PlanState, TranscriptState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InputSurface {
     Overlay,
     PermissionRequest,
     UserRequest,
-    PlanReview,
-    PlanView { allow_actions: bool },
+    PlanReview {
+        plan_view_open: bool,
+        prompt_empty: bool,
+        focus: PlanControlFocus,
+    },
+    PlanView {
+        prompt_empty: bool,
+        focus: PlanControlFocus,
+        controls_visible: bool,
+    },
     TranscriptExpansion,
     Prompt,
 }
@@ -97,6 +105,7 @@ impl ViewState {
         permissions: &PermissionState,
         plan: &PlanState,
         transcript: &TranscriptState,
+        prompt_empty: bool,
     ) -> InputSurface {
         if self.overlay.is_open() {
             return InputSurface::Overlay;
@@ -108,11 +117,17 @@ impl ViewState {
             return InputSurface::UserRequest;
         }
         if !self.is_streaming && plan.review_is_pending() {
-            return InputSurface::PlanReview;
+            return InputSurface::PlanReview {
+                plan_view_open: plan.is_view_open(),
+                prompt_empty,
+                focus: plan.control_focus(),
+            };
         }
         if plan.is_view_open() {
             return InputSurface::PlanView {
-                allow_actions: !self.is_streaming,
+                prompt_empty,
+                focus: plan.control_focus(),
+                controls_visible: !self.is_streaming,
             };
         }
         if transcript.transcript_expansion_is_open() {
@@ -127,7 +142,10 @@ mod tests {
     use crate::commands::CommandPalette;
     use crate::plan::PlanDocument;
 
-    use super::{InputSurface, Overlay, PermissionState, PlanState, TranscriptState, ViewState};
+    use super::{
+        InputSurface, Overlay, PermissionState, PlanControlFocus, PlanState, TranscriptState,
+        ViewState,
+    };
 
     fn plan_document() -> PlanDocument {
         PlanDocument::new(
@@ -147,7 +165,7 @@ mod tests {
         let transcript = TranscriptState::default();
 
         assert_eq!(
-            view.input_surface(&permissions, &plan, &transcript),
+            view.input_surface(&permissions, &plan, &transcript, true),
             InputSurface::Prompt
         );
     }
@@ -164,14 +182,18 @@ mod tests {
         let transcript = TranscriptState::default();
 
         assert_eq!(
-            view.input_surface(&permissions, &plan, &transcript),
+            view.input_surface(&permissions, &plan, &transcript, true),
             InputSurface::Overlay
         );
 
         view.overlay = Overlay::None;
         assert_eq!(
-            view.input_surface(&permissions, &plan, &transcript),
-            InputSurface::PlanReview
+            view.input_surface(&permissions, &plan, &transcript, true),
+            InputSurface::PlanReview {
+                plan_view_open: false,
+                prompt_empty: true,
+                focus: PlanControlFocus::Actions
+            }
         );
     }
 
@@ -201,7 +223,7 @@ mod tests {
         let transcript = TranscriptState::default();
 
         assert_eq!(
-            view.input_surface(&permissions, &plan, &transcript),
+            view.input_surface(&permissions, &plan, &transcript, true),
             InputSurface::PermissionRequest
         );
     }
@@ -230,7 +252,7 @@ mod tests {
         ));
 
         assert_eq!(
-            view.input_surface(&permissions, &plan, &transcript),
+            view.input_surface(&permissions, &plan, &transcript, true),
             InputSurface::UserRequest
         );
     }
@@ -242,19 +264,26 @@ mod tests {
         let permissions = PermissionState::new();
         let mut plan = PlanState::new();
         plan.review_submitted_plan(plan_document());
+        plan.open_view();
         let transcript = TranscriptState::default();
 
         assert_eq!(
-            view.input_surface(&permissions, &plan, &transcript),
+            view.input_surface(&permissions, &plan, &transcript, true),
             InputSurface::PlanView {
-                allow_actions: false
+                prompt_empty: true,
+                focus: PlanControlFocus::Actions,
+                controls_visible: false
             }
         );
 
         view.finish_stream("Ready");
         assert_eq!(
-            view.input_surface(&permissions, &plan, &transcript),
-            InputSurface::PlanReview
+            view.input_surface(&permissions, &plan, &transcript, true),
+            InputSurface::PlanReview {
+                plan_view_open: true,
+                prompt_empty: true,
+                focus: PlanControlFocus::Actions
+            }
         );
     }
 
@@ -267,15 +296,17 @@ mod tests {
         transcript.open_latest_assistant();
 
         assert_eq!(
-            view.input_surface(&permissions, &plan, &transcript),
+            view.input_surface(&permissions, &plan, &transcript, true),
             InputSurface::TranscriptExpansion
         );
 
         plan.open_view();
         assert_eq!(
-            view.input_surface(&permissions, &plan, &transcript),
+            view.input_surface(&permissions, &plan, &transcript, true),
             InputSurface::PlanView {
-                allow_actions: true
+                prompt_empty: true,
+                focus: PlanControlFocus::Actions,
+                controls_visible: true
             }
         );
     }

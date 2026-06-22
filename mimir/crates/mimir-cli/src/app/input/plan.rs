@@ -1,8 +1,9 @@
 use super::super::App;
 use super::super::ui_action::{PlanReviewInputAction, PlanViewInputAction};
+use crate::state::{PlanActionChooser, PlanControlFocus};
 
 impl App {
-    pub(super) fn toggle_plan_view(&mut self) {
+    pub(in crate::app) fn toggle_plan_view(&mut self) {
         self.disarm_quit();
         self.reload_current_plan();
         if self.state.plan.has_document() || self.state.is_plan_mode() {
@@ -14,53 +15,46 @@ impl App {
         }
     }
 
-    #[expect(
-        clippy::future_not_send,
-        reason = "plan action handling can rebuild session while owning TUI state"
-    )]
-    pub(super) async fn handle_plan_review_action(
-        &mut self,
-        action: PlanReviewInputAction,
-    ) -> color_eyre::Result<()> {
+    pub(super) fn handle_plan_review_action(&mut self, action: PlanReviewInputAction) {
         if !self.state.plan.review_is_pending() {
-            return Ok(());
+            return;
         }
 
         match action {
-            PlanReviewInputAction::Back => {
-                self.state.plan.close_view();
-                self.state.request_redraw();
-                self.refresh_plan_status();
+            PlanReviewInputAction::FocusActions => {
+                self.focus_plan_control(PlanControlFocus::Actions);
+            }
+            PlanReviewInputAction::FocusPrompt => {
+                self.focus_plan_control(PlanControlFocus::Prompt);
             }
             PlanReviewInputAction::Previous => {
-                if let Some(action) = self.state.plan.review_action_mut() {
-                    action.select_previous();
-                    self.state.request_redraw();
-                }
+                self.update_plan_review_choice(PlanActionChooser::select_previous);
             }
             PlanReviewInputAction::Next => {
-                if let Some(action) = self.state.plan.review_action_mut() {
-                    action.select_next();
-                    self.state.request_redraw();
-                }
+                self.update_plan_review_choice(PlanActionChooser::select_next);
+            }
+            PlanReviewInputAction::NextOrFocusPrompt => {
+                self.next_plan_review_choice_or_prompt();
+            }
+            PlanReviewInputAction::Select(index) => {
+                self.update_plan_review_choice(|action| action.select_index(index));
             }
             PlanReviewInputAction::Activate => {
                 let Some(selected) = self.state.plan.selected_review_action() else {
-                    return Ok(());
+                    return;
                 };
-                self.handle_plan_action(selected).await?;
+                self.handle_plan_action(selected);
             }
         }
-        Ok(())
     }
 
     pub(super) fn handle_plan_view_action(&mut self, action: PlanViewInputAction) {
-        let review_is_pending = self.state.plan.review_is_pending();
         match action {
-            PlanViewInputAction::Back if !review_is_pending => {
-                self.state.plan.close_view();
-                self.state.request_redraw();
-                self.refresh_plan_status();
+            PlanViewInputAction::FocusActions => {
+                self.focus_plan_control(PlanControlFocus::Actions);
+            }
+            PlanViewInputAction::FocusPrompt => {
+                self.focus_plan_control(PlanControlFocus::Prompt);
             }
             PlanViewInputAction::MoveRight => {
                 self.state.plan.select_next_tab();
@@ -94,9 +88,34 @@ impl App {
                 self.state.plan.scroll_to_bottom();
                 self.state.request_redraw();
             }
-            PlanViewInputAction::OpenPlanPath => self.show_plan_path(),
-            PlanViewInputAction::SavePlan => self.save_current_plan(),
-            PlanViewInputAction::Back => {}
+        }
+    }
+
+    fn focus_plan_control(&mut self, focus: PlanControlFocus) {
+        match focus {
+            PlanControlFocus::Actions => self.state.plan.focus_control_actions(),
+            PlanControlFocus::Prompt => self.state.plan.focus_control_prompt(),
+        }
+        self.state.request_redraw();
+    }
+
+    fn update_plan_review_choice(&mut self, update: impl FnOnce(&mut PlanActionChooser)) {
+        if let Some(action) = self.state.plan.review_action_mut() {
+            update(action);
+            self.state.request_redraw();
+        }
+    }
+
+    fn next_plan_review_choice_or_prompt(&mut self) {
+        if self
+            .state
+            .plan
+            .review_action()
+            .is_some_and(PlanActionChooser::selected_is_last)
+        {
+            self.focus_plan_control(PlanControlFocus::Prompt);
+        } else {
+            self.update_plan_review_choice(PlanActionChooser::select_next);
         }
     }
 }

@@ -10,10 +10,7 @@ pub enum PlanProtocolState {
     Accepted {
         action: PlanAction,
     },
-    Refining,
-    Implementing {
-        clear_context: bool,
-    },
+    Implementing,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,14 +21,14 @@ pub struct PlanActionChooser {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlanAction {
     Implement,
-    ClearContextAndImplement,
-    StayInPlan,
+    SaveAndStop,
+    ViewPlan,
 }
 
 const PLAN_ACTIONS: &[PlanAction] = &[
     PlanAction::Implement,
-    PlanAction::ClearContextAndImplement,
-    PlanAction::StayInPlan,
+    PlanAction::SaveAndStop,
+    PlanAction::ViewPlan,
 ];
 
 impl PlanProtocolState {
@@ -47,16 +44,12 @@ impl PlanProtocolState {
         *self = Self::SubmitPending;
     }
 
-    pub(super) fn mark_refining(&mut self) {
-        *self = Self::Refining;
-    }
-
     pub(super) fn mark_accepted(&mut self, action: PlanAction) {
         *self = Self::Accepted { action };
     }
 
-    pub(super) fn mark_implementing(&mut self, clear_context: bool) {
-        *self = Self::Implementing { clear_context };
+    pub(super) fn mark_implementing(&mut self) {
+        *self = Self::Implementing;
     }
 
     pub(super) fn mark_review_pending(&mut self) {
@@ -76,8 +69,7 @@ impl PlanProtocolState {
             | Self::Planning
             | Self::SubmitPending
             | Self::Accepted { .. }
-            | Self::Refining
-            | Self::Implementing { .. } => None,
+            | Self::Implementing => None,
         }
     }
 
@@ -88,8 +80,7 @@ impl PlanProtocolState {
             | Self::Planning
             | Self::SubmitPending
             | Self::Accepted { .. }
-            | Self::Refining
-            | Self::Implementing { .. } => None,
+            | Self::Implementing => None,
         }
     }
 }
@@ -103,7 +94,7 @@ impl PlanActionChooser {
         PLAN_ACTIONS
             .get(self.selected)
             .copied()
-            .unwrap_or(PlanAction::StayInPlan)
+            .unwrap_or(PlanAction::Implement)
     }
 
     pub const fn selected_index(&self) -> usize {
@@ -122,6 +113,14 @@ impl PlanActionChooser {
         };
     }
 
+    pub fn select_index(&mut self, index: usize) {
+        self.selected = index.min(PLAN_ACTIONS.len().saturating_sub(1));
+    }
+
+    pub fn selected_is_last(&self) -> bool {
+        self.selected.saturating_add(1) >= PLAN_ACTIONS.len()
+    }
+
     pub const fn actions() -> &'static [PlanAction] {
         PLAN_ACTIONS
     }
@@ -130,15 +129,5 @@ impl PlanActionChooser {
 impl Default for PlanActionChooser {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-impl PlanAction {
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Implement => "Yes, implement this plan",
-            Self::ClearContextAndImplement => "Yes, clear context and implement",
-            Self::StayInPlan => "No, stay in Plan mode",
-        }
     }
 }

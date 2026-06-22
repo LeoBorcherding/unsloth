@@ -16,7 +16,7 @@ pub(crate) mod selection;
 
 pub use app_state::AppState;
 pub use conversation::{
-    ActiveRequest, BashTranscript, ToolCall, ToolStatus, Turn, TurnPart, TurnRole,
+    ActiveRequest, BashTranscript, PlanReadyPreview, ToolCall, ToolStatus, Turn, TurnPart, TurnRole,
 };
 pub(crate) use conversation::{ToolFinishedUpdate, ToolStartedUpdate};
 pub use input_mode::InputMode;
@@ -26,7 +26,7 @@ pub use overlay::{
 };
 pub(crate) use overlay_input::{OverlayEffect, OverlayInputAction};
 pub(crate) use permission::{PendingPermissionRequest, PermissionApprovalAction, PermissionState};
-pub use plan::{PlanAction, PlanActionChooser, PlanProtocolState, PlanState};
+pub use plan::{PlanAction, PlanActionChooser, PlanControlFocus, PlanProtocolState, PlanState};
 pub use prompt::PromptEditor;
 pub(crate) use prompt::{ReferenceToken, SubmittedPrompt};
 pub use stats_state::StatsState;

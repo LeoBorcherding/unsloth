@@ -12,7 +12,7 @@ use ratatui_textarea::DataCursor;
 use crate::app::App;
 use crate::state::{
     ActiveRequest, InputMode, Overlay, PendingPermissionRequest, PermissionApprovalAction,
-    PlanAction, PlanActionChooser, PromptEditor, TranscriptExpansion,
+    PlanAction, PlanActionChooser, PlanControlFocus, PromptEditor, TranscriptExpansion,
 };
 
 use super::{
@@ -43,7 +43,9 @@ pub(super) fn prompt_area_height(app: &App, prompt_width: u16) -> u16 {
     } else if user_request_action_chooser_is_visible(app) {
         user_request_area_height(app, prompt_width)
     } else if plan_action_chooser_is_visible(app) {
-        action_chooser_height(PlanActionChooser::actions().len())
+        plan_review_area_height(app, prompt_width)
+    } else if plan_view_control_is_visible(app) {
+        plan_view_control_area_height(app, prompt_width)
     } else {
         prompt_height_for_editor_rows(prompt_editor_line_count(
             &app.state.prompt,
@@ -65,6 +67,7 @@ pub(super) fn prompt_area_uses_full_width(app: &App) -> bool {
     permission_action_chooser_is_visible(app)
         || user_request_action_chooser_is_visible(app)
         || plan_action_chooser_is_visible(app)
+        || plan_view_control_is_visible(app)
 }
 
 pub(super) fn render_prompt_area(app: &App, area: Rect, buf: &mut Buffer) {
@@ -106,10 +109,28 @@ pub(super) fn render_prompt_area(app: &App, area: Rect, buf: &mut Buffer) {
         && !app.state.view.is_streaming
         && !app.state.view.overlay.is_open()
     {
-        render_plan_action_chooser(app, action, area, buf);
+        render_plan_review_area(app, action, area, buf);
         return;
     }
 
+    if plan_view_control_is_visible(app) {
+        render_plan_view_control_area(app, area, buf);
+        return;
+    }
+
+    render_prompt_input(app, area, buf);
+}
+
+fn render_prompt_input(app: &App, area: Rect, buf: &mut Buffer) {
+    render_prompt_input_with_cursor(app, area, app.state.view.cursor_visible, buf);
+}
+
+fn render_prompt_input_with_cursor(
+    app: &App,
+    area: Rect,
+    cursor_blink_visible: bool,
+    buf: &mut Buffer,
+) {
     let input_mode = app.state.input_mode();
     render_prompt_border(area, input_mode, buf);
     let marker = prompt_marker(input_mode);
@@ -141,21 +162,16 @@ pub(super) fn render_prompt_area(app: &App, area: Rect, buf: &mut Buffer) {
 
     let answering_user_request = !app.state.transcript.active_requests().is_empty();
     if app.state.view.is_streaming && !answering_user_request {
-        Paragraph::new(Span::styled("Ctrl-C to cancel", prompt_style)).render(editor_area, buf);
+        Paragraph::new(Span::styled("Ctrl-C to cancel", prompt_style())).render(editor_area, buf);
         return;
     }
 
     if let Overlay::CommandMenu(commands) = &app.state.view.overlay {
-        render_prompt_editor(
-            &commands.filter,
-            editor_area,
-            app.state.view.cursor_visible,
-            buf,
-        );
+        render_prompt_editor(&commands.filter, editor_area, cursor_blink_visible, buf);
         return;
     }
 
-    let cursor_visible = app.state.view.cursor_visible && !app.state.view.overlay.is_open();
+    let cursor_visible = cursor_blink_visible && !app.state.view.overlay.is_open();
     if app.state.prompt.is_empty() {
         render_empty_prompt(
             editor_area,
@@ -177,6 +193,22 @@ pub(super) fn render_prompt_area(app: &App, area: Rect, buf: &mut Buffer) {
     } else {
         render_prompt_editor(&app.state.prompt, editor_area, cursor_visible, buf);
     }
+}
+
+fn plan_review_area_height(app: &App, prompt_width: u16) -> u16 {
+    action_chooser_height(PlanActionChooser::actions().len()).saturating_add(
+        prompt_height_for_editor_rows(prompt_editor_line_count(
+            &app.state.prompt,
+            prompt_width,
+            app.state.input_mode(),
+        )),
+    )
+}
+
+fn plan_view_control_area_height(app: &App, prompt_width: u16) -> u16 {
+    action_chooser_height(1).saturating_add(prompt_height_for_editor_rows(
+        prompt_editor_line_count(&app.state.prompt, prompt_width, app.state.input_mode()),
+    ))
 }
 
 fn user_request_area_height(app: &App, prompt_width: u16) -> u16 {
@@ -629,31 +661,75 @@ fn render_plan_action_chooser(app: &App, action: &PlanActionChooser, area: Rect,
         .iter()
         .enumerate()
         .map(|(index, option)| ActionChoice {
-            label: option.label(),
-            description: plan_action_description(*option, app),
+            label: plan_action_label(*option, app.state.plan.is_view_open()),
+            description: plan_action_description(*option, app.state.plan.is_view_open()),
             selected: index == action.selected_index(),
         })
         .collect::<Vec<_>>();
-    render_action_chooser("Implement this plan?", &options, area, buf);
+    render_action_chooser("Plan is ready", &options, area, buf);
 }
 
-fn plan_action_description(action: PlanAction, app: &App) -> Cow<'static, str> {
+fn render_plan_review_area(app: &App, action: &PlanActionChooser, area: Rect, buf: &mut Buffer) {
+    let chooser_height = action_chooser_height(PlanActionChooser::actions().len()).min(area.height);
+    let chooser = Rect::new(area.x, area.y, area.width, chooser_height);
+    render_plan_action_chooser(app, action, chooser, buf);
+
+    let prompt_y = area.y.saturating_add(chooser_height);
+    if prompt_y < area.bottom() {
+        let cursor_visible = app.state.plan.control_focus() == PlanControlFocus::Prompt
+            && app.state.view.cursor_visible;
+        render_prompt_input_with_cursor(
+            app,
+            Rect::new(area.x, prompt_y, area.width, area.bottom() - prompt_y),
+            cursor_visible,
+            buf,
+        );
+    }
+}
+
+fn render_plan_view_control_area(app: &App, area: Rect, buf: &mut Buffer) {
+    let chooser_height = action_chooser_height(1).min(area.height);
+    let chooser = Rect::new(area.x, area.y, area.width, chooser_height);
+    render_action_chooser(
+        "Plan view",
+        &[ActionChoice {
+            label: "Back to the chat Ctrl+P",
+            description: Cow::Borrowed("Return to chat."),
+            selected: app.state.plan.control_focus() == PlanControlFocus::Actions,
+        }],
+        chooser,
+        buf,
+    );
+
+    let prompt_y = area.y.saturating_add(chooser_height);
+    if prompt_y < area.bottom() {
+        let cursor_visible = app.state.plan.control_focus() == PlanControlFocus::Prompt
+            && app.state.view.cursor_visible;
+        render_prompt_input_with_cursor(
+            app,
+            Rect::new(area.x, prompt_y, area.width, area.bottom() - prompt_y),
+            cursor_visible,
+            buf,
+        );
+    }
+}
+
+fn plan_action_label(action: PlanAction, plan_view_open: bool) -> &'static str {
+    match action {
+        PlanAction::Implement => "Confirm and implement",
+        PlanAction::SaveAndStop => "Save the plan and stop",
+        PlanAction::ViewPlan if plan_view_open => "Back to the chat Ctrl+P",
+        PlanAction::ViewPlan => "View entire plan Ctrl+P",
+    }
+}
+
+fn plan_action_description(action: PlanAction, plan_view_open: bool) -> Cow<'static, str> {
     match action {
         PlanAction::Implement => Cow::Borrowed("Switch to Default and start coding."),
-        PlanAction::ClearContextAndImplement => Cow::Owned(clear_context_description(app)),
-        PlanAction::StayInPlan => Cow::Borrowed("Continue planning with the model."),
+        PlanAction::SaveAndStop => Cow::Borrowed("Save without starting implementation."),
+        PlanAction::ViewPlan if plan_view_open => Cow::Borrowed("Return to inline review."),
+        PlanAction::ViewPlan => Cow::Borrowed("Show every plan section."),
     }
-}
-
-fn clear_context_description(app: &App) -> String {
-    let window = app.state.stats.context_window;
-    if window == 0 {
-        return "Fresh thread.".to_string();
-    }
-
-    let used = app.state.stats.context_token_estimate;
-    let percent = ((u128::from(used) * 100) / u128::from(window)).min(100);
-    format!("Fresh thread. Context: {percent}% used.")
 }
 
 fn permission_action_chooser_is_visible(app: &App) -> bool {
@@ -674,6 +750,16 @@ fn plan_action_chooser_is_visible(app: &App) -> bool {
         && app.state.permissions.current().is_none()
         && app.state.transcript.active_user_request().is_none()
         && app.state.plan.review_action().is_some()
+        && !app.state.view.is_streaming
+        && !app.state.view.overlay.is_open()
+}
+
+fn plan_view_control_is_visible(app: &App) -> bool {
+    !app.state.transcript.transcript_expansion_is_open()
+        && app.state.permissions.current().is_none()
+        && app.state.transcript.active_user_request().is_none()
+        && app.state.plan.review_action().is_none()
+        && app.state.plan.is_view_open()
         && !app.state.view.is_streaming
         && !app.state.view.overlay.is_open()
 }
@@ -1166,7 +1252,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn plan_action_chooser_replaces_prompt_editor() {
+    async fn plan_review_actions_render_above_prompt_editor() {
         let mut app = App::new();
         app.state.set_input_mode(crate::state::InputMode::Plan);
         app.state.plan.start_session("session-a");
@@ -1179,9 +1265,7 @@ mod tests {
                 None,
                 "# Plan\nDo it".to_string(),
             ));
-        app.state.stats.context_token_estimate = 25_000;
-        app.state.stats.context_window = 100_000;
-        let area = Rect::new(0, 0, 100, 7);
+        let area = Rect::new(0, 0, 100, 10);
         let mut buffer = Buffer::empty(area);
 
         render_prompt_area(&app, area, &mut buffer);
@@ -1189,22 +1273,56 @@ mod tests {
         assert!(row_is_blank(&buffer, area, 0));
         assert_eq!(
             row_text(&buffer, area, 1).trim_start().trim_end(),
-            "Implement this plan?"
+            "Plan is ready"
         );
         assert!(row_is_blank(&buffer, area, 2));
         let implement_row = row_text(&buffer, area, 3);
-        let clear_row = row_text(&buffer, area, 4);
-        let stay_row = row_text(&buffer, area, 5);
-        assert!(implement_row.starts_with("→ 1. Yes, implement this plan"));
+        let save_row = row_text(&buffer, area, 4);
+        let view_row = row_text(&buffer, area, 5);
+        assert!(implement_row.starts_with("→ 1. Confirm and implement"));
         assert!(implement_row.contains("Switch to Default and start coding."));
-        assert!(clear_row.starts_with("  2. Yes, clear context and implement"));
-        assert!(clear_row.contains("Fresh thread. Context: 25% used."));
-        assert!(stay_row.starts_with("  3. No, stay in Plan mode"));
-        assert!(stay_row.contains("Continue planning with the model."));
+        assert!(save_row.starts_with("  2. Save the plan and stop"));
+        assert!(save_row.contains("Save without starting implementation."));
+        assert!(view_row.starts_with("  3. View entire plan Ctrl+P"));
+        assert!(view_row.contains("Show every plan section."));
         assert!(row_is_blank(&buffer, area, 6));
-        assert!(!implement_row.contains("Plan >"));
-        assert!(!implement_row.contains("What are we planning?"));
-        assert!(prompt_background_fills(&buffer));
+        assert!(row_text(&buffer, area, 8).contains("Plan >"));
+        assert!(row_text(&buffer, area, 8).contains("What are we planning?"));
+        assert!(
+            buffer
+                .content
+                .iter()
+                .all(|cell| cell.bg != super::super::theme::ACCENT)
+        );
+        assert!(prompt_or_cursor_background_fills(&buffer));
+    }
+
+    #[tokio::test]
+    async fn plan_view_control_renders_above_prompt_editor() {
+        let mut app = App::new();
+        app.state.plan.start_session("session-a");
+        app.state.plan.set_document(crate::plan::PlanDocument::new(
+            "session-a".to_string(),
+            "plan".to_string(),
+            "plan.md".into(),
+            None,
+            "# Plan\nDo it".to_string(),
+        ));
+        app.state.plan.open_view();
+        let area = Rect::new(0, 0, 100, 8);
+        let mut buffer = Buffer::empty(area);
+
+        render_prompt_area(&app, area, &mut buffer);
+
+        assert!(row_is_blank(&buffer, area, 0));
+        assert_eq!(row_text(&buffer, area, 1).trim(), "Plan view");
+        assert!(row_is_blank(&buffer, area, 2));
+        let back_row = row_text(&buffer, area, 3);
+        assert!(back_row.starts_with("→ 1. Back to the chat Ctrl+P"));
+        assert!(back_row.contains("Return to chat."));
+        assert!(row_is_blank(&buffer, area, 4));
+        assert!(row_text(&buffer, area, 6).contains('>'));
+        assert!(row_text(&buffer, area, 6).contains("Type a prompt and press Enter"));
     }
 
     #[tokio::test]

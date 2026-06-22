@@ -9,10 +9,18 @@ use crate::plan::PlanArtifactSnapshot;
 
 use super::scroll::TranscriptScroll;
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PlanControlFocus {
+    #[default]
+    Actions,
+    Prompt,
+}
+
 #[derive(Debug, Clone)]
 pub struct PlanState {
     session: PlanSessionState,
     view_open: bool,
+    control_focus: PlanControlFocus,
     selected_tab: usize,
     scroll: TranscriptScroll,
     protocol: PlanProtocolState,
@@ -23,6 +31,7 @@ impl PlanState {
         Self {
             session: PlanSessionState::default(),
             view_open: false,
+            control_focus: PlanControlFocus::Actions,
             selected_tab: 0,
             scroll: TranscriptScroll::new(),
             protocol: PlanProtocolState::Idle,
@@ -36,6 +45,7 @@ impl PlanState {
     pub fn start_session(&mut self, session_id: &str) {
         if self.session.start_session(session_id) {
             self.view_open = false;
+            self.control_focus = PlanControlFocus::Actions;
             self.selected_tab = 0;
             self.scroll.scroll_to_top();
             self.protocol.finish_planning();
@@ -59,23 +69,19 @@ impl PlanState {
         self.protocol.mark_submit_pending();
     }
 
-    pub fn mark_refining(&mut self) {
-        self.protocol.mark_refining();
-    }
-
     pub fn mark_accepted(&mut self, action: PlanAction) {
         self.protocol.mark_accepted(action);
     }
 
-    pub fn mark_implementing(&mut self, clear_context: bool) {
-        self.protocol.mark_implementing(clear_context);
+    pub fn mark_implementing(&mut self) {
+        self.protocol.mark_implementing();
     }
 
     pub fn review_submitted_plan(&mut self, document: PlanDocument) {
         if !self.set_document(document) {
             return;
         }
-        self.open_view();
+        self.control_focus = PlanControlFocus::Actions;
         self.protocol.mark_review_pending();
     }
 
@@ -93,6 +99,18 @@ impl PlanState {
 
     pub fn selected_review_action(&self) -> Option<PlanAction> {
         self.review_action().map(PlanActionChooser::selected_action)
+    }
+
+    pub const fn control_focus(&self) -> PlanControlFocus {
+        self.control_focus
+    }
+
+    pub fn focus_control_actions(&mut self) {
+        self.control_focus = PlanControlFocus::Actions;
+    }
+
+    pub fn focus_control_prompt(&mut self) {
+        self.control_focus = PlanControlFocus::Prompt;
     }
 
     pub fn document(&self) -> Option<&PlanDocument> {
@@ -118,6 +136,7 @@ impl PlanState {
     pub fn set_document(&mut self, document: PlanDocument) -> bool {
         if !self.session.set_document(document) {
             self.view_open = false;
+            self.control_focus = PlanControlFocus::Actions;
             self.selected_tab = 0;
             self.scroll.scroll_to_top();
             self.protocol.finish_planning();
@@ -131,6 +150,7 @@ impl PlanState {
     pub fn clear_document(&mut self) {
         self.session.clear_document();
         self.view_open = false;
+        self.control_focus = PlanControlFocus::Actions;
         self.selected_tab = 0;
         self.scroll.scroll_to_top();
         self.protocol.finish_planning();
@@ -138,14 +158,19 @@ impl PlanState {
 
     pub fn open_view(&mut self) {
         self.view_open = true;
+        self.control_focus = PlanControlFocus::Actions;
     }
 
     pub fn close_view(&mut self) {
         self.view_open = false;
+        self.control_focus = PlanControlFocus::Actions;
     }
 
     pub fn toggle_view(&mut self) {
         self.view_open = !self.view_open;
+        if self.view_open {
+            self.control_focus = PlanControlFocus::Actions;
+        }
     }
 
     pub fn select_next_tab(&mut self) {
@@ -255,11 +280,11 @@ mod tests {
 
         assert_eq!(chooser.selected_action(), PlanAction::Implement);
         chooser.select_previous();
-        assert_eq!(chooser.selected_action(), PlanAction::StayInPlan);
+        assert_eq!(chooser.selected_action(), PlanAction::ViewPlan);
     }
 
     #[test]
-    fn submitted_plan_moves_to_review_pending() {
+    fn submitted_plan_moves_to_inline_review_pending() {
         let mut state = PlanState::new();
 
         state.review_submitted_plan(PlanDocument::new(
@@ -270,13 +295,13 @@ mod tests {
             "# One\nA".to_string(),
         ));
 
-        assert!(state.is_view_open());
+        assert!(!state.is_view_open());
         assert!(state.review_is_pending());
         assert_eq!(state.selected_review_action(), Some(PlanAction::Implement));
     }
 
     #[test]
-    fn review_transitions_track_acceptance_and_refinement() {
+    fn review_transitions_track_acceptance() {
         let mut state = PlanState::new();
         state.review_submitted_plan(PlanDocument::new(
             "session-a".to_string(),
@@ -286,18 +311,12 @@ mod tests {
             "# One\nA".to_string(),
         ));
 
-        state.mark_accepted(PlanAction::ClearContextAndImplement);
+        state.mark_accepted(PlanAction::Implement);
         assert!(matches!(
             state.protocol_state(),
             PlanProtocolState::Accepted {
-                action: PlanAction::ClearContextAndImplement
+                action: PlanAction::Implement
             }
-        ));
-
-        state.mark_refining();
-        assert!(matches!(
-            state.protocol_state(),
-            PlanProtocolState::Refining
         ));
     }
 

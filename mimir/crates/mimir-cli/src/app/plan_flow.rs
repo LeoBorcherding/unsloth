@@ -1,64 +1,43 @@
 use std::path::Path;
-use std::sync::Arc;
 
 use cersei::types::PlanProposal;
 
-use crate::plan::PlanStore;
-use crate::session::SessionConfig;
-use crate::state::{InputMode, PlanAction};
+use crate::state::{InputMode, PlanAction, PlanReadyPreview};
 
 use super::{App, PLAN_FORMAT_STATUS};
 
 impl App {
-    pub(super) async fn handle_plan_action(
-        &mut self,
-        action: PlanAction,
-    ) -> color_eyre::Result<()> {
+    pub(super) fn handle_plan_action(&mut self, action: PlanAction) {
         match action {
-            PlanAction::Implement => self.implement_current_plan(false).await,
-            PlanAction::ClearContextAndImplement => self.implement_current_plan(true).await,
-            PlanAction::StayInPlan => {
-                self.state.plan.mark_refining();
-                self.state.plan.close_view();
-                self.state.request_redraw();
-                self.set_input_mode(InputMode::Plan);
-                self.state.set_status("Plan Mode");
-                Ok(())
+            PlanAction::Implement => self.implement_current_plan(),
+            PlanAction::SaveAndStop => {
+                self.save_plan_and_stop();
+            }
+            PlanAction::ViewPlan => {
+                self.toggle_plan_view();
             }
         }
     }
 
-    async fn implement_current_plan(&mut self, clear_context: bool) -> color_eyre::Result<()> {
+    fn implement_current_plan(&mut self) {
         if !self.reload_current_plan() {
-            return Ok(());
+            return;
         }
 
         let Some(plan) = self.state.plan.document().map(|plan| plan.markdown.clone()) else {
             self.state.set_status("No plan available");
-            return Ok(());
+            return;
         };
 
-        self.state.plan.mark_accepted(if clear_context {
-            PlanAction::ClearContextAndImplement
-        } else {
-            PlanAction::Implement
-        });
+        self.state.plan.mark_accepted(PlanAction::Implement);
         self.state.plan.close_view();
         self.state.request_redraw();
         self.set_input_mode(InputMode::Chat);
-        self.state.plan.mark_implementing(clear_context);
-
-        if clear_context {
-            self.start_fresh_session().await?;
-        }
-
-        let context = if clear_context {
-            cersei::AcceptedPlanContext::FreshSession
-        } else {
-            cersei::AcceptedPlanContext::CurrentSession
-        };
-        self.start_agent_input(cersei::RunInput::accepted_plan(plan, context));
-        Ok(())
+        self.state.plan.mark_implementing();
+        self.start_agent_input(cersei::RunInput::accepted_plan(
+            plan,
+            cersei::AcceptedPlanContext::CurrentSession,
+        ));
     }
 
     pub(super) fn reload_current_plan(&mut self) -> bool {
@@ -120,25 +99,6 @@ impl App {
         self.plan_watcher.clear();
     }
 
-    async fn start_fresh_session(&mut self) -> color_eyre::Result<()> {
-        self.session.cancel();
-        self.session_config = SessionConfig::for_cwd(self.session_config.cwd.clone());
-        self.plan_store = PlanStore::for_cwd(&self.session_config.cwd);
-        self.state.plan.start_session(&self.session_config.id);
-        self.clear_current_plan();
-        self.state.replace_history(&[]);
-
-        if let Some(provider) = self.connected_provider.clone() {
-            let agent = self.build_agent_for_connection(&provider).await?;
-            self.session.attach_agent(Arc::new(agent));
-        } else {
-            self.session.detach_agent();
-        }
-
-        self.sync_agent_mode();
-        Ok(())
-    }
-
     pub(super) fn handle_assistant_completion(&mut self) {
         if !self.state.is_plan_mode() {
             return;
@@ -153,21 +113,28 @@ impl App {
         self.state.set_status(PLAN_FORMAT_STATUS);
     }
 
-    pub(super) fn handle_plan_proposal(&mut self, session_id: &str, plan: &PlanProposal) {
+    pub(super) fn handle_plan_proposal(
+        &mut self,
+        tool_id: &str,
+        session_id: &str,
+        plan: &PlanProposal,
+    ) {
         if !self.state.is_plan_mode() || session_id != self.session_config.id {
             return;
         }
 
-        self.save_submitted_plan(plan);
+        self.save_submitted_plan(tool_id, plan);
     }
 
-    fn save_submitted_plan(&mut self, plan: &PlanProposal) {
+    fn save_submitted_plan(&mut self, tool_id: &str, plan: &PlanProposal) {
         match self
             .plan_store
             .save_submitted(&self.session_config.id, plan)
         {
             Ok(document) => {
+                let preview = PlanReadyPreview::from_document(&document);
                 self.state.plan.review_submitted_plan(document);
+                self.state.transcript.show_plan_ready(tool_id, preview);
                 if self.state.view.is_streaming {
                     self.state.commit_assistant();
                 }
@@ -203,20 +170,10 @@ impl App {
         Ok(())
     }
 
-    pub(super) fn show_plan_path(&mut self) {
-        self.reload_current_plan();
-        if let Some(plan) = self.state.plan.document() {
-            self.state
-                .set_status(format!("Plan · {}", plan.path.display()));
-        } else {
-            self.state.set_status("No plan yet");
-        }
-    }
-
-    pub(super) fn save_current_plan(&mut self) {
+    fn save_current_plan(&mut self) -> Option<String> {
         let Some(plan) = self.state.plan.document() else {
             self.state.set_status("No plan yet");
-            return;
+            return None;
         };
 
         match self
@@ -227,17 +184,31 @@ impl App {
                 let path = document.path.display().to_string();
                 if self.state.plan.set_document(document) {
                     self.sync_plan_artifact_watch();
-                    self.state.set_status(format!("Plan saved · {path}"));
+                    Some(path)
                 } else {
                     self.state.set_status("Plan session mismatch");
+                    None
                 }
             }
             Err(error) => {
                 self.state
                     .push_system(format!("Error saving plan: {error}"));
                 self.state.set_status("Plan save failed");
+                None
             }
         }
+    }
+
+    fn save_plan_and_stop(&mut self) {
+        let Some(path) = self.save_current_plan() else {
+            return;
+        };
+
+        self.state.plan.finish_planning();
+        self.state.plan.close_view();
+        self.state.request_redraw();
+        self.set_input_mode(InputMode::Chat);
+        self.state.set_status(format!("Plan saved · {path}"));
     }
 
     fn sync_plan_artifact_watch(&mut self) {

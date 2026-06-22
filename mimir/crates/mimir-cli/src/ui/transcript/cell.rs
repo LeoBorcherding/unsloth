@@ -3,7 +3,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use std::ops::Range;
 
-use crate::state::{BashTranscript, PendingPermissionRequest, ToolCall};
+use crate::state::{BashTranscript, PendingPermissionRequest, PlanReadyPreview, ToolCall};
 
 use super::super::{
     markdown,
@@ -48,6 +48,9 @@ pub(super) enum TranscriptCell<'a> {
         tool: &'a ToolCall,
         output_mode: ToolOutputMode,
     },
+    PlanReady {
+        preview: &'a PlanReadyPreview,
+    },
     PermissionRequest {
         request: &'a PendingPermissionRequest,
     },
@@ -71,6 +74,7 @@ impl TranscriptCell<'_> {
             } => assistant_message_lines(content, width, *show_marker),
             Self::System { content } => system_message_lines(content, width),
             Self::Tool { tool, output_mode } => tool_lines(tool, width, *output_mode),
+            Self::PlanReady { preview } => plan_ready_lines(preview, width),
             Self::PermissionRequest { request } => permission_request_lines(request, width),
             Self::Bash { transcript } => bash_transcript_lines(transcript, width),
             Self::Thinking {
@@ -80,6 +84,46 @@ impl TranscriptCell<'_> {
             } => thinking_lines(content, width, *state, *expanded),
         }
     }
+}
+
+fn plan_ready_lines(preview: &PlanReadyPreview, width: u16) -> Vec<Line<'static>> {
+    let Some(content_width) = usable_content_width(width, 2) else {
+        return vec![Line::from(Span::styled("✓", theme::running_style()))];
+    };
+    let content_width_u16 = usize_to_u16_saturating(content_width);
+    let mut lines = vec![
+        Line::from(vec![
+            Span::styled("✓ ", theme::running_style()),
+            Span::styled(
+                "Plan is ready: ",
+                theme::body_style().add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(preview.name.clone(), theme::tool_name_style()),
+        ]),
+        prefixed_line(
+            Span::raw("  "),
+            Line::from(Span::styled(
+                "─".repeat(content_width),
+                theme::muted_style(),
+            )),
+        ),
+        prefixed_line(
+            Span::raw("  "),
+            Line::from(Span::styled(
+                preview.section_title.clone(),
+                theme::heading_style(2),
+            )),
+        ),
+    ];
+
+    if !preview.section_body.trim().is_empty() {
+        lines.extend(
+            markdown::render_markdown(&preview.section_body, content_width_u16)
+                .into_iter()
+                .map(|line| prefixed_line(Span::raw("  "), line)),
+        );
+    }
+    lines
 }
 
 fn permission_request_lines(request: &PendingPermissionRequest, width: u16) -> Vec<Line<'static>> {
@@ -575,6 +619,29 @@ After"#;
         assert!(rendered.iter().any(|line| line.contains("After")));
         assert!(rendered.iter().any(|line| line.contains("proposal=")));
         assert!(rendered.iter().any(|line| line.contains("delivery_plan=")));
+    }
+
+    #[test]
+    fn plan_ready_preview_renders_final_section() {
+        let preview = PlanReadyPreview {
+            name: "Structured plan".to_string(),
+            section_title: "Delivery Plan".to_string(),
+            section_body: "1. Implement the tool\n2. Verify the flow".to_string(),
+        };
+
+        let rendered = plan_ready_lines(&preview, 80)
+            .iter()
+            .map(line_text)
+            .collect::<Vec<_>>();
+
+        assert!(rendered[0].contains("✓ Plan is ready: Structured plan"));
+        assert!(rendered.iter().any(|line| line.contains("Delivery Plan")));
+        assert!(
+            rendered
+                .iter()
+                .any(|line| line.contains("Implement the tool"))
+        );
+        assert!(!rendered.iter().any(|line| line.contains("Submitted plan")));
     }
 
     #[test]

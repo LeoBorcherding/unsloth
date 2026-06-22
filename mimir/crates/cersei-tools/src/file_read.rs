@@ -436,7 +436,7 @@ fn scrolled_window(viewport: &FileViewport, direction: ScrollDirection) -> (usiz
                 return (viewport.start_line, FILE_SCROLL_WINDOW_LINES);
             };
             if current_end_line >= viewport.total_lines {
-                (viewport.start_line, same_viewport_limit(viewport))
+                bottom_viewport_window(viewport, current_end_line)
             } else {
                 (
                     current_end_line
@@ -459,6 +459,16 @@ fn scrolled_window(viewport: &FileViewport, direction: ScrollDirection) -> (usiz
     }
 }
 
+fn bottom_viewport_window(viewport: &FileViewport, current_end_line: usize) -> (usize, usize) {
+    let limit = same_viewport_limit(viewport);
+    (
+        current_end_line
+            .saturating_sub(limit.saturating_sub(1))
+            .max(1),
+        limit,
+    )
+}
+
 fn viewport_end_line(viewport: &FileViewport) -> Option<usize> {
     (viewport.lines_returned > 0).then(|| {
         viewport
@@ -471,7 +481,7 @@ fn same_viewport_limit(viewport: &FileViewport) -> usize {
     if viewport.lines_returned == 0 {
         FILE_SCROLL_WINDOW_LINES
     } else {
-        viewport.lines_returned
+        viewport.lines_returned.min(FILE_SCROLL_WINDOW_LINES)
     }
 }
 
@@ -990,6 +1000,43 @@ mod tests {
         assert!(!down.is_error);
         assert!(down.content.contains("500  line 500"));
         assert!(!down.content.contains("451  line 451"));
+    }
+
+    #[tokio::test]
+    async fn scroll_down_after_full_file_open_replays_bounded_tail_window() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        std::fs::write(
+            temp.path().join("medium.txt"),
+            (1..=473)
+                .map(|index| format!("line {index}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+        .expect("fixture file should be written");
+        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
+
+        let open = OpenEntireFileTool
+            .execute(serde_json::json!({ "file_path": "medium.txt" }), &ctx)
+            .await;
+        assert!(!open.is_error);
+
+        let down = ScrollDownTool.execute(serde_json::json!({}), &ctx).await;
+
+        assert!(!down.is_error);
+        assert!(down.content.contains("164  line 164"));
+        assert!(down.content.contains("473  line 473"));
+        assert!(!down.content.contains("163  line 163"));
+        assert_eq!(down.content.lines().count(), FILE_SCROLL_WINDOW_LINES);
+        assert!(matches!(
+            down.output_profile,
+            ToolOutputProfile::FileRead {
+                start_line: Some(164),
+                end_line: Some(473),
+                lines_returned: Some(SCROLL_WINDOW_LINES_U64),
+                requested_limit: Some(SCROLL_WINDOW_LINES_U64),
+                ..
+            }
+        ));
     }
 
     #[tokio::test]

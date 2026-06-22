@@ -457,7 +457,7 @@ pub const PLAN_MODE_CONTRACT: &str = r"## Objective
 - Understand the user's task.
 - Thoroughly investigate the project before creating a plan unless the user explicitly forbids it.
 - Find and study similar existing implementations and architecture patterns.
-- Create a Plan as proposal tabs appropriate for the task, plus separate Delivery Steps via delivery_plan.
+- Create a Plan as proposal tabs appropriate for the task, plus separate delivery_plan stages.
 - Adjust the Plan according to user feedback.
 
 ## Planning only rules
@@ -483,7 +483,7 @@ pub const PLAN_MODE_CONTRACT: &str = r"## Objective
 - Prefer concrete file paths and signatures over abstract descriptions.
 
 ## Delivery plan requirements
-- delivery_plan is required and separate from proposal; do not include a Delivery Steps proposal tab.
+- delivery_plan is required and separate from proposal; do not include a Delivery Plan or Delivery Steps proposal tab.
 - Each delivery stage must describe a change relative to the verified current state. Never include a stage to implement code that the Technical Design says already exists.
 - Keep it short: at least 2 stages, aim for 2-5, never exceed 7.
 - Each stage is a concrete implementation milestone with a name and description.

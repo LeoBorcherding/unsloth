@@ -262,8 +262,12 @@ impl AppState {
     }
 
     pub(crate) fn input_surface(&self) -> InputSurface {
-        self.view
-            .input_surface(&self.permissions, &self.plan, &self.transcript)
+        self.view.input_surface(
+            &self.permissions,
+            &self.plan,
+            &self.transcript,
+            self.input_is_empty(),
+        )
     }
 
     pub const fn is_bash_mode(&self) -> bool {
