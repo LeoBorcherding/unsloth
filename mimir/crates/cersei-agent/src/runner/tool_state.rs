@@ -5,7 +5,7 @@ use std::{
 };
 
 use cersei_tools::ToolContext;
-use cersei_types::{ContentBlock, Message, PlanProposal};
+use cersei_types::{ContentBlock, Message};
 use tokio_util::sync::CancellationToken;
 
 use crate::Agent;
@@ -58,15 +58,8 @@ fn has_prior_plan_submission(messages: &[Message]) -> bool {
         .any(|result| {
             result.tool_name == cersei_tools::tool_names::SUBMIT_PLAN
                 && !result.is_error
-                && plan_from_tool_details(&result.details).is_some()
+                && cersei_tools::submit_plan::proposal_from_details(&result.details).is_some()
         })
-}
-
-fn plan_from_tool_details(details: &serde_json::Value) -> Option<PlanProposal> {
-    let plan = serde_json::from_value::<PlanProposal>(details.get("plan")?.clone())
-        .ok()?
-        .normalized();
-    plan.is_reviewable().then_some(plan)
 }
 
 fn files_read_from_history(messages: &[Message], working_dir: &Path) -> HashSet<String> {

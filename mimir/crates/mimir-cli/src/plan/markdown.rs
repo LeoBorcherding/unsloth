@@ -39,7 +39,7 @@ pub(super) fn submitted_plan_markdown(plan: &PlanProposal) -> String {
     sections.join("\n\n")
 }
 
-pub(super) fn sections_from_proposal(plan: &PlanProposal) -> Vec<PlanSection> {
+pub(crate) fn sections_from_proposal(plan: &PlanProposal) -> Vec<PlanSection> {
     let mut sections = plan.tabs.iter().map(section_from_tab).collect::<Vec<_>>();
     sections.push(PlanSection {
         title: "Delivery Plan".to_string(),

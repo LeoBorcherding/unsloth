@@ -5,7 +5,10 @@ use cersei::memory::{
 };
 use cersei::prelude::{ContentBlock, Message};
 use cersei::tools::{ToolOutputProfile, ToolPresentation};
-use cersei::types::{MessageContent, MessageMetadata, ToolResultContent, Usage};
+use cersei::types::{
+    MessageContent, MessageMetadata, PlanDeliveryStage, PlanProposal, PlanTab, ToolResultContent,
+    Usage,
+};
 
 use super::AppState;
 use crate::state::{
@@ -22,6 +25,34 @@ fn tool_part(part: &TurnPart) -> &ToolCall {
         | TurnPart::Bash(_)
         | TurnPart::Compaction(_) => panic!("expected tool part"),
     }
+}
+
+fn submitted_plan_details(name: &str) -> serde_json::Value {
+    let plan = PlanProposal {
+        name: name.to_string(),
+        tabs: vec![
+            PlanTab {
+                title: "Requirements".to_string(),
+                body: "Restore the inline plan preview.".to_string(),
+            },
+            PlanTab {
+                title: "Testing".to_string(),
+                body: "Exercise session transcript reload.".to_string(),
+            },
+        ],
+        delivery_steps: vec![PlanDeliveryStage {
+            title: "Project history".to_string(),
+            body: "Render structured submit_plan details as PlanReady.".to_string(),
+        }],
+    };
+    let proposal_tabs = plan.tabs.len();
+    let delivery_stages = plan.delivery_steps.len();
+    serde_json::json!({
+        "tool": cersei::tools::tool_names::SUBMIT_PLAN,
+        "plan": plan,
+        "proposal_tabs": proposal_tabs,
+        "delivery_stages": delivery_stages
+    })
 }
 
 fn started(
@@ -394,6 +425,62 @@ fn replace_history_transcript_restores_compaction_without_details() {
                 && outcome.tokens_before == 120
                 && outcome.tokens_after == 120
     ));
+}
+
+#[test]
+fn replace_history_transcript_projects_structured_submit_plan_to_preview() {
+    let mut state = AppState::new();
+    let transcript = SessionTranscript {
+        header: None,
+        entries: vec![
+            SessionEntry::new_message(
+                "user".to_string(),
+                None,
+                "2026-06-02T08:23:49.000Z".to_string(),
+                Message::user("restore plan preview"),
+            ),
+            SessionEntry::new_message(
+                "assistant".to_string(),
+                Some("user".to_string()),
+                "2026-06-02T08:23:50.000Z".to_string(),
+                Message::assistant_blocks(vec![ContentBlock::ToolCall {
+                    id: "plan-1".to_string(),
+                    name: cersei::tools::tool_names::SUBMIT_PLAN.to_string(),
+                    arguments: serde_json::json!({ "name": "Restored plan" }),
+                    provider_data: serde_json::Value::Null,
+                }]),
+            ),
+            SessionEntry::new_message(
+                "result".to_string(),
+                Some("assistant".to_string()),
+                "2026-06-02T08:23:51.000Z".to_string(),
+                Message::tool_result_with_details(
+                    "plan-1",
+                    cersei::tools::tool_names::SUBMIT_PLAN,
+                    ToolResultContent::Text("Plan submitted".to_string()),
+                    false,
+                    submitted_plan_details("Restored plan"),
+                ),
+            ),
+        ],
+        path: None,
+    };
+
+    state
+        .replace_history_transcript(&transcript)
+        .expect("session transcript should restore");
+
+    assert_eq!(state.transcript.turns.len(), 2);
+    assert!(
+        matches!(
+            state.transcript.turns[1].parts.as_slice(),
+            [TurnPart::PlanReady(preview)]
+                if preview.name == "Restored plan"
+                    && preview.section_title == "Delivery Plan"
+                    && preview.section_body.contains("Project history")
+        ),
+        "structured submit_plan details should render as a plan preview"
+    );
 }
 
 #[test]

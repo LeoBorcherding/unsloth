@@ -7,10 +7,12 @@ use cersei::memory::{ProjectedSessionEntry, SessionCompaction, SessionTranscript
 use cersei::prelude::{ContentBlock, Message, Role};
 use cersei::tools::ask_user::{AskUserOption, AskUserQuestion};
 use cersei::tools::status_update::StatusItem;
+use cersei::tools::tool_names::SUBMIT_PLAN;
 use cersei::tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
+use cersei::types::PlanProposal;
 use serde_json::Value;
 
-use crate::plan::PlanDocument;
+use crate::plan::{PlanDocument, sections_from_proposal};
 
 const TOOL_INPUT_PREVIEW_CHARS: usize = 80;
 
@@ -157,6 +159,25 @@ impl PlanReadyPreview {
 
         Self {
             name: document.display_name(),
+            section_title: section.title.clone(),
+            section_body: section.body.clone(),
+        }
+    }
+
+    pub(crate) fn from_proposal(proposal: &PlanProposal) -> Self {
+        let name = proposal.name.trim();
+        let name = if name.is_empty() { "plan" } else { name }.to_string();
+        let sections = sections_from_proposal(proposal);
+        let Some(section) = sections.last() else {
+            return Self {
+                name,
+                section_title: "Plan".to_string(),
+                section_body: String::new(),
+            };
+        };
+
+        Self {
+            name,
             section_title: section.title.clone(),
             section_body: section.body.clone(),
         }
@@ -950,10 +971,34 @@ fn apply_tool_result_message(
     let Some((turn_index, part_index)) = tool_locations.get(&tool_result.tool_call_id) else {
         return;
     };
-    let Some(TurnPart::Tool(tool)) = turns
+    let Some(part) = turns
         .get_mut(*turn_index)
         .and_then(|turn| turn.parts.get_mut(*part_index))
     else {
+        return;
+    };
+
+    let preview = match part {
+        TurnPart::Tool(tool)
+            if tool.name == SUBMIT_PLAN
+                && tool_result.tool_name == SUBMIT_PLAN
+                && !tool_result.is_error =>
+        {
+            plan_ready_preview_from_details(&tool_result.details)
+        }
+        TurnPart::Tool(_) => None,
+        TurnPart::Text(_)
+        | TurnPart::Thinking(_)
+        | TurnPart::PlanReady(_)
+        | TurnPart::Bash(_)
+        | TurnPart::Compaction(_) => return,
+    };
+    if let Some(preview) = preview {
+        *part = TurnPart::PlanReady(preview);
+        return;
+    }
+
+    let TurnPart::Tool(tool) = part else {
         return;
     };
 
@@ -971,6 +1016,11 @@ fn apply_tool_result_message(
         presentation: ToolPresentation::from_details(&tool_result.details).unwrap_or_default(),
         duration_ms: duration_ms_from_details(&tool_result.details),
     });
+}
+
+fn plan_ready_preview_from_details(details: &Value) -> Option<PlanReadyPreview> {
+    cersei::tools::submit_plan::proposal_from_details(details)
+        .map(|proposal| PlanReadyPreview::from_proposal(&proposal))
 }
 
 fn duration_ms_from_details(details: &Value) -> Option<u64> {
@@ -1078,6 +1128,7 @@ fn truncate_chars(value: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cersei::types::{PlanDeliveryStage, PlanTab, ToolResultContent};
 
     fn tool_part(part: &TurnPart) -> &ToolCall {
         match part {
@@ -1090,6 +1141,38 @@ mod tests {
                 panic!("expected tool part");
             }
         }
+    }
+
+    fn submitted_plan(name: &str) -> PlanProposal {
+        PlanProposal {
+            name: name.to_string(),
+            tabs: vec![
+                PlanTab {
+                    title: "Requirements".to_string(),
+                    body: "Show the restored plan preview.".to_string(),
+                },
+                PlanTab {
+                    title: "Testing".to_string(),
+                    body: "Reload the transcript.".to_string(),
+                },
+            ],
+            delivery_steps: vec![PlanDeliveryStage {
+                title: "Replay preview".to_string(),
+                body: "Project structured history into the inline preview.".to_string(),
+            }],
+        }
+    }
+
+    fn submitted_plan_details(name: &str) -> Value {
+        let plan = submitted_plan(name);
+        let proposal_tabs = plan.tabs.len();
+        let delivery_stages = plan.delivery_steps.len();
+        serde_json::json!({
+            "tool": SUBMIT_PLAN,
+            "plan": plan,
+            "proposal_tabs": proposal_tabs,
+            "delivery_stages": delivery_stages
+        })
     }
 
     #[test]
@@ -1120,6 +1203,34 @@ mod tests {
         assert_eq!(tool.status, ToolStatus::Done);
         assert_eq!(tool.output_full(), Some("ok"));
         assert!(matches!(turns[0].parts[2], TurnPart::Text(_)));
+    }
+
+    #[test]
+    fn turns_from_messages_projects_structured_submit_plan_to_preview() {
+        let turns = turns_from_messages(&[
+            Message::assistant_blocks(vec![ContentBlock::ToolCall {
+                id: "plan-1".to_string(),
+                name: SUBMIT_PLAN.to_string(),
+                arguments: serde_json::json!({ "name": "Reloaded plan" }),
+                provider_data: serde_json::Value::Null,
+            }]),
+            Message::tool_result_with_details(
+                "plan-1",
+                SUBMIT_PLAN,
+                ToolResultContent::Text("Plan submitted".to_string()),
+                false,
+                submitted_plan_details("Reloaded plan"),
+            ),
+        ]);
+
+        assert_eq!(turns.len(), 1);
+        assert_eq!(turns[0].parts.len(), 1);
+        let TurnPart::PlanReady(preview) = &turns[0].parts[0] else {
+            panic!("structured submit_plan history should render a plan preview");
+        };
+        assert_eq!(preview.name, "Reloaded plan");
+        assert_eq!(preview.section_title, "Delivery Plan");
+        assert!(preview.section_body.contains("1. Replay preview"));
     }
 
     #[test]

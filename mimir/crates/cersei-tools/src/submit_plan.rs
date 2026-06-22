@@ -133,7 +133,7 @@ already-existing files, constants, functions, routes, or dependencies."
         )
     }
 
-    async fn execute(&self, input: Value, _ctx: &ToolContext) -> ToolResult {
+    async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
         let plan = match serde_json::from_value::<SubmitPlanInput>(input) {
             Ok(input) => normalize_plan(input.into()),
             Err(error) => {
@@ -145,6 +145,7 @@ already-existing files, constants, functions, routes, or dependencies."
         if let Err(error) = validate_plan(&plan) {
             return ToolResult::error(error.clone()).with_metadata(error_details(&error));
         }
+        crate::status_update::clear_status(&ctx.tool_runtime, &ctx.session_id);
         let content = format!(
             "Plan submitted: {}\nTabs: {}\nDelivery stages: {}",
             plan.name,
@@ -184,6 +185,15 @@ impl From<SubmitPlanInput> for PlanProposal {
 
 fn normalize_plan(plan: PlanProposal) -> PlanProposal {
     plan.normalized()
+}
+
+/// Extracts a reviewable submitted plan from tool result metadata.
+#[must_use]
+pub fn proposal_from_details(details: &Value) -> Option<PlanProposal> {
+    let plan = serde_json::from_value::<PlanProposal>(details.get("plan")?.clone())
+        .ok()?
+        .normalized();
+    plan.is_reviewable().then_some(plan)
 }
 
 fn validate_plan(plan: &PlanProposal) -> std::result::Result<(), String> {
@@ -396,7 +406,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn submit_plan_accepts_open_status_items_in_plan_mode() {
+    async fn submit_plan_clears_open_status_items_on_success() {
         let tool = SubmitPlanTool;
         let ctx = test_ctx();
         ctx.tool_runtime.set_plan_mode(&ctx.session_id, true);
@@ -415,6 +425,7 @@ mod tests {
 
         assert!(!result.is_error);
         assert!(result.content.contains("Plan submitted"));
+        assert!(crate::status_update::get_status(&ctx.tool_runtime, &ctx.session_id).is_none());
     }
 
     #[tokio::test]

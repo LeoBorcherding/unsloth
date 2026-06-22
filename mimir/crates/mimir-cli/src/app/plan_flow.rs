@@ -139,6 +139,7 @@ impl App {
                     self.state.commit_assistant();
                 }
                 self.sync_plan_artifact_watch();
+                self.refresh_status_from_session();
                 self.refresh_plan_status();
             }
             Err(error) => {

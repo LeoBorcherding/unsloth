@@ -66,6 +66,14 @@ pub fn latest_status_from_messages(messages: &[Message]) -> Option<StatusSnapsho
         let Some(tool_result) = message.as_tool_result() else {
             continue;
         };
+        if tool_result.tool_name == crate::tool_names::SUBMIT_PLAN
+            && !tool_result.is_error
+            && crate::submit_plan::proposal_from_details(&tool_result.details).is_some()
+        {
+            latest = None;
+            continue;
+        }
+
         if tool_result.tool_name != crate::tool_names::UPDATE_STATUS {
             continue;
         }
@@ -463,6 +471,53 @@ mod tests {
         assert_eq!(status.items.len(), 1);
         assert_eq!(status.items[0].step, "New");
         assert_eq!(status.items[0].status, StatusItemStatus::Completed);
+    }
+
+    #[test]
+    fn latest_status_from_messages_clears_after_structured_submit_plan() {
+        let messages = vec![
+            Message::tool_result_with_details(
+                "status-1",
+                crate::tool_names::UPDATE_STATUS,
+                ToolResultContent::Text("ok".to_string()),
+                false,
+                serde_json::json!({
+                    "tool": crate::tool_names::UPDATE_STATUS,
+                    "items": [
+                        {"step": "Draft plan", "status": "in_progress"}
+                    ],
+                    "total": 1
+                }),
+            ),
+            Message::tool_result_with_details(
+                "plan-1",
+                crate::tool_names::SUBMIT_PLAN,
+                ToolResultContent::Text("Plan submitted".to_string()),
+                false,
+                serde_json::json!({
+                    "tool": crate::tool_names::SUBMIT_PLAN,
+                    "plan": {
+                        "name": "structured-plan",
+                        "tabs": [
+                            {
+                                "title": "Requirements",
+                                "body": "Review the structured submitted plan."
+                            }
+                        ],
+                        "delivery_steps": [
+                            {
+                                "title": "Submit",
+                                "body": "End the active work status list."
+                            }
+                        ]
+                    },
+                    "proposal_tabs": 1,
+                    "delivery_stages": 1
+                }),
+            ),
+        ];
+
+        assert!(latest_status_from_messages(&messages).is_none());
     }
 
     #[test]

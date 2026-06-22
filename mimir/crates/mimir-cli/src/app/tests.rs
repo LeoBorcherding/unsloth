@@ -3,7 +3,7 @@ use crate::plan::PlanDocument;
 use crate::session::load_sessions;
 use crate::state::PlanActionChooser;
 use cersei::events::{PlanEvent, SessionEvent, ToolEvent};
-use cersei::prelude::Message;
+use cersei::prelude::{ContentBlock, Message};
 use cersei::tools::permissions::{
     PathAccess, PermissionDecision, PermissionRequest, PermissionTarget,
 };
@@ -54,6 +54,13 @@ fn submitted_plan_details(name: &str) -> serde_json::Value {
         "proposal_tabs": plan.tabs.len(),
         "delivery_stages": plan.delivery_steps.len()
     })
+}
+
+fn in_progress_status(step: &str) -> cersei::tools::status_update::StatusItem {
+    cersei::tools::status_update::StatusItem {
+        step: step.to_string(),
+        status: cersei::tools::status_update::StatusItemStatus::InProgress,
+    }
 }
 
 fn prompt_submission(text: &str) -> crate::state::SubmittedPrompt {
@@ -836,6 +843,8 @@ async fn plan_submitted_event_saves_and_shows_inline_review() {
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
     app.state.set_input_mode(crate::state::InputMode::Plan);
+    app.state
+        .set_status_items(vec![in_progress_status("Draft plan")]);
 
     app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
         name: cersei::tools::tool_names::SUBMIT_PLAN.to_string(),
@@ -874,6 +883,10 @@ async fn plan_submitted_event_saves_and_shows_inline_review() {
     assert!(document.markdown.contains("# Delivery Plan"));
     assert!(!app.state.plan.is_view_open());
     assert!(app.state.plan.review_is_pending());
+    assert!(
+        app.state.status.is_empty(),
+        "submitted plan should clear the visible work-status list"
+    );
     assert!(!app.state.view.is_streaming);
     assert!(!app.state.permissions.has_pending());
     assert_eq!(
@@ -1092,13 +1105,18 @@ fn restore_plan_from_history_ignores_printed_submit_plan_text() {
 }
 
 #[test]
-fn restore_plan_for_session_ignores_structured_submit_plan_history() {
+fn restore_plan_for_session_keeps_structured_submit_plan_history_display_only() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
     let messages = vec![
         Message::user("Add structured plan submission"),
-        Message::assistant("<proposed_plan>\n# Requirements\nTagged fallback\n</proposed_plan>"),
+        Message::assistant_blocks(vec![ContentBlock::ToolCall {
+            id: "plan-1".to_string(),
+            name: cersei::tools::tool_names::SUBMIT_PLAN.to_string(),
+            arguments: json!({ "name": "Structured restored plan" }),
+            provider_data: serde_json::Value::Null,
+        }]),
         Message::tool_result_with_details(
             "plan-1",
             cersei::tools::tool_names::SUBMIT_PLAN,
@@ -1110,11 +1128,20 @@ fn restore_plan_for_session_ignores_structured_submit_plan_history() {
 
     app.state.replace_history(&messages);
     app.restore_plan_for_session()
-        .expect("structured tool-result history should be ignored");
+        .expect("structured tool-result history should not restore plan state");
 
     assert!(app.state.plan.document().is_none());
     assert!(!app.state.plan.is_view_open());
     assert!(!app.state.plan.review_is_pending());
+    assert!(
+        matches!(
+            app.state.transcript.turns[1].parts.as_slice(),
+            [crate::state::TurnPart::PlanReady(preview)]
+                if preview.name == "Structured restored plan"
+                    && preview.section_title == "Delivery Plan"
+        ),
+        "structured submit_plan history should render inline without restoring plan state"
+    );
     assert!(
         !tmp.path()
             .join(".mimir/plans/session-a-structured-restored-plan.md")
@@ -1602,7 +1629,12 @@ async fn save_plan_and_stop_saves_without_implementing() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
-    open_plan_review(&mut app);
+    app.state.set_input_mode(crate::state::InputMode::Plan);
+    app.handle_agent_event(Some(SessionEvent::Plan(PlanEvent::Submitted {
+        id: "plan-1".to_string(),
+        session_id: "session-a".to_string(),
+        plan: submitted_plan("Ship feature"),
+    })));
 
     app.handle_key_events(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
         .await
@@ -1618,46 +1650,40 @@ async fn save_plan_and_stop_saves_without_implementing() {
         app.state.plan.protocol_state(),
         crate::state::PlanProtocolState::Idle
     ));
-    assert!(tmp.path().join(".mimir/plans/ship-feature.md").exists());
+    assert!(
+        tmp.path()
+            .join(".mimir/plans/session-a-ship-feature.md")
+            .exists()
+    );
     assert!(app.state.view.status.starts_with("Plan saved · "));
 
-    app.handle_key_events(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
+    let resumed_config = SessionConfig::with_id(tmp.path(), "session-a");
+    let mut resumed = App::new_with_session_config(EventHandler::new_for_test(), resumed_config);
+    resumed
+        .restore_plan_for_session()
+        .expect("fresh session should restore saved plan artifact");
+    assert!(!resumed.state.plan.is_view_open());
+
+    resumed
+        .handle_key_events(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
         .await
         .unwrap();
 
-    assert!(app.state.plan.is_view_open());
+    let document = resumed
+        .state
+        .plan
+        .document()
+        .expect("saved plan should stay loaded after Ctrl-P");
+    assert_eq!(document.slug, "session-a-ship-feature");
+    assert!(resumed.state.plan.is_view_open());
     assert_eq!(
-        app.state.input_surface(),
+        resumed.state.input_surface(),
         crate::state::InputSurface::PlanView {
             prompt_empty: true,
             focus: crate::state::PlanControlFocus::Actions,
             controls_visible: true
         }
     );
-
-    app.handle_key_events(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
-        .await
-        .unwrap();
-
-    assert_eq!(
-        app.state.plan.control_focus(),
-        crate::state::PlanControlFocus::Prompt
-    );
-
-    app.handle_key_events(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE))
-        .await
-        .unwrap();
-
-    assert_eq!(
-        app.state.plan.control_focus(),
-        crate::state::PlanControlFocus::Actions
-    );
-
-    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
-        .await
-        .unwrap();
-
-    assert!(!app.state.plan.is_view_open());
 }
 
 #[test]
