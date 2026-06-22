@@ -2,6 +2,15 @@ use std::fmt::Write as _;
 
 use super::types::BuildSubmode;
 
+// Large enough to preserve natural user requests, small enough to keep the
+// router request independent from transcript-sized pasted context.
+const CLASSIFIER_REQUEST_HEAD_BYTES: usize = 6_000;
+const CLASSIFIER_REQUEST_TAIL_BYTES: usize = 2_000;
+const CLASSIFIER_REQUEST_MAX_BYTES: usize =
+    CLASSIFIER_REQUEST_HEAD_BYTES + CLASSIFIER_REQUEST_TAIL_BYTES;
+const CLASSIFIER_TRUNCATION_MARKER: &str =
+    "\n\n[... middle of latest request omitted for classifier ...]\n\n";
+
 /// System prompt used by the bounded turn classifier.
 pub const CLASSIFIER_SYSTEM_PROMPT: &str = r"You classify one Mimir user request into exactly one mode.
 
@@ -29,8 +38,41 @@ pub fn classifier_user_prompt(request: &str, session_mode: crate::SessionMode) -
     let mut prompt = String::new();
     let _ = writeln!(prompt, "Persisted session mode: {session_mode:?}");
     prompt.push_str("Latest effective user request:\n");
-    prompt.push_str(request.trim());
+    push_bounded_classifier_request(&mut prompt, request.trim());
     prompt
+}
+
+fn push_bounded_classifier_request(prompt: &mut String, request: &str) {
+    if request.len() <= CLASSIFIER_REQUEST_MAX_BYTES {
+        prompt.push_str(request);
+        return;
+    }
+
+    prompt.push_str(prefix_on_char_boundary(
+        request,
+        CLASSIFIER_REQUEST_HEAD_BYTES,
+    ));
+    prompt.push_str(CLASSIFIER_TRUNCATION_MARKER);
+    prompt.push_str(suffix_on_char_boundary(
+        request,
+        CLASSIFIER_REQUEST_TAIL_BYTES,
+    ));
+}
+
+fn prefix_on_char_boundary(value: &str, max_bytes: usize) -> &str {
+    let mut end = max_bytes.min(value.len());
+    while !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    &value[..end]
+}
+
+fn suffix_on_char_boundary(value: &str, max_bytes: usize) -> &str {
+    let mut start = value.len().saturating_sub(max_bytes);
+    while !value.is_char_boundary(start) {
+        start += 1;
+    }
+    &value[start..]
 }
 
 /// Returns the selected Build submode contract.
@@ -141,3 +183,29 @@ const NICHE_CONTRACT: &str = r"## [NICHE] Niche Mode
   4. Verify conclusions where possible.
 - Escalation: if significant application code implementation is needed, call `escalate_to_code` and continue in Code mode.
 - Constraints: prefer read-only handling of original artifacts unless recovery/fix requires modification; base conclusions on evidence.";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifier_user_prompt_bounds_large_requests() {
+        let request = format!("{}CODE", "x".repeat(CLASSIFIER_REQUEST_MAX_BYTES + 5_000));
+
+        let prompt = classifier_user_prompt(&request, crate::SessionMode::Build);
+
+        assert!(prompt.len() < request.len());
+        assert!(prompt.contains(CLASSIFIER_TRUNCATION_MARKER));
+        assert!(prompt.ends_with("CODE"));
+    }
+
+    #[test]
+    fn classifier_user_prompt_truncates_on_char_boundaries() {
+        let request = "ä".repeat(CLASSIFIER_REQUEST_MAX_BYTES);
+
+        let prompt = classifier_user_prompt(&request, crate::SessionMode::Build);
+
+        assert!(prompt.is_char_boundary(prompt.len()));
+        assert!(prompt.contains(CLASSIFIER_TRUNCATION_MARKER));
+    }
+}

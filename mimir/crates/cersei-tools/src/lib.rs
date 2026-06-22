@@ -14,6 +14,7 @@ pub mod file_watcher;
 pub mod file_write;
 pub mod glob_tool;
 pub mod grep_tool;
+pub mod intermediate_answer;
 pub mod line_anchors;
 pub mod lsp_tool;
 pub mod notebook_edit;
@@ -952,6 +953,7 @@ pub mod tool_names {
     pub const EXA_SEARCH: &str = "search_exa";
     pub const UPDATE_STATUS: &str = "update_status";
     pub const SUBMIT_PLAN: &str = "submit_plan";
+    pub const INTERMEDIATE_ANSWER: &str = "intermediate_answer";
     pub const CRON_CREATE: &str = "create_cron";
     pub const CRON_LIST: &str = "list_crons";
     pub const CRON_DELETE: &str = "delete_cron";
@@ -1446,12 +1448,13 @@ pub fn web() -> Vec<Box<dyn Tool>> {
     ]
 }
 
-/// Planning tools: `update_status`, `submit_plan`.
+/// Planning tools: `update_status`, `submit_plan`, `intermediate_answer`.
 #[must_use]
 pub fn planning() -> Vec<Box<dyn Tool>> {
     vec![
         Box::new(status_update::StatusUpdateTool),
         Box::new(submit_plan::SubmitPlanTool),
+        Box::new(intermediate_answer::IntermediateAnswerTool),
     ]
 }
 

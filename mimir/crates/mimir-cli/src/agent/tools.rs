@@ -13,8 +13,7 @@ pub(crate) fn mimir_toolset(
     interactive: bool,
 ) -> MimirToolset {
     let mut tools = cersei::tools::coding();
-    tools.push(Box::new(cersei::tools::status_update::StatusUpdateTool));
-    tools.push(Box::new(cersei::tools::submit_plan::SubmitPlanTool));
+    tools.extend(cersei::tools::planning());
     if interactive {
         tools.push(Box::new(cersei::tools::ask_user::AskUserQuestionTool));
     }

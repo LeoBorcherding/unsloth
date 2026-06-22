@@ -109,7 +109,7 @@ impl PlanWorker {
             return None;
         }
 
-        if Self::has_successful_submit_plan(tool_calls) {
+        if Self::has_successful_terminal_plan_tool(tool_calls) {
             return Some(PlanModeStopAction::Break);
         }
 
@@ -125,7 +125,7 @@ impl PlanWorker {
         if !Self::is_planning_with_submit_tool(agent) {
             return None;
         }
-        if Self::has_successful_submit_plan(tool_calls) {
+        if Self::has_successful_terminal_plan_tool(tool_calls) {
             return Some(PlanModeStopAction::Break);
         }
         Some(PlanModeStopAction::Continue)
@@ -139,9 +139,13 @@ impl PlanWorker {
                 .any(|tool| tool.name() == cersei_tools::tool_names::SUBMIT_PLAN)
     }
 
-    fn has_successful_submit_plan(tool_calls: &[ToolCallRecord]) -> bool {
+    fn has_successful_terminal_plan_tool(tool_calls: &[ToolCallRecord]) -> bool {
         tool_calls.iter().any(|tool_call| {
-            tool_call.name == cersei_tools::tool_names::SUBMIT_PLAN && !tool_call.is_error
+            matches!(
+                tool_call.name.as_str(),
+                cersei_tools::tool_names::SUBMIT_PLAN
+                    | cersei_tools::tool_names::INTERMEDIATE_ANSWER
+            ) && !tool_call.is_error
         })
     }
 
@@ -295,7 +299,8 @@ impl<'a> PlanPromptBuilder<'a> {
                  - Use edit_file to modify only this file, including major rewrites or full regeneration.\n\
                  - After editing, call submit_plan with no arguments; the plan content will be read from the edited file automatically.\n\
                  - Do not duplicate the plan content in the submit_plan call and do not answer with prose instead of finalizing.\n\
-                 - Treat the visible user turn as feedback or a side question. Abandon the old plan only when the user clearly asks for a new plan."
+                 - Treat the visible user turn as feedback or a side question. Abandon the old plan only when the user clearly asks for a new plan.\n\
+                 - If the user asked a side question and the answer does not require plan changes, call intermediate_answer instead of submit_plan."
             );
         }
         prompt
@@ -321,6 +326,7 @@ const BASE_PLAN_PROMPT: &str = r"## Objective
 - You MUST NEVER create, edit, or delete project source files in Plan Mode.
 - Use only visible read-only investigation tools, the dedicated planning tools, and edit_file only for the saved plan file when one is explicitly available.
 - Do not finish with a prose-only plan. When ready, call submit_plan.
+- For side questions that do not require plan changes, call intermediate_answer with the answer instead of replacing or resubmitting the plan.
 
 ## Project investigation
 - Inspect project structure: module layout, key directories, and organization.

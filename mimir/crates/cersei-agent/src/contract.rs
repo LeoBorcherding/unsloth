@@ -88,7 +88,7 @@ impl ContractNudge {
                     .to_string()
             }
             Self::MissingPlanSubmission => {
-                "Plan Mode requires submit_plan now. Do not answer with a prose-only plan."
+                "Plan Mode requires a tool result now: call submit_plan for plan content, or intermediate_answer for a side question that does not require plan changes. Do not answer with prose only."
                     .to_string()
             }
             Self::RepeatedToolErrors => {
@@ -438,7 +438,7 @@ fn response_format_block(_opts: &AgentContractOptions, turn_mode: TurnMode) -> S
     match turn_mode {
         TurnMode::Build(submode) => turn_mode_prompts::build_response_format(submode).to_string(),
         TurnMode::Plan => {
-            "Do not finish Plan Mode with prose-only plans. Use submit_plan with proposal tabs and delivery_plan.".to_string()
+            "Do not finish Plan Mode with prose-only plans. Use submit_plan with proposal tabs and delivery_plan, or intermediate_answer for side questions that do not require plan changes.".to_string()
         }
     }
 }

@@ -2,7 +2,8 @@
 //!
 //! Plan mode is intentionally opinionated: the model may investigate with
 //! read-only tools, maintain structured planning status, and must finish by
-//! invoking `submit_plan`.
+//! invoking `submit_plan`, except for side questions answered with
+//! `intermediate_answer`.
 
 use cersei_tools::permissions::PermissionRequest;
 use cersei_tools::{Tool, ToolContext};
@@ -300,12 +301,15 @@ mod tests {
     fn plan_contract_filters_visible_tools_by_mode() {
         let contract = PlanModeContract::new();
         let bash = cersei_tools::bash::BashTool;
+        let intermediate_answer = cersei_tools::intermediate_answer::IntermediateAnswerTool;
 
         assert!(contract.tool_visible(SessionMode::Build, &TestReadTool));
         assert!(contract.tool_visible(SessionMode::Build, &TestDefaultOnlyTool));
         assert!(!contract.tool_visible(SessionMode::Build, &TestPlanOnlyTool));
+        assert!(!contract.tool_visible(SessionMode::Build, &intermediate_answer));
         assert!(contract.tool_visible(SessionMode::Plan, &TestReadTool));
         assert!(contract.tool_visible(SessionMode::Plan, &TestPlanOnlyTool));
+        assert!(contract.tool_visible(SessionMode::Plan, &intermediate_answer));
         assert!(!contract.tool_visible(SessionMode::Plan, &TestDefaultOnlyTool));
         assert!(!contract.tool_visible(SessionMode::Plan, &bash));
         assert!(!contract.tool_visible(SessionMode::Plan, &TestWriteTool));
@@ -403,6 +407,19 @@ mod tests {
     fn plan_contract_breaks_after_successful_submit_plan_tool_use() {
         let agent = plan_agent();
         let tool_calls = vec![tool_call(cersei_tools::tool_names::SUBMIT_PLAN, false)];
+
+        let action = PlanModeContract::after_tool_use_action(&agent, &tool_calls);
+
+        assert_eq!(action, Some(PlanModeStopAction::Break));
+    }
+
+    #[test]
+    fn plan_contract_breaks_after_successful_intermediate_answer() {
+        let agent = plan_agent();
+        let tool_calls = vec![tool_call(
+            cersei_tools::tool_names::INTERMEDIATE_ANSWER,
+            false,
+        )];
 
         let action = PlanModeContract::after_tool_use_action(&agent, &tool_calls);
 

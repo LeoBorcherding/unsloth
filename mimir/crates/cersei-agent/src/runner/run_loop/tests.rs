@@ -1618,13 +1618,11 @@ async fn plan_mode_continues_after_model_stop_without_submit_plan() {
 
     let requests = captured.requests();
     assert_eq!(requests.len(), 2);
-    assert!(
-        requests[1]
-            .system
-            .as_deref()
-            .is_some_and(|system| system.contains("<request_local_guidance>")
-                && system.contains("Plan Mode requires submit_plan now"))
-    );
+    assert!(requests[1].system.as_deref().is_some_and(|system| {
+        system.contains("<request_local_guidance>")
+            && system.contains("call submit_plan for plan content")
+            && system.contains("intermediate_answer")
+    }));
     assert_eq!(output.stop_reason, StopReason::ToolUse);
 }
 
@@ -1698,13 +1696,11 @@ async fn plan_mode_stop_sequence_uses_terminal_plan_nudge() {
 
     let requests = captured.requests();
     assert!(requests.len() >= 2);
-    assert!(
-        requests[1]
-            .system
-            .as_deref()
-            .is_some_and(|system| system.contains("<request_local_guidance>")
-                && system.contains("Plan Mode requires submit_plan now"))
-    );
+    assert!(requests[1].system.as_deref().is_some_and(|system| {
+        system.contains("<request_local_guidance>")
+            && system.contains("call submit_plan for plan content")
+            && system.contains("intermediate_answer")
+    }));
 }
 
 #[tokio::test]

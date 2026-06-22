@@ -512,6 +512,10 @@ mod tests {
         let system = request.system.as_deref().unwrap_or_default();
 
         assert!(!has_tool(&request, cersei_tools::tool_names::SUBMIT_PLAN));
+        assert!(!has_tool(
+            &request,
+            cersei_tools::tool_names::INTERMEDIATE_ANSWER
+        ));
         assert!(!system.contains("Planning only"));
         assert!(!system.contains("call submit_plan"));
     }
@@ -590,11 +594,16 @@ mod tests {
             .expect("plan mode should add system instructions");
 
         assert!(has_tool(&request, cersei_tools::tool_names::SUBMIT_PLAN));
+        assert!(has_tool(
+            &request,
+            cersei_tools::tool_names::INTERMEDIATE_ANSWER
+        ));
         assert!(has_tool(&request, cersei_tools::tool_names::UPDATE_STATUS));
         assert!(system.contains("## Mode Contract"));
         assert!(!system.contains("<mode_contract>"));
         assert!(system.contains("Planning only"));
         assert!(system.contains("call submit_plan"));
+        assert!(system.contains("intermediate_answer"));
         assert!(system.contains("delivery_plan is required"));
     }
 

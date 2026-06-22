@@ -190,7 +190,7 @@ async fn built_mimir_agent_traces_the_output_settings() {
 }
 
 #[test]
-fn tools_include_skill_status_and_submit_plan() {
+fn tools_include_skill_status_submit_plan_and_intermediate_answer() {
     let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
     let tools = mimir_tools(&session);
 
@@ -208,6 +208,11 @@ fn tools_include_skill_status_and_submit_plan() {
         tools
             .iter()
             .any(|tool| tool.name() == cersei::tools::tool_names::SUBMIT_PLAN)
+    );
+    assert!(
+        tools
+            .iter()
+            .any(|tool| { tool.name() == cersei::tools::tool_names::INTERMEDIATE_ANSWER })
     );
 }
 
