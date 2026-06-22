@@ -205,7 +205,37 @@ fn char_boundary_at_or_after(content: &str, mut index: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use async_trait::async_trait;
+    use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
     use cersei_tools::ToolOutputProfile;
+
+    struct NoopProvider;
+
+    #[async_trait]
+    impl Provider for NoopProvider {
+        fn name(&self) -> &'static str {
+            "noop"
+        }
+
+        fn context_window(&self, _: &str) -> u64 {
+            4096
+        }
+
+        fn capabilities(&self, _: &str) -> ProviderCapabilities {
+            ProviderCapabilities::default()
+        }
+
+        async fn complete(&self, _: CompletionRequest) -> cersei_types::Result<CompletionStream> {
+            unreachable!("cap tests never call the provider")
+        }
+    }
+
+    fn agent_for_output_tests() -> Agent {
+        Agent::builder()
+            .provider(NoopProvider)
+            .build_sync()
+            .expect("agent should build")
+    }
 
     fn numbered_lines(line_count: u64) -> String {
         (1..=line_count)
@@ -225,6 +255,67 @@ mod tests {
             requested_offset: Some(0),
             requested_limit: Some(0),
         }
+    }
+
+    #[test]
+    fn cap_tool_result_runs_compression_before_pre_context_cap() {
+        let agent = agent_for_output_tests();
+        let content = (1..=220)
+            .flat_map(|line| {
+                [
+                    format!("// comment {line}"),
+                    format!("let value_{line} = {line};"),
+                ]
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let result = cersei_tools::ToolResult::success(content).with_output_profile(
+            ToolOutputProfile::FileRead {
+                path: "src/lib.rs".to_string(),
+                anchors: None,
+                start_line: Some(1),
+                end_line: Some(440),
+                total_lines: Some(440),
+                lines_returned: Some(440),
+                requested_offset: Some(0),
+                requested_limit: Some(440),
+            },
+        );
+
+        let capped = cap_tool_result(
+            &agent,
+            "tool-1",
+            cersei_tools::tool_names::OPEN,
+            &serde_json::json!({ "file_path": "src/lib.rs" }),
+            &result,
+        );
+
+        assert!(!capped.content.contains("// comment"));
+        assert!(capped.content.contains("lines omitted"));
+        assert_eq!(
+            capped.compaction.as_ref().map(|event| event.stage),
+            Some(ToolResultCompactionStage::PreContextCap)
+        );
+    }
+
+    #[test]
+    fn cap_tool_result_still_caps_when_compression_leaves_output_unchanged() {
+        let agent = agent_for_output_tests();
+        let result = cersei_tools::ToolResult::success(numbered_lines(220));
+
+        let capped = cap_tool_result(
+            &agent,
+            "tool-1",
+            "unknown_tool",
+            &serde_json::json!({}),
+            &result,
+        );
+
+        assert!(capped.content.contains("lines omitted"));
+        assert_eq!(
+            capped.compaction.as_ref().map(|event| event.stage),
+            Some(ToolResultCompactionStage::PreContextCap)
+        );
     }
 
     #[test]

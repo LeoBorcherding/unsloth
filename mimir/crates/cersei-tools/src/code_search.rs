@@ -5,7 +5,10 @@
 //! 2. `semantic-code-search`: BM25 candidates merged with HNSW vector k-NN
 //!    search backed by `cersei-embeddings`.
 
-use crate::{PermissionLevel, Tool, ToolCategory, ToolContext, ToolResult, ToolUseScope};
+use crate::{
+    PermissionLevel, RetrievalAnchor, RetrievalProfile, Tool, ToolCategory, ToolContext,
+    ToolOutputProfile, ToolResult, ToolUseScope,
+};
 use async_trait::async_trait;
 #[cfg(feature = "semantic-code-search")]
 use cersei_embeddings::{EmbeddingProvider, Metric, VectorIndex};
@@ -547,6 +550,58 @@ fn format_search_results(results: &[SearchResult]) -> String {
     output
 }
 
+fn successful_search_result(
+    query: &str,
+    requested_path: &str,
+    working_dir: &Path,
+    results: &[SearchResult],
+) -> ToolResult {
+    ToolResult::success(format_search_results(results)).with_output_profile(
+        search_code_output_profile(query, requested_path, working_dir, results),
+    )
+}
+
+fn search_code_output_profile(
+    query: &str,
+    requested_path: &str,
+    working_dir: &Path,
+    results: &[SearchResult],
+) -> ToolOutputProfile {
+    let anchors = results
+        .iter()
+        .map(|result| {
+            let path = display_path_hint(Path::new(&result.path), working_dir);
+            RetrievalAnchor {
+                label: Some(format!(
+                    "{}:{}-{}",
+                    path, result.start_line, result.end_line
+                )),
+                read_path: Some(path),
+                start_line: usize_to_u64(result.start_line),
+                end_line: usize_to_u64(result.end_line),
+            }
+        })
+        .collect();
+
+    ToolOutputProfile::Retrieval(RetrievalProfile {
+        subject: format!("query=\"{query}\"; path=\"{requested_path}\""),
+        total: None,
+        shown: usize_to_u64(results.len()),
+        anchors,
+    })
+}
+
+fn display_path_hint(path: &Path, working_dir: &Path) -> String {
+    path.strip_prefix(working_dir)
+        .unwrap_or(path)
+        .display()
+        .to_string()
+}
+
+fn usize_to_u64(value: usize) -> Option<u64> {
+    u64::try_from(value).ok()
+}
+
 #[async_trait]
 impl Tool for CodeSearchTool {
     fn name(&self) -> &str {
@@ -648,7 +703,8 @@ impl Tool for CodeSearchTool {
             ));
         }
 
-        ToolResult::success(format_search_results(&results))
+        let requested_path = input.path.as_deref().unwrap_or(".");
+        successful_search_result(&input.query, requested_path, &ctx.working_dir, &results)
     }
 }
 
@@ -674,5 +730,37 @@ mod tests {
         assert!(result.content.contains("Requested path: crates/cerei"));
         assert!(result.content.contains("Working directory:"));
         assert!(result.content.contains("copy the exact returned path"));
+    }
+
+    #[test]
+    fn successful_results_carry_retrieval_profile_without_reformatting() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let result_path = temp.path().join("src/lib.rs");
+        let result = SearchResult {
+            path: result_path.display().to_string(),
+            content: "fn retrieval_anchor() {}".to_string(),
+            start_line: 7,
+            end_line: 8,
+            #[cfg(feature = "semantic-code-search")]
+            bm25_score: 1.0,
+            #[cfg(feature = "semantic-code-search")]
+            vector_score: 0.0,
+            final_score: 3.5,
+        };
+        let formatted = format_search_results(std::slice::from_ref(&result));
+        let tool_result =
+            successful_search_result("retrieval anchor", "src", temp.path(), &[result]);
+
+        assert_eq!(tool_result.content, formatted);
+        let ToolOutputProfile::Retrieval(profile) = tool_result.output_profile else {
+            panic!("search_code success should be profiled as retrieval");
+        };
+        assert_eq!(profile.subject, "query=\"retrieval anchor\"; path=\"src\"");
+        assert_eq!(profile.total, None);
+        assert_eq!(profile.shown, Some(1));
+        assert_eq!(profile.anchors.len(), 1);
+        assert_eq!(profile.anchors[0].read_path.as_deref(), Some("src/lib.rs"));
+        assert_eq!(profile.anchors[0].start_line, Some(7));
+        assert_eq!(profile.anchors[0].end_line, Some(8));
     }
 }

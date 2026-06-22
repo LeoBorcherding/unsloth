@@ -406,7 +406,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn legacy_edit_tool_calls_are_unknown() {
+    async fn removed_edit_tool_names_are_rejected() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         let src = temp.path().join("src");
         std::fs::create_dir(&src).expect("src dir should be created");
@@ -423,12 +423,12 @@ mod tests {
         let blocks = vec![
             (
                 "tool-1".to_string(),
-                ["search", "replace"].join("_"),
+                "search_replace".to_string(),
                 json!({ "file_path": "src/lib.rs" }),
             ),
             (
                 "tool-2".to_string(),
-                ["apply", "patch"].join("_"),
+                "apply_patch".to_string(),
                 json!({ "patch": "*** Begin Patch" }),
             ),
         ];

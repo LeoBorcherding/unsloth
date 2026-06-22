@@ -8,10 +8,11 @@ use std::collections::HashMap;
 use crate::app::events::{AppEvent, Event};
 use crate::config::{CustomModel, CustomProvider};
 use crate::llm::connection::connection_for_saved_model;
+use crate::observability::AgentTraceRecorder;
 use crate::session::{SessionConfig, ThinkingEffort};
 
 use super::{
-    permission_policy_for_session,
+    build_agent, permission_policy_for_session,
     provider::{ContextWindowOverrideProvider, provider_for_session},
     runtime::mimir_permission_policy,
     thinking_budget_for_capabilities,
@@ -19,6 +20,14 @@ use super::{
 };
 
 struct TestProvider;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CompressionClass {
+    Shell,
+    FileRead,
+    WebFetch,
+    Passthrough,
+}
 
 fn mimir_tools(session: &SessionConfig) -> Vec<Box<dyn cersei::tools::Tool>> {
     mimir_toolset(session, cersei::SessionMode::Build, true).tools
@@ -127,6 +136,58 @@ fn thinking_effort_sets_budget_only_when_supported() {
     );
 }
 
+#[tokio::test]
+async fn built_mimir_agent_traces_the_output_settings() {
+    let temp = tempfile::tempdir().expect("tempdir should be created");
+    let mut session = SessionConfig::with_id(temp.path(), "session-a");
+    session.dir = temp.path().join("sessions");
+    session.trace.enabled = true;
+    session.custom_providers.insert(
+        "custom-local".to_string(),
+        CustomProvider {
+            name: "Custom Local".to_string(),
+            base_url: "http://127.0.0.1:9/v1".to_string(),
+            models: vec![CustomModel {
+                id: "test-model".to_string(),
+                name: None,
+                context_window: Some(128_000),
+            }],
+        },
+    );
+    let auth = HashMap::<String, String>::new();
+    let connection = connection_for_saved_model(
+        "custom-local",
+        "test-model",
+        &session.custom_providers,
+        &auth,
+    )
+    .expect("custom connection should resolve");
+    let trace_recorder = AgentTraceRecorder::start(&session)
+        .expect("trace should start")
+        .expect("trace should be enabled");
+
+    let agent = build_agent(
+        &connection,
+        &session,
+        cersei::SessionMode::Build,
+        Some(trace_recorder),
+        None,
+    )
+    .await
+    .expect("agent should build");
+
+
+    let trace =
+        std::fs::read_to_string(session.trace_path()).expect("trace file should be readable");
+    let rebuilt = trace
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("valid trace record"))
+        .find(|record| record["event"] == "agent_rebuilt")
+        .expect("agent_rebuilt trace should be recorded");
+    assert_eq!(rebuilt["payload"]["compression_level"], "off");
+    assert_eq!(rebuilt["payload"]["tool_result_budget"], 50_000);
+}
+
 #[test]
 fn tools_include_skill_status_and_submit_plan() {
     let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
@@ -166,6 +227,12 @@ fn broad_code_discovery_tools_are_available_in_plan_mode() {
             .any(|tool| tool.name() == cersei::tools::tool_names::CODE_SEARCH
                 && tool.use_scope() == ToolUseScope::AllModes)
     );
+}
+
+fn expected_compression_class(name: &str) -> Option<CompressionClass> {
+    EXPECTED_COMPRESSION_CLASSES
+        .iter()
+        .find_map(|(expected, class)| (*expected == name).then_some(*class))
 }
 
 #[test]
