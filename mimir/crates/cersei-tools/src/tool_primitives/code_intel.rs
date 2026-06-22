@@ -115,15 +115,7 @@ pub fn analyze_file(path: &Path, source: &str) -> Option<FileIntel> {
     }
 
     let mut parser = Parser::new();
-    let ts_lang = match lang {
-        Language::Rust => tree_sitter_rust::LANGUAGE.into(),
-        Language::TypeScript | Language::JavaScript => {
-            tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into()
-        }
-        Language::Python => tree_sitter_python::LANGUAGE.into(),
-        Language::Go => tree_sitter_go::LANGUAGE.into(),
-        Language::Unknown => return None,
-    };
+    let ts_lang = grammar_for_extension(ext, lang)?;
     parser.set_language(&ts_lang).ok()?;
     let tree = parser.parse(source, None)?;
     let root = tree.root_node();
@@ -138,6 +130,21 @@ pub fn analyze_file(path: &Path, source: &str) -> Option<FileIntel> {
         imports,
         symbols,
     })
+}
+
+fn grammar_for_extension(ext: &str, lang: Language) -> Option<tree_sitter::Language> {
+    match lang {
+        Language::Rust => Some(tree_sitter_rust::LANGUAGE.into()),
+        Language::TypeScript | Language::JavaScript if matches!(ext, "tsx" | "jsx") => {
+            Some(tree_sitter_typescript::LANGUAGE_TSX.into())
+        }
+        Language::TypeScript | Language::JavaScript => {
+            Some(tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into())
+        }
+        Language::Python => Some(tree_sitter_python::LANGUAGE.into()),
+        Language::Go => Some(tree_sitter_go::LANGUAGE.into()),
+        Language::Unknown => None,
+    }
 }
 
 /// Resolves a symbol query against extracted symbols.
@@ -334,8 +341,23 @@ pub(super) fn push_symbol_with_name(
     parent_parts: &[String],
     symbols: &mut Vec<Symbol>,
 ) {
+    push_symbol_with_name_and_replacement(name, node, node, source, kind, parent_parts, symbols);
+}
+
+pub(super) fn push_symbol_with_name_and_replacement(
+    name: String,
+    node: Node<'_>,
+    replacement_node: Node<'_>,
+    source: &str,
+    kind: SymbolKind,
+    parent_parts: &[String],
+    symbols: &mut Vec<Symbol>,
+) {
     let byte_range = node.start_byte()..node.end_byte();
-    let replacement_range = extend_replacement_range(source, byte_range.clone());
+    let replacement_range = extend_replacement_range(
+        source,
+        replacement_node.start_byte()..replacement_node.end_byte(),
+    );
     symbols.push(Symbol {
         name,
         kind,
@@ -649,6 +671,60 @@ class App {
 
         assert!(source[exported.replacement_range.clone()].starts_with("// Public API."));
         assert_eq!(method.qualified_name(), "App.render");
+    }
+
+    #[test]
+    fn tsx_symbols_include_jsx_exports_and_component_constants() {
+        let source = r#"
+import React from "react";
+
+export function Header() {
+  return <h1>Hello</h1>;
+}
+
+export class Shell extends React.Component {
+  render() {
+    return <main />;
+  }
+}
+
+export const Footer = () => <footer />;
+"#;
+        let intel = analyze_file(Path::new("view.tsx"), source).unwrap();
+        assert_eq!(intel.language, Language::TypeScript);
+        assert!(intel.imports.iter().any(|i| i.contains("react")));
+
+        let header = resolve_symbol(&intel.symbols, "Header", Some("function")).unwrap();
+        let shell = resolve_symbol(&intel.symbols, "Shell", Some("class")).unwrap();
+        let footer = resolve_symbol(&intel.symbols, "Footer", Some("function")).unwrap();
+
+        assert!(source[header.replacement_range.clone()].starts_with("export function Header"));
+        assert!(source[shell.replacement_range.clone()].starts_with("export class Shell"));
+        assert!(source[footer.replacement_range.clone()].starts_with("export const Footer"));
+    }
+
+    #[test]
+    fn jsx_symbols_include_exported_functions_and_component_constants() {
+        let source = r#"
+import React from "react";
+
+export function Button() {
+  return <button>Press</button>;
+}
+
+export const Inline = function Inline() {
+  return <span />;
+};
+"#;
+        let intel = analyze_file(Path::new("view.jsx"), source).unwrap();
+        assert_eq!(intel.language, Language::JavaScript);
+        assert!(intel.imports.iter().any(|i| i.contains("react")));
+
+        let button = resolve_symbol(&intel.symbols, "Button", Some("function")).unwrap();
+        let inline = resolve_symbol(&intel.symbols, "Inline", Some("function")).unwrap();
+
+        assert!(source[button.replacement_range.clone()].starts_with("export function Button"));
+        assert!(source[inline.replacement_range.clone()].starts_with("export const Inline"));
     }
 
     #[test]

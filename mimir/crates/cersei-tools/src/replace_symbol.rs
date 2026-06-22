@@ -13,11 +13,12 @@ use serde_json::Value;
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub struct ReplaceSymbolTool;
 
 const FILE_CHANGE_CONTEXT_LINES: usize = 3;
+const TEMP_FILE_MARKER: &str = ".replace_symbol.";
 
 #[async_trait]
 impl Tool for ReplaceSymbolTool {
@@ -112,7 +113,7 @@ impl Tool for ReplaceSymbolTool {
         crate::explicit_contract(
             self,
             "Replace complete source-code symbols.",
-            "Use replace_symbol when replacing a whole function, method, class, struct, enum, module, type, interface, trait, or constant in Rust, TypeScript/JavaScript, Python, or Go. Resolve by symbol name, suffix-qualified name, or Rust :: syntax. Add type when a short name could match multiple symbol kinds. All requested symbols must resolve uniquely and without overlapping ranges before any file is written.",
+            "Use replace_symbol when replacing a whole function, method, class, struct, enum, module, type, interface, trait, or constant in Rust, TypeScript/JavaScript, Python, or Go. Resolve by symbol name, suffix-qualified name, or Rust :: syntax. Add type when a short name could match multiple symbol kinds. All requested symbols must resolve uniquely and without overlapping ranges before any file is written. Writes are committed atomically per file; a later file write failure is not rolled back across earlier files.",
             &[
                 r#"{"replacements":[{"path":"src/lib.rs","symbol":"Config::load","type":"function","text":"pub fn load() -> Self {\n    Self::default()\n}"}]}"#,
                 r#"{"replacements":[{"path":"src/app.ts","symbol":"App.render","type":"method","text":"render() {\n  return null;\n}"}]}"#,
@@ -141,7 +142,7 @@ impl Tool for ReplaceSymbolTool {
         };
 
         for file in &batch.files {
-            if let Err(error) = tokio::fs::write(&file.path, &file.after).await {
+            if let Err(error) = write_file_atomically(&file.path, &file.after).await {
                 return ToolResult::error(crate::path_guidance::path_io_error(
                     "Failed to write symbol replacement",
                     &error,
@@ -340,6 +341,31 @@ fn apply_replacements(source: &str, replacements: &[ResolvedReplacement]) -> Str
     output
 }
 
+async fn write_file_atomically(path: &Path, content: &str) -> Result<(), std::io::Error> {
+    let temp_path = temp_sibling_path(path);
+    if let Err(error) = tokio::fs::write(&temp_path, content).await {
+        let _ = tokio::fs::remove_file(&temp_path).await;
+        return Err(error);
+    }
+    if let Err(error) = tokio::fs::rename(&temp_path, path).await {
+        let _ = tokio::fs::remove_file(&temp_path).await;
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn temp_sibling_path(path: &Path) -> PathBuf {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = path.file_name().map_or_else(
+        || "target".to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    parent.join(format!(
+        ".{file_name}{TEMP_FILE_MARKER}{}.tmp",
+        uuid::Uuid::new_v4()
+    ))
+}
+
 impl ResolvedBatch {
     fn file_change_profile(&self) -> FileChangeProfile {
         FileChangeProfile {
@@ -388,6 +414,16 @@ impl ResolvedBatch {
 mod tests {
     use super::*;
 
+    fn assert_no_replace_symbol_temps(dir: &std::path::Path) {
+        let leftovers = std::fs::read_dir(dir)
+            .expect("directory should be readable")
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains(TEMP_FILE_MARKER))
+            .collect::<Vec<_>>();
+        assert!(leftovers.is_empty(), "unexpected temp files: {leftovers:?}");
+    }
+
     #[tokio::test]
     async fn replace_symbol_single_replacement() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
@@ -421,6 +457,123 @@ mod tests {
             result.output_profile,
             ToolOutputProfile::FileChange(_)
         ));
+    }
+
+    #[tokio::test]
+    async fn replace_symbol_tsx_component_replacement() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let path = temp.path().join("src/View.tsx");
+        std::fs::create_dir_all(path.parent().expect("path should have parent"))
+            .expect("parent dir should be created");
+        std::fs::write(
+            &path,
+            "import React from \"react\";\n\nexport const Card = () => <section className=\"old\" />;\n",
+        )
+        .expect("fixture should be written");
+        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
+
+        let result = ReplaceSymbolTool
+            .execute(
+                serde_json::json!({
+                    "replacements": [{
+                        "path": "src/View.tsx",
+                        "symbol": "Card",
+                        "type": "function",
+                        "text": "export const Card = () => <section className=\"new\" />;\n"
+                    }]
+                }),
+                &ctx,
+            )
+            .await;
+
+        assert!(!result.is_error, "{}", result.content);
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("fixture should be readable"),
+            "import React from \"react\";\n\nexport const Card = () => <section className=\"new\" />;\n"
+        );
+        assert_no_replace_symbol_temps(path.parent().expect("path should have parent"));
+    }
+
+    #[tokio::test]
+    async fn replace_symbol_jsx_function_replacement() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let path = temp.path().join("Button.jsx");
+        std::fs::write(
+            &path,
+            "export function Button() {\n  return <button>Old</button>;\n}\n",
+        )
+        .expect("fixture should be written");
+        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
+
+        let result = ReplaceSymbolTool
+            .execute(
+                serde_json::json!({
+                    "replacements": [{
+                        "path": "Button.jsx",
+                        "symbol": "Button",
+                        "type": "function",
+                        "text": "export function Button() {\n  return <button>New</button>;\n}\n"
+                    }]
+                }),
+                &ctx,
+            )
+            .await;
+
+        assert!(!result.is_error, "{}", result.content);
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("fixture should be readable"),
+            "export function Button() {\n  return <button>New</button>;\n}\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn replace_symbol_plain_typescript_and_javascript_still_work() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let ts_path = temp.path().join("worker.ts");
+        let js_path = temp.path().join("worker.js");
+        std::fs::write(
+            &ts_path,
+            "export function run(value: number) {\n  return value + 1;\n}\n",
+        )
+        .expect("typescript fixture should be written");
+        std::fs::write(
+            &js_path,
+            "function greet(name) {\n  return `hi ${name}`;\n}\n",
+        )
+        .expect("javascript fixture should be written");
+        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
+
+        let result = ReplaceSymbolTool
+            .execute(
+                serde_json::json!({
+                    "replacements": [
+                        {
+                            "path": "worker.ts",
+                            "symbol": "run",
+                            "type": "function",
+                            "text": "export function run(value: number) {\n  return value + 2;\n}\n"
+                        },
+                        {
+                            "path": "worker.js",
+                            "symbol": "greet",
+                            "type": "function",
+                            "text": "function greet(name) {\n  return `hello ${name}`;\n}\n"
+                        }
+                    ]
+                }),
+                &ctx,
+            )
+            .await;
+
+        assert!(!result.is_error, "{}", result.content);
+        assert_eq!(
+            std::fs::read_to_string(&ts_path).expect("typescript fixture should be readable"),
+            "export function run(value: number) {\n  return value + 2;\n}\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&js_path).expect("javascript fixture should be readable"),
+            "function greet(name) {\n  return `hello ${name}`;\n}\n"
+        );
     }
 
     #[tokio::test]

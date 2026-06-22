@@ -8,7 +8,7 @@ mod presentation;
 mod render;
 mod visibility;
 
-use metadata::tool_display_kind;
+use metadata::{file_change_profile, tool_display_kind};
 use output::display_text;
 use presentation::tool_presentation;
 use render::{
@@ -33,7 +33,9 @@ pub(super) fn tool_lines(
     let presentation = tool_presentation(tool, kind);
     let mut lines = tool_header_lines(tool, &presentation.heading, width);
 
-    if let Some(profile) = tool_file_change_profile(tool, kind) {
+    if kind == cersei::tools::ToolDisplayKind::FileChange
+        && let Some(profile) = file_change_profile(tool)
+    {
         if let Some(lead_lines) = file_change_lead_lines(profile, width) {
             lines.extend(lead_lines);
         }
@@ -85,20 +87,6 @@ pub(super) fn file_change_preview_lines(
     width: u16,
 ) -> Vec<Line<'static>> {
     file_change_profile_lines(profile, width)
-}
-
-fn tool_file_change_profile(
-    tool: &ToolCall,
-    kind: cersei::tools::ToolDisplayKind,
-) -> Option<&cersei::tools::FileChangeProfile> {
-    if kind != cersei::tools::ToolDisplayKind::FileChange {
-        return None;
-    }
-    let cersei::tools::ToolOutputProfile::FileChange(profile) = tool.output_profile.as_ref()?
-    else {
-        return None;
-    };
-    Some(profile)
 }
 
 #[cfg(test)]
