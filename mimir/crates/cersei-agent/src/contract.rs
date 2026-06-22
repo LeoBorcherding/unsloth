@@ -288,9 +288,13 @@ fn role_block(mode: TurnMode) -> String {
 
 fn effective_request_block(request: Option<&str>) -> String {
     let mut text = String::from(
-        "- Treat the latest user message as the controlling request.\n\
-         - Earlier messages are supporting context unless they conflict with the latest request.\n\
-         - On conflict, the newest explicit user instruction wins within harness limits.",
+        "Latest-first rules:\n\
+         1. Ordering: process user updates from newest to oldest.\n\
+         2. Priority: on any conflict, the newest explicit user instruction wins within harness limits.\n\
+         3. Context folding: use older messages only to clarify the latest request when they do not contradict it; otherwise ignore them.\n\n\
+         Your obligations:\n\
+         - Base analysis, plans, tool calls, and outputs on the effective request.\n\
+         - Ensure final answers address the effective request, not only the initial message.",
     );
     if let Some(request) = request.filter(|request| !request.trim().is_empty()) {
         let _ = write!(text, "\n\nCurrent request:\n{request}");
@@ -332,7 +336,9 @@ fn tool_contract_block(tools: &[ToolContract]) -> String {
     let mut text = String::from(
         "- Use the available tools according to their schemas and contracts.\n\
          - Built-in tools use lower_snake_case names only; do not call legacy PascalCase names.\n\
-         - Use the narrowest tool that matches the operation.",
+         - Use specialized tools instead of general ones whenever possible.\n\
+         - Use the narrowest tool that matches the operation.\n\
+         - Do not create new files outside the project directory unless the user request explicitly requires it.",
     );
     let has_create = tools
         .iter()
@@ -351,7 +357,7 @@ fn tool_contract_block(tools: &[ToolContract]) -> String {
         .any(|tool| tool.name == cersei_tools::tool_names::BASH)
     {
         text.push_str(
-            "\n- bash follows the active mode contract; use dedicated tools for file viewing, writes, and code discovery.",
+            "\n- bash follows the active mode contract; use dedicated tools for file viewing, writes, and code discovery.\n- Do not combine special tool work or MCP operations inside terminal commands.",
         );
     }
     text.push_str("\n\nAvailable tool contracts:");
@@ -382,7 +388,9 @@ fn skills_block(opts: &AgentContractOptions) -> String {
 fn git_cleanup_block(opts: &AgentContractOptions) -> String {
     let mut text = String::from(
         "- Preserve user changes. Never revert edits you did not make unless explicitly asked.\n\
-         - Do not run destructive cleanup or reset commands without explicit approval.\n\
+         - Never delete files not created directly by you or your scripts unless explicitly requested by the user or required for task execution.\n\
+         - Never run broad cleanup commands. Always target specific files/directories you know you created.\n\
+         - Never use git commands such as checkout, restore, revert, reset, stash, or clean to undo, discard, or roll back changes unless you made those changes in the current session and need to roll them back, or the task explicitly requires it.\n\
          - Do not commit unless the user explicitly asks.",
     );
     if let Some(git) = &opts.git_status {
@@ -515,7 +523,12 @@ mod tests {
         assert!(!contract.system_prompt.contains("<role>"));
         assert!(!contract.system_prompt.contains("<mode_contract>"));
         assert!(!contract.system_prompt.contains("<tool_contract>"));
-        assert!(contract.system_prompt.contains("Review the latest request"));
+        assert!(
+            contract
+                .system_prompt
+                .contains("Review the project codebase")
+        );
+        assert!(contract.system_prompt.contains("Define Test Strategy"));
         assert!(contract.system_prompt.contains("[CODE]"));
         assert!(
             contract

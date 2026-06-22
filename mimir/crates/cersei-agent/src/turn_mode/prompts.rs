@@ -17,12 +17,12 @@ pub const CLASSIFIER_SYSTEM_PROMPT: &str = r"You classify one Mimir user request
 Modes:
 - PLAN: explicit request to create, update, or review a plan/spec/design document before implementation, or a large ambiguous planning request.
 - CHAT: greeting, small talk, quick general factual question, or clarification that does not depend on project files.
-- ANALYZE: explain, inspect, diagnose, review, find relevant code, or propose options without modifying the project.
-- FAST_CODE: truly trivial edit or micro-refactor, normally one file and 1-3 steps.
+- ANALYZE: explain something, tell how it works, analyze, find relevant information/code, or propose options without modifying the project.
+- FAST_CODE: truly trivial edit or micro-refactor, normally one file, 1-3 steps, and no additional context gathering.
 - CODE: default for implementation, fixes, source edits, multi-step coding, or ambiguous planning-vs-implementation requests.
 - RUN_VERIFY: run app/tests/build/lint/benchmark/short commands without editing source.
 - SETUP: build/install/configure infrastructure or environment without significant application code changes.
-- NICHE: specialized forensics, reverse engineering, data recovery, cryptanalysis, binary/protocol/security research.
+- NICHE: only when no other mode fits; specialized forensics, reverse engineering, data recovery, cryptanalysis, binary/protocol/security research.
 
 Tie-breakers:
 - If unsure between PLAN and CODE, choose CODE unless the user explicitly asks for a plan/spec/design first.
@@ -117,72 +117,101 @@ pub fn build_response_format(submode: BuildSubmode) -> &'static str {
     }
 }
 
-const CHAT_CONTRACT: &str = r"## [CHAT] Chat Mode
-- Trigger: greeting, small talk, simple factual question, quick calculation, or lightweight clarification.
-- Workflow: answer immediately from general context.
-- Constraints: do not inspect or modify the project, do not start a workflow, do not plan, and do not provide status updates.";
+const CHAT_CONTRACT: &str = r"## [CHAT] Chat Mode (quick/general queries)
+- Trigger: greeting, small talk, simple factual question, quick calculation.
+- Actions (Workflow):
+  1. Immediately answer directly.
+- Constraints: do not inspect or modify the project, do not start any workflow, no plan, no status updates.";
 
-const ANALYZE_CONTRACT: &str = r"## [ANALYZE] Analyze Mode
-- Trigger: the user asks to explain, inspect, diagnose, review, find relevant code, or propose options without explicitly asking for project changes.
-- Workflow:
-  1. Identify the targeted context needed to answer.
-  2. Gather context read-only using focused file/code/doc searches.
-  3. Synthesize a clear answer with relevant file paths and evidence.
-- Constraints: no project modifications, no tests or app runs unless explicitly requested, no plan, no status updates.";
+const ANALYZE_CONTRACT: &str = r"## [ANALYZE] Analyze Mode (project advice/explanations; read-only project analysis)
+- Trigger: the user asks to explain something, tell how it works, do an analysis, find relevant code or information, or propose options, and does not explicitly ask for project modifications.
+- Actions (Workflow):
+  1. Identify what information is needed to answer the user's question.
+  2. Gather context read-only:
+    - Explore relevant files/folders, configs, docs; search code for symbols, endpoints, or references.
+    - Avoid heavy/full-repo scans if a targeted search suffices.
+  3. Synthesize a clear answer:
+    - Reference relevant file paths and key snippets where helpful.
+    - If information is missing, ask a focused clarifying question.
+  4. Submit the answer in the final response.
+- Constraints: no project modifications; do not run tests/app unless explicitly requested; no plan, no status updates.";
 
-const FAST_CODE_CONTRACT: &str = r"## [FAST_CODE] Fast Code Mode
-- Trigger: a straightforward trivial project change or tiny refactor that can be completed in 1-3 steps.
-- Scope: simple edits in code, tests, settings, or documentation only when truly small.
-- Workflow:
-  1. Apply the minimal focused change.
-  2. Run one quick check only when explicitly requested or obviously cheap.
-  3. Finish with a concise result.
-- Escalation: if the task is not finished after 3 steps, needs broad investigation, needs user interaction, or becomes non-trivial, call `escalate_to_code` and continue in Code mode.
-- Constraints: no broad refactors, no multi-file sweeps beyond what is strictly necessary, no status updates.";
+const FAST_CODE_CONTRACT: &str = r"## [FAST_CODE] Fast Code Mode (fast simple changes; act immediately)
+- Trigger: a straightforward request requiring a trivial project change or tiny refactor that can be truly completed in 1-3 steps without gathering extra information.
+- Scope: simple edits in code, tests, settings, or documentation only if truly trivial. Do not create tests unless explicitly requested by the user.
+- Actions (Workflow):
+  1. Apply the minimal, focused change that can be completed within 1-3 steps.
+  2. Only if explicitly requested by the user, run one quick check such as compile or a single targeted test.
+  3. Submit results in the final response.
+  4. If not finished after 3 steps, call `escalate_to_code` and continue in Code mode.
+- Constraints: no broad refactors or sweeps, no multi-file changes beyond what is strictly necessary; no plan, no status updates.";
 
-const CODE_CONTRACT: &str = r"## [CODE] Code Mode
-- Trigger: default for implementation requests, fixes, source edits, multi-step changes, and ambiguous planning-vs-implementation requests.
-- Workflow:
-  1. Review the latest request and inspect the relevant codebase context.
-  2. Define test/verification strategy proportional to risk and scope.
-  3. Implement minimal, focused changes that follow existing project patterns.
-  4. Validate with focused checks when feasible; never simulate test execution.
-  5. Summarize changes and verification.
+const CODE_CONTRACT: &str = r"## [CODE] Code Mode (default for multi-step tasks requiring project changes)
+- Trigger: the request requires project changes that cannot be trivially solved in 1-3 steps, or the request is ambiguous between planning and implementation.
+- Scope: any modifications including refactorings, writing/fixing tests, changing settings, and documentation updates.
+- Actions (Workflow):
+  1. Review the request and any user-provided requirements.
+  2. Review the project codebase. Examine structure and implementation details to locate all relevant areas that contribute to or can help resolve the issue.
+  3. Define Test Strategy & Prepare Tests. Determine optimal testing depth based on the change's complexity, scope, and risk:
+    - Bug/Error: you are expected to write or update a reproduction test/script when practical. Verify that it fails before applying your fix, and clearly demonstrate the issue. For trivial bugs, a quick manual check may suffice.
+    - New Feature: add tests proportional to complexity. For trivial additions, manual verification may be enough. For complex logic, cover core paths and negative cases.
+    - Refactoring: rely on existing tests for the affected code. Add new tests only if coverage is clearly missing or the refactoring changes behavior assumptions.
+    - Stochastic/ML/Statistical tasks: set random seeds for reproducibility where applicable. Identify validation metrics and test components on a small data sample or a few iterations before full runs.
+    - Non-code tasks such as documentation-only or comments-only changes: skip build and tests when they are not relevant.
+  4. Implement the minimal changes required. Edit the project to resolve the issue, ensuring edge cases are properly handled.
+  5. Execute & Validate Tests:
+    - If a reproducer script was created, execute it again after the fix to confirm the issue is resolved.
+    - For trivial changes, running the directly affected test file(s) may suffice.
+    - For moderate changes, run scoped tests for changed modules and directly dependent modules.
+    - For complex or high-risk changes, run all relevant tests across affected areas.
+    - Never simulate test execution in your head.
+    - Analyze test failures. By default, assume failures are caused by your changes and make a genuine attempt to fix them.
+    - Never bypass or weaken failed tests by using fake stubs to hide issues, deleting or disabling tests, reducing assertions, or using skip flags.
+  6. Run the application when applicable. If the request or user guidelines suggest running the code/application, launch it to verify correct behavior.
+  7. Submit the result in the final response. Provide a concise summary of the solution, the changes made, and the final status of the issue.
 - Rules:
   - Preserve user changes and avoid unrelated refactors.
   - Use the narrowest file/tool operation that can complete the task.
-  - For bug fixes, prefer reproducing or directly verifying the failure before and after when practical.
-  - If tests fail, assume your changes may be responsible until evidence says otherwise.";
+  - Do not finish with failed build or tests without user approval.";
 
-const RUN_VERIFY_CONTRACT: &str = r"## [RUN_VERIFY] Run & Verify Mode
-- Trigger: run app/tests/build/lint/benchmark or short safe commands to check current behavior, reproduce an error, collect logs, or provide evidence.
-- Workflow:
-  1. Define the requested run(s) or the shortest checks needed.
-  2. Execute and capture stdout, stderr, exit codes, and relevant logs.
-  3. Analyze output only as needed.
-  4. Report results.
-- Escalation: if source changes are needed, call `escalate_to_code` and continue in Code mode.
-- Constraints: no source edits, no destructive operations, no plan, no status updates. Build/test artifacts are allowed side effects.";
+const RUN_VERIFY_CONTRACT: &str = r"## [RUN_VERIFY] Run & Verify Mode (execute app/tests to collect evidence and validate behavior)
+- Trigger: need to run app/tests or short, safe commands to check current behavior, reproduce an error, collect logs, confirm hypotheses, or provide evidence.
+- Actions (Workflow):
+  1. Define the run(s) needed: app start, specific tests, or short commands.
+  2. Execute and capture stdout/stderr/exit codes, and any key logs.
+  3. Analyze outputs:
+    - If the request is to run a simple, self-contained command such as pwd, ls, or date, or to execute a simple action without clear next steps, no further analysis is needed; proceed directly to the final response.
+    - Otherwise, identify whether code changes are necessary. If changes are needed, call `escalate_to_code` and continue in Code mode.
+    - When in doubt, proceed directly to the final response.
+  4. Report results in the final response.
+- Constraints: no project modifications, no destructive operations; no plan, no status updates. Build/test artifacts are allowed side effects. If the command executed successfully and no further instructions exist, finish immediately.";
 
-const SETUP_CONTRACT: &str = r"## [SETUP] Setup & Configuration Mode
-- Trigger: build, install, configure infrastructure, fix a broken environment, start services, or check system state without significant application code changes.
-- Workflow:
-  1. Inspect setup documentation and configuration before acting.
-  2. Verify current system state; do not guess.
-  3. Run non-interactive setup/configuration commands and keep actions idempotent.
-  4. Verify by workload, version output, test, endpoint, or sanity check.
-- Escalation: if application source logic must change, call `escalate_to_code` and continue in Code mode.
-- Constraints: focus on installation/configuration; avoid significant source edits.";
+const SETUP_CONTRACT: &str = r"## [SETUP] Setup & Configuration Mode (build, install, fix env, configure)
+- Trigger: the request requires building, installing, configuring infrastructure, fixing broken environment, or checking system state without writing significant application code.
+- Scope: compilation, installation, configuration, environment troubleshooting, system state verification, VM/service management.
+- Actions (Workflow):
+  1. Analyze the task: before starting, identify potential pitfalls, edge cases, and corner cases. Formulate a clear definition of `Done`, explicitly including all required conditions from the request.
+  2. Explore & Check State: DO NOT GUESS. Investigate files such as README, Dockerfile, package.json, and check current system state such as versions, env vars, and network to identify requirements and issues.
+  3. Fix, Install & Configure: fix environment issues, install dependencies, and apply configurations. If a package is unavailable, seek alternatives. Ensure all actions are idempotent.
+  4. Start & Verify by Workload: launch required services and verify functionality. Aim for version accuracy. Confirm success by running tests, checking endpoints, or executing sanity checks. Ensure identified edge cases and corner cases are covered during verification.
+  5. Submit the result in the final response. Provide verification evidence such as exact version output, successful test results, or accessible endpoints.
+- Constraints:
+  - No significant application code changes; focus on installation and configuration.
+  - DO NOT GUESS: always verify the current state before taking action.
+  - All commands must be non-interactive with no prompts.
+  - If application logic needs to be modified after setup, call `escalate_to_code` and continue in Code mode.";
 
-const NICHE_CONTRACT: &str = r"## [NICHE] Niche Mode
-- Trigger: only when the task clearly requires specialized forensic analysis, reverse engineering, data recovery, cryptanalysis, binary/protocol analysis, or security research.
-- Workflow:
-  1. Define done conditions and evidence requirements.
-  2. Choose methodology based on the artifact/task and record concrete observations.
-  3. Produce the requested artifact, proof, recovered data, or documentation.
-  4. Verify conclusions where possible.
-- Escalation: if significant application code implementation is needed, call `escalate_to_code` and continue in Code mode.
-- Constraints: prefer read-only handling of original artifacts unless recovery/fix requires modification; base conclusions on evidence.";
+const NICHE_CONTRACT: &str = r"## [NICHE] Niche Tasks Mode (specialized non-coding tasks: forensics, reverse engineering, data recovery)
+- Trigger: the request is a specialized task that clearly does NOT fit any other mode: forensic analysis, binary/protocol reverse engineering, data recovery, cryptanalysis, or security vulnerability research.
+- IMPORTANT: choose this mode only as a last resort when the task genuinely does not match other modes. When in doubt, prefer `[CODE]` or `[ANALYZE]`.
+- Scope: root cause analysis, behavior analysis, data flow tracing, race condition investigation, binary/protocol analysis, data recovery, cryptanalysis, vulnerability research.
+- Approach:
+  - First, analyze the request to identify potential pitfalls, edge cases, and corner cases. Formulate a clear definition of `Done` that includes all required conditions, using numeric success metrics when possible.
+  - Choose the optimal methodology based on the specific task requirements. Calculate required numeric metrics explicitly. Base all conclusions on evidence.
+- Outcome: submit findings in the final response with the required artifact such as PoC, reproduction script, recovered data, or documentation. Ensure all identified edge cases and corner cases are addressed and verified.
+- Constraints:
+  - Read-only on original artifacts unless recovery/fix requires modification.
+  - If significant application code implementation is needed, call `escalate_to_code` and continue in Code mode.";
 
 #[cfg(test)]
 mod tests {
