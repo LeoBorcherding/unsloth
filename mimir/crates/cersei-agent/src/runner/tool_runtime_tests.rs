@@ -406,6 +406,165 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn plan_mode_edit_file_allows_active_plan_artifact() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let plan_dir = temp.path().join(".mimir/plans");
+        std::fs::create_dir_all(&plan_dir).expect("plan dir should be created");
+        let plan_path = plan_dir.join("session-plan.md");
+        std::fs::write(&plan_path, "# Requirements\nOld\n").expect("plan should be written");
+
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool(cersei_tools::anchor_edit::EditFileTool)
+            .working_dir(temp.path())
+            .session_id("plan-session")
+            .auto_compact(false)
+            .build_sync()
+            .expect("agent should build");
+        agent.set_mode(crate::SessionMode::Plan);
+        agent.set_plan_file_artifact(cersei_tools::PlanFileArtifact::new(
+            plan_path.clone(),
+            Some("session-plan".into()),
+        ));
+        let state = tool_state(&agent);
+        let split = cersei_tools::line_anchors::split_file_text("# Requirements\nOld\n");
+        let anchors = state
+            .tool_ctx
+            .tool_runtime
+            .reconcile_line_anchors(&state.tool_ctx.session_id, &plan_path, &split.lines)
+            .expect("anchors should reconcile");
+        let blocks = vec![(
+            "tool-1".to_string(),
+            cersei_tools::tool_names::EDIT_FILE.to_string(),
+            json!({
+                "files": [{
+                    "path": ".mimir/plans/session-plan.md",
+                    "edits": [{
+                        "edit_type": "replace",
+                        "anchor": cersei_tools::line_anchors::format_line(&anchors[1], "Old"),
+                        "end_anchor": cersei_tools::line_anchors::format_line(&anchors[1], "Old"),
+                        "text": "New"
+                    }]
+                }]
+            }),
+        )];
+
+        let results = run_tools_parallel(
+            &agent,
+            &state.tool_ctx,
+            &blocks,
+            tool_batch_metadata(&state, ToolInvocationOrigin::Model),
+        )
+        .await;
+
+        assert_eq!(results.len(), 1);
+        assert!(!results[0].3.is_error);
+        assert_eq!(
+            std::fs::read_to_string(&plan_path).expect("plan should be readable"),
+            "# Requirements\nNew\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn malformed_plan_mode_edit_file_reports_input_shape_error() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let plan_path = temp.path().join(".mimir/plans/session-plan.md");
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool(cersei_tools::anchor_edit::EditFileTool)
+            .working_dir(temp.path())
+            .session_id("plan-session")
+            .auto_compact(false)
+            .build_sync()
+            .expect("agent should build");
+        agent.set_mode(crate::SessionMode::Plan);
+        agent.set_plan_file_artifact(cersei_tools::PlanFileArtifact::new(
+            plan_path,
+            Some("session-plan".into()),
+        ));
+        let state = tool_state(&agent);
+        let blocks = vec![(
+            "tool-1".to_string(),
+            cersei_tools::tool_names::EDIT_FILE.to_string(),
+            json!({ "files": ".mimir/plans/session-plan.md" }),
+        )];
+
+        let results = run_tools_parallel(
+            &agent,
+            &state.tool_ctx,
+            &blocks,
+            tool_batch_metadata(&state, ToolInvocationOrigin::Model),
+        )
+        .await;
+
+        let result = &results[0].3;
+        assert!(result.is_error);
+        assert!(result.content.contains("Invalid input"));
+        assert!(result.content.contains("invalid type: string"));
+        assert!(!result.content.contains("requires Write permission"));
+        assert!(matches!(
+            result.retry_policy,
+            ToolRetryPolicy::ContractRejected
+        ));
+    }
+
+    #[tokio::test]
+    async fn plan_mode_edit_file_blocks_project_source_paths() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let src = temp.path().join("src");
+        std::fs::create_dir(&src).expect("src dir should be created");
+        let source_path = src.join("lib.rs");
+        std::fs::write(&source_path, "fn main() {}\n").expect("source should be written");
+        let plan_path = temp.path().join(".mimir/plans/session-plan.md");
+
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool(cersei_tools::anchor_edit::EditFileTool)
+            .working_dir(temp.path())
+            .session_id("plan-session")
+            .auto_compact(false)
+            .build_sync()
+            .expect("agent should build");
+        agent.set_mode(crate::SessionMode::Plan);
+        agent.set_plan_file_artifact(cersei_tools::PlanFileArtifact::new(
+            plan_path,
+            Some("session-plan".into()),
+        ));
+        let state = tool_state(&agent);
+        let blocks = vec![(
+            "tool-1".to_string(),
+            cersei_tools::tool_names::EDIT_FILE.to_string(),
+            json!({
+                "files": [{
+                    "path": "src/lib.rs",
+                    "edits": [{
+                        "edit_type": "replace",
+                        "anchor": "Apple§fn main() {}",
+                        "end_anchor": "Apple§fn main() {}",
+                        "text": "fn changed() {}"
+                    }]
+                }]
+            }),
+        )];
+
+        let results = run_tools_parallel(
+            &agent,
+            &state.tool_ctx,
+            &blocks,
+            tool_batch_metadata(&state, ToolInvocationOrigin::Model),
+        )
+        .await;
+
+        let result = &results[0].3;
+        assert!(result.is_error);
+        assert!(result.content.contains("requires Write permission"));
+        assert_eq!(
+            std::fs::read_to_string(&source_path).expect("source should be readable"),
+            "fn main() {}\n"
+        );
+    }
+
+    #[tokio::test]
     async fn removed_edit_tool_names_are_rejected() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         let src = temp.path().join("src");

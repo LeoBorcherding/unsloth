@@ -5,12 +5,11 @@
 //! invoking `submit_plan`.
 
 use cersei_tools::permissions::PermissionRequest;
-use cersei_tools::{PermissionLevel, Tool, ToolContext};
+use cersei_tools::{Tool, ToolContext};
 
+use crate::plan_worker::PlanWorker;
+pub(crate) use crate::plan_worker::{PlanModeNudge, PlanModeStopAction};
 use crate::{Agent, SessionMode, ToolCallRecord};
-
-// Plan mode should not silently loop in prose when the model stops without a submit_plan call.
-pub(crate) const MAX_PLAN_SUBMIT_NUDGES: u32 = 2;
 
 /// Enforces the Mimir runtime plan-mode rules.
 #[derive(Debug, Default, Clone, Copy)]
@@ -25,21 +24,25 @@ impl PlanModeContract {
 
     /// Returns the built-in system instructions for plan mode.
     #[must_use]
-    pub const fn system_instructions(self) -> &'static str {
-        crate::contract::PLAN_MODE_CONTRACT
+    pub fn system_instructions(self) -> String {
+        PlanWorker::system_instructions(&crate::plan_worker::PlanPromptContext::default())
     }
 
     /// Returns whether `tool` should be visible for `mode`.
     #[must_use]
     pub fn tool_visible(self, mode: SessionMode, tool: &dyn Tool) -> bool {
-        if !tool.is_available() {
-            return false;
-        }
+        PlanWorker::tool_visible(mode, tool, false)
+    }
 
-        match mode {
-            SessionMode::Build => tool.use_scope().visible_in_build_mode(),
-            SessionMode::Plan => Self::plan_tool_visible(tool),
-        }
+    /// Returns whether `tool` should be visible with the given plan artifact state.
+    #[must_use]
+    pub fn tool_visible_with_plan_file(
+        self,
+        mode: SessionMode,
+        tool: &dyn Tool,
+        has_existing_plan: bool,
+    ) -> bool {
+        PlanWorker::tool_visible(mode, tool, has_existing_plan)
     }
 
     /// Returns the plan-mode denial reason for a model-origin tool request.
@@ -49,20 +52,7 @@ impl PlanModeContract {
         ctx: &ToolContext,
         request: &PermissionRequest,
     ) -> Option<String> {
-        if !ctx.tool_runtime.is_plan_mode(&ctx.session_id) {
-            return None;
-        }
-
-        match request.permission_level {
-            PermissionLevel::None | PermissionLevel::ReadOnly => None,
-            PermissionLevel::Write
-            | PermissionLevel::Execute
-            | PermissionLevel::Dangerous
-            | PermissionLevel::Forbidden => Some(format!(
-                "Tool '{}' requires {:?} permission while plan mode is active",
-                request.tool_name, request.permission_level
-            )),
-        }
+        PlanWorker::model_tool_denial(ctx, request)
     }
 
     /// Returns the next stop action required by the plan-mode contract.
@@ -71,18 +61,7 @@ impl PlanModeContract {
         agent: &Agent,
         tool_calls: &[ToolCallRecord],
     ) -> Option<PlanModeStopAction> {
-        if agent.mode() != SessionMode::Plan {
-            return None;
-        }
-        if !agent_has_submit_plan(agent) {
-            return None;
-        }
-
-        if has_successful_submit_plan(tool_calls) {
-            return Some(PlanModeStopAction::Break);
-        }
-
-        Some(PlanModeStopAction::Continue(PlanModeNudge::Submit))
+        PlanWorker::stop_action(agent, tool_calls)
     }
 
     /// Returns the action required after a model-origin tool batch.
@@ -91,63 +70,8 @@ impl PlanModeContract {
         agent: &Agent,
         tool_calls: &[ToolCallRecord],
     ) -> Option<PlanModeStopAction> {
-        if agent.mode() != SessionMode::Plan {
-            return None;
-        }
-        if !agent_has_submit_plan(agent) {
-            return None;
-        }
-
-        if has_successful_submit_plan(tool_calls) {
-            return Some(PlanModeStopAction::Break);
-        }
-
-        None
+        PlanWorker::after_tool_use_action(agent, tool_calls)
     }
-
-    fn plan_tool_visible(tool: &dyn Tool) -> bool {
-        tool.use_scope().visible_in_plan_mode()
-            && matches!(
-                tool.permission_level(),
-                PermissionLevel::None | PermissionLevel::ReadOnly
-            )
-    }
-}
-
-/// A retry nudge required by the plan-mode contract.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PlanModeNudge {
-    Submit,
-}
-
-impl PlanModeNudge {
-    /// Returns the status text for this nudge.
-    #[must_use]
-    pub(crate) const fn status(self) -> &'static str {
-        match self {
-            Self::Submit => "Plan Mode: nudging submit_plan",
-        }
-    }
-}
-
-/// The next stop decision for plan mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PlanModeStopAction {
-    Break,
-    Continue(PlanModeNudge),
-}
-
-fn has_successful_submit_plan(tool_calls: &[ToolCallRecord]) -> bool {
-    tool_calls.iter().any(|tool_call| {
-        tool_call.name == cersei_tools::tool_names::SUBMIT_PLAN && !tool_call.is_error
-    })
-}
-
-fn agent_has_submit_plan(agent: &Agent) -> bool {
-    agent
-        .tools
-        .iter()
-        .any(|tool| tool.name() == cersei_tools::tool_names::SUBMIT_PLAN)
 }
 
 #[cfg(test)]
@@ -158,7 +82,7 @@ mod tests {
     use async_trait::async_trait;
     use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
     use cersei_tools::permissions::{AllowAll, PermissionGrantStore, PermissionTarget};
-    use cersei_tools::{Extensions, ToolCategory, ToolResult};
+    use cersei_tools::{Extensions, PermissionLevel, ToolCategory, ToolResult};
     use serde_json::json;
     use std::sync::Arc;
     use std::time::Duration;
@@ -385,6 +309,10 @@ mod tests {
         assert!(!contract.tool_visible(SessionMode::Plan, &TestDefaultOnlyTool));
         assert!(!contract.tool_visible(SessionMode::Plan, &bash));
         assert!(!contract.tool_visible(SessionMode::Plan, &TestWriteTool));
+
+        let edit = cersei_tools::anchor_edit::EditFileTool;
+        assert!(!contract.tool_visible(SessionMode::Plan, &edit));
+        assert!(contract.tool_visible_with_plan_file(SessionMode::Plan, &edit, true));
     }
 
     #[test]
@@ -444,27 +372,21 @@ mod tests {
         let tool_calls = vec![tool_call(cersei_tools::tool_names::OPEN, false)];
 
         let action = PlanModeContract::stop_action(&agent, &tool_calls);
-        assert_eq!(
-            action,
-            Some(PlanModeStopAction::Continue(PlanModeNudge::Submit))
-        );
+        assert_eq!(action, Some(PlanModeStopAction::Continue));
 
         let action = PlanModeContract::stop_action(&agent, &tool_calls);
-        assert_eq!(
-            action,
-            Some(PlanModeStopAction::Continue(PlanModeNudge::Submit))
-        );
+        assert_eq!(action, Some(PlanModeStopAction::Continue));
     }
 
     #[test]
-    fn plan_contract_does_not_nudge_after_tool_activity() {
+    fn plan_contract_continues_after_tool_activity() {
         let agent = plan_agent();
         let tool_calls = (0..30)
             .map(|_| tool_call(cersei_tools::tool_names::OPEN, false))
             .collect::<Vec<_>>();
 
         let action = PlanModeContract::after_tool_use_action(&agent, &tool_calls);
-        assert_eq!(action, None);
+        assert_eq!(action, Some(PlanModeStopAction::Continue));
     }
 
     #[test]

@@ -8,6 +8,7 @@ use async_trait::async_trait;
 use cersei_types::{PlanDeliveryStage, PlanProposal, PlanTab};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::path::Path;
 
 /// Model-facing `submit_plan` input.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -134,11 +135,10 @@ already-existing files, constants, functions, routes, or dependencies."
     }
 
     async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
-        let plan = match serde_json::from_value::<SubmitPlanInput>(input) {
-            Ok(input) => normalize_plan(input.into()),
+        let plan = match plan_from_submit_input(input, ctx) {
+            Ok(plan) => plan,
             Err(error) => {
-                return ToolResult::error(format!("Invalid submit_plan input: {error}"))
-                    .with_metadata(error_details(&error.to_string()));
+                return ToolResult::error(error.clone()).with_metadata(error_details(&error));
             }
         };
 
@@ -187,12 +187,72 @@ fn normalize_plan(plan: PlanProposal) -> PlanProposal {
     plan.normalized()
 }
 
+fn plan_from_submit_input(
+    input: Value,
+    ctx: &ToolContext,
+) -> std::result::Result<PlanProposal, String> {
+    if empty_submit_input(&input)
+        && let Some(artifact) = ctx.tool_runtime.plan_file(&ctx.session_id)
+    {
+        let markdown = std::fs::read_to_string(artifact.path()).map_err(|error| {
+            format!(
+                "Could not read saved plan file '{}': {error}",
+                artifact.path().display()
+            )
+        })?;
+        let fallback_name = artifact
+            .name()
+            .map_or_else(|| plan_name_from_path(artifact.path()), ToString::to_string);
+        return proposal_from_markdown(&markdown, &fallback_name)
+            .ok_or_else(|| "Saved plan file is not complete enough to submit".to_string());
+    }
+
+    serde_json::from_value::<SubmitPlanInput>(input)
+        .map(|input| normalize_plan(input.into()))
+        .map_err(|error| format!("Invalid submit_plan input: {error}"))
+}
+
+fn empty_submit_input(input: &Value) -> bool {
+    input.is_null() || input.as_object().is_some_and(serde_json::Map::is_empty)
+}
+
 /// Extracts a reviewable submitted plan from tool result metadata.
 #[must_use]
 pub fn proposal_from_details(details: &Value) -> Option<PlanProposal> {
     let plan = serde_json::from_value::<PlanProposal>(details.get("plan")?.clone())
         .ok()?
         .normalized();
+    plan.is_reviewable().then_some(plan)
+}
+
+/// Extracts a reviewable submitted plan from a saved plan Markdown artifact.
+#[must_use]
+pub fn proposal_from_markdown(markdown: &str, fallback_name: &str) -> Option<PlanProposal> {
+    let body = strip_frontmatter(markdown);
+    let sections = parse_top_level_sections(body);
+    if sections.is_empty() {
+        return None;
+    }
+
+    let mut tabs = Vec::new();
+    let mut delivery_steps = Vec::new();
+    for section in sections {
+        if is_delivery_plan_tab(&section.title) {
+            delivery_steps = parse_delivery_stages(&section.body);
+        } else {
+            tabs.push(PlanTab {
+                title: section.title,
+                body: section.body,
+            });
+        }
+    }
+
+    let plan = PlanProposal {
+        name: kebab_name_or_fallback(fallback_name),
+        tabs,
+        delivery_steps,
+    }
+    .normalized();
     plan.is_reviewable().then_some(plan)
 }
 
@@ -251,6 +311,156 @@ fn is_delivery_plan_tab(title: &str) -> bool {
         normalized.as_str(),
         "delivery plan" | "delivery steps" | "implementation plan"
     )
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MarkdownSection {
+    title: String,
+    body: String,
+}
+
+fn strip_frontmatter(markdown: &str) -> &str {
+    let trimmed = markdown.trim_start_matches(['\u{feff}', '\n', '\r']);
+    if !trimmed.starts_with("---") {
+        return markdown;
+    }
+    let rest = &trimmed[3..];
+    let Some(end) = rest.find("\n---") else {
+        return markdown;
+    };
+    let after_marker = &rest[end + 4..];
+    after_marker.trim_start_matches(['\n', '\r'])
+}
+
+fn parse_top_level_sections(markdown: &str) -> Vec<MarkdownSection> {
+    let mut sections = Vec::new();
+    let mut current_title: Option<String> = None;
+    let mut current_body = Vec::new();
+
+    for line in markdown.lines() {
+        if let Some(title) = line.strip_prefix("# ").map(str::trim) {
+            if let Some(previous_title) = current_title.replace(title.to_string()) {
+                push_markdown_section(&mut sections, &previous_title, &current_body);
+                current_body.clear();
+            }
+        } else if current_title.is_some() {
+            current_body.push(line.to_string());
+        }
+    }
+
+    if let Some(title) = current_title {
+        push_markdown_section(&mut sections, &title, &current_body);
+    }
+
+    sections
+}
+
+fn push_markdown_section(sections: &mut Vec<MarkdownSection>, title: &str, body_lines: &[String]) {
+    let title = title.trim();
+    let body = body_lines.join("\n").trim().to_string();
+    if has_reviewable_text(title) || has_reviewable_text(&body) {
+        sections.push(MarkdownSection {
+            title: title.to_string(),
+            body,
+        });
+    }
+}
+
+fn parse_delivery_stages(body: &str) -> Vec<PlanDeliveryStage> {
+    let mut stages = Vec::new();
+    let mut current_title: Option<String> = None;
+    let mut current_body = Vec::new();
+
+    for line in body.lines() {
+        if let Some(title) = delivery_stage_title(line) {
+            if let Some(previous_title) = current_title.replace(title) {
+                push_delivery_stage(&mut stages, previous_title, &current_body);
+                current_body.clear();
+            }
+        } else if current_title.is_some() {
+            current_body.push(line.to_string());
+        }
+    }
+
+    if let Some(title) = current_title {
+        push_delivery_stage(&mut stages, title, &current_body);
+    }
+
+    stages
+}
+
+fn delivery_stage_title(line: &str) -> Option<String> {
+    let line = line.trim();
+    if line.is_empty() {
+        return None;
+    }
+
+    if let Some(heading) = line
+        .strip_prefix("### ")
+        .or_else(|| line.strip_prefix("## "))
+    {
+        let heading = heading.trim();
+        if let Some((prefix, title)) = heading.split_once(':')
+            && prefix.trim().to_ascii_lowercase().starts_with("stage")
+        {
+            let title = title.trim();
+            return has_reviewable_text(title).then(|| title.to_string());
+        }
+        return has_reviewable_text(heading).then(|| heading.to_string());
+    }
+
+    ordered_list_title(line)
+}
+
+fn ordered_list_title(line: &str) -> Option<String> {
+    let mut digit_end = 0usize;
+    for (index, ch) in line.char_indices() {
+        if ch.is_ascii_digit() {
+            digit_end = index + ch.len_utf8();
+            continue;
+        }
+        break;
+    }
+    if digit_end == 0 {
+        return None;
+    }
+    let rest = line[digit_end..].trim_start();
+    let rest = rest.strip_prefix('.').or_else(|| rest.strip_prefix(')'))?;
+    let title = rest.trim();
+    has_reviewable_text(title).then(|| title.to_string())
+}
+
+fn push_delivery_stage(stages: &mut Vec<PlanDeliveryStage>, title: String, body_lines: &[String]) {
+    let body = body_lines.join("\n").trim().to_string();
+    stages.push(PlanDeliveryStage { title, body });
+}
+
+fn plan_name_from_path(path: &Path) -> String {
+    path.file_stem()
+        .and_then(|stem| stem.to_str())
+        .map_or_else(|| "saved-plan".to_string(), kebab_name_or_fallback)
+}
+
+fn kebab_name_or_fallback(value: &str) -> String {
+    let mut out = String::new();
+    let mut previous_dash = false;
+    for ch in value.trim().chars().flat_map(char::to_lowercase) {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch);
+            previous_dash = false;
+        } else if !previous_dash && !out.is_empty() {
+            out.push('-');
+            previous_dash = true;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    if out.chars().any(|ch| ch.is_ascii_lowercase()) {
+        out
+    } else {
+        "saved-plan".to_string()
+    }
 }
 
 fn plan_details(plan: &PlanProposal) -> Value {
@@ -353,6 +563,57 @@ mod tests {
         );
         assert!(metadata["plan"].get("delivery_plan").is_none());
         assert_eq!(metadata["proposal_tabs"], 3);
+        assert_eq!(metadata["delivery_stages"], 2);
+    }
+
+    #[tokio::test]
+    async fn empty_submit_plan_reads_existing_plan_artifact() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let plan_path = temp.path().join(".mimir/plans/plan-session-refine-plan.md");
+        std::fs::create_dir_all(plan_path.parent().expect("plan path should have parent"))
+            .expect("plan dir should be created");
+        std::fs::write(
+            &plan_path,
+            r"---
+sessionId: plan-session
+---
+# Requirements
+
+Ship artifact-backed refinement.
+
+# Technical Design
+
+Edit `.mimir/plans/plan-session-refine-plan.md` and finalize from disk.
+
+# Delivery Plan
+
+1. Wire artifact state
+The runtime exposes the saved plan path.
+
+2. Verify finalization
+The submit_plan tool reads the edited artifact.
+",
+        )
+        .expect("plan artifact should be written");
+        let tool = SubmitPlanTool;
+        let ctx = crate::test_support::tool_context_with_session(temp.path(), "plan-session");
+        ctx.tool_runtime.set_plan_file(
+            &ctx.session_id,
+            crate::PlanFileArtifact::new(plan_path, Some("refine-plan".into())),
+        );
+
+        let result = tool.execute(serde_json::json!({}), &ctx).await;
+
+        assert!(!result.is_error, "{}", result.content);
+        let metadata = result
+            .metadata
+            .expect("submit plan should include metadata");
+        assert_eq!(metadata["plan"]["name"], "refine-plan");
+        assert_eq!(metadata["plan"]["tabs"][0]["title"], "Requirements");
+        assert_eq!(
+            metadata["plan"]["delivery_steps"][0]["title"],
+            "Wire artifact state"
+        );
         assert_eq!(metadata["delivery_stages"], 2);
     }
 

@@ -33,7 +33,7 @@ const MOUSE_SCROLL_ROWS: u16 = 6;
 const CURSOR_BLINK_TICKS: u8 = 15;
 const GIT_BRANCH_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 const QUIT_CONFIRM_STATUS: &str = "Press Ctrl-C again to quit";
-const PLAN_FORMAT_STATUS: &str = "Plan needs SubmitPlan";
+const PLAN_FORMAT_STATUS: &str = "Plan needs submit_plan";
 
 #[derive(Debug)]
 pub struct App {

@@ -53,14 +53,37 @@ impl PlanStore {
     ) -> color_eyre::Result<PlanDocument> {
         let plan_slug = slug_for_prompt(&plan.name);
         let scoped_slug = submitted_plan_slug(session_id, &plan_slug);
+        let path = self.path_for_slug(&scoped_slug);
+        self.save_submitted_at(session_id, scoped_slug, path, plan)
+    }
+
+    pub fn save_submitted_document(
+        &self,
+        document: &PlanDocument,
+        plan: &PlanProposal,
+    ) -> color_eyre::Result<PlanDocument> {
+        self.save_submitted_at(
+            &document.session_id,
+            document.slug.clone(),
+            document.path.clone(),
+            plan,
+        )
+    }
+
+    fn save_submitted_at(
+        &self,
+        session_id: &str,
+        slug: String,
+        path: PathBuf,
+        plan: &PlanProposal,
+    ) -> color_eyre::Result<PlanDocument> {
         std::fs::create_dir_all(&self.root)?;
         let markdown = normalize_markdown(session_id, &submitted_plan_markdown(plan));
-        let path = self.path_for_slug(&scoped_slug);
         std::fs::write(&path, &markdown)?;
         let modified_at = file_modified_at(&path);
         Ok(PlanDocument::from_proposal(
             session_id.to_string(),
-            scoped_slug,
+            slug,
             path,
             modified_at,
             markdown,

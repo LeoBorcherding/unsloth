@@ -102,6 +102,7 @@ struct StreamingRunState {
 
 impl StreamingRunState {
     fn new(agent: &Agent, input: &RunInput, tool_cancel: CancellationToken) -> Self {
+        configure_plan_artifact_for_run(agent, input);
         let mut guidance = GuidanceQueue::new();
         if let Some(plan_intent) = input.plan_intent() {
             guidance.push_plan_intent(plan_intent);
@@ -127,6 +128,25 @@ impl StreamingRunState {
             .model
             .max_turns
             .is_some_and(|max_turns| self.turn >= max_turns)
+    }
+}
+
+fn configure_plan_artifact_for_run(agent: &Agent, input: &RunInput) {
+    let session_id = agent.session_id();
+    let Some(plan_intent) = input.plan_intent() else {
+        return;
+    };
+
+    if let Some(path) = plan_intent.plan_artifact_path() {
+        agent.runtime.tool_runtime.set_plan_file(
+            session_id,
+            cersei_tools::PlanFileArtifact::new(
+                path.to_path_buf(),
+                plan_intent.plan_name().map(ToString::to_string),
+            ),
+        );
+    } else {
+        agent.runtime.tool_runtime.clear_plan_file(session_id);
     }
 }
 

@@ -83,7 +83,9 @@ async fn run_single_tool(agent: &Agent, request: ToolRunRequest) -> ToolExecutio
         );
     };
 
-    if let Some(reason) = tool_policy::availability_denial(agent.mode(), tool, request.origin) {
+    if let Some(reason) =
+        tool_policy::availability_denial(agent.mode(), tool, request.origin, &request.tool_ctx)
+    {
         return finish_tool_execution(
             request,
             executed_input,
@@ -97,6 +99,20 @@ async fn run_single_tool(agent: &Agent, request: ToolRunRequest) -> ToolExecutio
             request,
             executed_input,
             ToolResult::error("Tool execution cancelled"),
+            start,
+        );
+    }
+
+    if let Some(error) = tool_policy::model_plan_mode_input_error(
+        request.origin,
+        &request.tool_ctx,
+        &request.tool_name,
+        &request.tool_input,
+    ) {
+        return finish_tool_execution(
+            request,
+            executed_input,
+            ToolResult::error(error).with_retry_policy(ToolRetryPolicy::ContractRejected),
             start,
         );
     }

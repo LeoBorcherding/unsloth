@@ -321,6 +321,8 @@ pub struct PlanModeNudgeEvent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlanModeNudgeKind {
     SubmitPlan,
+    PartialRefresh,
+    FullRefresh,
 }
 
 impl PlanModeNudgeKind {
@@ -328,6 +330,8 @@ impl PlanModeNudgeKind {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::SubmitPlan => "submit_plan",
+            Self::PartialRefresh => "partial_refresh",
+            Self::FullRefresh => "full_refresh",
         }
     }
 }

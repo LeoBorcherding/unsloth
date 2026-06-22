@@ -47,7 +47,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub use tool_presentation::{
@@ -1041,6 +1041,40 @@ pub struct BackgroundProcess {
 struct PlanningRuntimeState {
     status_updates: Arc<dashmap::DashMap<String, status_update::StatusSnapshot>>,
     plan_modes: Arc<dashmap::DashMap<String, bool>>,
+    plan_files: Arc<dashmap::DashMap<String, PlanFileArtifact>>,
+}
+
+/// The saved plan artifact currently owned by a planning session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanFileArtifact {
+    path: PathBuf,
+    name: Option<String>,
+}
+
+impl PlanFileArtifact {
+    /// Creates a saved plan artifact reference.
+    #[must_use]
+    pub fn new(path: impl Into<PathBuf>, name: Option<String>) -> Self {
+        Self {
+            path: path.into(),
+            name: name.and_then(|name| {
+                let name = name.trim().to_string();
+                (!name.is_empty()).then_some(name)
+            }),
+        }
+    }
+
+    /// Returns the artifact path.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Returns the display/fallback plan name, when known.
+    #[must_use]
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
 }
 
 struct AskUserPending {
@@ -1127,6 +1161,27 @@ impl ToolRuntimeState {
     /// Clears the status snapshot for a session.
     pub fn clear_status_update(&self, session_id: &str) {
         self.planning.status_updates.remove(session_id);
+    }
+
+    /// Records the saved plan file for a planning session.
+    pub fn set_plan_file(&self, session_id: &str, artifact: PlanFileArtifact) {
+        self.planning
+            .plan_files
+            .insert(session_id.to_string(), artifact);
+    }
+
+    /// Returns the saved plan file for a planning session.
+    #[must_use]
+    pub fn plan_file(&self, session_id: &str) -> Option<PlanFileArtifact> {
+        self.planning
+            .plan_files
+            .get(session_id)
+            .map(|artifact| artifact.clone())
+    }
+
+    /// Clears the saved plan file for a planning session.
+    pub fn clear_plan_file(&self, session_id: &str) {
+        self.planning.plan_files.remove(session_id);
     }
 
     /// Replaces the current file viewport for a session.

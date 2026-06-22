@@ -14,6 +14,7 @@ pub mod effort;
 pub mod events;
 mod output;
 pub mod plan_mode;
+pub mod plan_worker;
 pub mod reporters;
 mod run_input;
 mod runner;
@@ -151,6 +152,24 @@ impl Agent {
             .get_status_update(self.session_id())
             .map(|snapshot| snapshot.items)
             .unwrap_or_default()
+    }
+
+    /// Record the saved plan artifact currently owned by this session.
+    pub fn set_plan_file_artifact(&self, artifact: cersei_tools::PlanFileArtifact) {
+        self.runtime
+            .tool_runtime
+            .set_plan_file(self.session_id(), artifact);
+    }
+
+    /// Return the saved plan artifact currently owned by this session.
+    #[must_use]
+    pub fn plan_file_artifact(&self) -> Option<cersei_tools::PlanFileArtifact> {
+        self.runtime.tool_runtime.plan_file(self.session_id())
+    }
+
+    /// Clear the saved plan artifact currently owned by this session.
+    pub fn clear_plan_file_artifact(&self) {
+        self.runtime.tool_runtime.clear_plan_file(self.session_id());
     }
 
     /// Restore `update_status` state from persisted session messages.

@@ -44,10 +44,12 @@ pub(super) fn availability_denial(
     mode: SessionMode,
     tool: &dyn Tool,
     origin: ToolInvocationOrigin,
+    ctx: &ToolContext,
 ) -> Option<String> {
     match origin {
         ToolInvocationOrigin::Model => {
-            if PlanModeContract::new().tool_visible(mode, tool) {
+            let has_existing_plan = ctx.tool_runtime.plan_file(&ctx.session_id).is_some();
+            if PlanModeContract::new().tool_visible_with_plan_file(mode, tool, has_existing_plan) {
                 None
             } else if !tool.is_available() {
                 Some(format!("Tool '{}' is unavailable", tool.name()))
@@ -94,6 +96,23 @@ pub(super) fn model_plan_mode_denial(
         return None;
     }
     plan_mode_denial(ctx, request)
+}
+
+pub(super) fn model_plan_mode_input_error(
+    origin: ToolInvocationOrigin,
+    ctx: &ToolContext,
+    tool_name: &str,
+    tool_input: &serde_json::Value,
+) -> Option<String> {
+    if origin != ToolInvocationOrigin::Model
+        || !ctx.tool_runtime.is_plan_mode(&ctx.session_id)
+        || tool_name != cersei_tools::tool_names::EDIT_FILE
+        || ctx.tool_runtime.plan_file(&ctx.session_id).is_none()
+    {
+        return None;
+    }
+
+    cersei_tools::anchor_edit::input_error(tool_input)
 }
 
 pub(super) async fn permission_decision(
@@ -249,13 +268,65 @@ mod tests {
         let bash = cersei_tools::bash::BashTool;
 
         assert!(
-            availability_denial(crate::SessionMode::Plan, &bash, ToolInvocationOrigin::Model)
-                .is_some()
+            availability_denial(
+                crate::SessionMode::Plan,
+                &bash,
+                ToolInvocationOrigin::Model,
+                &ctx
+            )
+            .is_some()
         );
         assert!(
-            availability_denial(crate::SessionMode::Plan, &bash, ToolInvocationOrigin::User)
-                .is_none()
+            availability_denial(
+                crate::SessionMode::Plan,
+                &bash,
+                ToolInvocationOrigin::User,
+                &ctx
+            )
+            .is_none()
         );
         assert!(plan_mode_denial(&ctx, &bash_request(&ctx, "test", "cargo test")).is_some());
+    }
+
+    #[test]
+    fn plan_mode_allows_edit_file_only_for_current_plan_file() {
+        let ctx = plan_mode_ctx();
+        let plan_path = ctx.working_dir.join(".mimir/plans/session-plan.md");
+        ctx.tool_runtime.set_plan_file(
+            &ctx.session_id,
+            cersei_tools::PlanFileArtifact::new(plan_path.clone(), Some("session-plan".into())),
+        );
+        let edit = cersei_tools::anchor_edit::EditFileTool;
+
+        assert!(
+            availability_denial(
+                crate::SessionMode::Plan,
+                &edit,
+                ToolInvocationOrigin::Model,
+                &ctx
+            )
+            .is_none()
+        );
+
+        let allowed =
+            permission_request_for(cersei_tools::tool_names::EDIT_FILE, PermissionLevel::Write)
+                .with_normalized_targets();
+        let mut allowed = allowed;
+        allowed.targets = vec![PermissionTarget::path_in_workdir(
+            plan_path.display().to_string(),
+            cersei_tools::permissions::PathAccess::Write,
+            &ctx.working_dir,
+        )];
+        allowed.normalize_targets();
+        assert!(plan_mode_denial(&ctx, &allowed).is_none());
+
+        let mut denied = allowed;
+        denied.targets = vec![PermissionTarget::path_in_workdir(
+            "src/lib.rs",
+            cersei_tools::permissions::PathAccess::Write,
+            &ctx.working_dir,
+        )];
+        denied.normalize_targets();
+        assert!(plan_mode_denial(&ctx, &denied).is_some());
     }
 }

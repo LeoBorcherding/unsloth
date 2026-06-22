@@ -37,6 +37,8 @@ impl GuidanceQueue {
     pub(super) fn push_plan_nudge(&mut self, nudge: PlanModeNudge) {
         match nudge {
             PlanModeNudge::Submit => self.push(ContractNudge::MissingPlanSubmission),
+            PlanModeNudge::PartialRefresh => self.push(ContractNudge::PlanPartialRefresh),
+            PlanModeNudge::FullRefresh => self.push(ContractNudge::PlanFullRefresh),
         }
     }
 

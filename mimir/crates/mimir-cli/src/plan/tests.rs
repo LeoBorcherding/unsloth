@@ -302,6 +302,60 @@ fn save_submitted_writes_session_scoped_plan_file() {
 }
 
 #[test]
+fn save_submitted_document_preserves_existing_artifact_path() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let store = PlanStore::for_cwd(tempdir.path());
+    let original = store
+        .save_submitted(
+            "session-a",
+            &PlanProposal {
+                name: "original-plan".to_string(),
+                tabs: vec![PlanTab {
+                    title: "Requirements".to_string(),
+                    body: "Original requirements.".to_string(),
+                }],
+                delivery_steps: vec![
+                    PlanDeliveryStage {
+                        title: "First".to_string(),
+                        body: "Do the first slice.".to_string(),
+                    },
+                    PlanDeliveryStage {
+                        title: "Second".to_string(),
+                        body: "Do the second slice.".to_string(),
+                    },
+                ],
+            },
+        )
+        .expect("original plan should save");
+    let refined = PlanProposal {
+        name: "renamed-plan".to_string(),
+        tabs: vec![PlanTab {
+            title: "Requirements".to_string(),
+            body: "Refined requirements.".to_string(),
+        }],
+        delivery_steps: vec![
+            PlanDeliveryStage {
+                title: "Patch".to_string(),
+                body: "Apply the refined patch.".to_string(),
+            },
+            PlanDeliveryStage {
+                title: "Verify".to_string(),
+                body: "Run focused checks.".to_string(),
+            },
+        ],
+    };
+
+    let updated = store
+        .save_submitted_document(&original, &refined)
+        .expect("refined plan should save in place");
+
+    assert_eq!(updated.path, original.path);
+    assert_eq!(updated.slug, original.slug);
+    assert!(updated.markdown.contains("Refined requirements."));
+    assert!(!updated.path.ends_with("session-a-renamed-plan.md"));
+}
+
+#[test]
 fn latest_for_session_restores_newest_matching_frontmatter_plan() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let store = PlanStore::for_cwd(tempdir.path());

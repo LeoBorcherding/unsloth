@@ -13,6 +13,7 @@ use crate::{
     },
     events::{AgentControl, SessionEvent},
     plan_mode::PlanModeContract,
+    plan_worker::{PlanPromptContext, PlanWorker},
 };
 
 use super::context_events::emit_agent_event;
@@ -55,14 +56,20 @@ pub(super) fn build_completion_request_with_nudges(
     }
 
     let mode = agent.mode();
+    let session_id = agent
+        .conversation
+        .session_id
+        .as_deref()
+        .expect("agent session id is assigned during build");
+    let has_existing_plan = agent.runtime.tool_runtime.plan_file(session_id).is_some();
     let visible_tools = agent
         .tools
         .iter()
-        .filter(|tool| model_visible_tool(mode, tool.as_ref()))
+        .filter(|tool| model_visible_tool(mode, tool.as_ref(), has_existing_plan))
         .collect::<Vec<_>>();
     let tool_contracts = visible_tools
         .iter()
-        .map(|tool| tool.contract())
+        .map(|tool| PlanWorker::tool_contract(tool.contract(), has_existing_plan))
         .collect::<Vec<_>>();
     let contract = render_agent_contract(&contract_options_for_turn(agent, nudges), tool_contracts);
     let message_count = messages.len();
@@ -83,8 +90,12 @@ pub(super) fn build_completion_request_with_nudges(
     }
 }
 
-fn model_visible_tool(mode: crate::SessionMode, tool: &dyn cersei_tools::Tool) -> bool {
-    PlanModeContract::new().tool_visible(mode, tool)
+fn model_visible_tool(
+    mode: crate::SessionMode,
+    tool: &dyn cersei_tools::Tool,
+    has_existing_plan: bool,
+) -> bool {
+    PlanModeContract::new().tool_visible_with_plan_file(mode, tool, has_existing_plan)
 }
 
 pub(super) async fn open_stream_with_retry(
@@ -200,9 +211,20 @@ fn contract_options_for_turn(agent: &Agent, nudges: Vec<ContractNudge>) -> Agent
         working_directory: Some(agent.runtime.working_dir.display().to_string()),
         subordinate_guidelines: subordinate_guidelines(agent),
         status_update: status_update(agent, session_id),
+        plan_context: plan_prompt_context(agent, session_id),
         nudges,
         has_auto_compact: agent.runtime.auto_compact,
         ..Default::default()
+    }
+}
+
+fn plan_prompt_context(agent: &Agent, session_id: &str) -> PlanPromptContext {
+    PlanPromptContext {
+        existing_plan_path: agent
+            .runtime
+            .tool_runtime
+            .plan_file(session_id)
+            .map(|artifact| artifact.path().display().to_string()),
     }
 }
 
@@ -436,6 +458,17 @@ mod tests {
             .expect("planning agent should build")
     }
 
+    fn coding_planning_agent() -> Agent {
+        let mut tools = cersei_tools::coding();
+        tools.extend(cersei_tools::planning());
+        Agent::builder()
+            .provider(NoopProvider)
+            .tools(tools)
+            .auto_compact(false)
+            .build_sync()
+            .expect("coding planning agent should build")
+    }
+
     fn request_for(agent: &Agent) -> CompletionRequest {
         let mut guidance = GuidanceQueue::new();
         build_completion_request(agent, 0, Vec::new(), &mut guidance).request
@@ -483,6 +516,72 @@ mod tests {
         assert!(system.contains("Planning only"));
         assert!(system.contains("call submit_plan"));
         assert!(system.contains("delivery_plan is required"));
+    }
+
+    #[test]
+    fn existing_plan_request_uses_artifact_prompt_and_empty_submit_schema() {
+        let agent = planning_agent();
+        agent.set_mode(crate::SessionMode::Plan);
+        agent.runtime.tool_runtime.set_plan_file(
+            agent.session_id(),
+            cersei_tools::PlanFileArtifact::new(
+                "/repo/.mimir/plans/session-plan.md",
+                Some("session-plan".into()),
+            ),
+        );
+
+        let request = request_for(&agent);
+        let system = request
+            .system
+            .as_deref()
+            .expect("plan mode should add system instructions");
+        let submit_plan = request
+            .tools
+            .iter()
+            .find(|tool| tool.name == cersei_tools::tool_names::SUBMIT_PLAN)
+            .expect("submit_plan should be visible");
+
+        assert!(system.contains("## Existing Plan"));
+        assert!(system.contains("/repo/.mimir/plans/session-plan.md"));
+        assert!(system.contains("call submit_plan with no arguments"));
+        assert_eq!(
+            submit_plan.input_schema["properties"]
+                .as_object()
+                .expect("submit_plan schema should have properties")
+                .len(),
+            0
+        );
+        assert!(
+            submit_plan
+                .description
+                .contains("Finalize the edited saved plan")
+        );
+    }
+
+    #[test]
+    fn existing_plan_request_exposes_edit_file_for_plan_artifact() {
+        let agent = coding_planning_agent();
+        agent.set_mode(crate::SessionMode::Plan);
+
+        let request_without_plan = request_for(&agent);
+        assert!(!has_tool(
+            &request_without_plan,
+            cersei_tools::tool_names::EDIT_FILE
+        ));
+
+        agent.runtime.tool_runtime.set_plan_file(
+            agent.session_id(),
+            cersei_tools::PlanFileArtifact::new(
+                "/repo/.mimir/plans/session-plan.md",
+                Some("session-plan".into()),
+            ),
+        );
+        let request_with_plan = request_for(&agent);
+
+        assert!(has_tool(
+            &request_with_plan,
+            cersei_tools::tool_names::EDIT_FILE
+        ));
     }
 
     #[test]

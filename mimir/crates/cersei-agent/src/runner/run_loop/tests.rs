@@ -1365,7 +1365,7 @@ async fn plan_mode_model_stop_emits_typed_submit_plan_nudge() {
             SessionEvent::Plan(PlanEvent::ModeNudged(nudge))
                 if nudge.kind == crate::events::PlanModeNudgeKind::SubmitPlan
                     && nudge.count == 1
-                    && nudge.max == crate::plan_mode::MAX_PLAN_SUBMIT_NUDGES
+                    && nudge.max == crate::plan_worker::PLAN_NUDGE_HARD_CAP
         )
     }));
 }

@@ -87,6 +87,7 @@ impl App {
         let agent = self.build_agent_for_connection(&connection).await?;
         self.session.attach_agent(Arc::new(agent));
         self.sync_agent_mode();
+        self.sync_runtime_plan_artifact();
         self.connected_provider = Some(connection);
         self.connected_model_supports_thinking = supports_thinking;
         Ok(())
@@ -147,6 +148,7 @@ impl App {
         session: SessionListItem,
     ) -> color_eyre::Result<()> {
         self.session.cancel();
+        self.session.clear_plan_artifact();
         self.session_config.id = session.id;
         let transcript = load_transcript(&self.session_config).await?;
         let messages = self.state.replace_history_transcript(&transcript)?;
@@ -161,6 +163,7 @@ impl App {
             agent.restore_status_state(&messages);
             self.session.attach_agent(Arc::new(agent));
             self.sync_agent_mode();
+            self.sync_runtime_plan_artifact();
             "Session resumed"
         } else {
             "Session selected · connect a model"

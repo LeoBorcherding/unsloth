@@ -1,6 +1,6 @@
 // Mimir adapted part of the plan handoff text under Apache-2.0. See crates/mimir-cli/NOTICE.
 
-use std::{fmt, path::PathBuf, str::FromStr};
+use std::{fmt, fmt::Write as _, path::PathBuf, str::FromStr};
 
 /// Input for one agent run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,7 +52,11 @@ pub enum AcceptedPlanContext {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlanRunIntent {
     /// Revise the current saved plan using the visible user feedback.
-    Refine { current_plan_markdown: String },
+    Refine {
+        current_plan_markdown: String,
+        plan_artifact_path: Option<PathBuf>,
+        plan_name: Option<String>,
+    },
     /// Implement the accepted plan.
     Implement {
         plan_markdown: String,
@@ -72,7 +76,8 @@ const FRESH_SESSION_ACCEPTED_PLAN_PREFIX: &str = concat!(
 const PLAN_REFINEMENT_PREFIX: &str = concat!(
     "[system] The visible user turn is feedback on the current saved plan. ",
     "Revise the plan in place: preserve valid decisions, apply the feedback, ",
-    "and call submit_plan with one complete replacement plan."
+    "edit the current plan file when one is provided, then call submit_plan. ",
+    "If no plan file is provided, call submit_plan with one complete replacement plan."
 );
 
 impl RunInput {
@@ -254,6 +259,42 @@ impl PlanRunIntent {
     pub fn refinement(current_plan_markdown: impl Into<String>) -> Self {
         Self::Refine {
             current_plan_markdown: current_plan_markdown.into(),
+            plan_artifact_path: None,
+            plan_name: None,
+        }
+    }
+
+    /// Creates intent for refining the current saved plan artifact.
+    #[must_use]
+    pub fn refinement_artifact(
+        current_plan_markdown: impl Into<String>,
+        plan_artifact_path: impl Into<PathBuf>,
+        plan_name: Option<String>,
+    ) -> Self {
+        Self::Refine {
+            current_plan_markdown: current_plan_markdown.into(),
+            plan_artifact_path: Some(plan_artifact_path.into()),
+            plan_name,
+        }
+    }
+
+    /// Returns the saved plan artifact path for refinement, when present.
+    #[must_use]
+    pub fn plan_artifact_path(&self) -> Option<&std::path::Path> {
+        match self {
+            Self::Refine {
+                plan_artifact_path, ..
+            } => plan_artifact_path.as_deref(),
+            Self::Implement { .. } => None,
+        }
+    }
+
+    /// Returns the saved plan display name for refinement, when present.
+    #[must_use]
+    pub fn plan_name(&self) -> Option<&str> {
+        match self {
+            Self::Refine { plan_name, .. } => plan_name.as_deref(),
+            Self::Implement { .. } => None,
         }
     }
 
@@ -261,8 +302,15 @@ impl PlanRunIntent {
         match self {
             Self::Refine {
                 current_plan_markdown,
+                plan_artifact_path,
+                ..
             } => {
-                format!("{PLAN_REFINEMENT_PREFIX}\n\nCurrent saved plan:\n{current_plan_markdown}")
+                let mut guidance = String::from(PLAN_REFINEMENT_PREFIX);
+                if let Some(path) = plan_artifact_path {
+                    let _ = write!(guidance, "\n\nCurrent plan file: {}", path.display());
+                }
+                let _ = write!(guidance, "\n\nCurrent saved plan:\n{current_plan_markdown}");
+                guidance
             }
             Self::Implement {
                 plan_markdown,
@@ -317,6 +365,8 @@ mod tests {
             input.plan_intent(),
             Some(&PlanRunIntent::Refine {
                 current_plan_markdown: "# Testing\nRun cargo test".to_string(),
+                plan_artifact_path: None,
+                plan_name: None,
             })
         );
     }
@@ -328,6 +378,26 @@ mod tests {
 
         assert!(guidance.contains("feedback on the current saved plan"));
         assert!(guidance.contains("Current saved plan:\n# Testing\nRun cargo test"));
+    }
+
+    #[test]
+    fn plan_refinement_artifact_records_path_and_name() {
+        let intent = PlanRunIntent::refinement_artifact(
+            "# Requirements\nShip it",
+            "/repo/.mimir/plans/session-plan.md",
+            Some("session-plan".to_string()),
+        );
+
+        assert_eq!(
+            intent.plan_artifact_path(),
+            Some(std::path::Path::new("/repo/.mimir/plans/session-plan.md"))
+        );
+        assert_eq!(intent.plan_name(), Some("session-plan"));
+        assert!(
+            intent
+                .system_guidance()
+                .contains("Current plan file: /repo/.mimir/plans/session-plan.md")
+        );
     }
 
     #[test]

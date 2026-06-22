@@ -6,7 +6,7 @@ use cersei_tools::ToolContract;
 use cersei_types::ToolDefinition;
 use serde::{Deserialize, Serialize};
 
-use crate::SessionMode;
+use crate::{SessionMode, plan_worker::PlanPromptContext};
 
 /// Pre-computed git repository information for the contract.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +49,8 @@ pub enum ContractNudge {
     InvestigationProgressBuild,
     InvestigationProgressPlan,
     PlanIntent(String),
+    PlanPartialRefresh,
+    PlanFullRefresh,
     Custom(String),
 }
 
@@ -67,6 +69,8 @@ impl ContractNudge {
             Self::InvestigationProgressBuild => "investigation_progress_build",
             Self::InvestigationProgressPlan => "investigation_progress_plan",
             Self::PlanIntent(_) => "plan_intent",
+            Self::PlanPartialRefresh => "plan_partial_refresh",
+            Self::PlanFullRefresh => "plan_full_refresh",
             Self::Custom(_) => "custom",
         }
     }
@@ -106,6 +110,14 @@ impl ContractNudge {
             }
             Self::InvestigationProgressPlan => {
                 "The last five successful tool calls were investigation-only. Consolidate findings now and call submit_plan if enough context exists; otherwise run one targeted remaining open/search."
+                    .to_string()
+            }
+            Self::PlanPartialRefresh => {
+                "Refresh the plan before the next response. Briefly consolidate the latest findings and update the affected proposal sections or current delivery stage. If enough context exists, finalize with submit_plan."
+                    .to_string()
+            }
+            Self::PlanFullRefresh => {
+                "Fully consolidate the plan before the next response. Incorporate all discovered evidence and user feedback, update the saved plan file if one exists, and finalize with submit_plan. Do not continue exploratory work unless a concrete blocker remains."
                     .to_string()
             }
             Self::PlanIntent(text) | Self::Custom(text) => text.clone(),
@@ -152,6 +164,7 @@ pub struct AgentContractOptions {
     pub git_status: Option<GitSnapshot>,
     pub mcp_instructions: Vec<ContractBlock>,
     pub status_update: Option<StatusUpdate>,
+    pub plan_context: PlanPromptContext,
     pub nudges: Vec<ContractNudge>,
     pub has_auto_compact: bool,
     pub available_skills: Vec<SkillSummary>,
@@ -276,7 +289,9 @@ fn environment_block(opts: &AgentContractOptions) -> String {
 fn mode_contract(opts: &AgentContractOptions) -> String {
     match opts.mode {
         SessionMode::Build => BUILD_MODE_CONTRACT.to_string(),
-        SessionMode::Plan => PLAN_MODE_CONTRACT.to_string(),
+        SessionMode::Plan => {
+            crate::plan_worker::PlanWorker::system_instructions(&opts.plan_context)
+        }
     }
 }
 
@@ -452,57 +467,6 @@ const BUILD_MODE_CONTRACT: &str = r"## Interaction Router
 - Preserve user changes and avoid unrelated refactors.
 - Verify with focused checks when feasible.
 - Continue through implementation and verification unless blocked.";
-
-pub const PLAN_MODE_CONTRACT: &str = r"## Objective
-- Understand the user's task.
-- Thoroughly investigate the project before creating a plan unless the user explicitly forbids it.
-- Find and study similar existing implementations and architecture patterns.
-- Create a Plan as proposal tabs appropriate for the task, plus separate delivery_plan stages.
-- Adjust the Plan according to user feedback.
-
-## Planning only rules
-- You MUST NEVER create, edit, or delete project source files in Plan Mode.
-- Use only visible read-only investigation tools and the dedicated planning tools.
-- Do not finish with a prose-only plan. When ready, call submit_plan.
-
-## Project investigation
-- Inspect project structure: module layout, key directories, and organization.
-- Inspect relevant existing code: files that the task will modify or extend, and their immediate context.
-- Search for similar implementations and study them as references.
-- Identify architecture patterns, dependencies, interfaces, and data flow.
-- Scale investigation depth: target files for simple tasks; module structure and similar features for medium tasks; overall structure and key architecture decisions for complex tasks.
-- Technical Design must reference concrete files, symbols, classes, APIs, and patterns discovered during investigation.
-
-## Proposal requirements
-- proposal is a list of tabs; each tab has a short name and Markdown content.
-- Prefer compact tabs such as Requirements, Technical Design, and Testing when applicable.
-- If investigation shows requested functionality already exists, say so explicitly and make delivery_plan cover only the real remaining delta such as gaps, tests, docs, hardening, or no-op validation. Do not propose adding files, constants, functions, routes, or dependencies that opened source already proved exist.
-- Requirements should cover goals, scope, user stories, functional requirements, and non-functional requirements when relevant.
-- Technical Design should cover current implementation, key decisions, proposed changes, data models/contracts, affected components, file structure, architecture diagrams when useful, and risks when relevant.
-- Testing should include only validation scenarios an AI agent can check.
-- Prefer concrete file paths and signatures over abstract descriptions.
-
-## Delivery plan requirements
-- delivery_plan is required and separate from proposal; do not include a Delivery Plan or Delivery Steps proposal tab.
-- Each delivery stage must describe a change relative to the verified current state. Never include a stage to implement code that the Technical Design says already exists.
-- Keep it short: at least 2 stages, aim for 2-5, never exceed 7.
-- Each stage is a concrete implementation milestone with a name and description.
-- The first line of each stage description must state the concrete outcome.
-- Use bullets or numbered lists for stage details; do not write one long paragraph.
-- Each stage must name affected files/components/modules and key implementation details.
-- Avoid stages like Create new file, Add imports, Update tests, Refactor code, Fix formatting, or Create the complete app.
-- Testing belongs inside relevant implementation stages, not as a standalone final stage unless the user explicitly asks.
-- The plan must contain no unresolved questions.
-
-## Clarification strategy
-- Before asking any question, inspect the project unless forbidden.
-- Do not ask about framework, language, or technology choices already determined by the existing code.
-- If task and codebase provide enough information, skip questions and submit the plan.
-- For large or complex tasks, ask Round 1 questions about vision, requirements, scope, and user stories after initial investigation.
-- For new pipelines, new multi-component subsystems, or cross-module architecture changes, ask Round 2 architecture questions after deeper investigation.
-- Architecture questions MUST use ask_user with 2-4 concrete options. Each architecture option description must include a compact Mermaid diagram showing that option's structure or flow.
-- The first option must be the recommended default. Do not append '(recommended)'.
-- Never add Other/Something else/I'll specify myself/You tell options; free-form input is already available.";
 
 #[cfg(test)]
 mod tests {

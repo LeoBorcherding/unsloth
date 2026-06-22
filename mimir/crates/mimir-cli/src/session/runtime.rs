@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use cersei::events::{RunEvent, SessionEvent};
 use cersei::prelude::Message;
+use cersei::tools::PlanFileArtifact;
 use cersei::{Agent, AgentStream, RunInput, SessionMode, ToolCallRecord};
 use color_eyre::eyre::{Result, eyre};
 
@@ -21,12 +22,15 @@ impl CerseiSession {
 
     pub fn attach_agent(&mut self, agent: Arc<Agent>) {
         self.cancel();
+        self.clear_plan_artifact();
         self.agent = Some(agent);
+        self.clear_plan_artifact();
         self.cancel_requested = false;
     }
 
     pub fn detach_agent(&mut self) {
         self.cancel();
+        self.clear_plan_artifact();
         self.stream = None;
         self.agent = None;
         self.last_prompt = None;
@@ -51,6 +55,25 @@ impl CerseiSession {
             .as_ref()
             .map(|agent| agent.status_items())
             .unwrap_or_default()
+    }
+
+    pub fn set_plan_artifact(&self, artifact: PlanFileArtifact) {
+        if let Some(agent) = &self.agent {
+            agent.set_plan_file_artifact(artifact);
+        }
+    }
+
+    pub fn clear_plan_artifact(&self) {
+        if let Some(agent) = &self.agent {
+            agent.clear_plan_file_artifact();
+        }
+    }
+
+    #[cfg(test)]
+    pub fn plan_artifact(&self) -> Option<PlanFileArtifact> {
+        self.agent
+            .as_ref()
+            .and_then(|agent| agent.plan_file_artifact())
     }
 
     pub fn answer_user_question(&self, response: impl Into<String>) -> bool {

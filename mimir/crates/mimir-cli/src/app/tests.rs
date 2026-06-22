@@ -14,7 +14,34 @@ use cersei::types::{PlanDeliveryStage, PlanProposal, PlanTab, ToolResultContent}
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
 use serde_json::json;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
+
+struct NoopProvider;
+
+#[cersei::prelude::async_trait]
+impl cersei::provider::Provider for NoopProvider {
+    fn name(&self) -> &'static str {
+        "noop"
+    }
+
+    fn context_window(&self, _: &str) -> u64 {
+        4096
+    }
+
+    fn capabilities(&self, _: &str) -> cersei::provider::ProviderCapabilities {
+        cersei::provider::ProviderCapabilities::default()
+    }
+
+    async fn complete(
+        &self,
+        _: cersei::provider::CompletionRequest,
+    ) -> cersei::types::Result<cersei::provider::CompletionStream> {
+        Err(cersei::types::CerseiError::Provider(
+            "noop provider should not run".to_string(),
+        ))
+    }
+}
 
 fn submitted_plan(name: &str) -> PlanProposal {
     PlanProposal {
@@ -65,6 +92,27 @@ fn in_progress_status(step: &str) -> cersei::tools::status_update::StatusItem {
 
 fn prompt_submission(text: &str) -> crate::state::SubmittedPrompt {
     crate::state::SubmittedPrompt::new(text.to_string(), Vec::new())
+}
+
+fn attach_noop_agent(app: &mut App) {
+    let agent = cersei::Agent::builder()
+        .provider(NoopProvider)
+        .session_id(app.session_config.id.clone())
+        .working_dir(app.session_config.cwd.clone())
+        .auto_compact(false)
+        .build_sync()
+        .expect("noop agent should build");
+    app.session.attach_agent(Arc::new(agent));
+    app.sync_agent_mode();
+}
+
+fn assert_registered_plan_artifact(app: &App, document: &PlanDocument, name: &str) {
+    let artifact = app
+        .session
+        .plan_artifact()
+        .expect("plan artifact should register on the agent runtime");
+    assert_eq!(artifact.path(), document.path.as_path());
+    assert_eq!(artifact.name(), Some(name));
 }
 
 fn permission_request() -> PermissionRequest {
@@ -945,7 +993,29 @@ async fn plan_submitted_event_saves_and_shows_inline_review() {
 }
 
 #[test]
-fn plan_updated_replaces_current_plan_document() {
+fn plan_submitted_event_registers_runtime_plan_artifact() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    attach_noop_agent(&mut app);
+    app.state.set_input_mode(crate::state::InputMode::Plan);
+
+    app.handle_agent_event(Some(SessionEvent::Plan(PlanEvent::Submitted {
+        id: "plan-1".to_string(),
+        session_id: "session-a".to_string(),
+        plan: submitted_plan("Structured plan"),
+    })));
+
+    let document = app
+        .state
+        .plan
+        .document()
+        .expect("submitted plan should save");
+    assert_registered_plan_artifact(&app, document, "Structured plan");
+}
+
+#[test]
+fn plan_updated_replaces_content_without_moving_current_artifact() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
@@ -969,8 +1039,22 @@ fn plan_updated_replaces_current_plan_document() {
         .document()
         .expect("replacement plan should be current");
 
-    assert_eq!(document.slug, "session-a-replacement-plan");
+    assert_eq!(document.slug, "session-a-original-plan");
+    assert_eq!(
+        document.proposal.as_ref().map(|plan| plan.name.as_str()),
+        Some("Replacement plan")
+    );
     assert!(document.markdown.contains("Ship the structured plan."));
+    assert!(
+        tmp.path()
+            .join(".mimir/plans/session-a-original-plan.md")
+            .exists()
+    );
+    assert!(
+        !tmp.path()
+            .join(".mimir/plans/session-a-replacement-plan.md")
+            .exists()
+    );
     assert!(!app.state.view.is_streaming);
     assert_eq!(
         app.state.input_surface(),
@@ -979,11 +1063,6 @@ fn plan_updated_replaces_current_plan_document() {
             prompt_empty: true,
             focus: crate::state::PlanControlFocus::Actions
         }
-    );
-    assert!(
-        tmp.path()
-            .join(".mimir/plans/session-a-replacement-plan.md")
-            .exists()
     );
 }
 
@@ -1154,6 +1233,7 @@ fn restore_plan_for_session_uses_latest_saved_plan() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    attach_noop_agent(&mut app);
 
     app.plan_store
         .save("session-a", "session-a-old-plan", "# Requirements\nOld")
@@ -1176,6 +1256,7 @@ fn restore_plan_for_session_uses_latest_saved_plan() {
         .expect("saved plan should restore");
     assert_eq!(document.slug, "session-a-z-restored-plan");
     assert!(document.markdown.contains("# Requirements\nSaved"));
+    assert_registered_plan_artifact(&app, document, "z-restored-plan");
     assert!(!app.state.plan.is_view_open());
     assert!(!app.state.plan.review_is_pending());
 }
@@ -1221,6 +1302,7 @@ fn plan_artifact_change_reloads_current_plan_from_disk() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    attach_noop_agent(&mut app);
 
     let document = app
         .plan_store
@@ -1285,6 +1367,7 @@ fn plan_artifact_change_clears_missing_current_plan_artifact() {
 
     assert!(app.state.plan.document().is_none());
     assert!(app.state.plan.tracked_artifact().is_none());
+    assert!(app.session.plan_artifact().is_none());
     assert_eq!(app.state.view.status, "No plan yet");
 }
 

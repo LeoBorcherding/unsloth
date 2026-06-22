@@ -19,7 +19,7 @@ impl App {
         }
     }
 
-    fn implement_current_plan(&mut self) {
+    pub(super) fn implement_current_plan(&mut self) {
         if !self.reload_current_plan() {
             return;
         }
@@ -48,6 +48,7 @@ impl App {
         match self.plan_store.load_artifact(&artifact) {
             Ok(Some(document)) => {
                 if self.state.plan.set_document(document) {
+                    self.sync_runtime_plan_artifact();
                     self.sync_plan_artifact_watch();
                     true
                 } else {
@@ -96,6 +97,7 @@ impl App {
 
     fn clear_current_plan(&mut self) {
         self.state.plan.clear_document();
+        self.session.clear_plan_artifact();
         self.plan_watcher.clear();
     }
 
@@ -127,13 +129,21 @@ impl App {
     }
 
     fn save_submitted_plan(&mut self, tool_id: &str, plan: &PlanProposal) {
-        match self
-            .plan_store
-            .save_submitted(&self.session_config.id, plan)
-        {
+        let current_document = self.state.plan.document().cloned();
+        let saved = if let Some(document) = current_document.as_ref().filter(|document| {
+            document.session_id == self.session_config.id && document.path.exists()
+        }) {
+            self.plan_store.save_submitted_document(document, plan)
+        } else {
+            self.plan_store
+                .save_submitted(&self.session_config.id, plan)
+        };
+
+        match saved {
             Ok(document) => {
                 let preview = PlanReadyPreview::from_document(&document);
                 self.state.plan.review_submitted_plan(document);
+                self.sync_runtime_plan_artifact();
                 self.state.transcript.show_plan_ready(tool_id, preview);
                 if self.state.view.is_streaming {
                     self.state.commit_assistant();
@@ -160,6 +170,7 @@ impl App {
                 self.state.set_status("Plan session mismatch");
                 return Ok(());
             }
+            self.sync_runtime_plan_artifact();
             self.sync_plan_artifact_watch();
             self.state.plan.close_view();
             self.state.request_redraw();
@@ -184,6 +195,7 @@ impl App {
             Ok(document) => {
                 let path = document.path.display().to_string();
                 if self.state.plan.set_document(document) {
+                    self.sync_runtime_plan_artifact();
                     self.sync_plan_artifact_watch();
                     Some(path)
                 } else {
@@ -223,5 +235,18 @@ impl App {
                 .push_system(format!("Error watching plan: {error}"));
             self.state.set_status("Plan watch failed");
         }
+    }
+
+    pub(super) fn sync_runtime_plan_artifact(&self) {
+        let Some(document) = self.state.plan.document() else {
+            self.session.clear_plan_artifact();
+            return;
+        };
+
+        self.session
+            .set_plan_artifact(cersei::tools::PlanFileArtifact::new(
+                document.path.clone(),
+                Some(document.display_name()),
+            ));
     }
 }
