@@ -1,6 +1,6 @@
 //! Async file operation primitives.
 //!
-//! Read, write, and diff files. All async via tokio::fs.
+//! Read, write, and diff files. All async via `tokio::fs`.
 
 use super::diff;
 use std::fmt::Write as _;
@@ -18,6 +18,10 @@ pub struct FileContent {
 
 /// File metadata.
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "Filesystem metadata exposes independent boolean flags"
+)]
 pub struct FileMetadata {
     pub path: String,
     pub size_bytes: u64,
@@ -33,6 +37,10 @@ pub struct FileMetadata {
 /// Returns content formatted with 1-based line numbers.
 ///
 /// `offset` is 0-based. `limit` of 0 means read all lines.
+///
+/// # Errors
+///
+/// Returns any error produced while reading the file.
 pub async fn read_file(
     path: &Path,
     offset: usize,
@@ -65,6 +73,10 @@ pub async fn read_file(
 }
 
 /// Write content to a file, creating parent directories automatically.
+///
+/// # Errors
+///
+/// Returns any error produced while creating parent directories or writing the file.
 pub async fn write_file(path: &Path, content: &str) -> Result<(), std::io::Error> {
     if let Some(parent) = path.parent() {
         tokio::fs::create_dir_all(parent).await?;
@@ -73,6 +85,10 @@ pub async fn write_file(path: &Path, content: &str) -> Result<(), std::io::Error
 }
 
 /// Produce a unified diff between the file's current content and proposed new content.
+///
+/// # Errors
+///
+/// Returns any error produced while reading the existing file.
 pub async fn diff_file(
     path: &Path,
     new_content: &str,
@@ -88,12 +104,20 @@ pub async fn file_exists(path: &Path) -> bool {
 }
 
 /// Get file size in bytes.
+///
+/// # Errors
+///
+/// Returns any error produced while reading file metadata.
 pub async fn file_size(path: &Path) -> Result<u64, std::io::Error> {
     let meta = tokio::fs::metadata(path).await?;
     Ok(meta.len())
 }
 
 /// Get detailed file metadata.
+///
+/// # Errors
+///
+/// Returns any error produced while reading file metadata.
 pub async fn file_metadata(path: &Path) -> Result<FileMetadata, std::io::Error> {
     let meta = tokio::fs::metadata(path).await?;
     let modified = meta

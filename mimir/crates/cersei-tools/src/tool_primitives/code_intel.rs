@@ -141,6 +141,11 @@ pub fn analyze_file(path: &Path, source: &str) -> Option<FileIntel> {
 }
 
 /// Resolves a symbol query against extracted symbols.
+///
+/// # Errors
+///
+/// Returns an error when the query is empty, the type filter is unknown,
+/// no symbol matches, or multiple symbols match.
 pub fn resolve_symbol<'a>(
     symbols: &'a [Symbol],
     query: &str,
@@ -161,6 +166,10 @@ pub fn resolve_symbol<'a>(
 }
 
 /// Returns symbols matching a query and optional type filter.
+///
+/// # Errors
+///
+/// Returns an error when the query is empty or the type filter is unknown.
 pub fn matching_symbols<'a>(
     symbols: &'a [Symbol],
     query: &str,
@@ -599,7 +608,7 @@ def train():
 
     #[test]
     fn rust_symbols_include_ranges_and_qualified_names() {
-        let source = r#"
+        let source = r"
 pub struct Config;
 
 impl Config {
@@ -609,7 +618,7 @@ impl Config {
         Self
     }
 }
-"#;
+";
         let intel = analyze_file(Path::new("test.rs"), source).unwrap();
         let symbol = resolve_symbol(&intel.symbols, "Config::load", Some("function")).unwrap();
 
@@ -622,7 +631,7 @@ impl Config {
 
     #[test]
     fn typescript_symbols_support_suffix_lookup_and_export_wrappers() {
-        let source = r#"
+        let source = r"
 // Public API.
 export function run() {
   return 1;
@@ -633,7 +642,7 @@ class App {
     return null;
   }
 }
-"#;
+";
         let intel = analyze_file(Path::new("test.ts"), source).unwrap();
         let exported = resolve_symbol(&intel.symbols, "run", Some("function")).unwrap();
         let method = resolve_symbol(&intel.symbols, "App.render", Some("method")).unwrap();
@@ -644,12 +653,12 @@ class App {
 
     #[test]
     fn python_symbols_extend_to_decorators() {
-        let source = r#"
+        let source = r"
 class Model:
     @classmethod
     def train(cls):
         return cls()
-"#;
+";
         let intel = analyze_file(Path::new("test.py"), source).unwrap();
         let symbol = resolve_symbol(&intel.symbols, "Model.train", Some("function")).unwrap();
 
@@ -659,13 +668,13 @@ class Model:
 
     #[test]
     fn go_methods_are_receiver_qualified() {
-        let source = r#"
+        let source = r"
 package main
 
 type Server struct {}
 
 func (s *Server) Start() {}
-"#;
+";
         let intel = analyze_file(Path::new("test.go"), source).unwrap();
         let symbol = resolve_symbol(&intel.symbols, "Server.Start", Some("function")).unwrap();
 
@@ -675,11 +684,11 @@ func (s *Server) Start() {}
 
     #[test]
     fn symbol_matching_reports_ambiguity_and_type_filters() {
-        let source = r#"
+        let source = r"
 pub struct Config;
 
 pub fn Config() {}
-"#;
+";
         let intel = analyze_file(Path::new("test.rs"), source).unwrap();
 
         assert!(matches!(

@@ -1192,6 +1192,9 @@ async fn plan_mode_request_exposes_only_planning_and_read_tools() {
     let agent = Agent::builder()
         .provider(provider)
         .tool(cersei_tools::file_read::OpenTool)
+        .tool(cersei_tools::glob_tool::GlobTool)
+        .tool(cersei_tools::grep_tool::GrepTool)
+        .tool(cersei_tools::code_search::CodeSearchTool::new())
         .tool(cersei_tools::file_write::FileWriteTool)
         .tool(cersei_tools::anchor_edit::EditFileTool)
         .tool(cersei_tools::replace_symbol::ReplaceSymbolTool)
@@ -1222,6 +1225,9 @@ async fn plan_mode_request_exposes_only_planning_and_read_tools() {
         .map(|tool| tool.name.as_str())
         .collect();
     assert!(default_tools.contains(&cersei_tools::tool_names::OPEN));
+    assert!(default_tools.contains(&cersei_tools::tool_names::GLOB));
+    assert!(default_tools.contains(&cersei_tools::tool_names::GREP));
+    assert!(default_tools.contains(&cersei_tools::tool_names::CODE_SEARCH));
     assert!(default_tools.contains(&cersei_tools::tool_names::WRITE));
     assert!(default_tools.contains(&cersei_tools::tool_names::EDIT_FILE));
     assert!(default_tools.contains(&cersei_tools::tool_names::REPLACE_SYMBOL));
@@ -1239,6 +1245,9 @@ async fn plan_mode_request_exposes_only_planning_and_read_tools() {
         .map(|tool| tool.name.as_str())
         .collect();
     assert!(plan_tools.contains(&cersei_tools::tool_names::OPEN));
+    assert!(plan_tools.contains(&cersei_tools::tool_names::GLOB));
+    assert!(plan_tools.contains(&cersei_tools::tool_names::GREP));
+    assert!(plan_tools.contains(&cersei_tools::tool_names::CODE_SEARCH));
     assert!(plan_tools.contains(&cersei_tools::tool_names::UPDATE_STATUS));
     assert!(plan_tools.contains(&cersei_tools::tool_names::SUBMIT_PLAN));
     assert!(!plan_tools.contains(&cersei_tools::tool_names::BASH));
@@ -1246,6 +1255,23 @@ async fn plan_mode_request_exposes_only_planning_and_read_tools() {
     assert!(!plan_tools.contains(&cersei_tools::tool_names::WRITE));
     assert!(!plan_tools.contains(&cersei_tools::tool_names::EDIT_FILE));
     assert!(!plan_tools.contains(&cersei_tools::tool_names::REPLACE_SYMBOL));
+
+    let plan_open = requests[1]
+        .tools
+        .iter()
+        .find(|tool| tool.name == cersei_tools::tool_names::OPEN)
+        .expect("plan mode should expose open");
+    assert!(plan_open.description.contains("regular text file"));
+    assert!(
+        plan_open
+            .description
+            .contains("Do not pass directory paths")
+    );
+    assert!(
+        plan_open.input_schema["properties"]["file_path"]["description"]
+            .as_str()
+            .is_some_and(|description| description.contains("Directory paths are not valid"))
+    );
 }
 
 #[tokio::test]

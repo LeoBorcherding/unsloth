@@ -261,6 +261,12 @@ mod tests {
                 .as_deref()
                 .is_some_and(|guidance| guidance.contains("failed 2 time(s)"))
         );
+        assert!(
+            repeated_first_path
+                .model_guidance
+                .as_deref()
+                .is_some_and(|guidance| guidance.contains("Do not retry this exact file_path"))
+        );
     }
 
     #[test]

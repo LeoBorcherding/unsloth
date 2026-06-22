@@ -150,23 +150,21 @@ fn tools_include_skill_status_and_submit_plan() {
 }
 
 #[test]
-fn normal_mode_keeps_broad_code_discovery_tools() {
+fn broad_code_discovery_tools_are_available_in_plan_mode() {
     let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
     let tools = mimir_tools(&session);
 
     assert!(tools.iter().any(|tool| {
-        tool.name() == cersei::tools::tool_names::GREP
-            && tool.use_scope() == ToolUseScope::DefaultModeOnly
+        tool.name() == cersei::tools::tool_names::GREP && tool.use_scope() == ToolUseScope::AllModes
     }));
     assert!(tools.iter().any(|tool| {
-        tool.name() == cersei::tools::tool_names::GLOB
-            && tool.use_scope() == ToolUseScope::DefaultModeOnly
+        tool.name() == cersei::tools::tool_names::GLOB && tool.use_scope() == ToolUseScope::AllModes
     }));
     assert!(
         tools
             .iter()
             .any(|tool| tool.name() == cersei::tools::tool_names::CODE_SEARCH
-                && tool.use_scope() == ToolUseScope::DefaultModeOnly)
+                && tool.use_scope() == ToolUseScope::AllModes)
     );
 }
 

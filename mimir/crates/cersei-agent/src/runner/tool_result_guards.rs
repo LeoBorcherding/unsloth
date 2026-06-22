@@ -102,12 +102,16 @@ pub(super) fn annotate_tool_error_counts(
             let count = state.tool_error_counts.entry(key).or_insert(0);
             *count = count.saturating_add(1);
             let remaining = MAX_TOOL_ERRORS_PER_TOOL.saturating_sub(*count);
-            append_model_guidance(
-                result,
+            let guidance = if is_file_open_tool(tool_name) && *count >= 2 {
+                format!(
+                    "Tool '{tool_name}' failed {count} time(s) with the same file_path. {remaining} attempts remaining. Do not retry this exact file_path again; correct the path before calling '{tool_name}' again."
+                )
+            } else {
                 format!(
                     "Tool '{tool_name}' failed {count} time(s). {remaining} attempts remaining. Analyze the error and try a different approach."
-                ),
-            );
+                )
+            };
+            append_model_guidance(result, guidance);
         }
         ToolRetryPolicy::ContractRejected => {
             state.tool_error_counts.remove(&key);

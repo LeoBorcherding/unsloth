@@ -40,7 +40,7 @@ impl Tool for GrepTool {
     }
 
     fn use_scope(&self) -> ToolUseScope {
-        ToolUseScope::DefaultModeOnly
+        ToolUseScope::AllModes
     }
 
     fn category(&self) -> ToolCategory {
@@ -63,7 +63,7 @@ impl Tool for GrepTool {
         crate::explicit_contract(
             self,
             "Search file contents with a regex.",
-            "Use search_contents_by_grep in default mode for exact strings, error messages, config keys, and other literal or regex text searches. Prefer search_code when you need semantic code discovery. Scope large searches with path or glob filters and avoid broad `.*` patterns.",
+            "Use search_contents_by_grep for exact strings, error messages, config keys, and other literal or regex text searches. Prefer search_code when you need semantic code discovery. Scope large searches with path or glob filters and avoid broad `.*` patterns.",
             &[r#"{"pattern":"render_agent_contract","path":"crates","glob":"*.rs"}"#],
             "If there are no matches, check escaping/case or broaden the path. If results are noisy, add a path or glob filter and then open exact returned files.",
         )

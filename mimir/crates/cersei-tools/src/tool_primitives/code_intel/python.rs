@@ -18,7 +18,7 @@ pub(super) fn extract(
             push_named_symbol(node, source, SymbolKind::Function, parent_parts, symbols);
         }
         "class_definition" => {
-            push_named_symbol(node, source, SymbolKind::Class, parent_parts, symbols)
+            push_named_symbol(node, source, SymbolKind::Class, parent_parts, symbols);
         }
         "decorated_definition" => {
             if let Some(definition) = decorated_definition_child(node) {

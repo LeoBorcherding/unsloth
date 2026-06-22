@@ -1078,7 +1078,7 @@ mod tests {
             "What exact behavior should I preserve?"
         );
         let prompt_row = row_text(&buffer, area, 4);
-        assert!(prompt_row.contains(">"));
+        assert!(prompt_row.contains('>'));
         assert!(prompt_row.contains("Type your answer (optional)"));
         assert!(row_text(&buffer, area, 9).contains("enter to submit answer"));
         assert!(prompt_or_cursor_background_fills(&buffer));
@@ -1208,7 +1208,7 @@ mod tests {
         render_prompt_area(&app, area, &mut buffer);
 
         let notes_row = row_text(&buffer, area, 9);
-        assert!(notes_row.contains(">"));
+        assert!(notes_row.contains('>'));
         assert!(notes_row.contains("Add notes"));
         assert!(row_is_blank(&buffer, area, 10));
         assert!(row_text(&buffer, area, 11).contains("tab or esc to clear notes"));

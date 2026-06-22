@@ -19,8 +19,7 @@ pub(super) fn extract(
         }
         "method_declaration" => {
             let method_parent = receiver_parent(node, source)
-                .map(|parent| vec![parent])
-                .unwrap_or_else(|| parent_parts.to_vec());
+                .map_or_else(|| parent_parts.to_vec(), |parent| vec![parent]);
             push_named_symbol(node, source, SymbolKind::Function, &method_parent, symbols);
         }
         "type_spec" => {

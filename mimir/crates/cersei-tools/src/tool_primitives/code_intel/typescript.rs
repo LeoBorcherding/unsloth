@@ -29,7 +29,7 @@ pub(super) fn extract(
             push_named_symbol(node, source, SymbolKind::Type, parent_parts, symbols);
         }
         "enum_declaration" => {
-            push_named_symbol(node, source, SymbolKind::Enum, parent_parts, symbols)
+            push_named_symbol(node, source, SymbolKind::Enum, parent_parts, symbols);
         }
         "export_statement" => {
             if let Some(declaration) = node.child_by_field_name("declaration") {

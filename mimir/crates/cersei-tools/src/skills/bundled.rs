@@ -118,6 +118,7 @@ pub const BUNDLED_SKILLS: &[BundledSkill] = &[
 ];
 
 /// Find a bundled skill by name or alias (case-insensitive).
+#[must_use]
 pub fn find_bundled_skill(name: &str) -> Option<&'static BundledSkill> {
     let lower = name.to_lowercase();
     BUNDLED_SKILLS
@@ -126,11 +127,13 @@ pub fn find_bundled_skill(name: &str) -> Option<&'static BundledSkill> {
 }
 
 /// Get all user-invocable bundled skills.
+#[must_use]
 pub fn user_invocable_skills() -> Vec<&'static BundledSkill> {
     BUNDLED_SKILLS.iter().filter(|s| s.user_invocable).collect()
 }
 
-/// Convert a bundled skill to a LoadedSkill.
+/// Convert a bundled skill to a `LoadedSkill`.
+#[must_use]
 pub fn load_bundled(skill: &BundledSkill, _args: Option<&str>) -> LoadedSkill {
     LoadedSkill {
         meta: SkillMeta {
@@ -138,11 +141,15 @@ pub fn load_bundled(skill: &BundledSkill, _args: Option<&str>) -> LoadedSkill {
             description: skill.description.to_string(),
             path: None,
             bundled: true,
-            aliases: skill.aliases.iter().map(|s| s.to_string()).collect(),
+            aliases: skill
+                .aliases
+                .iter()
+                .map(std::string::ToString::to_string)
+                .collect(),
             allowed_tools: skill
                 .allowed_tools
-                .map(|t| t.iter().map(|s| s.to_string()).collect()),
-            argument_hint: skill.argument_hint.map(|s| s.to_string()),
+                .map(|t| t.iter().map(std::string::ToString::to_string).collect()),
+            argument_hint: skill.argument_hint.map(std::string::ToString::to_string),
             format: SkillFormat::Bundled,
         },
         content: skill.prompt_template.to_string(),

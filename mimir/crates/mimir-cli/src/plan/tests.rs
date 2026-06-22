@@ -28,6 +28,53 @@ fn parses_top_level_headings_into_sections() {
 }
 
 #[test]
+fn parses_saved_submitted_plan_without_duplicate_section_tabs() {
+    let markdown = r"# Requirements
+
+# Auto-Dream Feature Requirements
+Ship the requested behavior.
+
+# Technical Design
+
+# Auto-Dream Feature Technical Design
+Update the plan pipeline.
+
+# Testing and Validation
+
+## Auto-Dream Feature Testing
+Run focused tests.
+
+# Delivery Plan
+1. Implement parser fix
+Keep submitted-plan sections stable after reload.";
+
+    let sections = parse_sections(markdown);
+
+    assert_eq!(
+        sections
+            .iter()
+            .map(|section| section.title.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            "Auto-Dream Feature Requirements",
+            "Auto-Dream Feature Technical Design",
+            "Auto-Dream Feature Testing",
+            "Delivery Plan"
+        ]
+    );
+    assert!(!sections[0].body.contains("Auto-Dream Feature Requirements"));
+    assert!(
+        !sections[1]
+            .body
+            .contains("Auto-Dream Feature Technical Design")
+    );
+    assert!(!sections[2].body.contains("Auto-Dream Feature Testing"));
+    assert!(sections[0].body.contains("Ship the requested behavior."));
+    assert!(sections[1].body.contains("Update the plan pipeline."));
+    assert!(sections[2].body.contains("Run focused tests."));
+}
+
+#[test]
 fn normalize_keeps_proposed_plan_text_literal() {
     let normalized = normalize_markdown(
         "session-a",
@@ -123,6 +170,56 @@ fn submitted_plan_markdown_uses_tabs_and_delivery_stages() {
     assert!(markdown.contains("# Delivery Plan"));
     assert!(markdown.contains("1. Wire tool\nAdd the structured event path."));
     assert!(markdown.contains("2. Verify\nRun focused tests."));
+}
+
+#[test]
+fn submitted_plan_markdown_demotes_nested_top_level_headings() {
+    let plan = PlanProposal {
+        name: "Structured plan".to_string(),
+        tabs: vec![PlanTab {
+            title: "Requirements".to_string(),
+            body: "# Auto-Dream Feature Requirements\nShip it.".to_string(),
+        }],
+        delivery_steps: vec![PlanDeliveryStage {
+            title: "Verify".to_string(),
+            body: "# Test Notes\nRun focused tests.".to_string(),
+        }],
+    };
+
+    let markdown = submitted_plan_markdown(&plan);
+
+    assert!(markdown.contains("# Auto-Dream Feature Requirements\n\nShip it."));
+    assert!(markdown.contains("1. Verify\n## Test Notes"));
+    assert!(!markdown.contains("\n# Auto-Dream Feature Requirements"));
+    assert!(!markdown.contains("\n# Test Notes"));
+}
+
+#[test]
+fn submitted_plan_markdown_strips_plain_repeated_heading() {
+    let plan = PlanProposal {
+        name: "Structured plan".to_string(),
+        tabs: vec![
+            PlanTab {
+                title: "Technical Design".to_string(),
+                body: "Technical Design\nUpdate the plan renderer.".to_string(),
+            },
+            PlanTab {
+                title: "Testing".to_string(),
+                body: "Auto-Dream Feature Testing\nRun focused tests.".to_string(),
+            },
+        ],
+        delivery_steps: vec![PlanDeliveryStage {
+            title: "Verify".to_string(),
+            body: "Run focused tests.".to_string(),
+        }],
+    };
+
+    let markdown = submitted_plan_markdown(&plan);
+
+    assert!(markdown.contains("# Technical Design\n\nUpdate the plan renderer."));
+    assert!(markdown.contains("# Auto-Dream Feature Testing\n\nRun focused tests."));
+    assert!(!markdown.contains("# Technical Design\n\nTechnical Design"));
+    assert!(!markdown.contains("# Auto-Dream Feature Testing\n\nAuto-Dream Feature Testing"));
 }
 
 #[test]

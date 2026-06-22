@@ -12,6 +12,20 @@
 //! ```
 
 use cersei::prelude::*;
+use cersei_agent::compact::{
+    TokenWarningState, calculate_token_warning_state, get_compact_prompt,
+    group_messages_for_compact, should_compact, should_context_collapse,
+};
+use cersei_agent::context_analyzer::{analyze_context, format_ctx_viz, suggest_compaction};
+use cersei_agent::contract::{AgentContractOptions, ContractBlock, render_agent_contract};
+
+fn tool_result_text(message: &Message) -> Option<&str> {
+    let tool_result = message.as_tool_result()?;
+    match &tool_result.content {
+        cersei_types::ToolResultContent::Text(text) => Some(text.as_str()),
+        cersei_types::ToolResultContent::Blocks(_) => None,
+    }
+}
 
 fn main() {
     let mut passed = 0u32;
@@ -37,8 +51,6 @@ fn main() {
     println!("  1. Agent Contract Renderer");
     println!("  ────────────────────────");
     {
-        use cersei_agent::contract::*;
-
         let opts = AgentContractOptions::default();
         let prompt = render_agent_contract(&opts, Vec::new()).system_prompt;
 
@@ -123,10 +135,7 @@ fn main() {
             if actual == *expected {
                 analyzer_passed += 1;
             } else {
-                println!(
-                    "    MISMATCH: '{}' -> {:?} (expected {:?})",
-                    cmd, actual, expected
-                );
+                println!("    MISMATCH: '{cmd}' -> {actual:?} (expected {expected:?})");
             }
         }
         check!(
@@ -150,27 +159,25 @@ fn main() {
     println!("  3. Context Analyzer");
     println!("  ───────────────────");
     {
-        use cersei_agent::context_analyzer::*;
-
         // Build a realistic conversation
         let mut messages = Vec::new();
         for i in 0..20 {
-            messages.push(Message::user(format!("open src/mod_{}.rs", i)));
+            messages.push(Message::user(format!("open src/mod_{i}.rs")));
             messages.push(Message::assistant_blocks(vec![
                 ContentBlock::Text {
-                    text: format!("Here's mod_{}:", i),
+                    text: format!("Here's mod_{i}:"),
                 },
                 ContentBlock::ToolCall {
-                    id: format!("t{}", i),
+                    id: format!("t{i}"),
                     name: cersei::tools::tool_names::OPEN.into(),
-                    arguments: serde_json::json!({"file_path": format!("src/mod_{}.rs", i)}),
+                    arguments: serde_json::json!({"file_path": format!("src/mod_{i}.rs")}),
                     provider_data: serde_json::Value::Null,
                 },
             ]));
             messages.push(Message::tool_result(
-                format!("t{}", i),
+                format!("t{i}"),
                 cersei::tools::tool_names::OPEN,
-                format!("// module {}\nfn func_{}() {{}}\n", i, i).repeat(50),
+                format!("// module {i}\nfn func_{i}() {{}}\n").repeat(50),
                 false,
             ));
         }
@@ -203,15 +210,17 @@ fn main() {
         // Check strategy recommendation
         let strategy = suggest_compaction(&analysis, 200_000);
         println!("    Total tokens: {}", analysis.total_tokens);
-        println!(
-            "    Usage: {:.1}%",
-            (analysis.total_tokens as f64 / 200_000.0) * 100.0
-        );
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "Example prints an approximate percentage for humans"
+        )]
+        let usage_percent = (analysis.total_tokens as f64 / 200_000.0) * 100.0;
+        println!("    Usage: {usage_percent:.1}%");
         println!(
             "    Compressibility: {:.0}%",
             analysis.compressibility * 100.0
         );
-        println!("    Strategy: {:?}", strategy);
+        println!("    Strategy: {strategy:?}");
 
         // Verify visualization
         let viz = format_ctx_viz(&analysis, 200_000);
@@ -231,8 +240,6 @@ fn main() {
     println!("  4. Auto-Compact");
     println!("  ───────────────");
     {
-        use cersei_agent::compact::*;
-
         // Test warning states
         check!(
             "50% = Ok",
@@ -258,8 +265,8 @@ fn main() {
         // Test message grouping
         let mut conv = Vec::new();
         for i in 0..6 {
-            conv.push(Message::user(format!("Question {}", i)));
-            conv.push(Message::assistant(format!("Answer {}", i)));
+            conv.push(Message::user(format!("Question {i}")));
+            conv.push(Message::assistant(format!("Answer {i}")));
         }
         let groups = group_messages_for_compact(&conv);
         check!(
@@ -294,21 +301,13 @@ fn main() {
         // Build messages with large tool results
         let mut messages: Vec<Message> = Vec::new();
         for i in 0..20 {
-            messages.push(Message::user(format!("open {}", i)));
+            messages.push(Message::user(format!("open {i}")));
             messages.push(Message::tool_result(
-                format!("t{}", i),
+                format!("t{i}"),
                 cersei::tools::tool_names::OPEN,
-                format!("Content of file {} ", i).repeat(500), // ~10KB per result
+                format!("Content of file {i} ").repeat(500), // ~10KB per result
                 false,
             ));
-        }
-
-        fn tool_result_text(message: &Message) -> Option<&str> {
-            let tool_result = message.as_tool_result()?;
-            match &tool_result.content {
-                cersei_types::ToolResultContent::Text(text) => Some(text.as_str()),
-                cersei_types::ToolResultContent::Blocks(_) => None,
-            }
         }
 
         // Calculate total before
@@ -339,18 +338,13 @@ fn main() {
             .filter(|text| text.contains("truncated"))
             .count();
 
-        println!(
-            "    After:  {} chars ({} truncated results)",
-            total_after, truncated_count
-        );
+        println!("    After:  {total_after} chars ({truncated_count} truncated results)");
         check!("Budget reduced total size", total_after < total_before);
         check!("Some results were truncated", truncated_count > 0);
         check!("Recent results preserved", {
             // Last few messages should NOT be truncated
             let last_result = messages.iter().rev().find_map(tool_result_text);
-            last_result
-                .map(|t| !t.contains("truncated"))
-                .unwrap_or(true)
+            last_result.is_none_or(|t| !t.contains("truncated"))
         });
 
         println!();
@@ -359,15 +353,9 @@ fn main() {
     // ── Summary ──────────────────────────────────────────────────────────
     println!("╔══════════════════════════════════════════════╗");
     if failed == 0 {
-        println!(
-            "║  \x1b[32mALL {} CHECKS PASSED\x1b[0m                          ║",
-            passed
-        );
+        println!("║  \x1b[32mALL {passed} CHECKS PASSED\x1b[0m                          ║");
     } else {
-        println!(
-            "║  \x1b[31m{} PASSED, {} FAILED\x1b[0m                           ║",
-            passed, failed
-        );
+        println!("║  \x1b[31m{passed} PASSED, {failed} FAILED\x1b[0m                           ║");
     }
     println!("╚══════════════════════════════════════════════╝\n");
 

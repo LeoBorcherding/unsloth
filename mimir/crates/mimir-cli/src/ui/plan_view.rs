@@ -20,7 +20,7 @@ use super::{
 };
 
 const HEADER_HEIGHT: u16 = 3;
-const FOOTER_HEIGHT: u16 = 1;
+const FOOTER_HEIGHT: u16 = 2;
 
 pub(super) struct PreparedPlanView {
     area: Rect,
@@ -236,12 +236,11 @@ fn body_lines(app: &App, width: u16) -> Vec<Line<'static>> {
 }
 
 fn render_section(section: &PlanSection, width: u16) -> Vec<Line<'static>> {
-    let markdown = if section.body.is_empty() {
-        format!("# {}\n\n", section.title)
+    if section.body.is_empty() {
+        Vec::new()
     } else {
-        format!("# {}\n\n{}", section.title, section.body)
-    };
-    markdown::render_markdown(&markdown, width)
+        markdown::render_markdown(&section.body, width)
+    }
 }
 
 fn render_footer(area: Rect, buf: &mut Buffer) {
@@ -254,7 +253,7 @@ fn render_footer(area: Rect, buf: &mut Buffer) {
         pad_to_width(text.to_string(), area.width),
         Style::default().fg(SUBTLE_TEXT).bg(APP_BG),
     ))
-    .render(area, buf);
+    .render(Rect::new(area.x, area.y, area.width, 1), buf);
 }
 
 #[cfg(test)]
@@ -264,6 +263,12 @@ mod tests {
     use crate::{app::App, plan::PlanDocument};
 
     use super::*;
+
+    fn row_text(buffer: &Buffer, area: Rect, row: u16) -> String {
+        (area.x..area.right())
+            .map(|column| buffer[(column, row)].symbol())
+            .collect::<String>()
+    }
 
     #[tokio::test]
     async fn plan_view_renders_tabs_and_footer() {
@@ -291,5 +296,33 @@ mod tests {
         assert!(text.contains("Plan · ship-feature"));
         assert!(text.contains("Requirements"));
         assert!(text.contains("Esc/b back"));
+        assert!(row_text(&buffer, area, 10).contains("Esc/b back"));
+        assert!(!row_text(&buffer, area, 11).contains("Esc/b back"));
+    }
+
+    #[tokio::test]
+    async fn plan_view_body_omits_repeated_tab_title() {
+        let mut app = App::new();
+        app.state.plan.start_session("session-a");
+        app.state.plan.set_document(PlanDocument::new(
+            "session-a".to_string(),
+            "ship-feature".to_string(),
+            "plan.md".into(),
+            None,
+            "# Requirements\nNeed it\n# Technical Design\n## Technical Design\nUpdate Formatter"
+                .to_string(),
+        ));
+        app.state.plan.select_tab(1);
+        app.state.plan.open_view();
+        let area = Rect::new(0, 0, 80, 12);
+        let mut buffer = Buffer::empty(area);
+
+        let prepared = prepare_plan_view(&mut app, area);
+        render_plan_view(&app, &prepared, &mut buffer);
+
+        let first_body_row = row_text(&buffer, area, 3);
+        assert!(row_text(&buffer, area, 1).contains("Technical Design"));
+        assert!(first_body_row.contains("Update Formatter"));
+        assert!(!first_body_row.contains("Technical Design"));
     }
 }

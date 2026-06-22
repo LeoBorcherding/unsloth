@@ -5,15 +5,20 @@
 
 use super::*;
 use crate::tool_primitives::bash_safety::{BashCommandInvocation, analyze_command};
-use crate::tool_primitives::process::{self as pproc, ExecOptions, Shell};
+use crate::tool_primitives::process::{self as pproc, ExecOptions, ExecOutput, Shell};
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap};
+use std::fmt::Write as _;
 use std::fs::OpenOptions;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+const SENTINEL: &str = "__CERSEI_STATE_7f2a9b__";
+const ENV_SENTINEL: &str = "__CERSEI_ENV_7f2a9b__";
+
 /// Parse stdout to separate user output from sentinel-captured state.
-/// Returns (user_visible_output, Option<new_cwd>, env_after).
+/// Returns `user_visible_output`, optional `new_cwd`, and optional `env_after`.
 fn parse_sentinel_output(
     stdout: &str,
     state_sentinel: &str,
@@ -55,6 +60,15 @@ fn parse_env_output(output: &str) -> HashMap<String, String> {
 
 pub struct BashTool;
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BashInput {
+    command: String,
+    timeout_seconds: Option<u64>,
+    #[serde(default)]
+    background: bool,
+}
+
 #[async_trait]
 impl Tool for BashTool {
     fn name(&self) -> &str {
@@ -74,6 +88,10 @@ impl Tool for BashTool {
         )
     }
 
+    #[expect(
+        clippy::unnecessary_literal_bound,
+        reason = "Tool trait requires borrowed string descriptions"
+    )]
     fn description(&self) -> &str {
         "Execute standard non-interactive terminal commands. Use dedicated file and search tools instead of shell commands for file content operations and code discovery."
     }
@@ -90,15 +108,14 @@ impl Tool for BashTool {
         input: &Value,
         _ctx: &ToolContext,
     ) -> Vec<crate::permissions::PermissionTarget> {
-        input
-            .get("command")
-            .and_then(Value::as_str)
-            .map(|command| vec![crate::permissions::PermissionTarget::command(command)])
-            .unwrap_or_else(|| {
+        input.get("command").and_then(Value::as_str).map_or_else(
+            || {
                 vec![crate::permissions::PermissionTarget::category(
                     ToolCategory::Shell,
                 )]
-            })
+            },
+            |command| vec![crate::permissions::PermissionTarget::command(command)],
+        )
     }
 
     fn input_schema(&self) -> Value {
@@ -136,162 +153,190 @@ impl Tool for BashTool {
     }
 
     async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Input {
-            command: String,
-            timeout_seconds: Option<u64>,
-            #[serde(default)]
-            background: bool,
-        }
-
-        let input: Input = match serde_json::from_value(input) {
+        let input: BashInput = match serde_json::from_value(input) {
             Ok(i) => i,
-            Err(e) => return ToolResult::error(format!("Invalid input: {}", e)),
+            Err(e) => return ToolResult::error(format!("Invalid input: {e}")),
         };
         if let Some(denial) = dedicated_tool_denial(&input.command) {
             return ToolResult::error(denial);
         }
 
         let shell_state = ctx.tool_runtime.session_shell_state(&ctx.session_id);
-        let (cwd, env_vars) = {
-            let state = shell_state.lock();
-            (
-                state.cwd.clone().unwrap_or_else(|| ctx.working_dir.clone()),
-                state.env_vars.clone(),
-            )
-        };
-
+        let (cwd, env_vars) = shell_state_snapshot(&shell_state, ctx);
         let timeout_seconds = input.timeout_seconds.unwrap_or(120).min(600);
 
         if input.background {
             return start_background_command(&input.command, &cwd, &env_vars, ctx);
         }
 
-        // Wrap command with sentinel-based state capture
-        // After the user's command runs, we capture pwd to persist cwd
-        const SENTINEL: &str = "__CERSEI_STATE_7f2a9b__";
-        const ENV_SENTINEL: &str = "__CERSEI_ENV_7f2a9b__";
-        let wrapped_command = format!(
-            "{}\n__cersei_exit=$?\nprintf '\\n{}\\n'\npwd\nprintf '{}\\n'\nenv\nexit $__cersei_exit",
-            input.command, SENTINEL, ENV_SENTINEL,
-        );
+        execute_foreground_command(&input, timeout_seconds, cwd, env_vars, &shell_state, ctx).await
+    }
+}
 
-        let opts = ExecOptions {
-            cwd: Some(cwd.clone()),
-            env: env_vars.clone(),
-            timeout: Some(std::time::Duration::from_secs(timeout_seconds)),
-            shell: Shell::Sh,
-            cancel_token: ctx.cancel_token.clone(),
-        };
+fn shell_state_snapshot(
+    shell_state: &std::sync::Arc<parking_lot::Mutex<ShellState>>,
+    ctx: &ToolContext,
+) -> (PathBuf, HashMap<String, String>) {
+    let state = shell_state.lock();
+    (
+        state.cwd.clone().unwrap_or_else(|| ctx.working_dir.clone()),
+        state.env_vars.clone(),
+    )
+}
 
-        let started_at = Instant::now();
-        match pproc::exec(&wrapped_command, opts).await {
-            Ok(output) => {
-                let duration_ms =
-                    u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
-                let exit_code = output.exit_code;
-                let (user_output, new_cwd, env_after) =
-                    parse_sentinel_output(&output.stdout, SENTINEL, ENV_SENTINEL);
-                let env_delta = env_after
-                    .as_ref()
-                    .map(|env| env_delta(env, &env_vars))
-                    .unwrap_or_default();
-                persist_env_delta(&shell_state, &env_delta);
-                let tracked_processes = ctx.tool_runtime.background_processes(&ctx.session_id);
+async fn execute_foreground_command(
+    input: &BashInput,
+    timeout_seconds: u64,
+    cwd: PathBuf,
+    env_vars: HashMap<String, String>,
+    shell_state: &std::sync::Arc<parking_lot::Mutex<ShellState>>,
+    ctx: &ToolContext,
+) -> ToolResult {
+    let wrapped_command = wrapped_state_command(&input.command);
+    let opts = ExecOptions {
+        cwd: Some(cwd.clone()),
+        env: env_vars.clone(),
+        timeout: Some(std::time::Duration::from_secs(timeout_seconds)),
+        shell: Shell::Sh,
+        cancel_token: ctx.cancel_token.clone(),
+    };
 
-                if output.timed_out {
-                    return ToolResult::error(format!(
-                        "Command timed out after {timeout_seconds}s"
-                    ))
-                    .with_metadata(serde_json::json!({
-                        "shell": "bash",
-                        "command": input.command,
-                        "timeoutSeconds": timeout_seconds,
-                        "cwd": cwd.display().to_string(),
-                        "newCwd": null,
-                        "exitCode": exit_code,
-                        "timedOut": true,
-                        "background": false,
-                        "durationMs": duration_ms,
-                        "envDelta": env_delta,
-                        "backgroundProcesses": tracked_processes,
-                    }));
-                }
-
-                let new_cwd_for_details = new_cwd.clone();
-
-                // Persist new cwd
-                if let Some(new_dir) = new_cwd {
-                    let path = PathBuf::from(&new_dir);
-                    if path.exists() {
-                        shell_state.lock().cwd = Some(path);
-                    }
-                }
-
-                let mut content = user_output;
-                if !output.stderr.is_empty() {
-                    if !content.is_empty() {
-                        content.push('\n');
-                    }
-                    content.push_str(&output.stderr);
-                }
-                let display_new_cwd = new_cwd_for_details
-                    .as_deref()
-                    .unwrap_or_else(|| cwd.to_str().unwrap_or(""));
-                let content = with_terminal_status(
-                    if content.is_empty() {
-                        "(Bash completed with no output)".to_string()
-                    } else {
-                        content
-                    },
-                    TerminalStatus {
-                        cwd: display_new_cwd,
-                        exit_code: Some(exit_code),
-                        timed_out: false,
-                        duration_ms,
-                        env_delta: &env_delta,
-                        background_processes: &tracked_processes,
-                    },
-                );
-
-                let details = serde_json::json!({
-                    "shell": "bash",
-                    "command": input.command,
-                    "timeoutSeconds": timeout_seconds,
-                    "cwd": cwd.display().to_string(),
-                    "newCwd": new_cwd_for_details,
-                    "exitCode": exit_code,
-                    "timedOut": false,
-                    "background": false,
-                    "durationMs": duration_ms,
-                    "envDelta": env_delta,
-                    "backgroundProcesses": tracked_processes,
-                });
-
-                if exit_code == 0 {
-                    ToolResult::success(content).with_metadata(details)
-                } else {
-                    ToolResult::error(format!("Exit code {}\n{}", exit_code, content))
-                        .with_metadata(details)
-                }
-            }
-            Err(e) => ToolResult::error(format!("Failed to execute: {}", e)).with_metadata(
-                serde_json::json!({
-                    "shell": "bash",
-                    "command": input.command,
-                    "timeoutSeconds": timeout_seconds,
-                    "cwd": cwd.display().to_string(),
-                    "newCwd": null,
-                    "exitCode": null,
-                    "timedOut": false,
-                    "background": false,
-                    "durationMs": null,
-                    "envDelta": {},
-                    "backgroundProcesses": ctx.tool_runtime.background_processes(&ctx.session_id),
-                }),
-            ),
+    let started_at = Instant::now();
+    match pproc::exec(&wrapped_command, opts).await {
+        Ok(output) => {
+            let duration_ms = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+            let context = ForegroundContext {
+                input,
+                timeout_seconds,
+                cwd: &cwd,
+                env_vars: &env_vars,
+                shell_state,
+                tool_ctx: ctx,
+            };
+            foreground_result(&context, &output, duration_ms)
         }
+        Err(e) => {
+            ToolResult::error(format!("Failed to execute: {e}")).with_metadata(serde_json::json!({
+                "shell": "bash",
+                "command": input.command.as_str(),
+                "timeoutSeconds": timeout_seconds,
+                "cwd": cwd.display().to_string(),
+                "newCwd": null,
+                "exitCode": null,
+                "timedOut": false,
+                "background": false,
+                "durationMs": null,
+                "envDelta": {},
+                "backgroundProcesses": ctx.tool_runtime.background_processes(&ctx.session_id),
+            }))
+        }
+    }
+}
+
+fn wrapped_state_command(command: &str) -> String {
+    format!(
+        "{command}\n__cersei_exit=$?\nprintf '\\n{SENTINEL}\\n'\npwd\nprintf '{ENV_SENTINEL}\\n'\nenv\nexit $__cersei_exit"
+    )
+}
+
+struct ForegroundContext<'a> {
+    input: &'a BashInput,
+    timeout_seconds: u64,
+    cwd: &'a Path,
+    env_vars: &'a HashMap<String, String>,
+    shell_state: &'a std::sync::Arc<parking_lot::Mutex<ShellState>>,
+    tool_ctx: &'a ToolContext,
+}
+
+fn foreground_result(
+    context: &ForegroundContext<'_>,
+    output: &ExecOutput,
+    duration_ms: u64,
+) -> ToolResult {
+    let exit_code = output.exit_code;
+    let (user_output, new_cwd, env_after) =
+        parse_sentinel_output(&output.stdout, SENTINEL, ENV_SENTINEL);
+    let env_delta = env_after
+        .as_ref()
+        .map(|env| env_delta(env, context.env_vars))
+        .unwrap_or_default();
+    persist_env_delta(context.shell_state, &env_delta);
+    let tracked_processes = context
+        .tool_ctx
+        .tool_runtime
+        .background_processes(&context.tool_ctx.session_id);
+
+    if output.timed_out {
+        let timeout_seconds = context.timeout_seconds;
+        return ToolResult::error(format!("Command timed out after {timeout_seconds}s"))
+            .with_metadata(serde_json::json!({
+                "shell": "bash",
+                "command": context.input.command.as_str(),
+                "timeoutSeconds": timeout_seconds,
+                "cwd": context.cwd.display().to_string(),
+                "newCwd": null,
+                "exitCode": exit_code,
+                "timedOut": true,
+                "background": false,
+                "durationMs": duration_ms,
+                "envDelta": env_delta,
+                "backgroundProcesses": tracked_processes,
+            }));
+    }
+
+    let new_cwd_for_details = new_cwd.clone();
+    if let Some(new_dir) = new_cwd {
+        let path = PathBuf::from(&new_dir);
+        if path.exists() {
+            context.shell_state.lock().cwd = Some(path);
+        }
+    }
+
+    let mut visible_output = user_output;
+    if !output.stderr.is_empty() {
+        if !visible_output.is_empty() {
+            visible_output.push('\n');
+        }
+        visible_output.push_str(&output.stderr);
+    }
+    let display_new_cwd = new_cwd_for_details
+        .as_deref()
+        .unwrap_or_else(|| context.cwd.to_str().unwrap_or(""));
+    let rendered_output = with_terminal_status(
+        if visible_output.is_empty() {
+            "(Bash completed with no output)".to_string()
+        } else {
+            visible_output
+        },
+        &TerminalStatus {
+            cwd: display_new_cwd,
+            exit_code: Some(exit_code),
+            timed_out: false,
+            duration_ms,
+            env_delta: &env_delta,
+            background_processes: &tracked_processes,
+        },
+    );
+
+    let details = serde_json::json!({
+        "shell": "bash",
+        "command": context.input.command.as_str(),
+        "timeoutSeconds": context.timeout_seconds,
+        "cwd": context.cwd.display().to_string(),
+        "newCwd": new_cwd_for_details,
+        "exitCode": exit_code,
+        "timedOut": false,
+        "background": false,
+        "durationMs": duration_ms,
+        "envDelta": env_delta,
+        "backgroundProcesses": tracked_processes,
+    });
+
+    if exit_code == 0 {
+        ToolResult::success(rendered_output).with_metadata(details)
+    } else {
+        ToolResult::error(format!("Exit code {exit_code}\n{rendered_output}"))
+            .with_metadata(details)
     }
 }
 
@@ -457,14 +502,14 @@ struct TerminalStatus<'a> {
     background_processes: &'a [crate::BackgroundProcess],
 }
 
-fn with_terminal_status(mut content: String, status: TerminalStatus<'_>) -> String {
+fn with_terminal_status(mut content: String, status: &TerminalStatus<'_>) -> String {
     content.push_str("\n\nTerminal status:");
-    content.push_str(&format!("\n- cwd: {}", status.cwd));
+    let _ = write!(content, "\n- cwd: {}", status.cwd);
     if let Some(exit_code) = status.exit_code {
-        content.push_str(&format!("\n- exit: {exit_code}"));
+        let _ = write!(content, "\n- exit: {exit_code}");
     }
-    content.push_str(&format!("\n- timed_out: {}", status.timed_out));
-    content.push_str(&format!("\n- duration_ms: {}", status.duration_ms));
+    let _ = write!(content, "\n- timed_out: {}", status.timed_out);
+    let _ = write!(content, "\n- duration_ms: {}", status.duration_ms);
     if status.env_delta.is_empty() {
         content.push_str("\n- env_delta: none");
     } else {
@@ -474,20 +519,21 @@ fn with_terminal_status(mut content: String, status: TerminalStatus<'_>) -> Stri
             .cloned()
             .collect::<Vec<_>>()
             .join(", ");
-        content.push_str(&format!("\n- env_delta: {keys}"));
+        let _ = write!(content, "\n- env_delta: {keys}");
     }
     if status.background_processes.is_empty() {
         content.push_str("\n- background_processes: none");
     } else {
         content.push_str("\n- background_processes:");
         for process in status.background_processes {
-            content.push_str(&format!(
+            let _ = write!(
+                content,
                 "\n  - pid={} cwd={} log={} command={}",
                 process.pid,
                 process.cwd,
                 process.log_path.display(),
                 process.command
-            ));
+            );
         }
     }
     content

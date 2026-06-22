@@ -31,7 +31,7 @@
 //! - [`VectorIndex`] — thin `usearch` wrapper (cosine / L2 / inner-product).
 //! - [`EmbeddingStore`] — provider + index bundled together for the common case.
 //! - [`auto_from_model`] — construct a provider from an LLM model string
-//!   (`"gpt-4o"` → OpenAI embeddings, `"gemini-2.0-flash"` → Gemini).
+//!   (`"gpt-4o"` → `OpenAI` embeddings, `"gemini-2.0-flash"` → Gemini).
 
 mod error;
 mod factory;

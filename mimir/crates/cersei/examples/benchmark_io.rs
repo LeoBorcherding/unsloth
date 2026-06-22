@@ -5,10 +5,10 @@
 //!
 //! Tests:
 //! 1. open                     — open a file viewport
-//! 2. create_file              — write a temp file
-//! 3. replace_symbol           — whole-symbol source replacement
-//! 4. search_paths_by_glob     — find *.rs files
-//! 5. search_contents_by_grep  — search for a pattern
+//! 2. `create_file`              — write a temp file
+//! 3. `replace_symbol`           — whole-symbol source replacement
+//! 4. `search_paths_by_glob`     — find *.rs files
+//! 5. `search_contents_by_grep`  — search for a pattern
 //! 6. bash                     — execute a shell command
 //!
 //! ```bash
@@ -83,6 +83,10 @@ async fn bench_tool(
 }
 
 #[tokio::main]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Benchmark example is intentionally linear so timings stay easy to compare"
+)]
 async fn main() -> anyhow::Result<()> {
     let tmp = tempfile::tempdir()?;
 

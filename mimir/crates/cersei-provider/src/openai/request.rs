@@ -1,4 +1,4 @@
-//! OpenAI request construction helpers.
+//! `OpenAI` request construction helpers.
 
 use crate::tool_names::ProviderToolNameMapper;
 use crate::{Auth, CompletionRequest};

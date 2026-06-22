@@ -290,7 +290,7 @@ mod tests {
 
         // Create 6 session files
         for i in 0..6 {
-            std::fs::write(conv_dir.join(format!("session-{}.jsonl", i)), "{}").unwrap();
+            std::fs::write(conv_dir.join(format!("session-{i}.jsonl")), "{}").unwrap();
         }
 
         let state = ConsolidationState {

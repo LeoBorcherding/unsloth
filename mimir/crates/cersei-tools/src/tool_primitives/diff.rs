@@ -44,6 +44,7 @@ impl DiffLine {
 /// assert!(diff.contains("-world"));
 /// assert!(diff.contains("+earth"));
 /// ```
+#[must_use]
 pub fn unified_diff(old: &str, new: &str, context_lines: usize) -> String {
     let diff = TextDiff::from_lines(old, new);
     diff.unified_diff()

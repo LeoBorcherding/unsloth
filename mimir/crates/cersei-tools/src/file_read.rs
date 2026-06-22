@@ -34,7 +34,7 @@ impl Tool for OpenTool {
         reason = "Tool trait requires borrowed string descriptions"
     )]
     fn description(&self) -> &str {
-        "Open a 100-line viewport into a text file. Prefer workspace-relative file_path values; absolute paths are also accepted."
+        "Open a 100-line viewport into a regular text file. Directory paths are not valid."
     }
 
     fn permission_level(&self) -> PermissionLevel {
@@ -58,7 +58,7 @@ impl Tool for OpenTool {
             "type": "object",
             "additionalProperties": false,
             "properties": {
-                "file_path": { "type": "string", "description": crate::path_guidance::FILE_PATH_DESCRIPTION },
+                "file_path": { "type": "string", "description": open_file_path_description() },
                 "line_number": { "type": "integer", "description": "Optional 1-based line number for the first visible line. Defaults to 1." },
                 "include_anchors": { "type": "boolean", "description": "When true, return Anchor§line output for use with edit_file instead of numeric line prefixes.", "default": false }
             },
@@ -69,8 +69,8 @@ impl Tool for OpenTool {
     fn contract(&self) -> crate::ToolContract {
         crate::explicit_contract(
             self,
-            "Open a 100-line viewport into a text file.",
-            "Use open when you already have a concrete file path. It returns exactly one viewport starting at line_number or line 1 and records that viewport for scroll_down and scroll_up. Set include_anchors=true when you intend to use edit_file; anchored output uses Anchor§line and does not include numeric prefixes.",
+            "Open a 100-line viewport into a regular text file.",
+            "Use open only when you already have a concrete regular file path. Do not pass directory paths. It returns exactly one viewport starting at line_number or line 1 and records that viewport for scroll_down and scroll_up. Set include_anchors=true when you intend to use edit_file; anchored output uses Anchor§line and does not include numeric prefixes.",
             &[
                 r#"{"file_path":"crates/mimir-cli/src/app/mod.rs","line_number":120}"#,
                 r#"{"file_path":"src/lib.rs","include_anchors":true}"#,
@@ -125,7 +125,7 @@ impl Tool for OpenEntireFileTool {
         reason = "Tool trait requires borrowed string descriptions"
     )]
     fn description(&self) -> &str {
-        "Open an entire text file. This is costly and should be used only when a complete file read is truly necessary."
+        "Open an entire regular text file. Directory paths are not valid."
     }
 
     fn permission_level(&self) -> PermissionLevel {
@@ -149,7 +149,7 @@ impl Tool for OpenEntireFileTool {
             "type": "object",
             "additionalProperties": false,
             "properties": {
-                "file_path": { "type": "string", "description": crate::path_guidance::FILE_PATH_DESCRIPTION },
+                "file_path": { "type": "string", "description": open_file_path_description() },
                 "include_anchors": { "type": "boolean", "description": "When true, return Anchor§line output for use with edit_file instead of numeric line prefixes.", "default": false }
             },
             "required": ["file_path"]
@@ -159,8 +159,8 @@ impl Tool for OpenEntireFileTool {
     fn contract(&self) -> crate::ToolContract {
         crate::explicit_contract(
             self,
-            "Open an entire text file as an exceptional full-file read.",
-            "Use open_entire_file only when the full file is genuinely required, such as reviewing a short file or preserving exact generated output. Set include_anchors=true only when you need every line addressable by edit_file. It is costly for large files; prefer open plus scroll_down/scroll_up for normal investigation.",
+            "Open an entire regular text file as an exceptional full-file read.",
+            "Use open_entire_file only when the full regular file is genuinely required, such as reviewing a short file or preserving exact generated output. Do not pass directory paths. Set include_anchors=true only when you need every line addressable by edit_file. It is costly for large files; prefer open plus scroll_down/scroll_up for normal investigation.",
             &[
                 r#"{"file_path":"crates/cersei-tools/src/submit_plan.rs"}"#,
                 r#"{"file_path":"src/lib.rs","include_anchors":true}"#,
@@ -380,6 +380,10 @@ fn path_permission_targets(
     )
 }
 
+fn open_file_path_description() -> &'static str {
+    "Workspace-relative path to a regular text file preferred, for example crates/foo/src/lib.rs. Absolute paths are also accepted. Directory paths are not valid."
+}
+
 fn viewport_permission_targets(ctx: &ToolContext) -> Vec<crate::permissions::PermissionTarget> {
     ctx.tool_runtime.file_viewport(&ctx.session_id).map_or_else(
         || {
@@ -461,6 +465,13 @@ async fn open_file_view(
             requested_path,
             &path,
             &ctx.working_dir,
+        ));
+    }
+    if path.is_dir() {
+        return ToolResult::error(format!(
+            "File open tools read regular files only; directory paths are not valid.\nRequested file_path: {requested_path}\nResolved path: {}\nWorking directory: {}",
+            path.display(),
+            ctx.working_dir.display()
         ));
     }
 
@@ -624,9 +635,24 @@ mod tests {
             .as_str()
             .expect("file_path description should be a string");
 
-        assert!(description.contains("Workspace-relative file path preferred"));
+        assert!(description.contains("Workspace-relative path to a regular text file preferred"));
         assert!(description.contains("Absolute paths are also accepted"));
-        assert!(description.contains("copy that exact path"));
+        assert!(description.contains("Directory paths are not valid"));
+    }
+
+    #[test]
+    fn open_contract_rejects_directory_paths() {
+        let open_contract = OpenTool.contract();
+        let entire_contract = OpenEntireFileTool.contract();
+
+        assert!(open_contract.summary.contains("regular text file"));
+        assert!(open_contract.usage.contains("Do not pass directory paths"));
+        assert!(entire_contract.summary.contains("regular text file"));
+        assert!(
+            entire_contract
+                .usage
+                .contains("Do not pass directory paths")
+        );
     }
 
     #[tokio::test]
@@ -651,7 +677,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unreadable_existing_path_reports_guided_io_error() {
+    async fn directory_path_reports_file_only_error() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         std::fs::create_dir(temp.path().join("src")).expect("fixture directory should be created");
         let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
@@ -660,7 +686,12 @@ mod tests {
             .await;
 
         assert!(result.is_error);
-        assert!(result.content.contains("Failed to open file"));
+        assert!(
+            result
+                .content
+                .contains("File open tools read regular files only")
+        );
+        assert!(result.content.contains("directory paths are not valid"));
         assert!(result.content.contains("Requested file_path: src"));
         assert!(result.content.contains("Resolved path:"));
         assert!(result.content.contains("Working directory:"));

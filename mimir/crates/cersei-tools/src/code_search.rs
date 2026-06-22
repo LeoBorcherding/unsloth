@@ -9,17 +9,17 @@ use crate::{PermissionLevel, Tool, ToolCategory, ToolContext, ToolResult, ToolUs
 use async_trait::async_trait;
 #[cfg(feature = "semantic-code-search")]
 use cersei_embeddings::{EmbeddingProvider, Metric, VectorIndex};
-use once_cell::sync::Lazy;
 use serde::Deserialize;
 #[cfg(feature = "semantic-code-search")]
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 #[cfg(feature = "semantic-code-search")]
 use std::sync::Arc;
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 use tantivy::collector::TopDocs;
 use tantivy::query::QueryParser;
-use tantivy::schema::*;
+use tantivy::schema::{Field, STORED, STRING, Schema, TEXT, Value};
 use tantivy::{Index, IndexReader, ReloadPolicy, TantivyDocument, doc};
 
 // ─── Config ────────────────────────────────────────────────────────────────
@@ -67,15 +67,14 @@ struct CachedIndex {
     chunks: Vec<ChunkMeta>, // chunk_id (vector key) → metadata
 }
 
-static INDEX_CACHE: Lazy<Mutex<Option<CachedIndex>>> = Lazy::new(|| Mutex::new(None));
+static INDEX_CACHE: LazyLock<Mutex<Option<CachedIndex>>> = LazyLock::new(|| Mutex::new(None));
 
 // ─── Indexing ──────────────────────────────────────────────────────────────
 
 fn should_index(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
-        .map(|ext| INDEXED_EXTENSIONS.contains(&ext.to_lowercase().as_str()))
-        .unwrap_or(false)
+        .is_some_and(|ext| INDEXED_EXTENSIONS.contains(&ext.to_lowercase().as_str()))
 }
 
 fn chunk_file(path: &Path, content: &str) -> Vec<ChunkMeta> {
@@ -155,10 +154,7 @@ fn collect_chunks(working_dir: &Path) -> Vec<ChunkMeta> {
                 && name != "venv"
         })
     {
-        let entry = match entry {
-            Ok(e) => e,
-            Err(_) => continue,
-        };
+        let Ok(entry) = entry else { continue };
         if !entry.file_type().is_file() || !should_index(entry.path()) {
             continue;
         }
@@ -174,10 +170,7 @@ fn collect_chunks(working_dir: &Path) -> Vec<ChunkMeta> {
     all_chunks
 }
 
-fn build_index(
-    working_dir: &Path,
-    embeddings: Option<Vec<Vec<f32>>>,
-) -> Result<CachedIndex, String> {
+fn build_index(working_dir: &Path, embeddings: Option<&[Vec<f32>]>) -> Result<CachedIndex, String> {
     let chunks = collect_chunks(working_dir);
     let file_count = chunks
         .iter()
@@ -194,7 +187,7 @@ fn build_index(
     #[cfg(feature = "semantic-code-search")]
     let vector_index = if let Some(embs) = embeddings {
         if !embs.is_empty() && !embs[0].is_empty() {
-            match VectorIndex::from_vectors(&embs, Metric::Cosine) {
+            match VectorIndex::from_vectors(embs, Metric::Cosine) {
                 Ok(idx) => Some(idx),
                 Err(e) => {
                     tracing::warn!("Vector index failed, BM25 only: {e}");
@@ -271,10 +264,9 @@ fn bm25_search(
             .and_then(|v| v.as_str())
             .unwrap_or("0:0")
             .to_string();
-        let (start, end) = lines
-            .split_once(':')
-            .map(|(s, e)| (s.parse().unwrap_or(0), e.parse().unwrap_or(0)))
-            .unwrap_or((0, 0));
+        let (start, end) = lines.split_once(':').map_or((0, 0), |(s, e)| {
+            (s.parse().unwrap_or(0), e.parse().unwrap_or(0))
+        });
         results.push(SearchResult {
             path,
             content,
@@ -377,6 +369,7 @@ pub struct CodeSearchTool {
 
 impl CodeSearchTool {
     /// BM25-only search. No network, no API key required.
+    #[must_use]
     pub fn new() -> Self {
         Self {
             #[cfg(feature = "semantic-code-search")]
@@ -403,6 +396,157 @@ impl Default for CodeSearchTool {
     }
 }
 
+#[derive(Deserialize)]
+struct SearchInput {
+    query: String,
+    path: Option<String>,
+    limit: Option<usize>,
+}
+
+fn resolve_search_dir(input: &SearchInput, ctx: &ToolContext) -> Result<PathBuf, String> {
+    let search_dir = input.path.as_ref().map_or_else(
+        || ctx.working_dir.clone(),
+        |path| crate::permissions::resolve_path(path, &ctx.working_dir),
+    );
+    if search_dir.exists() {
+        return Ok(search_dir);
+    }
+
+    let requested = input.path.as_deref().unwrap_or(".");
+    Err(crate::path_guidance::missing_path_error(
+        "Search directory",
+        "path",
+        requested,
+        &search_dir,
+        &ctx.working_dir,
+    ))
+}
+
+fn index_needs_build(search_dir: &Path) -> bool {
+    let cache = INDEX_CACHE.lock().unwrap();
+    cache
+        .as_ref()
+        .is_none_or(|cached| cached.working_dir != search_dir)
+}
+
+#[cfg(feature = "semantic-code-search")]
+async fn rebuild_index_if_needed(tool: &CodeSearchTool, search_dir: &Path) -> Result<(), String> {
+    if !index_needs_build(search_dir) {
+        return Ok(());
+    }
+
+    let chunks = collect_chunks(search_dir);
+    let chunk_texts: Vec<String> = chunks
+        .iter()
+        .map(|c| c.content.chars().take(CHUNK_EMBED_CHARS).collect())
+        .collect();
+
+    let embeddings = if let Some(provider) = &tool.embedding_provider {
+        if chunk_texts.is_empty() {
+            None
+        } else {
+            match provider.embed_batch(&chunk_texts).await {
+                Ok(embs) => Some(embs),
+                Err(e) => {
+                    tracing::warn!("Embedding failed, BM25 only: {e}");
+                    None
+                }
+            }
+        }
+    } else {
+        None
+    };
+
+    let index_result = build_index(search_dir, embeddings.as_deref());
+
+    let index = index_result.map_err(|e| format!("Index error: {e}"))?;
+    *INDEX_CACHE.lock().unwrap() = Some(index);
+    Ok(())
+}
+
+#[cfg(not(feature = "semantic-code-search"))]
+fn rebuild_index_if_needed(search_dir: &Path) -> Result<(), String> {
+    if !index_needs_build(search_dir) {
+        return Ok(());
+    }
+
+    let embeddings: Option<&[Vec<f32>]> = None;
+    let index = build_index(search_dir, embeddings).map_err(|e| format!("Index error: {e}"))?;
+    *INDEX_CACHE.lock().unwrap() = Some(index);
+    Ok(())
+}
+
+fn cached_bm25_results(query: &str) -> Result<(Vec<SearchResult>, bool), String> {
+    let cache = INDEX_CACHE.lock().unwrap();
+    let Some(cached) = cache.as_ref() else {
+        return Err("No index available".to_string());
+    };
+    let bm25 =
+        bm25_search(cached, query, BM25_CANDIDATES).map_err(|e| format!("BM25 error: {e}"))?;
+    #[cfg(feature = "semantic-code-search")]
+    let has_vector = cached.vector_index.is_some();
+    #[cfg(not(feature = "semantic-code-search"))]
+    let has_vector = false;
+    Ok((bm25, has_vector))
+}
+
+#[cfg(feature = "semantic-code-search")]
+async fn final_search_results(
+    tool: &CodeSearchTool,
+    query: &str,
+    bm25_results: Vec<SearchResult>,
+    has_vector: bool,
+    limit: usize,
+) -> Vec<SearchResult> {
+    if has_vector && let Some(provider) = &tool.embedding_provider {
+        return match provider.embed(query).await {
+            Ok(query_emb) => {
+                let vec_results = {
+                    let cache = INDEX_CACHE.lock().unwrap();
+                    let Some(cached) = cache.as_ref() else {
+                        return Vec::new();
+                    };
+                    vector_search(cached, &query_emb, VECTOR_CANDIDATES).unwrap_or_default()
+                };
+                merge_results(bm25_results, vec_results, limit)
+            }
+            Err(e) => {
+                tracing::warn!("Query embedding failed, BM25 only: {e}");
+                truncate_results(bm25_results, limit)
+            }
+        };
+    }
+
+    truncate_results(bm25_results, limit)
+}
+
+#[cfg(not(feature = "semantic-code-search"))]
+fn final_search_results(bm25_results: Vec<SearchResult>, limit: usize) -> Vec<SearchResult> {
+    truncate_results(bm25_results, limit)
+}
+
+fn truncate_results(mut results: Vec<SearchResult>, limit: usize) -> Vec<SearchResult> {
+    results.truncate(limit);
+    results
+}
+
+fn format_search_results(results: &[SearchResult]) -> String {
+    let mut output = String::new();
+    for (i, result) in results.iter().enumerate() {
+        let _ = write!(
+            output,
+            "── Result {} ── {}:{}-{} (score: {:.2})\n{}\n\n",
+            i + 1,
+            result.path,
+            result.start_line,
+            result.end_line,
+            result.final_score,
+            result.content
+        );
+    }
+    output
+}
+
 #[async_trait]
 impl Tool for CodeSearchTool {
     fn name(&self) -> &str {
@@ -413,6 +557,10 @@ impl Tool for CodeSearchTool {
         crate::ToolDisplayKind::FileContentSearch
     }
 
+    #[expect(
+        clippy::unnecessary_literal_bound,
+        reason = "Tool trait requires borrowed string descriptions"
+    )]
     fn description(&self) -> &str {
         "Code search across the codebase. Use natural language queries about behavior, \
          patterns, or concepts. Returns relevant code snippets with file paths and line numbers. \
@@ -425,7 +573,7 @@ impl Tool for CodeSearchTool {
     }
 
     fn use_scope(&self) -> ToolUseScope {
-        ToolUseScope::DefaultModeOnly
+        ToolUseScope::AllModes
     }
 
     fn category(&self) -> ToolCategory {
@@ -460,145 +608,36 @@ impl Tool for CodeSearchTool {
     }
 
     async fn execute(&self, input: serde_json::Value, ctx: &ToolContext) -> ToolResult {
-        #[derive(Deserialize)]
-        struct Input {
-            query: String,
-            path: Option<String>,
-            limit: Option<usize>,
-        }
-
-        let input: Input = match serde_json::from_value(input) {
+        let input: SearchInput = match serde_json::from_value(input) {
             Ok(i) => i,
             Err(e) => return ToolResult::error(format!("Invalid input: {e}")),
         };
 
-        let search_dir = input
-            .path
-            .as_ref()
-            .map(|path| crate::permissions::resolve_path(path, &ctx.working_dir))
-            .unwrap_or_else(|| ctx.working_dir.clone());
-        if !search_dir.exists() {
-            let requested = input.path.as_deref().unwrap_or(".");
-            return ToolResult::error(crate::path_guidance::missing_path_error(
-                "Search directory",
-                "path",
-                requested,
-                &search_dir,
-                &ctx.working_dir,
-            ));
-        }
+        let search_dir = match resolve_search_dir(&input, ctx) {
+            Ok(search_dir) => search_dir,
+            Err(error) => return ToolResult::error(error),
+        };
         let limit = input.limit.unwrap_or(DEFAULT_RESULTS);
 
-        // Build or retrieve index
-        let needs_build = {
-            let cache = INDEX_CACHE.lock().unwrap();
-            cache
-                .as_ref()
-                .map(|c| c.working_dir != search_dir)
-                .unwrap_or(true)
-        };
-
-        if needs_build {
-            // Collect chunks first
-            #[cfg(feature = "semantic-code-search")]
-            let chunks = collect_chunks(&search_dir);
-            #[cfg(feature = "semantic-code-search")]
-            let chunk_texts: Vec<String> = chunks
-                .iter()
-                .map(|c| c.content.chars().take(CHUNK_EMBED_CHARS).collect())
-                .collect();
-
-            // Optionally embed all chunks via the configured provider
-            #[cfg(feature = "semantic-code-search")]
-            let embeddings = if let Some(provider) = &self.embedding_provider {
-                if chunk_texts.is_empty() {
-                    None
-                } else {
-                    match provider.embed_batch(&chunk_texts).await {
-                        Ok(embs) => Some(embs),
-                        Err(e) => {
-                            tracing::warn!("Embedding failed, BM25 only: {e}");
-                            None
-                        }
-                    }
-                }
-            } else {
-                None
-            };
-            #[cfg(not(feature = "semantic-code-search"))]
-            let embeddings = None;
-
-            match build_index(&search_dir, embeddings) {
-                Ok(idx) => {
-                    *INDEX_CACHE.lock().unwrap() = Some(idx);
-                }
-                Err(e) => return ToolResult::error(format!("Index error: {e}")),
-            }
+        #[cfg(feature = "semantic-code-search")]
+        let rebuild_result = rebuild_index_if_needed(self, &search_dir).await;
+        #[cfg(not(feature = "semantic-code-search"))]
+        let rebuild_result = rebuild_index_if_needed(&search_dir);
+        if let Err(error) = rebuild_result {
+            return ToolResult::error(error);
         }
 
-        // Search BM25 and vector (release lock before any await)
-        let (bm25_results, has_vector) = {
-            let cache = INDEX_CACHE.lock().unwrap();
-            let cached = match cache.as_ref() {
-                Some(c) => c,
-                None => return ToolResult::error("No index available"),
-            };
-            let bm25 = match bm25_search(cached, &input.query, BM25_CANDIDATES) {
-                Ok(r) => r,
-                Err(e) => return ToolResult::error(format!("BM25 error: {e}")),
-            };
-            #[cfg(feature = "semantic-code-search")]
-            let has_vector = cached.vector_index.is_some();
-            #[cfg(not(feature = "semantic-code-search"))]
-            let has_vector = false;
-            drop(cache);
-            (bm25, has_vector)
-        }; // lock released here
-
-        #[cfg(not(feature = "semantic-code-search"))]
-        let _ = has_vector;
-
-        // Vector search needs async embedding call, then re-acquires lock briefly
-        #[cfg(feature = "semantic-code-search")]
-        let results = if has_vector {
-            if let Some(provider) = &self.embedding_provider {
-                match provider.embed(&input.query).await {
-                    Ok(query_emb) => {
-                        let vec_results = {
-                            let cache = INDEX_CACHE.lock().unwrap();
-                            let cached = match cache.as_ref() {
-                                Some(cached) => cached,
-                                None => return ToolResult::error("No index available"),
-                            };
-                            let vec_results = vector_search(cached, &query_emb, VECTOR_CANDIDATES)
-                                .unwrap_or_default();
-                            drop(cache);
-                            vec_results
-                        };
-                        merge_results(bm25_results, vec_results, limit)
-                    }
-                    Err(e) => {
-                        tracing::warn!("Query embedding failed, BM25 only: {e}");
-                        let mut r = bm25_results;
-                        r.truncate(limit);
-                        r
-                    }
-                }
-            } else {
-                let mut r = bm25_results;
-                r.truncate(limit);
-                r
-            }
-        } else {
-            let mut r = bm25_results;
-            r.truncate(limit);
-            r
+        let (bm25_results, has_vector) = match cached_bm25_results(&input.query) {
+            Ok(results) => results,
+            Err(error) => return ToolResult::error(error),
         };
+        #[cfg(feature = "semantic-code-search")]
+        let results =
+            final_search_results(self, &input.query, bm25_results, has_vector, limit).await;
         #[cfg(not(feature = "semantic-code-search"))]
         let results = {
-            let mut r = bm25_results;
-            r.truncate(limit);
-            r
+            let _ = has_vector;
+            final_search_results(bm25_results, limit)
         };
 
         if results.is_empty() {
@@ -609,19 +648,7 @@ impl Tool for CodeSearchTool {
             ));
         }
 
-        let mut output = String::new();
-        for (i, r) in results.iter().enumerate() {
-            output.push_str(&format!(
-                "── Result {} ── {}:{}-{} (score: {:.2})\n{}\n\n",
-                i + 1,
-                r.path,
-                r.start_line,
-                r.end_line,
-                r.final_score,
-                r.content
-            ));
-        }
-        ToolResult::success(output)
+        ToolResult::success(format_search_results(&results))
     }
 }
 

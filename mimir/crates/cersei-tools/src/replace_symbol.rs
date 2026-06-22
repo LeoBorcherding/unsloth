@@ -10,6 +10,7 @@ use crate::{
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::Value;
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::PathBuf;
@@ -32,6 +33,10 @@ impl Tool for ReplaceSymbolTool {
         replace_symbol_presentation()
     }
 
+    #[expect(
+        clippy::unnecessary_literal_bound,
+        reason = "Tool trait requires borrowed string descriptions"
+    )]
     fn description(&self) -> &str {
         "Replace complete functions, classes, types, or other symbols using local tree-sitter analysis."
     }
@@ -278,7 +283,7 @@ fn resolve_batch(request: ReplaceSymbolInput, ctx: &ToolContext) -> Result<Resol
                 replacement.input.symbol_type.as_deref(),
             )
             .map_err(|error| {
-                format_symbol_error(&pending.display_path, replacement.index, error)
+                format_symbol_error(&pending.display_path, replacement.index, &error)
             })?;
             replacements.push(ResolvedReplacement {
                 index: replacement.index,
@@ -302,7 +307,7 @@ fn resolve_batch(request: ReplaceSymbolInput, ctx: &ToolContext) -> Result<Resol
     Ok(ResolvedBatch { files })
 }
 
-fn format_symbol_error(path: &str, index: usize, error: SymbolLookupError) -> String {
+fn format_symbol_error(path: &str, index: usize, error: &SymbolLookupError) -> String {
     format!("replacement {index} in {path}: {error}")
 }
 
@@ -328,7 +333,7 @@ fn reject_overlapping_replacements(
 fn apply_replacements(source: &str, replacements: &[ResolvedReplacement]) -> String {
     let mut output = source.to_string();
     let mut descending = replacements.to_vec();
-    descending.sort_by(|left, right| right.range.start.cmp(&left.range.start));
+    descending.sort_by_key(|replacement| Reverse(replacement.range.start));
     for replacement in descending {
         output.replace_range(replacement.range, &replacement.text);
     }
