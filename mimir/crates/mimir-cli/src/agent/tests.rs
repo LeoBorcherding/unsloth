@@ -214,6 +214,11 @@ fn tools_include_skill_status_submit_plan_and_intermediate_answer() {
             .iter()
             .any(|tool| { tool.name() == cersei::tools::tool_names::INTERMEDIATE_ANSWER })
     );
+    assert!(
+        !tools
+            .iter()
+            .any(|tool| { tool.name() == cersei::tools::tool_names::NOTEBOOK_EDIT })
+    );
 }
 
 #[test]

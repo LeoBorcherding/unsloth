@@ -13,6 +13,9 @@ pub fn model_visible_tool(mode: TurnMode, tool: &dyn Tool, has_existing_plan: bo
     if !tool.is_available() {
         return false;
     }
+    if tool.name() == tool_names::NOTEBOOK_EDIT {
+        return false;
+    }
     if tool.name() == ESCALATE_TO_CODE_TOOL && mode == TurnMode::Plan {
         return false;
     }
@@ -81,4 +84,29 @@ fn is_read_or_search_tool(tool: &dyn Tool) -> bool {
                 | tool_names::WEB_SEARCH
                 | tool_names::EXA_SEARCH
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use cersei_tools::notebook_edit::NotebookEditTool;
+
+    use super::*;
+
+    #[test]
+    fn notebook_edit_is_hidden_in_every_turn_mode() {
+        let tool = NotebookEditTool;
+        assert!(!model_visible_tool(TurnMode::Plan, &tool, true));
+
+        for submode in [
+            BuildSubmode::Chat,
+            BuildSubmode::Analyze,
+            BuildSubmode::FastCode,
+            BuildSubmode::Code,
+            BuildSubmode::RunVerify,
+            BuildSubmode::Setup,
+            BuildSubmode::Niche,
+        ] {
+            assert!(!model_visible_tool(TurnMode::Build(submode), &tool, true));
+        }
+    }
 }
