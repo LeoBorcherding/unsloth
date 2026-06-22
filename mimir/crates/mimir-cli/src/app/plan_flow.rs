@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use cersei::prelude::{Message, Role};
 use cersei::types::PlanProposal;
 
 use crate::state::{InputMode, PlanAction, PlanReadyPreview};
@@ -160,7 +161,10 @@ impl App {
         }
     }
 
-    pub(super) fn restore_plan_for_session(&mut self) -> color_eyre::Result<()> {
+    pub(super) fn restore_plan_for_session_with_messages(
+        &mut self,
+        messages: &[Message],
+    ) -> color_eyre::Result<()> {
         if let Some(document) = self
             .plan_store
             .latest_for_session(&self.session_config.id)?
@@ -174,7 +178,11 @@ impl App {
             self.sync_plan_artifact_watch();
             self.state.plan.close_view();
             self.state.request_redraw();
-            self.state.plan.finish_planning();
+            if accepted_plan_was_implemented(messages) {
+                self.state.plan.finish_planning();
+            } else {
+                self.state.plan.mark_review_pending();
+            }
             return Ok(());
         }
 
@@ -217,7 +225,7 @@ impl App {
             return;
         };
 
-        self.state.plan.finish_planning();
+        self.state.plan.mark_review_pending();
         self.state.plan.close_view();
         self.state.request_redraw();
         self.set_input_mode(InputMode::Chat);
@@ -249,4 +257,11 @@ impl App {
                 Some(document.display_name()),
             ));
     }
+}
+
+fn accepted_plan_was_implemented(messages: &[Message]) -> bool {
+    messages.iter().any(|message| {
+        message.role() == Role::User
+            && message.display_text().trim() == cersei::RunInput::ACCEPTED_PLAN_VISIBLE_TEXT
+    })
 }

@@ -81,6 +81,10 @@ impl PlanState {
         if !self.set_document(document) {
             return;
         }
+        self.mark_review_pending();
+    }
+
+    pub fn mark_review_pending(&mut self) {
         self.control_focus = PlanControlFocus::Actions;
         self.protocol.mark_review_pending();
     }

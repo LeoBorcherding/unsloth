@@ -81,6 +81,9 @@ const PLAN_REFINEMENT_PREFIX: &str = concat!(
 );
 
 impl RunInput {
+    /// Visible user text persisted when a saved plan is accepted.
+    pub const ACCEPTED_PLAN_VISIBLE_TEXT: &'static str = IMPLEMENT_ACCEPTED_PLAN_USER_TURN;
+
     /// Creates run input from user-visible text.
     #[must_use]
     pub fn new(visible_text: impl Into<String>) -> Self {

@@ -19,6 +19,7 @@ pub(crate) enum UiAction {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GlobalAction {
+    InterruptOrQuit,
     TogglePlanView,
 }
 
@@ -109,6 +110,12 @@ pub(crate) enum PromptInputAction {
 
 impl UiAction {
     pub(crate) fn from_key(surface: InputSurface, key_event: KeyEvent) -> Self {
+        if key_event.modifiers.contains(KeyModifiers::CONTROL)
+            && matches!(key_event.code, KeyCode::Char('c' | 'C'))
+        {
+            return Self::Global(GlobalAction::InterruptOrQuit);
+        }
+
         if key_event.modifiers.contains(KeyModifiers::CONTROL)
             && matches!(key_event.code, KeyCode::Char('p' | 'P'))
         {
@@ -431,6 +438,24 @@ mod tests {
     }
 
     #[test]
+    fn ctrl_c_is_global_interrupt_or_quit_action() {
+        for surface in [
+            InputSurface::Prompt,
+            InputSurface::Overlay,
+            InputSurface::PermissionRequest,
+            InputSurface::TranscriptExpansion,
+        ] {
+            assert_eq!(
+                UiAction::from_key(
+                    surface,
+                    modified_key(KeyCode::Char('c'), KeyModifiers::CONTROL),
+                ),
+                UiAction::Global(GlobalAction::InterruptOrQuit)
+            );
+        }
+    }
+
+    #[test]
     fn permission_request_keys_are_semantic_actions() {
         assert_eq!(
             UiAction::from_key(InputSurface::PermissionRequest, key(KeyCode::Char('y'))),
@@ -538,13 +563,6 @@ mod tests {
 
     #[test]
     fn transcript_expansion_keeps_interrupt_and_backtab_semantic() {
-        assert_eq!(
-            UiAction::from_key(
-                InputSurface::TranscriptExpansion,
-                modified_key(KeyCode::Char('c'), KeyModifiers::CONTROL),
-            ),
-            UiAction::TranscriptExpansion(TranscriptExpansionInputAction::Interrupt)
-        );
         assert_eq!(
             UiAction::from_key(InputSurface::TranscriptExpansion, key(KeyCode::BackTab)),
             UiAction::TranscriptExpansion(TranscriptExpansionInputAction::BackTab)

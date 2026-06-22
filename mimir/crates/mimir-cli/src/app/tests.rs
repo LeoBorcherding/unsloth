@@ -269,6 +269,35 @@ async fn ctrl_c_empty_prompt_requires_second_press_to_quit() {
 }
 
 #[tokio::test]
+async fn ctrl_c_twice_quits_even_when_overlay_is_open() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.open_command_menu();
+    assert!(app.state.view.overlay.is_open());
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+
+    assert!(app.state.view.overlay.is_open());
+    assert!(app.quit_armed);
+    assert_eq!(app.state.view.status, QUIT_CONFIRM_STATUS);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(10), app.events.next())
+            .await
+            .is_err()
+    );
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+
+    match app.events.next().await.unwrap() {
+        Event::App(AppEvent::Quit) => {}
+        event => panic!("expected quit app event, got {event:?}"),
+    }
+}
+
+#[tokio::test]
 async fn q_inserts_text_instead_of_quitting() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
 
@@ -1146,7 +1175,7 @@ fn restore_plan_from_history_ignores_tagged_proposals() {
     ];
 
     app.state.replace_history(&messages);
-    app.restore_plan_for_session()
+    app.restore_plan_for_session_with_messages(&[])
         .expect("tagged proposal history should not fail");
 
     assert!(app.state.plan.document().is_none());
@@ -1170,7 +1199,7 @@ fn restore_plan_from_history_ignores_printed_submit_plan_text() {
     ];
 
     app.state.replace_history(&messages);
-    app.restore_plan_for_session()
+    app.restore_plan_for_session_with_messages(&[])
         .expect("printed submit_plan history should be ignored");
 
     assert!(app.state.plan.document().is_none());
@@ -1206,7 +1235,7 @@ fn restore_plan_for_session_keeps_structured_submit_plan_history_display_only() 
     ];
 
     app.state.replace_history(&messages);
-    app.restore_plan_for_session()
+    app.restore_plan_for_session_with_messages(&[])
         .expect("structured tool-result history should not restore plan state");
 
     assert!(app.state.plan.document().is_none());
@@ -1246,7 +1275,7 @@ fn restore_plan_for_session_uses_latest_saved_plan() {
         )
         .expect("saved plan should save");
 
-    app.restore_plan_for_session()
+    app.restore_plan_for_session_with_messages(&[])
         .expect("saved plan should restore");
 
     let document = app
@@ -1258,7 +1287,63 @@ fn restore_plan_for_session_uses_latest_saved_plan() {
     assert!(document.markdown.contains("# Requirements\nSaved"));
     assert_registered_plan_artifact(&app, document, "z-restored-plan");
     assert!(!app.state.plan.is_view_open());
+    assert!(app.state.plan.review_is_pending());
+}
+
+#[tokio::test]
+async fn restore_plan_for_session_keeps_accepted_plan_transcript_active() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    attach_noop_agent(&mut app);
+
+    app.plan_store
+        .save(
+            "session-a",
+            "session-a-accepted-plan",
+            "# Requirements\nSaved\n# Testing\nRun tests.",
+        )
+        .expect("saved plan should save");
+    let messages = vec![
+        Message::user(cersei::RunInput::ACCEPTED_PLAN_VISIBLE_TEXT),
+        Message::assistant("Implementation work after accepting the plan."),
+    ];
+
+    app.state.replace_history(&messages);
+    app.restore_plan_for_session_with_messages(&messages)
+        .expect("saved plan should restore without reopening review");
+
+    let document = app
+        .state
+        .plan
+        .document()
+        .expect("saved plan should restore");
+    assert_eq!(document.slug, "session-a-accepted-plan");
+    assert_registered_plan_artifact(&app, document, "accepted-plan");
+    assert!(!app.state.plan.is_view_open());
     assert!(!app.state.plan.review_is_pending());
+    assert_eq!(
+        app.state.input_surface(),
+        crate::state::InputSurface::Prompt
+    );
+    assert_eq!(
+        app.state
+            .transcript
+            .turns
+            .last()
+            .map(crate::state::Turn::text_content),
+        Some("Implementation work after accepting the plan.".to_string())
+    );
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+
+    assert!(app.state.plan.is_view_open());
+    assert!(matches!(
+        app.state.input_surface(),
+        crate::state::InputSurface::PlanView { .. }
+    ));
 }
 
 #[tokio::test]
@@ -1274,7 +1359,7 @@ async fn ctrl_p_reloads_current_plan_from_disk() {
             "# Requirements\nOriginal",
         )
         .expect("plan should save");
-    app.restore_plan_for_session()
+    app.restore_plan_for_session_with_messages(&[])
         .expect("saved plan should restore");
     app.plan_store
         .save(
@@ -1313,7 +1398,7 @@ fn plan_artifact_change_reloads_current_plan_from_disk() {
         )
         .expect("plan should save");
     let path = document.path.clone();
-    app.restore_plan_for_session()
+    app.restore_plan_for_session_with_messages(&[])
         .expect("saved plan should restore");
     let stale_document = PlanDocument::new(
         "session-a".to_string(),
@@ -1357,7 +1442,7 @@ fn plan_artifact_change_clears_missing_current_plan_artifact() {
             "# Requirements\nOriginal",
         )
         .expect("plan should save");
-    app.restore_plan_for_session()
+    app.restore_plan_for_session_with_messages(&[])
         .expect("saved plan should restore");
     let generation = app.plan_watcher.generation();
     let path = document.path.clone();
@@ -1385,7 +1470,7 @@ fn stale_plan_artifact_change_is_ignored() {
             "# Requirements\nOriginal",
         )
         .expect("plan should save");
-    app.restore_plan_for_session()
+    app.restore_plan_for_session_with_messages(&[])
         .expect("saved plan should restore");
     app.plan_store
         .save(
@@ -1417,7 +1502,7 @@ fn restore_plan_from_history_ignores_untagged_markdown() {
     ];
 
     app.state.replace_history(&messages);
-    app.restore_plan_for_session()
+    app.restore_plan_for_session_with_messages(&[])
         .expect("untagged history should not fail");
 
     assert!(app.state.plan.document().is_none());
@@ -1728,11 +1813,7 @@ async fn save_plan_and_stop_saves_without_implementing() {
 
     assert_eq!(app.state.input_mode(), crate::state::InputMode::Chat);
     assert!(!app.state.plan.is_view_open());
-    assert!(!app.state.plan.review_is_pending());
-    assert!(matches!(
-        app.state.plan.protocol_state(),
-        crate::state::PlanProtocolState::Idle
-    ));
+    assert!(app.state.plan.review_is_pending());
     assert!(
         tmp.path()
             .join(".mimir/plans/session-a-ship-feature.md")
@@ -1743,9 +1824,18 @@ async fn save_plan_and_stop_saves_without_implementing() {
     let resumed_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut resumed = App::new_with_session_config(EventHandler::new_for_test(), resumed_config);
     resumed
-        .restore_plan_for_session()
+        .restore_plan_for_session_with_messages(&[])
         .expect("fresh session should restore saved plan artifact");
     assert!(!resumed.state.plan.is_view_open());
+    assert!(resumed.state.plan.review_is_pending());
+    assert_eq!(
+        resumed.state.input_surface(),
+        crate::state::InputSurface::PlanReview {
+            plan_view_open: false,
+            prompt_empty: true,
+            focus: crate::state::PlanControlFocus::Actions,
+        }
+    );
 
     resumed
         .handle_key_events(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
@@ -1761,10 +1851,10 @@ async fn save_plan_and_stop_saves_without_implementing() {
     assert!(resumed.state.plan.is_view_open());
     assert_eq!(
         resumed.state.input_surface(),
-        crate::state::InputSurface::PlanView {
-            prompt_empty: true,
+        crate::state::InputSurface::PlanReview {
+            plan_view_open: true,
             focus: crate::state::PlanControlFocus::Actions,
-            controls_visible: true
+            prompt_empty: true
         }
     );
 }

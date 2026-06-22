@@ -81,7 +81,8 @@ pub async fn run_agent_streaming(
         .await?;
         let cumulative = record_completed_model_turn(agent, &event_tx, turn, &response).await?;
 
-        match handle_stop_reason(agent, &event_tx, &mut state, turn, &response, &cumulative).await {
+        match handle_stop_reason(agent, &event_tx, &mut state, turn, &response, &cumulative).await?
+        {
             TurnAction::ContinueImmediately | TurnAction::ContinueAfterCompact => {}
             TurnAction::Break => break,
         }
@@ -236,8 +237,11 @@ async fn load_context_for_run(
     input: &RunInput,
 ) -> Result<()> {
     history::load_session_history(agent, event_tx).await?;
-    let mut messages = agent.conversation.messages.lock();
-    messages.push(reference_context::user_message_for_input(agent, input)?);
+    {
+        let mut messages = agent.conversation.messages.lock();
+        messages.push(reference_context::user_message_for_input(agent, input)?);
+    }
+    history::checkpoint_session_history(agent).await?;
     Ok(())
 }
 
@@ -397,12 +401,12 @@ async fn handle_stop_reason(
     turn: u32,
     response: &CompletionResponse,
     cumulative: &Usage,
-) -> TurnAction {
+) -> Result<TurnAction> {
     state.last_stop_reason = response.stop_reason.clone();
 
     match response.stop_reason {
         StopReason::EndTurn => {
-            match state
+            let action = match state
                 .stop_policy
                 .handle_end_turn(EndTurnContext {
                     agent,
@@ -415,7 +419,9 @@ async fn handle_stop_reason(
             {
                 StopDecision::Continue => TurnAction::ContinueImmediately,
                 StopDecision::Break => TurnAction::Break,
-            }
+            };
+            history::checkpoint_session_history(agent).await?;
+            Ok(action)
         }
         StopReason::ToolUse => {
             state.stop_policy.reset_max_tokens();
@@ -429,25 +435,26 @@ async fn handle_stop_reason(
                 &mut state.tool_calls,
             )
             .await;
+            history::checkpoint_session_history(agent).await?;
             if state.stop_policy.handle_after_tool_use(
                 agent,
                 &state.tool_calls,
                 &mut state.guidance,
             ) == StopDecision::Break
             {
-                return TurnAction::Break;
+                return Ok(TurnAction::Break);
             }
             if state.stop_policy.detect_doom_loop(&state.tool_calls) {
                 state.guidance.push_doom_loop();
                 emit_status(agent, event_tx, "Repeated failing tool pattern detected").await;
             }
-            TurnAction::ContinueAfterCompact
+            Ok(TurnAction::ContinueAfterCompact)
         }
         StopReason::MaxTokens => {
             if state.stop_policy.handle_max_tokens(&mut state.guidance) == StopDecision::Break {
                 return handle_terminal_stop(agent, event_tx, state).await;
             }
-            TurnAction::ContinueAfterCompact
+            Ok(TurnAction::ContinueAfterCompact)
         }
         StopReason::StopSequence | StopReason::ContentFilter => {
             handle_terminal_stop(agent, event_tx, state).await
@@ -459,8 +466,8 @@ async fn handle_terminal_stop(
     agent: &Agent,
     event_tx: &mpsc::Sender<SessionEvent>,
     state: &mut StreamingRunState,
-) -> TurnAction {
-    match state
+) -> Result<TurnAction> {
+    let action = match state
         .stop_policy
         .handle_terminal_stop(TerminalStopContext {
             agent,
@@ -472,7 +479,9 @@ async fn handle_terminal_stop(
     {
         StopDecision::Continue => TurnAction::ContinueImmediately,
         StopDecision::Break => TurnAction::Break,
-    }
+    };
+    history::checkpoint_session_history(agent).await?;
+    Ok(action)
 }
 
 fn install_active_run_cancel(agent: &Agent) -> Result<CancellationToken> {

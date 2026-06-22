@@ -43,6 +43,20 @@ pub(super) async fn persist_session_history(
     agent: &Agent,
     event_tx: &mpsc::Sender<SessionEvent>,
 ) -> Result<()> {
+    checkpoint_session_history(agent).await?;
+    let Some(session_id) = &agent.conversation.session_id else {
+        return Ok(());
+    };
+
+    let event = SessionEvent::Lifecycle(LifecycleEvent::Saved {
+        session_id: session_id.clone(),
+    });
+    let _ = event_tx.send(event.clone()).await;
+    agent.emit(&event);
+    Ok(())
+}
+
+pub(super) async fn checkpoint_session_history(agent: &Agent) -> Result<()> {
     let (Some(memory), Some(session_id)) =
         (&agent.integrations.memory, &agent.conversation.session_id)
     else {
@@ -51,10 +65,5 @@ pub(super) async fn persist_session_history(
 
     let messages = agent.conversation.messages.lock().clone();
     memory.store(session_id, &messages).await?;
-    let event = SessionEvent::Lifecycle(LifecycleEvent::Saved {
-        session_id: session_id.clone(),
-    });
-    let _ = event_tx.send(event.clone()).await;
-    agent.emit(&event);
     Ok(())
 }

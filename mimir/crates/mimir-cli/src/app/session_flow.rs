@@ -38,6 +38,14 @@ impl App {
         self.state.set_status(QUIT_CONFIRM_STATUS);
     }
 
+    pub(super) fn interrupt_or_quit(&mut self) {
+        if self.state.view.is_streaming || self.state.transcript.active_user_request().is_some() {
+            self.events.send(AppEvent::Cancel);
+        } else {
+            self.arm_quit();
+        }
+    }
+
     pub(super) fn disarm_quit(&mut self) {
         if self.quit_armed {
             self.quit_armed = false;
@@ -152,7 +160,7 @@ impl App {
         self.session_config.id = session.id;
         let transcript = load_transcript(&self.session_config).await?;
         let messages = self.state.replace_history_transcript(&transcript)?;
-        self.restore_plan_for_session()?;
+        self.restore_plan_for_session_with_messages(&messages)?;
 
         let status = if let Some(provider) = &self.connected_provider {
             let provider = provider.clone();

@@ -49,10 +49,16 @@ struct RetryableStreamErrorProvider {
 }
 
 struct UnavailableReadTool;
+struct FastTool;
 struct SlowTool;
 
 #[derive(Clone, Default)]
 struct SlowToolOnceProvider {
+    calls: Arc<AtomicUsize>,
+}
+
+#[derive(Clone, Default)]
+struct FastToolThenPendingProvider {
     calls: Arc<AtomicUsize>,
 }
 
@@ -105,6 +111,12 @@ impl SubmitPlanOnceProvider {
     }
 }
 
+impl FastToolThenPendingProvider {
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
+
 impl RetryableStreamErrorProvider {
     fn requests(&self) -> Vec<CompletionRequest> {
         self.requests
@@ -146,6 +158,33 @@ impl cersei_tools::Tool for UnavailableReadTool {
         _ctx: &cersei_tools::ToolContext,
     ) -> cersei_tools::ToolResult {
         cersei_tools::ToolResult::success("unused")
+    }
+}
+
+#[async_trait]
+impl cersei_tools::Tool for FastTool {
+    fn name(&self) -> &'static str {
+        "FastTool"
+    }
+
+    fn display_kind(&self) -> cersei_tools::ToolDisplayKind {
+        cersei_tools::ToolDisplayKind::Generic
+    }
+
+    fn description(&self) -> &'static str {
+        "Completes immediately for persistence tests."
+    }
+
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({ "type": "object" })
+    }
+
+    async fn execute(
+        &self,
+        _input: serde_json::Value,
+        _ctx: &cersei_tools::ToolContext,
+    ) -> cersei_tools::ToolResult {
+        cersei_tools::ToolResult::success("fast tool complete")
     }
 }
 
@@ -260,6 +299,37 @@ impl Provider for SlowToolOnceProvider {
             ))
         } else {
             Ok(streaming_text_response(StopReason::EndTurn))
+        }
+    }
+}
+
+#[async_trait]
+impl Provider for FastToolThenPendingProvider {
+    fn name(&self) -> &'static str {
+        "fast-tool-then-pending"
+    }
+
+    fn context_window(&self, _: &str) -> u64 {
+        TEST_CONTEXT_WINDOW
+    }
+
+    fn capabilities(&self, _: &str) -> ProviderCapabilities {
+        ProviderCapabilities {
+            streaming: true,
+            tool_use: true,
+            ..Default::default()
+        }
+    }
+
+    async fn complete(&self, _request: CompletionRequest) -> Result<CompletionStream> {
+        let call_index = self.calls.fetch_add(1, Ordering::SeqCst);
+        if call_index == 0 {
+            Ok(streaming_tool_call_response(
+                "FastTool",
+                serde_json::json!({}),
+            ))
+        } else {
+            pending().await
         }
     }
 }
@@ -1630,6 +1700,103 @@ async fn cancellation_during_slow_tool_returns_promptly() {
         .expect("runner task should not panic");
 
     assert!(matches!(joined, Err(CerseiError::Cancelled)));
+}
+
+#[tokio::test]
+async fn cancellation_after_accepted_plan_start_preserves_user_turn() {
+    let memory = cersei_memory::InMemory::new();
+    let provider = PendingProvider::default();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider.clone())
+            .memory(memory.clone())
+            .session_id("plan-session")
+            .auto_compact(false)
+            .build()
+            .await
+            .expect("agent should build"),
+    );
+    let running_agent = Arc::clone(&agent);
+    let run = tokio::spawn(async move {
+        run_agent(
+            &running_agent,
+            RunInput::accepted_plan(
+                "# Requirements\nImplement it",
+                crate::AcceptedPlanContext::CurrentSession,
+            ),
+        )
+        .await
+    });
+
+    for _ in 0..20 {
+        if provider.calls() > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    agent.cancel();
+    let joined = tokio::time::timeout(Duration::from_millis(200), run)
+        .await
+        .expect("active cancel should unblock run")
+        .expect("runner task should not panic");
+    assert!(matches!(joined, Err(CerseiError::Cancelled)));
+
+    let stored = cersei_memory::Memory::load(&memory, "plan-session")
+        .await
+        .expect("history should load after cancel");
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].role(), Role::User);
+    assert_eq!(
+        stored[0].display_text(),
+        RunInput::ACCEPTED_PLAN_VISIBLE_TEXT
+    );
+}
+
+#[tokio::test]
+async fn cancellation_after_tool_result_preserves_completed_tool_history() {
+    let memory = cersei_memory::InMemory::new();
+    let provider = FastToolThenPendingProvider::default();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider.clone())
+            .tool(FastTool)
+            .memory(memory.clone())
+            .session_id("tool-session")
+            .auto_compact(false)
+            .build()
+            .await
+            .expect("agent should build"),
+    );
+    let running_agent = Arc::clone(&agent);
+    let run =
+        tokio::spawn(
+            async move { run_agent(&running_agent, RunInput::new("use the fast tool")).await },
+        );
+
+    for _ in 0..50 {
+        if provider.calls() > 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    agent.cancel();
+    let joined = tokio::time::timeout(Duration::from_millis(200), run)
+        .await
+        .expect("active cancel should unblock run")
+        .expect("runner task should not panic");
+    assert!(matches!(joined, Err(CerseiError::Cancelled)));
+
+    let stored = cersei_memory::Memory::load(&memory, "tool-session")
+        .await
+        .expect("history should load after cancel");
+    assert_eq!(stored[0].display_text(), "use the fast tool");
+    assert!(stored.iter().any(|message| {
+        message.as_tool_result().is_some_and(|result| {
+            result.tool_name == "FastTool" && result.model_content_text() == "fast tool complete"
+        })
+    }));
 }
 
 #[tokio::test]

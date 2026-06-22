@@ -6,8 +6,9 @@ use crate::ui::theme;
 use super::{
     MarkdownCacheKey, cached_markdown,
     mermaid::{
-        COMPACT_FLOWCHART_GAPS, MAX_MERMAID_RENDER_WIDTH, TIGHT_MERMAID_RENDER_WIDTH,
-        render_width_for_terminal, tight_render_width,
+        COMPACT_FLOWCHART_GAPS, MAX_MERMAID_RENDER_HEIGHT, MAX_MERMAID_RENDER_WIDTH,
+        NATIVE_FALLBACK_MAX_OVERFLOW_PERCENT, TIGHT_MERMAID_RENDER_WIDTH, left_to_right_source,
+        render_width_for_terminal, should_try_native_fallback, tight_render_width,
     },
     render_markdown,
 };
@@ -345,6 +346,109 @@ fn wide_mermaid_fences_fall_back_to_source_when_render_overflows() {
     assert!(text.contains("rendered diagram exceeds available width (85 columns)"));
     assert!(text.contains("flowchart LR"));
     assert!(!text.contains("╭─\"Core Services\""));
+}
+
+#[test]
+fn native_mermaid_fallback_is_only_used_for_near_misses() {
+    let near_miss = "x".repeat(MAX_MERMAID_RENDER_WIDTH + 1);
+    let max_native_width = MAX_MERMAID_RENDER_WIDTH * NATIVE_FALLBACK_MAX_OVERFLOW_PERCENT / 100;
+    let too_wide = "x".repeat(max_native_width.saturating_add(1));
+
+    assert!(should_try_native_fallback(
+        &near_miss,
+        MAX_MERMAID_RENDER_WIDTH
+    ));
+    assert!(!should_try_native_fallback(
+        &too_wide,
+        MAX_MERMAID_RENDER_WIDTH
+    ));
+}
+
+#[test]
+fn wide_mermaid_fallback_skips_native_for_far_too_wide_diagram() {
+    let source = r#"flowchart LR
+    subgraph Parent["Parent Agent"]
+        P1[User Prompt]
+        P2[Mimir Model]
+        P3[Tool: agent / delegate]
+    end
+
+    subgraph Factories["Factories"]
+        F1["ProviderFactory<br/>(cloned Connection)"]
+        F2["ToolsetFactory<br/>(coding tools)"]
+    end
+
+    subgraph ChildA["Child Agent A"]
+        CA1[Fresh Provider]
+        CA2[Filtered Tools]
+        CA3["Own Agentic Loop<br/>(max_turns, depth-capped)"]
+    end
+
+    subgraph ChildB["Child Agent B"]
+        CB1[Fresh Provider]
+        CB2[Filtered Tools]
+        CB3["Own Agentic Loop<br/>(max_turns, depth-capped)"]
+    end
+
+    subgraph Inherited["Inherited Runtime"]
+        IR1[PermissionPolicy]
+        IR2[CancelToken]
+        IR3[TaskStore]
+    end
+
+    P1 --> P2
+    P2 --> P3
+    P3 --> F1
+    P3 --> F2
+    F1 --> CA1
+    F1 --> CB1
+    F2 --> CA2
+    F2 --> CB2
+    CA1 --> CA3
+    CB1 --> CB3
+    CA3 -->|summary| P2
+    CB3 -->|summary| P2
+    P2 -->|continue| P1
+
+    IR1 -.->|inherited| CA3
+    IR1 -.->|inherited| CB3
+    IR2 -.->|inherited| CA3
+    IR2 -.->|inherited| CB3"#;
+    let lines = render_markdown(&format!("```mermaid\n{source}\n```"), 85);
+    let text = lines.iter().map(line_text).collect::<Vec<_>>().join("\n");
+
+    assert!(text.contains("Mermaid diagram unavailable"));
+    assert!(text.contains("rendered diagram exceeds available width (85 columns)"));
+    assert!(text.contains("ProviderFactory"));
+    assert!(!text.contains("╭─\"Parent Agent\""));
+}
+
+#[test]
+fn tall_vertical_mermaid_sources_can_be_rewritten_left_to_right() {
+    assert_eq!(
+        left_to_right_source("flowchart TD\nA --> B").as_deref(),
+        Some("flowchart LR\nA --> B")
+    );
+    assert_eq!(
+        left_to_right_source("  graph TB; A --> B").as_deref(),
+        Some("  graph LR; A --> B")
+    );
+    assert!(left_to_right_source("flowchart LR\nA --> B").is_none());
+    assert!(left_to_right_source("sequenceDiagram\nA->>B: hi").is_none());
+}
+
+#[test]
+fn mermaid_falls_back_to_source_when_rendered_height_exceeds_limit() {
+    let source = (0..=MAX_MERMAID_RENDER_HEIGHT)
+        .map(|index| format!("    A->>B: Step {index}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let lines = render_markdown(&format!("```mermaid\nsequenceDiagram\n{source}\n```"), 120);
+    let text = lines.iter().map(line_text).collect::<Vec<_>>().join("\n");
+
+    assert!(text.contains("Mermaid diagram unavailable"));
+    assert!(text.contains("rendered diagram exceeds available height"));
+    assert!(text.contains("sequenceDiagram"));
 }
 
 #[test]
