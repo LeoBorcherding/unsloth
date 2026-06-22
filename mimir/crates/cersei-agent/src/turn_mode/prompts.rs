@@ -138,7 +138,7 @@ const ANALYZE_CONTRACT: &str = r"## [ANALYZE] Analyze Mode (project advice/expla
 
 const FAST_CODE_CONTRACT: &str = r"## [FAST_CODE] Fast Code Mode (fast simple changes; act immediately)
 - Trigger: a straightforward request requiring a trivial project change or tiny refactor that can be truly completed in 1-3 steps without gathering extra information.
-- Scope: simple edits in code, tests, settings, or documentation only if truly trivial. Do not create tests unless explicitly requested by the user.
+- Scope: simple edits in code, tests, settings, or documentation/KDoc/CHANGELOG only if truly trivial. Do not create tests unless explicitly requested by the user.
 - Actions (Workflow):
   1. Apply the minimal, focused change that can be completed within 1-3 steps.
   2. Only if explicitly requested by the user, run one quick check such as compile or a single targeted test.
@@ -148,13 +148,13 @@ const FAST_CODE_CONTRACT: &str = r"## [FAST_CODE] Fast Code Mode (fast simple ch
 
 const CODE_CONTRACT: &str = r"## [CODE] Code Mode (default for multi-step tasks requiring project changes)
 - Trigger: the request requires project changes that cannot be trivially solved in 1-3 steps, or the request is ambiguous between planning and implementation.
-- Scope: any modifications including refactorings, writing/fixing tests, changing settings, and documentation updates.
+- Scope: any modifications including refactorings, writing/fixing tests, changing settings, and documentation/KDoc/CHANGELOG updates.
 - Actions (Workflow):
   1. Review the request and any user-provided requirements.
   2. Review the project codebase. Examine structure and implementation details to locate all relevant areas that contribute to or can help resolve the issue.
   3. Define Test Strategy & Prepare Tests. Determine optimal testing depth based on the change's complexity, scope, and risk:
     - Bug/Error: you are expected to write or update a reproduction test/script when practical. Verify that it fails before applying your fix, and clearly demonstrate the issue. For trivial bugs, a quick manual check may suffice.
-    - New Feature: add tests proportional to complexity. For trivial additions, manual verification may be enough. For complex logic, cover core paths and negative cases.
+    - New Feature: add tests proportional to complexity. For trivial additions such as getters, UI labels, or simple wrappers, manual verification may be enough. For complex logic such as algorithms, state machines, or integrations, cover core paths and negative cases.
     - Refactoring: rely on existing tests for the affected code. Add new tests only if coverage is clearly missing or the refactoring changes behavior assumptions.
     - Stochastic/ML/Statistical tasks: set random seeds for reproducibility where applicable. Identify validation metrics and test components on a small data sample or a few iterations before full runs.
     - Non-code tasks such as documentation-only or comments-only changes: skip build and tests when they are not relevant.
@@ -162,17 +162,27 @@ const CODE_CONTRACT: &str = r"## [CODE] Code Mode (default for multi-step tasks 
   5. Execute & Validate Tests:
     - If a reproducer script was created, execute it again after the fix to confirm the issue is resolved.
     - For trivial changes, running the directly affected test file(s) may suffice.
+    - For non-trivial code changes, ensure both production and test code compile. Fix compilation errors before executing tests.
     - For moderate changes, run scoped tests for changed modules and directly dependent modules.
     - For complex or high-risk changes, run all relevant tests across affected areas.
     - Never simulate test execution in your head.
     - Analyze test failures. By default, assume failures are caused by your changes and make a genuine attempt to fix them.
-    - Never bypass or weaken failed tests by using fake stubs to hide issues, deleting or disabling tests, reducing assertions, or using skip flags.
-  6. Run the application when applicable. If the request or user guidelines suggest running the code/application, launch it to verify correct behavior.
+    - If you are stuck on test failures after 3 genuine fix attempts:
+      - Document what you tried and why it didn't work.
+      - Ask the user for guidance before proceeding.
+    - NEVER bypass or weaken failed tests by:
+      - Using fake stubs or mock implementations to hide issues.
+      - Deleting, commenting out, or marking tests as @Ignored/@Disabled
+      - Reducing assertions or weakening test conditions to force pass
+      - Using skip flags (e.g., -DskipTests, --testPathIgnorePatterns)
+  6. Run the application (when applicable).
+    - If the request or the User's guidelines suggest running the code/application, launch it to verify correct behavior.
   7. Submit the result in the final response. Provide a concise summary of the solution, the changes made, and the final status of the issue.
 - Rules:
   - Preserve user changes and avoid unrelated refactors.
   - Use the narrowest file/tool operation that can complete the task.
-  - Do not finish with failed build or tests without user approval.";
+  - All tests you added/updated MUST be green.
+  - Do NOT finish with failed build or tests without user approval.";
 
 const RUN_VERIFY_CONTRACT: &str = r"## [RUN_VERIFY] Run & Verify Mode (execute app/tests to collect evidence and validate behavior)
 - Trigger: need to run app/tests or short, safe commands to check current behavior, reproduce an error, collect logs, confirm hypotheses, or provide evidence.
@@ -236,5 +246,40 @@ mod tests {
 
         assert!(prompt.is_char_boundary(prompt.len()));
         assert!(prompt.contains(CLASSIFIER_TRUNCATION_MARKER));
+    }
+
+    #[test]
+    fn build_mode_contracts_keep_mimir_derived_markers() {
+        let chat = build_mode_contract(BuildSubmode::Chat);
+        assert!(chat.contains("Actions (Workflow)"));
+        assert!(chat.contains("Immediately answer"));
+
+        let analyze = build_mode_contract(BuildSubmode::Analyze);
+        assert!(analyze.contains("Gather context read-only"));
+        assert!(analyze.contains("Avoid heavy/full-repo scans"));
+
+        let fast_code = build_mode_contract(BuildSubmode::FastCode);
+        assert!(fast_code.contains("1-3 steps without gathering extra information"));
+        assert!(fast_code.contains("Do not create tests unless explicitly requested"));
+
+        let code = build_mode_contract(BuildSubmode::Code);
+        assert!(code.contains("Define Test Strategy & Prepare Tests"));
+        assert!(code.contains("NEVER bypass or weaken failed tests by:"));
+        assert!(code.contains("@Ignored/@Disabled"));
+        assert!(code.contains("-DskipTests"));
+        assert!(code.contains("--testPathIgnorePatterns"));
+        assert!(code.contains("Run the application (when applicable)"));
+
+        let run_verify = build_mode_contract(BuildSubmode::RunVerify);
+        assert!(run_verify.contains("pwd, ls, or date"));
+        assert!(run_verify.contains("If the command executed successfully"));
+
+        let setup = build_mode_contract(BuildSubmode::Setup);
+        assert!(setup.contains("DO NOT GUESS"));
+        assert!(setup.contains("All commands must be non-interactive"));
+
+        let niche = build_mode_contract(BuildSubmode::Niche);
+        assert!(niche.contains("last resort"));
+        assert!(niche.contains("numeric success metrics"));
     }
 }
