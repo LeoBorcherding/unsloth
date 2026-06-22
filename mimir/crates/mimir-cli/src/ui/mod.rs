@@ -34,7 +34,7 @@ use self::plan_view::{
 };
 use self::prompt::{
     prompt_area_has_plan_action_chooser, prompt_area_height, prompt_area_uses_full_width,
-    render_prompt_area,
+    prompt_area_width, render_prompt_area,
 };
 use self::status::{render_status_area, render_working_status_area};
 use self::status_band::{MAX_STATUS_HEIGHT, render_status_band};
@@ -103,11 +103,12 @@ pub(crate) fn prepare_app_view(
     transcript_cache: &mut TranscriptRenderCache,
 ) -> PreparedAppFrame {
     let prompt_full_width = prompt_area_uses_full_width(app);
+    let prompt_width = prompt_area_width(area.width, prompt_full_width);
     let areas = app_areas(
         area,
         work_status_height(app),
         plan_action_gap_height(app),
-        prompt_area_height(app),
+        prompt_area_height(app, prompt_width),
         prompt_full_width,
         app.state.view.is_streaming,
         prompt_full_width,
@@ -166,11 +167,12 @@ fn prepare_app_view_readonly(
     transcript_cache: &mut TranscriptRenderCache,
 ) -> PreparedAppFrame {
     let prompt_full_width = prompt_area_uses_full_width(app);
+    let prompt_width = prompt_area_width(area.width, prompt_full_width);
     let areas = app_areas(
         area,
         work_status_height(app),
         plan_action_gap_height(app),
-        prompt_area_height(app),
+        prompt_area_height(app, prompt_width),
         prompt_full_width,
         app.state.view.is_streaming,
         prompt_full_width,

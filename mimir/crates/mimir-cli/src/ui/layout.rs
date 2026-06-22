@@ -4,6 +4,8 @@ use ratatui::{
 };
 
 pub(super) const PROMPT_HEIGHT: u16 = 3;
+pub(super) const PROMPT_MAX_HEIGHT: u16 = 8;
+pub(super) const PROMPT_VERTICAL_PADDING: u16 = 2;
 pub(super) const STATUS_HEIGHT: u16 = 1;
 
 pub(super) fn centered_rect(area: Rect, width: u16, height: u16) -> Rect {
@@ -23,10 +25,13 @@ pub(super) fn prompt_layout_with_gutter(
     line_count: usize,
     gutter_width: u16,
 ) -> (u16, Rect) {
-    let bounded_height = line_count.max(1).min(usize::from(area.height));
+    let available_height = area.height.saturating_sub(PROMPT_VERTICAL_PADDING).max(1);
+    let bounded_height = line_count.max(1).min(usize::from(available_height));
     let visible_height = u16::try_from(bounded_height).unwrap_or(area.height);
-    let y = area.y + area.height.saturating_sub(visible_height) / 2;
-    let marker_y = area.y + area.height.saturating_sub(1) / 2;
+    let y = area
+        .y
+        .saturating_add(area.height.saturating_sub(visible_height).saturating_sub(1));
+    let marker_y = y.saturating_add(visible_height.saturating_sub(1));
     let editor_area = Rect::new(
         area.x.saturating_add(gutter_width),
         y,
@@ -59,7 +64,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn prompt_layout_centers_single_line() {
+    fn prompt_layout_keeps_single_line_on_active_row() {
         let area = Rect::new(0, 10, 80, PROMPT_HEIGHT);
 
         let (marker_y, editor_area) = prompt_layout_with_gutter(area, 1, 2);
@@ -69,13 +74,23 @@ mod tests {
     }
 
     #[test]
-    fn prompt_layout_expands_multiline_within_bounds() {
-        let area = Rect::new(4, 10, 80, PROMPT_HEIGHT);
+    fn prompt_layout_expands_multiline_within_padded_area() {
+        let area = Rect::new(4, 10, 80, 5);
 
         let (marker_y, editor_area) = prompt_layout_with_gutter(area, 3, 2);
 
-        assert_eq!(marker_y, 11);
-        assert_eq!(editor_area, Rect::new(6, 10, 78, 3));
+        assert_eq!(marker_y, 13);
+        assert_eq!(editor_area, Rect::new(6, 11, 78, 3));
+    }
+
+    #[test]
+    fn prompt_layout_bottom_anchors_when_area_has_extra_space() {
+        let area = Rect::new(4, 10, 80, PROMPT_MAX_HEIGHT);
+
+        let (marker_y, editor_area) = prompt_layout_with_gutter(area, 1, 2);
+
+        assert_eq!(marker_y, 16);
+        assert_eq!(editor_area, Rect::new(6, 16, 78, 1));
     }
 
     #[test]

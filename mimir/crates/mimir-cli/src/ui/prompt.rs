@@ -16,7 +16,9 @@ use crate::state::{
 
 use super::{
     action_chooser::{ActionChoice, action_chooser_height, render_action_chooser},
-    layout::{PROMPT_HEIGHT, prompt_layout_with_gutter},
+    layout::{
+        PROMPT_HEIGHT, PROMPT_MAX_HEIGHT, PROMPT_VERTICAL_PADDING, prompt_layout_with_gutter,
+    },
     theme::{
         ACCENT, APP_BG, PROMPT_BG, SUBTLE_TEXT, TEXT, bash_prompt_marker_style, cursor_style,
         input_border_style, prompt_marker_style, prompt_style,
@@ -33,15 +35,24 @@ const PROMPT_LEFT_PADDING: u16 = 1;
 const USER_REQUEST_ROW_OFFSET: u16 = 2;
 const USER_REQUEST_MARKER_WIDTH: u16 = 2;
 
-pub(super) fn prompt_area_height(app: &App) -> u16 {
+pub(super) fn prompt_area_height(app: &App, prompt_width: u16) -> u16 {
     if permission_action_chooser_is_visible(app) {
         action_chooser_height(PermissionApprovalAction::actions().len())
     } else if user_request_action_chooser_is_visible(app) {
-        user_request_area_height(app)
+        user_request_area_height(app, prompt_width)
     } else if plan_action_chooser_is_visible(app) {
         action_chooser_height(PlanActionChooser::actions().len())
     } else {
-        PROMPT_HEIGHT
+        let editor_width = prompt_editor_width(prompt_width, app.state.input_mode());
+        prompt_height_for_editor_rows(app.state.prompt.visual_line_count(editor_width))
+    }
+}
+
+pub(super) const fn prompt_area_width(root_width: u16, prompt_full_width: bool) -> u16 {
+    if prompt_full_width {
+        root_width
+    } else {
+        root_width.saturating_sub(2)
     }
 }
 
@@ -98,16 +109,15 @@ pub(super) fn render_prompt_area(app: &App, area: Rect, buf: &mut Buffer) {
         return;
     }
 
-    let line_count = match &app.state.view.overlay {
-        Overlay::CommandMenu(commands) => commands.filter.line_count(),
-        _ => app.state.prompt.line_count(),
-    };
     render_prompt_border(area, buf);
     let input_mode = app.state.input_mode();
     let marker = prompt_marker(input_mode);
-    let gutter_width = PROMPT_BORDER_WIDTH
-        .saturating_add(PROMPT_LEFT_PADDING)
-        .saturating_add(marker_width(marker));
+    let gutter_width = prompt_gutter_width(input_mode);
+    let editor_width = area.width.saturating_sub(gutter_width);
+    let line_count = match &app.state.view.overlay {
+        Overlay::CommandMenu(commands) => commands.filter.visual_line_count(editor_width),
+        _ => app.state.prompt.visual_line_count(editor_width),
+    };
     let (marker_y, editor_area) = prompt_layout_with_gutter(area, line_count, gutter_width);
     render_prompt_marker(
         area,
@@ -147,11 +157,11 @@ pub(super) fn render_prompt_area(app: &App, area: Rect, buf: &mut Buffer) {
     render_prompt_editor(&app.state.prompt, editor_area, cursor_visible, buf);
 }
 
-fn user_request_area_height(app: &App) -> u16 {
+fn user_request_area_height(app: &App, prompt_width: u16) -> u16 {
     let Some(request) = app.state.transcript.active_user_request() else {
         return PROMPT_HEIGHT;
     };
-    let editor_rows = user_request_editor_rows(&app.state.prompt);
+    let editor_rows = user_request_editor_rows(&app.state.prompt, prompt_width);
     if request.current_display_option_count() == 0 {
         return editor_rows.saturating_add(6);
     }
@@ -163,12 +173,34 @@ fn user_request_area_height(app: &App) -> u16 {
     }
 }
 
-fn user_request_editor_rows(prompt: &PromptEditor) -> u16 {
-    u16::try_from(prompt.line_count().max(1)).unwrap_or(u16::MAX)
+fn prompt_height_for_editor_rows(rows: usize) -> u16 {
+    u16::try_from(rows.max(1))
+        .unwrap_or(u16::MAX)
+        .saturating_add(PROMPT_VERTICAL_PADDING)
+        .clamp(PROMPT_HEIGHT, PROMPT_MAX_HEIGHT)
+}
+
+fn prompt_editor_width(prompt_width: u16, input_mode: InputMode) -> u16 {
+    prompt_width.saturating_sub(prompt_gutter_width(input_mode))
+}
+
+fn prompt_gutter_width(input_mode: InputMode) -> u16 {
+    let marker = prompt_marker(input_mode);
+    PROMPT_BORDER_WIDTH
+        .saturating_add(PROMPT_LEFT_PADDING)
+        .saturating_add(marker_width(marker))
+}
+
+fn user_request_editor_rows(prompt: &PromptEditor, prompt_width: u16) -> u16 {
+    let editor_width = prompt_width
+        .saturating_sub(USER_REQUEST_ROW_OFFSET)
+        .saturating_sub(USER_REQUEST_MARKER_WIDTH);
+    u16::try_from(prompt.visual_line_count(editor_width).max(1)).unwrap_or(u16::MAX)
 }
 
 fn bounded_user_request_editor_rows(prompt: &PromptEditor, area: Rect, row: u16) -> u16 {
-    user_request_editor_rows(prompt).min(area.height.saturating_sub(row.saturating_add(1)))
+    user_request_editor_rows(prompt, area.width)
+        .min(area.height.saturating_sub(row.saturating_add(1)))
 }
 
 fn render_user_request_action_chooser(
@@ -820,6 +852,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn prompt_area_height_tracks_visible_prompt_rows() {
+        let mut app = App::new();
+        let width = prompt_area_width(80, false);
+
+        assert_eq!(prompt_area_height(&app, width), PROMPT_HEIGHT);
+
+        app.state.prompt.replace_text("one\ntwo\nthree");
+        assert_eq!(prompt_area_height(&app, width), 5);
+
+        app.state.prompt.replace_text("one");
+        assert_eq!(prompt_area_height(&app, width), PROMPT_HEIGHT);
+    }
+
+    #[tokio::test]
+    async fn prompt_area_height_uses_wrapped_rows_and_caps_height() {
+        let mut app = App::new();
+        let narrow_width = prompt_area_width(12, false);
+
+        app.state.prompt.replace_text("hello world");
+        assert_eq!(prompt_area_height(&app, narrow_width), 4);
+
+        app.state.prompt.replace_text(
+            &std::iter::repeat_n("line", 20)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+        assert_eq!(prompt_area_height(&app, narrow_width), PROMPT_MAX_HEIGHT);
+    }
+
+    #[tokio::test]
     async fn prompt_marker_has_left_padding() {
         let app = App::new();
         let area = Rect::new(0, 0, 40, 3);
@@ -1196,9 +1258,10 @@ mod tests {
             cersei::tools::ToolPresentation::new(cersei::tools::ToolDisplayKind::UserRequest),
         ));
 
-        let collapsed_height = prompt_area_height(&app);
+        let width = prompt_area_width(120, true);
+        let collapsed_height = prompt_area_height(&app, width);
         app.state.transcript.show_user_request_notes();
-        let expanded_height = prompt_area_height(&app);
+        let expanded_height = prompt_area_height(&app, width);
 
         assert_eq!(collapsed_height, 10);
         assert_eq!(expanded_height, 12);

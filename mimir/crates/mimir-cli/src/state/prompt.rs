@@ -3,12 +3,17 @@
 use std::{
     borrow::Cow,
     collections::{HashMap, VecDeque},
+    ops::Range,
     path::PathBuf,
 };
 
 use cersei::{LineRange, RunReference, RunReferenceKind};
-use ratatui::style::{Color, Modifier, Style};
-use ratatui_textarea::{CursorMove, DataCursor, Input, Key, TextArea};
+use ratatui::{
+    buffer::CellWidth,
+    style::{Color, Modifier, Style},
+};
+use ratatui_textarea::{CursorMove, DataCursor, Input, Key, TextArea, WrapMode};
+use textwrap::Options;
 
 const CURSOR_GOLD: Color = Color::Rgb(201, 162, 77);
 /// Mirrors ChatGPT's threshold for hiding large pasted text behind a placeholder.
@@ -98,6 +103,14 @@ impl TextEdit {
     pub(crate) const fn backspace() -> Self {
         Self::new(
             TextEditKey::Backspace,
+            TextEditModifiers::new(false, false, false),
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn delete() -> Self {
+        Self::new(
+            TextEditKey::Delete,
             TextEditModifiers::new(false, false, false),
         )
     }
@@ -209,6 +222,15 @@ impl PromptEditor {
         self.textarea.lines().len()
     }
 
+    pub fn visual_line_count(&self, width: u16) -> usize {
+        let width = usize::from(width.max(1));
+        self.textarea
+            .lines()
+            .iter()
+            .map(|line| visual_line_count(line, width))
+            .sum()
+    }
+
     pub fn clear(&mut self) {
         let mask = self.textarea.mask_char();
         self.textarea = configured_textarea(vec![String::new()], mask);
@@ -254,6 +276,10 @@ impl PromptEditor {
 
     pub(crate) fn apply_edit(&mut self, edit: TextEdit) -> bool {
         self.leave_history_browse();
+        if let Some(range) = self.pending_paste_range_for_edit(edit) {
+            self.replace_range(range.start, range.end, "");
+            return true;
+        }
         let handled = self.textarea.input(input_from_text_edit(edit));
         self.prune_missing_pending_pastes();
         handled
@@ -365,6 +391,35 @@ impl PromptEditor {
         self.prune_missing_pending_pastes();
     }
 
+    fn pending_paste_range_for_edit(&self, edit: TextEdit) -> Option<Range<usize>> {
+        let cursor = self.cursor_byte_offset()?;
+        match edit.key {
+            TextEditKey::Backspace if !edit.modifiers.ctrl && !edit.modifiers.alt => {
+                self.pending_paste_range_touching(cursor, PasteEditDirection::Backward)
+            }
+            TextEditKey::Delete if !edit.modifiers.ctrl && !edit.modifiers.alt => {
+                self.pending_paste_range_touching(cursor, PasteEditDirection::Forward)
+            }
+            _ => None,
+        }
+    }
+
+    fn pending_paste_range_touching(
+        &self,
+        cursor: usize,
+        direction: PasteEditDirection,
+    ) -> Option<Range<usize>> {
+        if self.pending_pastes.is_empty() {
+            return None;
+        }
+
+        let text = self.text();
+        pending_paste_matches(&text, &self.pending_pastes)
+            .into_iter()
+            .find(|found| direction.touches(cursor, &found.range))
+            .map(|found| found.range)
+    }
+
     fn next_large_paste_placeholder(&self, char_count: usize) -> String {
         let base = format!("[Pasted Content {char_count} chars]");
         let prefix = format!("{base} #");
@@ -395,9 +450,80 @@ impl PromptEditor {
         }
 
         let text = self.text();
-        self.pending_pastes
-            .retain(|paste| text.contains(&paste.placeholder));
+        let mut visible_counts = vec![0usize; self.pending_pastes.len()];
+        for found in pending_paste_matches(&text, &self.pending_pastes) {
+            visible_counts[found.paste_index] += 1;
+        }
+
+        let mut paste_index = 0usize;
+        self.pending_pastes.retain(|_| {
+            let keep = visible_counts.get_mut(paste_index).is_some_and(|count| {
+                if *count == 0 {
+                    return false;
+                }
+                *count -= 1;
+                true
+            });
+            paste_index += 1;
+            keep
+        });
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PendingPasteMatch {
+    paste_index: usize,
+    range: Range<usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PasteEditDirection {
+    Backward,
+    Forward,
+}
+
+impl PasteEditDirection {
+    const fn touches(self, cursor: usize, range: &Range<usize>) -> bool {
+        match self {
+            Self::Backward => range.start < cursor && cursor <= range.end,
+            Self::Forward => range.start <= cursor && cursor < range.end,
+        }
+    }
+}
+
+fn pending_paste_matches(text: &str, pending_pastes: &[PendingPaste]) -> Vec<PendingPasteMatch> {
+    if pending_pastes.is_empty() {
+        return Vec::new();
+    }
+
+    let mut placeholders = pending_pastes
+        .iter()
+        .enumerate()
+        .map(|(index, paste)| (index, paste.placeholder.as_str()))
+        .collect::<Vec<_>>();
+    placeholders.sort_unstable_by_key(|(_, placeholder)| std::cmp::Reverse(placeholder.len()));
+
+    let mut found = Vec::new();
+    let mut cursor = 0usize;
+    while cursor < text.len() {
+        if let Some((paste_index, placeholder)) = placeholders
+            .iter()
+            .find(|(_, placeholder)| text[cursor..].starts_with(*placeholder))
+        {
+            let end = cursor + placeholder.len();
+            found.push(PendingPasteMatch {
+                paste_index: *paste_index,
+                range: cursor..end,
+            });
+            cursor = end;
+        } else if let Some(character) = text[cursor..].chars().next() {
+            cursor += character.len_utf8();
+        } else {
+            break;
+        }
+    }
+
+    found
 }
 
 impl Default for PromptEditor {
@@ -408,6 +534,7 @@ impl Default for PromptEditor {
 
 fn configured_textarea(lines: Vec<String>, mask: Option<char>) -> TextArea<'static> {
     let mut textarea = TextArea::new(lines);
+    textarea.set_wrap_mode(WrapMode::WordOrGlyph);
     if let Some(mask) = mask {
         textarea.set_mask_char(mask);
     }
@@ -419,6 +546,14 @@ fn configured_textarea(lines: Vec<String>, mask: Option<char>) -> TextArea<'stat
             .add_modifier(Modifier::BOLD),
     );
     textarea
+}
+
+fn visual_line_count(line: &str, width: usize) -> usize {
+    if line.is_empty() || usize::from(line.cell_width()) <= width {
+        return 1;
+    }
+
+    textwrap::wrap(line, Options::new(width)).len().max(1)
 }
 
 fn lines_from_text(text: &str) -> Vec<String> {
@@ -626,6 +761,21 @@ mod tests {
 
     use super::*;
 
+    fn large_paste(character: char) -> String {
+        character
+            .to_string()
+            .repeat(LARGE_PASTE_CHAR_THRESHOLD + 10)
+    }
+
+    fn move_cursor_to_byte_offset(prompt: &mut PromptEditor, offset: usize) {
+        let (row, col) = cursor_for_byte_offset(prompt.textarea.lines(), offset)
+            .expect("test cursor offset should be valid");
+        prompt.textarea.move_cursor(CursorMove::Jump(
+            u16::try_from(row).expect("test row should fit u16"),
+            u16::try_from(col).expect("test column should fit u16"),
+        ));
+    }
+
     #[test]
     fn submit_trims_and_records_history() {
         let mut prompt = PromptEditor::new();
@@ -668,7 +818,7 @@ mod tests {
     #[test]
     fn large_paste_uses_placeholder_and_expands_on_submit() {
         let mut prompt = PromptEditor::new();
-        let large = "x".repeat(LARGE_PASTE_CHAR_THRESHOLD + 10);
+        let large = large_paste('x');
         let placeholder = format!("[Pasted Content {} chars]", large.chars().count());
 
         prompt.insert_paste(&large);
@@ -684,7 +834,7 @@ mod tests {
     #[test]
     fn duplicate_large_paste_placeholders_get_suffixes() {
         let mut prompt = PromptEditor::new();
-        let large = "x".repeat(LARGE_PASTE_CHAR_THRESHOLD + 10);
+        let large = large_paste('x');
         let base = format!("[Pasted Content {} chars]", large.chars().count());
 
         prompt.insert_paste(&large);
@@ -701,25 +851,99 @@ mod tests {
     }
 
     #[test]
-    fn edited_large_paste_placeholder_drops_pending_payload() {
+    fn backspace_at_end_of_large_paste_placeholder_deletes_whole_placeholder() {
         let mut prompt = PromptEditor::new();
-        let large = "x".repeat(LARGE_PASTE_CHAR_THRESHOLD + 10);
+        let large = large_paste('x');
 
         prompt.insert_paste(&large);
-        prompt.apply_edit(TextEdit::new(
-            TextEditKey::Backspace,
-            TextEditModifiers::new(false, false, false),
-        ));
+        prompt.apply_edit(TextEdit::backspace());
 
+        assert_eq!(prompt.text(), "");
+        assert!(prompt.pending_pastes.is_empty());
+        assert!(prompt.submit().is_none());
+    }
+
+    #[test]
+    fn backspace_inside_large_paste_placeholder_deletes_whole_placeholder() {
+        let mut prompt = PromptEditor::new();
+        let large = large_paste('x');
+
+        prompt.insert_paste(&large);
+        let cursor = prompt
+            .text()
+            .find("Content")
+            .expect("placeholder should contain Content");
+        move_cursor_to_byte_offset(&mut prompt, cursor);
+        prompt.apply_edit(TextEdit::backspace());
+
+        assert_eq!(prompt.text(), "");
+        assert!(prompt.pending_pastes.is_empty());
+    }
+
+    #[test]
+    fn delete_at_start_of_large_paste_placeholder_deletes_whole_placeholder() {
+        let mut prompt = PromptEditor::new();
+        let large = large_paste('x');
+
+        prompt.insert_paste(&large);
+        move_cursor_to_byte_offset(&mut prompt, 0);
+        prompt.apply_edit(TextEdit::delete());
+
+        assert_eq!(prompt.text(), "");
+        assert!(prompt.pending_pastes.is_empty());
+    }
+
+    #[test]
+    fn deleting_duplicate_large_paste_placeholder_keeps_other_payload() {
+        let mut prompt = PromptEditor::new();
+        let first = large_paste('x');
+        let second = large_paste('y');
+        let base = format!("[Pasted Content {} chars]", first.chars().count());
+
+        prompt.insert_paste(&first);
+        prompt.insert_str(" ");
+        prompt.insert_paste(&second);
+        move_cursor_to_byte_offset(&mut prompt, base.len());
+        prompt.apply_edit(TextEdit::backspace());
+
+        assert_eq!(prompt.text(), format!(" {base} #2"));
+        assert_eq!(prompt.pending_pastes.len(), 1);
+        let submitted = prompt.submit().expect("second placeholder should remain");
+        assert_eq!(submitted.text(), second);
+    }
+
+    #[test]
+    fn backspace_after_multibyte_text_before_placeholder_does_not_panic() {
+        let mut prompt = PromptEditor::new();
+        let large = large_paste('x');
+
+        prompt.insert_str("é ");
+        prompt.insert_paste(&large);
+        prompt.apply_edit(TextEdit::backspace());
+
+        assert_eq!(prompt.text(), "é ");
+        assert!(prompt.pending_pastes.is_empty());
+    }
+
+    #[test]
+    fn character_edit_inside_large_paste_placeholder_drops_pending_payload() {
+        let mut prompt = PromptEditor::new();
+        let large = large_paste('x');
+
+        prompt.insert_paste(&large);
+        move_cursor_to_byte_offset(&mut prompt, 1);
+        prompt.apply_edit(TextEdit::plain_char('x'));
+
+        assert!(prompt.pending_pastes.is_empty());
         let submitted = prompt.submit().expect("edited placeholder text remains");
         assert_ne!(submitted.text(), large);
-        assert!(submitted.text().contains("[Pasted Content"));
+        assert!(submitted.text().contains("[xPasted Content"));
     }
 
     #[test]
     fn clear_resets_large_paste_placeholders() {
         let mut prompt = PromptEditor::new();
-        let large = "x".repeat(LARGE_PASTE_CHAR_THRESHOLD + 10);
+        let large = large_paste('x');
         let base = format!("[Pasted Content {} chars]", large.chars().count());
 
         prompt.insert_paste(&large);
@@ -736,6 +960,14 @@ mod tests {
         prompt.apply_edit(TextEdit::plain_char('é'));
 
         assert_eq!(prompt.text(), "é");
+    }
+
+    #[test]
+    fn visual_line_count_tracks_wrapped_rows() {
+        let prompt = PromptEditor::with_text("hello world");
+
+        assert_eq!(prompt.visual_line_count(80), 1);
+        assert_eq!(prompt.visual_line_count(5), 2);
     }
 
     #[test]
