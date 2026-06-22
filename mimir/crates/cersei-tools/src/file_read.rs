@@ -3,8 +3,9 @@
 use crate::line_anchors;
 use crate::tool_primitives::fs as pfs;
 use crate::{
-    FILE_SCROLL_LINES, FILE_VIEWPORT_LINES, FileViewport, PermissionLevel, Tool, ToolCategory,
-    ToolContext, ToolDisplayLabels, ToolOutputProfile, ToolPresentation, ToolResult,
+    FILE_SCROLL_LINES, FILE_SCROLL_OVERLAP_LINES, FILE_SCROLL_WINDOW_LINES, FILE_VIEWPORT_LINES,
+    FileViewport, PermissionLevel, Tool, ToolCategory, ToolContext, ToolDisplayLabels,
+    ToolOutputProfile, ToolPresentation, ToolResult,
 };
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -125,7 +126,7 @@ impl Tool for OpenEntireFileTool {
         reason = "Tool trait requires borrowed string descriptions"
     )]
     fn description(&self) -> &str {
-        "Open an entire regular text file. Directory paths are not valid."
+        "Request an entire regular text file from disk. Directory paths are not valid. Model-visible output is still bounded and may be compacted."
     }
 
     fn permission_level(&self) -> PermissionLevel {
@@ -160,7 +161,7 @@ impl Tool for OpenEntireFileTool {
         crate::explicit_contract(
             self,
             "Open an entire regular text file as an exceptional full-file read.",
-            "Use open_entire_file only when the full regular file is genuinely required, such as reviewing a short file or preserving exact generated output. Do not pass directory paths. Set include_anchors=true only when you need every line addressable by edit_file. It is costly for large files; prefer open plus scroll_down/scroll_up for normal investigation.",
+            "Use open_entire_file only when the full regular file is genuinely required, such as reviewing a short file or preserving exact generated output. It requests the whole file from disk, but model-visible output is bounded by the 500-line pre-context cap and may be compacted. Do not pass directory paths. Set include_anchors=true only when you need every line addressable by edit_file. Prefer open plus scroll_down/scroll_up for normal investigation.",
             &[
                 r#"{"file_path":"crates/cersei-tools/src/submit_plan.rs"}"#,
                 r#"{"file_path":"src/lib.rs","include_anchors":true}"#,
@@ -213,7 +214,7 @@ impl Tool for ScrollDownTool {
         reason = "Tool trait requires borrowed string descriptions"
     )]
     fn description(&self) -> &str {
-        "Move the current file viewport down by 300 lines."
+        "Scroll down in the current file, returning about 300 new lines plus overlap."
     }
 
     fn permission_level(&self) -> PermissionLevel {
@@ -239,8 +240,8 @@ impl Tool for ScrollDownTool {
     fn contract(&self) -> crate::ToolContract {
         crate::explicit_contract(
             self,
-            "Move the current file viewport down by 300 lines.",
-            "Use scroll_down after open or open_entire_file when the next needed context is lower in the same file. It does not accept a file_path; it uses the current file viewport.",
+            "Scroll down in the current file, returning about 300 new lines plus overlap.",
+            "Use scroll_down after open or open_entire_file when the next needed context is lower in the same file. It does not accept a file_path; it uses the current file viewport and repeats a small overlap from the previous viewport.",
             &[r"{}"],
             "If no file is open, call open with an exact file_path first. If you need a specific distant line, call open with line_number.",
         )
@@ -273,7 +274,7 @@ impl Tool for ScrollUpTool {
         reason = "Tool trait requires borrowed string descriptions"
     )]
     fn description(&self) -> &str {
-        "Move the current file viewport up by 300 lines."
+        "Scroll up in the current file, returning about 300 previous lines plus overlap."
     }
 
     fn permission_level(&self) -> PermissionLevel {
@@ -299,8 +300,8 @@ impl Tool for ScrollUpTool {
     fn contract(&self) -> crate::ToolContract {
         crate::explicit_contract(
             self,
-            "Move the current file viewport up by 300 lines.",
-            "Use scroll_up after open or open_entire_file when the previous needed context is higher in the same file. It does not accept a file_path; it uses the current file viewport.",
+            "Scroll up in the current file, returning about 300 previous lines plus overlap.",
+            "Use scroll_up after open or open_entire_file when the previous needed context is higher in the same file. It does not accept a file_path; it uses the current file viewport and repeats a small overlap from the previous viewport.",
             &[r"{}"],
             "If no file is open, call open with an exact file_path first. If you need a specific distant line, call open with line_number.",
         )
@@ -415,11 +416,11 @@ async fn scroll_file_view(ctx: &ToolContext, direction: ScrollDirection) -> Tool
             "No file is open. Call open with a file_path before using scroll_down or scroll_up.",
         );
     };
-    let start_line = scrolled_start_line(viewport.start_line, viewport.total_lines, direction);
+    let (start_line, limit) = scrolled_window(&viewport, direction);
     open_file_view(
         &viewport.path,
         start_line,
-        FILE_VIEWPORT_LINES,
+        limit,
         ctx,
         true,
         None,
@@ -428,23 +429,49 @@ async fn scroll_file_view(ctx: &ToolContext, direction: ScrollDirection) -> Tool
     .await
 }
 
-fn scrolled_start_line(
-    current_start_line: usize,
-    total_lines: usize,
-    direction: ScrollDirection,
-) -> usize {
+fn scrolled_window(viewport: &FileViewport, direction: ScrollDirection) -> (usize, usize) {
     match direction {
         ScrollDirection::Down => {
-            let max_start = max_viewport_start(total_lines);
-            if current_start_line >= max_start {
-                current_start_line
+            let Some(current_end_line) = viewport_end_line(viewport) else {
+                return (viewport.start_line, FILE_SCROLL_WINDOW_LINES);
+            };
+            if current_end_line >= viewport.total_lines {
+                (viewport.start_line, same_viewport_limit(viewport))
             } else {
-                current_start_line
-                    .saturating_add(FILE_SCROLL_LINES)
-                    .min(max_start)
+                (
+                    current_end_line
+                        .saturating_sub(FILE_SCROLL_OVERLAP_LINES.saturating_sub(1))
+                        .max(1),
+                    FILE_SCROLL_WINDOW_LINES,
+                )
             }
         }
-        ScrollDirection::Up => current_start_line.saturating_sub(FILE_SCROLL_LINES).max(1),
+        ScrollDirection::Up => {
+            if viewport.start_line <= 1 {
+                (viewport.start_line, same_viewport_limit(viewport))
+            } else {
+                (
+                    viewport.start_line.saturating_sub(FILE_SCROLL_LINES).max(1),
+                    FILE_SCROLL_WINDOW_LINES,
+                )
+            }
+        }
+    }
+}
+
+fn viewport_end_line(viewport: &FileViewport) -> Option<usize> {
+    (viewport.lines_returned > 0).then(|| {
+        viewport
+            .start_line
+            .saturating_add(viewport.lines_returned - 1)
+    })
+}
+
+fn same_viewport_limit(viewport: &FileViewport) -> usize {
+    if viewport.lines_returned == 0 {
+        FILE_SCROLL_WINDOW_LINES
+    } else {
+        viewport.lines_returned
     }
 }
 
@@ -504,6 +531,7 @@ async fn open_file_view(
                         path: fc.path.clone(),
                         start_line: viewport_start,
                         total_lines: fc.total_lines,
+                        lines_returned: fc.lines_returned,
                         include_anchors,
                     },
                 );
@@ -594,6 +622,7 @@ async fn open_anchored_file_view(
                 path: path.display().to_string(),
                 start_line: viewport_start,
                 total_lines,
+                lines_returned,
                 include_anchors: true,
             },
         );
@@ -617,16 +646,11 @@ async fn open_anchored_file_view(
     result
 }
 
-fn max_viewport_start(total_lines: usize) -> usize {
-    total_lines
-        .saturating_sub(FILE_VIEWPORT_LINES)
-        .saturating_add(1)
-        .max(1)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const SCROLL_WINDOW_LINES_U64: u64 = FILE_SCROLL_WINDOW_LINES as u64;
 
     #[test]
     fn schema_prefers_workspace_relative_paths() {
@@ -648,6 +672,7 @@ mod tests {
         assert!(open_contract.summary.contains("regular text file"));
         assert!(open_contract.usage.contains("Do not pass directory paths"));
         assert!(entire_contract.summary.contains("regular text file"));
+        assert!(entire_contract.usage.contains("500-line pre-context cap"));
         assert!(
             entire_contract
                 .usage
@@ -818,20 +843,25 @@ mod tests {
         let down = ScrollDownTool.execute(serde_json::json!({}), &ctx).await;
 
         assert!(!down.is_error);
-        assert!(!down.content.contains("301  line 301"));
-        assert!(down.content.contains("§line 301"));
+        assert!(!down.content.contains("91  line 91"));
+        assert!(down.content.contains("§line 91"));
+        assert!(down.content.contains("§line 400"));
+        assert_eq!(down.content.lines().count(), FILE_SCROLL_WINDOW_LINES);
         assert!(matches!(
             down.output_profile,
             ToolOutputProfile::FileRead {
                 anchors: Some(true),
-                start_line: Some(301),
+                start_line: Some(91),
+                end_line: Some(400),
+                lines_returned: Some(SCROLL_WINDOW_LINES_U64),
+                requested_limit: Some(SCROLL_WINDOW_LINES_U64),
                 ..
             }
         ));
     }
 
     #[tokio::test]
-    async fn scroll_tools_move_current_viewport_by_three_hundred_lines() {
+    async fn scroll_down_returns_three_hundred_new_lines_with_overlap() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         std::fs::write(
             temp.path().join("long.txt"),
@@ -844,22 +874,81 @@ mod tests {
         let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
 
         let open = OpenTool
-            .execute(
-                serde_json::json!({ "file_path": "long.txt", "line_number": 25 }),
-                &ctx,
-            )
+            .execute(serde_json::json!({ "file_path": "long.txt" }), &ctx)
             .await;
         assert!(!open.is_error);
 
         let down = ScrollDownTool.execute(serde_json::json!({}), &ctx).await;
         assert!(!down.is_error);
-        assert!(down.content.contains("325  line 325"));
-        assert!(down.content.contains("424  line 424"));
+        assert!(down.content.contains("91  line 91"));
+        assert!(down.content.contains("100  line 100"));
+        assert!(down.content.contains("101  line 101"));
+        assert!(down.content.contains("400  line 400"));
+        assert!(!down.content.contains("90  line 90"));
+        assert!(!down.content.contains("401  line 401"));
+        assert_eq!(down.content.lines().count(), FILE_SCROLL_WINDOW_LINES);
+        assert!(matches!(
+            down.output_profile,
+            ToolOutputProfile::FileRead {
+                start_line: Some(91),
+                end_line: Some(400),
+                lines_returned: Some(SCROLL_WINDOW_LINES_U64),
+                requested_limit: Some(SCROLL_WINDOW_LINES_U64),
+                ..
+            }
+        ));
+    }
+
+    #[tokio::test]
+    async fn consecutive_scrolls_preserve_overlap() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        std::fs::write(
+            temp.path().join("long.txt"),
+            (1..=900)
+                .map(|index| format!("line {index}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+        .expect("fixture file should be written");
+        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
+
+        let open = OpenTool
+            .execute(serde_json::json!({ "file_path": "long.txt" }), &ctx)
+            .await;
+        assert!(!open.is_error);
+
+        let first_down = ScrollDownTool.execute(serde_json::json!({}), &ctx).await;
+        assert!(!first_down.is_error);
+        let second_down = ScrollDownTool.execute(serde_json::json!({}), &ctx).await;
+        assert!(!second_down.is_error);
 
         let up = ScrollUpTool.execute(serde_json::json!({}), &ctx).await;
         assert!(!up.is_error);
-        assert!(up.content.contains("25  line 25"));
-        assert!(up.content.contains("124  line 124"));
+        assert!(up.content.contains("91  line 91"));
+        assert!(up.content.contains("400  line 400"));
+        assert!(!up.content.contains("90  line 90"));
+        assert!(!up.content.contains("401  line 401"));
+        assert_eq!(up.content.lines().count(), FILE_SCROLL_WINDOW_LINES);
+        assert!(matches!(
+            second_down.output_profile,
+            ToolOutputProfile::FileRead {
+                start_line: Some(391),
+                end_line: Some(700),
+                lines_returned: Some(SCROLL_WINDOW_LINES_U64),
+                requested_limit: Some(SCROLL_WINDOW_LINES_U64),
+                ..
+            }
+        ));
+        assert!(matches!(
+            up.output_profile,
+            ToolOutputProfile::FileRead {
+                start_line: Some(91),
+                end_line: Some(400),
+                lines_returned: Some(SCROLL_WINDOW_LINES_U64),
+                requested_limit: Some(SCROLL_WINDOW_LINES_U64),
+                ..
+            }
+        ));
     }
 
     #[test]

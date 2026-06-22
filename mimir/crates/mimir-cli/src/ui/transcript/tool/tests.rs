@@ -1,10 +1,10 @@
 use cersei::events::{ToolResultCompaction, ToolResultCompactionStage};
 use cersei::tools::{
-    FileChangeFile, FileChangeProfile, FileChangeStatus, RetrievalAnchor, RetrievalProfile,
-    ToolDisplayKind, ToolDisplayLabels, ToolOutputProfile,
+    FILE_SCROLL_WINDOW_LINES, FileChangeFile, FileChangeProfile, FileChangeStatus, RetrievalAnchor,
+    RetrievalProfile, ToolDisplayKind, ToolDisplayLabels, ToolOutputProfile,
     ToolPresentation as RuntimeToolPresentation, ToolPreviewPolicy,
 };
-use ratatui::text::Line;
+use ratatui::{style::Modifier, text::Line};
 use serde_json::json;
 
 use crate::state::{ToolCall, ToolStatus};
@@ -12,6 +12,8 @@ use crate::state::{ToolCall, ToolStatus};
 use super::super::super::theme;
 use super::output::{FULL_MAX_CHARS, PREVIEW_MAX_CHARS};
 use super::{ToolOutputMode, tool_lines};
+
+const SCROLL_WINDOW_LINES_U64: u64 = FILE_SCROLL_WINDOW_LINES as u64;
 
 fn line_text(line: &Line<'_>) -> String {
     line.spans
@@ -115,19 +117,31 @@ fn labeled_presentation(
 }
 
 #[test]
-fn tool_status_block_uses_mimir_header_and_body() {
+fn tool_status_block_styles_marker_and_title_separately() {
     let mut tool = tool_with_kind("Bash", ToolDisplayKind::Shell, "cargo test", Some("ok"));
     tool.duration_ms = Some(12);
 
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
+    let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
     assert_eq!(rendered[0], "● Bash: cargo test");
     assert_eq!(rendered[1], "  │ ok");
     assert!(!rendered[0].contains('✓'));
     assert!(!rendered[0].contains("12ms"));
+    assert_eq!(lines[0].spans[0].style.fg, Some(theme::CYAN));
+    assert!(
+        lines[0].spans[0]
+            .style
+            .add_modifier
+            .contains(Modifier::BOLD)
+    );
+    assert_eq!(lines[0].spans[1].style.fg, Some(theme::TEXT));
+    assert!(
+        lines[0].spans[1]
+            .style
+            .add_modifier
+            .contains(Modifier::BOLD)
+    );
 }
 
 #[test]
@@ -151,13 +165,14 @@ fn update_status_output_uses_active_item_summary() {
         Some("Status updated (2 items):\n1. [x] Map repository\n2. [>] Inspect Python package"),
     );
 
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
+    let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
     assert_eq!(rendered[0], "● Updated status: → Inspect Python package");
     assert_eq!(rendered[1], "  │ ◐ in progress");
+    assert_eq!(lines[0].spans[0].style.fg, Some(theme::CYAN));
+    assert_eq!(lines[0].spans[1].style.fg, Some(theme::TEXT));
+    assert_eq!(lines[1].spans[1].style.fg, Some(theme::DIM_WHITE));
     assert!(!rendered.iter().any(|line| line.contains("Status updated")));
 }
 
@@ -263,6 +278,10 @@ fn read_output_uses_muted_line_gutter_and_highlighted_code() {
     assert_eq!(rendered[0], "● Opened file");
     assert_eq!(rendered[1], "  src/lib.rs [7 – 7]");
     assert_eq!(rendered[2], "  │ 7  fn main() {}");
+    assert_eq!(lines[0].spans[0].style.fg, Some(theme::CYAN));
+    assert_eq!(lines[0].spans[1].style.fg, Some(theme::TEXT));
+    assert_eq!(lines[1].spans[0].style.fg, Some(theme::DIM_WHITE));
+    assert_eq!(lines[1].spans[1].style.fg, Some(theme::DIM_WHITE));
     assert_eq!(lines[2].spans[1].style.fg, Some(theme::MUTED_TEXT));
     assert!(
         lines[2]
@@ -318,11 +337,11 @@ fn scroll_read_lead_uses_profile_path_and_scroll_label() {
         path: "/repo/Cargo.toml".to_string(),
         anchors: None,
         start_line: Some(31),
-        end_line: Some(130),
-        total_lines: Some(130),
-        lines_returned: Some(100),
+        end_line: Some(340),
+        total_lines: Some(340),
+        lines_returned: Some(SCROLL_WINDOW_LINES_U64),
         requested_offset: Some(30),
-        requested_limit: Some(100),
+        requested_limit: Some(SCROLL_WINDOW_LINES_U64),
     });
 
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
@@ -331,7 +350,7 @@ fn scroll_read_lead_uses_profile_path_and_scroll_label() {
         .collect::<Vec<_>>();
 
     assert_eq!(rendered[0], "● Scrolled down");
-    assert_eq!(rendered[1], "  /repo/Cargo.toml [31 – 130 of 130]");
+    assert_eq!(rendered[1], "  /repo/Cargo.toml [31 – 340 of 340]");
     assert!(!rendered.iter().any(|line| line.contains("[workspace]")));
     assert!(!rendered.iter().any(|line| line.contains("resolver")));
     assert!(!rendered.iter().any(|line| line.contains("{}")));
@@ -354,11 +373,11 @@ fn scroll_up_preview_shows_compact_event_without_body() {
         path: "/repo/Cargo.toml".to_string(),
         anchors: None,
         start_line: Some(1),
-        end_line: Some(100),
-        total_lines: Some(130),
-        lines_returned: Some(100),
+        end_line: Some(SCROLL_WINDOW_LINES_U64),
+        total_lines: Some(340),
+        lines_returned: Some(SCROLL_WINDOW_LINES_U64),
         requested_offset: Some(0),
-        requested_limit: Some(100),
+        requested_limit: Some(SCROLL_WINDOW_LINES_U64),
     });
 
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
@@ -367,7 +386,7 @@ fn scroll_up_preview_shows_compact_event_without_body() {
         .collect::<Vec<_>>();
 
     assert_eq!(rendered[0], "● Scrolled up");
-    assert_eq!(rendered[1], "  /repo/Cargo.toml [1 – 100 of 130]");
+    assert_eq!(rendered[1], "  /repo/Cargo.toml [1 – 310 of 340]");
     assert!(!rendered.iter().any(|line| line.contains("[package]")));
     assert!(!rendered.iter().any(|line| line.starts_with("  │ ")));
 }
@@ -1065,13 +1084,15 @@ fn grep_search_preview_groups_files_and_shows_more_count() {
             .collect(),
     }));
 
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
+    let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
     assert_eq!(rendered[0], "● Found \"def main\"");
     assert_eq!(rendered[1], "  scripts/file_0.py [10]");
+    assert_eq!(lines[0].spans[0].style.fg, Some(theme::CYAN));
+    assert_eq!(lines[0].spans[1].style.fg, Some(theme::TEXT));
+    assert_eq!(lines[1].spans[0].style.fg, Some(theme::DIM_WHITE));
+    assert_eq!(lines[1].spans[1].style.fg, Some(theme::DIM_WHITE));
     assert!(rendered.iter().any(|line| line == "  ..."));
     assert!(rendered.iter().any(|line| line == "  2 files more"));
     assert!(
@@ -1128,13 +1149,13 @@ fn glob_search_preview_shows_ellipsis_and_more_files() {
             .collect(),
     }));
 
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
+    let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
     assert_eq!(rendered[0], "● Found \"**/*.md\"");
     assert_eq!(rendered[1], "  docs/page_0.md");
+    assert_eq!(lines[1].spans[0].style.fg, Some(theme::DIM_WHITE));
+    assert_eq!(lines[1].spans[1].style.fg, Some(theme::DIM_WHITE));
     assert!(rendered.iter().any(|line| line == "  ..."));
     assert!(rendered.iter().any(|line| line == "  4 files more"));
     assert!(

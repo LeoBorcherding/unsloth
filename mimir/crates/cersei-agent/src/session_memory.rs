@@ -121,7 +121,7 @@ pub fn extraction_prompt() -> &'static str {
     MEMORY: <category> | <confidence 0-10> | <fact>\n\n\
     Categories: preference, project, pattern, decision, constraint\n\n\
     Only extract facts that would be genuinely useful in future sessions. \
-    Don't extract trivial or ephemeral information. Be specific and actionable."
+    Do not extract trivial or ephemeral information. Be specific and actionable."
 }
 
 /// Parse extraction output into structured memories.
@@ -272,7 +272,7 @@ MEMORY: preference | 8 | User prefers Rust over Python
 MEMORY: project | 9 | The API uses REST with JSON responses
 MEMORY: decision | 7 | We chose PostgreSQL for the database
 not a memory line
-MEMORY: invalid | 5 | this category won't parse
+MEMORY: invalid | 5 | this category will not parse
 ";
         let memories = parse_extraction_output(output);
         assert_eq!(memories.len(), 3);

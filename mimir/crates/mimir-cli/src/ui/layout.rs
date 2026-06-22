@@ -31,7 +31,7 @@ pub(super) fn prompt_layout_with_gutter(
     let y = area
         .y
         .saturating_add(area.height.saturating_sub(visible_height).saturating_sub(1));
-    let marker_y = y.saturating_add(visible_height.saturating_sub(1));
+    let marker_y = y;
     let editor_area = Rect::new(
         area.x.saturating_add(gutter_width),
         y,
@@ -79,7 +79,7 @@ mod tests {
 
         let (marker_y, editor_area) = prompt_layout_with_gutter(area, 3, 2);
 
-        assert_eq!(marker_y, 13);
+        assert_eq!(marker_y, 11);
         assert_eq!(editor_area, Rect::new(6, 11, 78, 3));
     }
 

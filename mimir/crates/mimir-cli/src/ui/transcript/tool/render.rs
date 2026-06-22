@@ -61,7 +61,12 @@ pub(super) fn tool_output_lines(
         let lang = diff_language(tool, content);
         return diff_output_lines(content, lang.as_deref(), width);
     }
-    plain_output_lines(content, width)
+    let style = if kind == ToolDisplayKind::Status {
+        tool_lead_style()
+    } else {
+        theme::body_style()
+    };
+    plain_output_lines(content, width, style)
 }
 
 pub(super) fn search_result_output_lines(
@@ -89,24 +94,29 @@ pub(super) fn search_result_output_lines(
     let preview_hidden =
         matches!(output_mode, ToolOutputMode::Preview) && visible_count < rows.len();
 
+    let row_style = match output_mode {
+        ToolOutputMode::Preview => tool_lead_style(),
+        ToolOutputMode::Full => theme::body_style(),
+    };
+
     let mut lines = rows
         .iter()
         .take(visible_count)
         .flat_map(|row| {
-            search_result_display_lines(&search_result_row_line(row), output_mode, width)
+            search_result_display_lines(&search_result_row_line(row, row_style), output_mode, width)
         })
         .collect::<Vec<_>>();
 
     if more_count > 0 {
         lines.extend(search_result_display_lines(
-            &Line::from(Span::styled("...", theme::muted_style())),
+            &Line::from(Span::styled("...", row_style)),
             output_mode,
             width,
         ));
         lines.extend(search_result_display_lines(
             &Line::from(Span::styled(
                 search_result_more_label(more_count),
-                theme::muted_style(),
+                row_style,
             )),
             output_mode,
             width,
@@ -218,10 +228,10 @@ fn search_result_total(profile: &RetrievalProfile, kind: ToolDisplayKind, row_co
     row_count as u64
 }
 
-fn search_result_row_line(row: &SearchResultRow) -> Line<'static> {
-    let mut spans = vec![Span::styled(row.path.clone(), theme::body_style())];
+fn search_result_row_line(row: &SearchResultRow, style: Style) -> Line<'static> {
+    let mut spans = vec![Span::styled(row.path.clone(), style)];
     if let Some(range) = search_result_line_range(row) {
-        spans.push(Span::styled(format!(" [{range}]"), theme::muted_style()));
+        spans.push(Span::styled(format!(" [{range}]"), style));
     }
     Line::from(spans)
 }
@@ -951,13 +961,13 @@ fn diff_line_background(kind: DiffLineKind) -> Option<Color> {
     }
 }
 
-fn plain_output_lines(content: &str, width: u16) -> Vec<Line<'static>> {
+fn plain_output_lines(content: &str, width: u16, style: Style) -> Vec<Line<'static>> {
     content
         .lines()
         .flat_map(|line| {
             let normalized = normalize_tool_output_line(line);
             styled_body_lines(
-                &Line::from(Span::styled(normalized.clone(), theme::body_style())),
+                &Line::from(Span::styled(normalized.clone(), style)),
                 width,
                 Some(tool_body_continuation_indent(&normalized)),
             )
@@ -1000,12 +1010,15 @@ pub(super) fn tool_lead_lines(content: &str, width: u16) -> Vec<Line<'static>> {
     for source_line in content.lines() {
         let normalized = normalize_tool_output_line(source_line);
         if normalized.is_empty() {
-            lines.push(Line::from(Span::raw(TOOL_LEAD_PREFIX)));
+            lines.push(Line::from(Span::styled(
+                TOOL_LEAD_PREFIX,
+                tool_lead_style(),
+            )));
             continue;
         }
 
         let continuation_indent = tool_body_continuation_indent(&normalized);
-        let line = Line::from(Span::styled(normalized, theme::body_style()));
+        let line = Line::from(Span::styled(normalized, tool_lead_style()));
         lines.extend(styled_tool_lead_line(
             &line,
             width,
@@ -1037,7 +1050,12 @@ fn styled_tool_lead_line(
     );
     wrapped
         .into_iter()
-        .map(|wrapped_line| prefixed_line(Span::raw(TOOL_LEAD_PREFIX), wrapped_line))
+        .map(|wrapped_line| {
+            prefixed_line(
+                Span::styled(TOOL_LEAD_PREFIX, tool_lead_style()),
+                wrapped_line,
+            )
+        })
         .collect()
 }
 
@@ -1105,9 +1123,13 @@ fn tool_status_style(status: ToolStatus) -> Style {
 
 fn tool_title_style(status: ToolStatus) -> Style {
     match status {
-        ToolStatus::Running | ToolStatus::Error => tool_status_style(status),
-        ToolStatus::Done => theme::tool_name_style(),
+        ToolStatus::Error => theme::error_style(),
+        ToolStatus::Running | ToolStatus::Done => theme::body_style().add_modifier(Modifier::BOLD),
     }
+}
+
+fn tool_lead_style() -> Style {
+    theme::body_style().fg(theme::DIM_WHITE)
 }
 
 fn diff_language(tool: &ToolCall, content: &str) -> Option<String> {

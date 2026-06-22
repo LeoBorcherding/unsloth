@@ -1,5 +1,6 @@
 use ratatui::{
     buffer::{Buffer, CellWidth},
+    layout::Alignment,
     layout::{Constraint, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
@@ -8,19 +9,19 @@ use ratatui::{
 
 use crate::{
     app::App,
-    plan::{DEFAULT_PLAN_BODY, PlanSection},
+    plan::{DEFAULT_PLAN_BODY, PlanDocument, PlanSection, slug_for_prompt},
     state::PlanState,
 };
 
 use super::{
     layout::pad_to_width,
     markdown,
-    theme::{ACCENT, APP_BG, HIGHLIGHT_BG, MUTED_TEXT, SUBTLE_TEXT, TEXT},
+    theme::{ACCENT, APP_BG, BLUE, MUTED_TEXT, SUBTLE_TEXT, TEXT},
     transcript::visible_transcript_lines,
 };
 
 const HEADER_HEIGHT: u16 = 3;
-const FOOTER_HEIGHT: u16 = 2;
+const FOOTER_HEIGHT: u16 = 1;
 
 pub(super) struct PreparedPlanView {
     area: Rect,
@@ -133,7 +134,7 @@ fn render_header(app: &App, area: Rect, buf: &mut Buffer) {
 
     let title = app.state.plan.document().map_or_else(
         || "Plan Mode".to_string(),
-        |document| format!("Plan · {}", document.slug),
+        |document| format!("Plan · {}", document_display_name(document)),
     );
     Paragraph::new(Line::from(Span::styled(
         title,
@@ -142,6 +143,7 @@ fn render_header(app: &App, area: Rect, buf: &mut Buffer) {
             .bg(APP_BG)
             .add_modifier(Modifier::BOLD),
     )))
+    .alignment(Alignment::Center)
     .render(Rect::new(area.x, area.y, area.width, 1), buf);
 
     if area.height > 1 {
@@ -184,8 +186,8 @@ fn tab_line(app: &App, width: u16) -> Line<'static> {
     for span in tab_spans(sections, width) {
         let style = if span.index == app.state.plan.selected_tab() {
             Style::default()
-                .fg(TEXT)
-                .bg(HIGHLIGHT_BG)
+                .fg(APP_BG)
+                .bg(BLUE)
                 .add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(MUTED_TEXT).bg(APP_BG)
@@ -194,6 +196,51 @@ fn tab_line(app: &App, width: u16) -> Line<'static> {
         spans.push(Span::raw(" "));
     }
     Line::from(spans)
+}
+
+fn document_display_name(document: &PlanDocument) -> String {
+    if let Some(proposal) = &document.proposal {
+        let name = proposal.name.trim();
+        if !name.is_empty() {
+            return name.to_string();
+        }
+    }
+
+    let session_prefix = slug_for_prompt(&document.session_id);
+    let scoped_prefix = format!("{session_prefix}-");
+    let slug = document
+        .slug
+        .strip_prefix(&scoped_prefix)
+        .unwrap_or(&document.slug);
+    let slug = strip_leading_noise_tokens(slug).trim_matches('-');
+    if slug.is_empty() {
+        "plan".to_string()
+    } else {
+        slug.to_string()
+    }
+}
+
+fn strip_leading_noise_tokens(slug: &str) -> &str {
+    let mut start = 0usize;
+    for token in slug.split('-') {
+        if token.is_empty() {
+            start = start.saturating_add(1);
+            continue;
+        }
+        if !is_noise_slug_token(token) {
+            break;
+        }
+        start = start.saturating_add(token.len()).saturating_add(1);
+    }
+    slug.get(start.min(slug.len())..).unwrap_or(slug)
+}
+
+fn is_noise_slug_token(token: &str) -> bool {
+    let has_digit = token.chars().any(|ch| ch.is_ascii_digit());
+    has_digit
+        && token
+            .chars()
+            .all(|ch| ch.is_ascii_hexdigit() || matches!(ch, 't' | 'z'))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -258,7 +305,10 @@ fn render_footer(area: Rect, buf: &mut Buffer) {
 
 #[cfg(test)]
 mod tests {
-    use ratatui::{buffer::Buffer, layout::Rect};
+    use ratatui::{
+        buffer::{Buffer, CellWidth},
+        layout::Rect,
+    };
 
     use crate::{app::App, plan::PlanDocument};
 
@@ -296,8 +346,44 @@ mod tests {
         assert!(text.contains("Plan · ship-feature"));
         assert!(text.contains("Requirements"));
         assert!(text.contains("Esc/b back"));
-        assert!(row_text(&buffer, area, 10).contains("Esc/b back"));
-        assert!(!row_text(&buffer, area, 11).contains("Esc/b back"));
+        assert_eq!(buffer[(1, 1)].fg, APP_BG);
+        assert_eq!(buffer[(1, 1)].bg, BLUE);
+        assert!(!row_text(&buffer, area, 10).contains("Esc/b back"));
+        assert!(row_text(&buffer, area, 11).contains("Esc/b back"));
+    }
+
+    #[tokio::test]
+    async fn plan_view_centers_clean_scoped_slug_title() {
+        let mut app = App::new();
+        let session_id = "2026-06-22T12:28:22.812Z-e64c2f61-f332-494a-8a50-14ad3832d1d6";
+        app.state.plan.start_session(session_id);
+        app.state.plan.set_document(PlanDocument::new(
+            session_id.to_string(),
+            "2026-06-22t12-28-22-812z-e64c2f61-f332-494a-8a50-14ad3832d1d6-mimir-subagents"
+                .to_string(),
+            "plan.md".into(),
+            None,
+            "# Requirements\nNeed it".to_string(),
+        ));
+        app.state.plan.open_view();
+        let area = Rect::new(0, 0, 80, 12);
+        let mut buffer = Buffer::empty(area);
+
+        let prepared = prepare_plan_view(&mut app, area);
+        render_plan_view(&app, &prepared, &mut buffer);
+
+        let title = "Plan · mimir-subagents";
+        let title_row = row_text(&buffer, area, 0);
+        let start = title_row
+            .find(title)
+            .expect("clean plan title should render");
+
+        assert_eq!(
+            start,
+            (usize::from(area.width).saturating_sub(usize::from(title.cell_width()))) / 2
+        );
+        assert!(!title_row.contains("2026"));
+        assert!(!title_row.contains("e64c2f61"));
     }
 
     #[tokio::test]

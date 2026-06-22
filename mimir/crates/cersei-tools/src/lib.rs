@@ -58,6 +58,10 @@ pub use tool_presentation::{
 pub const FILE_VIEWPORT_LINES: usize = 100;
 /// Number of lines moved by viewport scroll tools.
 pub const FILE_SCROLL_LINES: usize = 300;
+/// Number of already-visible lines repeated across scroll windows.
+pub const FILE_SCROLL_OVERLAP_LINES: usize = 10;
+/// Number of lines requested by viewport scroll tools.
+pub const FILE_SCROLL_WINDOW_LINES: usize = FILE_SCROLL_LINES + FILE_SCROLL_OVERLAP_LINES;
 
 // ─── Model-facing tool contracts ────────────────────────────────────────────
 
@@ -1002,6 +1006,8 @@ pub struct FileViewport {
     pub path: String,
     pub start_line: usize,
     pub total_lines: usize,
+    #[serde(default)]
+    pub lines_returned: usize,
     #[serde(default)]
     pub include_anchors: bool,
 }

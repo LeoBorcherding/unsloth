@@ -7,6 +7,7 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Paragraph, Widget},
 };
+use ratatui_textarea::DataCursor;
 
 use crate::app::App;
 use crate::state::{
@@ -19,6 +20,7 @@ use super::{
     layout::{
         PROMPT_HEIGHT, PROMPT_MAX_HEIGHT, PROMPT_VERTICAL_PADDING, prompt_layout_with_gutter,
     },
+    text::wrap::{WrapOptions, adaptive_wrap_line},
     theme::{
         ACCENT, APP_BG, PROMPT_BG, SUBTLE_TEXT, TEXT, bash_prompt_marker_style, cursor_style,
         input_border_style, prompt_marker_style, prompt_style,
@@ -43,8 +45,11 @@ pub(super) fn prompt_area_height(app: &App, prompt_width: u16) -> u16 {
     } else if plan_action_chooser_is_visible(app) {
         action_chooser_height(PlanActionChooser::actions().len())
     } else {
-        let editor_width = prompt_editor_width(prompt_width, app.state.input_mode());
-        prompt_height_for_editor_rows(app.state.prompt.visual_line_count(editor_width))
+        prompt_height_for_editor_rows(prompt_editor_line_count(
+            &app.state.prompt,
+            prompt_width,
+            app.state.input_mode(),
+        ))
     }
 }
 
@@ -60,10 +65,6 @@ pub(super) fn prompt_area_uses_full_width(app: &App) -> bool {
     permission_action_chooser_is_visible(app)
         || user_request_action_chooser_is_visible(app)
         || plan_action_chooser_is_visible(app)
-}
-
-pub(super) fn prompt_area_has_plan_action_chooser(app: &App) -> bool {
-    plan_action_chooser_is_visible(app)
 }
 
 pub(super) fn render_prompt_area(app: &App, area: Rect, buf: &mut Buffer) {
@@ -109,23 +110,34 @@ pub(super) fn render_prompt_area(app: &App, area: Rect, buf: &mut Buffer) {
         return;
     }
 
-    render_prompt_border(area, buf);
     let input_mode = app.state.input_mode();
+    render_prompt_border(area, input_mode, buf);
     let marker = prompt_marker(input_mode);
-    let gutter_width = prompt_gutter_width(input_mode);
+    let inline_prompt = prompt_uses_inline_marker(input_mode)
+        && !app.state.prompt.is_empty()
+        && !app.state.view.is_streaming
+        && !matches!(app.state.view.overlay, Overlay::CommandMenu(_));
+    let gutter_width = if inline_prompt {
+        prompt_content_gutter_width()
+    } else {
+        prompt_gutter_width(input_mode)
+    };
     let editor_width = area.width.saturating_sub(gutter_width);
     let line_count = match &app.state.view.overlay {
         Overlay::CommandMenu(commands) => commands.filter.visual_line_count(editor_width),
+        _ if inline_prompt => prompt_inline_line_count(&app.state.prompt, editor_width, input_mode),
         _ => app.state.prompt.visual_line_count(editor_width),
     };
     let (marker_y, editor_area) = prompt_layout_with_gutter(area, line_count, gutter_width);
-    render_prompt_marker(
-        area,
-        marker_y,
-        marker,
-        prompt_marker_style_for(input_mode),
-        buf,
-    );
+    if !inline_prompt {
+        render_prompt_marker(
+            area,
+            marker_y,
+            marker,
+            prompt_marker_style_for(input_mode),
+            buf,
+        );
+    }
 
     let answering_user_request = !app.state.transcript.active_requests().is_empty();
     if app.state.view.is_streaming && !answering_user_request {
@@ -154,7 +166,17 @@ pub(super) fn render_prompt_area(app: &App, area: Rect, buf: &mut Buffer) {
         return;
     }
 
-    render_prompt_editor(&app.state.prompt, editor_area, cursor_visible, buf);
+    if inline_prompt {
+        render_prompt_editor_with_inline_marker(
+            &app.state.prompt,
+            editor_area,
+            input_mode,
+            cursor_visible,
+            buf,
+        );
+    } else {
+        render_prompt_editor(&app.state.prompt, editor_area, cursor_visible, buf);
+    }
 }
 
 fn user_request_area_height(app: &App, prompt_width: u16) -> u16 {
@@ -180,8 +202,25 @@ fn prompt_height_for_editor_rows(rows: usize) -> u16 {
         .clamp(PROMPT_HEIGHT, PROMPT_MAX_HEIGHT)
 }
 
+fn prompt_editor_line_count(
+    prompt: &PromptEditor,
+    prompt_width: u16,
+    input_mode: InputMode,
+) -> usize {
+    if prompt_uses_inline_marker(input_mode) && !prompt.is_empty() {
+        let content_width = prompt_width.saturating_sub(prompt_content_gutter_width());
+        return prompt_inline_line_count(prompt, content_width, input_mode);
+    }
+
+    prompt.visual_line_count(prompt_editor_width(prompt_width, input_mode))
+}
+
 fn prompt_editor_width(prompt_width: u16, input_mode: InputMode) -> u16 {
     prompt_width.saturating_sub(prompt_gutter_width(input_mode))
+}
+
+const fn prompt_content_gutter_width() -> u16 {
+    PROMPT_BORDER_WIDTH.saturating_add(PROMPT_LEFT_PADDING)
 }
 
 fn prompt_gutter_width(input_mode: InputMode) -> u16 {
@@ -639,12 +678,12 @@ fn plan_action_chooser_is_visible(app: &App) -> bool {
         && !app.state.view.overlay.is_open()
 }
 
-fn render_prompt_border(area: Rect, buf: &mut Buffer) {
+fn render_prompt_border(area: Rect, input_mode: InputMode, buf: &mut Buffer) {
     if area.width == 0 {
         return;
     }
 
-    let style = input_border_style().bg(PROMPT_BG);
+    let style = prompt_border_style_for(input_mode).bg(PROMPT_BG);
     for y in area.y..area.bottom() {
         buf[(area.x, y)].set_symbol(PROMPT_BORDER_SYMBOL);
         buf[(area.x, y)].set_style(style);
@@ -682,6 +721,14 @@ fn prompt_marker_style_for(mode: InputMode) -> Style {
     }
 }
 
+fn prompt_border_style_for(mode: InputMode) -> Style {
+    match mode {
+        InputMode::Bash => bash_prompt_marker_style(),
+        InputMode::Plan => prompt_marker_style(),
+        InputMode::Chat => input_border_style(),
+    }
+}
+
 fn render_prompt_editor(editor: &PromptEditor, area: Rect, cursor_visible: bool, buf: &mut Buffer) {
     let mut prompt = editor.textarea().clone();
     prompt.set_style(prompt_style().fg(TEXT));
@@ -689,6 +736,112 @@ fn render_prompt_editor(editor: &PromptEditor, area: Rect, cursor_visible: bool,
         prompt.set_cursor_style(Style::default());
     }
     (&prompt).render(area, buf);
+}
+
+fn render_prompt_editor_with_inline_marker(
+    editor: &PromptEditor,
+    area: Rect,
+    input_mode: InputMode,
+    cursor_visible: bool,
+    buf: &mut Buffer,
+) {
+    if area.is_empty() {
+        return;
+    }
+
+    let lines = prompt_inline_lines(editor, area.width, input_mode, cursor_visible);
+    let first_visible = lines.len().saturating_sub(usize::from(area.height));
+    Paragraph::new(
+        lines
+            .into_iter()
+            .skip(first_visible)
+            .take(usize::from(area.height))
+            .collect::<Vec<_>>(),
+    )
+    .render(area, buf);
+}
+
+fn prompt_inline_line_count(
+    editor: &PromptEditor,
+    content_width: u16,
+    input_mode: InputMode,
+) -> usize {
+    prompt_inline_lines(editor, content_width, input_mode, false)
+        .len()
+        .max(1)
+}
+
+fn prompt_inline_lines(
+    editor: &PromptEditor,
+    content_width: u16,
+    input_mode: InputMode,
+    cursor_visible: bool,
+) -> Vec<Line<'static>> {
+    let DataCursor(cursor_row, cursor_col) = editor.textarea().cursor();
+    let options = WrapOptions::new(usize::from(content_width.max(1)));
+    editor
+        .textarea()
+        .lines()
+        .iter()
+        .enumerate()
+        .flat_map(|(row, text)| {
+            let cursor_col = (cursor_visible && row == cursor_row).then_some(cursor_col);
+            let line = prompt_inline_source_line(text, row == 0, input_mode, cursor_col);
+            adaptive_wrap_line(&line, &options)
+        })
+        .collect()
+}
+
+fn prompt_inline_source_line(
+    text: &str,
+    include_marker: bool,
+    input_mode: InputMode,
+    cursor_col: Option<usize>,
+) -> Line<'static> {
+    let mut spans = Vec::new();
+    if include_marker {
+        spans.push(Span::styled(
+            prompt_marker(input_mode).to_string(),
+            prompt_marker_style_for(input_mode),
+        ));
+    }
+    spans.extend(prompt_text_spans(text, cursor_col));
+    Line::from(spans)
+}
+
+fn prompt_text_spans(text: &str, cursor_col: Option<usize>) -> Vec<Span<'static>> {
+    let style = prompt_style().fg(TEXT);
+    let Some(cursor_col) = cursor_col else {
+        return vec![Span::styled(text.to_string(), style)];
+    };
+
+    let cursor_start = byte_index_for_char(text, cursor_col);
+    let cursor_end = byte_index_for_char(text, cursor_col.saturating_add(1));
+    let mut spans = Vec::new();
+    if cursor_start > 0 {
+        spans.push(Span::styled(text[..cursor_start].to_string(), style));
+    }
+    spans.push(Span::styled(
+        text.get(cursor_start..cursor_end)
+            .filter(|part| !part.is_empty())
+            .unwrap_or(" ")
+            .to_string(),
+        cursor_style(),
+    ));
+    if cursor_end < text.len() {
+        spans.push(Span::styled(text[cursor_end..].to_string(), style));
+    }
+    spans
+}
+
+fn byte_index_for_char(text: &str, col: usize) -> usize {
+    text.char_indices()
+        .nth(col)
+        .map_or(text.len(), |(index, _)| index)
+}
+
+fn prompt_uses_inline_marker(input_mode: InputMode) -> bool {
+    matches!(input_mode, InputMode::Plan | InputMode::Bash)
 }
 
 fn render_empty_prompt(area: Rect, cursor_visible: bool, placeholder: &str, buf: &mut Buffer) {
@@ -710,8 +863,8 @@ fn render_empty_prompt(area: Rect, cursor_visible: bool, placeholder: &str, buf:
 const fn prompt_marker(mode: InputMode) -> &'static str {
     match mode {
         InputMode::Chat => "> ",
-        InputMode::Plan => "Plan >   ",
-        InputMode::Bash => "Bash !   ",
+        InputMode::Plan => "Plan > ",
+        InputMode::Bash => "Bash ! ",
     }
 }
 
@@ -908,6 +1061,63 @@ mod tests {
 
         assert_eq!(buffer[(2, 1)].symbol(), "B");
         assert_eq!(buffer[(2, 1)].fg, super::super::theme::ORANGE);
+    }
+
+    #[tokio::test]
+    async fn prompt_border_uses_mode_color() {
+        let area = Rect::new(0, 0, 40, 3);
+
+        let mut plan_app = App::new();
+        plan_app.state.set_input_mode(InputMode::Plan);
+        let mut plan_buffer = Buffer::empty(area);
+        render_prompt_area(&plan_app, area, &mut plan_buffer);
+
+        assert_eq!(plan_buffer[(0, 1)].symbol(), PROMPT_BORDER_SYMBOL);
+        assert_eq!(plan_buffer[(0, 1)].fg, super::super::theme::ACCENT);
+        assert_eq!(plan_buffer[(0, 1)].bg, super::super::theme::PROMPT_BG);
+
+        let mut bash_app = App::new();
+        bash_app.state.set_input_mode(InputMode::Bash);
+        let mut bash_buffer = Buffer::empty(area);
+        render_prompt_area(&bash_app, area, &mut bash_buffer);
+
+        assert_eq!(bash_buffer[(0, 1)].symbol(), PROMPT_BORDER_SYMBOL);
+        assert_eq!(bash_buffer[(0, 1)].fg, super::super::theme::ORANGE);
+        assert_eq!(bash_buffer[(0, 1)].bg, super::super::theme::PROMPT_BG);
+    }
+
+    #[tokio::test]
+    async fn plan_prompt_marker_stays_on_first_text_row() {
+        let mut app = App::new();
+        app.state.set_input_mode(InputMode::Plan);
+        app.state
+            .prompt
+            .replace_text("make a plan\nchanges are fine");
+        let area = Rect::new(0, 0, 60, 4);
+        let mut buffer = Buffer::empty(area);
+
+        render_prompt_area(&app, area, &mut buffer);
+
+        let first_row = row_text(&buffer, area, 1);
+        let next_row = row_text(&buffer, area, 2);
+        assert!(first_row.contains("Plan > make a plan"));
+        assert_eq!(char_index(&next_row, "changes"), Some(2));
+    }
+
+    #[tokio::test]
+    async fn bash_prompt_wrapped_rows_do_not_keep_marker_gutter() {
+        let mut app = App::new();
+        app.state.set_input_mode(InputMode::Bash);
+        app.state.prompt.replace_text("one two three four five six");
+        let area = Rect::new(0, 0, 17, 5);
+        let mut buffer = Buffer::empty(area);
+
+        render_prompt_area(&app, area, &mut buffer);
+
+        let first_row = row_text(&buffer, area, 1);
+        let next_row = row_text(&buffer, area, 2);
+        assert!(first_row.contains("Bash ! one"));
+        assert_eq!(char_index(&next_row, "two"), Some(2));
     }
 
     #[tokio::test]

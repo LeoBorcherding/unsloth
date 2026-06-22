@@ -33,15 +33,13 @@ use self::plan_view::{
     PreparedPlanView, prepare_plan_view, prepare_plan_view_readonly, render_plan_view,
 };
 use self::prompt::{
-    prompt_area_has_plan_action_chooser, prompt_area_height, prompt_area_uses_full_width,
-    prompt_area_width, render_prompt_area,
+    prompt_area_height, prompt_area_uses_full_width, prompt_area_width, render_prompt_area,
 };
 use self::status::{render_status_area, render_working_status_area};
 use self::status_band::{MAX_STATUS_HEIGHT, render_status_band};
 use self::theme::{APP_BG, TEXT};
 use self::transcript::{TranscriptRenderCache, transcript_lines, visible_transcript_lines};
 
-const PLAN_ACTION_GAP_HEIGHT: u16 = 1;
 const WORKING_TOP_GAP_HEIGHT: u16 = 1;
 const WORKING_PROMPT_GAP_HEIGHT: u16 = 1;
 
@@ -107,7 +105,7 @@ pub(crate) fn prepare_app_view(
     let areas = app_areas(
         area,
         work_status_height(app),
-        plan_action_gap_height(app),
+        0,
         prompt_area_height(app, prompt_width),
         prompt_full_width,
         app.state.view.is_streaming,
@@ -171,7 +169,7 @@ fn prepare_app_view_readonly(
     let areas = app_areas(
         area,
         work_status_height(app),
-        plan_action_gap_height(app),
+        0,
         prompt_area_height(app, prompt_width),
         prompt_full_width,
         app.state.view.is_streaming,
@@ -263,9 +261,6 @@ fn app_areas(
             constraints.push(Constraint::Length(prompt_gap_height));
         }
     }
-    if inline_prompt_visible {
-        constraints.push(Constraint::Length(1));
-    }
     constraints.push(Constraint::Length(prompt_height));
     if !inline_prompt_visible {
         constraints.push(Constraint::Length(STATUS_HEIGHT));
@@ -294,9 +289,6 @@ fn app_areas(
         }
         None
     };
-    if inline_prompt_visible {
-        index += 1;
-    }
     let input_area = chunks[index];
     let input = if prompt_full_width {
         input_area
@@ -316,14 +308,6 @@ fn app_areas(
         working_status,
         input,
         status: inset_x(status, 1),
-    }
-}
-
-fn plan_action_gap_height(app: &App) -> u16 {
-    if app.state.plan.is_view_open() && prompt_area_has_plan_action_chooser(app) {
-        PLAN_ACTION_GAP_HEIGHT
-    } else {
-        0
     }
 }
 
@@ -586,22 +570,6 @@ mod tests {
     }
 
     #[test]
-    fn app_areas_leave_blank_row_between_plan_and_action_chooser() {
-        let areas = app_areas(
-            Rect::new(0, 0, 80, 12),
-            0,
-            PLAN_ACTION_GAP_HEIGHT,
-            PROMPT_HEIGHT,
-            false,
-            false,
-            false,
-        );
-
-        assert_eq!(areas.input.y, areas.messages.y + areas.messages.height + 1);
-        assert_eq!(areas.status.y, areas.input.y + PROMPT_HEIGHT);
-    }
-
-    #[test]
     fn app_areas_use_dynamic_full_width_prompt_for_choosers() {
         let chooser_height = 7;
         let areas = app_areas(
@@ -617,17 +585,15 @@ mod tests {
         assert_eq!(areas.input.x, 0);
         assert_eq!(areas.input.width, 80);
         assert_eq!(areas.input.height, chooser_height);
-        assert_eq!(areas.input.y, areas.messages.y + areas.messages.height + 1);
+        assert_eq!(areas.input.y, areas.messages.y + areas.messages.height);
         assert_eq!(areas.status.y, areas.input.y + chooser_height);
         assert_eq!(areas.status.height, 0);
     }
 
     #[tokio::test]
-    async fn plan_action_gap_only_appears_with_visible_plan_actions() {
+    async fn plan_review_keeps_one_blank_row_between_shortcuts_and_actions() {
         let mut app = App::new();
-
-        assert_eq!(plan_action_gap_height(&app), 0);
-
+        app.state.set_input_mode(crate::state::InputMode::Plan);
         app.state.plan.start_session("session-a");
         app.state
             .plan
@@ -638,36 +604,21 @@ mod tests {
                 None,
                 "# Requirements\nNeed it".to_string(),
             ));
+        let mut cache = TranscriptRenderCache::default();
+        let area = Rect::new(0, 0, 80, 20);
+        let mut buffer = Buffer::empty(area);
 
-        assert_eq!(plan_action_gap_height(&app), PLAN_ACTION_GAP_HEIGHT);
+        render_app_for_test(&mut app, area, &mut buffer, &mut cache);
 
-        app.state.view.is_streaming = true;
+        let shortcut_row = (area.y..area.bottom())
+            .find(|row| row_text(&buffer, area, *row).contains("Esc/b back"))
+            .expect("plan shortcut row should render");
+        let action_title_row = (area.y..area.bottom())
+            .find(|row| row_text(&buffer, area, *row).contains("Implement this plan?"))
+            .expect("plan action title should render");
 
-        assert_eq!(plan_action_gap_height(&app), 0);
-
-        app.state.view.is_streaming = false;
-        let (respond_to, _response) = tokio::sync::oneshot::channel();
-        app.state.enqueue_permission_request(
-            cersei::tools::permissions::PermissionRequest {
-                id: "call-1".to_string(),
-                session_id: "session-a".to_string(),
-                permission_scope_id: "scope-a".to_string(),
-                working_dir: std::env::current_dir().unwrap_or_default(),
-                tool_name: "Edit".to_string(),
-                tool_category: cersei::tools::ToolCategory::FileSystem,
-                permission_level: cersei::tools::PermissionLevel::Write,
-                tool_input: serde_json::json!({ "file_path": "sample.txt" }),
-                targets: vec![cersei::tools::permissions::PermissionTarget::path(
-                    "sample.txt",
-                    cersei::tools::permissions::PathAccess::Write,
-                )],
-                preview: None,
-                description: "edit file".to_string(),
-            },
-            respond_to,
-        );
-
-        assert_eq!(plan_action_gap_height(&app), 0);
+        assert_eq!(action_title_row, shortcut_row.saturating_add(2));
+        assert!(row_is_blank(&buffer, area, shortcut_row.saturating_add(1)));
     }
 
     #[tokio::test]

@@ -1,4 +1,4 @@
-use cersei_tools::{ToolOutputProfile, ToolResult};
+use cersei_tools::{FILE_SCROLL_WINDOW_LINES, ToolOutputProfile, ToolResult, tool_names};
 
 use crate::{Agent, events::ToolResultCompactionStage};
 
@@ -35,7 +35,7 @@ fn cap_profiled_text(
     let total_lines = lines.len();
     let full_file_read = is_full_file_read(profile);
 
-    if total_lines > pre_context_line_cap(full_file_read) {
+    if total_lines > pre_context_line_cap(tool_name, profile, full_file_read) {
         match structured_cap_choice(tool_name, profile, content, full_file_read) {
             StructuredCapChoice::Compact(compacted) => {
                 return pre_context_compacted(
@@ -90,12 +90,29 @@ fn cap_profiled_text(
     CompactedToolText::unchanged(content)
 }
 
-fn pre_context_line_cap(full_file_read: bool) -> usize {
+fn pre_context_line_cap(
+    tool_name: &str,
+    profile: &ToolOutputProfile,
+    full_file_read: bool,
+) -> usize {
     if full_file_read {
         FULL_FILE_PRE_CONTEXT_CAP_LINES
+    } else if is_scroll_file_read(tool_name, profile) {
+        FILE_SCROLL_WINDOW_LINES
     } else {
         MAX_HEAD_LINES + MAX_TAIL_LINES + 5
     }
+}
+
+fn is_scroll_file_read(tool_name: &str, profile: &ToolOutputProfile) -> bool {
+    matches!(tool_name, tool_names::SCROLL_DOWN | tool_names::SCROLL_UP)
+        && matches!(
+            profile,
+            ToolOutputProfile::FileRead {
+                requested_limit: Some(limit),
+                ..
+            } if *limit <= u64::try_from(FILE_SCROLL_WINDOW_LINES).unwrap_or(u64::MAX)
+        )
 }
 
 fn is_full_file_read(profile: &ToolOutputProfile) -> bool {
@@ -257,6 +274,19 @@ mod tests {
         }
     }
 
+    fn scroll_file_read_profile(start_line: u64, line_count: u64) -> ToolOutputProfile {
+        ToolOutputProfile::FileRead {
+            path: "src/lib.rs".to_string(),
+            anchors: None,
+            start_line: Some(start_line),
+            end_line: Some(start_line + line_count - 1),
+            total_lines: Some(1_000),
+            lines_returned: Some(line_count),
+            requested_offset: Some(start_line - 1),
+            requested_limit: Some(line_count),
+        }
+    }
+
     #[test]
     fn cap_tool_result_runs_compression_before_pre_context_cap() {
         let agent = agent_for_output_tests();
@@ -316,6 +346,23 @@ mod tests {
             capped.compaction.as_ref().map(|event| event.stage),
             Some(ToolResultCompactionStage::PreContextCap)
         );
+    }
+
+    #[test]
+    fn scroll_read_at_window_size_is_not_pre_context_compacted() {
+        let scroll_window_lines = u64::try_from(FILE_SCROLL_WINDOW_LINES).unwrap_or(u64::MAX);
+        let content = numbered_lines(scroll_window_lines);
+        let profile = scroll_file_read_profile(91, scroll_window_lines);
+
+        let capped = cap_profiled_text(
+            "tool-1",
+            cersei_tools::tool_names::SCROLL_DOWN,
+            &profile,
+            &content,
+        );
+
+        assert_eq!(capped.content, content);
+        assert!(capped.compaction.is_none());
     }
 
     #[test]

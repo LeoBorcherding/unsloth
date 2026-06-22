@@ -13,7 +13,7 @@ pub(super) fn normalize_markdown(session_id: &str, markdown: &str) -> String {
     format!("---\nsessionId: {session_id}\n---\n\n{body}\n")
 }
 
-pub(super) fn slug_for_prompt(prompt: &str) -> String {
+pub(crate) fn slug_for_prompt(prompt: &str) -> String {
     let mut slug = String::new();
     let mut last_was_dash = false;
 

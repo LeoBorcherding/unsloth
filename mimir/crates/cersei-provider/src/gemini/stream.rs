@@ -180,13 +180,13 @@ async fn handle_part(
             .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()));
         let provider_data = gemini_provider_data(function_call, part);
         let index = state.block_index;
-        let tool_id = format!("gemini-tool-{index}");
+        let tool_id = gemini_function_call_id(function_call).map(ToOwned::to_owned);
 
         let _ = tx
             .send(StreamEvent::ContentBlockStart {
                 index,
                 block_type: "tool_use".into(),
-                id: Some(tool_id),
+                id: tool_id,
                 name: Some(name),
                 provider_data,
             })
@@ -206,16 +206,12 @@ fn gemini_provider_data(
     function_call: &serde_json::Value,
     part: &serde_json::Value,
 ) -> serde_json::Value {
-    let fc_id = function_call
-        .get("id")
-        .and_then(|value| value.as_str())
-        .unwrap_or("");
     let thought_signature = part
         .get("thoughtSignature")
         .and_then(|value| value.as_str())
         .unwrap_or("");
     let mut gemini_data = serde_json::Map::new();
-    if !fc_id.is_empty() {
+    if let Some(fc_id) = gemini_function_call_id(function_call) {
         gemini_data.insert(
             "functionCallId".into(),
             serde_json::Value::String(fc_id.to_string()),
@@ -232,6 +228,13 @@ fn gemini_provider_data(
     } else {
         serde_json::json!({ "gemini": gemini_data })
     }
+}
+
+fn gemini_function_call_id(function_call: &serde_json::Value) -> Option<&str> {
+    function_call
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+        .filter(|id| !id.is_empty())
 }
 
 #[cfg(test)]
@@ -265,5 +268,62 @@ mod tests {
             panic!("expected content block start");
         };
         assert_eq!(name.as_deref(), Some("Search-Files.v2"));
+    }
+
+    #[tokio::test]
+    async fn function_call_omits_synthetic_id_when_provider_has_no_id() {
+        let (tx, mut rx) = mpsc::channel(8);
+        let mut state = GeminiStreamState::default();
+
+        handle_part(
+            &tx,
+            &serde_json::json!({
+                "functionCall": {
+                    "name": "open",
+                    "args": {}
+                }
+            }),
+            &mut state,
+        )
+        .await;
+        drop(tx);
+
+        let event = rx
+            .recv()
+            .await
+            .expect("content block start should be emitted");
+        let StreamEvent::ContentBlockStart { id, .. } = event else {
+            panic!("expected content block start");
+        };
+        assert_eq!(id, None);
+    }
+
+    #[tokio::test]
+    async fn function_call_uses_provider_id_when_present() {
+        let (tx, mut rx) = mpsc::channel(8);
+        let mut state = GeminiStreamState::default();
+
+        handle_part(
+            &tx,
+            &serde_json::json!({
+                "functionCall": {
+                    "id": "fc-123",
+                    "name": "open",
+                    "args": {}
+                }
+            }),
+            &mut state,
+        )
+        .await;
+        drop(tx);
+
+        let event = rx
+            .recv()
+            .await
+            .expect("content block start should be emitted");
+        let StreamEvent::ContentBlockStart { id, .. } = event else {
+            panic!("expected content block start");
+        };
+        assert_eq!(id.as_deref(), Some("fc-123"));
     }
 }

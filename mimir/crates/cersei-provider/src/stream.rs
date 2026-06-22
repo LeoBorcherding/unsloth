@@ -1,7 +1,15 @@
 //! Stream accumulator: collects SSE stream events into a complete response.
 
-use cersei_types::*;
-use std::collections::HashMap;
+use cersei_types::{
+    ContentBlock, Message, MessageContent, MessageMetadata, Result, StopReason, StreamEvent, Usage,
+};
+use std::{
+    collections::HashMap,
+    sync::atomic::{AtomicU64, Ordering},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+static NEXT_GENERATED_TOOL_CALL_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Accumulates streaming events into content blocks.
 pub struct StreamAccumulator {
@@ -21,6 +29,7 @@ pub struct StreamAccumulator {
 }
 
 impl StreamAccumulator {
+    #[must_use]
     pub fn new() -> Self {
         Self {
             content_blocks: Vec::new(),
@@ -118,7 +127,7 @@ impl StreamAccumulator {
                 let json_str = self.partial_json.remove(&index).unwrap_or_default();
                 let arguments = serde_json::from_str(&json_str).unwrap_or(serde_json::Value::Null);
                 ContentBlock::ToolCall {
-                    id: self.tool_call_ids.remove(&index).unwrap_or_default(),
+                    id: self.tool_call_id(index),
                     name: self.tool_call_names.remove(&index).unwrap_or_default(),
                     arguments,
                     provider_data: self
@@ -144,6 +153,13 @@ impl StreamAccumulator {
         }
     }
 
+    fn tool_call_id(&mut self, index: usize) -> String {
+        self.tool_call_ids
+            .remove(&index)
+            .filter(|id| !id.is_empty())
+            .unwrap_or_else(|| generated_tool_call_id(index))
+    }
+
     fn redacted_thinking_data(&mut self, index: usize) -> String {
         self.provider_data
             .remove(&index)
@@ -155,6 +171,11 @@ impl StreamAccumulator {
             .unwrap_or_default()
     }
 
+    /// Build the final completion response.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if message construction rejects the accumulated content.
     pub fn into_response(self) -> Result<super::CompletionResponse> {
         let content = if self.content_blocks.is_empty() {
             MessageContent::Text(String::new())
@@ -183,6 +204,7 @@ impl StreamAccumulator {
     }
 
     /// Get accumulated text so far (for streaming display).
+    #[must_use]
     pub fn current_text(&self) -> String {
         self.partial_text.values().cloned().collect()
     }
@@ -215,6 +237,14 @@ impl StreamAccumulator {
 
         data
     }
+}
+
+fn generated_tool_call_id(index: usize) -> String {
+    let sequence = NEXT_GENERATED_TOOL_CALL_ID.fetch_add(1, Ordering::Relaxed);
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_nanos());
+    format!("generated-tool-{timestamp}-{sequence}-{index}")
 }
 
 impl Default for StreamAccumulator {
@@ -260,6 +290,42 @@ mod tests {
         };
         assert_eq!(id, "gemini-tool-0");
         assert_eq!(provider_data["gemini"]["functionCallId"], "fc-1");
+    }
+
+    #[test]
+    fn tool_call_block_gets_unique_generated_id_when_provider_omits_id() {
+        let (id, name) = tool_call_with_provider_id(3, Some(String::new()));
+        assert!(id.starts_with("generated-tool-"));
+        assert!(id.ends_with("-3"));
+        assert_eq!(name, "open");
+
+        let (next_id, _) = tool_call_with_provider_id(3, None);
+        assert_ne!(id, next_id);
+    }
+
+    fn tool_call_with_provider_id(index: usize, id: Option<String>) -> (String, String) {
+        let mut accumulator = StreamAccumulator::new();
+        accumulator.process_event(StreamEvent::ContentBlockStart {
+            index,
+            block_type: "tool_use".into(),
+            id,
+            name: Some("open".into()),
+            provider_data: serde_json::Value::Null,
+        });
+        accumulator.process_event(StreamEvent::InputJsonDelta {
+            index,
+            partial_json: "{}".into(),
+        });
+        accumulator.process_event(StreamEvent::ContentBlockStop { index });
+
+        let response = accumulator.into_response().unwrap();
+        let MessageContent::Blocks(blocks) = response.message.content().unwrap() else {
+            panic!("expected block content");
+        };
+        let ContentBlock::ToolCall { id, name, .. } = &blocks[index] else {
+            panic!("expected tool call");
+        };
+        (id.clone(), name.clone())
     }
 
     #[test]

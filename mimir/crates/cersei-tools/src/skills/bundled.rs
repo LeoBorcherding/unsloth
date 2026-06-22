@@ -27,7 +27,7 @@ pub const BUNDLED_SKILLS: &[BundledSkill] = &[
             2. Code quality issues (naming, structure, error handling)\n\
             3. Performance improvements\n\
             4. Unnecessary complexity that can be simplified\n\n\
-            Fix any issues you find. Don't add features or refactor beyond what's needed.$ARGUMENTS_SUFFIX",
+            Fix any issues you find. Do not add features or refactor beyond what is needed.$ARGUMENTS_SUFFIX",
         allowed_tools: None,
         user_invocable: true,
     },
@@ -63,11 +63,11 @@ pub const BUNDLED_SKILLS: &[BundledSkill] = &[
     },
     BundledSkill {
         name: "stuck",
-        description: "Get unstuck when you're blocked on a problem.",
+        description: "Get unstuck when you are blocked on a problem.",
         aliases: &["help-me", "unblock"],
-        when_to_use: Some("When the agent is going in circles or can't make progress"),
-        argument_hint: Some("<what you're stuck on>"),
-        prompt_template: "I'm stuck on: $ARGUMENTS\n\n\
+        when_to_use: Some("When the agent is going in circles or cannot make progress"),
+        argument_hint: Some("<what you are stuck on>"),
+        prompt_template: "I am stuck on: $ARGUMENTS\n\n\
             Take a step back and think about this differently:\n\
             1. What have I already tried?\n\
             2. What assumptions am I making that might be wrong?\n\
@@ -97,7 +97,7 @@ pub const BUNDLED_SKILLS: &[BundledSkill] = &[
         when_to_use: Some("When the user asks to commit changes"),
         argument_hint: Some("<optional commit message hint>"),
         prompt_template: "Create a git commit for the current changes.\n\n\
-            1. Run `git status` and `git diff --staged` to see what's changed\n\
+            1. Run `git status` and `git diff --staged` to see what has changed\n\
             2. If nothing is staged, stage the relevant files\n\
             3. Write a concise commit message that explains the 'why'\n\
             4. Create the commit$ARGUMENTS_SUFFIX",
