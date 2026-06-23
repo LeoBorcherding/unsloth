@@ -1,8 +1,8 @@
 use std::borrow::Cow;
 
 use ratatui::{
-    buffer::Buffer,
-    layout::Rect,
+    buffer::{Buffer, CellWidth},
+    layout::{Position, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Paragraph, Widget},
@@ -121,6 +121,22 @@ pub(super) fn render_prompt_area(app: &App, area: Rect, buf: &mut Buffer) {
     render_prompt_input(app, area, buf);
 }
 
+pub(super) fn prompt_cursor_position(app: &App, area: Rect) -> Option<Position> {
+    if !app.state.view.cursor_visible
+        || app.state.view.overlay.is_open()
+        || app.state.view.is_streaming
+        || app.state.transcript.transcript_expansion_is_open()
+        || app.state.permissions.current().is_some()
+        || app.state.transcript.active_user_request().is_some()
+        || app.state.plan.review_action().is_some()
+        || plan_view_control_is_visible(app)
+    {
+        return None;
+    }
+
+    prompt_input_cursor_position(app, area)
+}
+
 fn render_prompt_input(app: &App, area: Rect, buf: &mut Buffer) {
     render_prompt_input_with_cursor(app, area, app.state.view.cursor_visible, buf);
 }
@@ -192,6 +208,43 @@ fn render_prompt_input_with_cursor(
         );
     } else {
         render_prompt_editor(&app.state.prompt, editor_area, cursor_visible, buf);
+    }
+}
+
+fn prompt_input_cursor_position(app: &App, area: Rect) -> Option<Position> {
+    if area.is_empty() {
+        return None;
+    }
+
+    let input_mode = app.state.input_mode();
+    let inline_prompt = prompt_uses_inline_marker(input_mode)
+        && !app.state.prompt.is_empty()
+        && !app.state.view.is_streaming
+        && !matches!(app.state.view.overlay, Overlay::CommandMenu(_));
+    let gutter_width = if inline_prompt {
+        prompt_content_gutter_width()
+    } else {
+        prompt_gutter_width(input_mode)
+    };
+    let editor_width = area.width.saturating_sub(gutter_width).max(1);
+    let line_count = if inline_prompt {
+        prompt_inline_line_count(&app.state.prompt, editor_width, input_mode)
+    } else {
+        app.state.prompt.visual_line_count(editor_width)
+    };
+    let (_marker_y, editor_area) = prompt_layout_with_gutter(area, line_count, gutter_width);
+
+    if app.state.prompt.is_empty() {
+        return Some(Position {
+            x: editor_area.x,
+            y: editor_area.y,
+        });
+    }
+
+    if inline_prompt {
+        inline_prompt_cursor_position(&app.state.prompt, editor_area, input_mode)
+    } else {
+        editor_cursor_position(&app.state.prompt, editor_area)
     }
 }
 
@@ -876,6 +929,103 @@ fn prompt_inline_lines(
             adaptive_wrap_line(&line, &options)
         })
         .collect()
+}
+
+fn inline_prompt_cursor_position(
+    editor: &PromptEditor,
+    area: Rect,
+    input_mode: InputMode,
+) -> Option<Position> {
+    let DataCursor(cursor_row, cursor_col) = editor.textarea().cursor();
+    let width = usize::from(area.width.max(1));
+    let mut visual_row = 0usize;
+    let marker_width = marker_width(prompt_marker(input_mode));
+    for (row, text) in editor.textarea().lines().iter().enumerate() {
+        let prefix_width = if row == 0 {
+            usize::from(marker_width)
+        } else {
+            0
+        };
+        if row == cursor_row {
+            let before_cursor = chars_prefix(text, cursor_col);
+            let cursor_offset =
+                prefix_width.saturating_add(usize::from(before_cursor.cell_width()));
+            visual_row = visual_row.saturating_add(cursor_offset / width);
+            let column = cursor_offset % width;
+            return visible_cursor_position(
+                area,
+                visual_row,
+                column,
+                prompt_inline_line_count(editor, area.width, input_mode),
+            );
+        }
+        visual_row = visual_row.saturating_add(prompt_line_visual_rows(
+            text,
+            width.saturating_sub(prefix_width).max(1),
+        ));
+    }
+    None
+}
+
+fn editor_cursor_position(editor: &PromptEditor, area: Rect) -> Option<Position> {
+    let DataCursor(cursor_row, cursor_col) = editor.textarea().cursor();
+    let width = usize::from(area.width.max(1));
+    let mut visual_row = 0usize;
+    for (row, text) in editor.textarea().lines().iter().enumerate() {
+        if row == cursor_row {
+            let before_cursor = chars_prefix(text, cursor_col);
+            let cursor_offset = usize::from(before_cursor.cell_width());
+            visual_row = visual_row.saturating_add(cursor_offset / width);
+            let column = cursor_offset % width;
+            return visible_cursor_position(
+                area,
+                visual_row,
+                column,
+                editor.visual_line_count(area.width),
+            );
+        }
+        visual_row = visual_row.saturating_add(prompt_line_visual_rows(text, width));
+    }
+    None
+}
+
+fn visible_cursor_position(
+    area: Rect,
+    visual_row: usize,
+    column: usize,
+    total_visual_rows: usize,
+) -> Option<Position> {
+    let first_visible = total_visual_rows.saturating_sub(usize::from(area.height));
+    if visual_row < first_visible {
+        return None;
+    }
+    let visible_row = visual_row - first_visible;
+    if visible_row >= usize::from(area.height) {
+        return None;
+    }
+    Some(Position {
+        x: area
+            .x
+            .saturating_add(u16::try_from(column).unwrap_or(u16::MAX)),
+        y: area
+            .y
+            .saturating_add(u16::try_from(visible_row).unwrap_or(u16::MAX)),
+    })
+}
+
+fn chars_prefix(text: &str, char_count: usize) -> &str {
+    let end = byte_index_for_char(text, char_count);
+    &text[..end]
+}
+
+fn prompt_line_visual_rows(text: &str, width: usize) -> usize {
+    let width = width.max(1);
+    let cell_width = usize::from(text.cell_width());
+    if text.is_empty() || cell_width <= width {
+        1
+    } else {
+        cell_width.div_ceil(width)
+    }
 }
 
 fn prompt_inline_source_line(

@@ -229,10 +229,6 @@ impl App {
         self.git_branch = branch;
     }
 
-    #[expect(
-        clippy::future_not_send,
-        reason = "the TUI loop is awaited on the main task and owns non-Send Ratatui state"
-    )]
     pub(crate) async fn run(mut self, terminal: &mut TerminalHost) -> color_eyre::Result<()> {
         let mut render_due = true;
         while !self.state.view.should_quit {
@@ -266,10 +262,6 @@ impl App {
         Ok(())
     }
 
-    #[expect(
-        clippy::future_not_send,
-        reason = "the TUI loop is awaited on the main task and owns non-Send Ratatui state"
-    )]
     async fn next_streaming_action(&mut self) -> color_eyre::Result<StreamingAction> {
         let stream_kind = self.session.active_stream_kind();
         tokio::select! {
@@ -284,10 +276,6 @@ impl App {
         }
     }
 
-    #[expect(
-        clippy::future_not_send,
-        reason = "the TUI event handler owns non-Send Ratatui state on the main task"
-    )]
     async fn handle_event(&mut self, event: Event) -> color_eyre::Result<()> {
         match event {
             Event::Tick => self.tick(),

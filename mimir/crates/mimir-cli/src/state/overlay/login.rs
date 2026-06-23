@@ -10,7 +10,7 @@ use crate::llm::{
     openai_compatible,
 };
 use crate::state::PromptEditor;
-use crate::state::selection;
+use crate::state::choice_index;
 
 #[derive(Debug, Clone)]
 pub struct LoginOverlay {
@@ -198,12 +198,12 @@ impl LoginOverlay {
 
     pub fn select_previous_provider(&mut self) {
         self.selected_provider =
-            selection::previous_index(self.selected_provider, self.provider_choice_count());
+            choice_index::previous(self.selected_provider, self.provider_choice_count());
     }
 
     pub fn select_next_provider(&mut self) {
         self.selected_provider =
-            selection::next_index(self.selected_provider, self.provider_choice_count());
+            choice_index::next(self.selected_provider, self.provider_choice_count());
     }
 
     pub fn selected_provider_connection_draft(&self) -> Result<ConnectionDraft, String> {
@@ -287,17 +287,17 @@ impl LoginOverlay {
 
     pub fn select_previous_model(&mut self) {
         let len = self.filtered_models().len();
-        self.selected_model = selection::previous_index(self.selected_model, len);
+        self.selected_model = choice_index::previous(self.selected_model, len);
     }
 
     pub fn select_next_model(&mut self) {
         let len = self.filtered_models().len();
-        self.selected_model = selection::next_index(self.selected_model, len);
+        self.selected_model = choice_index::next(self.selected_model, len);
     }
 
     pub fn clamp_model_selection(&mut self) {
         let len = self.filtered_models().len();
-        self.selected_model = selection::clamp_index(self.selected_model, len);
+        self.selected_model = choice_index::clamp(self.selected_model, len);
     }
 
     pub fn connection_for_model(&self, model: &str) -> Result<Connection, String> {

@@ -8,10 +8,6 @@ use super::super::events::AppEvent;
 use super::super::ui_action::PromptInputAction;
 
 impl App {
-    #[expect(
-        clippy::future_not_send,
-        reason = "prompt actions can run user bash while owning TUI state"
-    )]
     pub(super) async fn handle_prompt_action(&mut self, action: PromptInputAction) {
         if self.handle_file_reference_action(action) {
             return;
@@ -20,10 +16,6 @@ impl App {
         self.apply_prompt_effect(effect).await;
     }
 
-    #[expect(
-        clippy::future_not_send,
-        reason = "submitting input can run user bash while owning TUI state"
-    )]
     async fn submit_current_input(&mut self) {
         self.disarm_quit();
         if let Some(prompt) = self.state.submit_input() {
@@ -41,10 +33,6 @@ impl App {
         }
     }
 
-    #[expect(
-        clippy::future_not_send,
-        reason = "prompt effects can submit user bash while owning TUI state"
-    )]
     async fn apply_prompt_effect(&mut self, effect: Effect) {
         match effect {
             Effect::Ignore => {}

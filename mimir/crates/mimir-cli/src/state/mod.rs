@@ -1,4 +1,5 @@
 mod app_state;
+pub(crate) mod choice_index;
 mod conversation;
 mod input_mode;
 mod overlay_input;
@@ -29,6 +30,7 @@ pub(crate) use permission::{PendingPermissionRequest, PermissionApprovalAction, 
 pub use plan::{PlanAction, PlanActionChooser, PlanControlFocus, PlanProtocolState, PlanState};
 pub use prompt::PromptEditor;
 pub(crate) use prompt::{ReferenceToken, SubmittedPrompt};
+pub(crate) use selection::{SelectionPoint, SelectionSnapshot, TextSelection};
 pub use stats_state::StatsState;
 pub use status::StatusState;
 pub use transcript_state::{TranscriptExpansion, TranscriptState};

@@ -5,27 +5,31 @@ mod prompt;
 mod transcript;
 mod user_request;
 
+use crate::state::SelectionPoint;
 use crate::state::prompt::normalize_paste_newlines;
-use crate::ui::plan_tab_at;
-use crossterm::event::{KeyEvent, MouseEvent, MouseEventKind};
+use crate::ui::{clipboard, plan_tab_at};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 
 use super::ui_action::{GlobalAction, UiAction};
 use super::{App, MOUSE_SCROLL_ROWS};
 
 impl App {
-    #[expect(
-        clippy::future_not_send,
-        reason = "keyboard handling owns non-Send TUI state on the main task"
-    )]
     pub async fn handle_key_events(&mut self, key_event: KeyEvent) -> color_eyre::Result<()> {
+        if key_event.modifiers.contains(KeyModifiers::CONTROL)
+            && matches!(key_event.code, KeyCode::Char('c' | 'C'))
+            && self.copy_active_selection()
+        {
+            return Ok(());
+        }
+        if key_event.code == KeyCode::Esc && self.state.view.text_selection.clear() {
+            self.state.request_redraw();
+            return Ok(());
+        }
+
         let action = UiAction::from_key(self.state.input_surface(), key_event);
         self.handle_ui_action(action).await
     }
 
-    #[expect(
-        clippy::future_not_send,
-        reason = "input dispatch may await overlay, plan, or prompt effects while owning TUI state"
-    )]
     async fn handle_ui_action(&mut self, action: UiAction) -> color_eyre::Result<()> {
         match action {
             UiAction::Global(GlobalAction::InterruptOrQuit) => self.interrupt_or_quit(),
@@ -62,6 +66,10 @@ impl App {
     }
 
     pub(super) fn handle_mouse_event(&mut self, mouse_event: MouseEvent) {
+        if self.handle_selection_mouse_event(mouse_event) {
+            return;
+        }
+
         if self.state.view.overlay.is_open() {
             return;
         }
@@ -87,6 +95,112 @@ impl App {
             MouseEventKind::ScrollUp => self.state.scroll_up(MOUSE_SCROLL_ROWS),
             MouseEventKind::ScrollDown => self.state.scroll_down(MOUSE_SCROLL_ROWS),
             _ => {}
+        }
+    }
+
+    fn handle_selection_mouse_event(&mut self, mouse_event: MouseEvent) -> bool {
+        let point = SelectionPoint::new(mouse_event.column, mouse_event.row);
+        match mouse_event.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                if self.state.plan.is_view_open()
+                    && let Some(area) = self.state.view.messages_area
+                    && plan_tab_at(&self.state.plan, area, mouse_event.column, mouse_event.row)
+                        .is_some()
+                {
+                    return false;
+                }
+                if self
+                    .state
+                    .view
+                    .text_selection
+                    .snapshot_area()
+                    .is_some_and(|area| area.contains(point.into()))
+                {
+                    self.state.view.text_selection.begin(point);
+                    self.state.request_redraw();
+                    return true;
+                }
+                false
+            }
+            MouseEventKind::Drag(MouseButton::Left)
+                if self.state.view.text_selection.is_active() =>
+            {
+                self.state.view.text_selection.drag_to(point);
+                self.scroll_selection_at_viewport_edge(point);
+                self.state.request_redraw();
+                true
+            }
+            MouseEventKind::Up(MouseButton::Left) if self.state.view.text_selection.is_active() => {
+                let Some(text) = self.state.view.text_selection.finish_at(point) else {
+                    self.state.request_redraw();
+                    return true;
+                };
+                self.copy_selection_text(&text);
+                self.state.request_redraw();
+                true
+            }
+            MouseEventKind::ScrollUp if self.state.view.text_selection.is_active() => {
+                self.scroll_active_view_up();
+                true
+            }
+            MouseEventKind::ScrollDown if self.state.view.text_selection.is_active() => {
+                self.scroll_active_view_down();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn copy_active_selection(&mut self) -> bool {
+        let Some(text) = self.state.view.text_selection.selected_text() else {
+            return false;
+        };
+        self.copy_selection_text(&text);
+        self.state.view.text_selection.clear();
+        self.state.request_redraw();
+        true
+    }
+
+    fn copy_selection_text(&mut self, text: &str) {
+        match clipboard::copy_text(text) {
+            Ok(clipboard::CopyMethod::NativeCommand) => self.state.set_status("Copied selection"),
+            Ok(clipboard::CopyMethod::TerminalAndNative) => {
+                self.state.set_status("Copied selection");
+            }
+            Ok(clipboard::CopyMethod::TerminalSequence) => {
+                self.state
+                    .set_status("Sent selection to terminal clipboard");
+            }
+            Err(_) => self.state.set_status("Copy failed"),
+        }
+    }
+
+    fn scroll_selection_at_viewport_edge(&mut self, point: SelectionPoint) {
+        let Some(area) = self.state.view.messages_area else {
+            return;
+        };
+        if point.row <= area.top() {
+            self.scroll_active_view_up();
+        } else if point.row >= area.bottom().saturating_sub(1) {
+            self.scroll_active_view_down();
+        }
+    }
+
+    fn scroll_active_view_up(&mut self) {
+        if self.state.plan.is_view_open() {
+            self.state.plan.scroll_up(MOUSE_SCROLL_ROWS);
+            self.state.request_redraw();
+        } else {
+            self.state.scroll_up(MOUSE_SCROLL_ROWS);
+        }
+    }
+
+    fn scroll_active_view_down(&mut self) {
+        if self.state.plan.is_view_open() {
+            self.state.plan.scroll_down(MOUSE_SCROLL_ROWS);
+            self.state.request_redraw();
+        } else {
+            self.state.scroll_down(MOUSE_SCROLL_ROWS);
         }
     }
 

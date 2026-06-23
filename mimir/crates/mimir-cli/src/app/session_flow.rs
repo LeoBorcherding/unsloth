@@ -147,10 +147,6 @@ impl App {
         self.session_config.custom_providers = settings.custom_providers;
     }
 
-    #[expect(
-        clippy::future_not_send,
-        reason = "session resume mutates non-Send TUI state on the main task"
-    )]
     pub(super) async fn resume_session(
         &mut self,
         session: SessionListItem,

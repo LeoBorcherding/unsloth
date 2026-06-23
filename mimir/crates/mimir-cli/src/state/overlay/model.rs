@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
 use crate::state::PromptEditor;
+use crate::state::choice_index;
 use crate::state::prompt::TextEdit;
-use crate::state::selection;
 
 #[derive(Debug, Clone)]
 pub struct ModelOverlay {
@@ -147,11 +147,11 @@ impl ModelOverlay {
     }
 
     pub fn select_previous(&mut self) {
-        self.selected = selection::previous_index(self.selected, self.selectable_count());
+        self.selected = choice_index::previous(self.selected, self.selectable_count());
     }
 
     pub fn select_next(&mut self) {
-        self.selected = selection::next_index(self.selected, self.selectable_count());
+        self.selected = choice_index::next(self.selected, self.selectable_count());
     }
 
     pub(crate) fn apply_filter_edit(&mut self, edit: TextEdit) {
@@ -160,7 +160,7 @@ impl ModelOverlay {
     }
 
     pub fn clamp_selection(&mut self) {
-        self.selected = selection::clamp_index(self.selected, self.selectable_count());
+        self.selected = choice_index::clamp(self.selected, self.selectable_count());
     }
 
     pub fn add_error(&mut self, error: String) {

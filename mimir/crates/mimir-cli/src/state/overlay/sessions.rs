@@ -1,6 +1,6 @@
 use crate::session::SessionListItem;
 use crate::state::PromptEditor;
-use crate::state::selection;
+use crate::state::choice_index;
 
 #[derive(Debug, Clone)]
 pub struct SessionsOverlay {
@@ -47,16 +47,16 @@ impl SessionsOverlay {
 
     pub fn select_previous(&mut self) {
         let len = self.filtered_sessions().len();
-        self.selected = selection::previous_index(self.selected, len);
+        self.selected = choice_index::previous(self.selected, len);
     }
 
     pub fn select_next(&mut self) {
         let len = self.filtered_sessions().len();
-        self.selected = selection::next_index(self.selected, len);
+        self.selected = choice_index::next(self.selected, len);
     }
 
     pub fn clamp_selection(&mut self) {
         let len = self.filtered_sessions().len();
-        self.selected = selection::clamp_index(self.selected, len);
+        self.selected = choice_index::clamp(self.selected, len);
     }
 }

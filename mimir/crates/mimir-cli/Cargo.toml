@@ -20,7 +20,7 @@ ignore = { workspace = true }
 notify = "8"
 nucleo = { workspace = true }
 pulldown-cmark = "0.13"
-ratatui = "0.30.1"
+ratatui = { version = "0.30.2", features = ["crossterm_0_29"] }
 reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -33,6 +33,11 @@ two-face = { version = "0.5", default-features = false, features = ["syntect-def
 url = { workspace = true }
 color-eyre = "0.6.5"
 mermaid-text = "0.56.0"
+base64 = { workspace = true }
+
+[features]
+default = []
+termina-backend = ["ratatui/termina"]
 
 [dev-dependencies]
 tempfile = { workspace = true }

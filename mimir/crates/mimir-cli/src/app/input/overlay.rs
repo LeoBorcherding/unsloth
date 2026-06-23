@@ -4,10 +4,6 @@ use crate::state::{Overlay, OverlayEffect, OverlayInputAction, SubmittedPrompt};
 use super::super::App;
 
 impl App {
-    #[expect(
-        clippy::future_not_send,
-        reason = "overlay handling may await session loading while owning TUI state"
-    )]
     pub(super) async fn handle_overlay_key_events(
         &mut self,
         action: OverlayInputAction,

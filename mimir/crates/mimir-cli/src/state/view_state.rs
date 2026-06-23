@@ -3,7 +3,7 @@ use std::time::Instant;
 use ratatui::layout::Rect;
 
 use super::overlay::Overlay;
-use super::{PermissionState, PlanControlFocus, PlanState, TranscriptState};
+use super::{PermissionState, PlanControlFocus, PlanState, TextSelection, TranscriptState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InputSurface {
@@ -37,6 +37,7 @@ pub struct ViewState {
     pub should_quit: bool,
     pub dirty: bool,
     pub messages_area: Option<Rect>,
+    pub(crate) text_selection: TextSelection,
     pub compacting_context: bool,
     pub(crate) stream_started_at: Option<Instant>,
 }
@@ -51,6 +52,7 @@ impl Default for ViewState {
             should_quit: false,
             dirty: true,
             messages_area: None,
+            text_selection: TextSelection::default(),
             compacting_context: false,
             stream_started_at: None,
         }

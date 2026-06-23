@@ -1,4 +1,4 @@
-use crate::state::{PromptEditor, selection};
+use crate::state::{PromptEditor, choice_index};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandId {
@@ -89,17 +89,17 @@ impl CommandPalette {
 
     pub fn select_previous(&mut self) {
         let len = self.filtered_commands().len();
-        self.selected = selection::previous_index(self.selected, len);
+        self.selected = choice_index::previous(self.selected, len);
     }
 
     pub fn select_next(&mut self) {
         let len = self.filtered_commands().len();
-        self.selected = selection::next_index(self.selected, len);
+        self.selected = choice_index::next(self.selected, len);
     }
 
     pub fn clamp_selection(&mut self) {
         let len = self.filtered_commands().len();
-        self.selected = selection::clamp_index(self.selected, len);
+        self.selected = choice_index::clamp(self.selected, len);
     }
 }
 

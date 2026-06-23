@@ -1,4 +1,5 @@
 mod action_chooser;
+pub(crate) mod clipboard;
 mod file_reference;
 mod highlight;
 mod hyperlink;
@@ -18,13 +19,14 @@ mod transcript;
 
 use ratatui::{
     buffer::Buffer,
-    layout::{Constraint, Layout, Rect},
+    layout::{Constraint, Layout, Position, Rect},
     style::Style,
     text::Line,
     widgets::{Paragraph, Widget},
 };
 
 use crate::app::App;
+use crate::state::SelectionSnapshot;
 
 use self::file_reference::render_file_reference_picker;
 use self::layout::{STATUS_HEIGHT, inset_x};
@@ -33,7 +35,8 @@ use self::plan_view::{
     PreparedPlanView, prepare_plan_view, prepare_plan_view_readonly, render_plan_view,
 };
 use self::prompt::{
-    prompt_area_height, prompt_area_uses_full_width, prompt_area_width, render_prompt_area,
+    prompt_area_height, prompt_area_uses_full_width, prompt_area_width, prompt_cursor_position,
+    render_prompt_area,
 };
 use self::status::{render_status_area, render_working_status_area};
 use self::status_band::{MAX_STATUS_HEIGHT, render_status_band};
@@ -128,6 +131,16 @@ pub(crate) fn prepare_app_view(
     };
 
     PreparedAppFrame { areas, content }
+}
+
+pub(crate) fn cursor_position(app: &App, prepared: &PreparedAppFrame) -> Option<Position> {
+    prompt_cursor_position(app, prepared.areas.input)
+}
+
+pub(crate) fn update_selection_snapshot(app: &mut App, area: Rect, buffer: &mut Buffer) {
+    let snapshot = SelectionSnapshot::from_buffer(buffer, area);
+    app.state.view.text_selection.set_snapshot(snapshot);
+    app.state.view.text_selection.highlight(buffer);
 }
 
 fn render_app(app: &App, prepared: &PreparedAppFrame, buf: &mut Buffer) {
