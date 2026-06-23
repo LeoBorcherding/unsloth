@@ -15,9 +15,13 @@ pub(crate) fn mimir_toolset(session: &SessionConfig, interactive: bool) -> Mimir
         tools.push(Box::new(cersei::tools::ask_user::AskUserQuestionTool));
     }
     tools.push(Box::new(cersei::turn_mode::EscalateToCodeTool));
-    tools.push(Box::new(
-        cersei::tools::skill_tool::SkillTool::new().with_project_root(session.cwd.clone()),
-    ));
+    let skill_tool = cersei::tools::skill_tool::SkillTool::new();
+    let skill_tool = if session.project_trusted {
+        skill_tool.with_project_root(session.cwd.clone())
+    } else {
+        skill_tool
+    };
+    tools.push(Box::new(skill_tool));
     let installed_tool_names = installed_tool_names(&tools);
     MimirToolset {
         tools,

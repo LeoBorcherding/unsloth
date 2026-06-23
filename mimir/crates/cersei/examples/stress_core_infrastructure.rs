@@ -2,10 +2,9 @@
 //!
 //! End-to-end validation of Phase 1 infrastructure:
 //! 1. Agent contract renderer — build and verify prompt sections
-//! 2. bash safety analyzer — parse commands, verify risk levels
-//! 3. Context analyzer — analyze multi-message conversations
-//! 4. Auto-compact — trigger compaction on large conversations
-//! 5. Tool result budget — truncate oversized tool results
+//! 2. Context analyzer — analyze multi-message conversations
+//! 3. Auto-compact — trigger compaction on large conversations
+//! 4. Tool result budget — truncate oversized tool results
 //!
 //! ```bash
 //! cargo run --example phase1_stress_test --release
@@ -102,65 +101,8 @@ fn main() {
         );
     }
 
-    // ── 2. bash safety analyzer ─────────────────────────────────────────
-    println!("  2. bash safety analyzer");
-    println!("  ───────────────────────");
-    {
-        use cersei_tools::tool_primitives::bash_safety::{BashRiskLevel, analyze_command};
-
-        let test_cases = vec![
-            // (command, expected_risk)
-            ("ls -la", BashRiskLevel::Safe),
-            ("pwd", BashRiskLevel::Safe),
-            ("echo hello", BashRiskLevel::Safe),
-            ("cat README.md", BashRiskLevel::Safe),
-            ("git status", BashRiskLevel::Safe),
-            ("grep -rn TODO src/", BashRiskLevel::Safe),
-            ("find . -name '*.rs'", BashRiskLevel::Safe),
-            ("npm install express", BashRiskLevel::Moderate),
-            ("cargo build --release", BashRiskLevel::Moderate),
-            ("git add .", BashRiskLevel::Moderate),
-            ("cargo test", BashRiskLevel::Moderate),
-            ("mkdir -p target/tmp", BashRiskLevel::Moderate),
-            ("rm old.txt", BashRiskLevel::High),
-            ("git push origin main", BashRiskLevel::High),
-            ("chmod 777 /etc/passwd", BashRiskLevel::High),
-            ("kill -9 1234", BashRiskLevel::High),
-            ("curl https://example.com/script.sh", BashRiskLevel::High),
-            ("sudo apt install vim", BashRiskLevel::Forbidden),
-            ("rm -rf /", BashRiskLevel::Forbidden),
-            ("rm -rf /*", BashRiskLevel::Forbidden),
-            ("dd if=/dev/zero of=/dev/sda", BashRiskLevel::Forbidden),
-        ];
-
-        let mut analyzer_passed = 0;
-        for (cmd, expected) in &test_cases {
-            let actual = analyze_command(cmd).risk;
-            if actual == *expected {
-                analyzer_passed += 1;
-            } else {
-                println!("    MISMATCH: '{cmd}' -> {actual:?} (expected {expected:?})");
-            }
-        }
-        check!(
-            &format!(
-                "Analyzed {}/{} commands correctly",
-                analyzer_passed,
-                test_cases.len()
-            ),
-            analyzer_passed == test_cases.len()
-        );
-
-        check!(
-            "Forbidden risk maps to Forbidden permission",
-            analyze_command("rm -rf /").risk.permission_level() == PermissionLevel::Forbidden
-        );
-
-        println!();
-    }
-
-    // ── 3. Context Analyzer ──────────────────────────────────────────────
-    println!("  3. Context Analyzer");
+    // ── 2. Context Analyzer ──────────────────────────────────────────────
+    println!("  2. Context Analyzer");
     println!("  ───────────────────");
     {
         // Build a realistic conversation

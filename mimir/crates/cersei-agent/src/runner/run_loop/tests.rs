@@ -1590,7 +1590,7 @@ async fn plan_mode_instructions_are_request_local_system_text() {
 }
 
 #[tokio::test]
-async fn plan_mode_request_exposes_only_planning_and_read_tools() {
+async fn plan_mode_request_exposes_planning_read_and_execute_tools() {
     let provider = CapturingProvider::new([StopReason::EndTurn, StopReason::EndTurn]);
     let captured = provider.clone();
     let agent = Agent::builder()
@@ -1654,8 +1654,11 @@ async fn plan_mode_request_exposes_only_planning_and_read_tools() {
     assert!(plan_tools.contains(&cersei_tools::tool_names::CODE_SEARCH));
     assert!(plan_tools.contains(&cersei_tools::tool_names::UPDATE_STATUS));
     assert!(plan_tools.contains(&cersei_tools::tool_names::SUBMIT_PLAN));
-    assert!(!plan_tools.contains(&cersei_tools::tool_names::BASH));
-    assert!(!plan_tools.contains(&cersei_tools::tool_names::POWERSHELL));
+    assert!(plan_tools.contains(&cersei_tools::tool_names::BASH));
+    assert_eq!(
+        plan_tools.contains(&cersei_tools::tool_names::POWERSHELL),
+        cfg!(windows)
+    );
     assert!(!plan_tools.contains(&cersei_tools::tool_names::WRITE));
     assert!(!plan_tools.contains(&cersei_tools::tool_names::EDIT_FILE));
     assert!(!plan_tools.contains(&cersei_tools::tool_names::REPLACE_SYMBOL));

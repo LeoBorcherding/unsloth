@@ -1,5 +1,4 @@
 mod overlay;
-mod permission;
 mod plan;
 mod prompt;
 mod transcript;
@@ -38,9 +37,6 @@ impl App {
             UiAction::Global(GlobalAction::TogglePlanView) => self.toggle_plan_view(),
             UiAction::Overlay(action) => {
                 self.handle_overlay_key_events(action).await?;
-            }
-            UiAction::Permission(action) => {
-                self.handle_permission_request_action(action);
             }
             UiAction::UserRequest(action) => {
                 self.handle_user_request_action(action);

@@ -5,7 +5,6 @@ use cersei::tools::permissions::{
 use cersei::tools::{PermissionLevel, ToolCategory, ToolUseScope};
 use std::collections::HashMap;
 
-use crate::app::events::{AppEvent, Event};
 use crate::config::{CustomModel, CustomProvider};
 use crate::llm::connection::connection_for_saved_model;
 use crate::observability::AgentTraceRecorder;
@@ -14,7 +13,6 @@ use crate::session::{SessionConfig, ThinkingEffort};
 use super::{
     build_agent, permission_policy_for_session,
     provider::{ContextWindowOverrideProvider, provider_for_session},
-    runtime::mimir_permission_policy,
     thinking_budget_for_capabilities,
     tools::{mimir_toolset, model_visible_tool_names},
 };
@@ -233,7 +231,7 @@ fn broad_code_discovery_tools_are_available_in_plan_mode() {
 }
 
 #[test]
-fn plan_mode_trace_available_tools_exclude_shell_tools() {
+fn plan_mode_trace_available_tools_include_shell_tools() {
     let tmp = tempfile::tempdir().unwrap();
     let session = SessionConfig::with_id(tmp.path(), "session-a");
     let toolset = mimir_toolset(&session, true);
@@ -254,52 +252,40 @@ fn plan_mode_trace_available_tools_exclude_shell_tools() {
 
     assert!(available_tools.contains(&cersei::tools::tool_names::OPEN.to_string()));
     assert!(available_tools.contains(&cersei::tools::tool_names::SUBMIT_PLAN.to_string()));
-    assert!(!available_tools.contains(&cersei::tools::tool_names::BASH.to_string()));
-    assert!(!available_tools.contains(&cersei::tools::tool_names::POWERSHELL.to_string()));
+    assert!(available_tools.contains(&cersei::tools::tool_names::BASH.to_string()));
+    assert_eq!(
+        available_tools.contains(&cersei::tools::tool_names::POWERSHELL.to_string()),
+        cfg!(windows)
+    );
 }
 
 #[tokio::test]
-async fn mimir_permission_policy_sends_typed_approval_request() {
-    let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-    let policy = mimir_permission_policy(Some(sender));
-    let request = write_permission_request();
-
-    let decision_task = tokio::spawn(async move { policy.check(&request).await });
-    let Event::App(AppEvent::PermissionRequested {
-        request,
-        respond_to,
-    }) = receiver.recv().await.expect("permission request event")
-    else {
-        panic!("expected permission request event");
-    };
-
-    assert_eq!(request.tool_name, "Edit");
-    respond_to
-        .send(PermissionDecision::AllowForSession)
-        .unwrap();
-    assert!(matches!(
-        decision_task.await.unwrap(),
-        PermissionDecision::AllowForSession
-    ));
-}
-
-#[tokio::test]
-async fn session_permission_policy_uses_mimir_by_default() {
-    let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
+async fn session_permission_policy_uses_allow_all_when_trusted() {
+    let mut session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
+    session.project_trusted = true;
     let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     let policy = permission_policy_for_session(&session, Some(sender));
     let request = write_permission_request();
 
-    let decision_task = tokio::spawn(async move { policy.check(&request).await });
-    let Some(Event::App(AppEvent::PermissionRequested { respond_to, .. })) = receiver.recv().await
-    else {
-        panic!("expected permission request event");
-    };
-    respond_to.send(PermissionDecision::Allow).unwrap();
     assert!(matches!(
-        decision_task.await.unwrap(),
+        policy.check(&request).await,
         PermissionDecision::Allow
     ));
+    assert!(receiver.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn session_permission_policy_uses_read_only_when_untrusted() {
+    let mut session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
+    session.project_trusted = false;
+    let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    let policy = permission_policy_for_session(&session, Some(sender));
+
+    assert!(matches!(
+        policy.check(&write_permission_request()).await,
+        PermissionDecision::Deny { .. }
+    ));
+    assert!(receiver.try_recv().is_err());
 }
 
 #[tokio::test]

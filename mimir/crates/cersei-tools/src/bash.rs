@@ -4,33 +4,17 @@
 //! persisting the working directory across calls.
 
 use super::*;
-use crate::tool_primitives::bash_safety::{BashAnalysis, BashCommandInvocation, analyze_command};
 use crate::tool_primitives::process::{self as pproc, ExecOptions, ExecOutput, Shell};
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::fs::OpenOptions;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 const SENTINEL: &str = "__CERSEI_STATE_7f2a9b__";
 const ENV_SENTINEL: &str = "__CERSEI_ENV_7f2a9b__";
-const FILE_WRITE_DENIAL: &str =
-    "bash is not for file writes. Use write_to_file, edit_file, or replace_symbol.";
-const FILE_DELETE_DENIAL: &str = concat!(
-    "bash only allows simple exact file deletes under the working directory or /tmp. ",
-    "Use exact file paths with no globs, or leave optional cleanup in place and finish."
-);
-const FILE_MOVE_DENIAL: &str = concat!(
-    "bash only allows simple exact file moves under the working directory or /tmp. ",
-    "Use mv SOURCE DEST with no globs, or use dedicated file tools instead."
-);
-const FILE_READ_GUIDANCE: &str = concat!(
-    "Prefer open or the dedicated file-read tools for source files and large file reads; ",
-    "they provide bounded output and anchors. Use cat/head/tail/sed only for short ",
-    "terminal-oriented checks."
-);
 
 /// Parse stdout to separate user output from sentinel-captured state.
 /// Returns `user_visible_output`, optional `new_cwd`, and optional `env_after`.
@@ -108,7 +92,7 @@ impl Tool for BashTool {
         reason = "Tool trait requires borrowed string descriptions"
     )]
     fn description(&self) -> &str {
-        "Execute standard non-interactive terminal commands. Use dedicated file and search tools instead of shell commands for file content operations and code discovery."
+        "Execute standard non-interactive terminal commands."
     }
 
     fn permission_level(&self) -> PermissionLevel {
@@ -158,12 +142,12 @@ impl Tool for BashTool {
         crate::explicit_contract(
             self,
             "Execute standard non-interactive terminal commands.",
-            "Terminal state: every result includes Terminal status with cwd, exit/timing, added environment variables, and all active agent-started background processes. Rules: do not use terminal commands like cat or echo to create or open files; use designated file tools instead. Do not use grep, find, fd, or glob-style shell commands for searching; use designated search tools instead. Do not combine other tool work inside command. Do not run interactive commands. Choose timeouts greedily from realistic estimates instead of defaulting to the maximum. In Plan Mode, bash is read-only inspection only.",
+            "Use non-interactive commands only. Shell cwd and exported environment changes persist across bash calls, and results include model-only terminal status. Choose timeouts from realistic estimates instead of defaulting to the maximum.",
             &[
                 r#"{"command":"pwd"}"#,
                 r#"{"command":"cargo test -p cersei-tools bash::tests","timeout_seconds":120}"#,
             ],
-            "If denied for file viewing, writes, or discovery, use open, edit, or search tools. For long-running services, set background=true instead of shell background syntax; tracked processes are listed in Terminal status and cleaned up at session end.",
+            "For long-running services, set background=true instead of shell background syntax; tracked processes are listed in terminal status and cleaned up at session end.",
         )
     }
 
@@ -174,23 +158,13 @@ impl Tool for BashTool {
         };
         let shell_state = ctx.tool_runtime.session_shell_state(&ctx.session_id);
         let (cwd, env_vars) = shell_state_snapshot(&shell_state, ctx);
-        if let Some(denial) = dedicated_tool_denial(&input.command, &cwd) {
-            return ToolResult::error(denial);
-        }
-        let model_guidance = bash_model_guidance(&input.command);
         let timeout_seconds = input.timeout_seconds.unwrap_or(120).min(600);
 
-        let result = if input.background {
+        if input.background {
             start_background_command(&input.command, &cwd, &env_vars, ctx)
         } else {
             execute_foreground_command(&input, timeout_seconds, cwd, env_vars, &shell_state, ctx)
                 .await
-        };
-
-        if let Some(guidance) = model_guidance {
-            result.with_model_guidance(guidance)
-        } else {
-            result
         }
     }
 }
@@ -321,24 +295,22 @@ fn foreground_result(
         }
         visible_output.push_str(&output.stderr);
     }
-    let display_new_cwd = new_cwd_for_details
-        .as_deref()
-        .unwrap_or_else(|| context.cwd.to_str().unwrap_or(""));
-    let rendered_output = with_terminal_status(
-        if visible_output.is_empty() {
-            "(Bash completed with no output)".to_string()
-        } else {
-            visible_output
-        },
-        &TerminalStatus {
-            cwd: display_new_cwd,
-            exit_code: Some(exit_code),
-            timed_out: false,
-            duration_ms,
-            env_delta: &env_delta,
-            background_processes: &tracked_processes,
-        },
-    );
+    let display_cwd = new_cwd_for_details
+        .clone()
+        .unwrap_or_else(|| context.cwd.display().to_string());
+    let rendered_output = if visible_output.is_empty() {
+        "(Bash completed with no output)".to_string()
+    } else {
+        visible_output
+    };
+    let terminal_status = terminal_status_text(&TerminalStatus {
+        cwd: &display_cwd,
+        exit_code: Some(exit_code),
+        timed_out: false,
+        duration_ms,
+        env_delta: &env_delta,
+        background_processes: &tracked_processes,
+    });
 
     let details = serde_json::json!({
         "shell": "bash",
@@ -354,51 +326,14 @@ fn foreground_result(
         "backgroundProcesses": tracked_processes,
     });
 
-    if exit_code == 0 {
-        ToolResult::success(rendered_output).with_metadata(details)
+    let result = if exit_code == 0 {
+        ToolResult::success(rendered_output)
     } else {
         ToolResult::error(format!("Exit code {exit_code}\n{rendered_output}"))
-            .with_metadata(details)
-    }
-}
-
-fn dedicated_tool_denial(command: &str, cwd: &Path) -> Option<String> {
-    let trimmed = command.trim();
-    if trimmed.is_empty() {
-        return Some("bash requires a non-empty command".to_string());
-    }
-    let analysis = analyze_command(trimmed);
-    if !analysis.write_paths.is_empty() && !write_paths_are_allowed_file_mutations(&analysis, cwd) {
-        if analysis.invocations.iter().any(removes_file) {
-            return Some(FILE_DELETE_DENIAL.to_string());
-        } else if analysis.invocations.iter().any(moves_file) {
-            return Some(FILE_MOVE_DENIAL.to_string());
-        }
-        return Some(FILE_WRITE_DENIAL.to_string());
-    }
-
-    for invocation in &analysis.invocations {
-        if should_use_discovery_tool(invocation) {
-            return Some(
-                "bash is not for file or content discovery. Use the active code discovery tools instead."
-                    .to_string(),
-            );
-        }
-        if writes_file(invocation) {
-            return Some(FILE_WRITE_DENIAL.to_string());
-        }
-    }
-
-    None
-}
-
-fn bash_model_guidance(command: &str) -> Option<&'static str> {
-    let analysis = analyze_command(command);
-    analysis
-        .invocations
-        .iter()
-        .any(reads_file)
-        .then_some(FILE_READ_GUIDANCE)
+    };
+    result
+        .with_metadata(details)
+        .with_model_guidance(terminal_status)
 }
 
 fn start_background_command(
@@ -471,150 +406,6 @@ fn start_background_command(
     }
 }
 
-fn reads_file(invocation: &BashCommandInvocation) -> bool {
-    matches!(
-        invocation.name.as_str(),
-        "cat" | "less" | "more" | "head" | "tail" | "sed"
-    ) && invocation.has_specific_read_scope()
-}
-
-fn writes_file(invocation: &BashCommandInvocation) -> bool {
-    matches!(invocation.name.as_str(), "touch" | "tee")
-}
-
-fn removes_file(invocation: &BashCommandInvocation) -> bool {
-    matches!(invocation.name.as_str(), "rm" | "rmdir")
-}
-
-fn moves_file(invocation: &BashCommandInvocation) -> bool {
-    invocation.name == "mv"
-}
-
-fn write_paths_are_allowed_file_mutations(analysis: &BashAnalysis, cwd: &Path) -> bool {
-    if contains_cwd_change(analysis) {
-        return false;
-    }
-
-    let mut allowed_paths = Vec::new();
-    for invocation in &analysis.invocations {
-        if removes_file(invocation) {
-            if !delete_invocation_uses_simple_flags(invocation) {
-                return false;
-            }
-            allowed_paths.extend(delete_target_args(invocation));
-        } else if moves_file(invocation) {
-            if !move_invocation_uses_simple_flags(invocation) {
-                return false;
-            }
-            let targets = move_target_args(invocation).collect::<Vec<_>>();
-            if targets.len() != 2 {
-                return false;
-            }
-            allowed_paths.extend(targets);
-        }
-    }
-
-    !allowed_paths.is_empty()
-        && allowed_paths
-            .iter()
-            .all(|target| simple_mutation_target(target, cwd))
-        && analysis
-            .write_paths
-            .iter()
-            .all(|path| allowed_paths.iter().any(|target| target == path))
-}
-
-fn contains_cwd_change(analysis: &BashAnalysis) -> bool {
-    analysis.invocations.iter().any(|invocation| {
-        matches!(
-            invocation.name.rsplit(['/', '\\']).next(),
-            Some("cd" | "pushd" | "popd")
-        )
-    })
-}
-
-fn delete_target_args(invocation: &BashCommandInvocation) -> impl Iterator<Item = &str> {
-    invocation
-        .args
-        .iter()
-        .map(String::as_str)
-        .filter(|arg| !arg.starts_with('-'))
-}
-
-fn delete_invocation_uses_simple_flags(invocation: &BashCommandInvocation) -> bool {
-    invocation
-        .args
-        .iter()
-        .all(|arg| !arg.starts_with('-') || delete_flag_is_allowed(invocation.name.as_str(), arg))
-}
-
-fn delete_flag_is_allowed(command: &str, arg: &str) -> bool {
-    match command {
-        "rm" => {
-            matches!(arg, "--" | "-f" | "--force" | "-r" | "-R" | "--recursive")
-                || arg.strip_prefix('-').is_some_and(|flags| {
-                    !flags.is_empty() && flags.chars().all(|ch| matches!(ch, 'f' | 'r' | 'R'))
-                })
-        }
-        "rmdir" => arg == "--",
-        _ => false,
-    }
-}
-
-fn move_target_args(invocation: &BashCommandInvocation) -> impl Iterator<Item = &str> {
-    invocation
-        .args
-        .iter()
-        .map(String::as_str)
-        .filter(|arg| !arg.starts_with('-'))
-}
-
-fn move_invocation_uses_simple_flags(invocation: &BashCommandInvocation) -> bool {
-    invocation.args.iter().all(|arg| {
-        !arg.starts_with('-')
-            || matches!(
-                arg.as_str(),
-                "--" | "-f" | "--force" | "-n" | "--no-clobber" | "-T" | "--no-target-directory"
-            )
-    })
-}
-
-fn simple_mutation_target(path: &str, cwd: &Path) -> bool {
-    let path = path.trim();
-    if path.is_empty()
-        || matches!(path, "/" | "/*" | "." | "./")
-        || path.starts_with('$')
-        || path.contains(['*', '?', '[', ']', '{', '}'])
-    {
-        return false;
-    }
-
-    let target = Path::new(path);
-    if target
-        .components()
-        .any(|component| matches!(component, std::path::Component::ParentDir))
-    {
-        return false;
-    }
-
-    !target.is_absolute() || absolute_mutation_target_is_allowed(target, cwd)
-}
-
-fn absolute_mutation_target_is_allowed(target: &Path, cwd: &Path) -> bool {
-    let under_cwd = cwd != Path::new("/") && target.starts_with(cwd);
-    target != Path::new("/tmp") && target != cwd && (under_cwd || target.starts_with("/tmp"))
-}
-
-fn should_use_discovery_tool(invocation: &BashCommandInvocation) -> bool {
-    let name = invocation
-        .name
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(invocation.name.as_str());
-    matches!(name, "rg" | "grep" | "ag" | "find" | "fd")
-        || name == "git" && invocation.args.first().is_some_and(|arg| arg == "grep")
-}
-
 fn env_delta(
     env_after: &HashMap<String, String>,
     prior_overrides: &HashMap<String, String>,
@@ -650,8 +441,8 @@ struct TerminalStatus<'a> {
     background_processes: &'a [crate::BackgroundProcess],
 }
 
-fn with_terminal_status(mut content: String, status: &TerminalStatus<'_>) -> String {
-    content.push_str("\n\nTerminal status:");
+fn terminal_status_text(status: &TerminalStatus<'_>) -> String {
+    let mut content = "Terminal status:".to_string();
     let _ = write!(content, "\n- cwd: {}", status.cwd);
     if let Some(exit_code) = status.exit_code {
         let _ = write!(content, "\n- exit: {exit_code}");
@@ -711,7 +502,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn bash_returns_terminal_status_and_persists_env_delta() {
+    async fn bash_returns_model_terminal_status_and_persists_env_delta() {
         let ctx = test_ctx("bash-env-test");
         let tool = BashTool;
 
@@ -726,8 +517,22 @@ mod tests {
 
         assert!(!result.is_error);
         assert!(result.content.contains("hi"));
-        assert!(result.content.contains("Terminal status:"));
-        assert!(result.content.contains("env_delta: CERSEI_BASH_TEST_FLAG"));
+        assert!(!result.content.contains("Terminal status:"));
+        let model_guidance = result
+            .model_guidance
+            .as_deref()
+            .expect("terminal status should be model guidance");
+        assert!(model_guidance.contains("Terminal status:"));
+        assert!(model_guidance.contains("env_delta: CERSEI_BASH_TEST_FLAG"));
+        assert_eq!(result.details()["model_guidance"], model_guidance);
+        assert_eq!(
+            result
+                .metadata
+                .as_ref()
+                .and_then(|metadata| metadata.get("exitCode"))
+                .and_then(Value::as_i64),
+            Some(0)
+        );
         assert_eq!(
             result
                 .metadata
@@ -771,75 +576,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn bash_denial_uses_parsed_command_analysis() {
-        let ctx = test_ctx("bash-denial-test");
+    async fn bash_allows_shell_redirection_and_discovery_commands() {
+        let ctx = test_ctx("bash-policy-test");
         let tool = BashTool;
-        let cwd = Path::new("/workspace");
 
         let write = tool
             .execute(
-                serde_json::json!({ "command": "printf hi > out.txt" }),
+                serde_json::json!({
+                    "command": "tmp=$(mktemp); printf hi > \"$tmp\"; cat \"$tmp\"; rm -f \"$tmp\""
+                }),
                 &ctx,
             )
             .await;
-        assert!(write.is_error);
-        assert!(write.content.contains("file writes"));
-
-        assert!(dedicated_tool_denial("rm debug.log", cwd).is_none());
-        assert!(dedicated_tool_denial("rm -f debug.log", cwd).is_none());
-        assert!(dedicated_tool_denial("rm -rf debug", cwd).is_none());
-        assert!(dedicated_tool_denial("rm -rf /tmp/cersei-debug", cwd).is_none());
-        assert!(dedicated_tool_denial("mv debug.log /tmp/debug.log", cwd).is_none());
-        assert!(dedicated_tool_denial("mv -f debug.log renamed.log", cwd).is_none());
-        assert!(
-            dedicated_tool_denial("cd .. && rm -rf debug", cwd)
-                .is_some_and(|denial| denial.contains("exact file deletes"))
-        );
-        assert!(
-            dedicated_tool_denial("pushd .. && mv debug.log renamed.log", cwd)
-                .is_some_and(|denial| denial.contains("exact file moves"))
-        );
-        assert!(dedicated_tool_denial("cat README.md", cwd).is_none());
-        assert!(
-            dedicated_tool_denial("rm -rf /", cwd)
-                .is_some_and(|denial| denial.contains("exact file deletes"))
-        );
-        assert!(
-            dedicated_tool_denial("rm debug.log > out.txt", cwd)
-                .is_some_and(|denial| denial.contains("exact file paths"))
-        );
-        assert!(
-            dedicated_tool_denial("mv a b c", cwd)
-                .is_some_and(|denial| denial.contains("exact file moves"))
-        );
-        assert!(
-            dedicated_tool_denial("mv a ../b", cwd)
-                .is_some_and(|denial| denial.contains("exact file moves"))
-        );
+        assert!(!write.is_error);
+        assert!(write.content.contains("hi"));
+        assert!(!write.content.contains("file writes"));
 
         let discovery = tool
-            .execute(serde_json::json!({ "command": "rg needle" }), &ctx)
-            .await;
-        assert!(discovery.is_error);
-        assert!(discovery.content.contains("active code discovery tools"));
-        assert!(!discovery.content.contains("search_paths_by_glob"));
-
-        assert!(
-            dedicated_tool_denial(
-                r#"ls -la /tmp/missing-file 2>&1 || echo "File not found""#,
-                cwd
+            .execute(
+                serde_json::json!({ "command": "printf 'needle\\n' | grep needle" }),
+                &ctx,
             )
-            .is_none()
-        );
-    }
-
-    #[test]
-    fn bash_cat_uses_guidance_instead_of_denial() {
-        let guidance =
-            bash_model_guidance("cat README.md").expect("cat should trigger read guidance");
-
-        assert!(guidance.contains("dedicated file-read tools"));
-        assert!(dedicated_tool_denial("cat README.md", Path::new("/workspace")).is_none());
+            .await;
+        assert!(!discovery.is_error);
+        assert!(discovery.content.contains("needle"));
     }
 
     #[tokio::test]

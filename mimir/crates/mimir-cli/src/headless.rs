@@ -90,12 +90,16 @@ pub(crate) fn parse_env() -> Result<Command> {
 
 pub(crate) async fn run(args: RunArgs) -> Result<()> {
     let prompt = read_prompt(&args.prompt).await?;
-    let mut session_config = SessionConfig::new();
-    session_config.yolo = args.yolo;
+    let config_store = crate::config::ConfigStore::from_env();
+    let (mut session_config, _) = SessionConfig::new_with_launch_options(
+        &config_store,
+        args.yolo,
+        crate::trust::ProjectTrustInteraction::Headless,
+    );
     session_config.trace.enabled = true;
     session_config.trace.dir.clone_from(&args.trace_dir);
 
-    let (auth_keys, _) = crate::config::load_auth();
+    let (auth_keys, _) = config_store.load_auth();
     let connection = connection::saved_default_connection(&session_config, &auth_keys)
         .ok()
         .flatten()
@@ -356,9 +360,19 @@ fn parse_contract_format(value: &str) -> Result<ContractDumpFormat> {
 
 pub(crate) fn dump_contract(args: &ContractDumpArgs) -> Result<()> {
     let cwd = std::env::current_dir().wrap_err("failed to resolve current directory")?;
-    let tools = contract_dump_tools(&cwd, args.interactive);
+    let config_store = crate::config::ConfigStore::from_env();
+    let (session_config, _) = SessionConfig::for_cwd_with_launch_options(
+        &config_store,
+        cwd,
+        false,
+        crate::trust::ProjectTrustInteraction::Headless,
+    );
+    let tools = contract_dump_tools(&session_config, args.interactive);
     let turn_mode = contract_dump_turn_mode(args);
-    let skills = cersei::tools::skills::discovery::discover_all(Some(&cwd), &[])
+    let project_root = session_config
+        .project_trusted
+        .then_some(session_config.cwd.as_path());
+    let skills = cersei::tools::skills::discovery::discover_all(project_root, &[])
         .into_iter()
         .map(|skill| cersei::contract::SkillSummary {
             name: skill.name,
@@ -376,8 +390,12 @@ pub(crate) fn dump_contract(args: &ContractDumpArgs) -> Result<()> {
             mode: args.mode,
             turn_mode: Some(turn_mode),
             provider: Some(args.provider.clone()),
-            working_directory: Some(cwd.display().to_string()),
-            memory_content: Some(cersei::memory::MemoryStack::new(&cwd).build_context()),
+            working_directory: Some(session_config.cwd.display().to_string()),
+            memory_content: Some(
+                cersei::memory::MemoryStack::new(&session_config.cwd)
+                    .with_project_instructions(session_config.project_trusted)
+                    .build_context(),
+            ),
             available_skills: skills,
             has_auto_compact: true,
             ..Default::default()
@@ -577,9 +595,11 @@ fn contract_dump_tool_visible(turn_mode: TurnMode, tool: &dyn cersei::tools::Too
     cersei::turn_mode::tool_policy::model_visible_tool(turn_mode, tool, false)
 }
 
-fn contract_dump_tools(cwd: &Path, interactive: bool) -> Vec<Box<dyn cersei::tools::Tool>> {
-    let session = crate::session::SessionConfig::with_id(cwd, "contract-dump");
-    crate::agent::tools::mimir_toolset(&session, interactive).tools
+fn contract_dump_tools(
+    session: &crate::session::SessionConfig,
+    interactive: bool,
+) -> Vec<Box<dyn cersei::tools::Tool>> {
+    crate::agent::tools::mimir_toolset(session, interactive).tools
 }
 
 fn string_arg(arg: OsString) -> Result<String> {
@@ -870,8 +890,9 @@ mod tests {
     #[test]
     fn contract_dump_tools_include_ask_user_only_when_interactive() {
         let tempdir = tempfile::tempdir().unwrap();
-        let interactive = contract_dump_tools(tempdir.path(), true);
-        let headless = contract_dump_tools(tempdir.path(), false);
+        let session = SessionConfig::with_id(tempdir.path(), "contract-dump");
+        let interactive = contract_dump_tools(&session, true);
+        let headless = contract_dump_tools(&session, false);
 
         assert!(
             interactive
@@ -896,7 +917,8 @@ mod tests {
             format: ContractDumpFormat::Json,
             stats: false,
         };
-        let visible_names = contract_dump_tools(tempdir.path(), false)
+        let session = SessionConfig::with_id(tempdir.path(), "contract-dump");
+        let visible_names = contract_dump_tools(&session, false)
             .iter()
             .filter(|tool| {
                 contract_dump_tool_visible(contract_dump_turn_mode(&args), tool.as_ref())
@@ -930,7 +952,8 @@ mod tests {
                 format: ContractDumpFormat::Markdown,
                 stats: false,
             };
-            let tools = contract_dump_tools(tempdir.path(), false);
+            let session = SessionConfig::with_id(tempdir.path(), "contract-dump");
+            let tools = contract_dump_tools(&session, false);
             let turn_mode = contract_dump_turn_mode(&args);
             let tool_contracts = tools
                 .iter()

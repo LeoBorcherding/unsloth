@@ -1,6 +1,6 @@
 //! Benchmark-mode verification policy.
 
-use cersei_tools::{tool_names, tool_primitives::bash_safety::analyze_command};
+use cersei_tools::tool_names;
 
 use crate::ToolCallRecord;
 
@@ -67,16 +67,79 @@ impl<'a> BashRun<'a> {
 }
 
 fn bash_command_runs_tests(command: &str) -> bool {
-    analyze_command(command).runs_tests()
+    command_segments(command).any(segment_runs_tests)
 }
 
 fn bash_command_performs_verification(command: &str) -> bool {
-    analyze_command(command).performs_verification()
+    command_segments(command).any(segment_performs_verification)
 }
 
 pub(crate) fn is_verification_tool_call(tool_call: &ToolCallRecord) -> bool {
     BashRun::from_tool_call(tool_call)
         .is_some_and(|run| bash_command_performs_verification(run.command))
+}
+
+fn command_segments(command: &str) -> impl Iterator<Item = &str> {
+    command
+        .split([';', '\n'])
+        .flat_map(|segment| segment.split("&&"))
+        .flat_map(|segment| segment.split("||"))
+        .map(str::trim)
+        .filter(|segment| !segment.is_empty())
+}
+
+fn segment_runs_tests(segment: &str) -> bool {
+    let words = shell_words(segment);
+    if matches!(
+        words.as_slice(),
+        ["cargo", "test", ..]
+            | ["cargo", "nextest", ..]
+            | ["pytest", ..]
+            | ["python" | "python3", "-m", "pytest", ..]
+            | ["uv", "run", "pytest", ..]
+            | ["uv", "run", "python" | "python3", "-m", "pytest", ..]
+            | ["npm" | "pnpm" | "yarn", "test", ..]
+    ) {
+        return true;
+    }
+    match words.as_slice() {
+        ["npm" | "pnpm" | "yarn", "run", command, ..] | ["bash" | "sh", command, ..] => {
+            command.contains("test")
+        }
+        [command, ..] => command.ends_with("test") || command.ends_with("tests.sh"),
+        [] => false,
+    }
+}
+
+fn segment_performs_verification(segment: &str) -> bool {
+    if segment_runs_tests(segment) {
+        return true;
+    }
+    let words = shell_words(segment);
+    if matches!(
+        words.as_slice(),
+        ["cargo", "check", ..] | ["cargo", "clippy", ..] | ["cargo", "fmt", ..]
+    ) {
+        return true;
+    }
+    match words.as_slice() {
+        ["python" | "python3", command, ..]
+        | ["uv", "run", "python" | "python3", command, ..]
+        | ["bash" | "sh", command, ..] => command.contains("verify"),
+        ["npm" | "pnpm" | "yarn", "run", command, ..] => {
+            command.contains("verify") || command.contains("lint") || command.contains("check")
+        }
+        [command, ..] => command.contains("verify") || command.ends_with("lint"),
+        [] => false,
+    }
+}
+
+fn shell_words(segment: &str) -> Vec<&str> {
+    segment
+        .split_whitespace()
+        .map(|word| word.trim_matches(|ch: char| matches!(ch, '"' | '\'' | '(' | ')')))
+        .filter(|word| !word.is_empty())
+        .collect()
 }
 
 #[cfg(test)]

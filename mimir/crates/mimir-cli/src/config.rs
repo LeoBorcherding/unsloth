@@ -8,7 +8,10 @@ use std::{
 
 use serde_json::{Map, Value, json};
 
-use crate::session::{ModelSettings, ThinkingEffort};
+use crate::{
+    session::{ModelSettings, ThinkingEffort},
+    trust::DefaultProjectTrust,
+};
 
 const AGENT_DIR_ENV: &str = "MIMIR_CODING_AGENT_DIR";
 
@@ -21,6 +24,7 @@ pub struct MimirSettings {
     pub hidden_models: HashMap<String, Vec<String>>,
     pub custom_providers: HashMap<String, CustomProvider>,
     pub classifier: ClassifierSettings,
+    pub default_project_trust: DefaultProjectTrust,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,15 +99,33 @@ impl ConfigStore {
         self.agent_dir.join("models.json")
     }
 
-    pub fn load_settings(&self, cwd: &Path) -> (MimirSettings, Vec<String>) {
+    pub fn load_settings_with_project(
+        &self,
+        cwd: &Path,
+        include_project: bool,
+    ) -> (MimirSettings, Vec<String>) {
         let mut settings = MimirSettings::default();
         let mut warnings = Vec::new();
 
         apply_settings_file(&self.settings_path(), &mut settings, &mut warnings);
-        apply_settings_file(&project_settings_path(cwd), &mut settings, &mut warnings);
+        if include_project {
+            Self::apply_project_settings(cwd, &mut settings, &mut warnings);
+        }
         apply_models_file(&self.models_path(), &mut settings, &mut warnings);
 
         (settings, warnings)
+    }
+
+    pub(crate) fn load_global_settings(&self) -> (MimirSettings, Vec<String>) {
+        self.load_settings_with_project(Path::new("."), false)
+    }
+
+    pub(crate) fn apply_project_settings(
+        cwd: &Path,
+        settings: &mut MimirSettings,
+        warnings: &mut Vec<String>,
+    ) {
+        apply_settings_file(&project_settings_path(cwd), settings, warnings);
     }
 
     pub fn save_global_model_settings(&self, model: &ModelSettings) -> io::Result<()> {
@@ -287,10 +309,6 @@ pub fn project_settings_path(cwd: &Path) -> PathBuf {
     cwd.join(".mimir").join("settings.json")
 }
 
-pub fn load_settings(cwd: &Path) -> (MimirSettings, Vec<String>) {
-    ConfigStore::from_env().load_settings(cwd)
-}
-
 pub fn save_global_model_settings(model: &ModelSettings) -> io::Result<()> {
     ConfigStore::from_env().save_global_model_settings(model)
 }
@@ -395,6 +413,13 @@ fn apply_settings_json(settings: &mut MimirSettings, value: &Value) {
     }
     if let Some(default_model) = value.get("defaultModel") {
         settings.default_model = non_empty_string(default_model);
+    }
+    if let Some(default_project_trust) = value
+        .get("defaultProjectTrust")
+        .and_then(Value::as_str)
+        .and_then(DefaultProjectTrust::parse)
+    {
+        settings.default_project_trust = default_project_trust;
     }
     if let Some(hidden_models) = value.get("hiddenModels").and_then(Value::as_object) {
         settings.hidden_models = parse_hidden_models(hidden_models);
@@ -603,6 +628,10 @@ mod tests {
         }
     }
 
+    fn load_trusted_settings_for_test(cwd: &Path) -> (MimirSettings, Vec<String>) {
+        ConfigStore::from_env().load_settings_with_project(cwd, true)
+    }
+
     #[test]
     fn settings_paths_respect_agent_dir_env() {
         let _lock = ENV_LOCK.lock().expect("env lock should not poison");
@@ -623,7 +652,7 @@ mod tests {
         fs::create_dir_all(&cwd).expect("repo should be created");
         let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
 
-        let (settings, setting_warnings) = load_settings(&cwd);
+        let (settings, setting_warnings) = load_trusted_settings_for_test(&cwd);
         let (auth, auth_warnings) = load_auth();
 
         assert_eq!(settings, MimirSettings::default());
@@ -653,7 +682,7 @@ mod tests {
         )
         .expect("project settings should be written");
 
-        let (settings, warnings) = load_settings(&cwd);
+        let (settings, warnings) = load_trusted_settings_for_test(&cwd);
 
         assert!(warnings.is_empty());
         assert_eq!(settings.model.context_window_tokens, Some(64_000));
@@ -681,7 +710,7 @@ mod tests {
         )
         .expect("project settings should be written");
 
-        let (settings, warnings) = load_settings(&cwd);
+        let (settings, warnings) = load_trusted_settings_for_test(&cwd);
 
         assert!(warnings.is_empty());
         assert!(!settings.classifier.enabled);
@@ -706,7 +735,7 @@ mod tests {
         store
             .save_global_default_model("ollama", "qwen2.5-coder:7b")
             .expect("default model should save");
-        let (settings, warnings) = load_settings(&cwd);
+        let (settings, warnings) = load_trusted_settings_for_test(&cwd);
 
         assert!(warnings.is_empty());
         assert_eq!(settings.default_provider.as_deref(), Some("ollama"));
@@ -731,7 +760,7 @@ mod tests {
         let path = settings_path();
         fs::write(&path, "{bad json").expect("bad settings should be written");
 
-        let (settings, warnings) = load_settings(&cwd);
+        let (settings, warnings) = load_trusted_settings_for_test(&cwd);
 
         assert_eq!(settings, MimirSettings::default());
         assert_eq!(fs::read_to_string(path).unwrap(), "{bad json");
@@ -787,7 +816,7 @@ mod tests {
 
         fs::write(settings_path(), r#"{"model":{"thinkingEffort":"max"}}"#)
             .expect("settings should be written");
-        let (settings, warnings) = load_settings(&cwd);
+        let (settings, warnings) = load_trusted_settings_for_test(&cwd);
 
         assert!(warnings.is_empty());
         assert_eq!(settings.model.thinking_effort, ThinkingEffort::Max);
@@ -823,7 +852,7 @@ mod tests {
         remove_provider_api_key(provider_id).expect("auth should remove");
         clear_global_default_model().expect("default should clear");
 
-        let (settings, setting_warnings) = load_settings(&cwd);
+        let (settings, setting_warnings) = load_trusted_settings_for_test(&cwd);
         let (auth, auth_warnings) = load_auth();
         assert!(setting_warnings.is_empty());
         assert!(auth_warnings.is_empty());
@@ -841,7 +870,7 @@ mod tests {
         let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
 
         assert!(toggle_hidden_model("openrouter", "openrouter/auto").unwrap());
-        let (settings, warnings) = load_settings(&cwd);
+        let (settings, warnings) = load_trusted_settings_for_test(&cwd);
         assert!(warnings.is_empty());
         assert_eq!(
             settings.hidden_models.get("openrouter"),
@@ -849,7 +878,7 @@ mod tests {
         );
 
         assert!(!toggle_hidden_model("openrouter", "openrouter/auto").unwrap());
-        let (settings, warnings) = load_settings(&cwd);
+        let (settings, warnings) = load_trusted_settings_for_test(&cwd);
         assert!(warnings.is_empty());
         assert!(settings.hidden_models.is_empty());
     }
@@ -875,7 +904,7 @@ mod tests {
                 &["model-a".to_string()],
             )
             .expect("custom provider should save");
-        let (settings, warnings) = load_settings(&cwd);
+        let (settings, warnings) = load_trusted_settings_for_test(&cwd);
 
         assert!(warnings.is_empty());
         let provider = settings.custom_providers.get("custom-local").unwrap();
@@ -916,7 +945,7 @@ mod tests {
         let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
         fs::write(models_path(), "{bad models").expect("bad models should be written");
 
-        let (settings, warnings) = load_settings(&cwd);
+        let (settings, warnings) = load_trusted_settings_for_test(&cwd);
         let save_error = ConfigStore::from_env()
             .save_custom_provider("custom-local", "Local", "http://localhost:11434/v1", &[])
             .unwrap_err();

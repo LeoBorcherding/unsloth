@@ -69,9 +69,9 @@ impl Tool for PowerShellTool {
         crate::explicit_contract(
             self,
             "Run a non-interactive PowerShell command.",
-            "Use powershell only on Windows and only when PowerShell-specific behavior is required. Prefer bash on macOS/Linux. Prefer dedicated file/search tools for filesystem operations and avoid interactive commands.",
+            "Use powershell only on Windows and only when PowerShell-specific behavior is required. Prefer bash on macOS/Linux. Avoid interactive commands.",
             &[r#"{"command":"Get-Location","timeout":30000}"#],
-            "On macOS/Linux, use bash or a dedicated tool. If a command is denied in Plan Mode, switch to read-only inspection or a read-only tool.",
+            "On macOS/Linux, use bash or a dedicated tool.",
         )
     }
 

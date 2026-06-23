@@ -3,7 +3,6 @@ use std::sync::Arc;
 use cersei_tools::{
     Tool, ToolContext,
     permissions::{PermissionDecision, PermissionGrantStore, PermissionPolicy, PermissionRequest},
-    tool_primitives::bash_safety::analyze_command,
 };
 
 use crate::plan_mode::PlanModeContract;
@@ -22,7 +21,6 @@ pub(super) fn permission_request(
     tool_input: serde_json::Value,
     tool_ctx: &ToolContext,
 ) -> PermissionRequest {
-    let permission_level = permission_level_for_invocation(tool, tool_name, &tool_input);
     let preview = tool.permission_preview(&tool_input, tool_ctx);
     PermissionRequest {
         id: id.to_string(),
@@ -31,7 +29,7 @@ pub(super) fn permission_request(
         working_dir: tool_ctx.working_dir.clone(),
         tool_name: tool_name.to_string(),
         tool_category: tool.category(),
-        permission_level,
+        permission_level: tool.permission_level(),
         targets: tool.permission_targets(&tool_input, tool_ctx),
         tool_input,
         preview,
@@ -69,22 +67,6 @@ pub(super) fn availability_denial(
             }
         }
     }
-}
-
-fn permission_level_for_invocation(
-    tool: &dyn Tool,
-    tool_name: &str,
-    tool_input: &serde_json::Value,
-) -> cersei_tools::PermissionLevel {
-    if tool_name == cersei_tools::tool_names::BASH
-        && let Some(command) = tool_input
-            .get("command")
-            .and_then(serde_json::Value::as_str)
-    {
-        return analyze_command(command).risk.permission_level();
-    }
-
-    tool.permission_level()
 }
 
 pub(super) fn model_plan_mode_denial(
@@ -185,15 +167,15 @@ mod tests {
     }
 
     #[test]
-    fn bash_permission_request_uses_command_risk() {
+    fn bash_permission_request_uses_tool_permission_level() {
         let ctx = plan_mode_ctx();
-        let safe = bash_request(&ctx, "safe", "pwd");
-        let high = bash_request(&ctx, "high", "git reset --hard HEAD~1");
-        let critical = bash_request(&ctx, "critical", "rm -rf /");
+        let inspect = bash_request(&ctx, "inspect", "pwd");
+        let write = bash_request(&ctx, "write", "printf hi > out.txt");
+        let cleanup = bash_request(&ctx, "cleanup", "rm -rf /tmp/mimir-test");
 
-        assert_eq!(safe.permission_level, PermissionLevel::ReadOnly);
-        assert_eq!(high.permission_level, PermissionLevel::Dangerous);
-        assert_eq!(critical.permission_level, PermissionLevel::Forbidden);
+        assert_eq!(inspect.permission_level, PermissionLevel::Execute);
+        assert_eq!(write.permission_level, PermissionLevel::Execute);
+        assert_eq!(cleanup.permission_level, PermissionLevel::Execute);
     }
 
     #[test]
@@ -227,7 +209,7 @@ mod tests {
     }
 
     #[test]
-    fn plan_mode_allows_status_update_but_blocks_cross_session_message() {
+    fn plan_mode_allows_status_update_submit_plan_and_execute_tools() {
         let ctx = plan_mode_ctx();
 
         assert!(
@@ -258,12 +240,12 @@ mod tests {
                     PermissionLevel::Execute,
                 )
             )
-            .is_some()
+            .is_none()
         );
     }
 
     #[test]
-    fn plan_mode_hides_bash_from_model_requests() {
+    fn plan_mode_allows_bash_model_requests() {
         let ctx = plan_mode_ctx();
         let bash = cersei_tools::bash::BashTool;
 
@@ -274,7 +256,7 @@ mod tests {
                 ToolInvocationOrigin::Model,
                 &ctx,
             )
-            .is_some()
+            .is_none()
         );
         assert!(
             availability_denial(
@@ -285,7 +267,7 @@ mod tests {
             )
             .is_none()
         );
-        assert!(plan_mode_denial(&ctx, &bash_request(&ctx, "test", "cargo test")).is_some());
+        assert!(plan_mode_denial(&ctx, &bash_request(&ctx, "test", "cargo test")).is_none());
     }
 
     #[test]

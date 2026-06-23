@@ -8,7 +8,6 @@ use ratatui::termina::event::{KeyCode, KeyEvent, Modifiers as KeyModifiers};
 pub(crate) enum UiAction {
     Global(GlobalAction),
     Overlay(OverlayInputAction),
-    Permission(PermissionInputAction),
     UserRequest(UserRequestInputAction),
     PlanReview(PlanReviewInputAction),
     PlanView(PlanViewInputAction),
@@ -21,16 +20,6 @@ pub(crate) enum UiAction {
 pub(crate) enum GlobalAction {
     InterruptOrQuit,
     TogglePlanView,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PermissionInputAction {
-    Activate,
-    AllowForSession,
-    AllowOnce,
-    Deny,
-    Next,
-    Previous,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,7 +113,6 @@ impl UiAction {
 
         match surface {
             InputSurface::Overlay => overlay_action(key_event),
-            InputSurface::PermissionRequest => permission_action(key_event),
             InputSurface::UserRequest => user_request_action(key_event),
             InputSurface::PlanReview {
                 plan_view_open,
@@ -140,19 +128,6 @@ impl UiAction {
             InputSurface::Prompt => prompt_action(key_event),
         }
     }
-}
-
-fn permission_action(key_event: KeyEvent) -> UiAction {
-    let action = match key_event.code {
-        KeyCode::Enter => PermissionInputAction::Activate,
-        KeyCode::Char('y' | 'Y') => PermissionInputAction::AllowOnce,
-        KeyCode::Char('a' | 'A') => PermissionInputAction::AllowForSession,
-        KeyCode::Escape | KeyCode::Char('n' | 'N') => PermissionInputAction::Deny,
-        KeyCode::Down | KeyCode::Right | KeyCode::Tab => PermissionInputAction::Next,
-        KeyCode::Up | KeyCode::Left | KeyCode::BackTab => PermissionInputAction::Previous,
-        _ => return UiAction::Ignore,
-    };
-    UiAction::Permission(action)
 }
 
 fn user_request_action(key_event: KeyEvent) -> UiAction {
@@ -443,7 +418,6 @@ mod tests {
         for surface in [
             InputSurface::Prompt,
             InputSurface::Overlay,
-            InputSurface::PermissionRequest,
             InputSurface::TranscriptExpansion,
         ] {
             assert_eq!(
@@ -454,22 +428,6 @@ mod tests {
                 UiAction::Global(GlobalAction::InterruptOrQuit)
             );
         }
-    }
-
-    #[test]
-    fn permission_request_keys_are_semantic_actions() {
-        assert_eq!(
-            UiAction::from_key(InputSurface::PermissionRequest, key(KeyCode::Char('y'))),
-            UiAction::Permission(PermissionInputAction::AllowOnce)
-        );
-        assert_eq!(
-            UiAction::from_key(InputSurface::PermissionRequest, key(KeyCode::Escape)),
-            UiAction::Permission(PermissionInputAction::Deny)
-        );
-        assert_eq!(
-            UiAction::from_key(InputSurface::PermissionRequest, key(KeyCode::Tab)),
-            UiAction::Permission(PermissionInputAction::Next)
-        );
     }
 
     #[test]

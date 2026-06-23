@@ -17,7 +17,6 @@ use crate::{app::App, state::TranscriptExpansion};
 
 pub(crate) use self::cache::TranscriptRenderCache;
 use self::cache::shared_lines;
-use self::cell::TranscriptCell;
 use self::tool::ToolOutputMode;
 use super::splash::startup_splash_transcript_lines;
 
@@ -59,10 +58,7 @@ fn normal_transcript_lines(
 ) -> Arc<[Line<'static>]> {
     let committed = cache.committed_lines(app, width);
 
-    if !app.state.view.is_streaming
-        && !app.state.transcript.has_live_parts()
-        && !app.state.permissions.has_pending()
-    {
+    if !app.state.view.is_streaming && !app.state.transcript.has_live_parts() {
         return with_startup_splash(app, committed.iter().cloned());
     }
 
@@ -70,10 +66,6 @@ fn normal_transcript_lines(
     let mut lines = Vec::with_capacity(committed.len().saturating_add(progressing.len()));
     lines.extend(committed.iter().cloned());
     lines.extend(progressing.iter().cloned());
-    for request in app.state.permissions.pending_requests() {
-        push_blank_if_needed(&mut lines);
-        lines.extend(TranscriptCell::PermissionRequest { request }.display_lines(width));
-    }
     with_startup_splash(app, lines)
 }
 
@@ -88,10 +80,4 @@ fn with_startup_splash(
         output.extend(lines);
     }
     shared_lines(output)
-}
-
-fn push_blank_if_needed(lines: &mut Vec<Line<'static>>) {
-    if lines.last().is_some_and(|line| !line.spans.is_empty()) {
-        lines.push(Line::default());
-    }
 }

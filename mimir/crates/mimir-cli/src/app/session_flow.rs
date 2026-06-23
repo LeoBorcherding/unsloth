@@ -139,7 +139,10 @@ impl App {
     }
 
     pub(super) fn reload_saved_connection_settings(&mut self) {
-        let (settings, _) = self.config_store.load_settings(&self.session_config.cwd);
+        let (settings, _) = self.config_store.load_settings_with_project(
+            &self.session_config.cwd,
+            self.session_config.project_trusted,
+        );
         self.session_config.model = settings.model;
         self.session_config.default_provider = settings.default_provider;
         self.session_config.default_model = settings.default_model;

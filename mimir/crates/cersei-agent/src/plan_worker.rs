@@ -47,7 +47,9 @@ impl PlanWorker {
                 (tool.use_scope().visible_in_plan_mode()
                     && matches!(
                         tool.permission_level(),
-                        PermissionLevel::None | PermissionLevel::ReadOnly
+                        PermissionLevel::None
+                            | PermissionLevel::ReadOnly
+                            | PermissionLevel::Execute
                     ))
                     || Self::plan_file_edit_visible(tool, has_existing_plan)
             }
@@ -88,14 +90,13 @@ impl PlanWorker {
         }
 
         match request.permission_level {
-            PermissionLevel::None | PermissionLevel::ReadOnly => None,
-            PermissionLevel::Write
-            | PermissionLevel::Execute
-            | PermissionLevel::Dangerous
-            | PermissionLevel::Forbidden => Some(format!(
-                "Tool '{}' requires {:?} permission while plan mode is active",
-                request.tool_name, request.permission_level
-            )),
+            PermissionLevel::None | PermissionLevel::ReadOnly | PermissionLevel::Execute => None,
+            PermissionLevel::Write | PermissionLevel::Dangerous | PermissionLevel::Forbidden => {
+                Some(format!(
+                    "Tool '{}' requires {:?} permission while plan mode is active",
+                    request.tool_name, request.permission_level
+                ))
+            }
         }
     }
 

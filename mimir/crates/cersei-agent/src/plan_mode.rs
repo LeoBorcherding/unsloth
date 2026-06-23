@@ -311,7 +311,7 @@ mod tests {
         assert!(contract.tool_visible(SessionMode::Plan, &TestPlanOnlyTool));
         assert!(contract.tool_visible(SessionMode::Plan, &intermediate_answer));
         assert!(!contract.tool_visible(SessionMode::Plan, &TestDefaultOnlyTool));
-        assert!(!contract.tool_visible(SessionMode::Plan, &bash));
+        assert!(contract.tool_visible(SessionMode::Plan, &bash));
         assert!(!contract.tool_visible(SessionMode::Plan, &TestWriteTool));
 
         let edit = cersei_tools::anchor_edit::EditFileTool;
@@ -357,17 +357,21 @@ mod tests {
     }
 
     #[test]
-    fn plan_contract_denies_execute_permissions_without_bash_exception() {
+    fn plan_contract_allows_execute_permissions() {
         let ctx = plan_mode_ctx();
         let contract = PlanModeContract::new();
 
-        let denial = contract
-            .model_tool_denial(
-                &ctx,
-                &permission_request_for(cersei_tools::tool_names::BASH, PermissionLevel::Execute),
-            )
-            .expect("execute bash should be denied in plan mode");
-        assert!(denial.contains("requires Execute permission"));
+        assert!(
+            contract
+                .model_tool_denial(
+                    &ctx,
+                    &permission_request_for(
+                        cersei_tools::tool_names::BASH,
+                        PermissionLevel::Execute
+                    ),
+                )
+                .is_none()
+        );
     }
 
     #[test]

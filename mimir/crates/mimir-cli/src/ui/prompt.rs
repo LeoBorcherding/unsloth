@@ -11,8 +11,8 @@ use ratatui_textarea::DataCursor;
 
 use crate::app::App;
 use crate::state::{
-    ActiveRequest, InputMode, Overlay, PendingPermissionRequest, PermissionApprovalAction,
-    PlanAction, PlanActionChooser, PlanControlFocus, PromptEditor, TranscriptExpansion,
+    ActiveRequest, InputMode, Overlay, PlanAction, PlanActionChooser, PlanControlFocus,
+    PromptEditor, TranscriptExpansion,
 };
 
 use super::{
@@ -38,9 +38,7 @@ const USER_REQUEST_ROW_OFFSET: u16 = 2;
 const USER_REQUEST_MARKER_WIDTH: u16 = 2;
 
 pub(super) fn prompt_area_height(app: &App, prompt_width: u16) -> u16 {
-    if permission_action_chooser_is_visible(app) {
-        action_chooser_height(PermissionApprovalAction::actions().len())
-    } else if user_request_action_chooser_is_visible(app) {
+    if user_request_action_chooser_is_visible(app) {
         user_request_area_height(app, prompt_width)
     } else if plan_action_chooser_is_visible(app) {
         plan_review_area_height(app, prompt_width)
@@ -64,8 +62,7 @@ pub(super) const fn prompt_area_width(root_width: u16, prompt_full_width: bool) 
 }
 
 pub(super) fn prompt_area_uses_full_width(app: &App) -> bool {
-    permission_action_chooser_is_visible(app)
-        || user_request_action_chooser_is_visible(app)
+    user_request_action_chooser_is_visible(app)
         || plan_action_chooser_is_visible(app)
         || plan_view_control_is_visible(app)
 }
@@ -77,18 +74,6 @@ pub(super) fn render_prompt_area(app: &App, area: Rect, buf: &mut Buffer) {
     if app.state.transcript.transcript_expansion_is_open() {
         buf.set_style(area, Style::default().fg(TEXT).bg(APP_BG));
         render_transcript_controls(app.state.transcript.transcript_expansion(), area, buf);
-        return;
-    }
-
-    if let Some(request) = app.state.permissions.current()
-        && !app.state.view.overlay.is_open()
-    {
-        render_permission_action_chooser(
-            request,
-            app.state.permissions.selected_action(),
-            area,
-            buf,
-        );
         return;
     }
 
@@ -126,7 +111,6 @@ pub(super) fn prompt_cursor_position(app: &App, area: Rect) -> Option<Position> 
         || app.state.view.overlay.is_open()
         || app.state.view.is_streaming
         || app.state.transcript.transcript_expansion_is_open()
-        || app.state.permissions.current().is_some()
         || app.state.transcript.active_user_request().is_some()
         || app.state.plan.review_action().is_some()
         || plan_view_control_is_visible(app)
@@ -682,33 +666,6 @@ fn user_request_text_rect(area: Rect, row: u16) -> Rect {
     )
 }
 
-fn render_permission_action_chooser(
-    request: &PendingPermissionRequest,
-    selected: PermissionApprovalAction,
-    area: Rect,
-    buf: &mut Buffer,
-) {
-    let actions = PermissionApprovalAction::actions();
-    let options = actions
-        .iter()
-        .map(|action| ActionChoice {
-            label: action.label(),
-            description: Cow::Borrowed(permission_action_description(*action)),
-            selected: *action == selected,
-        })
-        .collect::<Vec<_>>();
-    let title = request.title();
-    render_action_chooser(&title, &options, area, buf);
-}
-
-fn permission_action_description(action: PermissionApprovalAction) -> &'static str {
-    match action {
-        PermissionApprovalAction::AllowOnce => "Approve this request.",
-        PermissionApprovalAction::AllowForSession => "Approve matching requests this session.",
-        PermissionApprovalAction::Deny => "Block this request.",
-    }
-}
-
 fn render_plan_action_chooser(app: &App, action: &PlanActionChooser, area: Rect, buf: &mut Buffer) {
     let options = PlanActionChooser::actions()
         .iter()
@@ -785,22 +742,14 @@ fn plan_action_description(action: PlanAction, plan_view_open: bool) -> Cow<'sta
     }
 }
 
-fn permission_action_chooser_is_visible(app: &App) -> bool {
-    !app.state.transcript.transcript_expansion_is_open()
-        && app.state.permissions.current().is_some()
-        && !app.state.view.overlay.is_open()
-}
-
 fn user_request_action_chooser_is_visible(app: &App) -> bool {
     !app.state.transcript.transcript_expansion_is_open()
-        && app.state.permissions.current().is_none()
         && !app.state.view.overlay.is_open()
         && app.state.transcript.active_user_request().is_some()
 }
 
 fn plan_action_chooser_is_visible(app: &App) -> bool {
     !app.state.transcript.transcript_expansion_is_open()
-        && app.state.permissions.current().is_none()
         && app.state.transcript.active_user_request().is_none()
         && app.state.plan.review_action().is_some()
         && !app.state.view.is_streaming
@@ -809,7 +758,6 @@ fn plan_action_chooser_is_visible(app: &App) -> bool {
 
 fn plan_view_control_is_visible(app: &App) -> bool {
     !app.state.transcript.transcript_expansion_is_open()
-        && app.state.permissions.current().is_none()
         && app.state.transcript.active_user_request().is_none()
         && app.state.plan.review_action().is_none()
         && app.state.plan.is_view_open()
@@ -1473,55 +1421,6 @@ mod tests {
         assert!(row_is_blank(&buffer, area, 4));
         assert!(row_text(&buffer, area, 6).contains('>'));
         assert!(row_text(&buffer, area, 6).contains("Type a prompt and press Enter"));
-    }
-
-    #[tokio::test]
-    async fn permission_request_replaces_streaming_prompt_controls_with_numbered_options() {
-        let mut app = App::new();
-        app.state.begin_stream();
-        let (respond_to, _response) = tokio::sync::oneshot::channel();
-        app.state.enqueue_permission_request(
-            cersei::tools::permissions::PermissionRequest {
-                id: "call-1".to_string(),
-                session_id: "session-a".to_string(),
-                permission_scope_id: "scope-a".to_string(),
-                working_dir: std::env::current_dir().unwrap_or_default(),
-                tool_name: "Edit".to_string(),
-                tool_category: cersei::tools::ToolCategory::FileSystem,
-                permission_level: cersei::tools::PermissionLevel::Write,
-                tool_input: serde_json::json!({ "file_path": "sample.txt" }),
-                targets: vec![cersei::tools::permissions::PermissionTarget::path(
-                    "sample.txt",
-                    cersei::tools::permissions::PathAccess::Write,
-                )],
-                preview: None,
-                description: "edit file".to_string(),
-            },
-            respond_to,
-        );
-        let area = Rect::new(0, 0, 100, 7);
-        let mut buffer = Buffer::empty(area);
-
-        render_prompt_area(&app, area, &mut buffer);
-
-        assert!(row_is_blank(&buffer, area, 0));
-        assert_eq!(
-            row_text(&buffer, area, 1).trim_start().trim_end(),
-            "Allow changes in sample.txt"
-        );
-        assert!(row_is_blank(&buffer, area, 2));
-        let allow_once_row = row_text(&buffer, area, 3);
-        let allow_session_row = row_text(&buffer, area, 4);
-        let deny_row = row_text(&buffer, area, 5);
-        assert!(allow_once_row.starts_with("→ 1. Allow once"));
-        assert!(allow_once_row.contains("Approve this request."));
-        assert!(allow_session_row.starts_with("  2. Allow session"));
-        assert!(allow_session_row.contains("Approve matching requests this session."));
-        assert!(deny_row.starts_with("  3. Deny"));
-        assert!(deny_row.contains("Block this request."));
-        assert!(row_is_blank(&buffer, area, 6));
-        assert!(!allow_once_row.contains("Ctrl-C to cancel"));
-        assert!(prompt_background_fills(&buffer));
     }
 
     #[tokio::test]

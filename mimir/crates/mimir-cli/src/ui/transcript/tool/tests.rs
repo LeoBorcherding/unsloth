@@ -1116,8 +1116,17 @@ fn glob_search_preview_shows_ellipsis_and_more_files() {
 
 #[test]
 fn web_tools_get_specific_titles() {
+    let search_output = "\
+1. **Ratatui**
+   https://ratatui.rs
+   Terminal UI library
+
+2. **Termina backend**
+   https://ratatui.rs/backend/termina
+   Ratatui Termina backend
+";
     let fetch = tool_with_input_presentation(
-        "WebFetch",
+        cersei::tools::tool_names::WEB_FETCH,
         labeled_presentation(ToolDisplayKind::Web, "Fetched URL", None),
         json!({ "url": "https://example.com" }),
         Some("Example"),
@@ -1126,7 +1135,7 @@ fn web_tools_get_specific_titles() {
         "WebSearch",
         labeled_presentation(ToolDisplayKind::Web, "Searched web for", None),
         json!({ "query": "rust tui" }),
-        Some("result"),
+        Some(search_output),
     );
 
     let fetch_rendered = tool_lines(&fetch, 80, ToolOutputMode::Preview)
@@ -1137,9 +1146,44 @@ fn web_tools_get_specific_titles() {
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
+    let search_full = tool_lines(&search, 80, ToolOutputMode::Full)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
 
     assert_eq!(fetch_rendered[0], "● Fetched URL: https://example.com");
-    assert_eq!(search_rendered[0], "● Searched web for \"rust tui\"");
+    assert_eq!(fetch_rendered.len(), 1);
+    assert!(!fetch_rendered.iter().any(|line| line.contains("Example")));
+    assert_eq!(
+        search_rendered,
+        vec![
+            "● Searched web for \"rust tui\"".to_string(),
+            "  Found 2 results".to_string()
+        ]
+    );
+    assert!(
+        search_full
+            .iter()
+            .any(|line| line.contains("2. **Termina backend**"))
+    );
+}
+
+#[test]
+fn fetch_url_full_output_keeps_body() {
+    let fetch = tool_with_input_presentation(
+        cersei::tools::tool_names::WEB_FETCH,
+        labeled_presentation(ToolDisplayKind::Web, "Fetched URL", None),
+        json!({ "url": "https://example.com" }),
+        Some("Example body"),
+    );
+
+    let rendered = tool_lines(&fetch, 80, ToolOutputMode::Full)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(rendered[0], "● Fetched URL: https://example.com");
+    assert!(rendered.iter().any(|line| line.contains("Example body")));
 }
 
 #[test]

@@ -25,7 +25,6 @@
 //! let status = git::status(path).await?;
 //! ```
 
-pub mod bash_safety;
 #[cfg(feature = "local-code-intel")]
 pub mod code_intel;
 pub mod diff;

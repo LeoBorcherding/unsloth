@@ -27,6 +27,8 @@ pub struct MemoryStack {
     session_memory: JsonlMemory,
     /// Optional graph memory layer.
     graph: Option<GraphMemory>,
+    /// Whether project-owned instruction files should be loaded.
+    project_instructions: bool,
 }
 
 impl MemoryStack {
@@ -42,6 +44,7 @@ impl MemoryStack {
             session_memory: JsonlMemory::with_cwd(sessions_dir.clone(), project_root),
             sessions_dir,
             graph: None,
+            project_instructions: true,
         }
     }
 
@@ -82,6 +85,13 @@ impl MemoryStack {
         self
     }
 
+    /// Set whether project instruction files are loaded.
+    #[must_use]
+    pub fn with_project_instructions(mut self, enabled: bool) -> Self {
+        self.project_instructions = enabled;
+        self
+    }
+
     // ─── Context building ────────────────────────────────────────────────
 
     /// Build the complete memory context for the system prompt.
@@ -91,7 +101,8 @@ impl MemoryStack {
     pub fn build_context(&self) -> String {
         let mut parts = Vec::new();
 
-        let instruction_files = instructions::load_all_instruction_files(&self.project_root);
+        let instruction_files =
+            instructions::load_instruction_files(&self.project_root, self.project_instructions);
         let instruction_prompt = instructions::build_instruction_prompt(&instruction_files);
         if !instruction_prompt.is_empty() {
             parts.push(instruction_prompt);

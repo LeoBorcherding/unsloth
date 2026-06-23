@@ -1,8 +1,7 @@
-use cersei::tools::permissions::{PermissionDecision, PermissionRequest};
 use color_eyre::eyre::OptionExt;
 use ratatui::termina::{Event as TerminalEvent, EventReader};
 use std::{io, path::PathBuf, time::Duration};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
 
 use crate::state::SubmittedPrompt;
 
@@ -19,10 +18,6 @@ pub enum Event {
 #[derive(Debug)]
 pub enum AppEvent {
     SubmitInput(SubmittedPrompt),
-    PermissionRequested {
-        request: Box<PermissionRequest>,
-        respond_to: oneshot::Sender<PermissionDecision>,
-    },
     PlanArtifactChanged {
         generation: u64,
         path: PathBuf,

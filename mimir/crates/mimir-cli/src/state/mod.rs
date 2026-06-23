@@ -3,7 +3,6 @@ pub(crate) mod choice_index;
 mod conversation;
 mod input_mode;
 mod overlay_input;
-mod permission;
 mod plan;
 mod stats_state;
 mod status;
@@ -26,7 +25,6 @@ pub use overlay::{
     ModelOverlayMode, Overlay, ProviderStatus, SessionsOverlay,
 };
 pub(crate) use overlay_input::{OverlayEffect, OverlayInputAction};
-pub(crate) use permission::{PendingPermissionRequest, PermissionApprovalAction, PermissionState};
 pub use plan::{PlanAction, PlanActionChooser, PlanControlFocus, PlanProtocolState, PlanState};
 pub use prompt::PromptEditor;
 pub(crate) use prompt::{ReferenceToken, SubmittedPrompt};

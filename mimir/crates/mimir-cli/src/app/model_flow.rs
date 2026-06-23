@@ -65,7 +65,10 @@ impl App {
     }
 
     fn reload_model_config(&mut self) -> Vec<String> {
-        let (settings, mut warnings) = self.config_store.load_settings(&self.session_config.cwd);
+        let (settings, mut warnings) = self.config_store.load_settings_with_project(
+            &self.session_config.cwd,
+            self.session_config.project_trusted,
+        );
         self.session_config.model = settings.model;
         self.session_config.default_provider = settings.default_provider;
         self.session_config.default_model = settings.default_model;
@@ -213,8 +216,10 @@ impl App {
                 if let Overlay::Model(model) = &mut self.state.view.overlay {
                     model.set_hidden(choice, hidden);
                 }
-                let (settings, warnings) =
-                    self.config_store.load_settings(&self.session_config.cwd);
+                let (settings, warnings) = self.config_store.load_settings_with_project(
+                    &self.session_config.cwd,
+                    self.session_config.project_trusted,
+                );
                 self.session_config.hidden_models = settings.hidden_models;
                 if let Some(warning) = warnings.into_iter().next() {
                     self.state.set_status(format!("Config warning: {warning}"));

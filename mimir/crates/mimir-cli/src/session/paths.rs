@@ -1,7 +1,8 @@
 use std::{collections::HashMap, path::PathBuf};
 
-use crate::config::{ClassifierSettings, CustomProvider};
+use crate::config::{ClassifierSettings, ConfigStore, CustomProvider};
 use crate::observability::AgentTraceSettings;
+use crate::trust::{DefaultProjectTrust, ProjectTrustInteraction, ProjectTrustStore};
 
 /// Model-related settings for a Mimir session.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -103,6 +104,8 @@ pub struct SessionConfig {
     pub hidden_models: HashMap<String, Vec<String>>,
     pub custom_providers: HashMap<String, CustomProvider>,
     pub classifier: ClassifierSettings,
+    pub default_project_trust: DefaultProjectTrust,
+    pub project_trusted: bool,
     pub trace: AgentTraceSettings,
     pub yolo: bool,
 }
@@ -116,7 +119,17 @@ impl SessionConfig {
     /// Creates a fresh session and returns non-fatal config load warnings.
     pub fn new_with_config_warnings() -> (Self, Vec<String>) {
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        Self::for_cwd_with_config_warnings(cwd)
+        let store = ConfigStore::from_env();
+        Self::for_cwd_with_launch_options(&store, cwd, false, ProjectTrustInteraction::Headless)
+    }
+
+    pub fn new_with_launch_options(
+        store: &ConfigStore,
+        yolo: bool,
+        interaction: ProjectTrustInteraction,
+    ) -> (Self, Vec<String>) {
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        Self::for_cwd_with_launch_options(store, cwd, yolo, interaction)
     }
 
     /// Creates a fresh session for `cwd`.
@@ -126,9 +139,35 @@ impl SessionConfig {
 
     /// Creates a fresh session for `cwd` and returns non-fatal config load warnings.
     pub fn for_cwd_with_config_warnings(cwd: impl Into<PathBuf>) -> (Self, Vec<String>) {
+        let store = ConfigStore::from_env();
+        Self::for_cwd_with_launch_options(&store, cwd, false, ProjectTrustInteraction::Headless)
+    }
+
+    pub fn for_cwd_with_launch_options(
+        store: &ConfigStore,
+        cwd: impl Into<PathBuf>,
+        yolo: bool,
+        interaction: ProjectTrustInteraction,
+    ) -> (Self, Vec<String>) {
         let cwd = cwd.into();
         let mut config = Self::with_id(&cwd, cersei::memory::new_session_id());
-        let (settings, warnings) = crate::config::load_settings(&cwd);
+        config.yolo = yolo;
+
+        let (mut settings, mut warnings) = store.load_global_settings();
+        let trust_store = ProjectTrustStore::new(store.agent_dir());
+        let (project_trusted, trust_warnings) = crate::trust::resolve_project_trust(
+            &cwd,
+            &trust_store,
+            settings.default_project_trust,
+            yolo.then_some(true),
+            interaction,
+        );
+        warnings.extend(trust_warnings);
+
+        if project_trusted {
+            ConfigStore::apply_project_settings(&cwd, &mut settings, &mut warnings);
+        }
+        config.project_trusted = project_trusted;
         config.apply_settings(settings);
         (config, warnings)
     }
@@ -147,6 +186,8 @@ impl SessionConfig {
             hidden_models: HashMap::new(),
             custom_providers: HashMap::new(),
             classifier: ClassifierSettings::default(),
+            default_project_trust: DefaultProjectTrust::default(),
+            project_trusted: true,
             trace: AgentTraceSettings::from_env(),
             yolo: false,
         }
@@ -173,6 +214,7 @@ impl SessionConfig {
         self.hidden_models = settings.hidden_models;
         self.custom_providers = settings.custom_providers;
         self.classifier = settings.classifier;
+        self.default_project_trust = settings.default_project_trust;
         if let Some(session_dir) = settings.session_dir {
             self.dir = session_dir;
         }

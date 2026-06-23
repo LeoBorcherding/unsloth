@@ -35,6 +35,18 @@ const MAX_INCLUDE_SIZE: u64 = 40_000;
 /// and local files from the outermost ancestor to the working directory.
 #[must_use]
 pub fn load_all_instruction_files(project_root: &Path) -> Vec<InstructionFileInfo> {
+    load_instruction_files(project_root, true)
+}
+
+/// Load Mimir instruction files for a project.
+///
+/// User instructions are always loaded. Project and local instructions are
+/// loaded only when `include_project` is true.
+#[must_use]
+pub fn load_instruction_files(
+    project_root: &Path,
+    include_project: bool,
+) -> Vec<InstructionFileInfo> {
     let mut files = Vec::new();
 
     if let Some(info) = dirs::home_dir()
@@ -42,6 +54,10 @@ pub fn load_all_instruction_files(project_root: &Path) -> Vec<InstructionFileInf
         .and_then(|path| load_instruction_file(&path, InstructionScope::User))
     {
         files.push(info);
+    }
+
+    if !include_project {
+        return files;
     }
 
     for dir in ancestor_dirs(project_root) {

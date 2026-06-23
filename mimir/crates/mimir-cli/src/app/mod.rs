@@ -68,21 +68,36 @@ impl App {
         {
             let mut app = Self::new_with_events(events);
             app.session_config.yolo = yolo;
+            app.session_config.project_trusted = yolo || app.session_config.project_trusted;
             app
         }
         #[cfg(not(test))]
         {
-            let (mut session_config, mut warnings) = SessionConfig::new_with_config_warnings();
-            session_config.yolo = yolo;
             let config_store = ConfigStore::from_env();
-            let (provider_api_keys, auth_warnings) = config_store.load_auth();
-            warnings.extend(auth_warnings);
-            let mut app =
-                Self::from_session_config_with_store(events, session_config, config_store);
-            app.provider_api_keys = provider_api_keys;
-            app.show_startup_warning(warnings);
-            app
+            let (session_config, warnings) = SessionConfig::new_with_launch_options(
+                &config_store,
+                yolo,
+                crate::trust::ProjectTrustInteraction::Headless,
+            );
+            Self::new_with_config_store(events, session_config, config_store, warnings)
         }
+    }
+
+    pub(crate) fn new_with_config_store(
+        events: EventHandler,
+        session_config: SessionConfig,
+        config_store: ConfigStore,
+        mut warnings: Vec<String>,
+    ) -> Self {
+        let (provider_api_keys, auth_warnings) = config_store.load_auth();
+        warnings.extend(auth_warnings);
+        let mut app = Self::from_session_config_with_store(events, session_config, config_store);
+        app.provider_api_keys = provider_api_keys;
+        #[cfg(not(test))]
+        app.show_startup_warning(warnings);
+        #[cfg(test)]
+        let _ = warnings;
+        app
     }
 
     #[cfg(test)]
@@ -306,13 +321,6 @@ impl App {
                 self.disarm_quit();
                 self.submit_prompt(prompt);
             }
-            AppEvent::PermissionRequested {
-                request,
-                respond_to,
-            } => {
-                self.disarm_quit();
-                self.state.enqueue_permission_request(*request, respond_to);
-            }
             AppEvent::PlanArtifactChanged { generation, path } => {
                 self.handle_plan_artifact_changed(generation, &path);
             }
@@ -332,7 +340,6 @@ impl App {
             }
             AppEvent::Cancel => {
                 self.disarm_quit();
-                self.state.deny_pending_permissions("Operation aborted");
                 self.session.cancel();
                 self.state.cancel_stream();
             }

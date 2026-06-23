@@ -5,12 +5,7 @@ use crate::session::load_sessions;
 use crate::state::PlanActionChooser;
 use cersei::events::{PlanEvent, RunEvent, SessionEvent, ToolEvent};
 use cersei::prelude::{ContentBlock, Message};
-use cersei::tools::permissions::{
-    PathAccess, PermissionDecision, PermissionRequest, PermissionTarget,
-};
-use cersei::tools::{
-    PermissionLevel, ToolCategory, ToolDisplayKind, ToolOutputProfile, ToolPresentation,
-};
+use cersei::tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
 use cersei::types::{
     PlanDeliveryStage, PlanProposal, PlanTab, StopReason, ToolResultContent, Usage,
 };
@@ -131,22 +126,6 @@ fn assert_registered_plan_artifact(app: &App, document: &PlanDocument, name: &st
         .expect("plan artifact should register on the agent runtime");
     assert_eq!(artifact.path(), document.path.as_path());
     assert_eq!(artifact.name(), Some(name));
-}
-
-fn permission_request() -> PermissionRequest {
-    PermissionRequest {
-        id: "call-1".to_string(),
-        session_id: "session-a".to_string(),
-        permission_scope_id: "scope-a".to_string(),
-        working_dir: std::env::current_dir().unwrap_or_default(),
-        tool_name: "Edit".to_string(),
-        tool_category: ToolCategory::FileSystem,
-        permission_level: PermissionLevel::Write,
-        tool_input: json!({ "file_path": "sample.txt" }),
-        targets: vec![PermissionTarget::path("sample.txt", PathAccess::Write)],
-        preview: None,
-        description: "edit file".to_string(),
-    }
 }
 
 fn printed_submit_plan_text() -> String {
@@ -436,51 +415,6 @@ async fn ctrl_c_after_cancelled_user_request_arms_quit() {
 }
 
 #[tokio::test]
-async fn permission_request_resolves_from_semantic_input() {
-    let mut app = App::new_with_events(EventHandler::new_for_test());
-    let (respond_to, response) = tokio::sync::oneshot::channel();
-
-    app.handle_app_event(AppEvent::PermissionRequested {
-        request: Box::new(permission_request()),
-        respond_to,
-    });
-
-    assert!(app.state.permissions.has_pending());
-    assert_eq!(
-        app.state.input_surface(),
-        crate::state::InputSurface::PermissionRequest
-    );
-
-    app.handle_key_events(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE))
-        .await
-        .unwrap();
-
-    assert!(matches!(
-        response.await.unwrap(),
-        PermissionDecision::AllowForSession
-    ));
-    assert!(!app.state.permissions.has_pending());
-}
-
-#[tokio::test]
-async fn cancel_denies_pending_permission_request() {
-    let mut app = App::new_with_events(EventHandler::new_for_test());
-    let (respond_to, response) = tokio::sync::oneshot::channel();
-    app.handle_app_event(AppEvent::PermissionRequested {
-        request: Box::new(permission_request()),
-        respond_to,
-    });
-
-    app.handle_app_event(AppEvent::Cancel);
-
-    assert!(matches!(
-        response.await.unwrap(),
-        PermissionDecision::Deny { .. }
-    ));
-    assert!(!app.state.permissions.has_pending());
-}
-
-#[tokio::test]
 async fn expired_user_request_submit_exits_question_ui() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
@@ -612,7 +546,9 @@ fn manage_models_toggles_visibility() {
         "openrouter/auto".to_string(),
     ));
 
-    let (settings, warnings) = app.config_store.load_settings(&app.session_config.cwd);
+    let (settings, warnings) = app
+        .config_store
+        .load_settings_with_project(&app.session_config.cwd, true);
     assert!(warnings.is_empty());
     assert_eq!(
         settings.hidden_models.get("openrouter"),
@@ -647,7 +583,9 @@ async fn model_selector_uses_models_json_and_persists_default() {
 
     app.connect_model_choice(choice).await.unwrap();
 
-    let (settings, warnings) = app.config_store.load_settings(&app.session_config.cwd);
+    let (settings, warnings) = app
+        .config_store
+        .load_settings_with_project(&app.session_config.cwd, true);
     assert!(warnings.is_empty());
     assert_eq!(
         app.connected_provider
@@ -733,7 +671,9 @@ async fn custom_provider_selection_persists_split_config() {
 
     app.connect_model("model-a").await.unwrap();
 
-    let (settings, warnings) = app.config_store.load_settings(&app.session_config.cwd);
+    let (settings, warnings) = app
+        .config_store
+        .load_settings_with_project(&app.session_config.cwd, true);
     let (auth, auth_warnings) = app.config_store.load_auth();
     assert!(warnings.is_empty());
     assert!(auth_warnings.is_empty());
@@ -1115,7 +1055,6 @@ async fn plan_submitted_event_saves_and_shows_inline_review() {
         "submitted plan should clear the visible work-status list"
     );
     assert!(!app.state.view.is_streaming);
-    assert!(!app.state.permissions.has_pending());
     assert_eq!(
         app.state.input_surface(),
         crate::state::InputSurface::PlanReview {
@@ -2238,6 +2177,8 @@ async fn inline_sessions_command_opens_sessions_overlay() {
         hidden_models: std::collections::HashMap::new(),
         custom_providers: std::collections::HashMap::new(),
         classifier: crate::config::ClassifierSettings::default(),
+        default_project_trust: crate::trust::DefaultProjectTrust::Ask,
+        project_trusted: true,
         trace: crate::observability::AgentTraceSettings::disabled(),
         yolo: false,
     };
@@ -2471,6 +2412,8 @@ async fn enter_on_session_resumes_full_transcript() {
         hidden_models: std::collections::HashMap::new(),
         custom_providers: std::collections::HashMap::new(),
         classifier: crate::config::ClassifierSettings::default(),
+        default_project_trust: crate::trust::DefaultProjectTrust::Ask,
+        project_trusted: true,
         trace: crate::observability::AgentTraceSettings::disabled(),
         yolo: false,
     };

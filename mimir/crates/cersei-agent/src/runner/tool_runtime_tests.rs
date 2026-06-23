@@ -297,12 +297,14 @@ mod tests {
             &mut contract_error,
         );
 
-        let mut policy_error = ToolResult::error("Tool 'Bash' is not visible in Plan mode")
-            .with_retry_policy(ToolRetryPolicy::PolicyDenied);
+        let mut policy_error = ToolResult::error(
+            "Tool 'edit_file' requires Write permission while plan mode is active",
+        )
+        .with_retry_policy(ToolRetryPolicy::PolicyDenied);
         annotate_tool_error_counts(
             &mut state,
-            cersei_tools::tool_names::BASH,
-            &json!({ "command": "cat src/lib.rs" }),
+            cersei_tools::tool_names::EDIT_FILE,
+            &json!({ "file_path": "src/lib.rs" }),
             &mut policy_error,
         );
 
@@ -316,7 +318,7 @@ mod tests {
         assert!(!contract_error.content.contains("failed 1 time(s)"));
         assert_eq!(
             policy_error.content,
-            "Tool 'Bash' is not visible in Plan mode"
+            "Tool 'edit_file' requires Write permission while plan mode is active"
         );
         assert!(
             policy_error

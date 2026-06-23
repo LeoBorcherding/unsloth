@@ -23,6 +23,7 @@ pub mod observability;
 pub mod plan;
 pub mod session;
 pub mod state;
+pub mod trust;
 pub mod ui;
 
 #[tokio::main]
@@ -42,10 +43,16 @@ async fn main() -> color_eyre::Result<()> {
 }
 
 async fn run_tui(yolo: bool) -> color_eyre::Result<()> {
+    let config_store = crate::config::ConfigStore::from_env();
+    let (session_config, warnings) = crate::session::SessionConfig::new_with_launch_options(
+        &config_store,
+        yolo,
+        crate::trust::ProjectTrustInteraction::Prompt,
+    );
     let mut terminal = TerminalHost::start()?;
 
     let events = EventHandler::new(terminal.event_reader());
-    let mut app = App::new_with_yolo(yolo, events);
+    let mut app = App::new_with_config_store(events, session_config, config_store, warnings);
     app.attach_saved_default_model().await;
     let result = app.run(&mut terminal).await;
     let restore_result = terminal.restore();

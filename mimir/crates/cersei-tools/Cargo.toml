@@ -33,7 +33,6 @@ html2text = { workspace = true }
 chrono = { workspace = true }
 dirs = { workspace = true }
 tree-sitter = "^0.26"
-tree-sitter-bash = "0.25"
 tree-sitter-rust = { version = "0.24", optional = true }
 tree-sitter-typescript = { version = "0.23", optional = true }
 tree-sitter-python = { version = "0.25", optional = true }
