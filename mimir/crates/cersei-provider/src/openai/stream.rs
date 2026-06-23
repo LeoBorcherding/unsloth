@@ -279,20 +279,7 @@ async fn handle_chunk(
     if let Some(tc_array) = delta["tool_calls"].as_array() {
         state.has_tool_calls = true;
         for tool_call in tc_array {
-            let idx = tool_call["index"]
-                .as_u64()
-                .and_then(|value| usize::try_from(value).ok())
-                .unwrap_or(0);
-            let entry = state.tool_call_mut(idx);
-            if let Some(id) = tool_call["id"].as_str() {
-                entry.id = id.to_string();
-            }
-            if let Some(name) = tool_call["function"]["name"].as_str() {
-                entry.name = ProviderToolNameMapper::to_original_name(name);
-            }
-            if let Some(args) = tool_call["function"]["arguments"].as_str() {
-                entry.args.push_str(args);
-            }
+            merge_tool_call_delta(state, tool_call);
         }
     }
 
@@ -320,6 +307,31 @@ async fn handle_chunk(
     }
 
     finish_reason
+}
+
+fn merge_tool_call_delta(state: &mut OpenAiStreamState, tool_call: &serde_json::Value) {
+    let idx = tool_call["index"]
+        .as_u64()
+        .and_then(|value| usize::try_from(value).ok())
+        .unwrap_or(0);
+    let entry = state.tool_call_mut(idx);
+    if let Some(id) = non_empty_str(&tool_call["id"]) {
+        entry.id = id.to_string();
+    }
+    if let Some(name) = tool_call_name(tool_call) {
+        entry.name = ProviderToolNameMapper::to_original_name(name);
+    }
+    if let Some(args) = tool_call["function"]["arguments"].as_str() {
+        entry.args.push_str(args);
+    }
+}
+
+fn tool_call_name(tool_call: &serde_json::Value) -> Option<&str> {
+    non_empty_str(&tool_call["function"]["name"]).or_else(|| non_empty_str(&tool_call["name"]))
+}
+
+fn non_empty_str(value: &serde_json::Value) -> Option<&str> {
+    value.as_str().filter(|text| !text.is_empty())
 }
 
 fn openai_reasoning_tokens(usage: &serde_json::Map<String, serde_json::Value>) -> u64 {
@@ -586,5 +598,105 @@ mod tests {
                 if id == "call-1" && name == "lookup-weather.v2" && arguments["query"] == "weather"
         ));
         assert_eq!(response.stop_reason, StopReason::ToolUse);
+    }
+
+    #[tokio::test]
+    async fn empty_tool_call_name_delta_does_not_clear_previous_name() {
+        let (tx, rx) = mpsc::channel(16);
+        let mut state = OpenAiStreamState::default();
+
+        handle_chunk(
+            &tx,
+            &serde_json::json!({
+                "choices": [{
+                    "delta": {
+                        "tool_calls": [{
+                            "index": 0,
+                            "id": "call-1",
+                            "function": {
+                                "name": "update_status",
+                                "arguments": ""
+                            }
+                        }]
+                    },
+                    "finish_reason": null
+                }]
+            }),
+            &mut state,
+        )
+        .await;
+        handle_chunk(
+            &tx,
+            &serde_json::json!({
+                "choices": [{
+                    "delta": {
+                        "tool_calls": [{
+                            "index": 0,
+                            "id": "",
+                            "function": {
+                                "name": "",
+                                "arguments": "{\"analysis\":\"work\"}"
+                            }
+                        }]
+                    },
+                    "finish_reason": "tool_calls"
+                }]
+            }),
+            &mut state,
+        )
+        .await;
+        finish_stream(&tx, &state).await;
+        drop(tx);
+
+        let response = collect_response(rx).await;
+        let MessageContent::Blocks(blocks) = response.message.content().unwrap() else {
+            panic!("response should contain content blocks");
+        };
+
+        assert!(matches!(
+            &blocks[0],
+            ContentBlock::ToolCall { id, name, arguments, .. }
+                if id == "call-1" && name == "update_status" && arguments["analysis"] == "work"
+        ));
+    }
+
+    #[tokio::test]
+    async fn top_level_tool_call_name_is_preserved() {
+        let (tx, rx) = mpsc::channel(16);
+        let mut state = OpenAiStreamState::default();
+
+        handle_chunk(
+            &tx,
+            &serde_json::json!({
+                "choices": [{
+                    "delta": {
+                        "tool_calls": [{
+                            "index": 0,
+                            "id": "call-1",
+                            "name": "update_status",
+                            "function": {
+                                "arguments": "{\"analysis\":\"work\"}"
+                            }
+                        }]
+                    },
+                    "finish_reason": "tool_calls"
+                }]
+            }),
+            &mut state,
+        )
+        .await;
+        finish_stream(&tx, &state).await;
+        drop(tx);
+
+        let response = collect_response(rx).await;
+        let MessageContent::Blocks(blocks) = response.message.content().unwrap() else {
+            panic!("response should contain content blocks");
+        };
+
+        assert!(matches!(
+            &blocks[0],
+            ContentBlock::ToolCall { id, name, arguments, .. }
+                if id == "call-1" && name == "update_status" && arguments["analysis"] == "work"
+        ));
     }
 }
