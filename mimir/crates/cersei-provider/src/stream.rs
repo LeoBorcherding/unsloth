@@ -1,5 +1,6 @@
 //! Stream accumulator: collects SSE stream events into a complete response.
 
+use crate::tool_args::parse_tool_arguments;
 use cersei_types::{
     ContentBlock, Message, MessageContent, MessageMetadata, Result, StopReason, StreamEvent, Usage,
 };
@@ -125,7 +126,7 @@ impl StreamAccumulator {
             },
             "tool_use" => {
                 let json_str = self.partial_json.remove(&index).unwrap_or_default();
-                let arguments = serde_json::from_str(&json_str).unwrap_or(serde_json::Value::Null);
+                let arguments = parse_tool_arguments(&json_str);
                 ContentBlock::ToolCall {
                     id: self.tool_call_id(index),
                     name: self.tool_call_names.remove(&index).unwrap_or_default(),
@@ -301,6 +302,45 @@ mod tests {
 
         let (next_id, _) = tool_call_with_provider_id(3, None);
         assert_ne!(id, next_id);
+    }
+
+    #[test]
+    fn tool_call_block_normalizes_null_arguments() {
+        let arguments = tool_call_arguments_from("null");
+
+        assert_eq!(arguments, serde_json::json!({}));
+    }
+
+    #[test]
+    fn tool_call_block_normalizes_invalid_arguments() {
+        let arguments = tool_call_arguments_from("{");
+
+        assert_eq!(arguments, serde_json::json!({}));
+    }
+
+    fn tool_call_arguments_from(partial_json: &str) -> serde_json::Value {
+        let mut accumulator = StreamAccumulator::new();
+        accumulator.process_event(StreamEvent::ContentBlockStart {
+            index: 0,
+            block_type: "tool_use".into(),
+            id: Some("call-1".into()),
+            name: Some("Write".into()),
+            provider_data: serde_json::Value::Null,
+        });
+        accumulator.process_event(StreamEvent::InputJsonDelta {
+            index: 0,
+            partial_json: partial_json.into(),
+        });
+        accumulator.process_event(StreamEvent::ContentBlockStop { index: 0 });
+
+        let response = accumulator.into_response().unwrap();
+        let MessageContent::Blocks(blocks) = response.message.content().unwrap() else {
+            panic!("expected block content");
+        };
+        let ContentBlock::ToolCall { arguments, .. } = &blocks[0] else {
+            panic!("expected tool call");
+        };
+        arguments.clone()
     }
 
     fn tool_call_with_provider_id(index: usize, id: Option<String>) -> (String, String) {

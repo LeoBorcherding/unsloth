@@ -4,7 +4,7 @@
 //! persisting the working directory across calls.
 
 use super::*;
-use crate::tool_primitives::bash_safety::{BashCommandInvocation, analyze_command};
+use crate::tool_primitives::bash_safety::{BashAnalysis, BashCommandInvocation, analyze_command};
 use crate::tool_primitives::process::{self as pproc, ExecOptions, ExecOutput, Shell};
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap};
@@ -16,6 +16,12 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 const SENTINEL: &str = "__CERSEI_STATE_7f2a9b__";
 const ENV_SENTINEL: &str = "__CERSEI_ENV_7f2a9b__";
+const FILE_WRITE_DENIAL: &str =
+    "bash is not for file writes. Use create_file, edit_file, or replace_symbol.";
+const FILE_DELETE_DENIAL: &str = concat!(
+    "bash only allows simple non-recursive relative file deletes. ",
+    "Use exact file paths, or leave optional cleanup in place and finish."
+);
 
 /// Parse stdout to separate user output from sentinel-captured state.
 /// Returns `user_visible_output`, optional `new_cwd`, and optional `env_after`.
@@ -347,10 +353,13 @@ fn dedicated_tool_denial(command: &str) -> Option<String> {
     }
     let analysis = analyze_command(trimmed);
     if !analysis.write_paths.is_empty() {
-        return Some(
-            "bash is not for file writes. Use create_file, edit_file, or replace_symbol."
-                .to_string(),
-        );
+        if analysis.invocations.iter().any(removes_file) {
+            if !write_paths_are_simple_deletes(&analysis) {
+                return Some(FILE_DELETE_DENIAL.to_string());
+            }
+        } else {
+            return Some(FILE_WRITE_DENIAL.to_string());
+        }
     }
 
     for invocation in &analysis.invocations {
@@ -366,10 +375,7 @@ fn dedicated_tool_denial(command: &str) -> Option<String> {
             );
         }
         if writes_file(invocation) {
-            return Some(
-                "bash is not for file writes. Use create_file, edit_file, or replace_symbol."
-                    .to_string(),
-            );
+            return Some(FILE_WRITE_DENIAL.to_string());
         }
     }
 
@@ -455,6 +461,52 @@ fn reads_file(invocation: &BashCommandInvocation) -> bool {
 
 fn writes_file(invocation: &BashCommandInvocation) -> bool {
     matches!(invocation.name.as_str(), "touch" | "tee")
+}
+
+fn removes_file(invocation: &BashCommandInvocation) -> bool {
+    matches!(invocation.name.as_str(), "rm" | "rmdir")
+}
+
+fn write_paths_are_simple_deletes(analysis: &BashAnalysis) -> bool {
+    let targets = analysis
+        .invocations
+        .iter()
+        .filter(|invocation| removes_file(invocation))
+        .flat_map(delete_target_args)
+        .collect::<Vec<_>>();
+
+    !targets.is_empty()
+        && analysis
+            .invocations
+            .iter()
+            .filter(|invocation| removes_file(invocation))
+            .all(delete_invocation_uses_simple_flags)
+        && targets.iter().all(|target| simple_delete_target(target))
+        && analysis
+            .write_paths
+            .iter()
+            .all(|path| targets.iter().any(|target| target == path))
+}
+
+fn delete_target_args(invocation: &BashCommandInvocation) -> impl Iterator<Item = &str> {
+    invocation
+        .args
+        .iter()
+        .map(String::as_str)
+        .filter(|arg| !arg.starts_with('-'))
+}
+
+fn delete_invocation_uses_simple_flags(invocation: &BashCommandInvocation) -> bool {
+    invocation.args.iter().all(|arg| {
+        !arg.starts_with('-') || invocation.name == "rm" && matches!(arg.as_str(), "-f" | "--force")
+    })
+}
+
+fn simple_delete_target(path: &str) -> bool {
+    !path.is_empty()
+        && !path.starts_with('/')
+        && !path.contains("..")
+        && !path.contains(['*', '?', '[', ']'])
 }
 
 fn should_use_discovery_tool(invocation: &BashCommandInvocation) -> bool {
@@ -635,6 +687,17 @@ mod tests {
             .await;
         assert!(write.is_error);
         assert!(write.content.contains("file writes"));
+
+        assert!(dedicated_tool_denial("rm debug.log").is_none());
+        assert!(dedicated_tool_denial("rm -f debug.log").is_none());
+        assert!(
+            dedicated_tool_denial("rm -rf debug")
+                .is_some_and(|denial| denial.contains("non-recursive"))
+        );
+        assert!(
+            dedicated_tool_denial("rm debug.log > out.txt")
+                .is_some_and(|denial| denial.contains("exact file paths"))
+        );
 
         let discovery = tool
             .execute(serde_json::json!({ "command": "rg needle" }), &ctx)

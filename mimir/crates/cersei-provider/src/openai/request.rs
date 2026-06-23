@@ -1,5 +1,6 @@
 //! `OpenAI` request construction helpers.
 
+use crate::tool_args::tool_arguments_json;
 use crate::tool_names::ProviderToolNameMapper;
 use crate::{Auth, CompletionRequest};
 use cersei_types::{ContentBlock, Message, MessageContent};
@@ -139,7 +140,7 @@ fn assistant_tool_calls(content: &MessageContent) -> Vec<serde_json::Value> {
                     "type": "function",
                     "function": {
                         "name": ProviderToolNameMapper::to_provider_name(name),
-                        "arguments": arguments.to_string(),
+                        "arguments": tool_arguments_json(arguments),
                     }
                 }))
             } else {
@@ -259,6 +260,46 @@ mod tests {
         assert_eq!(
             ProviderToolNameMapper::to_original_name(name),
             "Search-Files.v2"
+        );
+    }
+
+    #[test]
+    fn tool_call_replay_normalizes_null_arguments() {
+        let mut request = CompletionRequest::new("local");
+        request
+            .messages
+            .push(Message::assistant_blocks(vec![ContentBlock::ToolCall {
+                id: "call-1".to_string(),
+                name: "Write".to_string(),
+                arguments: serde_json::Value::Null,
+                provider_data: serde_json::Value::Null,
+            }]));
+
+        let body = build_body(&request, "local", false);
+
+        assert_eq!(
+            body["messages"][0]["tool_calls"][0]["function"]["arguments"],
+            "{}"
+        );
+    }
+
+    #[test]
+    fn tool_call_replay_preserves_object_arguments() {
+        let mut request = CompletionRequest::new("local");
+        request
+            .messages
+            .push(Message::assistant_blocks(vec![ContentBlock::ToolCall {
+                id: "call-1".to_string(),
+                name: "Write".to_string(),
+                arguments: serde_json::json!({ "file_path": "vm.js", "content": "code" }),
+                provider_data: serde_json::Value::Null,
+            }]));
+
+        let body = build_body(&request, "local", false);
+
+        assert_eq!(
+            body["messages"][0]["tool_calls"][0]["function"]["arguments"],
+            "{\"content\":\"code\",\"file_path\":\"vm.js\"}"
         );
     }
 }

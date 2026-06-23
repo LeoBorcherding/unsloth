@@ -3,8 +3,10 @@
 use crate::tool_names::ProviderToolNameMapper;
 use cersei_types::{StopReason, StreamEvent, Usage};
 use futures::StreamExt;
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
 use tokio::sync::mpsc;
+
+const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(180);
 
 #[derive(Default)]
 struct OpenAiStreamState {
@@ -84,11 +86,35 @@ pub(crate) fn spawn(client: reqwest::Client, req: reqwest::Request, tx: mpsc::Se
 }
 
 async fn parse_response(response: reqwest::Response, tx: mpsc::Sender<StreamEvent>) {
+    parse_response_with_idle_timeout(response, tx, STREAM_IDLE_TIMEOUT).await;
+}
+
+async fn parse_response_with_idle_timeout(
+    response: reqwest::Response,
+    tx: mpsc::Sender<StreamEvent>,
+    idle_timeout: Duration,
+) {
     let mut stream = response.bytes_stream();
     let mut buffer = String::new();
     let mut state = OpenAiStreamState::default();
 
-    while let Some(chunk) = stream.next().await {
+    loop {
+        let chunk = match tokio::time::timeout(idle_timeout, stream.next()).await {
+            Ok(Some(chunk)) => chunk,
+            Ok(None) => return,
+            Err(_) => {
+                let _ = tx
+                    .send(StreamEvent::Error {
+                        message: format!(
+                            "OpenAI-compatible stream timed out after {}s without provider data",
+                            idle_timeout.as_secs()
+                        ),
+                    })
+                    .await;
+                return;
+            }
+        };
+
         match chunk {
             Ok(bytes) => {
                 buffer.push_str(&String::from_utf8_lossy(&bytes));
@@ -210,7 +236,7 @@ async fn handle_chunk(
             .await;
     }
 
-    if let Some(text) = delta["content"].as_str() {
+    if let Some(text) = delta["content"].as_str().filter(|text| !text.is_empty()) {
         let index = if let Some(index) = state.text_index {
             index
         } else {
@@ -378,6 +404,74 @@ mod tests {
         assert_eq!(usage.input_tokens, 10);
         assert_eq!(usage.output_tokens, 15);
         assert_eq!(usage.reasoning_tokens, 6);
+    }
+
+    #[tokio::test]
+    async fn empty_content_delta_is_ignored() {
+        let (tx, mut rx) = mpsc::channel(4);
+        let mut state = OpenAiStreamState::default();
+
+        handle_chunk(
+            &tx,
+            &serde_json::json!({
+                "choices": [{
+                    "delta": { "content": "" },
+                    "finish_reason": null
+                }]
+            }),
+            &mut state,
+        )
+        .await;
+
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn idle_stream_returns_error() {
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0_u8; 1024];
+            let _ = socket.read(&mut request).await.unwrap();
+            socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\n\
+                      content-type: text/event-stream\r\n\
+                      content-length: 999999\r\n\
+                      \r\n\
+                      data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":null}]}\n\n",
+                )
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        });
+
+        let response = reqwest::get(format!("http://{addr}/stream")).await.unwrap();
+        let (tx, mut rx) = mpsc::channel(8);
+
+        parse_response_with_idle_timeout(response, tx, Duration::from_millis(20)).await;
+
+        let mut saw_text = false;
+        let mut saw_timeout = false;
+        while let Some(event) = rx.recv().await {
+            match event {
+                StreamEvent::TextDelta { text, .. } if text == "hi" => saw_text = true,
+                StreamEvent::Error { message } if message.contains("timed out") => {
+                    saw_timeout = true;
+                }
+                _ => {}
+            }
+        }
+
+        assert!(saw_text);
+        assert!(saw_timeout);
+        server.abort();
     }
 
     #[tokio::test]
