@@ -8,7 +8,9 @@ mod user_request;
 use crate::state::SelectionPoint;
 use crate::state::prompt::normalize_paste_newlines;
 use crate::ui::{clipboard, plan_tab_at};
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::termina::event::{
+    KeyCode, KeyEvent, Modifiers as KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 
 use super::ui_action::{GlobalAction, UiAction};
 use super::{App, MOUSE_SCROLL_ROWS};
@@ -21,7 +23,7 @@ impl App {
         {
             return Ok(());
         }
-        if key_event.code == KeyCode::Esc && self.state.view.text_selection.clear() {
+        if key_event.code == KeyCode::Escape && self.state.view.text_selection.clear() {
             self.state.request_redraw();
             return Ok(());
         }

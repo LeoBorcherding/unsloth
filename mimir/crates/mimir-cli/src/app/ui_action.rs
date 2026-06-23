@@ -2,7 +2,7 @@ use crate::state::{
     InputSurface, OverlayInputAction, PlanControlFocus,
     prompt::{TextEdit, TextEditKey, TextEditModifiers},
 };
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::termina::event::{KeyCode, KeyEvent, Modifiers as KeyModifiers};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum UiAction {
@@ -147,7 +147,7 @@ fn permission_action(key_event: KeyEvent) -> UiAction {
         KeyCode::Enter => PermissionInputAction::Activate,
         KeyCode::Char('y' | 'Y') => PermissionInputAction::AllowOnce,
         KeyCode::Char('a' | 'A') => PermissionInputAction::AllowForSession,
-        KeyCode::Esc | KeyCode::Char('n' | 'N') => PermissionInputAction::Deny,
+        KeyCode::Escape | KeyCode::Char('n' | 'N') => PermissionInputAction::Deny,
         KeyCode::Down | KeyCode::Right | KeyCode::Tab => PermissionInputAction::Next,
         KeyCode::Up | KeyCode::Left | KeyCode::BackTab => PermissionInputAction::Previous,
         _ => return UiAction::Ignore,
@@ -165,7 +165,7 @@ fn user_request_action(key_event: KeyEvent) -> UiAction {
         }
         KeyCode::Enter => UserRequestInputAction::Submit,
         KeyCode::Tab => UserRequestInputAction::AddNotes,
-        KeyCode::Esc => UserRequestInputAction::Back,
+        KeyCode::Escape => UserRequestInputAction::Back,
         KeyCode::Char('c' | 'C') if key_event.modifiers.contains(KeyModifiers::CONTROL) => {
             UserRequestInputAction::Interrupt
         }
@@ -184,7 +184,7 @@ fn user_request_action(key_event: KeyEvent) -> UiAction {
 
 fn overlay_action(key_event: KeyEvent) -> UiAction {
     let action = match key_event.code {
-        KeyCode::Esc => OverlayInputAction::Back,
+        KeyCode::Escape => OverlayInputAction::Back,
         KeyCode::Up => OverlayInputAction::Previous,
         KeyCode::Down | KeyCode::Tab => OverlayInputAction::Next,
         KeyCode::BackTab => OverlayInputAction::BackTab,
@@ -218,7 +218,7 @@ fn plan_review_action(
 
 fn plan_review_actions_action(key_event: KeyEvent, plan_view_open: bool) -> UiAction {
     let action = match key_event.code {
-        KeyCode::Esc => PlanReviewInputAction::FocusPrompt,
+        KeyCode::Escape => PlanReviewInputAction::FocusPrompt,
         KeyCode::Up => PlanReviewInputAction::Previous,
         KeyCode::Down => PlanReviewInputAction::NextOrFocusPrompt,
         KeyCode::BackTab if !plan_view_open => PlanReviewInputAction::Previous,
@@ -234,7 +234,7 @@ fn plan_review_actions_action(key_event: KeyEvent, plan_view_open: bool) -> UiAc
 
 fn plan_review_prompt_action(key_event: KeyEvent, prompt_empty: bool) -> UiAction {
     let action = match key_event.code {
-        KeyCode::Esc => Some(PlanReviewInputAction::FocusPrompt),
+        KeyCode::Escape => Some(PlanReviewInputAction::FocusPrompt),
         KeyCode::Up | KeyCode::BackTab if prompt_empty => Some(PlanReviewInputAction::FocusActions),
         KeyCode::Enter if prompt_empty => Some(PlanReviewInputAction::Activate),
         _ => None,
@@ -278,7 +278,7 @@ fn plan_view_action(
 
 fn plan_view_actions_action(key_event: KeyEvent) -> UiAction {
     let action = match key_event.code {
-        KeyCode::Esc | KeyCode::Down => PlanViewInputAction::FocusPrompt,
+        KeyCode::Escape | KeyCode::Down => PlanViewInputAction::FocusPrompt,
         KeyCode::Enter => return UiAction::Global(GlobalAction::TogglePlanView),
         KeyCode::Up => PlanViewInputAction::Previous,
         _ => match plan_view_review_action(key_event) {
@@ -291,7 +291,7 @@ fn plan_view_actions_action(key_event: KeyEvent) -> UiAction {
 
 fn plan_view_prompt_action(key_event: KeyEvent, prompt_empty: bool) -> UiAction {
     let action = match key_event.code {
-        KeyCode::Esc => Some(PlanViewInputAction::FocusPrompt),
+        KeyCode::Escape => Some(PlanViewInputAction::FocusPrompt),
         KeyCode::Up | KeyCode::BackTab if prompt_empty => Some(PlanViewInputAction::FocusActions),
         KeyCode::Down if prompt_empty => Some(PlanViewInputAction::Next),
         _ => plan_view_review_action(key_event),
@@ -329,7 +329,7 @@ fn transcript_expansion_action(key_event: KeyEvent) -> UiAction {
         (modifiers, KeyCode::Char('n' | 'N')) if modifiers.contains(KeyModifiers::CONTROL) => {
             TranscriptExpansionInputAction::ShowFullTranscript
         }
-        (_, KeyCode::Esc) => TranscriptExpansionInputAction::Back,
+        (_, KeyCode::Escape) => TranscriptExpansionInputAction::Back,
         (_, KeyCode::BackTab) => TranscriptExpansionInputAction::BackTab,
         (_, KeyCode::Up) => TranscriptExpansionInputAction::Previous,
         (_, KeyCode::Down) => TranscriptExpansionInputAction::Next,
@@ -358,7 +358,7 @@ fn prompt_action(key_event: KeyEvent) -> UiAction {
         }
         (_, KeyCode::Enter) => PromptInputAction::Submit,
         (_, KeyCode::BackTab) => PromptInputAction::BackTab,
-        (_, KeyCode::Esc) => PromptInputAction::Back,
+        (_, KeyCode::Escape) => PromptInputAction::Back,
         (_, KeyCode::Up) => PromptInputAction::Previous,
         (_, KeyCode::Down) => PromptInputAction::Next,
         (_, KeyCode::PageUp) => PromptInputAction::PageUp,
@@ -399,10 +399,10 @@ const fn text_edit_key_from_code(code: KeyCode) -> TextEditKey {
         KeyCode::PageDown => TextEditKey::PageDown,
         KeyCode::Tab | KeyCode::BackTab => TextEditKey::Tab,
         KeyCode::Delete => TextEditKey::Delete,
-        KeyCode::F(number) => TextEditKey::F(number),
+        KeyCode::Function(number) => TextEditKey::F(number),
         KeyCode::Char(character) => TextEditKey::Char(character),
         KeyCode::Null
-        | KeyCode::Esc
+        | KeyCode::Escape
         | KeyCode::Insert
         | KeyCode::CapsLock
         | KeyCode::ScrollLock
@@ -463,7 +463,7 @@ mod tests {
             UiAction::Permission(PermissionInputAction::AllowOnce)
         );
         assert_eq!(
-            UiAction::from_key(InputSurface::PermissionRequest, key(KeyCode::Esc)),
+            UiAction::from_key(InputSurface::PermissionRequest, key(KeyCode::Escape)),
             UiAction::Permission(PermissionInputAction::Deny)
         );
         assert_eq!(
@@ -502,7 +502,7 @@ mod tests {
             UiAction::PlanReview(PlanReviewInputAction::NextOrFocusPrompt)
         );
         assert_eq!(
-            UiAction::from_key(actions_surface, key(KeyCode::Esc)),
+            UiAction::from_key(actions_surface, key(KeyCode::Escape)),
             UiAction::PlanReview(PlanReviewInputAction::FocusPrompt)
         );
 

@@ -23,6 +23,7 @@ use crate::session::{MimirSession, SessionConfig};
 use crate::state::{AppState, Overlay};
 use crate::ui::terminal::TerminalHost;
 use cersei::events::SessionEvent;
+use ratatui::termina::event::KeyEventKind;
 use std::collections::HashMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -57,14 +58,15 @@ pub struct App {
 }
 
 impl App {
+    #[cfg(test)]
     pub fn new() -> Self {
-        Self::new_with_yolo(false)
+        Self::new_with_yolo(false, EventHandler::new_for_test())
     }
 
-    pub fn new_with_yolo(yolo: bool) -> Self {
+    pub fn new_with_yolo(yolo: bool, events: EventHandler) -> Self {
         #[cfg(test)]
         {
-            let mut app = Self::new_with_events(EventHandler::new());
+            let mut app = Self::new_with_events(events);
             app.session_config.yolo = yolo;
             app
         }
@@ -75,11 +77,8 @@ impl App {
             let config_store = ConfigStore::from_env();
             let (provider_api_keys, auth_warnings) = config_store.load_auth();
             warnings.extend(auth_warnings);
-            let mut app = Self::from_session_config_with_store(
-                EventHandler::new(),
-                session_config,
-                config_store,
-            );
+            let mut app =
+                Self::from_session_config_with_store(events, session_config, config_store);
             app.provider_api_keys = provider_api_keys;
             app.show_startup_warning(warnings);
             app
@@ -279,19 +278,19 @@ impl App {
     async fn handle_event(&mut self, event: Event) -> color_eyre::Result<()> {
         match event {
             Event::Tick => self.tick(),
-            Event::Crossterm(event) => match event {
-                crossterm::event::Event::Key(key_event)
-                    if key_event.kind == crossterm::event::KeyEventKind::Press =>
+            Event::Terminal(event) => match event {
+                ratatui::termina::Event::Key(key_event)
+                    if key_event.kind == KeyEventKind::Press =>
                 {
                     self.handle_key_events(key_event).await?;
                 }
-                crossterm::event::Event::Paste(text) if !self.state.view.is_streaming => {
+                ratatui::termina::Event::Paste(text) if !self.state.view.is_streaming => {
                     self.handle_paste(&text);
                 }
-                crossterm::event::Event::Mouse(mouse_event) => {
+                ratatui::termina::Event::Mouse(mouse_event) => {
                     self.handle_mouse_event(mouse_event);
                 }
-                crossterm::event::Event::Resize(_, _) => {
+                ratatui::termina::Event::WindowResized(_) => {
                     self.state.request_redraw();
                 }
                 _ => {}
@@ -395,6 +394,7 @@ impl App {
     }
 }
 
+#[cfg(test)]
 impl Default for App {
     fn default() -> Self {
         Self::new()

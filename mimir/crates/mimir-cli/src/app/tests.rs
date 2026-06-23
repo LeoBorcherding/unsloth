@@ -14,7 +14,12 @@ use cersei::tools::{
 use cersei::types::{
     PlanDeliveryStage, PlanProposal, PlanTab, StopReason, ToolResultContent, Usage,
 };
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
+use ratatui::termina::{
+    Event as TerminalEvent, WindowSize,
+    event::{
+        KeyCode, KeyEvent, Modifiers as KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    },
+};
 use serde_json::json;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -233,7 +238,7 @@ async fn escape_while_streaming_queues_cancel() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.begin_stream();
 
-    app.handle_key_events(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
         .await
         .unwrap();
 
@@ -248,9 +253,14 @@ async fn resize_event_requests_redraw() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.mark_clean();
 
-    app.handle_event(Event::Crossterm(crossterm::event::Event::Resize(120, 40)))
-        .await
-        .unwrap();
+    app.handle_event(Event::Terminal(TerminalEvent::WindowResized(WindowSize {
+        cols: 120,
+        rows: 40,
+        pixel_width: None,
+        pixel_height: None,
+    })))
+    .await
+    .unwrap();
 
     assert!(app.state.view.dirty);
 }
@@ -330,7 +340,7 @@ async fn q_inserts_text_instead_of_quitting() {
 async fn escape_idle_does_not_quit() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
 
-    app.handle_key_events(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
         .await
         .unwrap();
 
@@ -1768,7 +1778,7 @@ async fn plan_review_escape_focuses_prompt_without_closing_actions() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     open_plan_review(&mut app);
 
-    app.handle_key_events(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
         .await
         .unwrap();
 
@@ -1845,7 +1855,7 @@ async fn streaming_plan_view_keeps_tab_navigation_enabled() {
         0
     );
 
-    app.handle_key_events(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
         .await
         .unwrap();
 
@@ -1906,7 +1916,7 @@ async fn empty_plan_review_prompt_enter_activates_selected_action() {
     app.handle_key_events(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
         .await
         .unwrap();
-    app.handle_key_events(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
         .await
         .unwrap();
 
@@ -2052,7 +2062,7 @@ fn mouse_click_selects_visible_plan_tab() {
     app.state.plan.toggle_view();
     app.state.view.messages_area = Some(ratatui::layout::Rect::new(1, 0, 80, 12));
 
-    app.handle_mouse_event(crossterm::event::MouseEvent {
+    app.handle_mouse_event(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: 16,
         row: 1,
@@ -2141,7 +2151,7 @@ async fn bash_mode_returns_to_previous_plan_mode() {
 
 #[tokio::test]
 async fn empty_escape_or_backspace_exits_bash_and_plan_modes() {
-    for key in [KeyCode::Esc, KeyCode::Backspace] {
+    for key in [KeyCode::Escape, KeyCode::Backspace] {
         let mut app = App::new_with_events(EventHandler::new_for_test());
 
         app.handle_key_events(KeyEvent::new(KeyCode::Char('!'), KeyModifiers::NONE))
@@ -2292,7 +2302,7 @@ async fn escape_closes_open_overlay() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.open_commands();
 
-    app.handle_key_events(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
         .await
         .unwrap();
 
@@ -2358,7 +2368,7 @@ fn mouse_wheel_scrolls_chat() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.update_transcript_scroll_dimensions(20, 5);
 
-    app.handle_mouse_event(crossterm::event::MouseEvent {
+    app.handle_mouse_event(MouseEvent {
         kind: MouseEventKind::ScrollUp,
         column: 0,
         row: 0,
@@ -2375,7 +2385,7 @@ fn mouse_wheel_does_not_scroll_behind_overlay() {
     app.state.update_transcript_scroll_dimensions(20, 5);
     app.open_commands();
 
-    app.handle_mouse_event(crossterm::event::MouseEvent {
+    app.handle_mouse_event(MouseEvent {
         kind: MouseEventKind::ScrollUp,
         column: 0,
         row: 0,
@@ -2404,7 +2414,7 @@ fn tick_toggles_cursor_after_blink_interval() {
 async fn paste_inserts_multiline_prompt_text() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
 
-    app.handle_event(Event::Crossterm(crossterm::event::Event::Paste(
+    app.handle_event(Event::Terminal(TerminalEvent::Paste(
         "first\nsecond".to_string(),
     )))
     .await
@@ -2417,7 +2427,7 @@ async fn paste_inserts_multiline_prompt_text() {
 async fn paste_normalizes_carriage_return_newlines() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
 
-    app.handle_event(Event::Crossterm(crossterm::event::Event::Paste(
+    app.handle_event(Event::Terminal(TerminalEvent::Paste(
         "first\rsecond\r\nthird".to_string(),
     )))
     .await
@@ -2432,11 +2442,9 @@ async fn large_paste_displays_placeholder_and_submits_full_text() {
     let large = "x".repeat(crate::state::prompt::LARGE_PASTE_CHAR_THRESHOLD + 10);
     let placeholder = format!("[Pasted Content {} chars]", large.chars().count());
 
-    app.handle_event(Event::Crossterm(crossterm::event::Event::Paste(
-        large.clone(),
-    )))
-    .await
-    .unwrap();
+    app.handle_event(Event::Terminal(TerminalEvent::Paste(large.clone())))
+        .await
+        .unwrap();
 
     assert_eq!(app.state.prompt.text(), placeholder);
 

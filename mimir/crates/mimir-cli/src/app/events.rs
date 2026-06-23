@@ -1,19 +1,18 @@
 use cersei::tools::permissions::{PermissionDecision, PermissionRequest};
 use color_eyre::eyre::OptionExt;
-use crossterm::event::Event as CrosstermEvent;
-use futures::{FutureExt, StreamExt};
-use std::path::PathBuf;
-use std::time::Duration;
+use ratatui::termina::{Event as TerminalEvent, EventReader};
+use std::{io, path::PathBuf, time::Duration};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::state::SubmittedPrompt;
 
 const TICK_FPS: f64 = 30.0;
+const TERMINAL_EVENT_POLL_TIMEOUT: Duration = Duration::from_millis(100);
 
 #[derive(Debug)]
 pub enum Event {
     Tick,
-    Crossterm(CrosstermEvent),
+    Terminal(TerminalEvent),
     App(AppEvent),
 }
 
@@ -47,10 +46,10 @@ pub struct EventHandler {
 }
 
 impl EventHandler {
-    pub fn new() -> Self {
+    pub fn new(reader: EventReader) -> Self {
         let (sender, receiver) = mpsc::unbounded_channel();
-        let actor = EventTask::new(sender.clone());
-        tokio::spawn(async { actor.run().await });
+        let actor = EventTask::new(sender.clone(), reader);
+        tokio::spawn(async move { actor.run().await });
         Self { sender, receiver }
     }
 
@@ -76,38 +75,56 @@ impl EventHandler {
     }
 }
 
+#[cfg(test)]
 impl Default for EventHandler {
     fn default() -> Self {
-        Self::new()
+        Self::new_for_test()
     }
 }
 
 struct EventTask {
     sender: mpsc::UnboundedSender<Event>,
+    reader: EventReader,
 }
 
 impl EventTask {
-    const fn new(sender: mpsc::UnboundedSender<Event>) -> Self {
-        Self { sender }
+    fn new(sender: mpsc::UnboundedSender<Event>, reader: EventReader) -> Self {
+        Self { sender, reader }
     }
 
-    async fn run(self) -> color_eyre::Result<()> {
+    async fn run(self) {
+        let Self { sender, reader } = self;
+        let reader_sender = sender.clone();
+        let reader_handle =
+            tokio::task::spawn_blocking(move || read_terminal_events(&reader, &reader_sender));
         let tick_rate = Duration::from_secs_f64(1.0 / TICK_FPS);
-        let mut reader = crossterm::event::EventStream::new();
         let mut tick = tokio::time::interval(tick_rate);
         loop {
             let tick_delay = tick.tick();
-            let crossterm_event = reader.next().fuse();
             tokio::select! {
-              () = self.sender.closed() => { break; }
-              _ = tick_delay => { self.send(Event::Tick); }
-              Some(Ok(evt)) = crossterm_event => { self.send(Event::Crossterm(evt)); }
+              () = sender.closed() => { break; }
+              _ = tick_delay => { let _ = sender.send(Event::Tick); }
             };
         }
-        Ok(())
+        let _ = reader_handle.await;
     }
+}
 
-    fn send(&self, event: Event) {
-        let _ = self.sender.send(event);
+fn read_terminal_events(reader: &EventReader, sender: &mpsc::UnboundedSender<Event>) {
+    while !sender.is_closed() {
+        match reader.poll(Some(TERMINAL_EVENT_POLL_TIMEOUT), |_| true) {
+            Ok(true) => match reader.read(|_| true) {
+                Ok(event) => {
+                    if sender.send(Event::Terminal(event)).is_err() {
+                        break;
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            },
+            Ok(false) => {}
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
     }
 }

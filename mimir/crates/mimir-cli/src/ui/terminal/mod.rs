@@ -1,17 +1,13 @@
 use std::{env, io};
 
-#[cfg(feature = "termina-backend")]
-use crossterm::terminal::{EnterAlternateScreen, LeaveAlternateScreen};
-use crossterm::{
-    cursor::{SetCursorStyle, Show},
-    event::{DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture},
-    execute,
-};
-use ratatui::{DefaultTerminal, Frame, Terminal, backend::Backend};
-#[cfg(feature = "termina-backend")]
 use ratatui::{
-    backend::TerminaBackend,
-    termina::{PlatformTerminal, Terminal as TerminaTerminalMode},
+    Frame, Terminal,
+    backend::{Backend, TerminaBackend},
+    termina::{
+        EventReader, PlatformHandle, PlatformTerminal, Terminal as TerminaTerminalMode,
+        escape::csi::{self, Csi},
+        style::CursorStyle,
+    },
 };
 
 use crate::{
@@ -22,8 +18,13 @@ use crate::{
     },
 };
 
+const ALTERNATE_SCROLL_MODE: u16 = 1007;
+
+type AppTerminal = Terminal<TerminaBackend<PlatformTerminal>>;
+
 pub struct TerminalHost {
-    terminal: TerminalSurface,
+    terminal: Option<AppTerminal>,
+    events: EventReader,
     transcript_cache: TranscriptRenderCache,
     restored: bool,
     mouse_capture: bool,
@@ -32,17 +33,40 @@ pub struct TerminalHost {
 impl TerminalHost {
     pub fn start() -> io::Result<Self> {
         let mouse_capture = mouse_capture_enabled();
-        let terminal = start_terminal(mouse_capture)?;
+        let mut output = PlatformTerminal::new()?;
+        output.enter_raw_mode()?;
+        output.set_panic_hook(move |handle: &mut PlatformHandle| {
+            let _ = disable_terminal_modes(handle, mouse_capture);
+        });
+
+        let events = output.event_reader();
+        let backend = TerminaBackend::new(output);
+        let mut terminal = Terminal::new(backend)?;
+        if let Err(error) = enable_terminal_modes(terminal.backend_mut(), mouse_capture) {
+            let _ = disable_terminal_modes(terminal.backend_mut(), mouse_capture);
+            drop(terminal);
+            return Err(error);
+        }
+
         Ok(Self {
-            terminal,
+            terminal: Some(terminal),
+            events,
             transcript_cache: TranscriptRenderCache::default(),
             restored: false,
             mouse_capture,
         })
     }
 
+    pub fn event_reader(&self) -> EventReader {
+        self.events.clone()
+    }
+
     pub fn draw(&mut self, app: &mut App) -> color_eyre::Result<()> {
-        self.terminal.draw(app, &mut self.transcript_cache)?;
+        let terminal = self
+            .terminal
+            .as_mut()
+            .ok_or_else(|| io::Error::other("terminal has already been restored"))?;
+        draw_terminal(terminal, app, &mut self.transcript_cache)?;
         Ok(())
     }
 
@@ -51,61 +75,22 @@ impl TerminalHost {
             return Ok(());
         }
 
-        let mode_result = self.terminal.restore(self.mouse_capture);
+        let mode_result = if let Some(mut terminal) = self.terminal.take() {
+            let result = disable_terminal_modes(terminal.backend_mut(), self.mouse_capture);
+            drop(terminal);
+            result
+        } else {
+            Ok(())
+        };
 
         self.restored = true;
-        mode_result?;
-        Ok(())
+        mode_result
     }
 }
 
 impl Drop for TerminalHost {
     fn drop(&mut self) {
         let _ = self.restore();
-    }
-}
-
-enum TerminalSurface {
-    Crossterm(DefaultTerminal),
-    #[cfg(feature = "termina-backend")]
-    Termina(Terminal<TerminaBackend<PlatformTerminal>>),
-}
-
-impl TerminalSurface {
-    fn draw(
-        &mut self,
-        app: &mut App,
-        transcript_cache: &mut TranscriptRenderCache,
-    ) -> io::Result<()> {
-        match self {
-            Self::Crossterm(terminal) => draw_terminal(terminal, app, transcript_cache),
-            #[cfg(feature = "termina-backend")]
-            Self::Termina(terminal) => draw_terminal(terminal, app, transcript_cache),
-        }
-    }
-
-    fn restore(&mut self, mouse_capture: bool) -> io::Result<()> {
-        match self {
-            Self::Crossterm(_) => {
-                let mut stdout = std::io::stdout();
-                let mode_result = disable_terminal_modes(&mut stdout, mouse_capture);
-                let terminal_result = ratatui::try_restore();
-                mode_result?;
-                terminal_result
-            }
-            #[cfg(feature = "termina-backend")]
-            Self::Termina(terminal) => {
-                let backend = terminal.backend_mut();
-                disable_terminal_modes(backend, mouse_capture)?;
-                execute!(
-                    backend,
-                    LeaveAlternateScreen,
-                    Show,
-                    SetCursorStyle::DefaultUserShape
-                )?;
-                Ok(())
-            }
-        }
     }
 }
 
@@ -133,62 +118,94 @@ fn render_frame(
     }
 }
 
-fn start_terminal(mouse_capture: bool) -> io::Result<TerminalSurface> {
-    #[cfg(feature = "termina-backend")]
-    if env_flag_enabled("MIMIR_TERMINA") {
-        return start_termina_terminal(mouse_capture);
-    }
-
-    let terminal = ratatui::try_init()?;
-    let mut stdout = std::io::stdout();
-    if let Err(error) = enable_terminal_modes(&mut stdout, mouse_capture) {
-        let _ = disable_terminal_modes(&mut stdout, mouse_capture);
-        ratatui::restore();
-        return Err(error);
-    }
-    Ok(TerminalSurface::Crossterm(terminal))
-}
-
-#[cfg(feature = "termina-backend")]
-fn start_termina_terminal(mouse_capture: bool) -> io::Result<TerminalSurface> {
-    let mut output = PlatformTerminal::new()?;
-    output.enter_raw_mode()?;
-    if let Err(error) = execute!(output, EnterAlternateScreen) {
-        let _ = output.enter_cooked_mode();
-        return Err(error);
-    }
-    if let Err(error) = enable_terminal_modes(&mut output, mouse_capture) {
-        let _ = disable_terminal_modes(&mut output, mouse_capture);
-        let _ = execute!(output, LeaveAlternateScreen);
-        let _ = output.enter_cooked_mode();
-        return Err(error);
-    }
-    let backend = TerminaBackend::new(output);
-    let terminal = Terminal::new(backend)?;
-    Ok(TerminalSurface::Termina(terminal))
-}
-
 fn enable_terminal_modes(writer: &mut impl io::Write, mouse_capture: bool) -> io::Result<()> {
+    write_dec_set(
+        writer,
+        csi::DecPrivateModeCode::ClearAndEnableAlternateScreen,
+    )?;
+    write_dec_set(writer, csi::DecPrivateModeCode::ShowCursor)?;
+    write_dec_set(writer, csi::DecPrivateModeCode::BracketedPaste)?;
     if mouse_capture {
-        execute!(
-            writer,
-            EnableBracketedPaste,
-            EnableMouseCapture,
-            SetCursorStyle::SteadyBar
-        )
-    } else {
-        execute!(writer, EnableBracketedPaste, SetCursorStyle::SteadyBar)
+        write_dec_set(writer, csi::DecPrivateModeCode::MouseTracking)?;
+        write_dec_set(writer, csi::DecPrivateModeCode::ButtonEventMouse)?;
+        write_dec_set(writer, csi::DecPrivateModeCode::AnyEventMouse)?;
+        write_dec_set(writer, csi::DecPrivateModeCode::RXVTMouse)?;
+        write_dec_set(writer, csi::DecPrivateModeCode::SGRMouse)?;
+        write_dec_set_unspecified(writer, ALTERNATE_SCROLL_MODE)?;
     }
+    write_csi(
+        writer,
+        &Csi::Cursor(csi::Cursor::CursorStyle(CursorStyle::SteadyBar)),
+    )?;
+    writer.flush()
 }
 
-fn disable_terminal_modes(writer: &mut impl io::Write, _mouse_capture: bool) -> io::Result<()> {
-    execute!(
+fn disable_terminal_modes(writer: &mut impl io::Write, mouse_capture: bool) -> io::Result<()> {
+    write_dec_reset(writer, csi::DecPrivateModeCode::BracketedPaste)?;
+    if mouse_capture {
+        write_dec_reset_unspecified(writer, ALTERNATE_SCROLL_MODE)?;
+        write_dec_reset(writer, csi::DecPrivateModeCode::SGRMouse)?;
+        write_dec_reset(writer, csi::DecPrivateModeCode::RXVTMouse)?;
+        write_dec_reset(writer, csi::DecPrivateModeCode::AnyEventMouse)?;
+        write_dec_reset(writer, csi::DecPrivateModeCode::ButtonEventMouse)?;
+        write_dec_reset(writer, csi::DecPrivateModeCode::MouseTracking)?;
+    }
+    write_csi(
         writer,
-        DisableBracketedPaste,
-        DisableMouseCapture,
-        Show,
-        SetCursorStyle::DefaultUserShape
+        &Csi::Cursor(csi::Cursor::CursorStyle(CursorStyle::Default)),
+    )?;
+    write_dec_set(writer, csi::DecPrivateModeCode::ShowCursor)?;
+    write_dec_reset(
+        writer,
+        csi::DecPrivateModeCode::ClearAndEnableAlternateScreen,
+    )?;
+    writer.flush()
+}
+
+fn write_dec_set(writer: &mut impl io::Write, code: csi::DecPrivateModeCode) -> io::Result<()> {
+    write_csi(
+        writer,
+        &dec_mode(csi::Mode::SetDecPrivateMode, dec_code(code)),
     )
+}
+
+fn write_dec_reset(writer: &mut impl io::Write, code: csi::DecPrivateModeCode) -> io::Result<()> {
+    write_csi(
+        writer,
+        &dec_mode(csi::Mode::ResetDecPrivateMode, dec_code(code)),
+    )
+}
+
+fn write_dec_set_unspecified(writer: &mut impl io::Write, code: u16) -> io::Result<()> {
+    write_csi(
+        writer,
+        &dec_mode(
+            csi::Mode::SetDecPrivateMode,
+            csi::DecPrivateMode::Unspecified(code),
+        ),
+    )
+}
+
+fn write_dec_reset_unspecified(writer: &mut impl io::Write, code: u16) -> io::Result<()> {
+    write_csi(
+        writer,
+        &dec_mode(
+            csi::Mode::ResetDecPrivateMode,
+            csi::DecPrivateMode::Unspecified(code),
+        ),
+    )
+}
+
+fn dec_code(code: csi::DecPrivateModeCode) -> csi::DecPrivateMode {
+    csi::DecPrivateMode::Code(code)
+}
+
+fn dec_mode(mode: fn(csi::DecPrivateMode) -> csi::Mode, private_mode: csi::DecPrivateMode) -> Csi {
+    Csi::Mode(mode(private_mode))
+}
+
+fn write_csi(writer: &mut impl io::Write, csi: &Csi) -> io::Result<()> {
+    write!(writer, "{csi}")
 }
 
 fn mouse_capture_enabled() -> bool {
@@ -200,33 +217,26 @@ fn env_flag_disabled(name: &str) -> bool {
         .is_ok_and(|value| matches!(value.as_str(), "0" | "false" | "FALSE" | "off" | "OFF"))
 }
 
-#[cfg(feature = "termina-backend")]
-fn env_flag_enabled(name: &str) -> bool {
-    env::var(name).is_ok_and(|value| matches!(value.as_str(), "1" | "true" | "TRUE" | "on" | "ON"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn terminal_modes_enable_bracketed_paste() {
+    fn terminal_modes_enable_bracketed_paste_and_mouse_modes() {
         let mut output = Vec::new();
 
         enable_terminal_modes(&mut output, true).expect("mode commands should write to buffer");
 
-        let output = String::from_utf8(output).expect("crossterm commands should be UTF-8");
+        let output = String::from_utf8(output).expect("termina commands should be UTF-8");
+        assert!(output.contains("\x1b[?1049h"));
         assert!(output.contains("\x1b[?2004h"));
-    }
-
-    #[test]
-    fn terminal_modes_disable_bracketed_paste() {
-        let mut output = Vec::new();
-
-        disable_terminal_modes(&mut output, true).expect("mode commands should write to buffer");
-
-        let output = String::from_utf8(output).expect("crossterm commands should be UTF-8");
-        assert!(output.contains("\x1b[?2004l"));
+        assert!(output.contains("\x1b[?1000h"));
+        assert!(output.contains("\x1b[?1002h"));
+        assert!(output.contains("\x1b[?1003h"));
+        assert!(output.contains("\x1b[?1015h"));
+        assert!(output.contains("\x1b[?1006h"));
+        assert!(output.contains("\x1b[?1007h"));
+        assert!(output.contains("\x1b[6 q"));
     }
 
     #[test]
@@ -235,8 +245,29 @@ mod tests {
 
         enable_terminal_modes(&mut output, false).expect("mode commands should write to buffer");
 
-        let output = String::from_utf8(output).expect("crossterm commands should be UTF-8");
+        let output = String::from_utf8(output).expect("termina commands should be UTF-8");
         assert!(output.contains("\x1b[?2004h"));
+        assert!(output.contains("\x1b[6 q"));
         assert!(!output.contains("\x1b[?1000h"));
+        assert!(!output.contains("\x1b[?1002h"));
+        assert!(!output.contains("\x1b[?1003h"));
+        assert!(!output.contains("\x1b[?1015h"));
+        assert!(!output.contains("\x1b[?1006h"));
+        assert!(!output.contains("\x1b[?1007h"));
+    }
+
+    #[test]
+    fn terminal_modes_cleanup_resets_modes_and_cursor() {
+        let mut output = Vec::new();
+
+        disable_terminal_modes(&mut output, true).expect("mode commands should write to buffer");
+
+        let output = String::from_utf8(output).expect("termina commands should be UTF-8");
+        assert!(output.contains("\x1b[?2004l"));
+        assert!(output.contains("\x1b[?1007l"));
+        assert!(output.contains("\x1b[?1000l"));
+        assert!(output.contains("\x1b[0 q"));
+        assert!(output.contains("\x1b[?25h"));
+        assert!(output.contains("\x1b[?1049l"));
     }
 }

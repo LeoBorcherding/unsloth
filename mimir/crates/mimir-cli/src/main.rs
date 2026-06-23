@@ -9,6 +9,7 @@
 )]
 
 use crate::app::App;
+use crate::app::events::EventHandler;
 use crate::ui::terminal::TerminalHost;
 
 pub mod agent;
@@ -43,7 +44,8 @@ async fn main() -> color_eyre::Result<()> {
 async fn run_tui(yolo: bool) -> color_eyre::Result<()> {
     let mut terminal = TerminalHost::start()?;
 
-    let mut app = App::new_with_yolo(yolo);
+    let events = EventHandler::new(terminal.event_reader());
+    let mut app = App::new_with_yolo(yolo, events);
     app.attach_saved_default_model().await;
     let result = app.run(&mut terminal).await;
     let restore_result = terminal.restore();

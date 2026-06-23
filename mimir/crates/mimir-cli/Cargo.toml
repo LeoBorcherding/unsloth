@@ -14,13 +14,17 @@ path = "src/main.rs"
 cersei = { workspace = true }
 chrono = { workspace = true }
 crossbeam-channel = { workspace = true }
-crossterm = { version = "0.29.0", features = ["event-stream"] }
-futures = { workspace = true }
 ignore = { workspace = true }
 notify = "8"
 nucleo = { workspace = true }
 pulldown-cmark = "0.13"
-ratatui = { version = "0.30.2", features = ["crossterm_0_29"] }
+ratatui = { version = "0.30.2", default-features = false, features = [
+    "all-widgets",
+    "layout-cache",
+    "macros",
+    "termina",
+    "underline-color",
+] }
 reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -34,10 +38,6 @@ url = { workspace = true }
 color-eyre = "0.6.5"
 mermaid-text = "0.56.0"
 base64 = { workspace = true }
-
-[features]
-default = []
-termina-backend = ["ratatui/termina"]
 
 [dev-dependencies]
 tempfile = { workspace = true }
