@@ -29,7 +29,7 @@ impl ThinkingEffort {
             Self::Low => "low",
             Self::Medium => "medium",
             Self::High => "high",
-            Self::Max => "max",
+            Self::Max => "xhigh",
         }
     }
 
@@ -39,7 +39,7 @@ impl ThinkingEffort {
             b"low" => Some(Self::Low),
             b"medium" => Some(Self::Medium),
             b"high" => Some(Self::High),
-            b"max" => Some(Self::Max),
+            b"xhigh" | b"max" => Some(Self::Max),
             _ => None,
         }
     }
@@ -308,7 +308,9 @@ mod tests {
             Some(ThinkingEffort::Medium)
         );
         assert_eq!(ThinkingEffort::parse("high"), Some(ThinkingEffort::High));
+        assert_eq!(ThinkingEffort::parse("xhigh"), Some(ThinkingEffort::Max));
         assert_eq!(ThinkingEffort::parse("max"), Some(ThinkingEffort::Max));
+        assert_eq!(ThinkingEffort::Max.as_str(), "xhigh");
         assert_eq!(ThinkingEffort::parse("HIGH"), None);
     }
 }

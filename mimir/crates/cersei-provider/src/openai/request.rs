@@ -5,6 +5,8 @@ use crate::tool_names::ProviderToolNameMapper;
 use crate::{Auth, CompletionRequest};
 use cersei_types::{ContentBlock, Message, MessageContent};
 
+use super::supports_reasoning_effort;
+
 pub(crate) fn build_body(
     request: &CompletionRequest,
     model: &str,
@@ -91,6 +93,10 @@ pub(crate) fn build_body(
         body["temperature"] = serde_json::json!(temp);
     }
 
+    if let Some(effort) = reasoning_effort(request, model) {
+        body["reasoning_effort"] = serde_json::json!(effort);
+    }
+
     if !request.tools.is_empty() {
         let tools = request
             .tools
@@ -110,6 +116,25 @@ pub(crate) fn build_body(
     }
 
     body
+}
+
+fn reasoning_effort(request: &CompletionRequest, model: &str) -> Option<&'static str> {
+    if !supports_reasoning_effort(model) {
+        return None;
+    }
+    request
+        .options
+        .get::<u32>("thinking_budget")
+        .map(reasoning_effort_for_budget)
+}
+
+fn reasoning_effort_for_budget(budget: u32) -> &'static str {
+    match budget {
+        0..=1_024 => "low",
+        1_025..=4_096 => "medium",
+        4_097..=8_192 => "high",
+        _ => "xhigh",
+    }
 }
 
 pub(crate) fn auth_header(auth: &Auth) -> String {
@@ -238,6 +263,36 @@ mod tests {
             request.messages[0].model_text(),
             "open src/lib.rs with include_anchors=true before using edit_file.\n\nCall open on `src/lib.rs` with include_anchors=true before retrying edit_file."
         );
+    }
+
+    #[test]
+    fn reasoning_budget_sets_openai_reasoning_effort_for_supported_models() {
+        let mut request = CompletionRequest::new("gpt-5.5");
+        request.options.set("thinking_budget", 8_192_u32);
+
+        let body = build_body(&request, "gpt-5.5", false);
+
+        assert_eq!(body["reasoning_effort"], "high");
+    }
+
+    #[test]
+    fn max_reasoning_budget_sets_xhigh_effort_for_supported_models() {
+        let mut request = CompletionRequest::new("gpt-5.5");
+        request.options.set("thinking_budget", 32_768_u32);
+
+        let body = build_body(&request, "gpt-5.5", false);
+
+        assert_eq!(body["reasoning_effort"], "xhigh");
+    }
+
+    #[test]
+    fn reasoning_budget_is_omitted_for_non_reasoning_models() {
+        let mut request = CompletionRequest::new("gpt-4o");
+        request.options.set("thinking_budget", 8_192_u32);
+
+        let body = build_body(&request, "gpt-4o", false);
+
+        assert!(body["reasoning_effort"].is_null());
     }
 
     #[test]

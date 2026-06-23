@@ -807,14 +807,14 @@ mod tests {
     }
 
     #[test]
-    fn thinking_effort_loads_from_settings() {
+    fn xhigh_thinking_effort_loads_from_settings() {
         let _lock = ENV_LOCK.lock().expect("env lock should not poison");
         let tempdir = tempfile::tempdir().expect("tempdir should be created");
         let cwd = tempdir.path().join("repo");
         fs::create_dir_all(&cwd).expect("repo should be created");
         let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
 
-        fs::write(settings_path(), r#"{"model":{"thinkingEffort":"max"}}"#)
+        fs::write(settings_path(), r#"{"model":{"thinkingEffort":"xhigh"}}"#)
             .expect("settings should be written");
         let (settings, warnings) = load_trusted_settings_for_test(&cwd);
 

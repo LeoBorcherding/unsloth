@@ -10,6 +10,14 @@ mod stream;
 
 const OPENAI_API_BASE: &str = "https://api.openai.com/v1";
 
+pub(crate) fn supports_reasoning_effort(model: &str) -> bool {
+    let model = model.trim().to_ascii_lowercase();
+    model.starts_with("gpt-5")
+        || model.starts_with("o1")
+        || model.starts_with("o3")
+        || model.starts_with("o4")
+}
+
 pub struct OpenAi {
     auth: Auth,
     base_url: String,
@@ -134,12 +142,12 @@ impl Provider for OpenAi {
         }
     }
 
-    fn capabilities(&self, _model: &str) -> ProviderCapabilities {
+    fn capabilities(&self, model: &str) -> ProviderCapabilities {
         ProviderCapabilities {
             streaming: true,
             tool_use: true,
             vision: true,
-            thinking: self.reasoning_content_replay,
+            thinking: supports_reasoning_effort(model),
             system_prompt: true,
             caching: false,
         }
@@ -277,6 +285,18 @@ mod tests {
 
         assert_eq!(provider.base_url, OPENAI_API_BASE);
         assert!(!provider.reasoning_content_replay);
+    }
+
+    #[test]
+    fn openai_reasoning_models_report_thinking_capability() {
+        let provider = OpenAi::builder()
+            .api_key("test")
+            .build()
+            .expect("provider should build");
+
+        assert!(provider.capabilities("gpt-5.5").thinking);
+        assert!(provider.capabilities("o3-pro").thinking);
+        assert!(!provider.capabilities("gpt-4o").thinking);
     }
 
     #[test]

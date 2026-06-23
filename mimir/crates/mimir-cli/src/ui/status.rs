@@ -216,7 +216,7 @@ fn thinking_effort_color(effort: &str) -> ratatui::style::Color {
         "low" => ACCENT,
         "medium" => MAGENTA,
         "high" => PURPLE,
-        "max" => RED,
+        "xhigh" => RED,
         _ => MUTED_TEXT,
     }
 }
