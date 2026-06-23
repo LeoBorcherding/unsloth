@@ -126,7 +126,7 @@ async fn run() {
     println!("  2. Filesystem Tools");
     println!("  ───────────────────");
     {
-        // Create a file
+        // Write a file
         let tools = cersei::tools::filesystem();
         let write_tool = tools
             .iter()
@@ -135,13 +135,13 @@ async fn run() {
         let r = write_tool
             .execute(
                 serde_json::json!({
-                    "file_path": tmp.path().join("test.txt").display().to_string(),
+                    "path": tmp.path().join("test.txt").display().to_string(),
                     "content": "Hello, Phase 2!\nLine 2\nLine 3\n"
                 }),
                 &ctx,
             )
             .await;
-        check!("create_file creates file", !r.is_error);
+        check!("write_to_file creates file", !r.is_error);
 
         // Read it back
         let read_tool = tools

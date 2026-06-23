@@ -183,7 +183,7 @@ fn main() {
         }
 
         let sys_prompt = "You are a helpful coding assistant with many capabilities.";
-        let tool_defs = r#"[{"name":"open","description":"Open file viewports"},{"name":"create_file","description":"Create files"},{"name":"edit_file","description":"Edit existing files"},{"name":"replace_symbol","description":"Replace source symbols"},{"name":"bash","description":"Run commands"}]"#;
+        let tool_defs = r#"[{"name":"open","description":"Open file viewports"},{"name":"write_to_file","description":"Write complete files"},{"name":"edit_file","description":"Edit existing files"},{"name":"replace_symbol","description":"Replace source symbols"},{"name":"bash","description":"Run commands"}]"#;
 
         let analysis = analyze_context(Some(sys_prompt), Some(tool_defs), &messages);
 

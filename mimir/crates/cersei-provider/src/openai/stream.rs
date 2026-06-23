@@ -1,12 +1,12 @@
 //! OpenAI stream parsing helpers.
 
 use crate::tool_names::ProviderToolNameMapper;
-use cersei_types::{StopReason, StreamEvent, Usage};
+use cersei_types::{StopReason, StreamEvent, Usage, is_retryable_provider_status};
 use futures::StreamExt;
 use std::{collections::HashMap, time::Duration};
 use tokio::sync::mpsc;
 
-const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(180);
+const STREAM_IDLE_TIMEOUT: Duration = Duration::from_mins(3);
 
 #[derive(Default)]
 struct OpenAiStreamState {
@@ -61,6 +61,7 @@ pub(crate) fn spawn(client: reqwest::Client, req: reqwest::Request, tx: mpsc::Se
                     let _ = tx
                         .send(StreamEvent::Error {
                             message: format!("HTTP {status}: {body}"),
+                            retryable: is_retryable_provider_status(status),
                         })
                         .await;
                     return;
@@ -78,6 +79,7 @@ pub(crate) fn spawn(client: reqwest::Client, req: reqwest::Request, tx: mpsc::Se
                 let _ = tx
                     .send(StreamEvent::Error {
                         message: error.to_string(),
+                        retryable: true,
                     })
                     .await;
             }
@@ -109,6 +111,7 @@ async fn parse_response_with_idle_timeout(
                             "OpenAI-compatible stream timed out after {}s without provider data",
                             idle_timeout.as_secs()
                         ),
+                        retryable: true,
                     })
                     .await;
                 return;
@@ -141,6 +144,7 @@ async fn parse_response_with_idle_timeout(
                 let _ = tx
                     .send(StreamEvent::Error {
                         message: error.to_string(),
+                        retryable: true,
                     })
                     .await;
                 return;
@@ -462,7 +466,9 @@ mod tests {
         while let Some(event) = rx.recv().await {
             match event {
                 StreamEvent::TextDelta { text, .. } if text == "hi" => saw_text = true,
-                StreamEvent::Error { message } if message.contains("timed out") => {
+                StreamEvent::Error { message, retryable }
+                    if message.contains("timed out") && retryable =>
+                {
                     saw_timeout = true;
                 }
                 _ => {}

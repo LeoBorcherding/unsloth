@@ -1,7 +1,7 @@
 //! Gemini stream parsing helpers.
 
 use crate::tool_names::ProviderToolNameMapper;
-use cersei_types::{StopReason, StreamEvent, Usage};
+use cersei_types::{StopReason, StreamEvent, Usage, is_retryable_provider_status};
 use futures::StreamExt;
 use tokio::sync::mpsc;
 
@@ -15,6 +15,7 @@ pub(crate) fn spawn(client: reqwest::Client, req: reqwest::Request, tx: mpsc::Se
                     let _ = tx
                         .send(StreamEvent::Error {
                             message: format!("HTTP {status}: {body}"),
+                            retryable: is_retryable_provider_status(status),
                         })
                         .await;
                     return;
@@ -32,6 +33,7 @@ pub(crate) fn spawn(client: reqwest::Client, req: reqwest::Request, tx: mpsc::Se
                 let _ = tx
                     .send(StreamEvent::Error {
                         message: error.to_string(),
+                        retryable: true,
                     })
                     .await;
             }
@@ -67,6 +69,7 @@ async fn parse_response(response: reqwest::Response, tx: mpsc::Sender<StreamEven
                 let _ = tx
                     .send(StreamEvent::Error {
                         message: error.to_string(),
+                        retryable: true,
                     })
                     .await;
                 return;

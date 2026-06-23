@@ -215,8 +215,11 @@ impl CompletionStream {
     pub async fn collect(mut self) -> Result<CompletionResponse> {
         let mut acc = StreamAccumulator::new();
         while let Some(event) = self.rx.recv().await {
-            if let StreamEvent::Error { message } = &event {
-                return Err(CerseiError::Provider(message.clone()));
+            if let StreamEvent::Error { message, retryable } = &event {
+                return Err(CerseiError::ProviderStream {
+                    message: message.clone(),
+                    retryable: *retryable,
+                });
             }
             acc.process_event(event);
         }
@@ -226,5 +229,35 @@ impl CompletionStream {
     /// Access the underlying receiver for real-time event processing.
     pub fn into_receiver(self) -> mpsc::Receiver<StreamEvent> {
         self.rx
+    }
+}
+
+#[cfg(test)]
+mod completion_stream_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn collect_preserves_stream_error_retryability() {
+        let (tx, rx) = mpsc::channel(1);
+        tx.send(StreamEvent::Error {
+            message: "stream stalled".to_string(),
+            retryable: true,
+        })
+        .await
+        .expect("test stream receiver should be open");
+        drop(tx);
+
+        let error = CompletionStream::new(rx)
+            .collect()
+            .await
+            .expect_err("stream error should fail collection");
+
+        assert!(matches!(
+            error,
+            CerseiError::ProviderStream {
+                message,
+                retryable: true,
+            } if message == "stream stalled"
+        ));
     }
 }

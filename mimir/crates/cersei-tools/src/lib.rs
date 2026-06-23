@@ -1,4 +1,23 @@
 //! cersei-tools: Tool trait, built-in tool implementations, and permission system.
+#![warn(clippy::pedantic)]
+#![expect(
+    clippy::doc_markdown,
+    clippy::duration_suboptimal_units,
+    clippy::format_push_string,
+    clippy::manual_let_else,
+    clippy::map_unwrap_or,
+    clippy::missing_errors_doc,
+    clippy::must_use_candidate,
+    clippy::needless_pass_by_value,
+    clippy::non_std_lazy_statics,
+    clippy::redundant_closure_for_method_calls,
+    clippy::return_self_not_must_use,
+    clippy::single_match_else,
+    clippy::uninlined_format_args,
+    clippy::unnecessary_literal_bound,
+    clippy::wildcard_imports,
+    reason = "cersei-tools has existing internal tool modules not yet pedantic-clean"
+)]
 
 pub mod anchor_edit;
 pub mod ask_user;
@@ -936,7 +955,7 @@ pub mod tool_names {
     pub const OPEN_ENTIRE_FILE: &str = "open_entire_file";
     pub const SCROLL_DOWN: &str = "scroll_down";
     pub const SCROLL_UP: &str = "scroll_up";
-    pub const WRITE: &str = "create_file";
+    pub const WRITE: &str = "write_to_file";
     pub const EDIT_FILE: &str = "edit_file";
     pub const REPLACE_SYMBOL: &str = "replace_symbol";
     pub const GLOB: &str = "search_paths_by_glob";
@@ -1409,7 +1428,7 @@ pub fn coding() -> Vec<Box<dyn Tool>> {
 }
 
 /// File system tools: `open`, `open_entire_file`, `scroll_down`, `scroll_up`,
-/// `create_file`, `edit_file`, `replace_symbol`,
+/// `write_to_file`, `edit_file`, `replace_symbol`,
 /// `search_paths_by_glob`, `search_contents_by_grep`, `search_code`,
 /// `edit_notebook`.
 #[must_use]

@@ -853,6 +853,7 @@ pub enum StreamEvent {
     MessageStop,
     Error {
         message: String,
+        retryable: bool,
     },
     Ping,
 }
@@ -955,6 +956,9 @@ pub enum CerseiError {
     #[error("Provider error {status}: {message}")]
     ProviderStatus { status: u16, message: String },
 
+    #[error("Provider stream error: {message}")]
+    ProviderStream { message: String, retryable: bool },
+
     #[error("Authentication error: {0}")]
     Auth(String),
 
@@ -999,10 +1003,14 @@ pub enum CerseiError {
     Other(#[from] anyhow::Error),
 }
 
-// Includes 520 because OpenRouter and Cloudflare-style gateways use it for transient upstream failures.
-const RETRYABLE_PROVIDER_STATUSES: [u16; 7] = [429, 500, 502, 503, 504, 520, 529];
+/// Provider HTTP statuses that are safe to retry.
+///
+/// Includes 520 because some gateways use it for transient upstream failures.
+pub const RETRYABLE_PROVIDER_STATUSES: [u16; 7] = [429, 500, 502, 503, 504, 520, 529];
 
-fn is_retryable_provider_status(status: u16) -> bool {
+/// Returns whether a provider HTTP status is transient.
+#[must_use]
+pub fn is_retryable_provider_status(status: u16) -> bool {
     RETRYABLE_PROVIDER_STATUSES.contains(&status)
 }
 
@@ -1021,6 +1029,7 @@ impl CerseiError {
                 CerseiError::Provider(message) => {
                     provider_message_status(message).is_some_and(is_retryable_provider_status)
                 }
+                CerseiError::ProviderStream { retryable, .. } => *retryable,
                 _ => false,
             }
     }
@@ -1221,6 +1230,14 @@ mod tests {
                     .is_retryable(),
                 "HTTP {status} stream errors should be retryable"
             );
+            assert!(
+                CerseiError::ProviderStream {
+                    message: format!("HTTP {status}: provider returned error"),
+                    retryable: true,
+                }
+                .is_retryable(),
+                "explicit retryable stream error should be retryable"
+            );
         }
 
         assert!(CerseiError::RateLimit { retry_after: None }.is_retryable());
@@ -1237,6 +1254,13 @@ mod tests {
             .is_retryable()
         );
         assert!(!CerseiError::Provider("HTTP 401: missing auth".to_string()).is_retryable());
+        assert!(
+            !CerseiError::ProviderStream {
+                message: "HTTP 520: provider returned error".to_string(),
+                retryable: false,
+            }
+            .is_retryable()
+        );
         assert!(
             !CerseiError::ContextOverflow {
                 used: 200_000,

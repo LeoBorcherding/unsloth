@@ -40,7 +40,7 @@ pub const BUNDLED_SKILLS: &[BundledSkill] = &[
         prompt_template: "Save the following to memory: $ARGUMENTS",
         allowed_tools: Some(&[
             "open",
-            "create_file",
+            "write_to_file",
             "edit_file",
             "replace_symbol",
             "search_paths_by_glob",

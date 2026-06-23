@@ -230,14 +230,14 @@ impl ScriptedTurn {
         )
     }
 
-    /// Build a turn that emits a `create_file` tool call. Tests that exercise
-    /// plan-mode denial of `create_file` typically pair this with a
+    /// Build a turn that emits a `write_to_file` tool call. Tests that exercise
+    /// plan-mode denial of `write_to_file` typically pair this with a
     /// `ScriptedProvider::expect_denial(...)` assertion.
     #[must_use]
     pub fn write(path: impl Into<String>, content: impl Into<String>) -> ScriptedTurnBuilder {
         Self::tool_use(
             cersei_tools::tool_names::WRITE,
-            serde_json::json!({ "file_path": path.into(), "content": content.into() }),
+            serde_json::json!({ "path": path.into(), "content": content.into() }),
         )
     }
 

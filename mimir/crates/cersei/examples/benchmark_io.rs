@@ -5,7 +5,7 @@
 //!
 //! Tests:
 //! 1. open                     — open a file viewport
-//! 2. `create_file`              — write a temp file
+//! 2. `write_to_file`            — write a temp file
 //! 3. `replace_symbol`           — whole-symbol source replacement
 //! 4. `search_paths_by_glob`     — find *.rs files
 //! 5. `search_contents_by_grep`  — search for a pattern
@@ -143,14 +143,14 @@ async fn main() -> anyhow::Result<()> {
     r.print();
     results.push(r);
 
-    // ── 2. create_file ───────────────────────────────────────────────────
+    // ── 2. write_to_file ─────────────────────────────────────────────────
     let write_tool = find_tool(cersei::tools::tool_names::WRITE);
     let mut total = Duration::ZERO;
     let mut min = Duration::MAX;
     let mut max = Duration::ZERO;
     for i in 0..ITERATIONS {
         let input = serde_json::json!({
-            "file_path": tmp.path().join(format!("write_bench_{i}.txt")).display().to_string(),
+            "path": tmp.path().join(format!("write_bench_{i}.txt")).display().to_string(),
             "content": "Benchmark content line\n".repeat(50),
         });
         let start = Instant::now();
@@ -161,7 +161,7 @@ async fn main() -> anyhow::Result<()> {
         max = max.max(elapsed);
     }
     let r = BenchResult {
-        name: "create_file".into(),
+        name: "write_to_file".into(),
         total,
         min,
         max,
@@ -360,7 +360,7 @@ async fn main() -> anyhow::Result<()> {
             results[0].avg().saturating_sub(std_read).as_secs_f64() * 1000.0,
         );
         println!(
-            "  std::fs::write {:.3}ms  vs  Cersei create_file {:.3}ms  (overhead: {:.3}ms)",
+            "  std::fs::write {:.3}ms  vs  Cersei write_to_file {:.3}ms  (overhead: {:.3}ms)",
             std_write.as_secs_f64() * 1000.0,
             results[1].avg().as_secs_f64() * 1000.0,
             results[1].avg().saturating_sub(std_write).as_secs_f64() * 1000.0,

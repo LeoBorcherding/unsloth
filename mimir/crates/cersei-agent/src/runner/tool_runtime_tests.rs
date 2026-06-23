@@ -280,7 +280,7 @@ mod tests {
     }
 
     #[test]
-    fn tool_error_contract_and_policy_errors_do_not_get_retry_counters() {
+    fn non_edit_contract_and_policy_errors_do_not_get_retry_counters() {
         let agent = Agent::builder()
             .provider(NoopProvider)
             .auto_compact(false)
@@ -340,6 +340,90 @@ mod tests {
                 .as_deref()
                 .is_some_and(|guidance| guidance.contains("failed 1 time(s)"))
         );
+    }
+
+    #[test]
+    fn repeated_edit_file_contract_errors_get_targeted_recovery_guidance() {
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .auto_compact(false)
+            .build_sync()
+            .expect("agent should build");
+        let mut state = tool_state(&agent);
+        let input = json!({ "files": "src/lib.rs" });
+
+        let mut first = ToolResult::error("Invalid input: invalid type: string")
+            .with_retry_policy(ToolRetryPolicy::ContractRejected);
+        annotate_tool_error_counts(
+            &mut state,
+            cersei_tools::tool_names::EDIT_FILE,
+            &input,
+            &mut first,
+        );
+
+        let mut second = ToolResult::error("Invalid input: invalid type: string")
+            .with_retry_policy(ToolRetryPolicy::ContractRejected);
+        annotate_tool_error_counts(
+            &mut state,
+            cersei_tools::tool_names::EDIT_FILE,
+            &input,
+            &mut second,
+        );
+
+        let guidance = second
+            .model_guidance
+            .as_deref()
+            .expect("guidance should be present");
+        assert!(guidance.contains("rejected the call contract 2 time(s)"));
+        assert!(guidance.contains("Required JSON shape"));
+        assert!(guidance.contains(r#""files":[{"path":"src/lib.rs""#));
+    }
+
+    #[test]
+    fn repeated_edit_file_multiline_anchor_errors_recommend_rewrite_or_smaller_edits() {
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .auto_compact(false)
+            .build_sync()
+            .expect("agent should build");
+        let mut state = tool_state(&agent);
+        let input = json!({
+            "files": [{
+                "path": "src/lib.rs",
+                "edits": [{
+                    "edit_type": "replace",
+                    "anchor": "Beacon§old line\nextra",
+                    "end_anchor": "Beacon§old line",
+                    "text": "new line"
+                }]
+            }]
+        });
+
+        let mut first = ToolResult::error("anchor contains a newline")
+            .with_retry_policy(ToolRetryPolicy::ContractRejected);
+        annotate_tool_error_counts(
+            &mut state,
+            cersei_tools::tool_names::EDIT_FILE,
+            &input,
+            &mut first,
+        );
+
+        let mut second = ToolResult::error("anchor contains a newline")
+            .with_retry_policy(ToolRetryPolicy::ContractRejected);
+        annotate_tool_error_counts(
+            &mut state,
+            cersei_tools::tool_names::EDIT_FILE,
+            &input,
+            &mut second,
+        );
+
+        let guidance = second
+            .model_guidance
+            .as_deref()
+            .expect("guidance should be present");
+        assert!(guidance.contains("anchor/schema failure"));
+        assert!(guidance.contains("write_to_file"));
+        assert!(guidance.contains("smaller anchored edits"));
     }
 
     #[test]

@@ -55,6 +55,11 @@ struct RetryableStreamErrorProvider {
     calls: Arc<AtomicUsize>,
 }
 
+#[derive(Clone, Default)]
+struct ProgressThenRetryableStreamErrorProvider {
+    requests: Arc<Mutex<Vec<CompletionRequest>>>,
+}
+
 struct UnavailableReadTool;
 struct FastTool;
 struct SlowTool;
@@ -157,6 +162,15 @@ impl EscalateThenEndProvider {
 }
 
 impl RetryableStreamErrorProvider {
+    fn requests(&self) -> Vec<CompletionRequest> {
+        self.requests
+            .lock()
+            .expect("request capture mutex should not be poisoned")
+            .clone()
+    }
+}
+
+impl ProgressThenRetryableStreamErrorProvider {
     fn requests(&self) -> Vec<CompletionRequest> {
         self.requests
             .lock()
@@ -561,6 +575,36 @@ impl Provider for RetryableStreamErrorProvider {
     }
 }
 
+#[async_trait]
+impl Provider for ProgressThenRetryableStreamErrorProvider {
+    fn name(&self) -> &'static str {
+        "progress-then-retryable-stream-error"
+    }
+
+    fn context_window(&self, _: &str) -> u64 {
+        TEST_CONTEXT_WINDOW
+    }
+
+    fn capabilities(&self, _: &str) -> ProviderCapabilities {
+        ProviderCapabilities {
+            streaming: true,
+            tool_use: true,
+            ..Default::default()
+        }
+    }
+
+    async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream> {
+        self.requests
+            .lock()
+            .expect("request capture mutex should not be poisoned")
+            .push(request);
+        Ok(streaming_text_then_error_response(
+            "OpenAI-compatible stream timed out after 180s without provider data",
+            true,
+        ))
+    }
+}
+
 fn streaming_text_response(stop_reason: StopReason) -> CompletionStream {
     let (tx, rx) = mpsc::channel(16);
     tokio::spawn(async move {
@@ -607,6 +651,41 @@ fn streaming_error_response(message: &'static str) -> CompletionStream {
         let _ = tx
             .send(StreamEvent::Error {
                 message: message.to_string(),
+                retryable: true,
+            })
+            .await;
+    });
+    CompletionStream::new(rx)
+}
+
+fn streaming_text_then_error_response(message: &'static str, retryable: bool) -> CompletionStream {
+    let (tx, rx) = mpsc::channel(16);
+    tokio::spawn(async move {
+        let _ = tx
+            .send(StreamEvent::MessageStart {
+                id: "message-1".to_string(),
+                model: "capture".to_string(),
+            })
+            .await;
+        let _ = tx
+            .send(StreamEvent::ContentBlockStart {
+                index: 0,
+                block_type: "text".to_string(),
+                id: None,
+                name: None,
+                provider_data: serde_json::Value::Null,
+            })
+            .await;
+        let _ = tx
+            .send(StreamEvent::TextDelta {
+                index: 0,
+                text: "partial".to_string(),
+            })
+            .await;
+        let _ = tx
+            .send(StreamEvent::Error {
+                message: message.to_string(),
+                retryable,
             })
             .await;
     });
@@ -1392,7 +1471,7 @@ async fn over_window_after_preflight_compaction_aborts_before_provider_call() {
 }
 
 #[tokio::test]
-async fn retryable_stream_http_error_retries_model_turn() {
+async fn retryable_stream_error_before_model_progress_retries_model_turn() {
     let provider = RetryableStreamErrorProvider::default();
     let captured = provider.clone();
     let agent = Arc::new(
@@ -1425,6 +1504,47 @@ async fn retryable_stream_http_error_retries_model_turn() {
         !events
             .iter()
             .any(|event| { matches!(event, SessionEvent::Run(RunEvent::Error(_))) })
+    );
+}
+
+#[tokio::test]
+async fn retryable_stream_error_after_model_progress_does_not_replay() {
+    let provider = ProgressThenRetryableStreamErrorProvider::default();
+    let captured = provider.clone();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider)
+            .auto_compact(false)
+            .build()
+            .await
+            .expect("agent should build"),
+    );
+
+    let events = collect_stream_events(agent, "hello").await;
+
+    assert_eq!(captured.requests().len(), 1);
+    assert!(events.iter().any(|event| {
+        matches!(
+            event,
+            SessionEvent::Stream(crate::events::StreamEvent::TextDelta(text)) if text == "partial"
+        )
+    }));
+    assert!(events.iter().any(|event| {
+        matches!(
+            event,
+            SessionEvent::Run(RunEvent::Error(error))
+                if error.contains("OpenAI-compatible stream timed out")
+        )
+    }));
+    assert!(
+        !events.iter().any(|event| {
+            matches!(
+                event,
+                SessionEvent::Run(RunEvent::Status(status))
+                    if status.starts_with("Provider error. Retrying in ")
+            )
+        }),
+        "retrying after streamed progress can duplicate model output"
     );
 }
 
@@ -2168,6 +2288,6 @@ async fn closed_control_channel_cancels_stream_collection() {
     .await
     .expect("closed control channel should not hang");
 
-    assert!(matches!(result, Err(CerseiError::Cancelled)));
+    assert!(matches!(result, Err(error) if matches!(error.error, CerseiError::Cancelled)));
     assert!(run_cancel.is_cancelled());
 }

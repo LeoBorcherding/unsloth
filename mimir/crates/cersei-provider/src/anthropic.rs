@@ -174,7 +174,8 @@ impl Provider for Anthropic {
                         let body = response.text().await.unwrap_or_default();
                         let _ = tx
                             .send(StreamEvent::Error {
-                                message: format!("HTTP {}: {}", status, body),
+                                message: format!("HTTP {status}: {body}"),
+                                retryable: is_retryable_provider_status(status),
                             })
                             .await;
                         return;
@@ -203,6 +204,7 @@ impl Provider for Anthropic {
                                 let _ = tx
                                     .send(StreamEvent::Error {
                                         message: e.to_string(),
+                                        retryable: true,
                                     })
                                     .await;
                                 return;
@@ -214,6 +216,7 @@ impl Provider for Anthropic {
                     let _ = tx
                         .send(StreamEvent::Error {
                             message: e.to_string(),
+                            retryable: true,
                         })
                         .await;
                 }
@@ -411,6 +414,7 @@ fn parse_sse_event(raw: &str) -> Option<StreamEvent> {
                 .as_str()
                 .unwrap_or("Unknown error")
                 .to_string(),
+            retryable: false,
         }),
         _ => None,
     }

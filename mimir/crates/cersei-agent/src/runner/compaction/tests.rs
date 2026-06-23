@@ -580,13 +580,25 @@ async fn manual_compaction_no_safe_boundary_fails_without_mutation() {
 async fn preflight_compaction_emits_llm_summary_events() {
     let provider = CompactingProvider::summary(10_000);
     let captured = provider.clone();
+    let temp = tempfile::tempdir().expect("tempdir should be created");
     let agent = Agent::builder()
         .provider(provider)
         .model("custom/tiny-context")
         .compact_threshold(0.1)
+        .working_dir(temp.path())
         .with_messages(compactable_messages(20))
         .build_sync()
         .expect("agent should build");
+    let file = temp.path().join("src/lib.rs");
+    std::fs::create_dir_all(file.parent().expect("file should have parent"))
+        .expect("fixture directory should be created");
+    std::fs::write(&file, "fn main() {}\n").expect("fixture should be written");
+    let split = cersei_tools::line_anchors::split_file_text("fn main() {}\n");
+    let anchors_before = agent
+        .runtime
+        .tool_runtime
+        .reconcile_line_anchors(agent.session_id(), &file, &split.lines)
+        .expect("anchors should reconcile before compaction");
 
     let events = compact_events(&agent).await;
     let completed = completed_compaction(&events);
@@ -613,6 +625,18 @@ async fn preflight_compaction_emits_llm_summary_events() {
     );
     assert!(completed.tokens_after < completed.tokens_before);
     assert_eq!(agent.messages().len(), completed.messages_after);
+    assert!(
+        agent
+            .runtime
+            .tool_runtime
+            .has_line_anchor_state(agent.session_id(), &file)
+    );
+    let anchors_after = agent
+        .runtime
+        .tool_runtime
+        .reconcile_line_anchors(agent.session_id(), &file, &split.lines)
+        .expect("anchors should reconcile after compaction");
+    assert_eq!(anchors_after, anchors_before);
 }
 
 #[tokio::test]

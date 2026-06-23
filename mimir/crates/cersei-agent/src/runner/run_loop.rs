@@ -354,7 +354,9 @@ async fn stream_model_turn(
         {
             Ok(response) => return Ok(response),
             Err(error)
-                if error.is_retryable() && request::can_retry_provider(stream_retry_count) =>
+                if error.replay_safe
+                    && error.error.is_retryable()
+                    && request::can_retry_provider(stream_retry_count) =>
             {
                 stream_retry_count = stream_retry_count.saturating_add(1);
                 request::wait_before_provider_retry(
@@ -363,11 +365,11 @@ async fn stream_model_turn(
                     control_rx,
                     run_cancel,
                     stream_retry_count,
-                    &error,
+                    &error.error,
                 )
                 .await?;
             }
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.error),
         }
     }
 }

@@ -340,16 +340,16 @@ fn tool_contract_block(tools: &[ToolContract]) -> String {
          - Use the narrowest tool that matches the operation.\n\
          - Do not create new files outside the project directory unless the user request explicitly requires it.",
     );
-    let has_create = tools
+    let has_write = tools
         .iter()
         .any(|tool| tool.name == cersei_tools::tool_names::WRITE);
     let has_edit = tools.iter().any(|tool| {
         tool.name == cersei_tools::tool_names::EDIT_FILE
             || tool.name == cersei_tools::tool_names::REPLACE_SYMBOL
     });
-    if has_create && has_edit {
+    if has_write && has_edit {
         text.push_str(
-            "\n- create_file is only for new files; use edit_file for anchored edits or replace_symbol for whole-symbol replacements in existing files.",
+            "\n- Use write_to_file for full-file creation or overwrite, edit_file for anchored targeted edits, and replace_symbol for whole-symbol replacements.",
         );
     }
     if tools

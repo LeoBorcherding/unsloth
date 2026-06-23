@@ -1,9 +1,9 @@
-//! File write tool.
+//! Full-file write tool.
 
 use crate::{
     FileChangeFile, FileChangeProfile, FileChangeStatus, PermissionLevel, PermissionPreview, Tool,
     ToolCategory, ToolContext, ToolDisplayKind, ToolDisplayLabels, ToolPresentation,
-    ToolPreviewPolicy, ToolResult, tool_primitives::fs as pfs,
+    ToolPreviewPolicy, ToolResult, ToolRetryPolicy, line_anchors, tool_primitives::fs as pfs,
 };
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -39,7 +39,7 @@ impl Tool for FileWriteTool {
     }
 
     fn description(&self) -> &'static str {
-        "Create a new file with exact content. Fails if the file already exists; use edit_file or replace_symbol for existing files."
+        "Write the complete final content for a file, creating it when missing or overwriting it when present."
     }
     fn permission_level(&self) -> PermissionLevel {
         PermissionLevel::Write
@@ -53,7 +53,7 @@ impl Tool for FileWriteTool {
         input: &Value,
         ctx: &ToolContext,
     ) -> Vec<crate::permissions::PermissionTarget> {
-        input.get("file_path").and_then(Value::as_str).map_or_else(
+        input.get("path").and_then(Value::as_str).map_or_else(
             || {
                 vec![crate::permissions::PermissionTarget::category(
                     ToolCategory::FileSystem,
@@ -70,24 +70,28 @@ impl Tool for FileWriteTool {
     }
 
     fn permission_preview(&self, input: &Value, ctx: &ToolContext) -> Option<PermissionPreview> {
-        let file_path = input.get("file_path")?.as_str()?;
-        let content = input.get("content")?.as_str()?;
-        let path = crate::permissions::resolve_path(file_path, &ctx.working_dir);
+        let requested_path = input.get("path")?.as_str()?;
+        let content = line_anchors::strip_anchor_prefixes(input.get("content")?.as_str()?);
+        let path = crate::permissions::resolve_path(requested_path, &ctx.working_dir);
 
         let (status, before) = match std::fs::read_to_string(&path) {
             Ok(before) => (FileChangeStatus::Updated, before),
             Err(_) if path.exists() => {
-                return proposed_content_preview(file_path, FileChangeStatus::Updated, content);
+                return proposed_content_preview(
+                    requested_path,
+                    FileChangeStatus::Updated,
+                    &content,
+                );
             }
             Err(_) => (FileChangeStatus::Created, String::new()),
         };
 
         Some(PermissionPreview::FileChange(FileChangeProfile::single(
             FileChangeFile::from_text_diff(
-                file_path,
+                requested_path,
                 status,
                 &before,
-                content,
+                &content,
                 None,
                 FILE_CHANGE_CONTEXT_LINES,
             ),
@@ -97,30 +101,29 @@ impl Tool for FileWriteTool {
     fn input_schema(&self) -> Value {
         serde_json::json!({
             "type": "object",
+            "additionalProperties": false,
             "properties": {
-                "file_path": { "type": "string", "description": crate::path_guidance::FILE_PATH_DESCRIPTION },
-                "content": { "type": "string", "description": "Complete content for the new file" }
+                "path": { "type": "string", "description": crate::path_guidance::FILE_PATH_DESCRIPTION },
+                "content": { "type": "string", "description": "Complete final content for the file. Anchor prefixes are stripped defensively; otherwise content is written exactly." }
             },
-            "required": ["file_path", "content"]
+            "required": ["path", "content"]
         })
     }
 
     fn contract(&self) -> crate::ToolContract {
         crate::explicit_contract(
             self,
-            "Create a new file with complete content.",
-            "Use create_file only when the target file does not exist and you can provide the full final content. Do not use it to overwrite existing files; use edit_file for anchored edits or replace_symbol for whole-symbol replacements instead.",
-            &[
-                r##"{"file_path":"docs/notes.md","content":"# Notes\n\nImplementation details.\n"}"##,
-            ],
-            "If the file already exists, switch to edit_file for anchored edits or replace_symbol for whole-symbol replacements. If path validation fails, retry with a workspace-relative path.",
+            "Create or completely overwrite a file with final content.",
+            "Use write_to_file when you can provide the full final content for a file. It creates missing parent directories, creates the file when missing, and overwrites an existing regular file. Do not use anchors for addressing with write_to_file; provide raw final content. Use edit_file for anchored targeted edits and replace_symbol for whole-symbol source replacements.",
+            &[r##"{"path":"docs/notes.md","content":"# Notes\n\nImplementation details.\n"}"##],
+            "If the target is a directory, choose a file path. If path validation fails, retry with a workspace-relative path. Use edit_file later only with anchors from the latest anchored read of the relevant lines.",
         )
     }
 
     async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
         #[derive(Deserialize)]
         struct Input {
-            file_path: String,
+            path: String,
             content: String,
         }
 
@@ -129,25 +132,38 @@ impl Tool for FileWriteTool {
             Err(e) => return ToolResult::error(format!("Invalid input: {e}")),
         };
 
-        let path = crate::permissions::resolve_path(&input.file_path, &ctx.working_dir);
-        if path.exists() {
+        let path = crate::permissions::resolve_path(&input.path, &ctx.working_dir);
+        if path.is_dir() {
             return ToolResult::error(format!(
-                "create_file refuses to overwrite existing files: {}\nUse edit_file or replace_symbol for existing files.",
-                path.display()
-            ));
+                "write_to_file writes regular files only; directory paths are not valid.\nRequested path: {}\nResolved path: {}\nWorking directory: {}",
+                input.path,
+                path.display(),
+                ctx.working_dir.display()
+            ))
+            .with_retry_policy(ToolRetryPolicy::ContractRejected)
+            .with_presentation(self.presentation());
         }
-        match pfs::write_file(&path, &input.content).await {
+        let existed = path.exists();
+        let content = line_anchors::strip_anchor_prefixes(&input.content);
+        match pfs::write_file(&path, &content).await {
             Ok(()) => {
-                ToolResult::success(format!("File created successfully at: {}", path.display()))
+                let split = line_anchors::split_file_text(&content);
+                let _ =
+                    ctx.tool_runtime
+                        .reconcile_line_anchors(&ctx.session_id, &path, &split.lines);
+                let action = if existed { "overwritten" } else { "created" };
+                ToolResult::success(format!("File {action} successfully at: {}", path.display()))
+                    .with_presentation(self.presentation())
             }
             Err(e) => ToolResult::error(crate::path_guidance::path_io_error(
                 "Failed to write file",
                 &e,
-                "file_path",
-                &input.file_path,
+                "path",
+                &input.path,
                 &path,
                 &ctx.working_dir,
-            )),
+            ))
+            .with_presentation(self.presentation()),
         }
     }
 }
@@ -199,9 +215,9 @@ mod tests {
     #[test]
     fn schema_prefers_workspace_relative_paths() {
         let schema = FileWriteTool.input_schema();
-        let description = schema["properties"]["file_path"]["description"]
+        let description = schema["properties"]["path"]["description"]
             .as_str()
-            .expect("file_path description should be a string");
+            .expect("path description should be a string");
 
         assert!(description.contains("Workspace-relative file path preferred"));
         assert!(description.contains("Absolute paths are also accepted"));
@@ -209,7 +225,7 @@ mod tests {
     }
 
     #[test]
-    fn write_permission_preview_uses_current_file_diff() {
+    fn write_permission_preview_uses_updated_file_diff() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         let path = temp.path().join("sample.txt");
         std::fs::write(&path, "old\nsame\n").expect("fixture should be written");
@@ -218,7 +234,7 @@ mod tests {
         let preview = FileWriteTool
             .permission_preview(
                 &serde_json::json!({
-                    "file_path": "sample.txt",
+                    "path": "sample.txt",
                     "content": "new\nsame\n"
                 }),
                 &ctx,
@@ -234,5 +250,169 @@ mod tests {
         assert_eq!(file.status, FileChangeStatus::Updated);
         assert_eq!(file.additions, 1);
         assert_eq!(file.deletions, 1);
+    }
+
+    #[test]
+    fn write_permission_preview_uses_created_file_diff() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
+
+        let preview = FileWriteTool
+            .permission_preview(
+                &serde_json::json!({
+                    "path": "nested/sample.txt",
+                    "content": "new\nfile\n"
+                }),
+                &ctx,
+            )
+            .expect("write preview should be generated");
+
+        let crate::PermissionPreview::FileChange(profile) = preview;
+        let file = profile
+            .files
+            .first()
+            .expect("preview should include changed file");
+        assert_eq!(file.path, "nested/sample.txt");
+        assert_eq!(file.status, FileChangeStatus::Created);
+        assert_eq!(file.additions, 2);
+        assert_eq!(file.deletions, 0);
+    }
+
+    #[tokio::test]
+    async fn write_to_file_creates_missing_parents() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let path = temp.path().join("nested/sample.txt");
+        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
+
+        let result = FileWriteTool
+            .execute(
+                serde_json::json!({
+                    "path": "nested/sample.txt",
+                    "content": "created\n"
+                }),
+                &ctx,
+            )
+            .await;
+
+        assert!(!result.is_error, "{}", result.content);
+        assert_eq!(
+            tokio::fs::read_to_string(&path)
+                .await
+                .expect("file should be readable"),
+            "created\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn write_to_file_overwrites_existing_file() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let path = temp.path().join("sample.txt");
+        tokio::fs::write(&path, "old\n")
+            .await
+            .expect("fixture should be written");
+        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
+
+        let result = FileWriteTool
+            .execute(
+                serde_json::json!({
+                    "path": "sample.txt",
+                    "content": "new\n"
+                }),
+                &ctx,
+            )
+            .await;
+
+        assert!(!result.is_error, "{}", result.content);
+        assert_eq!(
+            tokio::fs::read_to_string(&path)
+                .await
+                .expect("file should be readable"),
+            "new\n"
+        );
+        assert!(result.content.contains("overwritten"));
+    }
+
+    #[tokio::test]
+    async fn write_to_file_rejects_directories() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        std::fs::create_dir(temp.path().join("src")).expect("fixture directory should be created");
+        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
+
+        let result = FileWriteTool
+            .execute(
+                serde_json::json!({
+                    "path": "src",
+                    "content": "not a file"
+                }),
+                &ctx,
+            )
+            .await;
+
+        assert!(result.is_error);
+        assert!(result.content.contains("directory paths are not valid"));
+        assert!(matches!(
+            result.retry_policy,
+            ToolRetryPolicy::ContractRejected
+        ));
+    }
+
+    #[tokio::test]
+    async fn write_to_file_strips_accidental_anchor_prefixes() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let path = temp.path().join("sample.txt");
+        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
+
+        let result = FileWriteTool
+            .execute(
+                serde_json::json!({
+                    "path": "sample.txt",
+                    "content": "Apple§first\n    Apple§literal\n"
+                }),
+                &ctx,
+            )
+            .await;
+
+        assert!(!result.is_error, "{}", result.content);
+        assert_eq!(
+            tokio::fs::read_to_string(&path)
+                .await
+                .expect("file should be readable"),
+            "first\n    Apple§literal\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn write_to_file_reconciles_runtime_anchors() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let path = temp.path().join("sample.txt");
+        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
+
+        let result = FileWriteTool
+            .execute(
+                serde_json::json!({
+                    "path": "sample.txt",
+                    "content": "fresh\n"
+                }),
+                &ctx,
+            )
+            .await;
+
+        assert!(!result.is_error, "{}", result.content);
+        assert!(
+            ctx.tool_runtime
+                .has_line_anchor_state(&ctx.session_id, &path)
+        );
+    }
+
+    #[test]
+    fn write_tool_is_registered_without_legacy_alias() {
+        let names = crate::filesystem()
+            .into_iter()
+            .map(|tool| tool.name().to_string())
+            .collect::<Vec<_>>();
+        let legacy_name = ["create", "file"].join("_");
+
+        assert!(names.iter().any(|name| name == crate::tool_names::WRITE));
+        assert!(!names.iter().any(|name| name == &legacy_name));
     }
 }

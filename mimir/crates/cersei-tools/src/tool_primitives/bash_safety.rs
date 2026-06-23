@@ -272,16 +272,8 @@ fn classify_command(name: &str, analysis: &mut BashAnalysis, args: &[String]) {
 
         // ── High risk: destructive ──
         "rm" => {
-            // Check for -rf or dangerous flags
-            if args
-                .iter()
-                .any(|a| a.contains("rf") || a == "/" || a == "/*")
-            {
-                raise(
-                    analysis,
-                    BashRiskLevel::Forbidden,
-                    "rm -rf or root deletion",
-                );
+            if args.iter().any(|arg| matches!(arg.as_str(), "/" | "/*")) {
+                raise(analysis, BashRiskLevel::Forbidden, "root deletion");
             } else {
                 raise(analysis, BashRiskLevel::High, "file deletion (rm)");
             }
@@ -776,6 +768,9 @@ mod tests {
     #[test]
     fn test_high_risk_commands() {
         let a = analyze_command("rm important_file.txt");
+        assert_eq!(a.risk, BashRiskLevel::High);
+
+        let a = analyze_command("rm -rf debug-output");
         assert_eq!(a.risk, BashRiskLevel::High);
 
         let a = analyze_command("chmod 777 /tmp/file");

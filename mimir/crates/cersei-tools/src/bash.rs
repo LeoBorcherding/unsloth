@@ -17,10 +17,19 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 const SENTINEL: &str = "__CERSEI_STATE_7f2a9b__";
 const ENV_SENTINEL: &str = "__CERSEI_ENV_7f2a9b__";
 const FILE_WRITE_DENIAL: &str =
-    "bash is not for file writes. Use create_file, edit_file, or replace_symbol.";
+    "bash is not for file writes. Use write_to_file, edit_file, or replace_symbol.";
 const FILE_DELETE_DENIAL: &str = concat!(
-    "bash only allows simple non-recursive relative file deletes. ",
-    "Use exact file paths, or leave optional cleanup in place and finish."
+    "bash only allows simple exact file deletes under the working directory or /tmp. ",
+    "Use exact file paths with no globs, or leave optional cleanup in place and finish."
+);
+const FILE_MOVE_DENIAL: &str = concat!(
+    "bash only allows simple exact file moves under the working directory or /tmp. ",
+    "Use mv SOURCE DEST with no globs, or use dedicated file tools instead."
+);
+const FILE_READ_GUIDANCE: &str = concat!(
+    "Prefer open or the dedicated file-read tools for source files and large file reads; ",
+    "they provide bounded output and anchors. Use cat/head/tail/sed only for short ",
+    "terminal-oriented checks."
 );
 
 /// Parse stdout to separate user output from sentinel-captured state.
@@ -163,19 +172,26 @@ impl Tool for BashTool {
             Ok(i) => i,
             Err(e) => return ToolResult::error(format!("Invalid input: {e}")),
         };
-        if let Some(denial) = dedicated_tool_denial(&input.command) {
-            return ToolResult::error(denial);
-        }
-
         let shell_state = ctx.tool_runtime.session_shell_state(&ctx.session_id);
         let (cwd, env_vars) = shell_state_snapshot(&shell_state, ctx);
+        if let Some(denial) = dedicated_tool_denial(&input.command, &cwd) {
+            return ToolResult::error(denial);
+        }
+        let model_guidance = bash_model_guidance(&input.command);
         let timeout_seconds = input.timeout_seconds.unwrap_or(120).min(600);
 
-        if input.background {
-            return start_background_command(&input.command, &cwd, &env_vars, ctx);
-        }
+        let result = if input.background {
+            start_background_command(&input.command, &cwd, &env_vars, ctx)
+        } else {
+            execute_foreground_command(&input, timeout_seconds, cwd, env_vars, &shell_state, ctx)
+                .await
+        };
 
-        execute_foreground_command(&input, timeout_seconds, cwd, env_vars, &shell_state, ctx).await
+        if let Some(guidance) = model_guidance {
+            result.with_model_guidance(guidance)
+        } else {
+            result
+        }
     }
 }
 
@@ -346,28 +362,22 @@ fn foreground_result(
     }
 }
 
-fn dedicated_tool_denial(command: &str) -> Option<String> {
+fn dedicated_tool_denial(command: &str, cwd: &Path) -> Option<String> {
     let trimmed = command.trim();
     if trimmed.is_empty() {
         return Some("bash requires a non-empty command".to_string());
     }
     let analysis = analyze_command(trimmed);
-    if !analysis.write_paths.is_empty() {
+    if !analysis.write_paths.is_empty() && !write_paths_are_allowed_file_mutations(&analysis, cwd) {
         if analysis.invocations.iter().any(removes_file) {
-            if !write_paths_are_simple_deletes(&analysis) {
-                return Some(FILE_DELETE_DENIAL.to_string());
-            }
-        } else {
-            return Some(FILE_WRITE_DENIAL.to_string());
+            return Some(FILE_DELETE_DENIAL.to_string());
+        } else if analysis.invocations.iter().any(moves_file) {
+            return Some(FILE_MOVE_DENIAL.to_string());
         }
+        return Some(FILE_WRITE_DENIAL.to_string());
     }
 
     for invocation in &analysis.invocations {
-        if reads_file(invocation) {
-            return Some(
-                "bash is not for reading files. Use open with an exact path instead.".to_string(),
-            );
-        }
         if should_use_discovery_tool(invocation) {
             return Some(
                 "bash is not for file or content discovery. Use the active code discovery tools instead."
@@ -380,6 +390,15 @@ fn dedicated_tool_denial(command: &str) -> Option<String> {
     }
 
     None
+}
+
+fn bash_model_guidance(command: &str) -> Option<&'static str> {
+    let analysis = analyze_command(command);
+    analysis
+        .invocations
+        .iter()
+        .any(reads_file)
+        .then_some(FILE_READ_GUIDANCE)
 }
 
 fn start_background_command(
@@ -467,25 +486,38 @@ fn removes_file(invocation: &BashCommandInvocation) -> bool {
     matches!(invocation.name.as_str(), "rm" | "rmdir")
 }
 
-fn write_paths_are_simple_deletes(analysis: &BashAnalysis) -> bool {
-    let targets = analysis
-        .invocations
-        .iter()
-        .filter(|invocation| removes_file(invocation))
-        .flat_map(delete_target_args)
-        .collect::<Vec<_>>();
+fn moves_file(invocation: &BashCommandInvocation) -> bool {
+    invocation.name == "mv"
+}
 
-    !targets.is_empty()
-        && analysis
-            .invocations
+fn write_paths_are_allowed_file_mutations(analysis: &BashAnalysis, cwd: &Path) -> bool {
+    let mut allowed_paths = Vec::new();
+    for invocation in &analysis.invocations {
+        if removes_file(invocation) {
+            if !delete_invocation_uses_simple_flags(invocation) {
+                return false;
+            }
+            allowed_paths.extend(delete_target_args(invocation));
+        } else if moves_file(invocation) {
+            if !move_invocation_uses_simple_flags(invocation) {
+                return false;
+            }
+            let targets = move_target_args(invocation).collect::<Vec<_>>();
+            if targets.len() != 2 {
+                return false;
+            }
+            allowed_paths.extend(targets);
+        }
+    }
+
+    !allowed_paths.is_empty()
+        && allowed_paths
             .iter()
-            .filter(|invocation| removes_file(invocation))
-            .all(delete_invocation_uses_simple_flags)
-        && targets.iter().all(|target| simple_delete_target(target))
+            .all(|target| simple_mutation_target(target, cwd))
         && analysis
             .write_paths
             .iter()
-            .all(|path| targets.iter().any(|target| target == path))
+            .all(|path| allowed_paths.iter().any(|target| target == path))
 }
 
 fn delete_target_args(invocation: &BashCommandInvocation) -> impl Iterator<Item = &str> {
@@ -497,16 +529,67 @@ fn delete_target_args(invocation: &BashCommandInvocation) -> impl Iterator<Item 
 }
 
 fn delete_invocation_uses_simple_flags(invocation: &BashCommandInvocation) -> bool {
+    invocation
+        .args
+        .iter()
+        .all(|arg| !arg.starts_with('-') || delete_flag_is_allowed(invocation.name.as_str(), arg))
+}
+
+fn delete_flag_is_allowed(command: &str, arg: &str) -> bool {
+    match command {
+        "rm" => {
+            matches!(arg, "--" | "-f" | "--force" | "-r" | "-R" | "--recursive")
+                || arg.strip_prefix('-').is_some_and(|flags| {
+                    !flags.is_empty() && flags.chars().all(|ch| matches!(ch, 'f' | 'r' | 'R'))
+                })
+        }
+        "rmdir" => arg == "--",
+        _ => false,
+    }
+}
+
+fn move_target_args(invocation: &BashCommandInvocation) -> impl Iterator<Item = &str> {
+    invocation
+        .args
+        .iter()
+        .map(String::as_str)
+        .filter(|arg| !arg.starts_with('-'))
+}
+
+fn move_invocation_uses_simple_flags(invocation: &BashCommandInvocation) -> bool {
     invocation.args.iter().all(|arg| {
-        !arg.starts_with('-') || invocation.name == "rm" && matches!(arg.as_str(), "-f" | "--force")
+        !arg.starts_with('-')
+            || matches!(
+                arg.as_str(),
+                "--" | "-f" | "--force" | "-n" | "--no-clobber" | "-T" | "--no-target-directory"
+            )
     })
 }
 
-fn simple_delete_target(path: &str) -> bool {
-    !path.is_empty()
-        && !path.starts_with('/')
-        && !path.contains("..")
-        && !path.contains(['*', '?', '[', ']'])
+fn simple_mutation_target(path: &str, cwd: &Path) -> bool {
+    let path = path.trim();
+    if path.is_empty()
+        || matches!(path, "/" | "/*" | "." | "./")
+        || path.starts_with('$')
+        || path.contains(['*', '?', '[', ']', '{', '}'])
+    {
+        return false;
+    }
+
+    let target = Path::new(path);
+    if target
+        .components()
+        .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
+        return false;
+    }
+
+    !target.is_absolute() || absolute_mutation_target_is_allowed(target, cwd)
+}
+
+fn absolute_mutation_target_is_allowed(target: &Path, cwd: &Path) -> bool {
+    let under_cwd = cwd != Path::new("/") && target.starts_with(cwd);
+    target != Path::new("/tmp") && target != cwd && (under_cwd || target.starts_with("/tmp"))
 }
 
 fn should_use_discovery_tool(invocation: &BashCommandInvocation) -> bool {
@@ -678,6 +761,7 @@ mod tests {
     async fn bash_denial_uses_parsed_command_analysis() {
         let ctx = test_ctx("bash-denial-test");
         let tool = BashTool;
+        let cwd = Path::new("/workspace");
 
         let write = tool
             .execute(
@@ -688,15 +772,28 @@ mod tests {
         assert!(write.is_error);
         assert!(write.content.contains("file writes"));
 
-        assert!(dedicated_tool_denial("rm debug.log").is_none());
-        assert!(dedicated_tool_denial("rm -f debug.log").is_none());
+        assert!(dedicated_tool_denial("rm debug.log", cwd).is_none());
+        assert!(dedicated_tool_denial("rm -f debug.log", cwd).is_none());
+        assert!(dedicated_tool_denial("rm -rf debug", cwd).is_none());
+        assert!(dedicated_tool_denial("rm -rf /tmp/cersei-debug", cwd).is_none());
+        assert!(dedicated_tool_denial("mv debug.log /tmp/debug.log", cwd).is_none());
+        assert!(dedicated_tool_denial("mv -f debug.log renamed.log", cwd).is_none());
+        assert!(dedicated_tool_denial("cat README.md", cwd).is_none());
         assert!(
-            dedicated_tool_denial("rm -rf debug")
-                .is_some_and(|denial| denial.contains("non-recursive"))
+            dedicated_tool_denial("rm -rf /", cwd)
+                .is_some_and(|denial| denial.contains("exact file deletes"))
         );
         assert!(
-            dedicated_tool_denial("rm debug.log > out.txt")
+            dedicated_tool_denial("rm debug.log > out.txt", cwd)
                 .is_some_and(|denial| denial.contains("exact file paths"))
+        );
+        assert!(
+            dedicated_tool_denial("mv a b c", cwd)
+                .is_some_and(|denial| denial.contains("exact file moves"))
+        );
+        assert!(
+            dedicated_tool_denial("mv a ../b", cwd)
+                .is_some_and(|denial| denial.contains("exact file moves"))
         );
 
         let discovery = tool
@@ -707,9 +804,21 @@ mod tests {
         assert!(!discovery.content.contains("search_paths_by_glob"));
 
         assert!(
-            dedicated_tool_denial(r#"ls -la /tmp/missing-file 2>&1 || echo "File not found""#)
-                .is_none()
+            dedicated_tool_denial(
+                r#"ls -la /tmp/missing-file 2>&1 || echo "File not found""#,
+                cwd
+            )
+            .is_none()
         );
+    }
+
+    #[test]
+    fn bash_cat_uses_guidance_instead_of_denial() {
+        let guidance =
+            bash_model_guidance("cat README.md").expect("cat should trigger read guidance");
+
+        assert!(guidance.contains("dedicated file-read tools"));
+        assert!(dedicated_tool_denial("cat README.md", Path::new("/workspace")).is_none());
     }
 
     #[tokio::test]

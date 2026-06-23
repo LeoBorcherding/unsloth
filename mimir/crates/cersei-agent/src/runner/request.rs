@@ -28,6 +28,12 @@ pub(super) struct CompletionRequestBundle {
     pub(super) message_count: usize,
 }
 
+#[derive(Debug)]
+pub(super) struct StreamCollectionError {
+    pub(super) error: CerseiError,
+    pub(super) replay_safe: bool,
+}
+
 #[cfg(test)]
 pub(super) fn build_completion_request(
     agent: &Agent,
@@ -148,7 +154,9 @@ pub(super) async fn collect_stream_response(
     event_tx: &mpsc::Sender<SessionEvent>,
     control_rx: &mut mpsc::Receiver<AgentControl>,
     run_cancel: &CancellationToken,
-) -> Result<CompletionResponse> {
+) -> std::result::Result<CompletionResponse, StreamCollectionError> {
+    let mut saw_model_progress = false;
+
     loop {
         tokio::select! {
             event = rx.recv() => {
@@ -156,6 +164,7 @@ pub(super) async fn collect_stream_response(
                     break;
                 };
 
+                saw_model_progress |= stream_event_has_model_progress(&event);
                 match &event {
                     StreamEvent::TextDelta { text, .. } => {
                         let event = SessionEvent::Stream(crate::events::StreamEvent::TextDelta(
@@ -171,8 +180,14 @@ pub(super) async fn collect_stream_response(
                         let _ = event_tx.send(event.clone()).await;
                         agent.emit(&event);
                     }
-                    StreamEvent::Error { message } => {
-                        return Err(CerseiError::Provider(message.clone()));
+                    StreamEvent::Error { message, retryable } => {
+                        return Err(StreamCollectionError {
+                            error: CerseiError::ProviderStream {
+                                message: message.clone(),
+                                retryable: *retryable,
+                            },
+                            replay_safe: *retryable && !saw_model_progress,
+                        });
                     }
                     StreamEvent::MessageStart { .. }
                     | StreamEvent::ContentBlockStart { .. }
@@ -186,19 +201,47 @@ pub(super) async fn collect_stream_response(
                 accumulator.process_event(event);
             }
             () = agent.runtime.cancel_token.cancelled() => {
-                return Err(CerseiError::Cancelled);
+                return Err(StreamCollectionError {
+                    error: CerseiError::Cancelled,
+                    replay_safe: false,
+                });
             }
             () = run_cancel.cancelled() => {
-                return Err(CerseiError::Cancelled);
+                return Err(StreamCollectionError {
+                    error: CerseiError::Cancelled,
+                    replay_safe: false,
+                });
             }
             _control = control_rx.recv() => {
                 run_cancel.cancel();
-                return Err(CerseiError::Cancelled);
+                return Err(StreamCollectionError {
+                    error: CerseiError::Cancelled,
+                    replay_safe: false,
+                });
             }
         }
     }
 
-    accumulator.into_response()
+    accumulator
+        .into_response()
+        .map_err(|error| StreamCollectionError {
+            error,
+            replay_safe: false,
+        })
+}
+
+fn stream_event_has_model_progress(event: &StreamEvent) -> bool {
+    match event {
+        StreamEvent::TextDelta { text, .. } => !text.is_empty(),
+        StreamEvent::InputJsonDelta { partial_json, .. } => !partial_json.is_empty(),
+        StreamEvent::ThinkingDelta { thinking, .. } => !thinking.is_empty(),
+        StreamEvent::ThinkingSignatureDelta { signature, .. } => !signature.is_empty(),
+        StreamEvent::ContentBlockStart { .. }
+        | StreamEvent::ContentBlockStop { .. }
+        | StreamEvent::MessageDelta { .. }
+        | StreamEvent::MessageStop => true,
+        StreamEvent::MessageStart { .. } | StreamEvent::Error { .. } | StreamEvent::Ping => false,
+    }
 }
 
 fn contract_options_for_turn(
