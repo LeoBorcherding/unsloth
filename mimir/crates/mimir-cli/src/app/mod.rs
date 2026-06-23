@@ -252,8 +252,8 @@ impl App {
                             self.state.view.dirty
                         };
                     }
-                    StreamingAction::Agent(event) => {
-                        self.handle_agent_event(event.map(|event| *event));
+                    StreamingAction::Agent { kind, event } => {
+                        self.handle_agent_event_for_stream(kind, event.map(|event| *event));
                         render_due = !self.state.view.is_streaming && self.state.view.dirty;
                     }
                 }
@@ -271,11 +271,15 @@ impl App {
         reason = "the TUI loop is awaited on the main task and owns non-Send Ratatui state"
     )]
     async fn next_streaming_action(&mut self) -> color_eyre::Result<StreamingAction> {
+        let stream_kind = self.session.active_stream_kind();
         tokio::select! {
             biased;
             event = self.events.next() => Ok(StreamingAction::Event(event?)),
             agent_event = self.session.next_event() => {
-                Ok(StreamingAction::Agent(agent_event.map(Box::new)))
+                Ok(StreamingAction::Agent {
+                    kind: stream_kind,
+                    event: agent_event.map(Box::new),
+                })
             },
         }
     }
@@ -411,5 +415,8 @@ impl Default for App {
 
 enum StreamingAction {
     Event(Event),
-    Agent(Option<Box<SessionEvent>>),
+    Agent {
+        kind: Option<crate::session::ActiveStreamKind>,
+        event: Option<Box<SessionEvent>>,
+    },
 }

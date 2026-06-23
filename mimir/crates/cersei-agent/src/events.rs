@@ -383,7 +383,7 @@ pub struct ContextCompactionStart {
     pub tokens_before: u64,
     pub messages_before: usize,
     pub context_window: u64,
-    pub target_tokens: u64,
+    pub target_tokens_after: u64,
 }
 
 /// Describes the final context compaction outcome.
@@ -397,7 +397,9 @@ pub struct ContextCompactionOutcome {
     pub messages_before: usize,
     pub messages_after: usize,
     pub context_window: u64,
-    pub target_tokens: u64,
+    pub target_tokens_after: u64,
+    pub retained_message_count: usize,
+    pub retained_token_estimate: u64,
     pub status: ContextCompactionStatus,
     pub reason: Option<ContextCompactionReason>,
     pub strategy: Option<ContextCompactionStrategy>,

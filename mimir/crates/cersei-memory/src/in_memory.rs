@@ -77,7 +77,6 @@ impl Memory for InMemory {
     ) -> Result<String> {
         let mut store = self.store.lock();
         let transcript = store.entry(session_id.to_string()).or_default();
-        transcript.validate_compaction_boundary(None, &compaction.first_kept_entry_id)?;
 
         let id = in_memory_entry_id(transcript.entries.len());
         transcript.entries.push(SessionEntry::new_compaction(
@@ -157,7 +156,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn append_compaction_rejects_first_kept_outside_active_projection() {
+    async fn append_compaction_projects_retained_context_and_summary() {
         let memory = InMemory::new();
         memory
             .store(
@@ -170,16 +169,12 @@ mod tests {
             .await
             .unwrap();
 
-        let transcript = memory.load_transcript("session-a").await.unwrap();
-        let old = transcript.entries[0].id().to_string();
-        let kept = transcript.entries[1].id().to_string();
-
         memory
             .append_compaction(
                 "session-a",
                 SessionCompaction {
                     summary: "first summary".to_string(),
-                    first_kept_entry_id: kept,
+                    retained_user_context: vec![Message::user("kept request")],
                     tokens_before: 50,
                     details: None,
                 },
@@ -187,19 +182,16 @@ mod tests {
             .await
             .unwrap();
 
-        let error = memory
-            .append_compaction(
-                "session-a",
-                SessionCompaction {
-                    summary: "second summary".to_string(),
-                    first_kept_entry_id: old,
-                    tokens_before: 80,
-                    details: None,
-                },
-            )
-            .await
-            .expect_err("firstKeptEntryId outside active projection should be rejected");
+        let projected = memory.load("session-a").await.unwrap();
+        let transcript = memory.load_transcript("session-a").await.unwrap();
 
-        assert!(error.to_string().contains("active projection"));
+        assert_eq!(
+            projected
+                .iter()
+                .map(Message::display_text)
+                .collect::<Vec<_>>(),
+            ["kept request", "first summary"]
+        );
+        assert_eq!(transcript.entries.len(), 3);
     }
 }

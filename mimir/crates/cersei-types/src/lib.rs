@@ -911,7 +911,6 @@ impl ContextCompactionStatus {
 pub enum ContextCompactionReason {
     StaticOverheadExceedsContextWindow,
     NoCompactableHistory,
-    NoSafeCompactionBoundary,
     NoReduction,
     StillOverTarget,
     SummaryFailed,
@@ -924,7 +923,6 @@ impl ContextCompactionReason {
         match self {
             Self::StaticOverheadExceedsContextWindow => "static_overhead_exceeds_context_window",
             Self::NoCompactableHistory => "no_compactable_history",
-            Self::NoSafeCompactionBoundary => "no_safe_compaction_boundary",
             Self::NoReduction => "no_reduction",
             Self::StillOverTarget => "still_over_target",
             Self::SummaryFailed => "summary_failed",
@@ -937,7 +935,6 @@ impl ContextCompactionReason {
 #[serde(rename_all = "snake_case")]
 pub enum ContextCompactionStrategy {
     LlmSummary,
-    SplitTurnLlmSummary,
 }
 
 impl ContextCompactionStrategy {
@@ -946,7 +943,6 @@ impl ContextCompactionStrategy {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::LlmSummary => "llm_summary",
-            Self::SplitTurnLlmSummary => "split_turn_llm_summary",
         }
     }
 }

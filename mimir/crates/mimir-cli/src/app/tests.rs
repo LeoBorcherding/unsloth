@@ -1,8 +1,9 @@
 use super::*;
 use crate::plan::PlanDocument;
+use crate::session::ActiveStreamKind;
 use crate::session::load_sessions;
 use crate::state::PlanActionChooser;
-use cersei::events::{PlanEvent, SessionEvent, ToolEvent};
+use cersei::events::{PlanEvent, RunEvent, SessionEvent, ToolEvent};
 use cersei::prelude::{ContentBlock, Message};
 use cersei::tools::permissions::{
     PathAccess, PermissionDecision, PermissionRequest, PermissionTarget,
@@ -10,7 +11,9 @@ use cersei::tools::permissions::{
 use cersei::tools::{
     PermissionLevel, ToolCategory, ToolDisplayKind, ToolOutputProfile, ToolPresentation,
 };
-use cersei::types::{PlanDeliveryStage, PlanProposal, PlanTab, ToolResultContent};
+use cersei::types::{
+    PlanDeliveryStage, PlanProposal, PlanTab, StopReason, ToolResultContent, Usage,
+};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
 use serde_json::json;
 use std::path::PathBuf;
@@ -92,6 +95,16 @@ fn in_progress_status(step: &str) -> cersei::tools::status_update::StatusItem {
 
 fn prompt_submission(text: &str) -> crate::state::SubmittedPrompt {
     crate::state::SubmittedPrompt::new(text.to_string(), Vec::new())
+}
+
+fn empty_agent_output() -> cersei::AgentOutput {
+    cersei::AgentOutput {
+        message: Message::assistant(""),
+        usage: Usage::default(),
+        stop_reason: StopReason::EndTurn,
+        turns: 0,
+        tool_calls: Vec::new(),
+    }
 }
 
 fn attach_noop_agent(app: &mut App) {
@@ -839,6 +852,133 @@ fn slash_plan_toggles_plan_mode() {
     assert_eq!(app.state.input_mode(), crate::state::InputMode::Plan);
     assert!(!app.state.plan.is_view_open());
     assert_eq!(app.state.view.status, "Plan Mode");
+}
+
+#[tokio::test]
+async fn submitted_compact_starts_compaction_without_user_turn() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_noop_agent(&mut app);
+
+    app.submit_prompt(prompt_submission("/compact"));
+
+    assert_eq!(
+        app.session.active_stream_kind(),
+        Some(ActiveStreamKind::ContextCompaction)
+    );
+    assert!(app.state.view.is_streaming);
+    assert!(app.state.view.compacting_context);
+    assert!(
+        !app.state
+            .transcript
+            .turns
+            .iter()
+            .any(|turn| turn.role == crate::state::TurnRole::User)
+    );
+}
+
+#[tokio::test]
+async fn inline_compact_starts_compaction_and_closes_overlay() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_noop_agent(&mut app);
+    let mut commands = crate::commands::CommandPalette::inline();
+    commands.filter.insert_str("compact");
+    app.state.view.overlay = Overlay::CommandMenu(Box::new(commands));
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert!(matches!(app.state.view.overlay, Overlay::None));
+    assert_eq!(
+        app.session.active_stream_kind(),
+        Some(ActiveStreamKind::ContextCompaction)
+    );
+    assert!(app.state.view.compacting_context);
+    assert!(app.state.transcript.turns.is_empty());
+}
+
+#[test]
+fn compact_without_agent_reports_no_attached_agent() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.submit_prompt(prompt_submission("/compact"));
+
+    assert!(!app.state.view.is_streaming);
+    assert_eq!(app.state.view.status, "No agent attached");
+    assert!(
+        app.state
+            .transcript
+            .turns
+            .iter()
+            .any(|turn| turn.role == crate::state::TurnRole::System)
+    );
+}
+
+#[test]
+fn plan_mode_compaction_completion_does_not_run_plan_completion_logic() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.set_input_mode(crate::state::InputMode::Plan);
+    app.state.plan.begin_planning();
+    app.state.begin_context_compaction();
+
+    app.handle_agent_event_for_stream(
+        Some(ActiveStreamKind::ContextCompaction),
+        Some(SessionEvent::Run(RunEvent::Complete(Box::new(
+            empty_agent_output(),
+        )))),
+    );
+
+    assert_eq!(app.state.input_mode(), crate::state::InputMode::Plan);
+    assert!(!app.state.view.is_streaming);
+    assert_eq!(app.state.view.status, "Ready");
+    assert_ne!(app.state.view.status, PLAN_FORMAT_STATUS);
+}
+
+#[test]
+fn plan_review_compaction_context_marks_highlighted_action_as_unaccepted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    app.state.set_input_mode(crate::state::InputMode::Plan);
+    app.handle_agent_event(Some(SessionEvent::Plan(PlanEvent::Submitted {
+        id: "plan-1".to_string(),
+        session_id: "session-a".to_string(),
+        plan: submitted_plan("Ship feature"),
+    })));
+    app.state.plan.focus_control_prompt();
+
+    let context = app
+        .compaction_plan_mode_context()
+        .expect("pending plan review should produce compaction context");
+
+    assert!(context.contains("[CURRENT_PLAN_MODE_STATE]"));
+    assert!(context.contains("submitted plan pending user review"));
+    assert!(context.contains("The user has not accepted this plan for implementation"));
+    assert!(context.contains("Highlighted action: Implement (UI selection only"));
+    assert!(context.contains("refinement prompt"));
+    assert!(context.contains("[CURRENT_SESSION_PLAN]"));
+    assert!(context.contains("# Requirements"));
+    assert!(!context.contains("user accepted the `Implement` plan action"));
+}
+
+#[test]
+fn idle_plan_document_does_not_add_compaction_plan_context() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    assert!(app.state.plan.set_document(PlanDocument::new(
+        "session-a".to_string(),
+        "session-a-old-plan".to_string(),
+        tmp.path().join(".mimir/plans/session-a-old-plan.md"),
+        None,
+        "# Requirements\nOld completed plan".to_string(),
+    )));
+
+    assert!(matches!(
+        app.state.plan.protocol_state(),
+        crate::state::PlanProtocolState::Idle
+    ));
+    assert!(app.compaction_plan_mode_context().is_none());
 }
 
 #[test]
@@ -1749,6 +1889,45 @@ async fn non_empty_plan_review_enter_submits_refinement_text() {
         }
         event => panic!("expected submit app event, got {event:?}"),
     }
+}
+
+#[tokio::test]
+async fn empty_plan_review_prompt_enter_activates_selected_action() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    app.state.set_input_mode(crate::state::InputMode::Plan);
+    app.handle_agent_event(Some(SessionEvent::Plan(PlanEvent::Submitted {
+        id: "plan-1".to_string(),
+        session_id: "session-a".to_string(),
+        plan: submitted_plan("Ship feature"),
+    })));
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    app.handle_key_events(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        app.state.plan.control_focus(),
+        crate::state::PlanControlFocus::Prompt
+    );
+    assert_eq!(app.state.prompt.text(), "");
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(app.state.input_mode(), crate::state::InputMode::Chat);
+    assert!(app.state.plan.review_is_pending());
+    assert!(
+        tmp.path()
+            .join(".mimir/plans/session-a-ship-feature.md")
+            .exists()
+    );
+    assert!(app.state.view.status.starts_with("Plan saved · "));
 }
 
 #[tokio::test]

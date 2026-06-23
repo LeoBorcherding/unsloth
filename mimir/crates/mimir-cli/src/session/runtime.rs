@@ -7,10 +7,17 @@ use cersei::tools::PlanFileArtifact;
 use cersei::{Agent, AgentStream, RunInput, SessionMode, ToolCallRecord};
 use color_eyre::eyre::{Result, eyre};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ActiveStreamKind {
+    AgentTurn,
+    ContextCompaction,
+}
+
 #[derive(Default)]
 pub struct CerseiSession {
     agent: Option<Arc<Agent>>,
     stream: Option<AgentStream>,
+    stream_kind: Option<ActiveStreamKind>,
     last_prompt: Option<String>,
     cancel_requested: bool,
 }
@@ -32,6 +39,7 @@ impl CerseiSession {
         self.cancel();
         self.clear_plan_artifact();
         self.stream = None;
+        self.stream_kind = None;
         self.agent = None;
         self.last_prompt = None;
     }
@@ -86,6 +94,10 @@ impl CerseiSession {
         self.stream.is_some()
     }
 
+    pub(crate) const fn active_stream_kind(&self) -> Option<ActiveStreamKind> {
+        self.stream_kind
+    }
+
     pub fn last_prompt(&self) -> Option<&str> {
         self.last_prompt.as_deref()
     }
@@ -106,6 +118,30 @@ impl CerseiSession {
 
         self.last_prompt = Some(input.visible_text().to_string());
         self.stream = Some(agent.run_stream(input));
+        self.stream_kind = Some(ActiveStreamKind::AgentTurn);
+        self.cancel_requested = false;
+        Ok(())
+    }
+
+    pub fn compact_context(&mut self) -> Result<()> {
+        self.compact_context_with_instructions(None)
+    }
+
+    pub fn compact_context_with_instructions(
+        &mut self,
+        custom_instructions: Option<String>,
+    ) -> Result<()> {
+        if self.stream.is_some() {
+            return Err(eyre!("an agent stream is already active"));
+        }
+
+        let agent = self
+            .agent
+            .as_ref()
+            .ok_or_else(|| eyre!("no Cersei agent is attached"))?;
+
+        self.stream = Some(agent.compact_stream_with_instructions(custom_instructions));
+        self.stream_kind = Some(ActiveStreamKind::ContextCompaction);
         self.cancel_requested = false;
         Ok(())
     }
@@ -144,6 +180,7 @@ impl CerseiSession {
             ))
         ) {
             self.stream = None;
+            self.stream_kind = None;
         }
 
         event
@@ -158,6 +195,7 @@ impl CerseiSession {
             stream.cancel();
         }
         self.stream = None;
+        self.stream_kind = None;
         self.cancel_requested = had_stream;
     }
 }
@@ -172,6 +210,7 @@ impl fmt::Debug for CerseiSession {
             .debug_struct("CerseiSession")
             .field("has_agent", &self.has_agent())
             .field("is_streaming", &self.is_streaming())
+            .field("stream_kind", &self.stream_kind)
             .field("last_prompt", &self.last_prompt)
             .field("cancel_requested", &self.cancel_requested)
             .finish()

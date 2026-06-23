@@ -16,7 +16,7 @@ use cersei_types::{
     CerseiError, Message, PlanDeliveryStage, PlanProposal, PlanTab, Role, StreamEvent,
 };
 
-use crate::events::{ContextEvent, PlanEvent, TurnEvent, UsageEvent};
+use crate::events::{ContextEvent, PlanEvent, ToolEvent, TurnEvent, UsageEvent};
 
 use super::*;
 
@@ -823,7 +823,7 @@ async fn accepted_plan_intent_is_request_local_system_text() {
         .expect("accepted plan intent should be system text");
     assert!(system.contains("base"));
     assert!(system.contains("The user accepted the saved plan"));
-    assert!(system.contains("# Plan\nShip the typed plan protocol"));
+    assert!(system.contains("[CURRENT_SESSION_PLAN]\n# Plan\nShip the typed plan protocol"));
     assert!(agent.messages().iter().all(|message| {
         !message
             .display_text()

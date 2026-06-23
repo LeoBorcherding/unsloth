@@ -324,10 +324,6 @@ impl JsonlMemory {
             })
             .or(state.leaf_id);
 
-        let loaded = self.load_tree(session_id).await?;
-        loaded
-            .validate_compaction_boundary(parent_id.as_deref(), &compaction.first_kept_entry_id)?;
-
         self.ensure_header(session_id, state.header_present).await?;
         let id = self
             .append_stored_compaction(session_id, compaction, parent_id)
@@ -891,7 +887,7 @@ mod tests {
             .append_message("source", Message::assistant("old answer"), None)
             .await
             .unwrap();
-        let kept = memory
+        memory
             .append_message("source", Message::user("kept request"), None)
             .await
             .unwrap();
@@ -900,7 +896,7 @@ mod tests {
                 "source",
                 SessionCompaction {
                     summary: "summary of old request".to_string(),
-                    first_kept_entry_id: kept.clone(),
+                    retained_user_context: vec![Message::user("kept request")],
                     tokens_before: 456,
                     details: Some(SessionCompactionDetails {
                         status: Some(cersei_types::ContextCompactionStatus::Succeeded),
@@ -924,13 +920,13 @@ mod tests {
             .unwrap();
 
         assert_eq!(messages.len(), 2);
-        assert_eq!(messages[0].display_text(), "summary of old request");
-        assert_eq!(messages[1].display_text(), "kept request");
+        assert_eq!(messages[0].display_text(), "kept request");
+        assert_eq!(messages[1].display_text(), "summary of old request");
         assert_eq!(transcript.entries.len(), 4);
         assert_eq!(transcript.entries[3].id(), compaction);
         assert_eq!(stored.matches("\"type\":\"message\"").count(), 3);
         assert_eq!(stored.matches("\"type\":\"compaction\"").count(), 1);
-        assert!(stored.contains(&format!("\"firstKeptEntryId\":\"{kept}\"")));
+        assert!(stored.contains("\"retainedUserContext\""));
     }
 
     #[tokio::test]
@@ -1182,7 +1178,7 @@ mod tests {
             .append_message("session-a", Message::assistant("old answer"), None)
             .await
             .unwrap();
-        let kept = memory
+        memory
             .append_message("session-a", Message::user("kept request"), None)
             .await
             .unwrap();
@@ -1191,7 +1187,7 @@ mod tests {
                 "session-a",
                 SessionCompaction {
                     summary: "summary of old request".to_string(),
-                    first_kept_entry_id: kept.clone(),
+                    retained_user_context: vec![Message::user("kept request")],
                     tokens_before: 123,
                     details: Some(SessionCompactionDetails {
                         strategy: Some(cersei_types::ContextCompactionStrategy::LlmSummary),
@@ -1208,8 +1204,8 @@ mod tests {
         let transcript = memory.load_transcript("session-a").await.unwrap();
 
         assert_eq!(messages.len(), 2);
-        assert_eq!(messages[0].display_text(), "summary of old request");
-        assert_eq!(messages[1].display_text(), "kept request");
+        assert_eq!(messages[0].display_text(), "kept request");
+        assert_eq!(messages[1].display_text(), "summary of old request");
         assert_eq!(transcript.entries.len(), 4);
         assert_eq!(transcript.entries[3].id(), compaction);
         let persisted = transcript.entries[3]
@@ -1226,7 +1222,8 @@ mod tests {
             .unwrap();
         assert_eq!(stored.matches("\"type\":\"message\"").count(), 3);
         assert_eq!(stored.matches("\"type\":\"compaction\"").count(), 1);
-        assert!(stored.contains(&format!("\"firstKeptEntryId\":\"{kept}\"")));
+        assert!(stored.contains("\"retainedUserContext\""));
+        assert!(stored.contains("kept request"));
         assert!(stored.contains("\"fileLedger\":\"- Read: crates/lib.rs:1-5\""));
     }
 
@@ -1239,7 +1236,7 @@ mod tests {
             .append_message("session-a", Message::user("old request"), None)
             .await
             .unwrap();
-        let kept = memory
+        memory
             .append_message("session-a", Message::assistant("kept answer"), None)
             .await
             .unwrap();
@@ -1248,7 +1245,7 @@ mod tests {
                 "session-a",
                 SessionCompaction {
                     summary: "summary".to_string(),
-                    first_kept_entry_id: kept,
+                    retained_user_context: Vec::new(),
                     tokens_before: 50,
                     details: None,
                 },
@@ -1277,12 +1274,12 @@ mod tests {
                 .iter()
                 .map(Message::display_text)
                 .collect::<Vec<_>>(),
-            ["summary", "kept answer", "next request"]
+            ["summary", "next request"]
         );
     }
 
     #[tokio::test]
-    async fn repeated_compaction_keeps_projected_suffix_without_previous_summary() {
+    async fn repeated_compaction_replaces_previous_checkpoint_projection() {
         let temp = tempfile::tempdir().unwrap();
         let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
 
@@ -1290,7 +1287,7 @@ mod tests {
             .append_message("session-a", Message::user("old request"), None)
             .await
             .unwrap();
-        let kept = memory
+        memory
             .append_message("session-a", Message::assistant("kept answer"), None)
             .await
             .unwrap();
@@ -1299,7 +1296,7 @@ mod tests {
                 "session-a",
                 SessionCompaction {
                     summary: "first summary".to_string(),
-                    first_kept_entry_id: kept.clone(),
+                    retained_user_context: vec![Message::user("old request")],
                     tokens_before: 50,
                     details: None,
                 },
@@ -1316,7 +1313,7 @@ mod tests {
                 "session-a",
                 SessionCompaction {
                     summary: "second summary".to_string(),
-                    first_kept_entry_id: kept,
+                    retained_user_context: vec![Message::user("next request")],
                     tokens_before: 80,
                     details: None,
                 },
@@ -1332,7 +1329,7 @@ mod tests {
                 .iter()
                 .map(Message::display_text)
                 .collect::<Vec<_>>(),
-            ["second summary", "kept answer", "next request"]
+            ["next request", "second summary"]
         );
     }
 
@@ -1345,7 +1342,7 @@ mod tests {
             .append_message("session-a", Message::user("old request"), None)
             .await
             .unwrap();
-        let kept = memory
+        memory
             .append_message("session-a", Message::assistant("kept answer"), None)
             .await
             .unwrap();
@@ -1358,7 +1355,7 @@ mod tests {
                 "session-a",
                 SessionCompaction {
                     summary: "summary".to_string(),
-                    first_kept_entry_id: kept,
+                    retained_user_context: vec![Message::user("later kept")],
                     tokens_before: 50,
                     details: None,
                 },
@@ -1383,7 +1380,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn malformed_first_kept_entry_returns_error() {
+    async fn non_user_retained_context_returns_error() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("session-a.jsonl");
         let content = [
@@ -1407,7 +1404,7 @@ mod tests {
                 "parentId": "root",
                 "timestamp": "2026-06-02T08:23:50.000Z",
                 "summary": "summary",
-                "firstKeptEntryId": "missing",
+                "retainedUserContext": [Message::assistant("not user context")],
                 "tokensBefore": 10
             }),
         ]
@@ -1423,9 +1420,9 @@ mod tests {
         let error = memory
             .load("session-a")
             .await
-            .expect_err("malformed compaction boundary should be rejected");
+            .expect_err("non-user retained context should be rejected");
 
-        assert!(error.to_string().contains("firstKeptEntryId"));
+        assert!(error.to_string().contains("non-user retained context"));
     }
 
     #[tokio::test]
@@ -1604,11 +1601,11 @@ mod tests {
                     "parentId": "root",
                     "timestamp": "2026-06-02T08:23:50.000Z",
                     "summary": "summary",
-                    "firstKeptEntryId": "missing",
+                    "retainedUserContext": [Message::assistant("not user context")],
                     "tokensBefore": 10
                 }),
             ]),
-            "firstKeptEntryId",
+            "non-user retained context",
         )
         .await;
     }
@@ -1632,7 +1629,7 @@ mod tests {
                 "parentId": "root",
                 "timestamp": "2026-06-02T08:23:50.000Z",
                 "summary": "summary",
-                "firstKeptEntryId": "missing",
+                "retainedUserContext": [Message::assistant("not user context")],
                 "tokensBefore": 10
             }),
         ]);
@@ -1644,97 +1641,9 @@ mod tests {
             .await
             .expect_err("branching should reject malformed source JSONL");
 
-        assert!(error.to_string().contains("firstKeptEntryId"));
+        assert!(error.to_string().contains("non-user retained context"));
         assert_eq!(tokio::fs::read_to_string(path).await.unwrap(), raw);
         assert!(!temp.path().join("target.jsonl").exists());
-    }
-
-    #[tokio::test]
-    async fn append_compaction_rejects_first_kept_outside_active_branch() {
-        let temp = tempfile::tempdir().unwrap();
-        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
-
-        let root = memory
-            .append_message("session-a", Message::user("root"), None)
-            .await
-            .unwrap();
-        let old_leaf = memory
-            .append_message("session-a", Message::assistant("old"), Some(&root))
-            .await
-            .unwrap();
-        let new_leaf = memory
-            .append_message("session-a", Message::assistant("new"), Some(&root))
-            .await
-            .unwrap();
-        memory
-            .set_active_leaf("session-a", Some(&new_leaf))
-            .await
-            .unwrap();
-
-        let error = memory
-            .append_compaction(
-                "session-a",
-                SessionCompaction {
-                    summary: "summary".to_string(),
-                    first_kept_entry_id: old_leaf,
-                    tokens_before: 10,
-                    details: None,
-                },
-                None,
-            )
-            .await
-            .expect_err("firstKeptEntryId outside active branch should be rejected");
-
-        assert!(error.to_string().contains("firstKeptEntryId"));
-    }
-
-    #[tokio::test]
-    async fn append_compaction_rejects_first_kept_outside_active_projection() {
-        let temp = tempfile::tempdir().unwrap();
-        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
-
-        let old = memory
-            .append_message("session-a", Message::user("old request"), None)
-            .await
-            .unwrap();
-        let kept = memory
-            .append_message("session-a", Message::assistant("kept answer"), None)
-            .await
-            .unwrap();
-        memory
-            .append_compaction(
-                "session-a",
-                SessionCompaction {
-                    summary: "first summary".to_string(),
-                    first_kept_entry_id: kept,
-                    tokens_before: 50,
-                    details: None,
-                },
-                None,
-            )
-            .await
-            .unwrap();
-
-        let error = memory
-            .append_compaction(
-                "session-a",
-                SessionCompaction {
-                    summary: "second summary".to_string(),
-                    first_kept_entry_id: old,
-                    tokens_before: 80,
-                    details: None,
-                },
-                None,
-            )
-            .await
-            .expect_err("firstKeptEntryId outside active projection should be rejected");
-
-        assert!(error.to_string().contains("active projection"));
-
-        let stored = tokio::fs::read_to_string(temp.path().join("session-a.jsonl"))
-            .await
-            .unwrap();
-        assert_eq!(stored.matches("\"type\":\"compaction\"").count(), 1);
     }
 
     #[tokio::test]
@@ -1805,7 +1714,7 @@ mod tests {
                 "parentId": "kept",
                 "timestamp": "2026-06-02T08:23:52.000Z",
                 "summary": "summary title",
-                "firstKeptEntryId": "kept",
+                "retainedUserContext": [],
                 "tokensBefore": 100
             }),
         ]
@@ -1821,7 +1730,7 @@ mod tests {
         let sessions = memory.sessions().await.unwrap();
 
         assert_eq!(sessions.len(), 1);
-        assert_eq!(sessions[0].message_count, 2);
+        assert_eq!(sessions[0].message_count, 1);
         assert_eq!(sessions[0].title, "summary title");
         assert_eq!(
             sessions[0]

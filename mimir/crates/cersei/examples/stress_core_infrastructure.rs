@@ -286,7 +286,9 @@ fn main() {
         );
         check!(
             "Compact prompt includes instructions",
-            prompt.contains("Summarize")
+            prompt.contains("History processor:")
+                && prompt.contains("## Current objective")
+                && prompt.contains("## Next action")
         );
 
         println!();

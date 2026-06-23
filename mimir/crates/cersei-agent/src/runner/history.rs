@@ -10,19 +10,37 @@ pub(super) async fn load_session_history(
     agent: &Agent,
     event_tx: &mpsc::Sender<SessionEvent>,
 ) -> Result<()> {
-    if !agent.conversation.messages.lock().is_empty() {
+    let Some((session_id, count)) = load_persisted_session_history(agent).await? else {
         return Ok(());
+    };
+    let event = SessionEvent::Lifecycle(LifecycleEvent::Loaded {
+        session_id,
+        message_count: count,
+    });
+    let _ = event_tx.send(event.clone()).await;
+    agent.emit(&event);
+    Ok(())
+}
+
+pub(super) async fn load_session_history_silent(agent: &Agent) -> Result<()> {
+    load_persisted_session_history(agent).await?;
+    Ok(())
+}
+
+async fn load_persisted_session_history(agent: &Agent) -> Result<Option<(String, usize)>> {
+    if !agent.conversation.messages.lock().is_empty() {
+        return Ok(None);
     }
 
     let (Some(memory), Some(session_id)) =
         (&agent.integrations.memory, &agent.conversation.session_id)
     else {
-        return Ok(());
+        return Ok(None);
     };
 
     let history = memory.load(session_id).await?;
     if history.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
 
     let count = history.len();
@@ -30,13 +48,7 @@ pub(super) async fn load_session_history(
     *agent.conversation.cumulative_usage.lock() =
         crate::conversation::persisted_usage_from_messages(&history);
     agent.conversation.messages.lock().extend(history);
-    let event = SessionEvent::Lifecycle(LifecycleEvent::Loaded {
-        session_id: session_id.clone(),
-        message_count: count,
-    });
-    let _ = event_tx.send(event.clone()).await;
-    agent.emit(&event);
-    Ok(())
+    Ok(Some((session_id.clone(), count)))
 }
 
 pub(super) async fn persist_session_history(

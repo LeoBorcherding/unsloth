@@ -236,6 +236,7 @@ fn plan_review_prompt_action(key_event: KeyEvent, prompt_empty: bool) -> UiActio
     let action = match key_event.code {
         KeyCode::Esc => Some(PlanReviewInputAction::FocusPrompt),
         KeyCode::Up | KeyCode::BackTab if prompt_empty => Some(PlanReviewInputAction::FocusActions),
+        KeyCode::Enter if prompt_empty => Some(PlanReviewInputAction::Activate),
         _ => None,
     };
     if let Some(action) = action {

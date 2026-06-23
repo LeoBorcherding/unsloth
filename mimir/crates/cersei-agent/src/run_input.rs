@@ -67,12 +67,14 @@ pub enum PlanRunIntent {
 const IMPLEMENT_ACCEPTED_PLAN_USER_TURN: &str = "Implement the suggested plan";
 const CURRENT_SESSION_ACCEPTED_PLAN_PREFIX: &str =
     "[system] The user accepted the saved plan. Implement it now.";
+const CURRENT_SESSION_PLAN_HEADER: &str = "[CURRENT_SESSION_PLAN]";
 const FRESH_SESSION_ACCEPTED_PLAN_PREFIX: &str = concat!(
     "A previous agent produced the plan below to accomplish the user's task. ",
     "Implement the plan in a fresh context. Treat the plan as the source of ",
     "user intent, re-read files as needed, and carry the work through ",
     "implementation and verification."
 );
+const FRESH_SESSION_PLAN_HEADER: &str = "[FRESH_SESSION_PLAN]";
 const PLAN_REFINEMENT_PREFIX: &str = concat!(
     "[system] The visible user turn is feedback on the current saved plan. ",
     "Revise the plan in place: preserve valid decisions, apply the feedback, ",
@@ -319,11 +321,17 @@ impl PlanRunIntent {
                 plan_markdown,
                 context,
             } => {
-                let prefix = match context {
-                    AcceptedPlanContext::CurrentSession => CURRENT_SESSION_ACCEPTED_PLAN_PREFIX,
-                    AcceptedPlanContext::FreshSession => FRESH_SESSION_ACCEPTED_PLAN_PREFIX,
+                let (prefix, header) = match context {
+                    AcceptedPlanContext::CurrentSession => (
+                        CURRENT_SESSION_ACCEPTED_PLAN_PREFIX,
+                        CURRENT_SESSION_PLAN_HEADER,
+                    ),
+                    AcceptedPlanContext::FreshSession => (
+                        FRESH_SESSION_ACCEPTED_PLAN_PREFIX,
+                        FRESH_SESSION_PLAN_HEADER,
+                    ),
                 };
-                format!("{prefix}\n\nAccepted plan:\n{plan_markdown}")
+                format!("{prefix}\n\n{header}\n{plan_markdown}")
             }
         }
     }
@@ -356,7 +364,16 @@ mod tests {
         let guidance = intent.system_guidance();
 
         assert!(guidance.contains("Implement the plan in a fresh context"));
-        assert!(guidance.contains("Accepted plan:\nPlan body"));
+        assert!(guidance.contains("[FRESH_SESSION_PLAN]\nPlan body"));
+    }
+
+    #[test]
+    fn accepted_plan_intent_renders_current_session_guidance() {
+        let intent = PlanRunIntent::accepted("Plan body", AcceptedPlanContext::CurrentSession);
+        let guidance = intent.system_guidance();
+
+        assert!(guidance.contains("The user accepted the saved plan"));
+        assert!(guidance.contains("[CURRENT_SESSION_PLAN]\nPlan body"));
     }
 
     #[test]

@@ -239,6 +239,41 @@ impl Agent {
         AgentStream::new(event_rx, control_tx)
     }
 
+    /// Compact the current context without starting a model turn.
+    #[must_use]
+    pub fn compact_stream(self: &Arc<Self>) -> AgentStream {
+        self.compact_stream_with_instructions(None)
+    }
+
+    /// Compact the current context with request-local summary instructions.
+    #[must_use]
+    pub fn compact_stream_with_instructions(
+        self: &Arc<Self>,
+        custom_instructions: Option<String>,
+    ) -> AgentStream {
+        let (event_tx, event_rx) = mpsc::channel(512);
+        let (control_tx, control_rx) = mpsc::channel(64);
+
+        let agent = Arc::clone(self);
+
+        tokio::spawn(async move {
+            let result = runner::compact_context_streaming(
+                &agent,
+                event_tx.clone(),
+                control_rx,
+                custom_instructions,
+            )
+            .await;
+            let event = match result {
+                Ok(output) => SessionEvent::Run(events::RunEvent::Complete(Box::new(output))),
+                Err(e) => SessionEvent::Run(events::RunEvent::Error(e.to_string())),
+            };
+            let _ = event_tx.send(event).await;
+        });
+
+        AgentStream::new(event_rx, control_tx)
+    }
+
     /// Multi-turn: send a follow-up message in the same conversation.
     ///
     /// # Errors

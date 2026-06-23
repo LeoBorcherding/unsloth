@@ -793,8 +793,14 @@ fn compaction_outcome(compaction: &SessionCompaction) -> ContextCompactionOutcom
         context_window: details
             .and_then(|details| details.context_window)
             .unwrap_or_default(),
-        target_tokens: details
-            .and_then(|details| details.target_tokens)
+        target_tokens_after: details
+            .and_then(|details| details.target_tokens_after)
+            .unwrap_or_default(),
+        retained_message_count: details
+            .and_then(|details| details.retained_message_count)
+            .unwrap_or(compaction.retained_user_context.len()),
+        retained_token_estimate: details
+            .and_then(|details| details.retained_token_estimate)
             .unwrap_or_default(),
         status: details
             .and_then(|details| details.status)
@@ -1322,7 +1328,7 @@ mod tests {
                     "2026-06-02T08:23:51.000Z".to_string(),
                     SessionCompaction {
                         summary: "latest summary".to_string(),
-                        first_kept_entry_id: "kept".to_string(),
+                        retained_user_context: vec![Message::user("kept request")],
                         tokens_before: 120,
                         details: Some(cersei::memory::SessionCompactionDetails {
                             status: Some(ContextCompactionStatus::Succeeded),
@@ -1340,13 +1346,14 @@ mod tests {
         let turns = turns_from_transcript(&transcript).expect("transcript should render");
 
         assert_eq!(turns.len(), 2);
-        let TurnPart::Compaction(outcome) = &turns[0].parts[0] else {
-            panic!("first turn should be compaction");
+        assert_eq!(turns[0].role, TurnRole::User);
+        assert_eq!(turns[0].text_content(), "kept request");
+        let TurnPart::Compaction(outcome) = &turns[1].parts[0] else {
+            panic!("second turn should be compaction");
         };
-        assert_eq!(turns[0].role, TurnRole::System);
+        assert_eq!(turns[1].role, TurnRole::System);
         assert_eq!(outcome.summary, "latest summary");
         assert_eq!(outcome.tokens_before, 120);
         assert_eq!(outcome.messages_after, 2);
-        assert_eq!(turns[1].text_content(), "kept answer");
     }
 }

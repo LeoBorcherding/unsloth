@@ -30,6 +30,7 @@ pub(crate) enum OverlayEffect {
     ToggleModelVisibility(ModelChoice),
     SubmitPlanPrompt(String),
     TogglePlanMode,
+    CompactContext,
     ShowHelp,
     SubmitLogin,
     ConnectModel(String),
@@ -118,6 +119,7 @@ const fn dispatch_command(command: Option<CommandId>) -> OverlayEffect {
         Some(CommandId::Model) => OverlayEffect::OpenModel,
         Some(CommandId::Sessions) => OverlayEffect::OpenSessions,
         Some(CommandId::Plan) => OverlayEffect::TogglePlanMode,
+        Some(CommandId::Compact) => OverlayEffect::CompactContext,
         Some(CommandId::Help) => OverlayEffect::ShowHelp,
         None => OverlayEffect::None,
     }
@@ -324,6 +326,17 @@ mod tests {
         let effect = overlay.handle_input(OverlayInputAction::Activate);
 
         assert_eq!(effect, OverlayEffect::OpenModel);
+    }
+
+    #[test]
+    fn command_palette_dispatches_compact_command_as_effect() {
+        let mut commands = CommandPalette::dialog();
+        commands.filter.insert_str("compact");
+        let mut overlay = Overlay::Commands(Box::new(commands));
+
+        let effect = overlay.handle_input(OverlayInputAction::Activate);
+
+        assert_eq!(effect, OverlayEffect::CompactContext);
     }
 
     #[test]

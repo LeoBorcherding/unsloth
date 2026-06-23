@@ -6,12 +6,22 @@ use cersei::tools::ToolDisplayKind;
 use cersei::turn_mode::TurnMode;
 
 use super::App;
+use crate::session::ActiveStreamKind;
 use crate::state::{InputMode, ToolFinishedUpdate, ToolStartedUpdate};
 
 impl App {
+    #[cfg(test)]
     pub(super) fn handle_agent_event(&mut self, event: Option<SessionEvent>) {
+        self.handle_agent_event_for_stream(Some(ActiveStreamKind::AgentTurn), event);
+    }
+
+    pub(super) fn handle_agent_event_for_stream(
+        &mut self,
+        stream_kind: Option<ActiveStreamKind>,
+        event: Option<SessionEvent>,
+    ) {
         let Some(event) = event else {
-            self.handle_agent_stream_closed();
+            self.handle_agent_stream_closed(stream_kind);
             return;
         };
 
@@ -22,17 +32,23 @@ impl App {
             SessionEvent::Turn(event) => self.handle_turn_event(event),
             SessionEvent::Context(event) => self.handle_context_event(event),
             SessionEvent::Usage(event) => self.handle_usage_event(&event),
-            SessionEvent::Run(event) => self.handle_run_event(event),
+            SessionEvent::Run(event) => self.handle_run_event(stream_kind, event),
             SessionEvent::Lifecycle(
                 LifecycleEvent::Loaded { .. } | LifecycleEvent::Saved { .. },
             ) => {}
         }
     }
 
-    fn handle_agent_stream_closed(&mut self) {
-        if self.state.view.is_streaming {
-            self.state.commit_assistant();
-            self.handle_assistant_completion();
+    fn handle_agent_stream_closed(&mut self, stream_kind: Option<ActiveStreamKind>) {
+        if !self.state.view.is_streaming {
+            return;
+        }
+        match stream_kind.unwrap_or(ActiveStreamKind::AgentTurn) {
+            ActiveStreamKind::AgentTurn => {
+                self.state.commit_assistant();
+                self.handle_assistant_completion();
+            }
+            ActiveStreamKind::ContextCompaction => self.state.view.finish_stream("Ready"),
         }
     }
 
@@ -165,14 +181,17 @@ impl App {
         }
     }
 
-    fn handle_run_event(&mut self, event: RunEvent) {
+    fn handle_run_event(&mut self, stream_kind: Option<ActiveStreamKind>, event: RunEvent) {
         match event {
             RunEvent::Status(status) => self.state.set_status(status),
             RunEvent::Error(message) => self.state.fail_stream(message),
-            RunEvent::Complete(_) => {
-                self.state.commit_assistant();
-                self.handle_assistant_completion();
-            }
+            RunEvent::Complete(_) => match stream_kind.unwrap_or(ActiveStreamKind::AgentTurn) {
+                ActiveStreamKind::AgentTurn => {
+                    self.state.commit_assistant();
+                    self.handle_assistant_completion();
+                }
+                ActiveStreamKind::ContextCompaction => self.state.view.finish_stream("Ready"),
+            },
         }
     }
 }
@@ -354,7 +373,7 @@ mod tests {
                 tokens_before: 233_509,
                 messages_before: 44,
                 context_window: 200_000,
-                target_tokens: 180_000,
+                target_tokens_after: 180_000,
             }),
         )));
 
@@ -372,7 +391,9 @@ mod tests {
                 messages_before: 44,
                 messages_after: 11,
                 context_window: 200_000,
-                target_tokens: 180_000,
+                target_tokens_after: 180_000,
+                retained_message_count: 2,
+                retained_token_estimate: 512,
                 status: ContextCompactionStatus::Succeeded,
                 reason: None,
                 strategy: Some(ContextCompactionStrategy::LlmSummary),

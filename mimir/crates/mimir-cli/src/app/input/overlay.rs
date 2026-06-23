@@ -41,6 +41,10 @@ impl App {
                 self.state.view.overlay = Overlay::None;
                 self.toggle_plan_mode();
             }
+            OverlayEffect::CompactContext => {
+                self.state.view.overlay = Overlay::None;
+                self.start_context_compaction();
+            }
             OverlayEffect::ShowHelp => self.show_help(),
             OverlayEffect::SubmitLogin => self.submit_login().await,
             OverlayEffect::ConnectModel(model) => self.connect_model(&model).await?,

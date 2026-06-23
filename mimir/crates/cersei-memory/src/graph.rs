@@ -131,6 +131,10 @@ impl GraphMemory {
     }
 
     /// Graph feature is not enabled.
+    ///
+    /// # Errors
+    ///
+    /// Always returns an error when the `graph` feature is disabled.
     #[cfg(not(feature = "graph"))]
     pub fn open(_path: &Path) -> Result<Self> {
         Err(CerseiError::Config(
@@ -139,6 +143,10 @@ impl GraphMemory {
     }
 
     /// Graph feature is not enabled.
+    ///
+    /// # Errors
+    ///
+    /// Always returns an error when the `graph` feature is disabled.
     #[cfg(not(feature = "graph"))]
     pub fn open_in_memory() -> Result<Self> {
         Err(CerseiError::Config(
@@ -353,25 +361,47 @@ impl GraphMemory {
     // ─── Graph feature disabled implementations ──────────────────────────
 
     #[cfg(not(feature = "graph"))]
+    /// Store a memory in graph storage.
+    ///
+    /// # Errors
+    ///
+    /// Always returns an error when the `graph` feature is disabled.
     pub fn store_memory(&self, _: &str, _: MemoryType, _: f32) -> Result<String> {
         Err(CerseiError::Config("Graph feature not enabled".into()))
     }
 
+    /// Recall graph memories by similarity.
+    #[must_use]
     #[cfg(not(feature = "graph"))]
     pub fn recall_top_k(&self, _: &str, _: usize) -> Vec<(String, f32)> {
         Vec::new()
     }
 
+    /// Link two graph memories.
+    ///
+    /// # Errors
+    ///
+    /// Always returns an error when the `graph` feature is disabled.
     #[cfg(not(feature = "graph"))]
     pub fn link_memories(&self, _: &str, _: &str, _: &str) -> Result<()> {
         Err(CerseiError::Config("Graph feature not enabled".into()))
     }
 
+    /// Tag a graph memory.
+    ///
+    /// # Errors
+    ///
+    /// Always returns an error when the `graph` feature is disabled.
     #[cfg(not(feature = "graph"))]
     pub fn tag_memory(&self, _: &str, _: &str) -> Result<()> {
         Err(CerseiError::Config("Graph feature not enabled".into()))
     }
 
+    /// Record graph session metadata.
+    ///
+    /// # Errors
+    ///
+    /// Always returns an error when the `graph` feature is disabled.
     #[cfg(not(feature = "graph"))]
     pub fn record_session(&self, _: &str, _: Option<&str>, _: u32) -> Result<()> {
         Err(CerseiError::Config("Graph feature not enabled".into()))
@@ -387,21 +417,29 @@ impl GraphMemory {
         Err(CerseiError::Config("Graph feature not enabled".into()))
     }
 
+    /// Recall graph memories by query.
+    #[must_use]
     #[cfg(not(feature = "graph"))]
     pub fn recall(&self, _: &str, _: usize) -> Vec<String> {
         Vec::new()
     }
 
+    /// Return graph memories by type.
+    #[must_use]
     #[cfg(not(feature = "graph"))]
     pub fn by_type(&self, _: MemoryType) -> Vec<String> {
         Vec::new()
     }
 
+    /// Return graph memories by topic.
+    #[must_use]
     #[cfg(not(feature = "graph"))]
     pub fn by_topic(&self, _: &str) -> Vec<String> {
         Vec::new()
     }
 
+    /// Return graph memory statistics.
+    #[must_use]
     #[cfg(not(feature = "graph"))]
     pub fn stats(&self) -> GraphStats {
         GraphStats::default()

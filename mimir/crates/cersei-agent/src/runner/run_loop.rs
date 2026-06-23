@@ -5,13 +5,13 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     Agent, AgentOutput, PlanRunIntent, RunInput, SessionMode, ToolCallRecord,
-    context_analyzer::ContextAnalysis,
     contract::ContractNudge,
-    events::{AgentControl, RunEvent, SessionEvent, ToolEvent},
+    events::{AgentControl, RunEvent, SessionEvent},
     turn_mode::{BuildSubmode, ESCALATE_TO_CODE_TOOL, ModeClassification, TurnMode, classify_turn},
 };
 
 use super::{
+    cancel::{self, ActiveRunGuard},
     compaction,
     context_events::{
         emit_agent_event, emit_context_snapshot, emit_model_request_start,
@@ -23,12 +23,11 @@ use super::{
     model_hooks::{run_post_model_hooks, run_pre_model_hooks, run_turns_elapsed_hooks},
     output::build_output_and_report,
     reference_context, request,
+    request_budget::{self, ToolBudgetEvents},
     stop::{EndTurnContext, StopDecision, StopPolicy, TerminalStopContext},
-    tool_output, tool_pipeline,
+    tool_pipeline,
     tool_state::ToolExecutionState,
 };
-
-const TOOL_RESULT_CHARS_PER_TOKEN: u64 = 4;
 
 /// Run the agent without streaming (blocking until complete).
 pub async fn run_agent(agent: &Agent, input: RunInput) -> Result<AgentOutput> {
@@ -58,9 +57,10 @@ pub async fn run_agent_streaming(
     event_tx: mpsc::Sender<SessionEvent>,
     mut control_rx: mpsc::Receiver<AgentControl>,
 ) -> Result<AgentOutput> {
-    let run_cancel = install_active_run_cancel(agent)?;
-    let tool_cancel = combined_cancellation(agent.runtime.cancel_token.clone(), run_cancel.clone());
-    let _active_run = ActiveRunGuard { agent };
+    let run_cancel = cancel::install_active_run_cancel(agent)?;
+    let tool_cancel =
+        cancel::combined_cancellation(agent.runtime.cancel_token.clone(), run_cancel.clone());
+    let _active_run = ActiveRunGuard::new(agent);
     load_context_for_run(agent, &event_tx, &input).await?;
     let classification = classify_mode_for_run(agent, &event_tx, &input, &run_cancel).await?;
     agent.set_mode(classification.mode.session_mode());
@@ -169,80 +169,6 @@ enum TurnAction {
     Break,
 }
 
-async fn apply_request_tool_result_budget(
-    agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
-    request_bundle: &mut request::CompletionRequestBundle,
-    analysis: &ContextAnalysis,
-) -> bool {
-    let budget_chars = request_tool_result_budget_chars(
-        agent,
-        &request_bundle.model,
-        analysis,
-        request_bundle.request.max_tokens,
-    );
-    if budget_chars >= agent.runtime.tool_result_budget {
-        return false;
-    }
-
-    let compactions = tool_output::budget::apply_request_tool_result_budget(
-        &mut request_bundle.request.messages,
-        budget_chars,
-    );
-    for compaction in &compactions {
-        emit_agent_event(
-            agent,
-            event_tx,
-            SessionEvent::Tool(ToolEvent::ResultCompacted(compaction.clone())),
-        )
-        .await;
-    }
-    !compactions.is_empty()
-}
-
-fn request_tool_result_budget_chars(
-    agent: &Agent,
-    model: &str,
-    analysis: &ContextAnalysis,
-    max_tokens: u32,
-) -> usize {
-    if analysis.tool_results_tokens == 0 {
-        return agent.runtime.tool_result_budget;
-    }
-
-    let context_window = agent.provider.context_window(model);
-    if context_window == 0 {
-        return agent.runtime.tool_result_budget;
-    }
-
-    let target_tokens = compaction::compaction_target_tokens(
-        context_window,
-        u64::from(max_tokens),
-        agent.runtime.compact_threshold,
-    );
-    let non_tool_tokens = analysis
-        .total_tokens
-        .saturating_sub(analysis.tool_results_tokens);
-    let tool_budget_tokens = target_tokens.saturating_sub(non_tool_tokens);
-    token_budget_to_chars(tool_budget_tokens).min(agent.runtime.tool_result_budget)
-}
-
-fn token_budget_to_chars(tokens: u64) -> usize {
-    usize::try_from(tokens.saturating_mul(TOOL_RESULT_CHARS_PER_TOKEN)).unwrap_or(usize::MAX)
-}
-
-fn build_analyzed_request(
-    agent: &Agent,
-    nudges: &[ContractNudge],
-    turn_mode: TurnMode,
-) -> (request::CompletionRequestBundle, ContextAnalysis) {
-    let messages = agent.conversation.messages.lock().clone();
-    let request_bundle =
-        request::build_completion_request_with_nudges(agent, messages, nudges.to_vec(), turn_mode);
-    let analysis = request_context_analysis(&request_bundle.request);
-    (request_bundle, analysis)
-}
-
 async fn classify_mode_for_run(
     agent: &Agent,
     event_tx: &mpsc::Sender<SessionEvent>,
@@ -303,7 +229,7 @@ async fn prepare_next_turn(
     }
 
     let turn = state.next_turn();
-    handle_control_messages(control_rx, run_cancel)?;
+    cancel::handle_control_messages(control_rx, run_cancel)?;
     if agent.runtime.cancel_token.is_cancelled() || run_cancel.is_cancelled() {
         return Err(CerseiError::Cancelled);
     }
@@ -313,6 +239,10 @@ async fn prepare_next_turn(
     Ok(Some(turn))
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "central turn orchestration keeps request rebuild, compaction, context events, and retry flow in one place"
+)]
 async fn stream_model_turn(
     agent: &Agent,
     event_tx: &mpsc::Sender<SessionEvent>,
@@ -324,8 +254,17 @@ async fn stream_model_turn(
 ) -> Result<CompletionResponse> {
     let nudges = request::request_local_nudges(agent, turn, turn_mode, guidance.drain_nudges());
     let nudge_names = nudge_trace_names(&nudges);
-    let (mut request_bundle, mut analysis) = build_analyzed_request(agent, &nudges, turn_mode);
-    if apply_request_tool_result_budget(agent, event_tx, &mut request_bundle, &analysis).await {
+    let (mut request_bundle, mut analysis) =
+        request_budget::build_analyzed_request(agent, &nudges, turn_mode);
+    if request_budget::apply_request_tool_result_budget(
+        agent,
+        event_tx,
+        &mut request_bundle,
+        &analysis,
+        ToolBudgetEvents::Emit,
+    )
+    .await
+    {
         analysis = request_context_analysis(&request_bundle.request);
     }
     if let Some(pending_compaction) = compaction::preflight_compact_if_needed(
@@ -339,9 +278,30 @@ async fn stream_model_turn(
     )
     .await?
     {
-        (request_bundle, analysis) = build_analyzed_request(agent, &nudges, turn_mode);
-        compaction::complete_preflight_compaction(agent, event_tx, pending_compaction, &analysis)
-            .await?;
+        (request_bundle, analysis) =
+            request_budget::build_analyzed_request(agent, &nudges, turn_mode);
+        if !compaction::complete_preflight_compaction(
+            agent,
+            event_tx,
+            pending_compaction,
+            &analysis,
+        )
+        .await?
+        {
+            (request_bundle, analysis) =
+                request_budget::build_analyzed_request(agent, &nudges, turn_mode);
+            if request_budget::apply_request_tool_result_budget(
+                agent,
+                event_tx,
+                &mut request_bundle,
+                &analysis,
+                ToolBudgetEvents::Emit,
+            )
+            .await
+            {
+                analysis = request_context_analysis(&request_bundle.request);
+            }
+        }
     }
     let context_window = agent.provider.context_window(&request_bundle.model);
     if context_window > 0 && analysis.total_tokens > context_window {
@@ -580,56 +540,6 @@ async fn handle_terminal_stop(
     };
     history::checkpoint_session_history(agent).await?;
     Ok(action)
-}
-
-fn install_active_run_cancel(agent: &Agent) -> Result<CancellationToken> {
-    let run_cancel = CancellationToken::new();
-    let mut active_run_cancel = agent.runtime.active_run_cancel.lock();
-    if active_run_cancel.is_some() {
-        return Err(CerseiError::AlreadyRunning);
-    }
-    *active_run_cancel = Some(run_cancel.clone());
-    Ok(run_cancel)
-}
-
-fn combined_cancellation(
-    global_cancel: CancellationToken,
-    run_cancel: CancellationToken,
-) -> CancellationToken {
-    let combined = CancellationToken::new();
-    let child = combined.clone();
-    tokio::spawn(async move {
-        tokio::select! {
-            () = global_cancel.cancelled() => child.cancel(),
-            () = run_cancel.cancelled() => child.cancel(),
-        }
-    });
-    combined
-}
-
-struct ActiveRunGuard<'a> {
-    agent: &'a Agent,
-}
-
-impl Drop for ActiveRunGuard<'_> {
-    fn drop(&mut self) {
-        self.agent.runtime.active_run_cancel.lock().take();
-    }
-}
-
-fn handle_control_messages(
-    control_rx: &mut mpsc::Receiver<AgentControl>,
-    run_cancel: &CancellationToken,
-) -> Result<()> {
-    if let Ok(AgentControl::Cancel) = control_rx.try_recv() {
-        run_cancel.cancel();
-        return Err(CerseiError::Cancelled);
-    }
-
-    if run_cancel.is_cancelled() {
-        return Err(CerseiError::Cancelled);
-    }
-    Ok(())
 }
 
 #[cfg(test)]

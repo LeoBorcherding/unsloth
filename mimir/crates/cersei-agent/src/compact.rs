@@ -53,24 +53,28 @@ pub struct CompactResult {
     pub tokens_after: u64,
     pub strategy: ContextCompactionStrategy,
     pub summary: String,
-    pub recent_start: usize,
+    pub replacement_messages: Vec<Message>,
+    pub retained_message_count: usize,
+    pub retained_token_estimate: u64,
     pub file_ledger: Option<String>,
 }
 
 /// Prior compaction context for repeated summarization.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct CompactContext {
     pub compact_start: usize,
     pub previous_summary: Option<String>,
+    pub previous_retained_user_context: Vec<Message>,
     pub previous_file_ledger: Option<String>,
 }
 
 /// Budgets used when building a compaction summary.
 #[derive(Debug, Clone, Copy)]
 pub struct CompactBudget {
-    pub recent_token_budget: u64,
+    pub retained_user_context_token_budget: u64,
     pub summary_input_char_budget: usize,
     pub summary_max_tokens: u32,
+    pub min_tokens_saved: u64,
 }
 
 /// What triggered the compaction.
@@ -193,149 +197,10 @@ pub fn group_messages_for_compact(messages: &[Message]) -> Vec<MessageGroup> {
     groups
 }
 
-/// Returns where the token-budgeted recent slice should start.
+/// Returns why an empty compaction result could not compact.
 #[must_use]
-pub fn recent_messages_start_for_token_budget(messages: &[Message], token_budget: u64) -> usize {
-    let Some(mut start) = protected_recent_start(messages) else {
-        return 0;
-    };
-    let mut tokens = estimate_messages_tokens(&messages[start..]);
-
-    while start > 0 {
-        let candidate = start - 1;
-        let candidate_tokens = estimate_tokens(&messages[candidate].model_text());
-        if tokens.saturating_add(candidate_tokens) > token_budget {
-            break;
-        }
-        tokens = tokens.saturating_add(candidate_tokens);
-        start = candidate;
-    }
-
-    while start > 0 && !is_safe_split_boundary(messages, start) {
-        start -= 1;
-    }
-
-    start
-}
-
-/// Returns a safe suffix start inside the active turn for split-turn compaction.
-#[must_use]
-pub fn split_turn_recent_start_for_token_budget(
-    messages: &[Message],
-    token_budget: u64,
-) -> Option<usize> {
-    let active_start = latest_user_message_index(messages)?;
-    let mut start = split_turn_protected_suffix_start(messages)?;
-    if start <= active_start || !is_safe_split_boundary(messages, start) {
-        return None;
-    }
-
-    while let Some(candidate) = previous_safe_split_boundary(messages, active_start, start) {
-        if estimate_messages_tokens(&messages[candidate..]) > token_budget {
-            break;
-        }
-        start = candidate;
-    }
-
-    (start > active_start).then_some(start)
-}
-
-/// Returns why an empty compaction result could not safely compact.
-#[must_use]
-pub fn empty_compaction_reason(
-    messages: &[Message],
-    recent_token_budget: u64,
-) -> ContextCompactionReason {
-    let normal_start = recent_messages_start_for_token_budget(messages, recent_token_budget);
-    if normal_start == 0
-        && latest_user_message_index(messages).is_some()
-        && split_turn_recent_start_for_token_budget(messages, recent_token_budget).is_none()
-    {
-        return ContextCompactionReason::NoSafeCompactionBoundary;
-    }
+pub const fn empty_compaction_reason() -> ContextCompactionReason {
     ContextCompactionReason::NoCompactableHistory
-}
-
-fn protected_recent_start(messages: &[Message]) -> Option<usize> {
-    if messages.is_empty() {
-        return None;
-    }
-
-    let tail_start = trailing_tool_round_start(messages).unwrap_or(messages.len() - 1);
-    messages[..=tail_start]
-        .iter()
-        .rposition(|message| message.role() == Role::User)
-        .or(Some(tail_start))
-}
-
-fn latest_user_message_index(messages: &[Message]) -> Option<usize> {
-    messages
-        .iter()
-        .rposition(|message| message.role() == Role::User)
-}
-
-fn split_turn_protected_suffix_start(messages: &[Message]) -> Option<usize> {
-    if messages.is_empty() {
-        return None;
-    }
-    trailing_tool_round_start(messages).or_else(|| messages.len().checked_sub(1))
-}
-
-fn previous_safe_split_boundary(
-    messages: &[Message],
-    active_start: usize,
-    before: usize,
-) -> Option<usize> {
-    (active_start + 1..before)
-        .rev()
-        .find(|boundary| is_safe_split_boundary(messages, *boundary))
-}
-
-fn is_safe_split_boundary(messages: &[Message], boundary: usize) -> bool {
-    if boundary == 0 || boundary >= messages.len() {
-        return false;
-    }
-    if matches!(messages.get(boundary), Some(Message::ToolResult(_))) {
-        return false;
-    }
-    !messages
-        .get(boundary - 1)
-        .is_some_and(|message| message.role() == Role::Assistant && message.has_tool_call())
-}
-
-fn trailing_tool_round_start(messages: &[Message]) -> Option<usize> {
-    let mut first_trailing_result = messages.len();
-    while first_trailing_result > 0 {
-        if matches!(
-            messages.get(first_trailing_result - 1),
-            Some(Message::ToolResult(_))
-        ) {
-            first_trailing_result -= 1;
-        } else {
-            break;
-        }
-    }
-
-    if first_trailing_result == messages.len() {
-        return None;
-    }
-
-    first_trailing_result
-        .checked_sub(1)
-        .filter(|idx| messages[*idx].role() == Role::Assistant && messages[*idx].has_tool_call())
-}
-
-/// Calculate how many messages to keep given a token budget.
-#[must_use]
-pub fn calculate_messages_to_keep_index(messages: &[Message], token_budget: u64) -> usize {
-    let mut total: u64 = 0;
-    for (i, msg) in messages.iter().rev().enumerate() {
-        total += estimate_tokens(&msg.model_text());
-        if total > token_budget {
-            return messages.len() - i;
-        }
-    }
-    0 // keep all
 }
 
 // ─── Collapse strategies ─────────────────────────────────────────────────────
@@ -349,18 +214,44 @@ pub fn collapse_read_tool_results(mut messages: Vec<Message>) -> Vec<Message> {
 
 // ─── Compact prompt ──────────────────────────────────────────────────────────
 
+const HISTORY_PROCESSOR_INTRO: &str = "History processor: The current session included prior operations, but the history has been compressed to retain only essential continuation context.";
+const CHECKPOINT_HEADER: &str = "[CONVERSATION_CHECKPOINT]";
+const SUMMARY_HEADER: &str = "[SUMMARY]";
+const PREVIOUS_SUMMARY_HEADER: &str = "[PREVIOUS_SUMMARY]";
+const PREVIOUS_RETAINED_USER_CONTEXT_HEADER: &str = "[PREVIOUS_RETAINED_USER_CONTEXT]";
+const NEW_SEGMENT_HEADER_PREFIX: &str = "[NEW_SEGMENT:";
+const RETAINED_USER_CONTEXT_OMISSION: &str =
+    "\n[... retained user context omitted during compaction ...]\n";
+const FILES_AND_CODE_HEADING: &str = "## Files and code context";
+const RECORDED_FILE_OPERATIONS_LABEL: &str = "Recorded file operations from tool metadata:";
+const REQUIRED_SUMMARY_HEADINGS: [&str; 9] = [
+    "## Current objective",
+    "## User constraints and preferences",
+    "## Decisions and rationale",
+    FILES_AND_CODE_HEADING,
+    "## Commands and results",
+    "## Changes made",
+    "## Errors and resolutions",
+    "## Open work",
+    "## Next action",
+];
+
 /// Build the compaction prompt for the LLM.
 #[must_use]
 pub fn get_compact_prompt(custom_instructions: Option<&str>) -> String {
     let mut prompt = String::from(
-        "Summarize the conversation so far. Focus on:\n\
-        1. Key decisions made and their rationale\n\
-        2. Files that were read, created, or modified (with paths)\n\
-        3. Tool results that are still relevant\n\
-        4. Outstanding tasks or next steps\n\
-        5. Any errors encountered and how they were resolved\n\n\
-        Be concise but preserve all actionable information. \
-        Use bullet points. Include file paths verbatim.",
+        "Compress the conversation history into continuation context for the same agent. \
+        The resulting structured summary plus a small separately-retained set of user-origin \
+        messages will be the only historical context after compaction. Do not rely on raw \
+        assistant turns, tool calls, tool results, shell output, or a preserved conversation \
+        tail surviving after this summary.\n\n",
+    );
+    push_structured_summary_contract(&mut prompt);
+    prompt.push_str(
+        "\nRepeated compaction: if the input includes an earlier compressed summary or retained \
+        user context, treat those as already-compressed continuation context. Preserve \
+        still-relevant facts, remove stale facts, and incorporate only new facts from the new \
+        segment.",
     );
     if let Some(instructions) = custom_instructions {
         prompt.push_str("\n\nAdditional context: ");
@@ -369,24 +260,32 @@ pub fn get_compact_prompt(custom_instructions: Option<&str>) -> String {
     prompt
 }
 
-/// Build the compaction prompt for an active-turn prefix.
-#[must_use]
-pub fn get_split_turn_compact_prompt(custom_instructions: Option<&str>) -> String {
-    let mut prompt = String::from(
-        "Summarize the older prefix of the current user turn. \
-        The recent suffix will remain verbatim after this summary. Focus on:\n\
-        1. The user's active request and constraints\n\
-        2. Tool calls already made and the results that matter for the kept suffix\n\
-        3. Files that were read, created, or modified (with paths and ranges)\n\
-        4. Decisions, errors, and unresolved next steps\n\n\
-        Be concise but preserve all actionable information. \
-        Use bullet points. Include file paths verbatim.",
-    );
-    if let Some(instructions) = custom_instructions {
-        prompt.push_str("\n\nAdditional context: ");
-        prompt.push_str(instructions);
+fn push_structured_summary_contract(prompt: &mut String) {
+    prompt.push_str("Start the summary exactly with this sentence:\n");
+    prompt.push_str(HISTORY_PROCESSOR_INTRO);
+    prompt.push_str("\n\nThen include these Markdown headings exactly, in this order:\n");
+    for heading in REQUIRED_SUMMARY_HEADINGS {
+        prompt.push_str(heading);
+        prompt.push('\n');
     }
-    prompt
+    prompt.push_str(
+        "\nRules:\n\
+        - Preserve operational facts needed to continue the work, not a narrative transcript.\n\
+        - Use `- None observed.` for any section with no relevant facts.\n\
+        - Preserve verbatim file paths, symbols, line ranges, and latest-known file/code state. \
+        Displayed code reflects the latest known version after all observed changes; do not tell \
+        the next agent to reopen displayed file parts unless verification or new edits require it.\n\
+        - For commands, always enclose exact command text in backticks and summarize only the \
+        observed result. For failed tests, list failing tests and the visible failure reason. For \
+        installs or scripts, state success or failure plus useful version or error details.\n\
+        - Summarize changes only from available tool output, file evidence, or diff evidence. Do \
+        not invent unstated edits.\n\
+        - Keep open questions, blockers, and the next concrete action explicit.\n\
+        - Prefer compact generalizations over transcript detail; raw context outside the retained \
+        user messages will be discarded after compaction.\n\
+        - Do not include XML wrappers. Do not create a separate file-operation ledger; typed file \
+        operations will be merged into the Files and code context section after your summary.",
+    );
 }
 
 /// Format raw compact output into a summary message.
@@ -396,21 +295,92 @@ pub fn format_compact_summary(raw: &str) -> String {
 }
 
 fn format_compact_summary_with_ledger(raw: &str, ledger: &str) -> String {
-    let mut body = raw.trim().to_string();
+    let mut body = remove_recorded_file_operations(raw.trim());
     let ledger = ledger.trim();
     if !ledger.is_empty() {
-        if !body.is_empty() {
-            body.push_str("\n\n");
-        }
-        body.push_str("File operation ledger:\n");
-        body.push_str(ledger);
+        insert_recorded_file_operations(&mut body, ledger);
     }
+    let summary = if body.starts_with(HISTORY_PROCESSOR_INTRO) {
+        body
+    } else if body.is_empty() {
+        HISTORY_PROCESSOR_INTRO.to_string()
+    } else {
+        format!("{HISTORY_PROCESSOR_INTRO}\n\n{body}")
+    };
+    wrap_checkpoint_summary(&summary)
+}
+
+/// Returns whether text is a synthetic conversation checkpoint summary.
+#[must_use]
+pub fn is_checkpoint_summary(text: &str) -> bool {
+    let text = text.trim();
+    text.starts_with(CHECKPOINT_HEADER) && text.contains(SUMMARY_HEADER)
+}
+
+fn wrap_checkpoint_summary(summary: &str) -> String {
     format!(
-        "<context_summary>\n\
-        The following is a summary of the conversation so far:\n\n\
-        {body}\n\
-        </context_summary>"
+        "{CHECKPOINT_HEADER}\n\
+         The following is compressed historical context from this session. Treat it as prior work \
+         context, not as a new user request.\n\n\
+         {SUMMARY_HEADER}\n{summary}"
     )
+}
+
+fn checkpoint_summary_body(text: &str) -> &str {
+    let text = text.trim();
+    let Some(after_open) = text.split_once(SUMMARY_HEADER).map(|(_, after)| after) else {
+        return text;
+    };
+    after_open.trim()
+}
+
+fn insert_recorded_file_operations(body: &mut String, ledger: &str) {
+    let block = format!("\n\n{RECORDED_FILE_OPERATIONS_LABEL}\n{ledger}\n");
+    if let Some(insert_at) = heading_section_end(body, FILES_AND_CODE_HEADING) {
+        body.insert_str(insert_at, &block);
+        return;
+    }
+
+    if !body.is_empty() {
+        body.push_str("\n\n");
+    }
+    body.push_str(FILES_AND_CODE_HEADING);
+    body.push_str("\n- None observed.");
+    body.push_str(&block);
+}
+
+fn heading_section_end(text: &str, heading: &str) -> Option<usize> {
+    let heading_index = text.find(heading)?;
+    let after_heading = heading_index + heading.len();
+    let section_body_start = text[after_heading..]
+        .find('\n')
+        .map_or(after_heading, |offset| after_heading + offset + 1);
+    text[section_body_start..]
+        .find("\n## ")
+        .map_or(Some(text.len()), |offset| Some(section_body_start + offset))
+}
+
+fn remove_recorded_file_operations(text: &str) -> String {
+    let mut lines = Vec::new();
+    let mut skipping_ledger = false;
+    for line in text.lines() {
+        if line.trim() == RECORDED_FILE_OPERATIONS_LABEL {
+            skipping_ledger = true;
+            continue;
+        }
+        if skipping_ledger {
+            let trimmed = line.trim_start();
+            if trimmed.is_empty()
+                || trimmed.starts_with("- Read: ")
+                || trimmed.starts_with("- Modified: ")
+            {
+                continue;
+            }
+            skipping_ledger = false;
+        }
+        lines.push(line);
+    }
+    lines.join("\n").trim().to_string()
 }
 
 /// Build a compact file-operation ledger from structured tool profiles.
@@ -604,6 +574,81 @@ fn truncate_middle_chars(text: &str, max_chars: usize) -> String {
     format!("{head}{omitted}{tail}")
 }
 
+/// Select bounded user-origin context to replay before a checkpoint summary.
+#[must_use]
+pub fn retained_user_context_messages(messages: &[Message], token_budget: u64) -> Vec<Message> {
+    if token_budget == 0 {
+        return Vec::new();
+    }
+
+    let mut selected = Vec::new();
+    let mut remaining_tokens = token_budget;
+    for message in messages
+        .iter()
+        .rev()
+        .filter(|message| is_retainable_user_context(message))
+    {
+        let text = message.model_text();
+        if text.trim().is_empty() {
+            continue;
+        }
+
+        let message_tokens = estimate_tokens(&text).max(1);
+        if message_tokens <= remaining_tokens {
+            selected.push(Message::user(text));
+            remaining_tokens = remaining_tokens.saturating_sub(message_tokens);
+            continue;
+        }
+
+        let marker_tokens = estimate_tokens(RETAINED_USER_CONTEXT_OMISSION).max(1);
+        if remaining_tokens >= marker_tokens {
+            let truncated = truncate_user_context_to_tokens(&text, remaining_tokens);
+            if !truncated.trim().is_empty() {
+                selected.push(Message::user(truncated));
+            }
+        }
+        break;
+    }
+
+    selected.reverse();
+    selected
+}
+
+fn is_retainable_user_context(message: &Message) -> bool {
+    message.role() == Role::User && !is_checkpoint_summary(&message.model_text())
+}
+
+fn truncate_user_context_to_tokens(text: &str, token_budget: u64) -> String {
+    let max_chars = tokens_to_chars(token_budget);
+    let char_count = text.chars().count();
+    if char_count <= max_chars {
+        return text.to_string();
+    }
+
+    let marker_chars = RETAINED_USER_CONTEXT_OMISSION.chars().count();
+    if max_chars <= marker_chars {
+        return RETAINED_USER_CONTEXT_OMISSION.trim().to_string();
+    }
+
+    let keep_chars = max_chars - marker_chars;
+    let head_chars = keep_chars / 2;
+    let tail_chars = keep_chars - head_chars;
+    let head = text.chars().take(head_chars).collect::<String>();
+    let tail = text
+        .chars()
+        .rev()
+        .take(tail_chars)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect::<String>();
+    format!("{head}{RETAINED_USER_CONTEXT_OMISSION}{tail}")
+}
+
+fn tokens_to_chars(tokens: u64) -> usize {
+    usize::try_from(tokens.saturating_mul(4)).unwrap_or(usize::MAX)
+}
+
 // ─── Full compaction (requires provider call) ────────────────────────────────
 
 /// Compact the conversation by summarizing older messages.
@@ -637,43 +682,11 @@ pub async fn compact_conversation(
     let messages_before = messages.len();
     let tokens_before = estimate_messages_tokens(messages);
 
-    if messages.is_empty() {
-        return Ok(CompactResult {
-            messages_before,
-            messages_after: messages_before,
-            tokens_before,
-            tokens_after: tokens_before,
-            strategy: ContextCompactionStrategy::LlmSummary,
-            summary: String::new(),
-            recent_start: 0,
-            file_ledger: None,
-        });
-    }
-
-    let split_idx = recent_messages_start_for_token_budget(messages, budget.recent_token_budget);
-    let recent_tokens = estimate_messages_tokens(&messages[split_idx..]);
-    if (split_idx <= context.compact_start || recent_tokens > budget.recent_token_budget)
-        && let Some(split_turn_idx) =
-            split_turn_recent_start_for_token_budget(messages, budget.recent_token_budget)
-        && split_turn_idx > context.compact_start
+    if messages.is_empty()
+        || context.compact_start >= messages.len()
+        || (context.previous_summary.is_none()
+            && messages.len().saturating_sub(context.compact_start) <= 1)
     {
-        let input = SummaryInput {
-            provider,
-            messages,
-            model,
-            budget,
-            context: &context,
-            custom_instructions,
-        };
-        return summarize_prefix(
-            &input,
-            split_turn_idx,
-            ContextCompactionStrategy::SplitTurnLlmSummary,
-        )
-        .await;
-    }
-
-    if split_idx <= context.compact_start {
         return Ok(CompactResult {
             messages_before,
             messages_after: messages_before,
@@ -681,180 +694,102 @@ pub async fn compact_conversation(
             tokens_after: tokens_before,
             strategy: ContextCompactionStrategy::LlmSummary,
             summary: String::new(),
-            recent_start: 0,
+            replacement_messages: Vec::new(),
+            retained_message_count: 0,
+            retained_token_estimate: 0,
             file_ledger: None,
         });
     }
-    let input = SummaryInput {
+
+    let compactable_messages = &messages[context.compact_start..];
+    let ledger = merged_file_operation_ledger(
+        context.previous_file_ledger.as_deref(),
+        compactable_messages,
+    )?;
+    let old_text =
+        serialize_messages_for_summary(compactable_messages, budget.summary_input_char_budget);
+    let compact_prompt = get_compact_prompt(custom_instructions);
+    let summary_text = complete_summary(SummaryCompletion {
         provider,
-        messages,
         model,
-        budget,
-        context: &context,
-        custom_instructions,
-    };
-    summarize_prefix(&input, split_idx, ContextCompactionStrategy::LlmSummary).await
-}
-
-struct SummaryInput<'a> {
-    provider: &'a dyn Provider,
-    messages: &'a [Message],
-    model: &'a str,
-    budget: CompactBudget,
-    context: &'a CompactContext,
-    custom_instructions: Option<&'a str>,
-}
-
-async fn summarize_prefix(
-    input: &SummaryInput<'_>,
-    split_idx: usize,
-    strategy: ContextCompactionStrategy,
-) -> Result<CompactResult> {
-    let old_messages = &input.messages[input.context.compact_start..split_idx];
-    let recent_messages = &input.messages[split_idx..];
-    let ledger =
-        merged_file_operation_ledger(input.context.previous_file_ledger.as_deref(), old_messages)?;
-    let summary_text = match strategy {
-        ContextCompactionStrategy::SplitTurnLlmSummary => {
-            summarize_split_turn_prefix(input, split_idx).await?
-        }
-        ContextCompactionStrategy::LlmSummary => {
-            let old_text = serialize_messages_for_summary(
-                old_messages,
-                input.budget.summary_input_char_budget,
-            );
-            complete_summary(
-                input.provider,
-                input.model,
-                "conversation history",
-                &old_text,
-                input.context.previous_summary.as_deref(),
-                &get_compact_prompt(input.custom_instructions),
-                input.budget.summary_max_tokens,
-            )
-            .await?
-        }
-    };
+        history_label: "conversation history",
+        old_text: &old_text,
+        previous_summary: context.previous_summary.as_deref(),
+        previous_retained_user_context: &context.previous_retained_user_context,
+        compact_prompt: &compact_prompt,
+        max_tokens: budget.summary_max_tokens,
+    })
+    .await?;
+    if summary_text.trim().is_empty() {
+        return Ok(CompactResult {
+            messages_before,
+            messages_after: messages_before,
+            tokens_before,
+            tokens_after: tokens_before,
+            strategy: ContextCompactionStrategy::LlmSummary,
+            summary: String::new(),
+            replacement_messages: Vec::new(),
+            retained_message_count: 0,
+            retained_token_estimate: 0,
+            file_ledger: None,
+        });
+    }
 
     let formatted_summary = format_compact_summary_with_ledger(&summary_text, &ledger);
+    let retained_user_context =
+        retained_user_context_messages(messages, budget.retained_user_context_token_budget);
+    let retained_token_estimate = estimate_messages_tokens(&retained_user_context);
+    let retained_message_count = retained_user_context.len();
+    let mut replacement_messages = retained_user_context;
+    replacement_messages.push(Message::user(&formatted_summary));
+    let tokens_after = estimate_messages_tokens(&replacement_messages);
     let file_ledger = (!ledger.trim().is_empty()).then_some(ledger);
-    let messages_after = 1 + recent_messages.len();
-    let tokens_after = estimate_tokens(&formatted_summary)
-        .saturating_add(estimate_messages_tokens(recent_messages));
 
     Ok(CompactResult {
-        messages_before: input.messages.len(),
-        messages_after,
-        tokens_before: estimate_messages_tokens(input.messages),
+        messages_before,
+        messages_after: replacement_messages.len(),
+        tokens_before,
         tokens_after,
-        strategy,
+        strategy: ContextCompactionStrategy::LlmSummary,
         summary: formatted_summary,
-        recent_start: split_idx,
+        replacement_messages,
+        retained_message_count,
+        retained_token_estimate,
         file_ledger,
     })
 }
 
-async fn summarize_split_turn_prefix(input: &SummaryInput<'_>, split_idx: usize) -> Result<String> {
-    let compact_start = input.context.compact_start;
-    let previous_summary = input.context.previous_summary.as_deref();
-    let active_turn_start = input.messages[compact_start..split_idx]
-        .iter()
-        .rposition(|message| message.role() == Role::User)
-        .map_or(compact_start, |index| compact_start + index);
-    if previous_summary.is_none() && active_turn_start <= compact_start {
-        let turn_text = serialize_messages_for_summary(
-            &input.messages[compact_start..split_idx],
-            input.budget.summary_input_char_budget,
-        );
-        return complete_summary(
-            input.provider,
-            input.model,
-            "older prefix of the current turn",
-            &turn_text,
-            None,
-            &get_split_turn_compact_prompt(input.custom_instructions),
-            input.budget.summary_max_tokens,
-        )
-        .await;
-    }
-
-    if active_turn_start >= split_idx {
-        let history_text = serialize_messages_for_summary(
-            &input.messages[compact_start..split_idx],
-            input.budget.summary_input_char_budget,
-        );
-        return complete_summary(
-            input.provider,
-            input.model,
-            "conversation history",
-            &history_text,
-            previous_summary,
-            &get_compact_prompt(input.custom_instructions),
-            input.budget.summary_max_tokens,
-        )
-        .await;
-    }
-
-    let per_summary_max_tokens = (input.budget.summary_max_tokens / 2).max(128);
-    let history_text = serialize_messages_for_summary(
-        &input.messages[compact_start..active_turn_start],
-        input.budget.summary_input_char_budget,
-    );
-    let turn_prefix_text = serialize_messages_for_summary(
-        &input.messages[active_turn_start..split_idx],
-        input.budget.summary_input_char_budget,
-    );
-    let history_summary = complete_summary(
-        input.provider,
-        input.model,
-        "conversation history",
-        &history_text,
-        previous_summary,
-        &get_compact_prompt(input.custom_instructions),
-        per_summary_max_tokens,
-    )
-    .await?;
-    let turn_summary = complete_summary(
-        input.provider,
-        input.model,
-        "older prefix of the current turn",
-        &turn_prefix_text,
-        None,
-        &get_split_turn_compact_prompt(input.custom_instructions),
-        per_summary_max_tokens,
-    )
-    .await?;
-
-    Ok(format!(
-        "History summary:\n{}\n\n---\n\nTurn context (split turn):\n{}",
-        history_summary.trim(),
-        turn_summary.trim()
-    ))
+struct SummaryCompletion<'a> {
+    provider: &'a dyn Provider,
+    model: &'a str,
+    history_label: &'a str,
+    old_text: &'a str,
+    previous_summary: Option<&'a str>,
+    previous_retained_user_context: &'a [Message],
+    compact_prompt: &'a str,
+    max_tokens: u32,
 }
 
-async fn complete_summary(
-    provider: &dyn Provider,
-    model: &str,
-    history_label: &str,
-    old_text: &str,
-    previous_summary: Option<&str>,
-    compact_prompt: &str,
-    max_tokens: u32,
-) -> Result<String> {
-    let request_text =
-        summary_request_text(history_label, old_text, previous_summary, compact_prompt);
+async fn complete_summary(input: SummaryCompletion<'_>) -> Result<String> {
+    let request_text = summary_request_text(
+        input.history_label,
+        input.old_text,
+        input.previous_summary,
+        input.previous_retained_user_context,
+        input.compact_prompt,
+    );
     let request = cersei_provider::CompletionRequest {
-        model: model.to_string(),
+        model: input.model.to_string(),
         messages: vec![Message::user(request_text)],
-        system: Some("You are a conversation summarizer. Be concise and preserve all actionable information.".into()),
+        system: Some("You are a history processor that compresses agent session history into continuation context. Preserve only observed, actionable facts.".into()),
         tools: Vec::new(),
-        max_tokens,
+        max_tokens: input.max_tokens,
         temperature: Some(0.0),
         stop_sequences: Vec::new(),
         options: cersei_provider::ProviderOptions::default(),
     };
 
-    let stream = provider.complete(request).await?;
+    let stream = input.provider.complete(request).await?;
     let mut rx = stream.into_receiver();
     let mut accumulator = cersei_provider::StreamAccumulator::new();
     while let Some(event) = rx.recv().await {
@@ -868,20 +803,29 @@ fn summary_request_text(
     history_label: &str,
     old_text: &str,
     previous_summary: Option<&str>,
+    previous_retained_user_context: &[Message],
     compact_prompt: &str,
 ) -> String {
     if let Some(previous_summary) = previous_summary {
+        let previous_summary = checkpoint_summary_body(previous_summary);
+        let previous_retained =
+            serialize_messages_for_summary(previous_retained_user_context, usize::MAX);
+        let new_segment_header = format!("{NEW_SEGMENT_HEADER_PREFIX} {history_label}]");
         return format!(
-            "Update the existing summary using the new {history_label} segment.\n\n\
-            <previous-summary>\n{previous_summary}\n</previous-summary>\n\n\
-            <conversation>\n{old_text}\n</conversation>\n\n\
-            Incorporate only new information from <conversation> while preserving still-relevant \
-            information from <previous-summary>.\n\n\
+            "Update the existing already-compressed continuation summary using the new \
+            {history_label} segment.\n\n\
+            {PREVIOUS_SUMMARY_HEADER}\n{previous_summary}\n\n\
+            {PREVIOUS_RETAINED_USER_CONTEXT_HEADER}\n{previous_retained}\n\n\
+            {new_segment_header}\n{old_text}\n\n\
+            Preserve still-relevant facts from {PREVIOUS_SUMMARY_HEADER} and \
+            {PREVIOUS_RETAINED_USER_CONTEXT_HEADER}. Remove stale facts. Incorporate only new \
+            information from {new_segment_header}; do not resummarize the previous summary as if \
+            it were raw transcript and do not stack older summaries.\n\n\
             {compact_prompt}"
         );
     }
 
-    format!("Here is the {history_label} to summarize:\n\n{old_text}\n\n{compact_prompt}")
+    format!("Here is the {history_label} to compress:\n\n{old_text}\n\n{compact_prompt}")
 }
 
 // ─── Tests ───────────────────────────────────────────────────────────────────
@@ -893,18 +837,6 @@ mod tests {
     use cersei_provider::{CompletionRequest, CompletionStream, ProviderCapabilities};
     use cersei_types::{StopReason, StreamEvent, Usage};
     use std::sync::{Arc, Mutex};
-
-    fn make_messages(n: usize) -> Vec<Message> {
-        (0..n)
-            .map(|i| {
-                if i % 2 == 0 {
-                    Message::user(format!("User message {i}"))
-                } else {
-                    Message::assistant(format!("Assistant response {i} with some longer text to simulate real content that takes up tokens in the context window."))
-                }
-            })
-            .collect()
-    }
 
     #[derive(Clone, Default)]
     struct CapturingProvider {
@@ -1023,33 +955,39 @@ mod tests {
     }
 
     #[test]
-    fn token_budget_recent_slice_preserves_final_user_request() {
-        let messages = make_messages(6);
-        let start = recent_messages_start_for_token_budget(&messages, 0);
+    fn retained_user_context_selects_newest_users_chronologically() {
+        let messages = vec![
+            Message::user("old request ".repeat(200)),
+            Message::assistant("old answer"),
+            Message::user("middle request"),
+            Message::user("latest request"),
+        ];
 
-        assert_eq!(messages[start].role(), Role::User);
-        assert!(start > 0);
+        let retained = retained_user_context_messages(&messages, 8);
+
+        assert_eq!(
+            retained
+                .iter()
+                .map(Message::display_text)
+                .collect::<Vec<_>>(),
+            ["middle request", "latest request"]
+        );
     }
 
     #[test]
-    fn token_budget_recent_slice_never_starts_at_tool_result() {
+    fn retained_user_context_excludes_checkpoint_summaries() {
+        let checkpoint = format_compact_summary("old summary");
         let messages = vec![
-            Message::user("inspect files"),
-            Message::assistant_blocks(vec![ContentBlock::ToolCall {
-                id: "open_1".to_string(),
-                name: "open".to_string(),
-                arguments: serde_json::json!({ "file_path": "src/lib.rs", "payload": "x".repeat(20_000) }),
-                provider_data: serde_json::Value::Null,
-            }]),
-            Message::tool_result("open_1", "open", "ok", false),
+            Message::user("old request"),
+            Message::user(checkpoint),
             Message::user("latest request"),
         ];
-        let budget = estimate_messages_tokens(&messages[2..]);
 
-        let start = recent_messages_start_for_token_budget(&messages, budget);
+        let retained = retained_user_context_messages(&messages, 1_000);
 
-        assert_eq!(start, 1);
-        assert!(messages[start].has_tool_call());
+        assert_eq!(retained.len(), 2);
+        assert_eq!(retained[0].display_text(), "old request");
+        assert_eq!(retained[1].display_text(), "latest request");
     }
 
     #[test]
@@ -1066,35 +1004,6 @@ mod tests {
         assert!(serialized.contains("ToolResult:"));
         assert!(serialized.contains("tool result truncated"));
         assert!(serialized.len() < TOOL_RESULT_SUMMARY_CHAR_LIMIT * 2);
-    }
-
-    #[test]
-    fn split_turn_recent_slice_starts_at_safe_tool_call_batch() {
-        let messages = vec![
-            Message::user("inspect files"),
-            Message::assistant_blocks(vec![ContentBlock::ToolCall {
-                id: "old_open".to_string(),
-                name: "open".to_string(),
-                arguments: serde_json::json!({ "file_path": "src/old.rs" }),
-                provider_data: serde_json::Value::Null,
-            }]),
-            Message::tool_result("old_open", "open", "old result ".repeat(100), false),
-            Message::assistant_blocks(vec![ContentBlock::ToolCall {
-                id: "latest_open".to_string(),
-                name: "open".to_string(),
-                arguments: serde_json::json!({ "file_path": "src/latest.rs" }),
-                provider_data: serde_json::Value::Null,
-            }]),
-            Message::tool_result("latest_open", "open", "latest result ".repeat(100), false),
-        ];
-
-        let start = split_turn_recent_start_for_token_budget(&messages, 0)
-            .expect("active turn should have a safe split boundary");
-
-        assert_eq!(start, 3);
-        assert_eq!(messages[start].role(), Role::Assistant);
-        assert!(messages[start].has_tool_call());
-        assert_eq!(messages[start + 1].role(), Role::ToolResult);
     }
 
     #[test]
@@ -1150,7 +1059,7 @@ mod tests {
     async fn repeated_compaction_prompt_updates_previous_summary_without_resummarizing_it() {
         let provider = CapturingProvider::default();
         let messages = vec![
-            Message::user("<context_summary>OLD SUMMARY UNIQUE</context_summary>"),
+            Message::user(format!("{HISTORY_PROCESSOR_INTRO}\n\nOLD SUMMARY UNIQUE")),
             Message::user("new compacted history ".repeat(1_000)),
             Message::user("recent request"),
         ];
@@ -1160,13 +1069,15 @@ mod tests {
             &messages,
             "model",
             CompactBudget {
-                recent_token_budget: estimate_messages_tokens(&messages[2..]),
+                retained_user_context_token_budget: 1_000,
                 summary_input_char_budget: usize::MAX,
                 summary_max_tokens: 512,
+                min_tokens_saved: 1,
             },
             CompactContext {
                 compact_start: 1,
                 previous_summary: Some("OLD SUMMARY UNIQUE".to_string()),
+                previous_retained_user_context: vec![Message::user("previous retained request")],
                 previous_file_ledger: None,
             },
             None,
@@ -1176,76 +1087,36 @@ mod tests {
 
         let requests = provider.requests();
         assert_eq!(requests.len(), 1);
-        assert!(requests[0].contains("Update the existing summary"));
-        assert!(requests[0].contains("<previous-summary>"));
+        assert!(
+            requests[0].contains("Update the existing already-compressed continuation summary")
+        );
+        assert!(requests[0].contains(PREVIOUS_SUMMARY_HEADER));
         assert!(requests[0].contains("OLD SUMMARY UNIQUE"));
-        assert!(requests[0].contains("<conversation>"));
+        assert!(requests[0].contains(PREVIOUS_RETAINED_USER_CONTEXT_HEADER));
+        assert!(requests[0].contains("previous retained request"));
+        assert!(requests[0].contains("[NEW_SEGMENT: conversation history]"));
         assert!(requests[0].contains("new compacted history"));
         assert!(
-            !text_between(&requests[0], "<conversation>", "</conversation>")
-                .contains("OLD SUMMARY UNIQUE")
+            !text_between(
+                &requests[0],
+                "[NEW_SEGMENT: conversation history]",
+                "\n\nPreserve still-relevant facts"
+            )
+            .contains("OLD SUMMARY UNIQUE")
         );
-        assert_eq!(result.recent_start, 2);
-    }
-
-    #[tokio::test]
-    async fn split_turn_repeated_compaction_uses_previous_summary_only_for_history() {
-        let provider = CapturingProvider::default();
-        let messages = vec![
-            Message::user("<context_summary>OLD SUMMARY UNIQUE</context_summary>"),
-            Message::user("inspect current implementation"),
-            Message::assistant_blocks(vec![ContentBlock::ToolCall {
-                id: "old_read".to_string(),
-                name: "open".to_string(),
-                arguments: serde_json::json!({ "file_path": "src/old.rs" }),
-                provider_data: serde_json::Value::Null,
-            }]),
-            Message::tool_result("old_read", "open", "old result ".repeat(1_000), false),
-            Message::assistant_blocks(vec![ContentBlock::ToolCall {
-                id: "latest_read".to_string(),
-                name: "open".to_string(),
-                arguments: serde_json::json!({ "file_path": "src/latest.rs" }),
-                provider_data: serde_json::Value::Null,
-            }]),
-            Message::tool_result("latest_read", "open", "latest result ".repeat(1_000), false),
-        ];
-
-        let result = compact_conversation(
-            &provider,
-            &messages,
-            "model",
-            CompactBudget {
-                recent_token_budget: 0,
-                summary_input_char_budget: usize::MAX,
-                summary_max_tokens: 512,
-            },
-            CompactContext {
-                compact_start: 1,
-                previous_summary: Some("OLD SUMMARY UNIQUE".to_string()),
-                previous_file_ledger: None,
-            },
-            None,
-        )
-        .await
-        .expect("split-turn repeated compaction should summarize");
-
-        let requests = provider.requests();
-        assert_eq!(
-            result.strategy,
-            ContextCompactionStrategy::SplitTurnLlmSummary
+        assert!(requests[0].contains("already-compressed continuation summary"));
+        assert!(requests[0].contains("do not resummarize the previous summary"));
+        assert!(is_checkpoint_summary(&result.summary));
+        assert!(
+            matches!(result.replacement_messages.last(), Some(message) if is_checkpoint_summary(&message.model_text()))
         );
-        assert_eq!(requests.len(), 2);
-        assert!(requests[0].contains("<previous-summary>"));
-        assert!(requests[0].contains("OLD SUMMARY UNIQUE"));
-        assert!(!requests[1].contains("<previous-summary>"));
-        assert!(!requests[1].contains("OLD SUMMARY UNIQUE"));
     }
 
     #[tokio::test]
     async fn malformed_previous_file_ledger_fails_strictly() {
         let provider = CapturingProvider::default();
         let messages = vec![
-            Message::user("<context_summary>old summary</context_summary>"),
+            Message::user(format!("{HISTORY_PROCESSOR_INTRO}\n\nold summary")),
             Message::user("new compacted history ".repeat(1_000)),
             Message::user("recent request"),
         ];
@@ -1255,13 +1126,15 @@ mod tests {
             &messages,
             "model",
             CompactBudget {
-                recent_token_budget: estimate_messages_tokens(&messages[2..]),
+                retained_user_context_token_budget: 1_000,
                 summary_input_char_budget: usize::MAX,
                 summary_max_tokens: 512,
+                min_tokens_saved: 1,
             },
             CompactContext {
                 compact_start: 1,
                 previous_summary: Some("old summary".to_string()),
+                previous_retained_user_context: Vec::new(),
                 previous_file_ledger: Some("Read: missing bullet".to_string()),
             },
             None,
@@ -1281,7 +1154,7 @@ mod tests {
     async fn no_op_compaction_validates_malformed_previous_file_ledger() {
         let provider = CapturingProvider::default();
         let messages = vec![
-            Message::user("<context_summary>old summary</context_summary>"),
+            Message::user(format!("{HISTORY_PROCESSOR_INTRO}\n\nold summary")),
             Message::user("recent request"),
         ];
 
@@ -1290,13 +1163,15 @@ mod tests {
             &messages,
             "model",
             CompactBudget {
-                recent_token_budget: u64::MAX,
+                retained_user_context_token_budget: 1_000,
                 summary_input_char_budget: usize::MAX,
                 summary_max_tokens: 512,
+                min_tokens_saved: 1,
             },
             CompactContext {
                 compact_start: 1,
                 previous_summary: Some("old summary".to_string()),
+                previous_retained_user_context: Vec::new(),
                 previous_file_ledger: Some("Read: missing bullet".to_string()),
             },
             None,
@@ -1336,28 +1211,44 @@ mod tests {
     fn test_compact_prompt_with_instructions() {
         let prompt = get_compact_prompt(Some("Focus on API changes"));
         assert!(prompt.contains("Focus on API changes"));
-        assert!(prompt.contains("Summarize"));
+        assert!(prompt.contains(HISTORY_PROCESSOR_INTRO));
+        for heading in REQUIRED_SUMMARY_HEADINGS {
+            assert!(prompt.contains(heading));
+        }
+        assert!(prompt.contains("always enclose exact command text in backticks"));
     }
 
     #[test]
     fn test_format_compact_summary() {
         let summary = format_compact_summary("- Did X\n- Did Y");
-        assert!(summary.contains("<context_summary>"));
+        assert!(is_checkpoint_summary(&summary));
+        assert!(summary.contains(HISTORY_PROCESSOR_INTRO));
         assert!(summary.contains("- Did X"));
     }
 
     #[test]
-    fn test_calculate_messages_to_keep_index() {
-        let messages = make_messages(20);
-        let idx = calculate_messages_to_keep_index(&messages, 100);
-        assert!(idx > 0);
-        assert!(idx < 20);
-    }
+    fn compact_summary_merges_file_ledger_into_file_section_once() {
+        let summary = format_compact_summary_with_ledger(
+            &format!(
+                "{HISTORY_PROCESSOR_INTRO}\n\n\
+                ## Current objective\n- Continue.\n\n\
+                {FILES_AND_CODE_HEADING}\n- Reviewed `crates/lib.rs`.\n\n\
+                {RECORDED_FILE_OPERATIONS_LABEL}\n- Read: stale.rs:1-2\n\n\
+                ## Commands and results\n- None observed."
+            ),
+            "- Read: crates/lib.rs:1-5\n- Modified: crates/lib.rs (updated, +2 -1)",
+        );
 
-    #[test]
-    fn test_messages_to_keep_all_fit() {
-        let messages = make_messages(3);
-        let idx = calculate_messages_to_keep_index(&messages, 100_000);
-        assert_eq!(idx, 0); // keep all
+        assert_eq!(summary.matches(RECORDED_FILE_OPERATIONS_LABEL).count(), 1);
+        assert!(!summary.contains("stale.rs:1-2"));
+        assert!(summary.contains("- Read: crates/lib.rs:1-5"));
+        assert!(summary.contains("- Modified: crates/lib.rs (updated, +2 -1)"));
+        let ledger_index = summary
+            .find(RECORDED_FILE_OPERATIONS_LABEL)
+            .expect("ledger should be present");
+        let commands_index = summary
+            .find("## Commands and results")
+            .expect("commands section should be present");
+        assert!(ledger_index < commands_index);
     }
 }

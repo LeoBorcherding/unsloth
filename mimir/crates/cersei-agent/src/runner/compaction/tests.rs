@@ -1,0 +1,990 @@
+use super::*;
+use async_trait::async_trait;
+use cersei_memory::{InMemory, Memory, SessionCompaction, SessionTranscript};
+use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
+use cersei_types::{MemoryEntry, SessionInfo, StopReason, StreamEvent, Usage};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicUsize, Ordering},
+};
+
+#[derive(Clone)]
+struct CompactingProvider {
+    context_window: u64,
+    fail_summary: bool,
+    summary_calls: Arc<AtomicUsize>,
+    context_models: Arc<Mutex<Vec<String>>>,
+    summary_requests: Arc<Mutex<Vec<String>>>,
+}
+
+impl CompactingProvider {
+    fn summary(context_window: u64) -> Self {
+        Self {
+            context_window,
+            fail_summary: false,
+            summary_calls: Arc::new(AtomicUsize::new(0)),
+            context_models: Arc::new(Mutex::new(Vec::new())),
+            summary_requests: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    fn failing(context_window: u64) -> Self {
+        Self {
+            fail_summary: true,
+            ..Self::summary(context_window)
+        }
+    }
+
+    fn summary_calls(&self) -> usize {
+        self.summary_calls.load(Ordering::SeqCst)
+    }
+
+    fn context_models(&self) -> Vec<String> {
+        self.context_models
+            .lock()
+            .expect("context model capture mutex should not be poisoned")
+            .clone()
+    }
+
+    fn summary_requests(&self) -> Vec<String> {
+        self.summary_requests
+            .lock()
+            .expect("summary request capture mutex should not be poisoned")
+            .clone()
+    }
+}
+
+#[async_trait]
+impl Provider for CompactingProvider {
+    fn name(&self) -> &'static str {
+        "compacting"
+    }
+
+    fn context_window(&self, model: &str) -> u64 {
+        self.context_models
+            .lock()
+            .expect("context model capture mutex should not be poisoned")
+            .push(model.to_string());
+        self.context_window
+    }
+
+    fn capabilities(&self, _: &str) -> ProviderCapabilities {
+        ProviderCapabilities::default()
+    }
+
+    async fn complete(&self, request: CompletionRequest) -> cersei_types::Result<CompletionStream> {
+        self.summary_calls.fetch_add(1, Ordering::SeqCst);
+        self.summary_requests
+            .lock()
+            .expect("summary request capture mutex should not be poisoned")
+            .push(request.messages[0].display_text());
+        if self.fail_summary {
+            return Err(cersei_types::CerseiError::Provider(
+                "summary unavailable".to_string(),
+            ));
+        }
+        Ok(summary_stream("Summary from the compaction model."))
+    }
+}
+
+struct SearchOnlyMemory;
+
+#[derive(Clone, Default)]
+struct StoreOnlyMemory {
+    messages: Arc<Mutex<Vec<Message>>>,
+}
+
+impl StoreOnlyMemory {
+    fn messages(&self) -> Vec<Message> {
+        self.messages
+            .lock()
+            .expect("store-only memory mutex should not be poisoned")
+            .clone()
+    }
+}
+
+#[async_trait]
+impl Memory for SearchOnlyMemory {
+    fn supports_ordered_transcripts(&self) -> bool {
+        false
+    }
+
+    async fn store(&self, _: &str, _: &[Message]) -> cersei_types::Result<()> {
+        Ok(())
+    }
+
+    async fn load(&self, _: &str) -> cersei_types::Result<Vec<Message>> {
+        Ok(Vec::new())
+    }
+
+    async fn append_compaction(
+        &self,
+        _: &str,
+        _: SessionCompaction,
+    ) -> cersei_types::Result<String> {
+        Err(cersei_types::CerseiError::Config(
+            "SearchOnlyMemory does not support ordered session compaction".to_string(),
+        ))
+    }
+
+    async fn load_transcript(&self, _: &str) -> cersei_types::Result<SessionTranscript> {
+        Err(cersei_types::CerseiError::Config(
+            "SearchOnlyMemory does not support ordered session transcripts".to_string(),
+        ))
+    }
+
+    async fn search(&self, _: &str, _: usize) -> cersei_types::Result<Vec<MemoryEntry>> {
+        Ok(Vec::new())
+    }
+
+    async fn sessions(&self) -> cersei_types::Result<Vec<SessionInfo>> {
+        Ok(Vec::new())
+    }
+
+    async fn delete(&self, _: &str) -> cersei_types::Result<()> {
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl Memory for StoreOnlyMemory {
+    fn supports_ordered_transcripts(&self) -> bool {
+        false
+    }
+
+    async fn store(&self, _: &str, messages: &[Message]) -> cersei_types::Result<()> {
+        *self
+            .messages
+            .lock()
+            .expect("store-only memory mutex should not be poisoned") = messages.to_vec();
+        Ok(())
+    }
+
+    async fn load(&self, _: &str) -> cersei_types::Result<Vec<Message>> {
+        Ok(self.messages())
+    }
+
+    async fn append_compaction(
+        &self,
+        _: &str,
+        _: SessionCompaction,
+    ) -> cersei_types::Result<String> {
+        Err(cersei_types::CerseiError::Config(
+            "StoreOnlyMemory does not support ordered session compaction".to_string(),
+        ))
+    }
+
+    async fn load_transcript(&self, _: &str) -> cersei_types::Result<SessionTranscript> {
+        Err(cersei_types::CerseiError::Config(
+            "StoreOnlyMemory does not support ordered session transcripts".to_string(),
+        ))
+    }
+
+    async fn search(&self, _: &str, _: usize) -> cersei_types::Result<Vec<MemoryEntry>> {
+        Ok(Vec::new())
+    }
+
+    async fn sessions(&self) -> cersei_types::Result<Vec<SessionInfo>> {
+        Ok(Vec::new())
+    }
+
+    async fn delete(&self, _: &str) -> cersei_types::Result<()> {
+        Ok(())
+    }
+}
+
+fn compactable_messages(count: usize) -> Vec<Message> {
+    (0..count)
+        .map(|index| {
+            Message::user(format!(
+                "message {index}: {}",
+                "large context payload ".repeat(20)
+            ))
+        })
+        .collect()
+}
+
+fn file_read_details(path: &str, start_line: u64, end_line: u64) -> serde_json::Value {
+    let mut details = serde_json::Value::Null;
+    cersei_tools::ToolOutputProfile::FileRead {
+        path: path.to_string(),
+        anchors: None,
+        start_line: Some(start_line),
+        end_line: Some(end_line),
+        total_lines: None,
+        lines_returned: Some(end_line.saturating_sub(start_line).saturating_add(1)),
+        requested_offset: None,
+        requested_limit: None,
+    }
+    .write_to_details(&mut details);
+    details
+}
+
+fn summary_stream(summary: &'static str) -> CompletionStream {
+    let (tx, rx) = tokio::sync::mpsc::channel(16);
+    tokio::spawn(async move {
+        let _ = tx
+            .send(StreamEvent::MessageStart {
+                id: "summary-message".to_string(),
+                model: "compacting".to_string(),
+            })
+            .await;
+        let _ = tx
+            .send(StreamEvent::ContentBlockStart {
+                index: 0,
+                block_type: "text".to_string(),
+                id: None,
+                name: None,
+                provider_data: serde_json::Value::Null,
+            })
+            .await;
+        let _ = tx
+            .send(StreamEvent::TextDelta {
+                index: 0,
+                text: summary.to_string(),
+            })
+            .await;
+        let _ = tx.send(StreamEvent::ContentBlockStop { index: 0 }).await;
+        let _ = tx
+            .send(StreamEvent::MessageDelta {
+                stop_reason: Some(StopReason::EndTurn),
+                usage: Some(Usage::default()),
+            })
+            .await;
+        let _ = tx.send(StreamEvent::MessageStop).await;
+    });
+    CompletionStream::new(rx)
+}
+
+async fn compact_events(agent: &Agent) -> Vec<SessionEvent> {
+    let (analysis, message_count) = {
+        let messages = agent.conversation.messages.lock();
+        (
+            ContextAnalysis {
+                total_tokens: compact::estimate_messages_tokens(&messages),
+                conversation_history_tokens: compact::estimate_messages_tokens(&messages),
+                ..Default::default()
+            },
+            messages.len(),
+        )
+    };
+    compact_events_for_analysis(agent, analysis, message_count).await
+}
+
+async fn compact_events_for_analysis(
+    agent: &Agent,
+    analysis: ContextAnalysis,
+    message_count: usize,
+) -> Vec<SessionEvent> {
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(16);
+    if let Some(pending) = preflight_compact_if_needed(
+        agent,
+        &event_tx,
+        2,
+        agent.model.model.as_deref().unwrap_or("claude-sonnet-4-6"),
+        &analysis,
+        message_count,
+        agent.model.max_tokens,
+    )
+    .await
+    .unwrap()
+    {
+        let after_analysis = {
+            let messages = agent.conversation.messages.lock();
+            ContextAnalysis {
+                total_tokens: compact::estimate_messages_tokens(&messages),
+                conversation_history_tokens: compact::estimate_messages_tokens(&messages),
+                ..Default::default()
+            }
+        };
+        complete_preflight_compaction(agent, &event_tx, pending, &after_analysis)
+            .await
+            .unwrap();
+    }
+    drop(event_tx);
+
+    let mut events = Vec::new();
+    while let Some(event) = event_rx.recv().await {
+        events.push(event);
+    }
+    events
+}
+
+fn completed_compaction(events: &[SessionEvent]) -> &ContextCompactionOutcome {
+    events
+        .iter()
+        .find_map(|event| match event {
+            SessionEvent::Context(ContextEvent::CompactionCompleted(outcome)) => Some(outcome),
+            _ => None,
+        })
+        .expect("compaction should complete")
+}
+
+async fn collect_agent_stream(mut stream: crate::AgentStream) -> Vec<SessionEvent> {
+    let mut events = Vec::new();
+    while let Some(event) = stream.next().await {
+        let done = matches!(
+            event,
+            SessionEvent::Run(
+                crate::events::RunEvent::Complete(_) | crate::events::RunEvent::Error(_)
+            )
+        );
+        events.push(event);
+        if done {
+            break;
+        }
+    }
+    events
+}
+
+#[tokio::test]
+async fn manual_compaction_runs_when_auto_compact_is_disabled() {
+    let provider = CompactingProvider::summary(10_000);
+    let captured = provider.clone();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider)
+            .model("custom/tiny-context")
+            .compact_threshold(0.1)
+            .auto_compact(false)
+            .with_messages(compactable_messages(20))
+            .build_sync()
+            .expect("agent should build"),
+    );
+
+    let events = collect_agent_stream(agent.compact_stream()).await;
+    let completed = completed_compaction(&events);
+
+    assert_eq!(captured.summary_calls(), 1);
+    assert_eq!(completed.status, ContextCompactionStatus::Succeeded);
+    assert!(events.iter().any(|event| {
+        matches!(
+            event,
+            SessionEvent::Context(ContextEvent::Snapshot(snapshot))
+                if snapshot.turn == 0 && snapshot.message_count == agent.messages().len()
+        )
+    }));
+    assert!(matches!(
+        events.last(),
+        Some(SessionEvent::Run(crate::events::RunEvent::Complete(_)))
+    ));
+    assert!(
+        !agent
+            .messages()
+            .iter()
+            .any(|message| message.get_text() == Some("/compact"))
+    );
+}
+
+#[tokio::test]
+async fn manual_compaction_passes_custom_instructions_to_summary() {
+    let provider = CompactingProvider::summary(10_000);
+    let captured = provider.clone();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider)
+            .model("custom/tiny-context")
+            .compact_threshold(0.1)
+            .auto_compact(false)
+            .with_messages(compactable_messages(20))
+            .build_sync()
+            .expect("agent should build"),
+    );
+
+    let events = collect_agent_stream(agent.compact_stream_with_instructions(Some(
+        "[CURRENT_PLAN_MODE_STATE]\n- State: submitted plan pending user review.".to_string(),
+    )))
+    .await;
+    let completed = completed_compaction(&events);
+
+    assert_eq!(completed.status, ContextCompactionStatus::Succeeded);
+    assert_eq!(captured.summary_calls(), 1);
+    let requests = captured.summary_requests();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].contains("[CURRENT_PLAN_MODE_STATE]"));
+    assert!(requests[0].contains("submitted plan pending user review"));
+}
+
+#[tokio::test]
+async fn manual_compaction_loads_persisted_history_and_persists_compaction() {
+    let memory = InMemory::new();
+    let memory_handle = memory.clone();
+    memory
+        .store("manual-load", &compactable_messages(20))
+        .await
+        .expect("history should store");
+    let provider = CompactingProvider::summary(10_000);
+    let captured = provider.clone();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider)
+            .model("custom/tiny-context")
+            .compact_threshold(0.1)
+            .auto_compact(false)
+            .memory(memory)
+            .session_id("manual-load")
+            .build_sync()
+            .expect("agent should build"),
+    );
+
+    let events = collect_agent_stream(agent.compact_stream()).await;
+    let completed = completed_compaction(&events);
+    let transcript = memory_handle
+        .load_transcript("manual-load")
+        .await
+        .expect("transcript should load");
+    let compaction_count = transcript
+        .entries
+        .iter()
+        .filter_map(cersei_memory::SessionEntry::compaction)
+        .count();
+
+    assert_eq!(captured.summary_calls(), 1);
+    assert_eq!(completed.status, ContextCompactionStatus::Succeeded);
+    assert_eq!(compaction_count, 1);
+    assert!(!agent.messages().is_empty());
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, SessionEvent::Lifecycle(_)))
+    );
+}
+
+#[tokio::test]
+async fn manual_compaction_checkpoints_store_only_memory() {
+    let original = compactable_messages(20);
+    let memory = StoreOnlyMemory::default();
+    memory
+        .store("manual-store-only", &original)
+        .await
+        .expect("history should store");
+    let memory_handle = memory.clone();
+    let provider = CompactingProvider::summary(10_000);
+    let captured = provider.clone();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider)
+            .model("custom/tiny-context")
+            .compact_threshold(0.1)
+            .auto_compact(false)
+            .memory(memory)
+            .session_id("manual-store-only")
+            .build_sync()
+            .expect("agent should build"),
+    );
+
+    let events = collect_agent_stream(agent.compact_stream()).await;
+    let completed = completed_compaction(&events);
+    let persisted_messages = memory_handle.messages();
+
+    assert_eq!(captured.summary_calls(), 1);
+    assert_eq!(completed.status, ContextCompactionStatus::Succeeded);
+    assert_eq!(persisted_messages, agent.messages());
+    assert_ne!(persisted_messages, original);
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, SessionEvent::Lifecycle(_)))
+    );
+}
+
+#[tokio::test]
+async fn manual_compaction_emits_compaction_snapshot_then_complete() {
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(CompactingProvider::summary(10_000))
+            .model("custom/tiny-context")
+            .compact_threshold(0.1)
+            .auto_compact(false)
+            .with_messages(compactable_messages(20))
+            .build_sync()
+            .expect("agent should build"),
+    );
+
+    let events = collect_agent_stream(agent.compact_stream()).await;
+    let started = events
+        .iter()
+        .position(|event| {
+            matches!(
+                event,
+                SessionEvent::Context(ContextEvent::CompactionStarted(_))
+            )
+        })
+        .expect("compaction should start");
+    let completed = events
+        .iter()
+        .position(|event| {
+            matches!(
+                event,
+                SessionEvent::Context(ContextEvent::CompactionCompleted(_))
+            )
+        })
+        .expect("compaction should complete");
+    let snapshot = events
+        .iter()
+        .position(|event| matches!(event, SessionEvent::Context(ContextEvent::Snapshot(_))))
+        .expect("snapshot should emit");
+    let run_complete = events
+        .iter()
+        .position(|event| {
+            matches!(
+                event,
+                SessionEvent::Run(crate::events::RunEvent::Complete(_))
+            )
+        })
+        .expect("run should complete");
+
+    assert!(started < completed);
+    assert!(completed < snapshot);
+    assert!(snapshot < run_complete);
+    assert!(!events.iter().any(|event| {
+        matches!(
+            event,
+            SessionEvent::Turn(
+                crate::events::TurnEvent::ModelRequestStarted { .. }
+                    | crate::events::TurnEvent::ModelResponseStarted { .. }
+            )
+        )
+    }));
+}
+
+#[tokio::test]
+async fn manual_compaction_no_safe_boundary_fails_without_mutation() {
+    let provider = CompactingProvider::summary(10_000);
+    let captured = provider.clone();
+    let original = vec![Message::user("active request ".repeat(200))];
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider)
+            .model("custom/tiny-context")
+            .compact_threshold(0.0)
+            .auto_compact(false)
+            .with_messages(original.clone())
+            .build_sync()
+            .expect("agent should build"),
+    );
+
+    let events = collect_agent_stream(agent.compact_stream()).await;
+    let completed = completed_compaction(&events);
+
+    assert_eq!(captured.summary_calls(), 0);
+    assert_eq!(completed.status, ContextCompactionStatus::Failed);
+    assert_eq!(
+        completed.reason,
+        Some(ContextCompactionReason::NoCompactableHistory)
+    );
+    assert_eq!(agent.messages(), original);
+}
+
+#[tokio::test]
+async fn preflight_compaction_emits_llm_summary_events() {
+    let provider = CompactingProvider::summary(10_000);
+    let captured = provider.clone();
+    let agent = Agent::builder()
+        .provider(provider)
+        .model("custom/tiny-context")
+        .compact_threshold(0.1)
+        .with_messages(compactable_messages(20))
+        .build_sync()
+        .expect("agent should build");
+
+    let events = compact_events(&agent).await;
+    let completed = completed_compaction(&events);
+
+    assert_eq!(captured.summary_calls(), 1);
+    assert_eq!(captured.context_models(), ["custom/tiny-context"]);
+    assert!(events.iter().any(|event| {
+        matches!(
+            event,
+            SessionEvent::Context(ContextEvent::CompactionStarted(start))
+                if start.turn == 2 && start.tokens_before > 0 && start.messages_before == 20
+        )
+    }));
+    assert_eq!(completed.status, ContextCompactionStatus::Succeeded);
+    assert_eq!(
+        completed.strategy,
+        Some(ContextCompactionStrategy::LlmSummary)
+    );
+    assert!(completed.summary.contains("History processor:"));
+    assert!(
+        completed
+            .summary
+            .contains("Summary from the compaction model.")
+    );
+    assert!(completed.tokens_after < completed.tokens_before);
+    assert_eq!(agent.messages().len(), completed.messages_after);
+}
+
+#[tokio::test]
+async fn preflight_compaction_appends_persisted_compaction_entry() {
+    let memory = InMemory::new();
+    let memory_handle = memory.clone();
+    let agent = Agent::builder()
+        .provider(CompactingProvider::summary(10_000))
+        .model("custom/tiny-context")
+        .compact_threshold(0.1)
+        .memory(memory)
+        .session_id("persist-normal")
+        .with_messages(compactable_messages(20))
+        .build_sync()
+        .expect("agent should build");
+
+    let events = compact_events(&agent).await;
+    let completed = completed_compaction(&events);
+    let transcript = memory_handle
+        .load_transcript("persist-normal")
+        .await
+        .expect("typed transcript should be persisted");
+    let persisted = transcript
+        .entries
+        .iter()
+        .find_map(cersei_memory::SessionEntry::compaction)
+        .expect("compaction entry should be appended");
+    let projected = transcript
+        .active_projection(None)
+        .expect("typed transcript should project");
+
+    assert_eq!(persisted.summary, completed.summary);
+    assert!(persisted.retained_user_context.is_empty());
+    assert_eq!(projected.len(), 1);
+    assert_eq!(persisted.tokens_before, completed.tokens_before);
+    assert_eq!(
+        persisted.details.and_then(|details| details.strategy),
+        Some(ContextCompactionStrategy::LlmSummary)
+    );
+}
+
+#[tokio::test]
+async fn repeated_compaction_persists_merged_file_ledger() {
+    let memory = InMemory::new();
+    let memory_handle = memory.clone();
+    let session_id = "persist-repeated-ledger";
+    memory
+        .store(
+            session_id,
+            &[
+                Message::user("old request"),
+                Message::assistant("kept answer"),
+            ],
+        )
+        .await
+        .unwrap();
+    memory
+        .append_compaction(
+            session_id,
+            SessionCompaction {
+                summary: "previous summary".to_string(),
+                retained_user_context: vec![Message::user("old request")],
+                tokens_before: 100,
+                details: Some(SessionCompactionDetails {
+                    file_ledger: Some("- Read: crates/old.rs:1-2".to_string()),
+                    ..Default::default()
+                }),
+            },
+        )
+        .await
+        .unwrap();
+    let mut messages = memory.load(session_id).await.unwrap();
+    messages.push(Message::tool_result_with_details(
+        "new_read",
+        cersei_tools::tool_names::OPEN,
+        cersei_types::ToolResultContent::Text("new source lines ".repeat(2_000)),
+        false,
+        file_read_details("crates/new.rs", 10, 20),
+    ));
+    messages.push(Message::user("latest request"));
+    let agent = Agent::builder()
+        .provider(CompactingProvider::summary(10_000))
+        .model("custom/tiny-context")
+        .compact_threshold(0.1)
+        .memory(memory)
+        .session_id(session_id)
+        .with_messages(messages)
+        .build_sync()
+        .expect("agent should build");
+
+    let events = compact_events(&agent).await;
+    let completed = completed_compaction(&events);
+    let transcript = memory_handle
+        .load_transcript(session_id)
+        .await
+        .expect("typed transcript should be persisted");
+    let persisted = transcript
+        .entries
+        .iter()
+        .filter_map(cersei_memory::SessionEntry::compaction)
+        .next_back()
+        .expect("second compaction entry should be appended");
+    let ledger = persisted
+        .details
+        .and_then(|details| details.file_ledger.as_deref())
+        .expect("merged file ledger should be persisted");
+
+    assert_eq!(completed.status, ContextCompactionStatus::Succeeded);
+    assert!(ledger.contains("- Read: crates/old.rs:1-2"));
+    assert!(ledger.contains("- Read: crates/new.rs:10-20"));
+    assert!(completed.summary.contains("- Read: crates/old.rs:1-2"));
+    assert!(completed.summary.contains("- Read: crates/new.rs:10-20"));
+}
+
+#[tokio::test]
+async fn preflight_compaction_skips_persistence_for_search_only_memory() {
+    let provider = CompactingProvider::summary(10_000);
+    let captured = provider.clone();
+    let agent = Agent::builder()
+        .provider(provider)
+        .model("custom/tiny-context")
+        .compact_threshold(0.1)
+        .memory(SearchOnlyMemory)
+        .session_id("search-only")
+        .with_messages(compactable_messages(20))
+        .build_sync()
+        .expect("agent should build");
+
+    let events = compact_events(&agent).await;
+    let completed = completed_compaction(&events);
+
+    assert_eq!(captured.summary_calls(), 1);
+    assert_eq!(completed.status, ContextCompactionStatus::Succeeded);
+    assert_eq!(
+        completed.strategy,
+        Some(ContextCompactionStrategy::LlmSummary)
+    );
+}
+
+#[tokio::test]
+async fn preflight_compaction_reports_summary_failure_without_mutation() {
+    let provider = CompactingProvider::failing(10_000);
+    let captured = provider.clone();
+    let agent = Agent::builder()
+        .provider(provider)
+        .model("custom/tiny-context")
+        .compact_threshold(0.1)
+        .with_messages(compactable_messages(20))
+        .build_sync()
+        .expect("agent should build");
+
+    let events = compact_events(&agent).await;
+    let completed = completed_compaction(&events);
+
+    assert_eq!(captured.summary_calls(), 1);
+    assert_eq!(completed.status, ContextCompactionStatus::Failed);
+    assert_eq!(
+        completed.reason,
+        Some(ContextCompactionReason::SummaryFailed)
+    );
+    assert_eq!(completed.strategy, None);
+    assert_eq!(completed.messages_after, 20);
+    assert!(completed.summary.contains("Summary compaction failed"));
+    assert_eq!(agent.conversation.messages.lock().len(), 20);
+}
+
+#[tokio::test]
+async fn preflight_compaction_reports_static_overhead_failure() {
+    let provider = CompactingProvider::summary(100);
+    let captured = provider.clone();
+    let agent = Agent::builder()
+        .provider(provider)
+        .model("custom/tiny-context")
+        .compact_threshold(0.1)
+        .with_messages(vec![Message::user("active request")])
+        .build_sync()
+        .expect("agent should build");
+    let analysis = ContextAnalysis {
+        system_prompt_tokens: 60,
+        tool_definitions_tokens: 40,
+        total_tokens: 125,
+        ..Default::default()
+    };
+
+    let events = compact_events_for_analysis(&agent, analysis, 1).await;
+    let completed = completed_compaction(&events);
+
+    assert_eq!(captured.summary_calls(), 0);
+    assert_eq!(completed.status, ContextCompactionStatus::Failed);
+    assert_eq!(
+        completed.reason,
+        Some(ContextCompactionReason::StaticOverheadExceedsContextWindow)
+    );
+    assert_eq!(completed.tokens_before, completed.tokens_after);
+}
+
+#[tokio::test]
+async fn preflight_compaction_reports_no_safe_boundary_for_single_active_turn() {
+    let provider = CompactingProvider::summary(10_000);
+    let captured = provider.clone();
+    let agent = Agent::builder()
+        .provider(provider)
+        .model("custom/tiny-context")
+        .compact_threshold(0.0)
+        .with_messages(vec![Message::user("active request ".repeat(200))])
+        .build_sync()
+        .expect("agent should build");
+
+    let events = compact_events(&agent).await;
+    let completed = completed_compaction(&events);
+
+    assert_eq!(captured.summary_calls(), 0);
+    assert_eq!(completed.status, ContextCompactionStatus::Failed);
+    assert_eq!(
+        completed.reason,
+        Some(ContextCompactionReason::NoCompactableHistory)
+    );
+    assert_eq!(agent.messages().len(), 1);
+}
+
+#[tokio::test]
+async fn preflight_compaction_replaces_history_with_checkpoint() {
+    let provider = CompactingProvider::summary(10_000);
+    let captured = provider.clone();
+    let agent = Agent::builder()
+        .provider(provider)
+        .model("custom/tiny-context")
+        .compact_threshold(0.0)
+        .with_messages(vec![
+            Message::user("old context ".repeat(1_000)),
+            Message::user("active request"),
+        ])
+        .build_sync()
+        .expect("agent should build");
+
+    let events = compact_events(&agent).await;
+    let completed = completed_compaction(&events);
+
+    assert_eq!(captured.summary_calls(), 1);
+    assert_eq!(completed.messages_before, 2);
+    assert_eq!(completed.messages_after, 1);
+    assert_eq!(completed.status, ContextCompactionStatus::Succeeded);
+    assert!(
+        agent.messages()[0]
+            .display_text()
+            .contains("[CONVERSATION_CHECKPOINT]")
+    );
+}
+
+#[tokio::test]
+async fn repeated_compaction_rejects_malformed_prior_file_ledger() {
+    let memory = InMemory::new();
+    let session_id = "malformed-prior-ledger";
+    memory
+        .store(
+            session_id,
+            &[
+                Message::user("old request"),
+                Message::assistant("kept answer"),
+            ],
+        )
+        .await
+        .unwrap();
+    memory
+        .append_compaction(
+            session_id,
+            SessionCompaction {
+                summary: "previous summary".to_string(),
+                retained_user_context: vec![Message::user("old request")],
+                tokens_before: 100,
+                details: Some(SessionCompactionDetails {
+                    file_ledger: Some("Read: missing bullet".to_string()),
+                    ..Default::default()
+                }),
+            },
+        )
+        .await
+        .unwrap();
+    let mut messages = memory.load(session_id).await.unwrap();
+    messages.push(Message::user("new compacted history ".repeat(1_000)));
+    messages.push(Message::user("latest request"));
+    let provider = CompactingProvider::summary(10_000);
+    let captured = provider.clone();
+    let agent = Agent::builder()
+        .provider(provider)
+        .model("custom/tiny-context")
+        .compact_threshold(0.1)
+        .memory(memory)
+        .session_id(session_id)
+        .with_messages(messages)
+        .build_sync()
+        .expect("agent should build");
+    let (analysis, message_count) = {
+        let messages = agent.conversation.messages.lock();
+        (
+            ContextAnalysis {
+                total_tokens: compact::estimate_messages_tokens(&messages),
+                conversation_history_tokens: compact::estimate_messages_tokens(&messages),
+                ..Default::default()
+            },
+            messages.len(),
+        )
+    };
+    let (event_tx, _event_rx) = tokio::sync::mpsc::channel(16);
+
+    let error = preflight_compact_if_needed(
+        &agent,
+        &event_tx,
+        2,
+        "custom/tiny-context",
+        &analysis,
+        message_count,
+        agent.model.max_tokens,
+    )
+    .await
+    .expect_err("malformed prior ledger should fail as configuration");
+
+    assert!(matches!(error, CerseiError::Config(_)));
+    assert!(
+        error
+            .to_string()
+            .contains("Malformed prior file operation ledger")
+    );
+    assert_eq!(captured.summary_calls(), 0);
+}
+
+#[test]
+fn compaction_status_reports_reduced_but_still_over_target_as_ineffective() {
+    let pending = PendingContextCompaction {
+        turn: 1,
+        tokens_before: 1_000,
+        messages_before: 10,
+        messages_after: 4,
+        context_window: 500,
+        target_tokens_after: 400,
+        min_tokens_saved: 600,
+        strategy: Some(ContextCompactionStrategy::LlmSummary),
+        summary: String::new(),
+        retained_user_context: Vec::new(),
+        retained_message_count: 0,
+        retained_token_estimate: 0,
+        file_ledger: None,
+        original_messages: Vec::new(),
+        before_breakdown: ContextTokenBreakdown::default(),
+    };
+
+    let (status, reason) = compaction_status_and_reason(&pending, 450);
+
+    assert_eq!(status, ContextCompactionStatus::Ineffective);
+    assert_eq!(reason, Some(ContextCompactionReason::StillOverTarget));
+}
+
+#[tokio::test]
+async fn preflight_compaction_uses_provider_context_window() {
+    let provider = CompactingProvider::summary(u64::MAX);
+    let captured = provider.clone();
+    let agent = Agent::builder()
+        .provider(provider)
+        .model("custom/huge-context")
+        .compact_threshold(0.1)
+        .with_messages(compactable_messages(20))
+        .build_sync()
+        .expect("agent should build");
+
+    let events = compact_events(&agent).await;
+
+    assert_eq!(captured.context_models(), ["custom/huge-context"]);
+    assert_eq!(captured.summary_calls(), 0);
+    assert!(!events.iter().any(|event| matches!(
+        event,
+        SessionEvent::Context(
+            ContextEvent::CompactionStarted(_) | ContextEvent::CompactionCompleted(_)
+        )
+    )));
+}

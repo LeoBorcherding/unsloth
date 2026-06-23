@@ -5,6 +5,7 @@ pub enum CommandId {
     Model,
     Sessions,
     Plan,
+    Compact,
     Help,
 }
 
@@ -30,6 +31,11 @@ const COMMANDS: &[CommandItem] = &[
         id: CommandId::Plan,
         name: "/plan",
         description: "Toggle Plan Mode",
+    },
+    CommandItem {
+        id: CommandId::Compact,
+        name: "/compact",
+        description: "Compact context",
     },
     CommandItem {
         id: CommandId::Help,
@@ -169,6 +175,14 @@ mod tests {
 
         assert_eq!(commands.len(), 1);
         assert_eq!(commands[0].id, CommandId::Model);
+    }
+
+    #[test]
+    fn includes_compact_command() {
+        let commands = filtered_commands("compact");
+
+        assert_eq!(commands.len(), 1);
+        assert_eq!(commands[0].id, CommandId::Compact);
     }
 
     #[test]

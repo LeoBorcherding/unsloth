@@ -50,7 +50,7 @@ pub(super) fn compaction_lines(
             format!(
                 "  window: {} target: {}",
                 comma_count(outcome.context_window),
-                comma_count(outcome.target_tokens)
+                comma_count(outcome.target_tokens_after)
             ),
             theme::body_style(),
         )),
@@ -77,6 +77,16 @@ pub(super) fn compaction_lines(
     if let Some(strategy) = outcome.strategy {
         lines.push(Line::from(Span::styled(
             format!("  strategy: {}", strategy_label(strategy)),
+            theme::body_style(),
+        )));
+    }
+    if outcome.retained_message_count > 0 || outcome.retained_token_estimate > 0 {
+        lines.push(Line::from(Span::styled(
+            format!(
+                "  retained user context: {} messages, {} tokens",
+                comma_count(outcome.retained_message_count),
+                comma_count(outcome.retained_token_estimate)
+            ),
             theme::body_style(),
         )));
     }
@@ -182,7 +192,6 @@ fn markdown_summary_lines(summary: &str, width: u16) -> Vec<Line<'static>> {
 fn strategy_label(strategy: ContextCompactionStrategy) -> &'static str {
     match strategy {
         ContextCompactionStrategy::LlmSummary => "llm_summary",
-        ContextCompactionStrategy::SplitTurnLlmSummary => "split_turn_llm_summary",
     }
 }
 
@@ -192,7 +201,6 @@ fn reason_label(reason: ContextCompactionReason) -> &'static str {
             "static prompt/tools exceed context window"
         }
         ContextCompactionReason::NoCompactableHistory => "no compactable history",
-        ContextCompactionReason::NoSafeCompactionBoundary => "no safe compaction boundary",
         ContextCompactionReason::NoReduction => "no reduction",
         ContextCompactionReason::StillOverTarget => "still over compaction target",
         ContextCompactionReason::SummaryFailed => "summary failed",
@@ -233,7 +241,9 @@ mod tests {
             messages_before: 44,
             messages_after: 11,
             context_window: 200_000,
-            target_tokens: 180_000,
+            target_tokens_after: 180_000,
+            retained_message_count: 2,
+            retained_token_estimate: 512,
             status: ContextCompactionStatus::Succeeded,
             reason: None,
             strategy: Some(ContextCompactionStrategy::LlmSummary),
