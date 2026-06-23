@@ -1030,11 +1030,7 @@ fn plan_ready_preview_from_details(details: &Value) -> Option<PlanReadyPreview> 
 }
 
 fn duration_ms_from_details(details: &Value) -> Option<u64> {
-    const DURATION_KEYS: &[&str] = &["duration_ms", "durationMs"];
-
-    DURATION_KEYS
-        .iter()
-        .find_map(|key| details.get(*key).and_then(Value::as_u64))
+    details.get("duration_ms").and_then(Value::as_u64)
 }
 
 fn duration_millis(duration: Duration) -> u64 {

@@ -21,16 +21,8 @@ use super::{
 
 struct TestProvider;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CompressionClass {
-    Shell,
-    FileRead,
-    WebFetch,
-    Passthrough,
-}
-
 fn mimir_tools(session: &SessionConfig) -> Vec<Box<dyn cersei::tools::Tool>> {
-    mimir_toolset(session, cersei::SessionMode::Build, true).tools
+    mimir_toolset(session, true).tools
 }
 
 #[cersei::prelude::async_trait]
@@ -240,26 +232,20 @@ fn broad_code_discovery_tools_are_available_in_plan_mode() {
     );
 }
 
-fn expected_compression_class(name: &str) -> Option<CompressionClass> {
-    EXPECTED_COMPRESSION_CLASSES
-        .iter()
-        .find_map(|(expected, class)| (*expected == name).then_some(*class))
-}
-
 #[test]
 fn plan_mode_trace_available_tools_exclude_shell_tools() {
     let tmp = tempfile::tempdir().unwrap();
     let session = SessionConfig::with_id(tmp.path(), "session-a");
-    let toolset = mimir_toolset(&session, cersei::SessionMode::Plan, true);
+    let toolset = mimir_toolset(&session, true);
 
     assert!(
         toolset
-            .active_names
+            .installed_tool_names
             .contains(&cersei::tools::tool_names::BASH.to_string())
     );
     assert_eq!(
         toolset
-            .active_names
+            .installed_tool_names
             .contains(&cersei::tools::tool_names::POWERSHELL.to_string()),
         cfg!(windows)
     );
@@ -365,17 +351,17 @@ fn plan_delegate_is_not_in_mimir_toolset() {
 #[test]
 fn ask_user_is_interactive_only_in_mimir_toolset() {
     let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
-    let interactive = mimir_toolset(&session, cersei::SessionMode::Build, true);
-    let headless = mimir_toolset(&session, cersei::SessionMode::Build, false);
+    let interactive = mimir_toolset(&session, true);
+    let headless = mimir_toolset(&session, false);
 
     assert!(
         interactive
-            .active_names
+            .installed_tool_names
             .contains(&cersei::tools::tool_names::ASK_USER.to_string())
     );
     assert!(
         !headless
-            .active_names
+            .installed_tool_names
             .contains(&cersei::tools::tool_names::ASK_USER.to_string())
     );
 }
@@ -385,7 +371,7 @@ fn mimir_visible_builtin_tools_have_explicit_contracts() {
     let tmp = tempfile::tempdir().unwrap();
     let session = SessionConfig::with_id(tmp.path(), "session-a");
     for mode in [cersei::SessionMode::Build, cersei::SessionMode::Plan] {
-        let tools = mimir_toolset(&session, mode, true).tools;
+        let tools = mimir_toolset(&session, true).tools;
         for tool in tools.iter().filter(|tool| {
             cersei::plan_mode::PlanModeContract::new().tool_visible(mode, tool.as_ref())
         }) {

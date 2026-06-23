@@ -1,4 +1,6 @@
-use cersei_tools::{FILE_SCROLL_WINDOW_LINES, ToolOutputProfile, ToolResult, tool_names};
+use cersei_tools::{
+    FILE_SCROLL_WINDOW_LINES, ToolOutputProfile, ToolResult, ToolRetryPolicy, tool_names,
+};
 
 use crate::{Agent, events::ToolResultCompactionStage};
 
@@ -18,7 +20,12 @@ pub(in crate::runner) fn cap_tool_result(
     _tool_input: &serde_json::Value,
     result: &ToolResult,
 ) -> CompactedToolText {
-    if result.is_error {
+    if result.is_error
+        && matches!(
+            result.retry_policy,
+            ToolRetryPolicy::ContractRejected | ToolRetryPolicy::PolicyDenied
+        )
+    {
         return CompactedToolText::unchanged(&result.content);
     }
 
@@ -346,6 +353,50 @@ mod tests {
             capped.compaction.as_ref().map(|event| event.stage),
             Some(ToolResultCompactionStage::PreContextCap)
         );
+    }
+
+    #[test]
+    fn retryable_error_runs_compression_and_pre_context_cap() {
+        let agent = agent_for_output_tests();
+        let result = cersei_tools::ToolResult::error(numbered_lines(220));
+
+        let capped = cap_tool_result(
+            &agent,
+            "tool-1",
+            cersei_tools::tool_names::BASH,
+            &serde_json::json!({ "command": "unknown-command" }),
+            &result,
+        );
+
+        assert!(capped.content.contains("lines omitted"));
+        assert_eq!(
+            capped.compaction.as_ref().map(|event| event.stage),
+            Some(ToolResultCompactionStage::PreContextCap)
+        );
+    }
+
+    #[test]
+    fn contract_and_policy_errors_skip_compression_and_cap() {
+        let agent = agent_for_output_tests();
+
+        for retry_policy in [
+            cersei_tools::ToolRetryPolicy::ContractRejected,
+            cersei_tools::ToolRetryPolicy::PolicyDenied,
+        ] {
+            let result = cersei_tools::ToolResult::error(numbered_lines(220))
+                .with_retry_policy(retry_policy);
+
+            let capped = cap_tool_result(
+                &agent,
+                "tool-1",
+                cersei_tools::tool_names::BASH,
+                &serde_json::json!({ "command": "unknown-command" }),
+                &result,
+            );
+
+            assert_eq!(capped.content, numbered_lines(220));
+            assert!(capped.compaction.is_none());
+        }
     }
 
     #[test]

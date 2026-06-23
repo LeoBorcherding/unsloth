@@ -115,8 +115,6 @@ pub(crate) fn build_body(
 pub(crate) fn auth_header(auth: &Auth) -> String {
     match auth {
         Auth::ApiKey(key) | Auth::Bearer(key) => format!("Bearer {key}"),
-        Auth::OAuth { token, .. } => format!("Bearer {}", token.access_token),
-        Auth::Custom(_) => String::new(),
     }
 }
 

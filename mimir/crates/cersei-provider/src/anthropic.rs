@@ -4,12 +4,14 @@ use crate::tool_names::ProviderToolNameMapper;
 use crate::*;
 use cersei_types::*;
 use futures::StreamExt;
+use std::time::Duration;
 use tokio::sync::mpsc;
 
 const ANTHROPIC_API_BASE: &str = "https://api.anthropic.com";
 const ANTHROPIC_API_VERSION: &str = "2023-06-01";
 const ANTHROPIC_BETA_HEADER: &str =
     "interleaved-thinking-2025-04-14,token-efficient-tools-2025-02-19";
+const STREAM_IDLE_TIMEOUT: Duration = Duration::from_mins(3);
 
 // ─── Anthropic provider ──────────────────────────────────────────────────────
 
@@ -50,13 +52,9 @@ impl Anthropic {
     async fn auth_headers(&self) -> Result<Vec<(String, String)>> {
         match &self.auth {
             Auth::ApiKey(key) => Ok(vec![("x-api-key".into(), key.clone())]),
-            Auth::Bearer(_) | Auth::OAuth { .. } => Err(CerseiError::Auth(
-                "Anthropic OAuth/bearer authentication is not supported; use an API key".into(),
+            Auth::Bearer(_) => Err(CerseiError::Auth(
+                "Anthropic bearer authentication is not supported; use an API key".into(),
             )),
-            Auth::Custom(provider) => {
-                let (name, value) = provider.get_credentials().await?;
-                Ok(vec![(name, value)])
-            }
         }
     }
 }
@@ -181,36 +179,7 @@ impl Provider for Anthropic {
                         return;
                     }
 
-                    let mut stream = response.bytes_stream();
-                    let mut buffer = String::new();
-
-                    while let Some(chunk) = stream.next().await {
-                        match chunk {
-                            Ok(bytes) => {
-                                buffer.push_str(&String::from_utf8_lossy(&bytes));
-                                // Process complete SSE events
-                                while let Some(pos) = buffer.find("\n\n") {
-                                    let event_str = buffer[..pos].to_string();
-                                    buffer = buffer[pos + 2..].to_string();
-
-                                    if let Some(event) = parse_sse_event(&event_str)
-                                        && tx.send(event).await.is_err()
-                                    {
-                                        return;
-                                    }
-                                }
-                            }
-                            Err(e) => {
-                                let _ = tx
-                                    .send(StreamEvent::Error {
-                                        message: e.to_string(),
-                                        retryable: true,
-                                    })
-                                    .await;
-                                return;
-                            }
-                        }
-                    }
+                    parse_response_with_idle_timeout(response, tx, STREAM_IDLE_TIMEOUT).await;
                 }
                 Err(e) => {
                     let _ = tx
@@ -224,6 +193,70 @@ impl Provider for Anthropic {
         });
 
         Ok(CompletionStream::new(rx))
+    }
+}
+
+async fn parse_response_with_idle_timeout(
+    response: reqwest::Response,
+    tx: mpsc::Sender<StreamEvent>,
+    idle_timeout: Duration,
+) {
+    parse_byte_stream_with_idle_timeout(response.bytes_stream(), tx, idle_timeout).await;
+}
+
+async fn parse_byte_stream_with_idle_timeout<S, B, E>(
+    mut stream: S,
+    tx: mpsc::Sender<StreamEvent>,
+    idle_timeout: Duration,
+) where
+    S: futures::Stream<Item = std::result::Result<B, E>> + Unpin,
+    B: AsRef<[u8]>,
+    E: std::fmt::Display,
+{
+    let mut buffer = String::new();
+
+    loop {
+        let chunk = match tokio::time::timeout(idle_timeout, stream.next()).await {
+            Ok(Some(chunk)) => chunk,
+            Ok(None) => return,
+            Err(_) => {
+                let _ = tx
+                    .send(StreamEvent::Error {
+                        message: format!(
+                            "Anthropic stream timed out after {}s without provider data",
+                            idle_timeout.as_secs()
+                        ),
+                        retryable: true,
+                    })
+                    .await;
+                return;
+            }
+        };
+
+        match chunk {
+            Ok(bytes) => {
+                buffer.push_str(&String::from_utf8_lossy(bytes.as_ref()));
+                while let Some(pos) = buffer.find("\n\n") {
+                    let event_str = buffer[..pos].to_string();
+                    buffer = buffer[pos + 2..].to_string();
+
+                    if let Some(event) = parse_sse_event(&event_str)
+                        && tx.send(event).await.is_err()
+                    {
+                        return;
+                    }
+                }
+            }
+            Err(e) => {
+                let _ = tx
+                    .send(StreamEvent::Error {
+                        message: e.to_string(),
+                        retryable: true,
+                    })
+                    .await;
+                return;
+            }
+        }
     }
 }
 
@@ -527,6 +560,36 @@ data: {"index":0,"content_block":{"type":"redacted_thinking","data":"encrypted-p
 
         assert_eq!(block_type, "redacted_thinking");
         assert_eq!(provider_data["data"], "encrypted-payload");
+    }
+
+    #[tokio::test]
+    async fn idle_stream_returns_retryable_error() {
+        let stream = futures::stream::iter([Ok::<_, String>(
+            b"event: message_start\n\
+              data: {\"message\":{\"id\":\"msg-1\",\"model\":\"claude-test\"}}\n\n"
+                .to_vec(),
+        )])
+        .chain(futures::stream::pending());
+        let (tx, mut rx) = mpsc::channel(8);
+
+        parse_byte_stream_with_idle_timeout(stream, tx, Duration::from_millis(20)).await;
+
+        let mut saw_start = false;
+        let mut saw_timeout = false;
+        while let Some(event) = rx.recv().await {
+            match event {
+                StreamEvent::MessageStart { id, .. } if id == "msg-1" => saw_start = true,
+                StreamEvent::Error { message, retryable }
+                    if message.contains("timed out") && retryable =>
+                {
+                    saw_timeout = true;
+                }
+                _ => {}
+            }
+        }
+
+        assert!(saw_start);
+        assert!(saw_timeout);
     }
 
     #[test]

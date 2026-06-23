@@ -363,7 +363,6 @@ fn is_investigation_tool(name: &str) -> bool {
         cersei_tools::tool_names::GREP,
         cersei_tools::tool_names::GLOB,
         cersei_tools::tool_names::LSP,
-        cersei_tools::tool_names::TOOL_SEARCH,
         cersei_tools::tool_names::SKILL,
         cersei_tools::tool_names::WEB_FETCH,
         cersei_tools::tool_names::WEB_SEARCH,

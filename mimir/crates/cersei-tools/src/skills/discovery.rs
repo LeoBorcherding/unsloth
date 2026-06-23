@@ -31,9 +31,6 @@ pub fn discover_all(project_root: Option<&Path>, extra_paths: &[PathBuf]) -> Vec
             path: None,
             bundled: true,
             aliases: skill.aliases.iter().map(|s| s.to_string()).collect(),
-            allowed_tools: skill
-                .allowed_tools
-                .map(|t| t.iter().map(|s| s.to_string()).collect()),
             argument_hint: skill.argument_hint.map(|s| s.to_string()),
             format: SkillFormat::Bundled,
         });
@@ -100,13 +97,6 @@ fn scan_commands_dir(dir: &Path, skills: &mut Vec<SkillMeta>, seen: &mut HashSet
             .cloned()
             .unwrap_or_else(|| extract_description(&body));
 
-        let allowed_tools = fm.get("allowed-tools").map(|v| {
-            v.split(',')
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect()
-        });
-
         seen.insert(name.to_lowercase());
         skills.push(SkillMeta {
             name: name.clone(),
@@ -114,7 +104,6 @@ fn scan_commands_dir(dir: &Path, skills: &mut Vec<SkillMeta>, seen: &mut HashSet
             path: Some(path.display().to_string()),
             bundled: false,
             aliases: vec![],
-            allowed_tools,
             argument_hint: fm.get("argument-hint").cloned(),
             format: SkillFormat::Commands,
         });
@@ -169,7 +158,6 @@ fn scan_skills_dir(dir: &Path, skills: &mut Vec<SkillMeta>, seen: &mut HashSet<S
             path: Some(skill_file.display().to_string()),
             bundled: false,
             aliases: vec![],
-            allowed_tools: None,
             argument_hint: None,
             format: SkillFormat::Skills,
         });
@@ -211,12 +199,6 @@ pub fn load_skill(
                     path: Some(cc_path.display().to_string()),
                     bundled: false,
                     aliases: vec![],
-                    allowed_tools: fm.get("allowed-tools").map(|v| {
-                        v.split(',')
-                            .map(|s| s.trim().to_string())
-                            .filter(|s| !s.is_empty())
-                            .collect()
-                    }),
                     argument_hint: fm.get("argument-hint").cloned(),
                     format: SkillFormat::Commands,
                 },
@@ -241,7 +223,6 @@ pub fn load_skill(
                     path: Some(oc_path.display().to_string()),
                     bundled: false,
                     aliases: vec![],
-                    allowed_tools: None,
                     argument_hint: None,
                     format: SkillFormat::Skills,
                 },

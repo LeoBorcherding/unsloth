@@ -88,21 +88,10 @@ fn main() {
         check!("case insensitive", find_bundled_skill("SIMPLIFY").is_some());
         check!("not found", find_bundled_skill("nonexistent").is_none());
 
-        // Allowed tools
         let debug = find_bundled_skill("debug").unwrap();
-        check!("debug has allowed_tools", debug.allowed_tools.is_some());
         check!(
-            "debug allows open",
-            debug
-                .allowed_tools
-                .unwrap()
-                .contains(&cersei::tools::tool_names::OPEN)
-        );
-
-        let simplify = find_bundled_skill("simplify").unwrap();
-        check!(
-            "simplify has no tool restriction",
-            simplify.allowed_tools.is_none()
+            "debug has prompt template",
+            !debug.prompt_template.is_empty()
         );
 
         // Load and expand
@@ -136,7 +125,6 @@ fn main() {
 ---
 description: Deploy the application
 argument-hint: <environment>
-allowed-tools: bash, open
 ---
 
 Deploy $ARGUMENTS to the target environment.
@@ -173,10 +161,6 @@ It should still be discoverable.
         check!(
             "deploy has description from FM",
             deploy.unwrap().description == "Deploy the application"
-        );
-        check!(
-            "deploy has allowed_tools",
-            deploy.unwrap().allowed_tools.is_some()
         );
 
         let review = skills.iter().find(|s| s.name == "review");

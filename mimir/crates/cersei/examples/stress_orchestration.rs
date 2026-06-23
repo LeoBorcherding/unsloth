@@ -30,7 +30,7 @@ impl Provider for EchoProvider {
         "echo"
     }
     fn context_window(&self, _: &str) -> u64 {
-        4096
+        128_000
     }
     fn capabilities(&self, _: &str) -> ProviderCapabilities {
         ProviderCapabilities {

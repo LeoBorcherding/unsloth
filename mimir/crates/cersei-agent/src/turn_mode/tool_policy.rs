@@ -78,7 +78,6 @@ fn is_read_or_search_tool(tool: &dyn Tool) -> bool {
                 | tool_names::GREP
                 | tool_names::CODE_SEARCH
                 | tool_names::LSP
-                | tool_names::TOOL_SEARCH
                 | tool_names::SKILL
                 | tool_names::WEB_FETCH
                 | tool_names::WEB_SEARCH

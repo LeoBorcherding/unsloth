@@ -236,18 +236,28 @@ fn failed_submit_plan_uses_error_label_and_output() {
 
 #[test]
 fn read_output_uses_muted_line_gutter_and_highlighted_code() {
-    let tool = tool_with_input_kind(
+    let mut tool = tool_with_input_kind(
         "Read",
         ToolDisplayKind::FileOpen,
         json!({ "file_path": "src/lib.rs" }),
         Some("7  fn main() {}"),
     );
+    tool.output_profile = Some(ToolOutputProfile::FileRead {
+        path: "src/lib.rs".into(),
+        anchors: None,
+        start_line: Some(7),
+        end_line: Some(7),
+        total_lines: Some(7),
+        lines_returned: Some(1),
+        requested_offset: Some(6),
+        requested_limit: Some(1),
+    });
 
     let lines = tool_lines(&tool, 80, ToolOutputMode::Full);
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
     assert_eq!(rendered[0], "● Opened file");
-    assert_eq!(rendered[1], "  src/lib.rs [7 – 7]");
+    assert_eq!(rendered[1], "  src/lib.rs [7 – 7 of 7]");
     assert_eq!(rendered[2], "  │ 7  fn main() {}");
     assert_eq!(lines[0].spans[0].style.fg, Some(theme::CYAN));
     assert_eq!(lines[0].spans[1].style.fg, Some(theme::TEXT));
@@ -438,6 +448,17 @@ fn read_preview_omits_returned_snippet_and_truncation_footer() {
         json!({ "file_path": "src/lib.ts", "offset": 0, "limit": 20 }),
         Some(&output),
     );
+    let mut tool = tool;
+    tool.output_profile = Some(ToolOutputProfile::FileRead {
+        path: "src/lib.ts".to_string(),
+        anchors: None,
+        start_line: Some(1),
+        end_line: Some(20),
+        total_lines: None,
+        lines_returned: Some(20),
+        requested_offset: Some(0),
+        requested_limit: Some(20),
+    });
 
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
         .iter()
@@ -453,49 +474,6 @@ fn read_preview_omits_returned_snippet_and_truncation_footer() {
             .iter()
             .any(|line| line.contains("ctrl+t to see the full output"))
     );
-}
-
-#[test]
-fn read_lead_uses_offset_and_limit_range_when_output_has_no_numbers() {
-    let tool = tool_with_input_kind(
-        "Read",
-        ToolDisplayKind::FileOpen,
-        json!({
-            "file_path": "pyproject.toml",
-            "offset": 0,
-            "limit": 120
-        }),
-        None,
-    );
-
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-
-    assert_eq!(rendered[0], "● Opened file");
-    assert_eq!(rendered[1], "  pyproject.toml [1 – 120]");
-}
-
-#[test]
-fn read_lead_uses_one_based_nonzero_offset_range() {
-    let tool = tool_with_input_kind(
-        "Read",
-        ToolDisplayKind::FileOpen,
-        json!({
-            "file_path": "src/lib.rs",
-            "offset": 10,
-            "limit": 20
-        }),
-        None,
-    );
-
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-
-    assert_eq!(rendered[1], "  src/lib.rs [11 – 30]");
 }
 
 #[test]

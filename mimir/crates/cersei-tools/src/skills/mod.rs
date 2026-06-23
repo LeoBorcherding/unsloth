@@ -23,8 +23,6 @@ pub struct SkillMeta {
     pub bundled: bool,
     /// Alternative names for this skill.
     pub aliases: Vec<String>,
-    /// Tool restrictions: None = all tools, Some = only these tools.
-    pub allowed_tools: Option<Vec<String>>,
     /// Usage hint for arguments.
     pub argument_hint: Option<String>,
     /// Skill format detected.
@@ -156,7 +154,7 @@ mod tests {
 
     #[test]
     fn test_parse_frontmatter() {
-        let content = "---\nname: my-skill\ndescription: Does things\nallowed-tools: Read, Write\n---\n\nBody";
+        let content = "---\nname: my-skill\ndescription: Does things\n---\n\nBody";
         let (fm, body) = parse_frontmatter(content);
         assert_eq!(fm.get("name").unwrap(), "my-skill");
         assert_eq!(fm.get("description").unwrap(), "Does things");
@@ -172,7 +170,6 @@ mod tests {
                 path: None,
                 bundled: true,
                 aliases: vec![],
-                allowed_tools: None,
                 argument_hint: None,
                 format: SkillFormat::Bundled,
             },

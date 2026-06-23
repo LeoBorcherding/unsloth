@@ -247,7 +247,7 @@ async fn execute_foreground_command(
                 "exitCode": null,
                 "timedOut": false,
                 "background": false,
-                "durationMs": null,
+                "duration_ms": null,
                 "envDelta": {},
                 "backgroundProcesses": ctx.tool_runtime.background_processes(&ctx.session_id),
             }))
@@ -300,7 +300,7 @@ fn foreground_result(
                 "exitCode": exit_code,
                 "timedOut": true,
                 "background": false,
-                "durationMs": duration_ms,
+                "duration_ms": duration_ms,
                 "envDelta": env_delta,
                 "backgroundProcesses": tracked_processes,
             }));
@@ -349,7 +349,7 @@ fn foreground_result(
         "exitCode": exit_code,
         "timedOut": false,
         "background": false,
-        "durationMs": duration_ms,
+        "duration_ms": duration_ms,
         "envDelta": env_delta,
         "backgroundProcesses": tracked_processes,
     });
@@ -491,6 +491,10 @@ fn moves_file(invocation: &BashCommandInvocation) -> bool {
 }
 
 fn write_paths_are_allowed_file_mutations(analysis: &BashAnalysis, cwd: &Path) -> bool {
+    if contains_cwd_change(analysis) {
+        return false;
+    }
+
     let mut allowed_paths = Vec::new();
     for invocation in &analysis.invocations {
         if removes_file(invocation) {
@@ -518,6 +522,15 @@ fn write_paths_are_allowed_file_mutations(analysis: &BashAnalysis, cwd: &Path) -
             .write_paths
             .iter()
             .all(|path| allowed_paths.iter().any(|target| target == path))
+}
+
+fn contains_cwd_change(analysis: &BashAnalysis) -> bool {
+    analysis.invocations.iter().any(|invocation| {
+        matches!(
+            invocation.name.rsplit(['/', '\\']).next(),
+            Some("cd" | "pushd" | "popd")
+        )
+    })
 }
 
 fn delete_target_args(invocation: &BashCommandInvocation) -> impl Iterator<Item = &str> {
@@ -683,7 +696,7 @@ fn background_log_path(session_id: &str) -> std::path::PathBuf {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis())
         .unwrap_or_default();
-    std::env::temp_dir().join(format!("cersei-bash-{safe_session}-{millis}.log"))
+    std::env::temp_dir().join(format!("mimir-bash-{safe_session}-{millis}.log"))
 }
 
 #[cfg(test)]
@@ -778,6 +791,14 @@ mod tests {
         assert!(dedicated_tool_denial("rm -rf /tmp/cersei-debug", cwd).is_none());
         assert!(dedicated_tool_denial("mv debug.log /tmp/debug.log", cwd).is_none());
         assert!(dedicated_tool_denial("mv -f debug.log renamed.log", cwd).is_none());
+        assert!(
+            dedicated_tool_denial("cd .. && rm -rf debug", cwd)
+                .is_some_and(|denial| denial.contains("exact file deletes"))
+        );
+        assert!(
+            dedicated_tool_denial("pushd .. && mv debug.log renamed.log", cwd)
+                .is_some_and(|denial| denial.contains("exact file moves"))
+        );
         assert!(dedicated_tool_denial("cat README.md", cwd).is_none());
         assert!(
             dedicated_tool_denial("rm -rf /", cwd)

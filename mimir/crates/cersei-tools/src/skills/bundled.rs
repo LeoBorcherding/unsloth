@@ -10,7 +10,6 @@ pub struct BundledSkill {
     pub when_to_use: Option<&'static str>,
     pub argument_hint: Option<&'static str>,
     pub prompt_template: &'static str,
-    pub allowed_tools: Option<&'static [&'static str]>,
     pub user_invocable: bool,
 }
 
@@ -28,7 +27,6 @@ pub const BUNDLED_SKILLS: &[BundledSkill] = &[
             3. Performance improvements\n\
             4. Unnecessary complexity that can be simplified\n\n\
             Fix any issues you find. Do not add features or refactor beyond what is needed.$ARGUMENTS_SUFFIX",
-        allowed_tools: None,
         user_invocable: true,
     },
     BundledSkill {
@@ -38,13 +36,6 @@ pub const BUNDLED_SKILLS: &[BundledSkill] = &[
         when_to_use: Some("When the user asks you to remember something"),
         argument_hint: Some("<what to remember>"),
         prompt_template: "Save the following to memory: $ARGUMENTS",
-        allowed_tools: Some(&[
-            "open",
-            "write_to_file",
-            "edit_file",
-            "replace_symbol",
-            "search_paths_by_glob",
-        ]),
         user_invocable: true,
     },
     BundledSkill {
@@ -58,7 +49,6 @@ pub const BUNDLED_SKILLS: &[BundledSkill] = &[
             2. Identify the root cause\n\
             3. Suggest a fix with code changes\n\
             4. Explain why it was broken",
-        allowed_tools: Some(&["open", "search_contents_by_grep", "search_paths_by_glob"]),
         user_invocable: true,
     },
     BundledSkill {
@@ -73,7 +63,6 @@ pub const BUNDLED_SKILLS: &[BundledSkill] = &[
             2. What assumptions am I making that might be wrong?\n\
             3. Is there a simpler approach?\n\
             4. Should I ask the user for clarification?",
-        allowed_tools: None,
         user_invocable: true,
     },
     BundledSkill {
@@ -87,7 +76,6 @@ pub const BUNDLED_SKILLS: &[BundledSkill] = &[
             2. Run relevant tests or checks\n\
             3. Verify the feature/fix works as intended\n\
             4. Check for regressions$ARGUMENTS_SUFFIX",
-        allowed_tools: None,
         user_invocable: true,
     },
     BundledSkill {
@@ -101,7 +89,6 @@ pub const BUNDLED_SKILLS: &[BundledSkill] = &[
             2. If nothing is staged, stage the relevant files\n\
             3. Write a concise commit message that explains the 'why'\n\
             4. Create the commit$ARGUMENTS_SUFFIX",
-        allowed_tools: None,
         user_invocable: true,
     },
     BundledSkill {
@@ -112,7 +99,6 @@ pub const BUNDLED_SKILLS: &[BundledSkill] = &[
         argument_hint: Some("<interval> <command>"),
         prompt_template: "Set up a recurring task: $ARGUMENTS\n\n\
             Use create_cron to schedule this. Parse the interval from the arguments.",
-        allowed_tools: Some(&["create_cron", "list_crons"]),
         user_invocable: true,
     },
 ];
@@ -146,9 +132,6 @@ pub fn load_bundled(skill: &BundledSkill, _args: Option<&str>) -> LoadedSkill {
                 .iter()
                 .map(std::string::ToString::to_string)
                 .collect(),
-            allowed_tools: skill
-                .allowed_tools
-                .map(|t| t.iter().map(std::string::ToString::to_string).collect()),
             argument_hint: skill.argument_hint.map(std::string::ToString::to_string),
             format: SkillFormat::Bundled,
         },

@@ -19,7 +19,7 @@ use crate::file_reference::FileReferenceSearchSession;
 use crate::llm::connection::Connection;
 use crate::observability::AgentTraceRecorder;
 use crate::plan::PlanStore;
-use crate::session::{CerseiSession, SessionConfig};
+use crate::session::{MimirSession, SessionConfig};
 use crate::state::{AppState, Overlay};
 use crate::ui::terminal::TerminalHost;
 use cersei::events::SessionEvent;
@@ -38,7 +38,7 @@ const PLAN_FORMAT_STATUS: &str = "Plan needs submit_plan";
 #[derive(Debug)]
 pub struct App {
     pub state: AppState,
-    pub session: CerseiSession,
+    pub session: MimirSession,
     session_config: SessionConfig,
     config_store: ConfigStore,
     plan_store: PlanStore,
@@ -105,7 +105,7 @@ impl App {
     ) -> Self {
         Self {
             state: AppState::for_session(&session_config.id),
-            session: CerseiSession::new(),
+            session: MimirSession::new(),
             plan_store: PlanStore::for_cwd(&session_config.cwd),
             plan_watcher: PlanArtifactWatcher::default(),
             session_config,

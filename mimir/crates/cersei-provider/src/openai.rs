@@ -87,18 +87,6 @@ impl OpenAi {
         let url = format!("{}/models", self.base_url.trim_end_matches('/'));
         let auth_header = match &self.auth {
             Auth::ApiKey(key) | Auth::Bearer(key) => format!("Bearer {key}"),
-            Auth::OAuth { token, .. } => format!("Bearer {}", token.access_token),
-            Auth::Custom(provider) => {
-                let (header_name, header_value) = provider.get_credentials().await?;
-                let response = self
-                    .client
-                    .get(&url)
-                    .header(header_name, header_value)
-                    .send()
-                    .await?;
-                let body: ModelsResponse = parse_models_response(response).await?;
-                return Ok(model_ids(body.data));
-            }
         };
 
         let response = self

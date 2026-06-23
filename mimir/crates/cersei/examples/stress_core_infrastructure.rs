@@ -52,7 +52,11 @@ fn main() {
     println!("  ────────────────────────");
     {
         let opts = AgentContractOptions::default();
-        let prompt = render_agent_contract(&opts, Vec::new()).system_prompt;
+        let tool_contracts = cersei::tools::coding()
+            .into_iter()
+            .map(|tool| tool.contract())
+            .collect();
+        let prompt = render_agent_contract(&opts, tool_contracts).system_prompt;
 
         check!("Contains role section", prompt.contains("## Role"));
         check!(

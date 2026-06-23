@@ -128,7 +128,6 @@ impl Tool for SkillTool {
                     "format": format!("{:?}", skill.meta.format),
                     "bundled": skill.meta.bundled,
                     "path": skill.meta.path,
-                    "allowed_tools": skill.meta.allowed_tools,
                 });
 
                 ToolResult::success(skill.content).with_metadata(meta)

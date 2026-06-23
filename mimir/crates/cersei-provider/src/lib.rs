@@ -2,6 +2,24 @@
 //!
 //! Providers abstract over different LLM backends (Anthropic, OpenAI, local models).
 //! Each provider implements streaming completion, token counting, and capability discovery.
+#![expect(
+    clippy::cast_possible_truncation,
+    clippy::doc_markdown,
+    clippy::format_push_string,
+    clippy::manual_let_else,
+    clippy::match_same_arms,
+    clippy::match_wildcard_for_single_variants,
+    clippy::missing_errors_doc,
+    clippy::must_use_candidate,
+    clippy::needless_pass_by_value,
+    clippy::redundant_closure_for_method_calls,
+    clippy::return_self_not_must_use,
+    clippy::struct_excessive_bools,
+    clippy::unnecessary_literal_bound,
+    clippy::unused_async,
+    clippy::wildcard_imports,
+    reason = "cersei-provider has existing public API and parser code not yet pedantic-clean"
+)]
 
 pub mod anthropic;
 pub mod gemini;
@@ -96,37 +114,6 @@ pub enum Auth {
     ApiKey(String),
     /// Bearer token sent as `Authorization: Bearer <token>`.
     Bearer(String),
-    /// OAuth flow with client ID and token.
-    OAuth {
-        client_id: String,
-        token: OAuthToken,
-    },
-    /// Custom auth provider for non-standard flows.
-    Custom(std::sync::Arc<dyn AuthProvider>),
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OAuthToken {
-    pub access_token: String,
-    pub refresh_token: Option<String>,
-    pub expires_at_ms: Option<i64>,
-    pub scopes: Vec<String>,
-}
-
-impl OAuthToken {
-    pub fn is_expired(&self) -> bool {
-        self.expires_at_ms
-            .is_some_and(|exp| chrono::Utc::now().timestamp_millis() >= exp)
-    }
-}
-
-#[async_trait]
-pub trait AuthProvider: Send + Sync + std::fmt::Debug {
-    /// Returns (header_name, header_value) for the request.
-    async fn get_credentials(&self) -> Result<(String, String)>;
-
-    /// Refresh credentials if they have expired.
-    async fn refresh(&self) -> Result<()>;
 }
 
 // ─── Completion request/response ─────────────────────────────────────────────

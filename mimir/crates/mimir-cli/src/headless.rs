@@ -20,7 +20,7 @@ use crate::{
     llm::connection::{self, Connection},
     observability::AgentTraceRecorder,
     plan::PlanStore,
-    session::{CerseiSession, SessionConfig},
+    session::{MimirSession, SessionConfig},
 };
 
 mod events;
@@ -114,7 +114,7 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
     )
     .await?;
 
-    let mut session = CerseiSession::new();
+    let mut session = MimirSession::new();
     session.attach_agent(Arc::new(agent));
     session.set_mode(args.mode);
 
@@ -356,7 +356,7 @@ fn parse_contract_format(value: &str) -> Result<ContractDumpFormat> {
 
 pub(crate) fn dump_contract(args: &ContractDumpArgs) -> Result<()> {
     let cwd = std::env::current_dir().wrap_err("failed to resolve current directory")?;
-    let tools = contract_dump_tools(args.mode, &cwd, args.interactive);
+    let tools = contract_dump_tools(&cwd, args.interactive);
     let turn_mode = contract_dump_turn_mode(args);
     let skills = cersei::tools::skills::discovery::discover_all(Some(&cwd), &[])
         .into_iter()
@@ -577,13 +577,9 @@ fn contract_dump_tool_visible(turn_mode: TurnMode, tool: &dyn cersei::tools::Too
     cersei::turn_mode::tool_policy::model_visible_tool(turn_mode, tool, false)
 }
 
-fn contract_dump_tools(
-    mode: SessionMode,
-    cwd: &Path,
-    interactive: bool,
-) -> Vec<Box<dyn cersei::tools::Tool>> {
+fn contract_dump_tools(cwd: &Path, interactive: bool) -> Vec<Box<dyn cersei::tools::Tool>> {
     let session = crate::session::SessionConfig::with_id(cwd, "contract-dump");
-    crate::agent::tools::mimir_toolset(&session, mode, interactive).tools
+    crate::agent::tools::mimir_toolset(&session, interactive).tools
 }
 
 fn string_arg(arg: OsString) -> Result<String> {
@@ -663,7 +659,7 @@ impl<'a> RunOutput<'a> {
     fn write_finish(&mut self, summary: &Value, state: &RunState) -> Result<()> {
         match self.format {
             OutputFormat::Text => self.write_text_finish(state),
-            OutputFormat::Json => self.write_json_finish(state),
+            OutputFormat::Json => Self::write_json_finish(summary),
             OutputFormat::Jsonl => Self::write_json_line(summary),
         }
     }
@@ -697,18 +693,9 @@ impl<'a> RunOutput<'a> {
         Ok(())
     }
 
-    fn write_json_finish(&self, state: &RunState) -> Result<()> {
+    fn write_json_finish(summary: &Value) -> Result<()> {
         let mut stdout = io::stdout().lock();
-        serde_json::to_writer_pretty(
-            &mut stdout,
-            &summary_record(
-                "run_complete",
-                self.session,
-                self.mode,
-                self.connection,
-                state,
-            ),
-        )?;
+        serde_json::to_writer_pretty(&mut stdout, summary)?;
         writeln!(stdout)?;
         Ok(())
     }
@@ -883,8 +870,8 @@ mod tests {
     #[test]
     fn contract_dump_tools_include_ask_user_only_when_interactive() {
         let tempdir = tempfile::tempdir().unwrap();
-        let interactive = contract_dump_tools(SessionMode::Build, tempdir.path(), true);
-        let headless = contract_dump_tools(SessionMode::Build, tempdir.path(), false);
+        let interactive = contract_dump_tools(tempdir.path(), true);
+        let headless = contract_dump_tools(tempdir.path(), false);
 
         assert!(
             interactive
@@ -909,7 +896,7 @@ mod tests {
             format: ContractDumpFormat::Json,
             stats: false,
         };
-        let visible_names = contract_dump_tools(SessionMode::Build, tempdir.path(), false)
+        let visible_names = contract_dump_tools(tempdir.path(), false)
             .iter()
             .filter(|tool| {
                 contract_dump_tool_visible(contract_dump_turn_mode(&args), tool.as_ref())
@@ -943,7 +930,7 @@ mod tests {
                 format: ContractDumpFormat::Markdown,
                 stats: false,
             };
-            let tools = contract_dump_tools(SessionMode::Build, tempdir.path(), false);
+            let tools = contract_dump_tools(tempdir.path(), false);
             let turn_mode = contract_dump_turn_mode(&args);
             let tool_contracts = tools
                 .iter()

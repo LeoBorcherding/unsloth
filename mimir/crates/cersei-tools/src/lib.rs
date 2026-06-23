@@ -54,7 +54,6 @@ pub mod tasks;
 pub(crate) mod test_support;
 pub mod tool_presentation;
 pub mod tool_primitives;
-pub mod tool_search;
 pub mod web_fetch;
 pub mod web_search;
 pub mod worktree;
@@ -962,7 +961,6 @@ pub mod tool_names {
     pub const GREP: &str = "search_contents_by_grep";
     pub const CODE_SEARCH: &str = "search_code";
     pub const LSP: &str = "lsp";
-    pub const TOOL_SEARCH: &str = "search_tools";
     pub const SKILL: &str = "agent_skill_read_doc";
     pub const NOTEBOOK_EDIT: &str = "edit_notebook";
     pub const BASH: &str = "bash";

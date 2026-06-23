@@ -4,7 +4,6 @@ use cersei::tools::status_update::{StatusItem, StatusItemStatus};
 
 use crate::state::{ToolCall, ToolStatus};
 
-use super::super::formatting::{normalize_tool_output_line, parse_numbered_line};
 use super::metadata::{file_read_path, file_read_view, format_count, tool_path};
 
 pub(super) struct ToolHeading {
@@ -213,44 +212,11 @@ fn read_lead(tool: &ToolCall) -> Option<String> {
 }
 
 fn read_line_range(tool: &ToolCall) -> Option<(usize, usize)> {
-    profile_line_range(tool)
-        .or_else(|| numbered_output_range(tool.output_full().unwrap_or_default()))
-        .or_else(|| argument_line_range(tool))
-}
-
-fn profile_line_range(tool: &ToolCall) -> Option<(usize, usize)> {
     let view = file_read_view(tool)?;
     Some((
         usize::try_from(view.start_line?).ok()?,
         usize::try_from(view.end_line?).ok()?,
     ))
-}
-
-fn numbered_output_range(output: &str) -> Option<(usize, usize)> {
-    let mut first = None;
-    let mut last = None;
-    for line in output.lines() {
-        let Some((gutter, _)) = parse_numbered_line(&normalize_tool_output_line(line)) else {
-            continue;
-        };
-        let Ok(number) = gutter.trim().parse::<usize>() else {
-            continue;
-        };
-        first.get_or_insert(number);
-        last = Some(number);
-    }
-
-    Some((first?, last?))
-}
-
-fn argument_line_range(tool: &ToolCall) -> Option<(usize, usize)> {
-    let offset = tool.input.offset?;
-    let limit = tool.input.limit?;
-    if limit == 0 {
-        return None;
-    }
-    let start = offset.saturating_add(1);
-    Some((start, offset.saturating_add(limit)))
 }
 
 fn file_change_lead(tool: &ToolCall) -> Option<String> {

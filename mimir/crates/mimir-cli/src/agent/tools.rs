@@ -4,14 +4,10 @@ use crate::session::SessionConfig;
 
 pub(crate) struct MimirToolset {
     pub tools: Vec<Box<dyn cersei::tools::Tool>>,
-    pub active_names: Vec<String>,
+    pub installed_tool_names: Vec<String>,
 }
 
-pub(crate) fn mimir_toolset(
-    session: &SessionConfig,
-    _mode: SessionMode,
-    interactive: bool,
-) -> MimirToolset {
+pub(crate) fn mimir_toolset(session: &SessionConfig, interactive: bool) -> MimirToolset {
     let mut tools = cersei::tools::coding();
     tools.retain(|tool| tool.name() != cersei::tools::tool_names::NOTEBOOK_EDIT);
     tools.extend(cersei::tools::planning());
@@ -22,14 +18,14 @@ pub(crate) fn mimir_toolset(
     tools.push(Box::new(
         cersei::tools::skill_tool::SkillTool::new().with_project_root(session.cwd.clone()),
     ));
-    let active_names = available_tool_names(&tools);
+    let installed_tool_names = installed_tool_names(&tools);
     MimirToolset {
         tools,
-        active_names,
+        installed_tool_names,
     }
 }
 
-pub(crate) fn available_tool_names(tools: &[Box<dyn cersei::tools::Tool>]) -> Vec<String> {
+pub(crate) fn installed_tool_names(tools: &[Box<dyn cersei::tools::Tool>]) -> Vec<String> {
     tools
         .iter()
         .filter(|tool| tool.is_available())

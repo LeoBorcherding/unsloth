@@ -71,14 +71,17 @@ async fn run() {
 
         check!(
             &format!("all() returns {} tools", all.len()),
-            all.len() == 32
+            all.len() == 36
         );
-        check!(&format!("filesystem() = {} tools", fs.len()), fs.len() == 8);
+        check!(
+            &format!("filesystem() = {} tools", fs.len()),
+            fs.len() == 11
+        );
         check!(&format!("shell() = {} tools", sh.len()), sh.len() == 2);
         check!(&format!("web() = {} tools", web.len()), web.len() == 3);
         check!(
             &format!("planning() = {} tools", plan.len()),
-            plan.len() == 2
+            plan.len() == 3
         );
         check!(
             &format!("scheduling() = {} tools", sched.len()),
@@ -453,12 +456,16 @@ async fn run() {
                 .await
         });
         let mut answered = false;
-        for _ in 0..20 {
-            tokio::task::yield_now().await;
-            if ask_runtime.answer_ask_user(&ask_session, "Yes") {
+        for _ in 0..50 {
+            if ask_runtime
+                .pending_ask_user_questions(&ask_session)
+                .is_some()
+                && ask_runtime.answer_ask_user(&ask_session, "Yes")
+            {
                 answered = true;
                 break;
             }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         check!("ask_user accepts runtime answer", answered);
         if answered {
@@ -492,44 +499,6 @@ async fn run() {
         check!(
             "search_web is ReadOnly",
             ws.permission_level() == PermissionLevel::ReadOnly
-        );
-        println!();
-    }
-
-    // ── 9. ToolSearch ────────────────────────────────────────────────────
-    println!("  9. ToolSearch");
-    println!("  ─────────────");
-    {
-        let all = cersei::tools::all();
-        let search = cersei_tools::tool_search::ToolSearchTool::new(&all);
-        let r = search
-            .execute(serde_json::json!({"query": "file"}), &ctx)
-            .await;
-        check!(
-            "ToolSearch finds file tools",
-            r.content.contains(cersei::tools::tool_names::OPEN)
-                && r.content.contains(cersei::tools::tool_names::WRITE)
-        );
-
-        let r = search
-            .execute(serde_json::json!({"query": "bash"}), &ctx)
-            .await;
-        check!(
-            "ToolSearch finds bash",
-            r.content.contains(cersei::tools::tool_names::BASH)
-        );
-
-        let r = search
-            .execute(serde_json::json!({"query": "cron"}), &ctx)
-            .await;
-        check!("ToolSearch finds Cron", r.content.contains("Cron"));
-
-        let r = search
-            .execute(serde_json::json!({"query": "xyznonexistent"}), &ctx)
-            .await;
-        check!(
-            "ToolSearch handles no results",
-            r.content.contains("No tools found")
         );
         println!();
     }

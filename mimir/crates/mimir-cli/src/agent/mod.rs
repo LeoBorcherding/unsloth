@@ -36,7 +36,7 @@ pub async fn build_agent<S: BuildHasher>(
     let memory = cersei::memory::JsonlMemory::with_cwd(session.dir.clone(), &session.cwd);
     let interactive = permission_events.is_some();
     let tool_runtime = cersei::tools::ToolRuntimeState::new();
-    let toolset = mimir_toolset(session, mode, interactive);
+    let toolset = mimir_toolset(session, interactive);
     let guideline_context = cersei::memory::MemoryStack::new(&session.cwd).build_context();
     let available_tools = model_visible_tool_names(mode, &toolset.tools);
 
@@ -66,7 +66,7 @@ pub async fn build_agent<S: BuildHasher>(
         trace.record_agent_rebuilt(
             AGENT_BUILDER_DEFAULT_TOOL_RESULT_BUDGET,
             &compression_level,
-            &toolset.active_names,
+            &toolset.installed_tool_names,
             &available_tools,
         );
     }

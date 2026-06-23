@@ -742,7 +742,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn model_plan_mode_allowed_tools_still_run_hooks_and_execute() {
+    async fn model_plan_mode_visible_tools_still_run_hooks_and_execute() {
         let calls = Arc::new(AtomicUsize::new(0));
         let agent = Agent::builder()
             .provider(NoopProvider)

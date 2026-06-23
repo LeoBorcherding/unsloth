@@ -14,7 +14,7 @@ pub(crate) enum ActiveStreamKind {
 }
 
 #[derive(Default)]
-pub struct CerseiSession {
+pub struct MimirSession {
     agent: Option<Arc<Agent>>,
     stream: Option<AgentStream>,
     stream_kind: Option<ActiveStreamKind>,
@@ -22,7 +22,7 @@ pub struct CerseiSession {
     cancel_requested: bool,
 }
 
-impl CerseiSession {
+impl MimirSession {
     pub fn new() -> Self {
         Self::default()
     }
@@ -31,7 +31,6 @@ impl CerseiSession {
         self.cancel();
         self.clear_plan_artifact();
         self.agent = Some(agent);
-        self.clear_plan_artifact();
         self.cancel_requested = false;
     }
 
@@ -114,7 +113,7 @@ impl CerseiSession {
         let agent = self
             .agent
             .as_ref()
-            .ok_or_else(|| eyre!("no Cersei agent is attached"))?;
+            .ok_or_else(|| eyre!("no Mimir session agent is attached"))?;
 
         self.last_prompt = Some(input.visible_text().to_string());
         self.stream = Some(agent.run_stream(input));
@@ -138,7 +137,7 @@ impl CerseiSession {
         let agent = self
             .agent
             .as_ref()
-            .ok_or_else(|| eyre!("no Cersei agent is attached"))?;
+            .ok_or_else(|| eyre!("no Mimir session agent is attached"))?;
 
         self.stream = Some(agent.compact_stream_with_instructions(custom_instructions));
         self.stream_kind = Some(ActiveStreamKind::ContextCompaction);
@@ -150,7 +149,7 @@ impl CerseiSession {
         let agent = self
             .agent
             .as_ref()
-            .ok_or_else(|| eyre!("no Cersei agent is attached"))?;
+            .ok_or_else(|| eyre!("no Mimir session agent is attached"))?;
         agent.append_message(message).await?;
         Ok(())
     }
@@ -163,7 +162,7 @@ impl CerseiSession {
         let agent = self
             .agent
             .as_ref()
-            .ok_or_else(|| eyre!("no Cersei agent is attached"))?;
+            .ok_or_else(|| eyre!("no Mimir session agent is attached"))?;
         Ok(agent.execute_tool_once(tool_name, input).await?)
     }
 
@@ -204,10 +203,10 @@ impl CerseiSession {
     clippy::missing_fields_in_debug,
     reason = "agent and stream internals are intentionally summarized for readable app debug output"
 )]
-impl fmt::Debug for CerseiSession {
+impl fmt::Debug for MimirSession {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
-            .debug_struct("CerseiSession")
+            .debug_struct("MimirSession")
             .field("has_agent", &self.has_agent())
             .field("is_streaming", &self.is_streaming())
             .field("stream_kind", &self.stream_kind)
@@ -223,7 +222,7 @@ mod tests {
 
     #[test]
     fn default_session_has_no_agent_or_stream() {
-        let session = CerseiSession::new();
+        let session = MimirSession::new();
 
         assert!(!session.has_agent());
         assert!(!session.is_streaming());
@@ -232,19 +231,23 @@ mod tests {
 
     #[test]
     fn start_without_agent_returns_error() {
-        let mut session = CerseiSession::new();
+        let mut session = MimirSession::new();
 
         let error = session
             .start(RunInput::new("hello"))
             .expect_err("missing agent should error");
 
-        assert!(error.to_string().contains("no Cersei agent is attached"));
+        assert!(
+            error
+                .to_string()
+                .contains("no Mimir session agent is attached")
+        );
         assert!(!session.is_streaming());
     }
 
     #[test]
     fn cancel_without_stream_is_safe() {
-        let mut session = CerseiSession::new();
+        let mut session = MimirSession::new();
 
         session.cancel();
 

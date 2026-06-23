@@ -96,7 +96,18 @@ async fn parse_response_with_idle_timeout(
     tx: mpsc::Sender<StreamEvent>,
     idle_timeout: Duration,
 ) {
-    let mut stream = response.bytes_stream();
+    parse_byte_stream_with_idle_timeout(response.bytes_stream(), tx, idle_timeout).await;
+}
+
+async fn parse_byte_stream_with_idle_timeout<S, B, E>(
+    mut stream: S,
+    tx: mpsc::Sender<StreamEvent>,
+    idle_timeout: Duration,
+) where
+    S: futures::Stream<Item = std::result::Result<B, E>> + Unpin,
+    B: AsRef<[u8]>,
+    E: std::fmt::Display,
+{
     let mut buffer = String::new();
     let mut state = OpenAiStreamState::default();
 
@@ -120,7 +131,7 @@ async fn parse_response_with_idle_timeout(
 
         match chunk {
             Ok(bytes) => {
-                buffer.push_str(&String::from_utf8_lossy(&bytes));
+                buffer.push_str(&String::from_utf8_lossy(bytes.as_ref()));
                 while let Some(pos) = buffer.find('\n') {
                     let line = buffer[..pos].to_string();
                     buffer = buffer[pos + 1..].to_string();
@@ -432,34 +443,14 @@ mod tests {
 
     #[tokio::test]
     async fn idle_stream_returns_error() {
-        use tokio::{
-            io::{AsyncReadExt, AsyncWriteExt},
-            net::TcpListener,
-        };
-
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut request = [0_u8; 1024];
-            let _ = socket.read(&mut request).await.unwrap();
-            socket
-                .write_all(
-                    b"HTTP/1.1 200 OK\r\n\
-                      content-type: text/event-stream\r\n\
-                      content-length: 999999\r\n\
-                      \r\n\
-                      data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":null}]}\n\n",
-                )
-                .await
-                .unwrap();
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        });
-
-        let response = reqwest::get(format!("http://{addr}/stream")).await.unwrap();
+        let stream = futures::stream::iter([Ok::<_, String>(
+            b"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":null}]}\n\n"
+                .to_vec(),
+        )])
+        .chain(futures::stream::pending());
         let (tx, mut rx) = mpsc::channel(8);
 
-        parse_response_with_idle_timeout(response, tx, Duration::from_millis(20)).await;
+        parse_byte_stream_with_idle_timeout(stream, tx, Duration::from_millis(20)).await;
 
         let mut saw_text = false;
         let mut saw_timeout = false;
@@ -477,7 +468,6 @@ mod tests {
 
         assert!(saw_text);
         assert!(saw_timeout);
-        server.abort();
     }
 
     #[tokio::test]

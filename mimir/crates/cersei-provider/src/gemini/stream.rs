@@ -3,7 +3,10 @@
 use crate::tool_names::ProviderToolNameMapper;
 use cersei_types::{StopReason, StreamEvent, Usage, is_retryable_provider_status};
 use futures::StreamExt;
+use std::time::Duration;
 use tokio::sync::mpsc;
+
+const STREAM_IDLE_TIMEOUT: Duration = Duration::from_mins(3);
 
 pub(crate) fn spawn(client: reqwest::Client, req: reqwest::Request, tx: mpsc::Sender<StreamEvent>) {
     tokio::spawn(async move {
@@ -42,14 +45,50 @@ pub(crate) fn spawn(client: reqwest::Client, req: reqwest::Request, tx: mpsc::Se
 }
 
 async fn parse_response(response: reqwest::Response, tx: mpsc::Sender<StreamEvent>) {
-    let mut stream = response.bytes_stream();
+    parse_response_with_idle_timeout(response, tx, STREAM_IDLE_TIMEOUT).await;
+}
+
+async fn parse_response_with_idle_timeout(
+    response: reqwest::Response,
+    tx: mpsc::Sender<StreamEvent>,
+    idle_timeout: Duration,
+) {
+    parse_byte_stream_with_idle_timeout(response.bytes_stream(), tx, idle_timeout).await;
+}
+
+async fn parse_byte_stream_with_idle_timeout<S, B, E>(
+    mut stream: S,
+    tx: mpsc::Sender<StreamEvent>,
+    idle_timeout: Duration,
+) where
+    S: futures::Stream<Item = std::result::Result<B, E>> + Unpin,
+    B: AsRef<[u8]>,
+    E: std::fmt::Display,
+{
     let mut buffer = String::new();
     let mut state = GeminiStreamState::default();
 
-    while let Some(chunk) = stream.next().await {
+    loop {
+        let chunk = match tokio::time::timeout(idle_timeout, stream.next()).await {
+            Ok(Some(chunk)) => chunk,
+            Ok(None) => break,
+            Err(_) => {
+                let _ = tx
+                    .send(StreamEvent::Error {
+                        message: format!(
+                            "Gemini stream timed out after {}s without provider data",
+                            idle_timeout.as_secs()
+                        ),
+                        retryable: true,
+                    })
+                    .await;
+                return;
+            }
+        };
+
         match chunk {
             Ok(bytes) => {
-                buffer.push_str(&String::from_utf8_lossy(&bytes));
+                buffer.push_str(&String::from_utf8_lossy(bytes.as_ref()));
                 while let Some(pos) = buffer.find('\n') {
                     let line = buffer[..pos].to_string();
                     buffer = buffer[pos + 1..].to_string();
@@ -328,5 +367,33 @@ mod tests {
             panic!("expected content block start");
         };
         assert_eq!(id.as_deref(), Some("fc-123"));
+    }
+
+    #[tokio::test]
+    async fn idle_stream_returns_retryable_error() {
+        let stream = futures::stream::iter([Ok::<_, String>(
+            b"data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hi\"}]}}]}\n\n".to_vec(),
+        )])
+        .chain(futures::stream::pending());
+        let (tx, mut rx) = mpsc::channel(8);
+
+        parse_byte_stream_with_idle_timeout(stream, tx, Duration::from_millis(20)).await;
+
+        let mut saw_text = false;
+        let mut saw_timeout = false;
+        while let Some(event) = rx.recv().await {
+            match event {
+                StreamEvent::TextDelta { text, .. } if text == "hi" => saw_text = true,
+                StreamEvent::Error { message, retryable }
+                    if message.contains("timed out") && retryable =>
+                {
+                    saw_timeout = true;
+                }
+                _ => {}
+            }
+        }
+
+        assert!(saw_text);
+        assert!(saw_timeout);
     }
 }
