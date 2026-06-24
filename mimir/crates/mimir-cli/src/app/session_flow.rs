@@ -106,28 +106,12 @@ impl App {
         connection: &Connection,
         custom_provider_id: Option<&str>,
     ) {
-        let save_result = match connection {
-            Connection::Registry {
-                provider_id, model, ..
-            } => {
-                self.session_config.default_provider = Some(provider_id.clone());
-                self.session_config.default_model = Some(model.clone());
-                self.config_store
-                    .save_global_default_model(provider_id, model)
-            }
-            Connection::CustomOpenAi { model, .. } => {
-                if let Some(provider_id) = custom_provider_id {
-                    self.session_config.default_provider = Some(provider_id.to_string());
-                    self.session_config.default_model = Some(model.clone());
-                    self.config_store
-                        .save_global_default_model(provider_id, model)
-                } else {
-                    Err(std::io::Error::other(
-                        "custom provider must be defined in models.json",
-                    ))
-                }
-            }
-        };
+        let provider_id = custom_provider_id.unwrap_or_else(|| connection.provider_id());
+        self.session_config.default_provider = Some(provider_id.to_string());
+        self.session_config.default_model = Some(connection.model().to_string());
+        let save_result = self
+            .config_store
+            .save_global_default_model(provider_id, connection.model());
 
         if let Err(error) = save_result {
             self.state

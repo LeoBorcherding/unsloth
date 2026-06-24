@@ -3,6 +3,7 @@
 //! The transcript message model uses role-specific enum variants so tool
 //! results cannot be constructed without their required linkage fields.
 
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 use std::time::Duration;
@@ -854,6 +855,7 @@ pub enum StreamEvent {
     Error {
         message: String,
         retryable: bool,
+        retry_after: Option<Duration>,
     },
     Ping,
 }
@@ -957,7 +959,11 @@ pub enum CerseiError {
     ProviderStatus { status: u16, message: String },
 
     #[error("Provider stream error: {message}")]
-    ProviderStream { message: String, retryable: bool },
+    ProviderStream {
+        message: String,
+        retryable: bool,
+        retry_after: Option<Duration>,
+    },
 
     #[error("Authentication error: {0}")]
     Auth(String),
@@ -1014,6 +1020,45 @@ pub fn is_retryable_provider_status(status: u16) -> bool {
     RETRYABLE_PROVIDER_STATUSES.contains(&status)
 }
 
+/// Parses retry delay hints from provider HTTP response headers.
+#[must_use]
+pub fn retry_after_from_headers(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+    headers
+        .get("retry-after-ms")
+        .and_then(|value| value.to_str().ok())
+        .and_then(retry_after_millis)
+        .or_else(|| {
+            headers
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok())
+                .and_then(retry_after_seconds_or_date)
+        })
+}
+
+fn retry_after_millis(value: &str) -> Option<Duration> {
+    let millis = value.trim().parse::<f64>().ok()?;
+    millis.is_finite().then(|| {
+        let seconds = millis.max(0.0) / 1000.0;
+        Duration::from_secs_f64(seconds)
+    })
+}
+
+fn retry_after_seconds_or_date(value: &str) -> Option<Duration> {
+    let value = value.trim();
+    if let Ok(seconds) = value.parse::<f64>()
+        && seconds.is_finite()
+    {
+        return Some(Duration::from_secs_f64(seconds.max(0.0)));
+    }
+
+    let date = DateTime::parse_from_rfc2822(value).ok()?;
+    date.with_timezone(&Utc)
+        .signed_duration_since(Utc::now())
+        .to_std()
+        .ok()
+        .or(Some(Duration::ZERO))
+}
+
 fn provider_message_status(message: &str) -> Option<u16> {
     let status = message.strip_prefix("HTTP ")?;
     let status = status.split_once(':').map_or(status, |(status, _)| status);
@@ -1032,6 +1077,16 @@ impl CerseiError {
                 CerseiError::ProviderStream { retryable, .. } => *retryable,
                 _ => false,
             }
+    }
+
+    #[must_use]
+    pub const fn retry_after(&self) -> Option<Duration> {
+        match self {
+            Self::RateLimit { retry_after } | Self::ProviderStream { retry_after, .. } => {
+                *retry_after
+            }
+            _ => None,
+        }
     }
 
     #[must_use]
@@ -1234,6 +1289,7 @@ mod tests {
                 CerseiError::ProviderStream {
                     message: format!("HTTP {status}: provider returned error"),
                     retryable: true,
+                    retry_after: None,
                 }
                 .is_retryable(),
                 "explicit retryable stream error should be retryable"
@@ -1258,6 +1314,7 @@ mod tests {
             !CerseiError::ProviderStream {
                 message: "HTTP 520: provider returned error".to_string(),
                 retryable: false,
+                retry_after: None,
             }
             .is_retryable()
         );
@@ -1269,5 +1326,30 @@ mod tests {
             }
             .is_retryable()
         );
+    }
+
+    #[test]
+    fn retry_after_headers_parse_millis_seconds_and_dates() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert("retry-after-ms", "2500".parse().unwrap());
+        headers.insert(reqwest::header::RETRY_AFTER, "10".parse().unwrap());
+        assert_eq!(
+            retry_after_from_headers(&headers),
+            Some(Duration::from_millis(2_500))
+        );
+
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(reqwest::header::RETRY_AFTER, "3".parse().unwrap());
+        assert_eq!(
+            retry_after_from_headers(&headers),
+            Some(Duration::from_secs(3))
+        );
+
+        let mut headers = reqwest::header::HeaderMap::new();
+        let future = (Utc::now() + chrono::Duration::seconds(30)).to_rfc2822();
+        headers.insert(reqwest::header::RETRY_AFTER, future.parse().unwrap());
+        let parsed = retry_after_from_headers(&headers).expect("date should parse");
+        assert!(parsed <= Duration::from_secs(30));
+        assert!(parsed > Duration::ZERO);
     }
 }

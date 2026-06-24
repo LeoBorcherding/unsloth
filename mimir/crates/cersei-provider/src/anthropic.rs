@@ -1,5 +1,6 @@
-//! Anthropic provider: Claude API client with streaming SSE support.
+//! AnthropicMessages provider: Claude API client with streaming SSE support.
 
+use crate::registry::HeaderSpec;
 use crate::tool_names::ProviderToolNameMapper;
 use crate::*;
 use cersei_types::*;
@@ -13,17 +14,18 @@ const ANTHROPIC_BETA_HEADER: &str =
     "interleaved-thinking-2025-04-14,token-efficient-tools-2025-02-19";
 const STREAM_IDLE_TIMEOUT: Duration = Duration::from_mins(3);
 
-// ─── Anthropic provider ──────────────────────────────────────────────────────
+// ─── AnthropicMessages provider ──────────────────────────────────────────────────────
 
-pub struct Anthropic {
+pub struct AnthropicMessages {
     auth: Auth,
     base_url: String,
     default_model: String,
+    headers: Vec<HeaderSpec>,
     thinking_budget: Option<u32>,
     client: reqwest::Client,
 }
 
-impl Anthropic {
+impl AnthropicMessages {
     pub fn new(auth: Auth) -> Self {
         let base_url = std::env::var("ANTHROPIC_BASE_URL")
             .ok()
@@ -33,6 +35,7 @@ impl Anthropic {
             auth,
             base_url,
             default_model: "claude-sonnet-4-6".to_string(),
+            headers: Vec::new(),
             thinking_budget: None,
             client: reqwest::Client::new(),
         }
@@ -45,22 +48,23 @@ impl Anthropic {
         Ok(Self::new(Auth::ApiKey(key)))
     }
 
-    pub fn builder() -> AnthropicBuilder {
-        AnthropicBuilder::default()
+    pub fn builder() -> AnthropicMessagesBuilder {
+        AnthropicMessagesBuilder::default()
     }
 
     async fn auth_headers(&self) -> Result<Vec<(String, String)>> {
         match &self.auth {
             Auth::ApiKey(key) => Ok(vec![("x-api-key".into(), key.clone())]),
             Auth::Bearer(_) => Err(CerseiError::Auth(
-                "Anthropic bearer authentication is not supported; use an API key".into(),
+                "AnthropicMessages bearer authentication is not supported; use an API key".into(),
             )),
+            Auth::None => Ok(Vec::new()),
         }
     }
 }
 
 #[async_trait::async_trait]
-impl Provider for Anthropic {
+impl Provider for AnthropicMessages {
     fn name(&self) -> &str {
         "anthropic"
     }
@@ -157,6 +161,9 @@ impl Provider for Anthropic {
         for (name, value) in self.auth_headers().await? {
             req_builder = req_builder.header(&name, &value);
         }
+        for header in &self.headers {
+            req_builder = req_builder.header(&header.name, &header.value);
+        }
 
         let (tx, rx) = mpsc::channel(256);
 
@@ -169,11 +176,13 @@ impl Provider for Anthropic {
                 Ok(response) => {
                     if !response.status().is_success() {
                         let status = response.status().as_u16();
+                        let retry_after = retry_after_from_headers(response.headers());
                         let body = response.text().await.unwrap_or_default();
                         let _ = tx
                             .send(StreamEvent::Error {
                                 message: format!("HTTP {status}: {body}"),
                                 retryable: is_retryable_provider_status(status),
+                                retry_after,
                             })
                             .await;
                         return;
@@ -186,6 +195,7 @@ impl Provider for Anthropic {
                         .send(StreamEvent::Error {
                             message: e.to_string(),
                             retryable: true,
+                            retry_after: None,
                         })
                         .await;
                 }
@@ -223,10 +233,11 @@ async fn parse_byte_stream_with_idle_timeout<S, B, E>(
                 let _ = tx
                     .send(StreamEvent::Error {
                         message: format!(
-                            "Anthropic stream timed out after {}s without provider data",
+                            "AnthropicMessages stream timed out after {}s without provider data",
                             idle_timeout.as_secs()
                         ),
                         retryable: true,
+                        retry_after: None,
                     })
                     .await;
                 return;
@@ -252,6 +263,7 @@ async fn parse_byte_stream_with_idle_timeout<S, B, E>(
                     .send(StreamEvent::Error {
                         message: e.to_string(),
                         retryable: true,
+                        retry_after: None,
                     })
                     .await;
                 return;
@@ -448,6 +460,7 @@ fn parse_sse_event(raw: &str) -> Option<StreamEvent> {
                 .unwrap_or("Unknown error")
                 .to_string(),
             retryable: false,
+            retry_after: None,
         }),
         _ => None,
     }
@@ -456,16 +469,22 @@ fn parse_sse_event(raw: &str) -> Option<StreamEvent> {
 // ─── Builder ─────────────────────────────────────────────────────────────────
 
 #[derive(Default)]
-pub struct AnthropicBuilder {
-    api_key: Option<String>,
+pub struct AnthropicMessagesBuilder {
+    auth: Option<Auth>,
     base_url: Option<String>,
     model: Option<String>,
+    headers: Vec<HeaderSpec>,
     thinking_budget: Option<u32>,
 }
 
-impl AnthropicBuilder {
+impl AnthropicMessagesBuilder {
     pub fn api_key(mut self, key: impl Into<String>) -> Self {
-        self.api_key = Some(key.into());
+        self.auth = Some(Auth::ApiKey(key.into()));
+        self
+    }
+
+    pub fn auth(mut self, auth: Auth) -> Self {
+        self.auth = Some(auth);
         self
     }
 
@@ -479,17 +498,22 @@ impl AnthropicBuilder {
         self
     }
 
+    pub fn headers(mut self, headers: Vec<HeaderSpec>) -> Self {
+        self.headers = headers;
+        self
+    }
+
     pub const fn thinking(mut self, budget_tokens: u32) -> Self {
         self.thinking_budget = Some(budget_tokens);
         self
     }
 
-    pub fn build(self) -> Result<Anthropic> {
-        let auth = self.api_key.map(Auth::ApiKey).ok_or_else(|| {
+    pub fn build(self) -> Result<AnthropicMessages> {
+        let auth = self.auth.ok_or_else(|| {
             CerseiError::Auth("No API key provided. Set ANTHROPIC_API_KEY or use .api_key()".into())
         })?;
 
-        Ok(Anthropic {
+        Ok(AnthropicMessages {
             auth,
             base_url: self
                 .base_url
@@ -497,6 +521,7 @@ impl AnthropicBuilder {
             default_model: self
                 .model
                 .unwrap_or_else(|| "claude-sonnet-4-6".to_string()),
+            headers: self.headers,
             thinking_budget: self.thinking_budget,
             client: reqwest::Client::new(),
         })
@@ -579,9 +604,9 @@ data: {"index":0,"content_block":{"type":"redacted_thinking","data":"encrypted-p
         while let Some(event) = rx.recv().await {
             match event {
                 StreamEvent::MessageStart { id, .. } if id == "msg-1" => saw_start = true,
-                StreamEvent::Error { message, retryable }
-                    if message.contains("timed out") && retryable =>
-                {
+                StreamEvent::Error {
+                    message, retryable, ..
+                } if message.contains("timed out") && retryable => {
                     saw_timeout = true;
                 }
                 _ => {}
@@ -590,6 +615,16 @@ data: {"index":0,"content_block":{"type":"redacted_thinking","data":"encrypted-p
 
         assert!(saw_start);
         assert!(saw_timeout);
+    }
+
+    #[tokio::test]
+    async fn none_auth_omits_api_key_header() {
+        let provider = AnthropicMessages::builder()
+            .auth(Auth::None)
+            .build()
+            .expect("no-auth provider should build");
+
+        assert!(provider.auth_headers().await.unwrap().is_empty());
     }
 
     #[test]

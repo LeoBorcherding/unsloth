@@ -8,7 +8,7 @@ use cersei::{
         PlanModeNudgeKind, RunEvent, SessionEvent, ToolEvent, ToolResultCompaction,
         ToolResultCompactionStage, TurnEvent, UsageEvent,
     },
-    provider::router::RegistryAuth,
+    provider::registry::{ApiFormat, AuthRequirement, AuthStore, ProviderSpec},
     tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation},
     types::{Message, StopReason, Usage},
 };
@@ -17,6 +17,23 @@ use serde_json::{Value, json};
 use crate::{llm::connection::Connection, plan::PlanStore, session::SessionConfig};
 
 use super::{RunState, event_record, summary_record};
+
+fn test_connection(provider_id: &str, model: &str) -> Connection {
+    let provider = ProviderSpec {
+        id: provider_id.to_string(),
+        name: provider_id.to_string(),
+        base_url: "http://localhost/v1".to_string(),
+        api_format: ApiFormat::OpenAiChatCompletions,
+        auth: AuthRequirement::None,
+        env_keys: Vec::new(),
+        headers: Vec::new(),
+        default_model: model.to_string(),
+        models: Vec::new(),
+    };
+    crate::llm::connection::ConnectionDraft::new(provider, AuthStore::no_credentials())
+        .with_model(model)
+        .expect("test connection should resolve")
+}
 
 #[test]
 #[expect(
@@ -126,11 +143,7 @@ fn run_summary_exposes_behavior_metrics_from_events() {
         "run_complete",
         &session,
         SessionMode::Plan,
-        &Connection::Registry {
-            provider_id: "test".to_string(),
-            auth: RegistryAuth::NoAuth,
-            model: "model-a".to_string(),
-        },
+        &test_connection("test", "model-a"),
         &state,
     );
 
@@ -333,11 +346,7 @@ fn run_summary_uses_observed_metrics_when_run_errors_before_complete() {
         "run_complete",
         &session,
         SessionMode::Plan,
-        &Connection::Registry {
-            provider_id: "test".to_string(),
-            auth: RegistryAuth::NoAuth,
-            model: "model-a".to_string(),
-        },
+        &test_connection("test", "model-a"),
         &state,
     );
 

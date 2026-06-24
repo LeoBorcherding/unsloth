@@ -1,4 +1,4 @@
-//! Gemini request construction helpers.
+//! GoogleGenerativeAi request construction helpers.
 
 use crate::CompletionRequest;
 use crate::tool_names::ProviderToolNameMapper;

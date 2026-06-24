@@ -1,14 +1,11 @@
 use std::collections::{HashMap, HashSet};
 
 use cersei::provider::{
-    registry::{self, ProviderEntry},
-    router::RegistryAuth,
+    OpenAiChatCompletions,
+    registry::{ApiFormat, AuthRequirement, AuthStore, ProviderRegistry, ProviderSpec},
 };
 
-use crate::llm::{
-    connection::{Connection, ConnectionDraft},
-    openai_compatible,
-};
+use crate::llm::connection::{Connection, ConnectionDraft};
 use crate::state::PromptEditor;
 use crate::state::choice_index;
 
@@ -27,6 +24,7 @@ pub struct LoginOverlay {
     pub provider_api_keys: HashMap<String, String>,
     pub pending_connection: Option<ConnectionDraft>,
     pub error: Option<String>,
+    providers: Vec<ProviderSpec>,
     env_configured: HashSet<String>,
     local_reachability: HashMap<String, bool>,
 }
@@ -40,15 +38,17 @@ impl LoginOverlay {
         request_id: u64,
         provider_api_keys: HashMap<String, String>,
     ) -> Self {
-        let env_configured = registry::all()
+        let registry = ProviderRegistry::builtin();
+        let providers = registry.providers().to_vec();
+        let env_configured = providers
             .iter()
             .filter(|entry| entry.requires_key() && entry.api_key_from_env().is_some())
-            .map(|entry| entry.id.to_string())
+            .map(|entry| entry.id.clone())
             .collect();
-        let local_reachability = registry::all()
+        let local_reachability = providers
             .iter()
             .filter(|entry| !entry.requires_key())
-            .map(|entry| (entry.id.to_string(), entry.is_reachable()))
+            .map(|entry| (entry.id.clone(), entry.is_reachable()))
             .collect();
 
         Self {
@@ -65,6 +65,7 @@ impl LoginOverlay {
             provider_api_keys,
             pending_connection: None,
             error: None,
+            providers,
             env_configured,
             local_reachability,
         }
@@ -86,9 +87,36 @@ impl LoginOverlay {
         };
     }
 
-    pub fn custom_credentials(&self) -> Result<openai_compatible::Credentials, String> {
-        self.custom_provider_id()?;
-        openai_compatible::Credentials::new(self.base_url.text(), self.api_key.text())
+    pub fn custom_connection_draft(&self) -> Result<ConnectionDraft, String> {
+        let provider_id = self.custom_provider_id()?;
+        let name = self.custom_provider_name()?;
+        let base_url =
+            OpenAiChatCompletions::normalize_chat_completions_base_url(&self.base_url.text())
+                .map_err(|error| error.to_string())?;
+        let api_key = self.custom_api_key();
+        let auth = if api_key.is_some() {
+            AuthRequirement::Required
+        } else {
+            AuthRequirement::None
+        };
+        let mut auth_store = AuthStore::no_credentials();
+        if let Some(api_key) = api_key {
+            auth_store.insert_provider_key(provider_id.clone(), api_key);
+        }
+        Ok(ConnectionDraft::new(
+            ProviderSpec {
+                id: provider_id,
+                name,
+                base_url,
+                api_format: ApiFormat::OpenAiChatCompletions,
+                auth,
+                env_keys: Vec::new(),
+                headers: Vec::new(),
+                default_model: String::new(),
+                models: Vec::new(),
+            },
+            auth_store,
+        ))
     }
 
     pub fn custom_provider_name(&self) -> Result<String, String> {
@@ -171,13 +199,15 @@ impl LoginOverlay {
 
     pub fn return_from_model_picker(&mut self) {
         self.stage = match self.pending_connection {
-            Some(ConnectionDraft::CustomOpenAi { .. }) => LoginStage::CustomCredentials,
-            Some(ConnectionDraft::Registry { .. }) | None => LoginStage::ProviderList,
+            Some(ref draft) if draft.provider_id().starts_with("custom-") => {
+                LoginStage::CustomCredentials
+            }
+            Some(_) | None => LoginStage::ProviderList,
         };
     }
 
-    pub fn providers(&self) -> &'static [ProviderEntry] {
-        registry::all()
+    pub fn providers(&self) -> &[ProviderSpec] {
+        &self.providers
     }
 
     pub fn provider_choice_count(&self) -> usize {
@@ -188,7 +218,7 @@ impl LoginOverlay {
         self.selected_provider >= self.providers().len()
     }
 
-    pub fn selected_provider_entry(&self) -> Option<&'static ProviderEntry> {
+    pub fn selected_provider_entry(&self) -> Option<&ProviderSpec> {
         if self.selected_provider_is_custom() {
             None
         } else {
@@ -222,14 +252,14 @@ impl LoginOverlay {
         if key.is_empty() {
             return Err(format!("API key is required for {}", entry.name));
         }
-        Ok((entry.id.to_string(), key.to_string()))
+        Ok((entry.id.clone(), key.to_string()))
     }
 
     pub fn remember_provider_api_key(&mut self, provider_id: String, api_key: String) {
         self.provider_api_keys.insert(provider_id, api_key);
     }
 
-    pub fn provider_status(&self, entry: &ProviderEntry) -> ProviderStatus {
+    pub fn provider_status(&self, entry: &ProviderSpec) -> ProviderStatus {
         if entry.requires_key() {
             if self.provider_configured(entry) {
                 ProviderStatus::Configured
@@ -238,7 +268,7 @@ impl LoginOverlay {
             }
         } else if self
             .local_reachability
-            .get(entry.id)
+            .get(entry.id.as_str())
             .copied()
             .unwrap_or(false)
         {
@@ -248,15 +278,15 @@ impl LoginOverlay {
         }
     }
 
-    pub fn provider_status_label(&self, entry: &ProviderEntry) -> &'static str {
+    pub fn provider_status_label(&self, entry: &ProviderSpec) -> &'static str {
         self.provider_status(entry).label()
     }
 
-    pub fn provider_configured(&self, entry: &ProviderEntry) -> bool {
-        self.env_configured.contains(entry.id)
+    pub fn provider_configured(&self, entry: &ProviderSpec) -> bool {
+        self.env_configured.contains(entry.id.as_str())
             || self
                 .provider_api_keys
-                .get(entry.id)
+                .get(entry.id.as_str())
                 .is_some_and(|key| !key.trim().is_empty())
     }
 
@@ -303,8 +333,8 @@ impl LoginOverlay {
     pub fn connection_for_model(&self, model: &str) -> Result<Connection, String> {
         self.pending_connection
             .as_ref()
-            .map(|draft| draft.with_model(model))
             .ok_or_else(|| "No connection is pending".to_string())
+            .and_then(|draft| draft.with_model(model))
     }
 
     pub(super) fn insert_paste_text(&mut self, text: &str) -> bool {
@@ -326,33 +356,34 @@ impl LoginOverlay {
         }
     }
 
-    fn provider_connection_draft(&self, entry: &ProviderEntry) -> Result<ConnectionDraft, String> {
+    fn provider_connection_draft(&self, entry: &ProviderSpec) -> Result<ConnectionDraft, String> {
         let auth = if entry.requires_key() {
             if let Some(key) = self
                 .provider_api_keys
-                .get(entry.id)
+                .get(entry.id.as_str())
                 .filter(|key| !key.trim().is_empty())
             {
-                RegistryAuth::ApiKey(key.clone())
-            } else if self.env_configured.contains(entry.id) {
-                RegistryAuth::Environment
+                let mut auth = AuthStore::no_credentials();
+                auth.insert_provider_key(entry.id.clone(), key.clone());
+                auth
+            } else if self.env_configured.contains(entry.id.as_str()) {
+                AuthStore::environment()
             } else {
                 return Err(format!("API key is required for {}", entry.name));
             }
         } else {
-            RegistryAuth::NoAuth
+            AuthStore::no_credentials()
         };
 
-        Ok(ConnectionDraft::Registry {
-            provider_id: entry.id.to_string(),
-            auth,
-        })
+        Ok(ConnectionDraft::new(entry.clone(), auth))
     }
 
     fn error_return_stage(&self) -> LoginStage {
         match self.pending_connection {
-            Some(ConnectionDraft::CustomOpenAi { .. }) => LoginStage::CustomCredentials,
-            Some(ConnectionDraft::Registry { .. }) | None => LoginStage::ProviderList,
+            Some(ref draft) if draft.provider_id().starts_with("custom-") => {
+                LoginStage::CustomCredentials
+            }
+            Some(_) | None => LoginStage::ProviderList,
         }
     }
 }
@@ -446,24 +477,18 @@ mod tests {
 
         let draft = overlay.selected_provider_connection_draft().unwrap();
 
-        assert_eq!(
-            draft,
-            ConnectionDraft::Registry {
-                provider_id: "openrouter".to_string(),
-                auth: RegistryAuth::Environment,
-            }
-        );
+        assert_eq!(draft.provider_id(), "openrouter");
     }
 
     #[test]
-    fn custom_connection_blank_key_uses_no_key() {
+    fn custom_connection_blank_key_uses_no_auth() {
         let mut overlay = LoginOverlay::new(1);
         overlay.open_custom_connection();
         overlay.name.insert_str("Local");
         overlay.base_url.insert_str("http://localhost:11434");
 
-        let credentials = overlay.custom_credentials().unwrap();
+        let draft = overlay.custom_connection_draft().unwrap();
 
-        assert_eq!(credentials.api_key, "no-key");
+        assert_eq!(draft.provider().auth, AuthRequirement::None);
     }
 }

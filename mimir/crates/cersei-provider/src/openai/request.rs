@@ -137,9 +137,10 @@ fn reasoning_effort_for_budget(budget: u32) -> &'static str {
     }
 }
 
-pub(crate) fn auth_header(auth: &Auth) -> String {
+pub(crate) fn auth_header(auth: &Auth) -> Option<String> {
     match auth {
-        Auth::ApiKey(key) | Auth::Bearer(key) => format!("Bearer {key}"),
+        Auth::ApiKey(key) | Auth::Bearer(key) => Some(format!("Bearer {key}")),
+        Auth::None => None,
     }
 }
 

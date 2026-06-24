@@ -652,6 +652,7 @@ fn streaming_error_response(message: &'static str) -> CompletionStream {
             .send(StreamEvent::Error {
                 message: message.to_string(),
                 retryable: true,
+                retry_after: None,
             })
             .await;
     });
@@ -686,6 +687,7 @@ fn streaming_text_then_error_response(message: &'static str, retryable: bool) ->
             .send(StreamEvent::Error {
                 message: message.to_string(),
                 retryable,
+                retry_after: None,
             })
             .await;
     });

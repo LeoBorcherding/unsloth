@@ -1,14 +1,13 @@
-use crate::llm::openai_compatible;
 use std::{collections::HashMap, hash::BuildHasher};
 
 use cersei::provider::{
     Provider,
-    registry::{self, ApiFormat},
-    router::{self, RegistryAuth},
+    registry::{
+        ApiFormat, AuthRequirement, AuthStore, ModelRow, ProviderRegistry, ProviderSpec,
+        ResolvedModel,
+    },
 };
 use cersei::types::CerseiError;
-
-use crate::{config::CustomProvider, session::SessionConfig};
 
 /// Headless `OpenRouter` default requested for Mimir script runs.
 ///
@@ -16,138 +15,100 @@ use crate::{config::CustomProvider, session::SessionConfig};
 /// stable model for repeatable script output and cost comparisons.
 const HEADLESS_OPENROUTER_MODEL: &str = "minimax/minimax-m3";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ConnectionDraft {
-    Registry {
-        provider_id: String,
-        auth: RegistryAuth,
-    },
-    CustomOpenAi {
-        credentials: openai_compatible::Credentials,
-    },
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConnectionDraft {
+    provider: ProviderSpec,
+    auth: AuthStore,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Connection {
-    Registry {
-        provider_id: String,
-        auth: RegistryAuth,
-        model: String,
-    },
-    CustomOpenAi {
-        credentials: openai_compatible::Credentials,
-        model: String,
-        context_window_tokens: Option<u64>,
-    },
+#[derive(Debug, Clone, PartialEq)]
+pub struct Connection {
+    resolved: ResolvedModel,
 }
 
 impl ConnectionDraft {
-    pub fn with_model(&self, model: impl Into<String>) -> Connection {
+    pub fn new(provider: ProviderSpec, auth: AuthStore) -> Self {
+        Self { provider, auth }
+    }
+
+    pub fn provider_id(&self) -> &str {
+        &self.provider.id
+    }
+
+    pub fn provider(&self) -> &ProviderSpec {
+        &self.provider
+    }
+
+    pub fn with_model(&self, model: impl Into<String>) -> Result<Connection, String> {
         let model = model.into();
-        match self {
-            Self::Registry { provider_id, auth } => Connection::Registry {
-                provider_id: provider_id.clone(),
-                auth: auth.clone(),
-                model,
-            },
-            Self::CustomOpenAi { credentials } => Connection::CustomOpenAi {
-                credentials: credentials.clone(),
-                model,
-                context_window_tokens: None,
-            },
-        }
+        let registry = ProviderRegistry::with_configured([self.provider.clone()]);
+        let resolved = registry
+            .resolve_model(&self.provider.id, &model, &self.auth)
+            .map_err(|error| error.to_string())?;
+        Ok(Connection { resolved })
     }
 
     pub fn status_label(&self) -> String {
-        match self {
-            Self::Registry { provider_id, .. } => registry::lookup(provider_id)
-                .map_or_else(|| provider_id.clone(), |entry| entry.name.to_string()),
-            Self::CustomOpenAi { .. } => "Custom".to_string(),
-        }
+        self.provider.name.clone()
     }
 
     pub fn model_display(&self, model: &str) -> String {
-        match self {
-            Self::Registry { provider_id, .. } if provider_id == "openrouter" => {
-                format!("{provider_id}/{model}")
-            }
-            _ => model.to_string(),
+        if self.provider.id == "openrouter" {
+            format!("{}/{model}", self.provider.id)
+        } else {
+            model.to_string()
         }
     }
 }
 
 impl Connection {
+    pub fn provider_id(&self) -> &str {
+        self.resolved.provider_id()
+    }
+
     pub fn model(&self) -> &str {
-        match self {
-            Self::Registry { model, .. } | Self::CustomOpenAi { model, .. } => model,
-        }
+        self.resolved.model_id()
+    }
+
+    pub fn resolved(&self) -> &ResolvedModel {
+        &self.resolved
     }
 
     pub fn configured_context_window_tokens(&self) -> Option<u64> {
-        match self {
-            Self::CustomOpenAi {
-                context_window_tokens,
-                ..
-            } => *context_window_tokens,
-            Self::Registry { .. } => None,
-        }
+        self.resolved.context_window()
     }
 
     pub fn display_label(&self) -> String {
-        match self {
-            Self::Registry {
-                provider_id, model, ..
-            } => format!("{provider_id}/{model}"),
-            Self::CustomOpenAi { model, .. } => format!("custom/{model}"),
-        }
+        format!("{}/{}", self.provider_id(), self.model())
     }
 
     pub fn build_provider(&self) -> cersei::types::Result<Box<dyn Provider>> {
-        match self {
-            Self::Registry {
-                provider_id,
-                auth,
-                model,
-            } => {
-                let entry = registry::lookup(provider_id).ok_or_else(|| {
-                    cersei::types::CerseiError::Config(format!("Unknown provider: '{provider_id}'"))
-                })?;
-                router::build_registry_provider(entry, model, auth)
-            }
-            Self::CustomOpenAi {
-                credentials, model, ..
-            } => Ok(Box::new(credentials.build_provider(model)?)),
-        }
+        ProviderRegistry::builtin().build_provider(&self.resolved)
     }
 
     pub fn model_supports_thinking(&self) -> cersei::types::Result<bool> {
-        Ok(self.build_provider()?.capabilities(self.model()).thinking)
+        Ok(self.resolved.capabilities().thinking)
     }
 }
 
 pub fn environment_default_connection() -> Result<Connection, String> {
-    let available = registry::available();
-    let entry = available
-        .iter()
-        .copied()
+    let registry = ProviderRegistry::builtin();
+    let auth = AuthStore::environment();
+    let entry = registry
+        .available_providers(&auth)
+        .into_iter()
         .find(|entry| entry.requires_key())
-        .or_else(|| available.first().copied())
+        .or_else(|| registry.available_providers(&auth).into_iter().next())
         .ok_or_else(no_environment_default_message)?;
-    let auth = if entry.requires_key() {
-        RegistryAuth::Environment
-    } else {
-        RegistryAuth::NoAuth
-    };
-
-    Ok(Connection::Registry {
-        provider_id: entry.id.to_string(),
-        auth,
-        model: environment_default_model(entry).to_string(),
-    })
+    let model = environment_default_model(entry);
+    let resolved = registry
+        .resolve_model(&entry.id, &model, &auth)
+        .map_err(|error| error.to_string())?;
+    Ok(Connection { resolved })
 }
 
 pub fn saved_default_connection<S: BuildHasher>(
-    session_config: &SessionConfig,
+    session_config: &crate::session::SessionConfig,
     auth_keys: &HashMap<String, String, S>,
 ) -> Result<Option<Connection>, String> {
     let Some(provider_id) = session_config.default_provider.as_deref() else {
@@ -167,9 +128,12 @@ pub fn saved_default_connection<S: BuildHasher>(
 }
 
 pub fn first_configured_connection<S: BuildHasher>(
-    session_config: &SessionConfig,
+    session_config: &crate::session::SessionConfig,
     auth_keys: &HashMap<String, String, S>,
 ) -> Option<Connection> {
+    let registry =
+        ProviderRegistry::with_configured(session_config.custom_providers.values().cloned());
+    let rows = registry.model_rows();
     let mut custom_provider_ids = session_config
         .custom_providers
         .keys()
@@ -177,11 +141,27 @@ pub fn first_configured_connection<S: BuildHasher>(
         .collect::<Vec<_>>();
     custom_provider_ids.sort_unstable();
     for provider_id in custom_provider_ids {
-        let provider = &session_config.custom_providers[provider_id];
-        for model in &provider.models {
+        let default_model = registry
+            .provider(provider_id)
+            .map(|provider| provider.default_model.trim())
+            .filter(|model| !model.is_empty());
+        if let Some(default_model) = default_model
+            && let Ok(connection) = connection_for_saved_model(
+                provider_id,
+                default_model,
+                &session_config.custom_providers,
+                auth_keys,
+            )
+        {
+            return Some(connection);
+        }
+        for row in rows.iter().filter(|row| row.provider_id == provider_id) {
+            if Some(row.model_id.as_str()) == default_model {
+                continue;
+            }
             if let Ok(connection) = connection_for_saved_model(
                 provider_id,
-                &model.id,
+                &row.model_id,
                 &session_config.custom_providers,
                 auth_keys,
             ) {
@@ -190,19 +170,21 @@ pub fn first_configured_connection<S: BuildHasher>(
         }
     }
 
-    for entry in configured_registry_providers(auth_keys) {
-        if session_config.custom_providers.contains_key(entry.id) {
+    let auth = AuthStore::with_provider_keys(auth_keys);
+    for row in registry.available_model_rows(&auth) {
+        if session_config
+            .custom_providers
+            .contains_key(&row.provider_id)
+        {
             continue;
         }
-        for model in registry_models(entry) {
-            if let Ok(connection) = connection_for_saved_model(
-                entry.id,
-                &model,
-                &session_config.custom_providers,
-                auth_keys,
-            ) {
-                return Some(connection);
-            }
+        if let Ok(connection) = connection_for_saved_model(
+            &row.provider_id,
+            &row.model_id,
+            &session_config.custom_providers,
+            auth_keys,
+        ) {
+            return Some(connection);
         }
     }
     None
@@ -211,94 +193,67 @@ pub fn first_configured_connection<S: BuildHasher>(
 pub fn connection_for_saved_model<SCustom: BuildHasher, SAuth: BuildHasher>(
     provider_id: &str,
     model: &str,
-    custom_providers: &HashMap<String, CustomProvider, SCustom>,
+    custom_providers: &HashMap<String, ProviderSpec, SCustom>,
     auth_keys: &HashMap<String, String, SAuth>,
 ) -> Result<Connection, String> {
-    if let Some(provider) = custom_providers.get(provider_id) {
-        let api_key = auth_keys
-            .get(provider_id)
-            .cloned()
-            .unwrap_or_else(|| "no-key".to_string());
-        let credentials = openai_compatible::Credentials::new(&provider.base_url, api_key)?;
-        let context_window_tokens = provider
-            .models
-            .iter()
-            .find(|entry| entry.id == model)
-            .and_then(|entry| entry.context_window);
-        return Ok(Connection::CustomOpenAi {
-            credentials,
-            model: model.to_string(),
-            context_window_tokens,
-        });
-    }
-
-    let entry = registry::lookup(provider_id)
-        .ok_or_else(|| format!("Unknown provider: '{provider_id}'"))?;
-    let auth = registry_auth(entry, auth_keys).ok_or_else(|| {
-        if entry.requires_key() {
-            format!("API key is required for {}", entry.name)
-        } else {
-            format!("{} is not reachable", entry.name)
-        }
-    })?;
-    Ok(Connection::Registry {
-        provider_id: provider_id.to_string(),
-        auth,
-        model: model.to_string(),
-    })
+    let registry = ProviderRegistry::with_configured(custom_providers.values().cloned());
+    let auth = AuthStore::with_provider_keys(auth_keys);
+    let resolved = registry
+        .resolve_model(provider_id, model, &auth)
+        .map_err(|error| error.to_string())?;
+    Ok(Connection { resolved })
 }
 
-pub fn configured_registry_providers<S: BuildHasher>(
-    auth_keys: &HashMap<String, String, S>,
-) -> Vec<&'static registry::ProviderEntry> {
-    registry::all()
-        .iter()
-        .filter(|entry| registry_auth(entry, auth_keys).is_some())
-        .collect()
+pub fn configured_provider_rows<SCustom: BuildHasher, SAuth: BuildHasher>(
+    custom_providers: &HashMap<String, ProviderSpec, SCustom>,
+    auth_keys: &HashMap<String, String, SAuth>,
+) -> Vec<ModelRow> {
+    let registry = ProviderRegistry::with_configured(custom_providers.values().cloned());
+    let mut rows = registry
+        .model_rows()
+        .into_iter()
+        .filter(|row| custom_providers.contains_key(&row.provider_id))
+        .collect::<Vec<_>>();
+    let auth = AuthStore::with_provider_keys(auth_keys);
+    rows.extend(
+        registry
+            .available_model_rows(&auth)
+            .into_iter()
+            .filter(|row| !custom_providers.contains_key(&row.provider_id)),
+    );
+    rows
+}
+
+pub fn builtin_providers() -> Vec<ProviderSpec> {
+    ProviderRegistry::builtin().providers().to_vec()
 }
 
 pub fn registry_model_ids(provider_id: &str) -> Result<Vec<String>, String> {
-    let entry = registry::lookup(provider_id)
+    let registry = ProviderRegistry::builtin();
+    let provider = registry
+        .provider(provider_id)
         .ok_or_else(|| format!("Unknown provider: '{provider_id}'"))?;
-    let models = registry_models(entry);
+    let models = registry_model_rows(provider);
     if models.is_empty() {
-        Err(format!("No models registered for {}", entry.name))
+        Err(format!("No models registered for {}", provider.name))
     } else {
         Ok(models)
     }
 }
 
-fn environment_default_model(entry: &registry::ProviderEntry) -> &'static str {
+fn environment_default_model(entry: &ProviderSpec) -> String {
     if entry.id == "openrouter" {
-        HEADLESS_OPENROUTER_MODEL
+        HEADLESS_OPENROUTER_MODEL.to_string()
     } else {
-        entry.default_model
-    }
-}
-
-fn registry_auth<S: BuildHasher>(
-    entry: &registry::ProviderEntry,
-    auth_keys: &HashMap<String, String, S>,
-) -> Option<RegistryAuth> {
-    if entry.requires_key() {
-        if let Some(key) = auth_keys.get(entry.id).filter(|key| !key.trim().is_empty()) {
-            Some(RegistryAuth::ApiKey(key.clone()))
-        } else if entry.api_key_from_env().is_some() {
-            Some(RegistryAuth::Environment)
-        } else {
-            None
-        }
-    } else if entry.is_reachable() {
-        Some(RegistryAuth::NoAuth)
-    } else {
-        None
+        entry.default_model.clone()
     }
 }
 
 fn no_environment_default_message() -> String {
-    let env_keys = registry::all()
+    let env_keys = ProviderRegistry::builtin()
+        .providers()
         .iter()
-        .flat_map(|entry| entry.env_keys.iter().copied())
+        .flat_map(|entry| entry.env_keys.iter().map(String::as_str))
         .collect::<Vec<_>>()
         .join(", ");
 
@@ -308,24 +263,10 @@ fn no_environment_default_message() -> String {
 }
 
 pub async fn fetch_models(draft: ConnectionDraft) -> Result<Vec<String>, String> {
-    match draft {
-        ConnectionDraft::Registry { provider_id, auth } => {
-            fetch_registry_models(&provider_id, auth).await
-        }
-        ConnectionDraft::CustomOpenAi { credentials } => {
-            openai_compatible::fetch_models(credentials).await
-        }
-    }
-}
-
-async fn fetch_registry_models(
-    provider_id: &str,
-    auth: RegistryAuth,
-) -> Result<Vec<String>, String> {
-    let entry = registry::lookup(provider_id)
-        .ok_or_else(|| format!("Unknown provider: '{provider_id}'"))?;
-    if entry.api_format == ApiFormat::OpenAiCompatible {
-        let provider = router::build_registry_provider(entry, entry.default_model, &auth)
+    if draft.provider.api_format == ApiFormat::OpenAiChatCompletions {
+        let provider = draft
+            .with_model(draft.provider.default_model.clone())?
+            .build_provider()
             .map_err(|error| error.to_string())?;
         match provider.list_models().await {
             Ok(models) => {
@@ -334,44 +275,38 @@ async fn fetch_registry_models(
                     return Ok(models);
                 }
             }
-            Err(error) if blocks_registry_model_fallback(entry, &auth, &error) => {
+            Err(error) if blocks_model_fallback(&draft.provider, &error) => {
                 return Err(format!(
                     "Could not authenticate with {} while fetching models: {error}",
-                    entry.name
+                    draft.provider.name
                 ));
             }
             Err(_) => {}
         }
     }
 
-    let models = registry_models(entry);
+    let models = registry_model_rows(&draft.provider);
     if models.is_empty() {
-        Err(format!("No models registered for {}", entry.name))
+        Err(format!("No models registered for {}", draft.provider.name))
     } else {
         Ok(models)
     }
 }
 
-fn registry_models(entry: &registry::ProviderEntry) -> Vec<String> {
-    let mut models = entry
+fn registry_model_rows(provider: &ProviderSpec) -> Vec<String> {
+    let mut models = provider
         .models
         .iter()
-        .map(|model| model.id.to_string())
+        .map(|model| model.id.clone())
         .collect::<Vec<_>>();
-    if !models.iter().any(|model| model == entry.default_model) {
-        models.insert(0, entry.default_model.to_string());
+    if !models.iter().any(|model| model == &provider.default_model) {
+        models.insert(0, provider.default_model.clone());
     }
     normalize_models(models)
 }
 
-fn blocks_registry_model_fallback(
-    entry: &registry::ProviderEntry,
-    auth: &RegistryAuth,
-    error: &CerseiError,
-) -> bool {
-    entry.requires_key()
-        && matches!(auth, RegistryAuth::ApiKey(_) | RegistryAuth::Environment)
-        && is_auth_error(error)
+fn blocks_model_fallback(provider: &ProviderSpec, error: &CerseiError) -> bool {
+    provider.auth == AuthRequirement::Required && is_auth_error(error)
 }
 
 fn is_auth_error(error: &CerseiError) -> bool {
@@ -395,15 +330,33 @@ fn normalize_models(mut models: Vec<String>) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cersei::provider::registry::ModelSpec;
+
+    fn openai_proxy_provider() -> ProviderSpec {
+        ProviderSpec {
+            id: "openai".to_string(),
+            name: "OpenAI Proxy".to_string(),
+            base_url: "http://localhost:11434/v1".to_string(),
+            api_format: ApiFormat::OpenAiChatCompletions,
+            auth: AuthRequirement::None,
+            env_keys: Vec::new(),
+            headers: Vec::new(),
+            default_model: "custom-default".to_string(),
+            models: vec![ModelSpec::new("custom-default")],
+        }
+    }
 
     #[test]
     fn connection_preserves_raw_openrouter_model_id() {
-        let draft = ConnectionDraft::Registry {
-            provider_id: "openrouter".to_string(),
-            auth: RegistryAuth::ApiKey("key".to_string()),
-        };
+        let provider = ProviderRegistry::builtin()
+            .provider("openrouter")
+            .unwrap()
+            .clone();
+        let mut auth = AuthStore::no_credentials();
+        auth.insert_provider_key("openrouter", "key");
+        let draft = ConnectionDraft::new(provider, auth);
 
-        let connection = draft.with_model("anthropic/claude-sonnet-4.5");
+        let connection = draft.with_model("anthropic/claude-sonnet-4.5").unwrap();
 
         assert_eq!(connection.model(), "anthropic/claude-sonnet-4.5");
         assert_eq!(
@@ -417,40 +370,80 @@ mod tests {
     }
 
     #[test]
-    fn registry_models_include_openrouter_auto_default() {
-        let entry = registry::lookup("openrouter").unwrap();
+    fn configured_rows_use_merged_registry_for_builtin_provider_ids() {
+        let mut providers = HashMap::new();
+        providers.insert("openai".to_string(), openai_proxy_provider());
 
-        assert_eq!(registry_models(entry), vec!["openrouter/auto".to_string()]);
+        let rows = configured_provider_rows(&providers, &HashMap::<String, String>::new());
+        let openai_models = rows
+            .iter()
+            .filter(|row| row.provider_id == "openai")
+            .map(|row| row.model_id.as_str())
+            .collect::<Vec<_>>();
+
+        assert!(openai_models.contains(&"gpt-4o"));
+        assert!(openai_models.contains(&"custom-default"));
+        assert!(rows.iter().any(|row| row.provider_id == "openai"
+            && row.model_id == "custom-default"
+            && row.is_default));
+    }
+
+    #[test]
+    fn first_configured_connection_prefers_configured_provider_default() {
+        let tempdir = tempfile::tempdir().expect("tempdir should be created");
+        let mut config = crate::session::SessionConfig::with_id(tempdir.path(), "session-a");
+        config
+            .custom_providers
+            .insert("openai".to_string(), openai_proxy_provider());
+
+        let connection =
+            first_configured_connection(&config, &HashMap::<String, String>::new()).unwrap();
+
+        assert_eq!(connection.provider_id(), "openai");
+        assert_eq!(connection.model(), "custom-default");
+        assert_eq!(
+            connection.resolved().api_format,
+            ApiFormat::OpenAiChatCompletions
+        );
+    }
+
+    #[test]
+    fn registry_models_include_openrouter_auto_default() {
+        assert_eq!(
+            registry_model_ids("openrouter").unwrap(),
+            vec!["openrouter/auto".to_string()]
+        );
     }
 
     #[test]
     fn environment_default_model_uses_minimax_for_openrouter() {
-        let entry = registry::lookup("openrouter").unwrap();
+        let registry = ProviderRegistry::builtin();
+        let entry = registry.provider("openrouter").unwrap();
 
         assert_eq!(environment_default_model(entry), "minimax/minimax-m3");
     }
 
     #[test]
-    fn keyed_registry_auth_errors_block_model_fallback() {
-        let entry = registry::lookup("openrouter").unwrap();
-        let auth = RegistryAuth::ApiKey("key".to_string());
+    fn keyed_auth_errors_block_model_fallback() {
+        let registry = ProviderRegistry::builtin();
+        let entry = registry.provider("openrouter").unwrap();
         let error = CerseiError::ProviderStatus {
             status: 401,
             message: "missing auth".to_string(),
         };
 
-        assert!(blocks_registry_model_fallback(entry, &auth, &error));
+        assert!(blocks_model_fallback(entry, &error));
     }
 
     #[test]
-    fn keyed_registry_non_auth_errors_allow_model_fallback() {
-        let entry = registry::lookup("openrouter").unwrap();
-        let auth = RegistryAuth::ApiKey("key".to_string());
+    fn keyed_non_auth_errors_allow_model_fallback() {
+        let registry = ProviderRegistry::builtin();
+        let entry = registry.provider("openrouter").unwrap();
         let error = CerseiError::ProviderStatus {
             status: 503,
             message: "try later".to_string(),
         };
 
-        assert!(!blocks_registry_model_fallback(entry, &auth, &error));
+        assert!(!blocks_model_fallback(entry, &error));
     }
 }

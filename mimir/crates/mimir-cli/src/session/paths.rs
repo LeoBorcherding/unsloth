@@ -1,6 +1,8 @@
 use std::{collections::HashMap, path::PathBuf};
 
-use crate::config::{ClassifierSettings, ConfigStore, CustomProvider};
+use cersei::provider::registry::ProviderSpec;
+
+use crate::config::{ClassifierSettings, ConfigStore};
 use crate::observability::AgentTraceSettings;
 use crate::trust::{DefaultProjectTrust, ProjectTrustInteraction, ProjectTrustStore};
 
@@ -93,7 +95,7 @@ impl ModelSettings {
 }
 
 /// Session storage settings for a Mimir launch.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SessionConfig {
     pub id: String,
     pub dir: PathBuf,
@@ -102,7 +104,7 @@ pub struct SessionConfig {
     pub default_provider: Option<String>,
     pub default_model: Option<String>,
     pub hidden_models: HashMap<String, Vec<String>>,
-    pub custom_providers: HashMap<String, CustomProvider>,
+    pub custom_providers: HashMap<String, ProviderSpec>,
     pub classifier: ClassifierSettings,
     pub default_project_trust: DefaultProjectTrust,
     pub project_trusted: bool,

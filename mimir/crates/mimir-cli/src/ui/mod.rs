@@ -329,14 +329,18 @@ mod tests {
     use super::*;
     use crate::llm::connection::Connection;
     use crate::ui::layout::PROMPT_HEIGHT;
-    use cersei::provider::router::RegistryAuth;
+    use cersei::provider::registry::{AuthStore, ProviderRegistry};
 
     fn model_connection(model: &str) -> Connection {
-        Connection::Registry {
-            provider_id: "openrouter".to_string(),
-            auth: RegistryAuth::NoAuth,
-            model: model.to_string(),
-        }
+        let provider = ProviderRegistry::builtin()
+            .provider("openrouter")
+            .expect("openrouter provider should exist")
+            .clone();
+        let mut auth = AuthStore::no_credentials();
+        auth.insert_provider_key("openrouter", "key");
+        crate::llm::connection::ConnectionDraft::new(provider, auth)
+            .with_model(model)
+            .expect("test connection should resolve")
     }
 
     fn render_app_for_test(

@@ -1,7 +1,9 @@
 //! OpenAI stream parsing helpers.
 
 use crate::tool_names::ProviderToolNameMapper;
-use cersei_types::{StopReason, StreamEvent, Usage, is_retryable_provider_status};
+use cersei_types::{
+    StopReason, StreamEvent, Usage, is_retryable_provider_status, retry_after_from_headers,
+};
 use futures::StreamExt;
 use std::{collections::HashMap, time::Duration};
 use tokio::sync::mpsc;
@@ -57,11 +59,13 @@ pub(crate) fn spawn(client: reqwest::Client, req: reqwest::Request, tx: mpsc::Se
             Ok(response) => {
                 if !response.status().is_success() {
                     let status = response.status().as_u16();
+                    let retry_after = retry_after_from_headers(response.headers());
                     let body = response.text().await.unwrap_or_default();
                     let _ = tx
                         .send(StreamEvent::Error {
                             message: format!("HTTP {status}: {body}"),
                             retryable: is_retryable_provider_status(status),
+                            retry_after,
                         })
                         .await;
                     return;
@@ -80,6 +84,7 @@ pub(crate) fn spawn(client: reqwest::Client, req: reqwest::Request, tx: mpsc::Se
                     .send(StreamEvent::Error {
                         message: error.to_string(),
                         retryable: true,
+                        retry_after: None,
                     })
                     .await;
             }
@@ -119,10 +124,11 @@ async fn parse_byte_stream_with_idle_timeout<S, B, E>(
                 let _ = tx
                     .send(StreamEvent::Error {
                         message: format!(
-                            "OpenAI-compatible stream timed out after {}s without provider data",
+                            "OpenAI Chat Completions stream timed out after {}s without provider data",
                             idle_timeout.as_secs()
                         ),
                         retryable: true,
+                        retry_after: None,
                     })
                     .await;
                 return;
@@ -156,6 +162,7 @@ async fn parse_byte_stream_with_idle_timeout<S, B, E>(
                     .send(StreamEvent::Error {
                         message: error.to_string(),
                         retryable: true,
+                        retry_after: None,
                     })
                     .await;
                 return;
@@ -469,9 +476,9 @@ mod tests {
         while let Some(event) = rx.recv().await {
             match event {
                 StreamEvent::TextDelta { text, .. } if text == "hi" => saw_text = true,
-                StreamEvent::Error { message, retryable }
-                    if message.contains("timed out") && retryable =>
-                {
+                StreamEvent::Error {
+                    message, retryable, ..
+                } if message.contains("timed out") && retryable => {
                     saw_timeout = true;
                 }
                 _ => {}

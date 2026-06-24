@@ -563,7 +563,7 @@ async fn model_selector_uses_models_json_and_persists_default() {
         .expect("agent config dir should be created");
     std::fs::write(
         app.config_store.models_path(),
-        r#"{"providers":{"ollama":{"name":"Ollama","baseUrl":"http://localhost:11434/v1","api":"openai-completions","models":[{"id":"qwen2.5-coder:7b","name":"Qwen 2.5 Coder","contextWindow":128000}]}}}"#,
+        r#"{"providers":{"ollama":{"name":"Ollama","baseUrl":"http://localhost:11434/v1","api":"openai-chat-completions","auth":"none","models":[{"id":"qwen2.5-coder:7b","name":"Qwen 2.5 Coder","contextWindow":128000}]}}}"#,
     )
     .expect("models config should be written");
 
@@ -592,7 +592,7 @@ async fn model_selector_uses_models_json_and_persists_default() {
             .as_ref()
             .map(crate::llm::connection::Connection::display_label)
             .as_deref(),
-        Some("custom/qwen2.5-coder:7b")
+        Some("ollama/qwen2.5-coder:7b")
     );
     assert_eq!(
         app.session_config.model.context_window_tokens,
@@ -610,7 +610,7 @@ async fn qwen_max_model_context_window_applies_from_models_json() {
         .expect("agent config dir should be created");
     std::fs::write(
         app.config_store.models_path(),
-        r#"{"providers":{"custom-qwen":{"name":"Qwen","baseUrl":"https://dashscope-intl.aliyuncs.com/compatible-mode/v1","api":"openai-compatible","models":[{"id":"qwen3.7-max","contextWindow":1000000}]}}}"#,
+        r#"{"providers":{"custom-qwen":{"name":"Qwen","baseUrl":"https://dashscope-intl.aliyuncs.com/compatible-mode/v1","api":"openai-chat-completions","auth":"none","models":[{"id":"qwen3.7-max","contextWindow":1000000}]}}}"#,
     )
     .expect("models config should be written");
     std::fs::write(
@@ -659,13 +659,8 @@ async fn custom_provider_selection_persists_split_config() {
     login.name.insert_str("Local");
     login.base_url.insert_str("http://localhost:11434");
     login.api_key.insert_str("sk-test");
-    let credentials =
-        crate::llm::openai_compatible::Credentials::new("http://localhost:11434", "sk-test")
-            .unwrap();
-    login.begin_validating(
-        2,
-        crate::llm::connection::ConnectionDraft::CustomOpenAi { credentials },
-    );
+    let draft = login.custom_connection_draft().unwrap();
+    login.begin_validating(2, draft);
     login.show_models(vec!["model-a".to_string(), "model-b".to_string()]);
     app.state.view.overlay = Overlay::Login(Box::new(login));
 

@@ -82,28 +82,22 @@ impl App {
 
     fn configured_model_choices(&self) -> Vec<ModelChoice> {
         let mut choices = Vec::new();
-        for (provider_id, provider) in &self.session_config.custom_providers {
-            choices.extend(provider.models.iter().map(|model| {
+        choices.extend(
+            connection::configured_provider_rows(
+                &self.session_config.custom_providers,
+                &self.provider_api_keys,
+            )
+            .into_iter()
+            .map(|row| {
                 ModelChoice::with_name(
-                    provider_id.clone(),
-                    provider.name.clone(),
-                    model.id.clone(),
-                    model.name.clone(),
-                    model.context_window,
+                    row.provider_id,
+                    row.provider_name,
+                    row.model_id,
+                    row.model_name,
+                    row.context_window,
                 )
-            }));
-        }
-
-        for entry in connection::configured_registry_providers(&self.provider_api_keys) {
-            if self.session_config.custom_providers.contains_key(entry.id) {
-                continue;
-            }
-            if let Ok(models) = connection::registry_model_ids(entry.id) {
-                choices.extend(models.into_iter().map(|model| {
-                    ModelChoice::new(entry.id.to_string(), entry.name.to_string(), model)
-                }));
-            }
-        }
+            }),
+        );
 
         choices.sort_by_key(ModelChoice::display_label);
         choices
@@ -174,8 +168,8 @@ impl App {
                 }
             }
             crate::state::LoginStage::CustomCredentials => match &mut self.state.view.overlay {
-                Overlay::Login(login) => match login.custom_credentials() {
-                    Ok(credentials) => connection::ConnectionDraft::CustomOpenAi { credentials },
+                Overlay::Login(login) => match login.custom_connection_draft() {
+                    Ok(draft) => draft,
                     Err(error) => {
                         login.error = Some(error);
                         self.state.set_status("Provider error");
@@ -280,15 +274,17 @@ impl App {
         let Overlay::Login(login) = &self.state.view.overlay else {
             return Ok(None);
         };
-        let Some(connection::ConnectionDraft::CustomOpenAi { credentials }) =
-            &login.pending_connection
-        else {
+        let Some(draft) = &login.pending_connection else {
             return Ok(None);
         };
+        if !draft.provider_id().starts_with("custom-") {
+            return Ok(None);
+        }
         let provider_id = login.custom_provider_id().map_err(|error| eyre!(error))?;
         let name = login.custom_provider_name().map_err(|error| eyre!(error))?;
-        let base_url = credentials.base_url.clone();
+        let base_url = draft.provider().base_url.clone();
         let api_key = login.custom_api_key();
+        let auth = draft.provider().auth;
         let mut models = login.models.clone();
         if !models.iter().any(|candidate| candidate == model) {
             models.push(model.to_string());
@@ -304,7 +300,7 @@ impl App {
             None
         };
         self.config_store
-            .save_custom_provider(&provider_id, &name, &base_url, &models)?;
+            .save_custom_provider(&provider_id, &name, &base_url, auth, &models)?;
         if let Some(api_key) = saved_api_key {
             self.provider_api_keys.insert(provider_id.clone(), api_key);
         }

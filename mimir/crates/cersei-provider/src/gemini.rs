@@ -1,9 +1,10 @@
-//! Google Gemini provider: native Gemini API client with streaming support.
+//! Google GoogleGenerativeAi provider: native GoogleGenerativeAi API client with streaming support.
 //!
-//! Uses Google's `generateContent` API directly rather than the OpenAI-compatible
-//! shim, enabling access to native Gemini features like safety settings,
+//! Uses Google's `generateContent` API directly rather than the OpenAI Chat Completions
+//! shim, enabling access to native GoogleGenerativeAi features like safety settings,
 //! grounding, and proper multimodal support.
 
+use crate::registry::HeaderSpec;
 use crate::*;
 use cersei_types::*;
 use tokio::sync::mpsc;
@@ -11,27 +12,29 @@ use tokio::sync::mpsc;
 mod request;
 mod stream;
 
-const GEMINI_API_BASE: &str = "https://generativelanguage.googleapis.com/v1beta";
+const GOOGLE_GENERATIVE_AI_API_BASE: &str = "https://generativelanguage.googleapis.com/v1beta";
 
-// ─── Gemini provider ────────────────────────────────────────────────────────
+// ─── GoogleGenerativeAi provider ────────────────────────────────────────────────────────
 
-pub struct Gemini {
-    api_key: String,
+pub struct GoogleGenerativeAi {
+    auth: Auth,
     base_url: String,
     default_model: String,
+    headers: Vec<HeaderSpec>,
     client: reqwest::Client,
 }
 
-impl Gemini {
+impl GoogleGenerativeAi {
     pub fn new(api_key: impl Into<String>) -> Self {
         let base_url = std::env::var("GEMINI_BASE_URL")
             .ok()
             .filter(|u| !u.is_empty())
-            .unwrap_or_else(|| GEMINI_API_BASE.to_string());
+            .unwrap_or_else(|| GOOGLE_GENERATIVE_AI_API_BASE.to_string());
         Self {
-            api_key: api_key.into(),
+            auth: Auth::ApiKey(api_key.into()),
             base_url,
             default_model: "gemini-3.1-pro-preview".to_string(),
+            headers: Vec::new(),
             client: reqwest::Client::new(),
         }
     }
@@ -44,13 +47,13 @@ impl Gemini {
         Ok(Self::new(key))
     }
 
-    pub fn builder() -> GeminiBuilder {
-        GeminiBuilder::default()
+    pub fn builder() -> GoogleGenerativeAiBuilder {
+        GoogleGenerativeAiBuilder::default()
     }
 }
 
 #[async_trait::async_trait]
-impl Provider for Gemini {
+impl Provider for GoogleGenerativeAi {
     fn name(&self) -> &str {
         "google"
     }
@@ -97,14 +100,21 @@ impl Provider for Gemini {
 
         let (tx, rx) = mpsc::channel(256);
 
-        let req = self
+        let mut req_builder = self
             .client
             .post(&url)
-            .header("x-goog-api-key", &self.api_key)
-            .header("content-type", "application/json")
-            .json(&body)
-            .build()
-            .map_err(CerseiError::Http)?;
+            .header("content-type", "application/json");
+        match &self.auth {
+            Auth::ApiKey(key) | Auth::Bearer(key) => {
+                req_builder = req_builder.header("x-goog-api-key", key);
+            }
+            Auth::None => {}
+        }
+        for header in &self.headers {
+            req_builder = req_builder.header(&header.name, &header.value);
+        }
+
+        let req = req_builder.json(&body).build().map_err(CerseiError::Http)?;
 
         stream::spawn(self.client.clone(), req, tx);
 
@@ -115,15 +125,21 @@ impl Provider for Gemini {
 // ─── Builder ─────────────────────────────────────────────────────────────────
 
 #[derive(Default)]
-pub struct GeminiBuilder {
-    api_key: Option<String>,
+pub struct GoogleGenerativeAiBuilder {
+    auth: Option<Auth>,
     base_url: Option<String>,
     model: Option<String>,
+    headers: Vec<HeaderSpec>,
 }
 
-impl GeminiBuilder {
+impl GoogleGenerativeAiBuilder {
     pub fn api_key(mut self, key: impl Into<String>) -> Self {
-        self.api_key = Some(key.into());
+        self.auth = Some(Auth::ApiKey(key.into()));
+        self
+    }
+
+    pub fn auth(mut self, auth: Auth) -> Self {
+        self.auth = Some(auth);
         self
     }
 
@@ -137,9 +153,14 @@ impl GeminiBuilder {
         self
     }
 
-    pub fn build(self) -> Result<Gemini> {
-        let api_key = if let Some(key) = self.api_key {
-            key
+    pub fn headers(mut self, headers: Vec<HeaderSpec>) -> Self {
+        self.headers = headers;
+        self
+    }
+
+    pub fn build(self) -> Result<GoogleGenerativeAi> {
+        let auth = if let Some(auth) = self.auth {
+            auth
         } else {
             return Err(CerseiError::Auth(
                 "No API key provided. Set GOOGLE_API_KEY or GEMINI_API_KEY or use .api_key()"
@@ -147,12 +168,15 @@ impl GeminiBuilder {
             ));
         };
 
-        Ok(Gemini {
-            api_key,
-            base_url: self.base_url.unwrap_or_else(|| GEMINI_API_BASE.to_string()),
+        Ok(GoogleGenerativeAi {
+            auth,
+            base_url: self
+                .base_url
+                .unwrap_or_else(|| GOOGLE_GENERATIVE_AI_API_BASE.to_string()),
             default_model: self
                 .model
                 .unwrap_or_else(|| "gemini-3.1-pro-preview".to_string()),
+            headers: self.headers,
             client: reqwest::Client::new(),
         })
     }

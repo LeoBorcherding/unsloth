@@ -12,7 +12,7 @@
 //! use cersei::prelude::*;
 //!
 //! let output = Agent::builder()
-//!     .provider(Anthropic::from_env()?)
+//!     .provider(AnthropicMessages::from_env()?)
 //!     .tools(cersei::tools::coding())
 //!     .run_with(RunInput::new("Fix the failing tests"))
 //!     .await?;
@@ -45,8 +45,9 @@ pub use cersei_types::{
 };
 
 // Convenience re-exports for common providers
-pub use cersei_provider::anthropic::Anthropic;
-pub use cersei_provider::openai::OpenAi;
+pub use cersei_provider::{
+    AnthropicMessages, GoogleGenerativeAi, OpenAiChatCompletions, OpenAiResponses,
+};
 
 /// The prelude — import this for the most common types.
 pub mod prelude {
@@ -62,7 +63,9 @@ pub mod prelude {
 
     // Providers
     pub use crate::provider::{Auth, CompletionRequest, Provider, ProviderOptions};
-    pub use crate::{Anthropic, OpenAi};
+    pub use crate::{
+        AnthropicMessages, GoogleGenerativeAi, OpenAiChatCompletions, OpenAiResponses,
+    };
 
     // Types
     pub use cersei_types::{

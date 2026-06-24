@@ -14,7 +14,7 @@ async fn main() -> anyhow::Result<()> {
     // ── Minimal: 3 lines to run a coding agent ──────────────────────────
 
     let output = Agent::builder()
-        .provider(Anthropic::from_env()?)
+        .provider(AnthropicMessages::from_env()?)
         .tools(cersei::tools::coding()) // filesystem + shell tools
         .system_prompt("You are a helpful coding assistant. Be concise.")
         .max_turns(5)

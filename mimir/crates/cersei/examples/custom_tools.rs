@@ -140,7 +140,7 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let agent = Agent::builder()
-        .provider(Anthropic::from_env()?)
+        .provider(AnthropicMessages::from_env()?)
         .tool(WordCountTool)
         .tool(KvLookupTool {
             store: store.clone(),

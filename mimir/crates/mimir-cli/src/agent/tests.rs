@@ -5,7 +5,8 @@ use cersei::tools::permissions::{
 use cersei::tools::{PermissionLevel, ToolCategory, ToolUseScope};
 use std::collections::HashMap;
 
-use crate::config::{CustomModel, CustomProvider};
+use cersei::provider::registry::{ApiFormat, AuthRequirement, ModelSpec, ProviderSpec};
+
 use crate::llm::connection::connection_for_saved_model;
 use crate::observability::AgentTraceRecorder;
 use crate::session::{SessionConfig, ThinkingEffort};
@@ -18,6 +19,42 @@ use super::{
 };
 
 struct TestProvider;
+
+fn custom_provider(
+    id: &str,
+    name: &str,
+    base_url: &str,
+    model_id: &str,
+    context_window: u64,
+) -> ProviderSpec {
+    ProviderSpec {
+        id: id.to_string(),
+        name: name.to_string(),
+        base_url: base_url.to_string(),
+        api_format: ApiFormat::OpenAiChatCompletions,
+        auth: AuthRequirement::None,
+        env_keys: Vec::new(),
+        headers: Vec::new(),
+        default_model: model_id.to_string(),
+        models: vec![ModelSpec {
+            id: model_id.to_string(),
+            name: None,
+            api_format: None,
+            context_window: Some(context_window),
+            max_output_tokens: None,
+            capabilities: ProviderCapabilities {
+                streaming: true,
+                tool_use: true,
+                vision: true,
+                thinking: false,
+                system_prompt: true,
+                caching: false,
+            },
+            thinking_level_map: None,
+            pricing: None,
+        }],
+    }
+}
 
 fn mimir_tools(session: &SessionConfig) -> Vec<Box<dyn cersei::tools::Tool>> {
     mimir_toolset(session, true).tools
@@ -67,15 +104,13 @@ fn configured_custom_model_context_window_reaches_provider_construction() {
     let mut session = SessionConfig::with_id(".", "qwen-session");
     session.custom_providers.insert(
         "custom-qwen".to_string(),
-        CustomProvider {
-            name: "Qwen".to_string(),
-            base_url: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1".to_string(),
-            models: vec![CustomModel {
-                id: "qwen3.7-max".to_string(),
-                name: None,
-                context_window: Some(1_000_000),
-            }],
-        },
+        custom_provider(
+            "custom-qwen",
+            "Qwen",
+            "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+            "qwen3.7-max",
+            1_000_000,
+        ),
     );
     let auth = HashMap::<String, String>::new();
     let connection = connection_for_saved_model(
@@ -134,15 +169,13 @@ async fn built_mimir_agent_traces_the_output_settings() {
     session.trace.enabled = true;
     session.custom_providers.insert(
         "custom-local".to_string(),
-        CustomProvider {
-            name: "Custom Local".to_string(),
-            base_url: "http://127.0.0.1:9/v1".to_string(),
-            models: vec![CustomModel {
-                id: "test-model".to_string(),
-                name: None,
-                context_window: Some(128_000),
-            }],
-        },
+        custom_provider(
+            "custom-local",
+            "Custom Local",
+            "http://127.0.0.1:9/v1",
+            "test-model",
+            128_000,
+        ),
     );
     let auth = HashMap::<String, String>::new();
     let connection = connection_for_saved_model(
@@ -257,6 +290,19 @@ fn plan_mode_trace_available_tools_include_shell_tools() {
         available_tools.contains(&cersei::tools::tool_names::POWERSHELL.to_string()),
         cfg!(windows)
     );
+}
+
+#[test]
+fn build_mode_visible_tools_include_source_edit_tools() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session = SessionConfig::with_id(tmp.path(), "session-a");
+    let toolset = mimir_toolset(&session, true);
+
+    let available_tools = model_visible_tool_names(cersei::SessionMode::Build, &toolset.tools);
+
+    assert!(available_tools.contains(&cersei::tools::tool_names::WRITE.to_string()));
+    assert!(available_tools.contains(&cersei::tools::tool_names::EDIT_FILE.to_string()));
+    assert!(available_tools.contains(&cersei::tools::tool_names::REPLACE_SYMBOL.to_string()));
 }
 
 #[tokio::test]

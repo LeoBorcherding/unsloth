@@ -21,11 +21,11 @@
     reason = "cersei-provider has existing public API and parser code not yet pedantic-clean"
 )]
 
-pub mod anthropic;
-pub mod gemini;
-pub mod openai;
+mod anthropic;
+mod gemini;
+mod openai;
+mod openai_responses;
 pub mod registry;
-pub mod router;
 mod stream;
 mod tool_args;
 mod tool_names;
@@ -36,11 +36,38 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tokio::sync::mpsc;
 
+/// Protocol-specific provider adapters.
+pub mod adapters {
+    /// Anthropic Messages adapter.
+    pub mod anthropic {
+        #[doc(inline)]
+        pub use crate::anthropic::{AnthropicMessages, AnthropicMessagesBuilder};
+    }
+
+    /// Google Generative AI adapter.
+    pub mod google {
+        #[doc(inline)]
+        pub use crate::gemini::{GoogleGenerativeAi, GoogleGenerativeAiBuilder};
+    }
+
+    /// OpenAI Chat Completions adapter.
+    pub mod openai_chat {
+        #[doc(inline)]
+        pub use crate::openai::{OpenAiChatCompletions, OpenAiChatCompletionsBuilder};
+    }
+
+    /// OpenAI Responses adapter.
+    pub mod openai_responses {
+        #[doc(inline)]
+        pub use crate::openai_responses::{OpenAiResponses, OpenAiResponsesBuilder};
+    }
+}
+
 // Re-exports
-pub use anthropic::Anthropic;
-pub use gemini::Gemini;
-pub use openai::OpenAi;
-pub use router::from_model_string;
+pub use adapters::anthropic::AnthropicMessages;
+pub use adapters::google::GoogleGenerativeAi;
+pub use adapters::openai_chat::OpenAiChatCompletions;
+pub use adapters::openai_responses::OpenAiResponses;
 pub use stream::StreamAccumulator;
 
 // ─── Provider trait ──────────────────────────────────────────────────────────
@@ -114,6 +141,8 @@ pub enum Auth {
     ApiKey(String),
     /// Bearer token sent as `Authorization: Bearer <token>`.
     Bearer(String),
+    /// No authentication headers are sent.
+    None,
 }
 
 // ─── Completion request/response ─────────────────────────────────────────────
@@ -202,10 +231,16 @@ impl CompletionStream {
     pub async fn collect(mut self) -> Result<CompletionResponse> {
         let mut acc = StreamAccumulator::new();
         while let Some(event) = self.rx.recv().await {
-            if let StreamEvent::Error { message, retryable } = &event {
+            if let StreamEvent::Error {
+                message,
+                retryable,
+                retry_after,
+            } = &event
+            {
                 return Err(CerseiError::ProviderStream {
                     message: message.clone(),
                     retryable: *retryable,
+                    retry_after: *retry_after,
                 });
             }
             acc.process_event(event);
@@ -229,6 +264,7 @@ mod completion_stream_tests {
         tx.send(StreamEvent::Error {
             message: "stream stalled".to_string(),
             retryable: true,
+            retry_after: None,
         })
         .await
         .expect("test stream receiver should be open");
@@ -244,6 +280,7 @@ mod completion_stream_tests {
             CerseiError::ProviderStream {
                 message,
                 retryable: true,
+                retry_after: None,
             } if message == "stream stalled"
         ));
     }

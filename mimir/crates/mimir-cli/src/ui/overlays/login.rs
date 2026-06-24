@@ -7,7 +7,7 @@ use ratatui::{
 };
 
 use crate::{
-    llm::{connection::ConnectionDraft, openai_compatible},
+    llm::connection::ConnectionDraft,
     state::{LoginField, LoginOverlay, LoginStage},
 };
 
@@ -43,6 +43,7 @@ const VALIDATING_ROW: u16 = 3;
 const MODEL_FILTER_ROW: u16 = 2;
 const MODEL_LIST_ROW: u16 = 4;
 const MODEL_VISIBLE_ROWS: u16 = 7;
+const OPENAI_CHAT_DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 
 pub(super) fn render_login_overlay(
     login: &LoginOverlay,
@@ -111,7 +112,7 @@ fn render_provider_api_key(
     );
     let provider_name = login
         .selected_provider_entry()
-        .map_or("Provider", |entry| entry.name);
+        .map_or("Provider", |entry| entry.name.as_str());
     Paragraph::new(Span::styled(
         format!("{provider_name} API Key"),
         Style::default().fg(TEXT).bg(MODAL_BG),
@@ -170,7 +171,7 @@ fn render_custom_credentials(
         content_row(inner, BASE_URL_EDITOR_ROW),
         login.active_field == LoginField::BaseUrl,
         cursor_visible,
-        Some(openai_compatible::default_base_url()),
+        Some(OPENAI_CHAT_DEFAULT_BASE_URL),
         buf,
     );
 
@@ -302,7 +303,11 @@ fn provider_lines(login: &LoginOverlay, row_width: u16) -> Vec<Line<'static>> {
         .providers()
         .iter()
         .map(|entry| {
-            let row = justify_between(entry.name, login.provider_status_label(entry), row_width);
+            let row = justify_between(
+                entry.name.as_str(),
+                login.provider_status_label(entry),
+                row_width,
+            );
             Line::from(Span::styled(row, Style::default().fg(TEXT).bg(MODAL_BG)))
         })
         .collect::<Vec<_>>();
@@ -417,7 +422,7 @@ mod tests {
         let text = buffer_text(&buffer);
         assert!(login.base_url.is_empty());
         assert!(text.contains("Name"));
-        assert!(text.contains(openai_compatible::default_base_url()));
+        assert!(text.contains(OPENAI_CHAT_DEFAULT_BASE_URL));
     }
 
     #[test]
@@ -438,13 +443,15 @@ mod tests {
     #[test]
     fn model_picker_uses_own_header_pattern_and_openrouter_display() {
         let mut login = LoginOverlay::new(1);
-        login.begin_validating(
-            2,
-            ConnectionDraft::Registry {
-                provider_id: "openrouter".to_string(),
-                auth: cersei::provider::router::RegistryAuth::ApiKey("key".to_string()),
-            },
-        );
+        let provider = login
+            .providers()
+            .iter()
+            .find(|entry| entry.id == "openrouter")
+            .expect("openrouter provider should exist")
+            .clone();
+        let mut auth = cersei::provider::registry::AuthStore::no_credentials();
+        auth.insert_provider_key("openrouter", "key");
+        login.begin_validating(2, ConnectionDraft::new(provider, auth));
         login.show_models(vec!["anthropic/claude-sonnet-4.5".to_string()]);
         let area = Rect::new(0, 0, 90, 24);
         let mut buffer = Buffer::empty(area);

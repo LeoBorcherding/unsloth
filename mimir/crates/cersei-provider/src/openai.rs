@@ -1,5 +1,6 @@
-//! OpenAI-compatible provider (works with OpenAI, Azure, Ollama, etc.)
+//! OpenAI Chat Completions adapter for OpenAI-format providers.
 
+use crate::registry::HeaderSpec;
 use crate::*;
 use cersei_types::*;
 use serde::Deserialize;
@@ -18,15 +19,16 @@ pub(crate) fn supports_reasoning_effort(model: &str) -> bool {
         || model.starts_with("o4")
 }
 
-pub struct OpenAi {
+pub struct OpenAiChatCompletions {
     auth: Auth,
     base_url: String,
     default_model: String,
+    headers: Vec<HeaderSpec>,
     reasoning_content_replay: bool,
     client: reqwest::Client,
 }
 
-impl OpenAi {
+impl OpenAiChatCompletions {
     pub fn new(auth: Auth) -> Self {
         let base_url = std::env::var("OPENAI_BASE_URL")
             .ok()
@@ -37,6 +39,7 @@ impl OpenAi {
             reasoning_content_replay: Self::default_reasoning_content_replay(&base_url),
             base_url,
             default_model: "gpt-4o".to_string(),
+            headers: Vec::new(),
             client: reqwest::Client::new(),
         }
     }
@@ -47,12 +50,12 @@ impl OpenAi {
         Ok(Self::new(Auth::ApiKey(key)))
     }
 
-    pub fn builder() -> OpenAiBuilder {
-        OpenAiBuilder::default()
+    pub fn builder() -> OpenAiChatCompletionsBuilder {
+        OpenAiChatCompletionsBuilder::default()
     }
 
-    /// Normalizes a base URL for OpenAI-compatible `/v1` APIs.
-    pub fn normalize_openai_compatible_base_url(raw: &str) -> Result<String> {
+    /// Normalizes a base URL for OpenAI Chat Completions `/v1` APIs.
+    pub fn normalize_chat_completions_base_url(raw: &str) -> Result<String> {
         let trimmed = raw.trim().trim_end_matches('/');
         if trimmed.is_empty() {
             return Err(CerseiError::Config("Base URL is required".to_string()));
@@ -69,7 +72,7 @@ impl OpenAi {
         base_url.trim_end_matches('/') != OPENAI_API_BASE
     }
 
-    /// Lists models from the OpenAI-compatible `/models` endpoint.
+    /// Lists models from the OpenAI Chat Completions `/models` endpoint.
     pub async fn list_models(&self) -> Result<Vec<String>> {
         #[derive(Deserialize)]
         struct ModelsResponse {
@@ -93,16 +96,15 @@ impl OpenAi {
         }
 
         let url = format!("{}/models", self.base_url.trim_end_matches('/'));
-        let auth_header = match &self.auth {
-            Auth::ApiKey(key) | Auth::Bearer(key) => format!("Bearer {key}"),
-        };
+        let mut request = self.client.get(&url);
+        if let Some(auth_header) = request::auth_header(&self.auth) {
+            request = request.header("Authorization", auth_header);
+        }
+        for header in &self.headers {
+            request = request.header(&header.name, &header.value);
+        }
 
-        let response = self
-            .client
-            .get(&url)
-            .header("Authorization", auth_header)
-            .send()
-            .await?;
+        let response = request.send().await?;
         let body: ModelsResponse = parse_models_response(response).await?;
         Ok(model_ids(body.data))
     }
@@ -125,7 +127,7 @@ where
 }
 
 #[async_trait::async_trait]
-impl Provider for OpenAi {
+impl Provider for OpenAiChatCompletions {
     fn name(&self) -> &str {
         "openai"
     }
@@ -163,18 +165,20 @@ impl Provider for OpenAi {
         let body = request::build_body(&request, &model, self.reasoning_content_replay);
 
         let url = format!("{}/chat/completions", self.base_url);
-        let auth_header = request::auth_header(&self.auth);
-
         let (tx, rx) = mpsc::channel(256);
 
-        let req = self
+        let mut req_builder = self
             .client
             .post(&url)
-            .header("authorization", &auth_header)
-            .header("content-type", "application/json")
-            .json(&body)
-            .build()
-            .map_err(CerseiError::Http)?;
+            .header("content-type", "application/json");
+        if let Some(auth_header) = request::auth_header(&self.auth) {
+            req_builder = req_builder.header("authorization", auth_header);
+        }
+        for header in &self.headers {
+            req_builder = req_builder.header(&header.name, &header.value);
+        }
+
+        let req = req_builder.json(&body).build().map_err(CerseiError::Http)?;
 
         stream::spawn(self.client.clone(), req, tx);
 
@@ -182,23 +186,29 @@ impl Provider for OpenAi {
     }
 
     async fn list_models(&self) -> Result<Vec<String>> {
-        OpenAi::list_models(self).await
+        OpenAiChatCompletions::list_models(self).await
     }
 }
 
 // ─── Builder ─────────────────────────────────────────────────────────────────
 
 #[derive(Default)]
-pub struct OpenAiBuilder {
-    api_key: Option<String>,
+pub struct OpenAiChatCompletionsBuilder {
+    auth: Option<Auth>,
     base_url: Option<String>,
     model: Option<String>,
+    headers: Vec<HeaderSpec>,
     reasoning_content_replay: Option<bool>,
 }
 
-impl OpenAiBuilder {
+impl OpenAiChatCompletionsBuilder {
     pub fn api_key(mut self, key: impl Into<String>) -> Self {
-        self.api_key = Some(key.into());
+        self.auth = Some(Auth::ApiKey(key.into()));
+        self
+    }
+
+    pub fn auth(mut self, auth: Auth) -> Self {
+        self.auth = Some(auth);
         self
     }
 
@@ -207,8 +217,10 @@ impl OpenAiBuilder {
         self
     }
 
-    pub fn openai_compatible_base_url(mut self, url: impl AsRef<str>) -> Result<Self> {
-        self.base_url = Some(OpenAi::normalize_openai_compatible_base_url(url.as_ref())?);
+    pub fn chat_completions_base_url(mut self, url: impl AsRef<str>) -> Result<Self> {
+        self.base_url = Some(OpenAiChatCompletions::normalize_chat_completions_base_url(
+            url.as_ref(),
+        )?);
         Ok(self)
     }
 
@@ -217,15 +229,20 @@ impl OpenAiBuilder {
         self
     }
 
-    /// Configures OpenAI-compatible `reasoning_content` replay.
+    pub fn headers(mut self, headers: Vec<HeaderSpec>) -> Self {
+        self.headers = headers;
+        self
+    }
+
+    /// Configures OpenAI Chat Completions `reasoning_content` replay.
     pub fn reasoning_content_replay(mut self, enabled: bool) -> Self {
         self.reasoning_content_replay = Some(enabled);
         self
     }
 
-    pub fn build(self) -> Result<OpenAi> {
-        let auth = if let Some(key) = self.api_key {
-            Auth::ApiKey(key)
+    pub fn build(self) -> Result<OpenAiChatCompletions> {
+        let auth = if let Some(auth) = self.auth {
+            auth
         } else {
             return Err(CerseiError::Auth(
                 "No API key provided. Set OPENAI_API_KEY or use .api_key()".into(),
@@ -235,12 +252,13 @@ impl OpenAiBuilder {
         let base_url = self.base_url.unwrap_or_else(|| OPENAI_API_BASE.to_string());
         let reasoning_content_replay = self
             .reasoning_content_replay
-            .unwrap_or_else(|| OpenAi::default_reasoning_content_replay(&base_url));
+            .unwrap_or_else(|| OpenAiChatCompletions::default_reasoning_content_replay(&base_url));
 
-        Ok(OpenAi {
+        Ok(OpenAiChatCompletions {
             auth,
             base_url,
             default_model: self.model.unwrap_or_else(|| "gpt-4o".to_string()),
+            headers: self.headers,
             reasoning_content_replay,
             client: reqwest::Client::new(),
         })
@@ -253,7 +271,7 @@ mod tests {
 
     #[test]
     fn exact_base_url_is_not_normalized() {
-        let provider = OpenAi::builder()
+        let provider = OpenAiChatCompletions::builder()
             .base_url("http://localhost:11434")
             .api_key("test")
             .build()
@@ -264,9 +282,9 @@ mod tests {
     }
 
     #[test]
-    fn openai_compatible_base_url_normalizes_to_v1() {
-        let provider = OpenAi::builder()
-            .openai_compatible_base_url("http://localhost:11434")
+    fn chat_completions_base_url_normalizes_to_v1() {
+        let provider = OpenAiChatCompletions::builder()
+            .chat_completions_base_url("http://localhost:11434")
             .expect("base url should normalize")
             .api_key("test")
             .build()
@@ -278,7 +296,7 @@ mod tests {
 
     #[test]
     fn official_openai_base_disables_reasoning_content_replay_by_default() {
-        let provider = OpenAi::builder()
+        let provider = OpenAiChatCompletions::builder()
             .api_key("test")
             .build()
             .expect("provider should build");
@@ -289,7 +307,7 @@ mod tests {
 
     #[test]
     fn openai_reasoning_models_report_thinking_capability() {
-        let provider = OpenAi::builder()
+        let provider = OpenAiChatCompletions::builder()
             .api_key("test")
             .build()
             .expect("provider should build");
@@ -301,8 +319,8 @@ mod tests {
 
     #[test]
     fn reasoning_content_replay_can_be_overridden() {
-        let provider = OpenAi::builder()
-            .openai_compatible_base_url("http://localhost:11434")
+        let provider = OpenAiChatCompletions::builder()
+            .chat_completions_base_url("http://localhost:11434")
             .expect("base url should normalize")
             .reasoning_content_replay(false)
             .api_key("test")

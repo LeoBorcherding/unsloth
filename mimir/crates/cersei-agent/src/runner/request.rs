@@ -21,6 +21,7 @@ use super::context_events::emit_agent_event;
 use super::guidance::GuidanceQueue;
 
 const PROVIDER_MAX_RETRIES: u32 = 5;
+const PROVIDER_MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
 
 pub(super) struct CompletionRequestBundle {
     pub(super) request: CompletionRequest,
@@ -180,11 +181,16 @@ pub(super) async fn collect_stream_response(
                         let _ = event_tx.send(event.clone()).await;
                         agent.emit(&event);
                     }
-                    StreamEvent::Error { message, retryable } => {
+                    StreamEvent::Error {
+                        message,
+                        retryable,
+                        retry_after,
+                    } => {
                         return Err(StreamCollectionError {
                             error: CerseiError::ProviderStream {
                                 message: message.clone(),
                                 retryable: *retryable,
+                                retry_after: *retry_after,
                             },
                             replay_safe: *retryable && !saw_model_progress,
                         });
@@ -426,7 +432,7 @@ pub(super) async fn wait_before_provider_retry(
     retry_count: u32,
     error: &CerseiError,
 ) -> Result<()> {
-    let delay = provider_retry_delay(retry_count);
+    let delay = provider_retry_wait_duration(error, retry_count);
     tracing::warn!(
         error = %error,
         retry_count,
@@ -464,6 +470,13 @@ fn provider_retry_delay(retry_count: u32) -> Duration {
     let delay_ms = (1000 * 2u64.pow(retry_count.saturating_sub(1))).min(30_000);
     let jitter = delay_ms / 4;
     Duration::from_millis(delay_ms + (rand_jitter() % jitter.max(1)))
+}
+
+fn provider_retry_wait_duration(error: &CerseiError, retry_count: u32) -> Duration {
+    error
+        .retry_after()
+        .map(|delay| delay.min(PROVIDER_MAX_RETRY_AFTER))
+        .unwrap_or_else(|| provider_retry_delay(retry_count))
 }
 
 fn rand_jitter() -> u64 {
@@ -563,6 +576,17 @@ mod tests {
     }
 
     #[test]
+    fn code_submode_request_allows_source_editing_tools() {
+        let agent = coding_planning_agent();
+
+        let request = request_for(&agent);
+
+        assert!(has_tool(&request, cersei_tools::tool_names::WRITE));
+        assert!(has_tool(&request, cersei_tools::tool_names::EDIT_FILE));
+        assert!(has_tool(&request, cersei_tools::tool_names::REPLACE_SYMBOL));
+    }
+
+    #[test]
     fn chat_submode_request_has_no_tools_or_tool_docs() {
         let agent = coding_planning_agent();
         let mut guidance = GuidanceQueue::new();
@@ -618,6 +642,7 @@ mod tests {
         let system = request.system.as_deref().unwrap_or_default();
 
         assert!(has_tool(&request, cersei_tools::tool_names::EDIT_FILE));
+        assert!(has_tool(&request, cersei_tools::tool_names::REPLACE_SYMBOL));
         assert!(!has_tool(&request, cersei_tools::tool_names::UPDATE_STATUS));
         assert!(has_tool(&request, crate::turn_mode::ESCALATE_TO_CODE_TOOL));
         assert!(system.contains("[FAST_CODE]"));
@@ -768,5 +793,31 @@ mod tests {
         let system = request.system.as_deref().unwrap_or_default();
 
         assert!(!system.contains("last five successful tool calls"));
+    }
+
+    #[test]
+    fn provider_retry_wait_honors_and_caps_retry_after() {
+        let retry_after = CerseiError::RateLimit {
+            retry_after: Some(Duration::from_secs(2)),
+        };
+        assert_eq!(
+            provider_retry_wait_duration(&retry_after, 4),
+            Duration::from_secs(2)
+        );
+
+        let excessive_retry_after = CerseiError::RateLimit {
+            retry_after: Some(Duration::from_secs(120)),
+        };
+        assert_eq!(
+            provider_retry_wait_duration(&excessive_retry_after, 1),
+            PROVIDER_MAX_RETRY_AFTER
+        );
+
+        let fallback = provider_retry_wait_duration(
+            &CerseiError::Provider("HTTP 503: overloaded".to_string()),
+            1,
+        );
+        assert!(fallback >= Duration::from_secs(1));
+        assert!(fallback < Duration::from_millis(1_250));
     }
 }

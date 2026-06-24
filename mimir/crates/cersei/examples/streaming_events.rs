@@ -16,7 +16,7 @@ use std::time::Instant;
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let agent = Agent::builder()
-        .provider(Anthropic::from_env()?)
+        .provider(AnthropicMessages::from_env()?)
         .tools(cersei::tools::coding())
         .system_prompt("You are a helpful coding assistant. Be concise.")
         .max_turns(5)
