@@ -51,6 +51,14 @@ impl TextEdit {
         matches!(self.key, TextEditKey::Tab)
     }
 
+    pub(crate) const fn is_plain_left(self) -> bool {
+        matches!(self.key, TextEditKey::Left) && !self.modifiers.ctrl && !self.modifiers.alt
+    }
+
+    pub(crate) const fn is_plain_right(self) -> bool {
+        matches!(self.key, TextEditKey::Right) && !self.modifiers.ctrl && !self.modifiers.alt
+    }
+
     pub(crate) const fn is_plain_backspace(self) -> bool {
         matches!(self.key, TextEditKey::Backspace) && !self.modifiers.ctrl && !self.modifiers.alt
     }

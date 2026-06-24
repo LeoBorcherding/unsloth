@@ -7,6 +7,7 @@ use std::{fmt, fmt::Write as _, path::PathBuf, str::FromStr};
 pub struct RunInput {
     visible_text: String,
     references: Vec<RunReference>,
+    skills: Vec<RunSkill>,
     plan_intent: Option<PlanRunIntent>,
 }
 
@@ -17,6 +18,14 @@ pub struct RunReference {
     path: PathBuf,
     kind: RunReferenceKind,
     line_range: Option<LineRange>,
+}
+
+/// A selected Agent Skill resolved as model-only context.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunSkill {
+    visible_text: String,
+    name: String,
+    path: Option<PathBuf>,
 }
 
 /// The filesystem kind selected by a prompt reference.
@@ -92,6 +101,7 @@ impl RunInput {
         Self {
             visible_text: visible_text.into(),
             references: Vec::new(),
+            skills: Vec::new(),
             plan_intent: None,
         }
     }
@@ -107,6 +117,20 @@ impl RunInput {
     #[must_use]
     pub fn with_references(mut self, references: impl IntoIterator<Item = RunReference>) -> Self {
         self.references.extend(references);
+        self
+    }
+
+    /// Adds one selected Agent Skill to this run.
+    #[must_use]
+    pub fn with_skill(mut self, skill: RunSkill) -> Self {
+        self.skills.push(skill);
+        self
+    }
+
+    /// Adds selected Agent Skills to this run.
+    #[must_use]
+    pub fn with_skills(mut self, skills: impl IntoIterator<Item = RunSkill>) -> Self {
+        self.skills.extend(skills);
         self
     }
 
@@ -143,6 +167,12 @@ impl RunInput {
     #[must_use]
     pub fn references(&self) -> &[RunReference] {
         &self.references
+    }
+
+    /// Returns the selected Agent Skills for this run.
+    #[must_use]
+    pub fn skills(&self) -> &[RunSkill] {
+        &self.skills
     }
 
     /// Returns the plan intent attached to this run.
@@ -197,6 +227,40 @@ impl RunReference {
     #[must_use]
     pub const fn line_range(&self) -> Option<LineRange> {
         self.line_range
+    }
+}
+
+impl RunSkill {
+    /// Creates a selected Agent Skill.
+    #[must_use]
+    pub fn new(
+        visible_text: impl Into<String>,
+        name: impl Into<String>,
+        path: Option<PathBuf>,
+    ) -> Self {
+        Self {
+            visible_text: visible_text.into(),
+            name: name.into(),
+            path,
+        }
+    }
+
+    /// Returns the user-visible token that selected this skill.
+    #[must_use]
+    pub fn visible_text(&self) -> &str {
+        &self.visible_text
+    }
+
+    /// Returns the selected skill name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Returns the exact selected `SKILL.md` path for disk skills.
+    #[must_use]
+    pub fn path(&self) -> Option<&std::path::Path> {
+        self.path.as_deref()
     }
 }
 
@@ -426,6 +490,7 @@ mod tests {
 
         assert_eq!(input.visible_text(), "explain the diff");
         assert!(input.references().is_empty());
+        assert!(input.skills().is_empty());
         assert_eq!(input.plan_intent(), None);
     }
 
@@ -439,6 +504,24 @@ mod tests {
         assert_eq!(
             input.references()[0].line_range(),
             Some(LineRange::new(3, 9))
+        );
+    }
+
+    #[test]
+    fn input_records_selected_skills() {
+        let skill = RunSkill::new(
+            "@debug",
+            "debug",
+            Some(PathBuf::from(".mimir/skills/debug/SKILL.md")),
+        );
+        let input = RunInput::new("use @debug").with_skill(skill.clone());
+
+        assert_eq!(input.skills(), &[skill]);
+        assert_eq!(input.skills()[0].visible_text(), "@debug");
+        assert_eq!(input.skills()[0].name(), "debug");
+        assert_eq!(
+            input.skills()[0].path(),
+            Some(std::path::Path::new(".mimir/skills/debug/SKILL.md"))
         );
     }
 

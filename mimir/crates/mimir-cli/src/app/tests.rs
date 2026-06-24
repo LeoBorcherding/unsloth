@@ -94,7 +94,7 @@ fn in_progress_status(step: &str) -> cersei::tools::status_update::StatusItem {
 }
 
 fn prompt_submission(text: &str) -> crate::state::SubmittedPrompt {
-    crate::state::SubmittedPrompt::new(text.to_string(), Vec::new())
+    crate::state::SubmittedPrompt::new(text.to_string(), Vec::new(), Vec::new())
 }
 
 fn empty_agent_output() -> cersei::AgentOutput {

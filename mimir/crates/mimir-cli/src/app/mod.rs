@@ -51,7 +51,7 @@ pub struct App {
     git_branch: Option<String>,
     git_branch_refresh_in_flight: bool,
     last_git_branch_refresh: Option<Instant>,
-    file_reference_search: Option<FileReferenceSearchSession>,
+    mention_file_search: Option<FileReferenceSearchSession>,
     trace_recorder: Option<AgentTraceRecorder>,
     session_active_leaf: SessionLeafTarget,
     pending_tree_restore_prompt: Option<String>,
@@ -133,7 +133,7 @@ impl App {
             git_branch: None,
             git_branch_refresh_in_flight: false,
             last_git_branch_refresh: None,
-            file_reference_search: None,
+            mention_file_search: None,
             trace_recorder: None,
             session_active_leaf: SessionLeafTarget::Default,
             pending_tree_restore_prompt: None,
@@ -405,10 +405,10 @@ impl App {
             self.cursor_blink_ticks = 0;
             self.state.toggle_cursor();
         }
-        if let Some(search) = &self.file_reference_search
+        if let Some(search) = &self.mention_file_search
             && let Some(snapshot) = search.drain_latest()
         {
-            self.state.file_references.update_snapshot(snapshot);
+            self.state.mentions.update_snapshot(snapshot);
             self.state.request_redraw();
         }
     }

@@ -25,7 +25,7 @@ pub mod turn_mode;
 pub use output::{AgentOutput, SessionMode, ToolCallRecord};
 pub use run_input::{
     AcceptedPlanContext, LineRange, ParseLineRangeError, PlanRunIntent, RunInput, RunReference,
-    RunReferenceKind,
+    RunReferenceKind, RunSkill,
 };
 pub use runner::apply_tool_result_budget;
 
@@ -113,6 +113,7 @@ struct RuntimeSettings {
     cancel_token: tokio_util::sync::CancellationToken,
     active_run_cancel: Arc<parking_lot::Mutex<Option<tokio_util::sync::CancellationToken>>>,
     turn_classifier: Option<turn_mode::TurnClassifierRuntime>,
+    available_skills: Vec<contract::SkillSummary>,
 }
 
 struct AgentIntegrations {

@@ -15,6 +15,7 @@ use crossbeam_channel::{Receiver, unbounded};
 use nucleo::{Config, Nucleo};
 
 use cersei::RunReferenceKind;
+use cersei::tools::skills::SkillMeta;
 
 use crate::state::ReferenceToken;
 
@@ -31,6 +32,35 @@ pub(crate) struct FileReferenceMatch {
     pub(crate) kind: RunReferenceKind,
     pub(crate) root: PathBuf,
     pub(crate) indices: Vec<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum MentionSearchMode {
+    #[default]
+    All,
+    Filesystem,
+    Skills,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MentionKind {
+    Skill,
+    File,
+    Directory,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum MentionSelection {
+    Skill(SkillMeta),
+    File(FileReferenceMatch),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MentionMatch {
+    pub(crate) display_name: String,
+    pub(crate) description: Option<String>,
+    pub(crate) kind: MentionKind,
+    pub(crate) selection: MentionSelection,
 }
 
 impl FileReferenceMatch {
@@ -50,24 +80,36 @@ pub(crate) struct FileReferenceSnapshot {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct FileReferencePicker {
+pub(crate) struct MentionPicker {
     active_token: Option<ReferenceToken>,
     snapshot: FileReferenceSnapshot,
+    skill_matches: Vec<SkillMeta>,
+    mode: MentionSearchMode,
     selected: usize,
 }
 
-impl FileReferencePicker {
+impl MentionPicker {
     pub(crate) const fn is_active(&self) -> bool {
         self.active_token.is_some()
     }
 
+    #[cfg(test)]
     pub(crate) fn open_or_update(&mut self, token: ReferenceToken) -> bool {
+        self.open_or_update_with_skills(token, Vec::new())
+    }
+
+    pub(crate) fn open_or_update_with_skills(
+        &mut self,
+        token: ReferenceToken,
+        skills: Vec<SkillMeta>,
+    ) -> bool {
         let query = token.search_query.clone();
         let was_inactive = self.active_token.is_none();
         let query_changed = self
             .active_token
             .as_ref()
             .is_none_or(|previous| previous.search_query != query);
+        self.skill_matches = filtered_skill_matches(skills, &query);
         self.active_token = Some(token);
         if query_changed {
             self.selected = 0;
@@ -78,12 +120,15 @@ impl FileReferencePicker {
                 };
             }
         }
+        self.clamp_selected();
         query_changed
     }
 
     pub(crate) fn close(&mut self) {
         self.active_token = None;
         self.snapshot = FileReferenceSnapshot::default();
+        self.skill_matches.clear();
+        self.mode = MentionSearchMode::All;
         self.selected = 0;
     }
 
@@ -108,7 +153,6 @@ impl FileReferencePicker {
             walk_complete,
             directory,
         } = snapshot;
-        self.selected = self.selected.min(matches.len().saturating_sub(1));
         self.snapshot = FileReferenceSnapshot {
             query,
             matches,
@@ -117,17 +161,18 @@ impl FileReferencePicker {
             walk_complete,
             directory,
         };
+        self.clamp_selected();
     }
 
     pub(crate) fn select_next(&mut self) {
-        let len = self.snapshot.matches.len();
+        let len = self.mention_rows().len();
         if len > 0 {
             self.selected = (self.selected + 1) % len;
         }
     }
 
     pub(crate) fn select_previous(&mut self) {
-        let len = self.snapshot.matches.len();
+        let len = self.mention_rows().len();
         if len > 0 {
             self.selected = if self.selected == 0 {
                 len - 1
@@ -141,6 +186,11 @@ impl FileReferencePicker {
         self.selected
     }
 
+    pub(crate) fn selected_mention(&self) -> Option<MentionMatch> {
+        self.mention_rows().get(self.selected).cloned()
+    }
+
+    #[cfg(test)]
     pub(crate) fn selected_match(&self) -> Option<&FileReferenceMatch> {
         self.snapshot.matches.get(self.selected)
     }
@@ -151,6 +201,69 @@ impl FileReferencePicker {
 
     pub(crate) const fn snapshot(&self) -> &FileReferenceSnapshot {
         &self.snapshot
+    }
+
+    pub(crate) const fn mode(&self) -> MentionSearchMode {
+        self.mode
+    }
+
+    pub(crate) fn cycle_mode_next(&mut self) {
+        self.mode = self.mode.next();
+        self.clamp_selected();
+    }
+
+    pub(crate) fn cycle_mode_previous(&mut self) {
+        self.mode = self.mode.previous();
+        self.clamp_selected();
+    }
+
+    pub(crate) fn mention_rows(&self) -> Vec<MentionMatch> {
+        let mut rows = Vec::new();
+        if self.mode.accepts_skills() {
+            rows.extend(self.skill_matches.iter().cloned().map(skill_mention_match));
+        }
+        if self.mode.accepts_filesystem() {
+            rows.extend(
+                self.snapshot
+                    .matches
+                    .iter()
+                    .cloned()
+                    .map(file_mention_match),
+            );
+        }
+        rows
+    }
+
+    fn clamp_selected(&mut self) {
+        self.selected = self
+            .selected
+            .min(self.mention_rows().len().saturating_sub(1));
+    }
+}
+
+impl MentionSearchMode {
+    pub(crate) const fn accepts_filesystem(self) -> bool {
+        matches!(self, Self::All | Self::Filesystem)
+    }
+
+    pub(crate) const fn accepts_skills(self) -> bool {
+        matches!(self, Self::All | Self::Skills)
+    }
+
+    const fn next(self) -> Self {
+        match self {
+            Self::All => Self::Filesystem,
+            Self::Filesystem => Self::Skills,
+            Self::Skills => Self::All,
+        }
+    }
+
+    const fn previous(self) -> Self {
+        match self {
+            Self::All => Self::Skills,
+            Self::Filesystem => Self::All,
+            Self::Skills => Self::Filesystem,
+        }
     }
 }
 
@@ -256,6 +369,43 @@ fn path_kind(path: &Path) -> RunReferenceKind {
         RunReferenceKind::Directory
     } else {
         RunReferenceKind::File
+    }
+}
+
+fn filtered_skill_matches(skills: Vec<SkillMeta>, query: &str) -> Vec<SkillMeta> {
+    let query = query.trim().to_lowercase();
+    let mut matches = skills
+        .into_iter()
+        .filter(|skill| {
+            query.is_empty()
+                || skill.name.to_lowercase().contains(&query)
+                || skill.description.to_lowercase().contains(&query)
+        })
+        .collect::<Vec<_>>();
+    matches.sort_unstable_by(|left, right| left.name.cmp(&right.name));
+    matches
+}
+
+fn skill_mention_match(skill: SkillMeta) -> MentionMatch {
+    let display_name = skill.name.clone();
+    MentionMatch {
+        display_name,
+        description: Some(skill.description.clone()),
+        kind: MentionKind::Skill,
+        selection: MentionSelection::Skill(skill),
+    }
+}
+
+fn file_mention_match(file_match: FileReferenceMatch) -> MentionMatch {
+    let kind = match file_match.kind {
+        RunReferenceKind::File => MentionKind::File,
+        RunReferenceKind::Directory => MentionKind::Directory,
+    };
+    MentionMatch {
+        display_name: file_match.display_path(),
+        description: None,
+        kind,
+        selection: MentionSelection::File(file_match),
     }
 }
 

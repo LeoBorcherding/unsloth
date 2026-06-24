@@ -6,10 +6,11 @@ use std::{
 use tempfile::tempdir;
 
 use super::*;
+use cersei::tools::skills::SkillMeta;
 
 #[test]
 fn picker_ignores_stale_snapshots() {
-    let mut picker = FileReferencePicker::default();
+    let mut picker = MentionPicker::default();
     picker.open_or_update(ReferenceToken::new(0, 5, "src".to_string()));
     picker.update_snapshot(FileReferenceSnapshot {
         query: "old".to_string(),
@@ -21,7 +22,7 @@ fn picker_ignores_stale_snapshots() {
 
 #[test]
 fn picker_accepts_prefix_snapshots_like_chatgpt() {
-    let mut picker = FileReferencePicker::default();
+    let mut picker = MentionPicker::default();
     picker.open_or_update(ReferenceToken::new(0, 4, "samp".to_string()));
     picker.update_snapshot(FileReferenceSnapshot {
         query: "sam".to_string(),
@@ -49,7 +50,7 @@ fn picker_accepts_prefix_snapshots_like_chatgpt() {
 
 #[test]
 fn picker_keeps_previous_matches_while_next_query_loads() {
-    let mut picker = FileReferencePicker::default();
+    let mut picker = MentionPicker::default();
     picker.open_or_update(ReferenceToken::new(0, 4, "sam".to_string()));
     picker.update_snapshot(FileReferenceSnapshot {
         query: "sam".to_string(),
@@ -78,7 +79,7 @@ fn picker_keeps_previous_matches_while_next_query_loads() {
 
 #[test]
 fn picker_keeps_root_snapshot_separate_from_fuzzy_results() {
-    let mut picker = FileReferencePicker::default();
+    let mut picker = MentionPicker::default();
     picker.open_or_update(ReferenceToken::new(0, 1, String::new()));
     picker.update_snapshot(FileReferenceSnapshot {
         query: String::new(),
@@ -96,6 +97,55 @@ fn picker_keeps_root_snapshot_separate_from_fuzzy_results() {
     });
 
     assert!(picker.snapshot().matches.is_empty());
+}
+
+#[test]
+fn picker_groups_skills_before_files_in_all_mode() {
+    let mut picker = MentionPicker::default();
+    picker.open_or_update_with_skills(
+        ReferenceToken::new(0, 1, String::new()),
+        vec![SkillMeta {
+            name: "debug".to_string(),
+            description: "Debug things".to_string(),
+            path: None,
+            bundled: true,
+        }],
+    );
+    picker.update_snapshot(FileReferenceSnapshot {
+        query: String::new(),
+        matches: vec![FileReferenceMatch {
+            score: 10,
+            path: PathBuf::from("sample.txt"),
+            kind: RunReferenceKind::File,
+            root: PathBuf::from("."),
+            indices: vec![0, 1, 2],
+        }],
+        total_match_count: 1,
+        scanned_file_count: 1,
+        walk_complete: true,
+        directory: true,
+    });
+
+    let rows = picker.mention_rows();
+
+    assert!(matches!(rows[0].selection, MentionSelection::Skill(_)));
+    assert!(matches!(rows[1].selection, MentionSelection::File(_)));
+    picker.cycle_mode_next();
+    assert_eq!(picker.mode(), MentionSearchMode::Filesystem);
+    assert!(
+        picker
+            .mention_rows()
+            .iter()
+            .all(|row| matches!(row.selection, MentionSelection::File(_)))
+    );
+    picker.cycle_mode_next();
+    assert_eq!(picker.mode(), MentionSearchMode::Skills);
+    assert!(
+        picker
+            .mention_rows()
+            .iter()
+            .all(|row| matches!(row.selection, MentionSelection::Skill(_)))
+    );
 }
 
 #[test]

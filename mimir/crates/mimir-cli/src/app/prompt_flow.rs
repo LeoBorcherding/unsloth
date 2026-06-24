@@ -177,7 +177,11 @@ impl App {
         } else {
             self.set_input_mode(InputMode::Plan);
             self.state.plan.begin_planning();
-            self.start_agent_prompt(SubmittedPrompt::new(plan_prompt.to_string(), Vec::new()));
+            self.start_agent_prompt(SubmittedPrompt::new(
+                plan_prompt.to_string(),
+                Vec::new(),
+                Vec::new(),
+            ));
         }
         true
     }

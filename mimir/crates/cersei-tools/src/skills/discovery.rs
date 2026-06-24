@@ -1,285 +1,313 @@
-//! Skill discovery: scan directories for .md skill files.
-//!
-//! Supports commands format (`.mimir/commands/*.md`) and skills format
-//! (`.mimir/skills/**/SKILL.md`).
+//! Agent Skills discovery for bundled and `SKILL.md` directory skills.
 
-use super::*;
-use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use super::{LoadedSkill, SkillMeta, bundled};
+use serde::Deserialize;
+use std::{
+    collections::HashSet,
+    fmt,
+    path::{Path, PathBuf},
+};
 
-/// Default discovery directories relative to a project root.
-const COMMANDS_DIRS: &[&str] = &[".mimir/commands"];
-const SKILLS_DIRS: &[&str] = &[".mimir/skills"];
+pub const MAX_SKILL_NAME_LEN: usize = 64;
+pub const MAX_SKILL_DESCRIPTION_LEN: usize = 1024;
 
-/// Scan all standard directories for skills.
+const PROJECT_SKILL_DIRS: &[&str] = &[".mimir/skills", ".agents/skills"];
+const GLOBAL_SKILL_DIRS: &[&str] = &[".mimir/skills", ".agents/skills"];
+const SKILL_FILE_NAME: &str = "SKILL.md";
+
+/// Complete discovered Agent Skills catalog.
+#[derive(Debug, Clone, Default)]
+pub struct SkillCatalog {
+    skills: Vec<LoadedSkill>,
+    warnings: Vec<SkillWarning>,
+}
+
+/// Non-fatal skill catalog issue.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkillWarning {
+    pub path: Option<PathBuf>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SkillRootKind {
+    Project,
+    Global,
+}
+
+#[derive(Debug, Clone)]
+struct SkillRoot {
+    path: PathBuf,
+    kind: SkillRootKind,
+}
+
+#[derive(Debug, Deserialize)]
+struct DiskSkillFrontmatter {
+    name: String,
+    description: String,
+    #[serde(flatten)]
+    _unused: serde_yaml::Mapping,
+}
+
+impl SkillCatalog {
+    /// Returns loaded skills in deterministic precedence order.
+    #[must_use]
+    pub fn skills(&self) -> &[LoadedSkill] {
+        &self.skills
+    }
+
+    /// Returns metadata for loaded skills.
+    #[must_use]
+    pub fn metas(&self) -> Vec<SkillMeta> {
+        self.skills.iter().map(|skill| skill.meta.clone()).collect()
+    }
+
+    /// Returns non-fatal discovery warnings.
+    #[must_use]
+    pub fn warnings(&self) -> &[SkillWarning] {
+        &self.warnings
+    }
+
+    /// Finds a skill by exact case-insensitive name.
+    #[must_use]
+    pub fn find(&self, name: &str) -> Option<&LoadedSkill> {
+        self.skills
+            .iter()
+            .find(|skill| skill.meta.name.eq_ignore_ascii_case(name))
+    }
+}
+
+impl SkillWarning {
+    fn new(path: Option<PathBuf>, message: impl Into<String>) -> Self {
+        Self {
+            path,
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for SkillWarning {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.path {
+            Some(path) => write!(formatter, "{}: {}", path.display(), self.message),
+            None => formatter.write_str(&self.message),
+        }
+    }
+}
+
+/// Discovers bundled skills, then project skills, then global skills.
 ///
-/// Order: bundled > project-level > home-level > extra paths.
-/// Deduplicates by name (first found wins).
-pub fn discover_all(project_root: Option<&Path>, extra_paths: &[PathBuf]) -> Vec<SkillMeta> {
-    let mut skills: Vec<SkillMeta> = Vec::new();
-    let mut seen_names: HashSet<String> = HashSet::new();
+/// Pass `None` for `project_root` when project skills are not trusted.
+#[must_use]
+pub fn discover_catalog(project_root: Option<&Path>) -> SkillCatalog {
+    let mut catalog = SkillCatalog::default();
+    let mut seen_names = HashSet::new();
 
-    // 1. Bundled skills (highest priority)
     for skill in bundled::user_invocable_skills() {
-        seen_names.insert(skill.name.to_string());
-        for alias in skill.aliases {
-            seen_names.insert(alias.to_string());
-        }
-        skills.push(SkillMeta {
-            name: skill.name.to_string(),
-            description: skill.description.to_string(),
-            path: None,
-            bundled: true,
-            aliases: skill.aliases.iter().map(|s| s.to_string()).collect(),
-            argument_hint: skill.argument_hint.map(|s| s.to_string()),
-            format: SkillFormat::Bundled,
-        });
+        seen_names.insert(skill.name.to_lowercase());
+        catalog.skills.push(bundled::load_bundled(skill));
     }
 
-    // 2. Project-level directories
-    if let Some(root) = project_root {
-        for dir in COMMANDS_DIRS {
-            scan_commands_dir(&root.join(dir), &mut skills, &mut seen_names);
-        }
-        for dir in SKILLS_DIRS {
-            scan_skills_dir(&root.join(dir), &mut skills, &mut seen_names);
-        }
+    for root in build_skill_roots(project_root) {
+        scan_skill_root(&root, &mut catalog, &mut seen_names);
     }
 
-    // 3. Home-level directories
+    catalog
+}
+
+/// Loads a skill by name from the active catalog.
+#[must_use]
+pub fn load_skill(name: &str, project_root: Option<&Path>) -> Option<LoadedSkill> {
+    discover_catalog(project_root).find(name).cloned()
+}
+
+/// Loads an exact selected skill identity.
+#[must_use]
+pub fn load_selected_skill(
+    name: &str,
+    path: Option<&Path>,
+    project_root: Option<&Path>,
+) -> Option<LoadedSkill> {
+    match path {
+        Some(path) => discover_catalog(project_root)
+            .skills()
+            .iter()
+            .find(|skill| {
+                skill.meta.name.eq_ignore_ascii_case(name)
+                    && skill
+                        .meta
+                        .path
+                        .as_deref()
+                        .is_some_and(|skill_path| Path::new(skill_path) == path)
+            })
+            .cloned(),
+        None => load_skill(name, project_root),
+    }
+}
+
+fn build_skill_roots(project_root: Option<&Path>) -> Vec<SkillRoot> {
+    let mut roots = Vec::new();
+    if let Some(project_root) = project_root {
+        roots.extend(PROJECT_SKILL_DIRS.iter().map(|dir| SkillRoot {
+            path: project_root.join(dir),
+            kind: SkillRootKind::Project,
+        }));
+    }
     if let Some(home) = dirs::home_dir() {
-        for dir in COMMANDS_DIRS {
-            scan_commands_dir(&home.join(dir), &mut skills, &mut seen_names);
-        }
-        for dir in SKILLS_DIRS {
-            scan_skills_dir(&home.join(dir), &mut skills, &mut seen_names);
-        }
+        roots.extend(GLOBAL_SKILL_DIRS.iter().map(|dir| SkillRoot {
+            path: home.join(dir),
+            kind: SkillRootKind::Global,
+        }));
     }
-
-    // 4. Extra paths
-    for path in extra_paths {
-        scan_commands_dir(path, &mut skills, &mut seen_names);
-        scan_skills_dir(path, &mut skills, &mut seen_names);
-    }
-
-    skills
+    roots
 }
 
-/// Scan a commands format directory: `dir/*.md`
-fn scan_commands_dir(dir: &Path, skills: &mut Vec<SkillMeta>, seen: &mut HashSet<String>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+fn scan_skill_root(root: &SkillRoot, catalog: &mut SkillCatalog, seen_names: &mut HashSet<String>) {
+    let Ok(entries) = std::fs::read_dir(&root.path) else {
         return;
     };
 
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("md") {
+    let mut skill_dirs = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect::<Vec<_>>();
+    skill_dirs.sort();
+
+    let mut seen_in_root = HashSet::new();
+    for skill_dir in skill_dirs {
+        let skill_file = skill_dir.join(SKILL_FILE_NAME);
+        if !skill_file.is_file() {
             continue;
         }
-        let name = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_string();
-
-        if name.is_empty() || seen.contains(&name.to_lowercase()) {
-            continue;
-        }
-
-        let content = match std::fs::read_to_string(&path) {
-            Ok(c) => c,
-            Err(_) => continue,
+        let loaded = match load_disk_skill(&skill_file) {
+            Ok(loaded) => loaded,
+            Err(message) => {
+                catalog
+                    .warnings
+                    .push(SkillWarning::new(Some(skill_file), message));
+                continue;
+            }
         };
 
-        let (fm, body) = parse_frontmatter(&content);
-        let description = fm
-            .get("description")
-            .cloned()
-            .unwrap_or_else(|| extract_description(&body));
+        let normalized_name = loaded.meta.name.to_lowercase();
+        if !seen_in_root.insert(normalized_name.clone()) {
+            catalog.warnings.push(SkillWarning::new(
+                Some(skill_file),
+                format!(
+                    "duplicate skill `{}` ignored within {} skill root",
+                    loaded.meta.name,
+                    root.kind.label()
+                ),
+            ));
+            continue;
+        }
+        if seen_names.contains(&normalized_name) {
+            catalog.warnings.push(SkillWarning::new(
+                Some(skill_file),
+                format!(
+                    "duplicate skill `{}` ignored because a higher-precedence skill already exists",
+                    loaded.meta.name
+                ),
+            ));
+            continue;
+        }
 
-        seen.insert(name.to_lowercase());
-        skills.push(SkillMeta {
-            name: name.clone(),
-            description,
-            path: Some(path.display().to_string()),
-            bundled: false,
-            aliases: vec![],
-            argument_hint: fm.get("argument-hint").cloned(),
-            format: SkillFormat::Commands,
-        });
+        seen_names.insert(normalized_name);
+        catalog.skills.push(loaded);
     }
 }
 
-/// Scan a skills format directory: `dir/<name>/SKILL.md`
-fn scan_skills_dir(dir: &Path, skills: &mut Vec<SkillMeta>, seen: &mut HashSet<String>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
+fn load_disk_skill(skill_file: &Path) -> Result<LoadedSkill, String> {
+    let content = std::fs::read_to_string(skill_file)
+        .map_err(|error| format!("failed to read skill: {error}"))?;
+    let (frontmatter, body) = parse_skill_doc(&content)?;
+    validate_skill_doc(&frontmatter, skill_file)?;
 
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-
-        let skill_file = path.join("SKILL.md");
-        if !skill_file.exists() {
-            continue;
-        }
-
-        let content = match std::fs::read_to_string(&skill_file) {
-            Ok(c) => c,
-            Err(_) => continue,
-        };
-
-        let (fm, body) = parse_frontmatter(&content);
-
-        // Skills format requires name in frontmatter
-        let name = fm.get("name").cloned().unwrap_or_else(|| {
-            path.file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("")
-                .to_string()
-        });
-
-        if name.is_empty() || seen.contains(&name.to_lowercase()) {
-            continue;
-        }
-
-        let description = fm
-            .get("description")
-            .cloned()
-            .unwrap_or_else(|| extract_description(&body));
-
-        seen.insert(name.to_lowercase());
-        skills.push(SkillMeta {
-            name,
-            description,
+    Ok(LoadedSkill {
+        meta: SkillMeta {
+            name: frontmatter.name,
+            description: frontmatter.description,
             path: Some(skill_file.display().to_string()),
             bundled: false,
-            aliases: vec![],
-            argument_hint: None,
-            format: SkillFormat::Skills,
-        });
-    }
+        },
+        content: body,
+    })
 }
 
-/// Load a skill from disk by name.
-/// Searches bundled first, then project/home directories.
-pub fn load_skill(
-    name: &str,
-    project_root: Option<&Path>,
-    extra_paths: &[PathBuf],
-) -> Option<LoadedSkill> {
-    let lower = name.to_lowercase();
-
-    // 1. Check bundled
-    if let Some(bundled) = bundled::find_bundled_skill(&lower) {
-        return Some(bundled::load_bundled(bundled, None));
-    }
-
-    // 2. Search directories
-    let search_dirs = build_search_dirs(project_root, extra_paths);
-
-    for dir in &search_dirs {
-        // Commands format: dir/<name>.md
-        let cc_path = dir.join(format!("{}.md", name));
-        if cc_path.exists()
-            && let Ok(content) = std::fs::read_to_string(&cc_path)
-        {
-            let (fm, body) = parse_frontmatter(&content);
-            let description = fm
-                .get("description")
-                .cloned()
-                .unwrap_or_else(|| extract_description(&body));
-            return Some(LoadedSkill {
-                meta: SkillMeta {
-                    name: name.to_string(),
-                    description,
-                    path: Some(cc_path.display().to_string()),
-                    bundled: false,
-                    aliases: vec![],
-                    argument_hint: fm.get("argument-hint").cloned(),
-                    format: SkillFormat::Commands,
-                },
-                content: body,
-            });
-        }
-
-        // Skills format: dir/<name>/SKILL.md
-        let oc_path = dir.join(name).join("SKILL.md");
-        if oc_path.exists()
-            && let Ok(content) = std::fs::read_to_string(&oc_path)
-        {
-            let (fm, body) = parse_frontmatter(&content);
-            let description = fm
-                .get("description")
-                .cloned()
-                .unwrap_or_else(|| extract_description(&body));
-            return Some(LoadedSkill {
-                meta: SkillMeta {
-                    name: name.to_string(),
-                    description,
-                    path: Some(oc_path.display().to_string()),
-                    bundled: false,
-                    aliases: vec![],
-                    argument_hint: None,
-                    format: SkillFormat::Skills,
-                },
-                content: body,
-            });
-        }
-    }
-
-    None
+fn parse_skill_doc(content: &str) -> Result<(DiskSkillFrontmatter, String), String> {
+    let after_open = content
+        .strip_prefix("---")
+        .ok_or_else(|| "SKILL.md must start with YAML frontmatter".to_string())?;
+    let close_pos = after_open
+        .find("\n---")
+        .ok_or_else(|| "SKILL.md has unterminated YAML frontmatter".to_string())?;
+    let yaml = after_open[..close_pos].trim();
+    let body = after_open[close_pos + 4..]
+        .trim_start_matches(['\n', '\r'])
+        .to_string();
+    let frontmatter = serde_yaml::from_str::<DiskSkillFrontmatter>(yaml)
+        .map_err(|error| format!("invalid skill frontmatter: {error}"))?;
+    Ok((frontmatter, body))
 }
 
-/// Build the list of directories to search.
-fn build_search_dirs(project_root: Option<&Path>, extra_paths: &[PathBuf]) -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-
-    if let Some(root) = project_root {
-        for d in COMMANDS_DIRS.iter().chain(SKILLS_DIRS.iter()) {
-            dirs.push(root.join(d));
-        }
+fn validate_skill_doc(frontmatter: &DiskSkillFrontmatter, skill_file: &Path) -> Result<(), String> {
+    if !is_kebab_case(&frontmatter.name) {
+        return Err(
+            "frontmatter `name` must be kebab-case ASCII lowercase, digits, and `-`".to_string(),
+        );
     }
-
-    if let Some(home) = dirs::home_dir() {
-        for d in COMMANDS_DIRS.iter().chain(SKILLS_DIRS.iter()) {
-            dirs.push(home.join(d));
-        }
-    }
-
-    dirs.extend_from_slice(extra_paths);
-    dirs
-}
-
-/// Format skill list for display.
-pub fn format_skill_list(skills: &[SkillMeta]) -> String {
-    if skills.is_empty() {
-        return "No skills available.".to_string();
-    }
-
-    let mut lines = Vec::new();
-    lines.push("Available skills:".to_string());
-
-    for skill in skills {
-        let tag = if skill.bundled { " [bundled]" } else { "" };
-        let hint = skill
-            .argument_hint
-            .as_deref()
-            .map(|h| format!(" {}", h))
-            .unwrap_or_default();
-        lines.push(format!(
-            "  {}{} — {}{}",
-            skill.name, hint, skill.description, tag
+    if frontmatter.name.chars().count() > MAX_SKILL_NAME_LEN {
+        return Err(format!(
+            "frontmatter `name` exceeds {MAX_SKILL_NAME_LEN} characters"
         ));
-        if !skill.aliases.is_empty() {
-            lines.push(format!("    aliases: {}", skill.aliases.join(", ")));
+    }
+    if frontmatter.description.trim().is_empty() {
+        return Err("frontmatter `description` is required".to_string());
+    }
+    if frontmatter.description.chars().count() > MAX_SKILL_DESCRIPTION_LEN {
+        return Err(format!(
+            "frontmatter `description` exceeds {MAX_SKILL_DESCRIPTION_LEN} characters"
+        ));
+    }
+    let Some(parent_name) = skill_file
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+    else {
+        return Err("SKILL.md must live in a named skill directory".to_string());
+    };
+    if parent_name != frontmatter.name {
+        return Err(format!(
+            "frontmatter `name` must match parent directory `{parent_name}`"
+        ));
+    }
+    Ok(())
+}
+
+fn is_kebab_case(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.is_empty() || bytes.first() == Some(&b'-') || bytes.last() == Some(&b'-') {
+        return false;
+    }
+    let mut previous_hyphen = false;
+    for byte in bytes {
+        let valid = byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-';
+        if !valid || (previous_hyphen && *byte == b'-') {
+            return false;
+        }
+        previous_hyphen = *byte == b'-';
+    }
+    true
+}
+
+impl SkillRootKind {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Project => "project",
+            Self::Global => "global",
         }
     }
-
-    lines.join("\n")
 }
 
 #[cfg(test)]
@@ -287,125 +315,185 @@ mod tests {
     use super::*;
     use std::fs;
 
-    #[test]
-    fn test_discover_bundled() {
-        let skills = discover_all(None, &[]);
-        assert!(!skills.is_empty());
-        assert!(skills.iter().any(|s| s.name == "simplify"));
-        assert!(skills.iter().any(|s| s.name == "debug"));
-        assert!(skills.iter().any(|s| s.name == "commit"));
+    fn write_skill(root: &Path, name: &str, description: &str, body: &str) {
+        let skill_dir = root.join(name);
+        fs::create_dir_all(&skill_dir).unwrap();
+        fs::write(
+            skill_dir.join(SKILL_FILE_NAME),
+            format!("---\nname: {name}\ndescription: {description}\n---\n\n{body}"),
+        )
+        .unwrap();
     }
 
     #[test]
-    fn test_discover_commands_format() {
+    fn discover_bundled() {
+        let catalog = discover_catalog(None);
+        assert!(!catalog.skills().is_empty());
+        assert!(catalog.skills().iter().any(|s| s.meta.name == "simplify"));
+        assert!(catalog.skills().iter().any(|s| s.meta.name == "debug"));
+        assert!(catalog.skills().iter().any(|s| s.meta.name == "commit"));
+    }
+
+    #[test]
+    fn discover_project_skill() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_skill(
+            &tmp.path().join(".mimir/skills"),
+            "my-skill",
+            "Skills format skill",
+            "# Skill content",
+        );
+
+        let catalog = discover_catalog(Some(tmp.path()));
+        let custom = catalog.skills().iter().find(|s| s.meta.name == "my-skill");
+        assert!(custom.is_some(), "Should discover skills format skill");
+        assert!(!custom.unwrap().meta.bundled);
+    }
+
+    #[test]
+    fn discover_agents_skills_format() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_skill(
+            &tmp.path().join(".agents/skills"),
+            "agent-skill",
+            "Agent skill",
+            "# Agent Skill",
+        );
+
+        let catalog = discover_catalog(Some(tmp.path()));
+        assert!(
+            catalog
+                .skills()
+                .iter()
+                .any(|skill| skill.meta.name == "agent-skill")
+        );
+    }
+
+    #[test]
+    fn commands_format_is_not_discovered() {
         let tmp = tempfile::tempdir().unwrap();
         let cmd_dir = tmp.path().join(".mimir/commands");
         fs::create_dir_all(&cmd_dir).unwrap();
         fs::write(
             cmd_dir.join("my-skill.md"),
-            "---\ndescription: My custom skill\n---\n\nDo $ARGUMENTS please.",
+            "---\ndescription: My custom skill\n---\n\nDo work.",
         )
         .unwrap();
 
-        let skills = discover_all(Some(tmp.path()), &[]);
-        let custom = skills.iter().find(|s| s.name == "my-skill");
-        assert!(custom.is_some(), "Should discover commands format skill");
-        assert_eq!(custom.unwrap().description, "My custom skill");
-        assert_eq!(custom.unwrap().format, SkillFormat::Commands);
+        let catalog = discover_catalog(Some(tmp.path()));
+        assert!(
+            !catalog
+                .skills()
+                .iter()
+                .any(|skill| skill.meta.name == "my-skill")
+        );
     }
 
     #[test]
-    fn test_discover_skills_format() {
+    fn bundled_takes_precedence() {
         let tmp = tempfile::tempdir().unwrap();
-        let skill_dir = tmp.path().join(".mimir/skills/my-oc-skill");
+        write_skill(
+            &tmp.path().join(".mimir/skills"),
+            "simplify",
+            "Overridden simplify",
+            "# Overridden simplify",
+        );
+
+        let catalog = discover_catalog(Some(tmp.path()));
+        let simplify = catalog
+            .skills()
+            .iter()
+            .find(|s| s.meta.name == "simplify")
+            .unwrap();
+        assert!(simplify.meta.bundled, "Bundled should take precedence");
+        assert!(
+            catalog
+                .warnings()
+                .iter()
+                .any(|warning| warning.message.contains("duplicate skill `simplify`"))
+        );
+    }
+
+    #[test]
+    fn invalid_skill_reports_warning_without_aborting() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_skill(
+            &tmp.path().join(".mimir/skills"),
+            "valid-skill",
+            "Valid skill",
+            "# Valid",
+        );
+        let invalid_dir = tmp.path().join(".mimir/skills/bad-name");
+        fs::create_dir_all(&invalid_dir).unwrap();
+        fs::write(
+            invalid_dir.join(SKILL_FILE_NAME),
+            "---\nname: BadName\ndescription: Bad\n---\n\n# Bad",
+        )
+        .unwrap();
+
+        let catalog = discover_catalog(Some(tmp.path()));
+        assert!(
+            catalog
+                .skills()
+                .iter()
+                .any(|skill| skill.meta.name == "valid-skill")
+        );
+        assert!(
+            catalog
+                .warnings()
+                .iter()
+                .any(|warning| warning.message.contains("kebab-case"))
+        );
+    }
+
+    #[test]
+    fn parent_directory_must_match_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let skill_dir = tmp.path().join(".mimir/skills/actual-dir");
         fs::create_dir_all(&skill_dir).unwrap();
         fs::write(
-            skill_dir.join("SKILL.md"),
-            "---\nname: my-oc-skill\ndescription: Skills format skill\n---\n\n# Skill content",
+            skill_dir.join(SKILL_FILE_NAME),
+            "---\nname: declared-name\ndescription: Mismatch\n---\n\n# Mismatch",
         )
         .unwrap();
 
-        let skills = discover_all(Some(tmp.path()), &[]);
-        let custom = skills.iter().find(|s| s.name == "my-oc-skill");
-        assert!(custom.is_some(), "Should discover skills format skill");
-        assert_eq!(custom.unwrap().format, SkillFormat::Skills);
+        let catalog = discover_catalog(Some(tmp.path()));
+        assert!(
+            catalog
+                .warnings()
+                .iter()
+                .any(|warning| warning.message.contains("parent directory"))
+        );
     }
 
     #[test]
-    fn test_bundled_takes_precedence() {
+    fn load_disk_skill_by_name() {
         let tmp = tempfile::tempdir().unwrap();
-        let cmd_dir = tmp.path().join(".mimir/commands");
-        fs::create_dir_all(&cmd_dir).unwrap();
-        // Create a disk skill with same name as bundled
-        fs::write(cmd_dir.join("simplify.md"), "# Overridden simplify").unwrap();
+        write_skill(
+            &tmp.path().join(".mimir/skills"),
+            "deploy",
+            "Deploy to prod",
+            "Run deploy steps.",
+        );
 
-        let skills = discover_all(Some(tmp.path()), &[]);
-        let simplify = skills.iter().find(|s| s.name == "simplify").unwrap();
-        assert!(simplify.bundled, "Bundled should take precedence over disk");
-    }
-
-    #[test]
-    fn test_load_bundled_skill() {
-        let loaded = load_skill("debug", None, &[]);
-        assert!(loaded.is_some());
-        let loaded = loaded.unwrap();
-        assert!(loaded.meta.bundled);
-        assert!(loaded.content.contains("$ARGUMENTS"));
-    }
-
-    #[test]
-    fn test_load_disk_skill() {
-        let tmp = tempfile::tempdir().unwrap();
-        let cmd_dir = tmp.path().join(".mimir/commands");
-        fs::create_dir_all(&cmd_dir).unwrap();
-        fs::write(
-            cmd_dir.join("deploy.md"),
-            "---\ndescription: Deploy to prod\n---\n\nRun deploy for $ARGUMENTS",
-        )
-        .unwrap();
-
-        let loaded = load_skill("deploy", Some(tmp.path()), &[]);
-        assert!(loaded.is_some());
-        let loaded = loaded.unwrap();
+        let loaded = load_skill("deploy", Some(tmp.path())).unwrap();
         assert!(!loaded.meta.bundled);
-        let expanded = loaded.expand(Some("staging"));
-        assert!(expanded.contains("Run deploy for staging"));
+        assert!(loaded.content.contains("Run deploy steps"));
     }
 
     #[test]
-    fn test_load_from_extra_path() {
+    fn load_selected_skill_uses_exact_path() {
         let tmp = tempfile::tempdir().unwrap();
-        fs::write(tmp.path().join("custom-skill.md"), "Do custom things").unwrap();
+        write_skill(
+            &tmp.path().join(".mimir/skills"),
+            "deploy",
+            "Deploy to prod",
+            "Run deploy steps.",
+        );
+        let path = tmp.path().join(".mimir/skills/deploy/SKILL.md");
 
-        let loaded = load_skill("custom-skill", None, &[tmp.path().to_path_buf()]);
-        assert!(loaded.is_some());
-    }
-
-    #[test]
-    fn test_real_mimir_commands() {
-        // Check if the user's actual ~/.mimir/commands/ has skills.
-        let home_cmds = dirs::home_dir().map(|h| h.join(".mimir/commands"));
-        if let Some(dir) = home_cmds
-            && dir.exists()
-        {
-            let skills = discover_all(None, &[]);
-            let disk_skills: Vec<_> = skills.iter().filter(|s| !s.bundled).collect();
-            println!(
-                "Found {} disk skills from ~/.mimir/commands/",
-                disk_skills.len()
-            );
-            for s in &disk_skills {
-                println!("  {} — {} ({:?})", s.name, s.description, s.format);
-            }
-        }
-    }
-
-    #[test]
-    fn test_format_skill_list() {
-        let skills = discover_all(None, &[]);
-        let formatted = format_skill_list(&skills);
-        assert!(formatted.contains("Available skills:"));
-        assert!(formatted.contains("simplify"));
-        assert!(formatted.contains("[bundled]"));
+        let loaded = load_selected_skill("deploy", Some(&path), Some(tmp.path())).unwrap();
+        assert_eq!(loaded.meta.name, "deploy");
+        assert!(loaded.content.contains("Run deploy steps"));
     }
 }

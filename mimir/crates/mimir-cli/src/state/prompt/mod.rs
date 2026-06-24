@@ -6,7 +6,7 @@ use std::{
     path::PathBuf,
 };
 
-use cersei::{RunReference, RunReferenceKind};
+use cersei::{RunReference, RunReferenceKind, RunSkill};
 
 use super::text_editor::{TextEdit, TextEditor, normalize_paste_newlines};
 use references::{
@@ -30,11 +30,16 @@ struct PendingPaste {
 pub struct SubmittedPrompt {
     text: String,
     references: Vec<RunReference>,
+    skills: Vec<RunSkill>,
 }
 
 impl SubmittedPrompt {
-    pub(crate) fn new(text: String, references: Vec<RunReference>) -> Self {
-        Self { text, references }
+    pub(crate) fn new(text: String, references: Vec<RunReference>, skills: Vec<RunSkill>) -> Self {
+        Self {
+            text,
+            references,
+            skills,
+        }
     }
 
     pub(crate) fn text(&self) -> &str {
@@ -42,7 +47,9 @@ impl SubmittedPrompt {
     }
 
     pub(crate) fn into_agent_input(self) -> cersei::RunInput {
-        cersei::RunInput::new(self.text).with_references(self.references)
+        cersei::RunInput::new(self.text)
+            .with_references(self.references)
+            .with_skills(self.skills)
     }
 }
 
@@ -54,6 +61,7 @@ pub struct PromptComposer {
     draft_before_history: Option<String>,
     pending_pastes: Vec<PendingPaste>,
     references: Vec<PromptReference>,
+    skills: Vec<PromptSkillMention>,
 }
 
 impl PromptComposer {
@@ -69,6 +77,7 @@ impl PromptComposer {
             draft_before_history: None,
             pending_pastes: Vec::new(),
             references: Vec::new(),
+            skills: Vec::new(),
         }
     }
 
@@ -106,6 +115,7 @@ impl PromptComposer {
         self.draft_before_history = None;
         self.pending_pastes.clear();
         self.references.clear();
+        self.skills.clear();
     }
 
     pub fn replace_text(&mut self, text: &str) {
@@ -190,6 +200,41 @@ impl PromptComposer {
         }
     }
 
+    pub fn insert_skill_mention(
+        &mut self,
+        token: &ReferenceToken,
+        skill: &cersei::tools::skills::SkillMeta,
+    ) {
+        self.leave_history_browse();
+        let visible_text = format!("@{}", skill.name);
+        let following_inline_space_len = self
+            .text()
+            .get(token.end..)
+            .and_then(|tail| tail.chars().next())
+            .filter(|character| matches!(character, ' ' | '\t'))
+            .map(char::len_utf8);
+        let replacement = if following_inline_space_len.is_some() {
+            visible_text.clone()
+        } else {
+            format!("{visible_text} ")
+        };
+        let mention_range = token.start..token.start + visible_text.len();
+        if !self.replace_range(token.start, token.end, &replacement) {
+            return;
+        }
+        self.skills.push(PromptSkillMention {
+            range: mention_range.clone(),
+            visible_text,
+            name: skill.name.clone(),
+            path: skill.path.as_ref().map(PathBuf::from),
+        });
+        self.skills
+            .sort_unstable_by_key(|mention| mention.range.start);
+        self.move_cursor_to_byte_offset(
+            token.start + replacement.len() + following_inline_space_len.unwrap_or_default(),
+        );
+    }
+
     pub fn active_reference_token(&self) -> Option<ReferenceToken> {
         active_reference_token(&self.text(), self.cursor_byte_offset()?)
     }
@@ -198,13 +243,14 @@ impl PromptComposer {
         let text = self.text();
         let submitted = self.expanded_text().trim().to_string();
         let references = references_for_submission(&text, &self.references);
+        let skills = skills_for_submission(&text, &self.skills);
         self.clear();
         if submitted.is_empty() {
             return None;
         }
 
         self.history.push(submitted.clone());
-        Some(SubmittedPrompt::new(submitted, references))
+        Some(SubmittedPrompt::new(submitted, references, skills))
     }
 
     pub fn history_previous(&mut self) {
@@ -243,6 +289,7 @@ impl PromptComposer {
         self.editor.replace_text(text);
         self.pending_pastes.clear();
         self.references.clear();
+        self.skills.clear();
     }
 
     fn leave_history_browse(&mut self) {
@@ -273,7 +320,7 @@ impl PromptComposer {
     }
 
     fn sync_references_after_text_change(&mut self, old_text: &str) {
-        if self.references.is_empty() {
+        if self.references.is_empty() && self.skills.is_empty() {
             return;
         }
         let new_text = self.text();
@@ -286,6 +333,10 @@ impl PromptComposer {
         }
         self.references
             .retain_mut(|reference| reference.sync_from_text(&new_text));
+        for skill in &mut self.skills {
+            diff.apply_to_range(&mut skill.range, inserted_text);
+        }
+        self.skills.retain(|skill| skill.sync_from_text(&new_text));
     }
 
     fn pending_paste_range_for_edit(&self, edit: TextEdit) -> Option<Range<usize>> {
@@ -369,6 +420,32 @@ impl PromptComposer {
 struct PendingPasteMatch {
     paste_index: usize,
     range: Range<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PromptSkillMention {
+    range: Range<usize>,
+    visible_text: String,
+    name: String,
+    path: Option<PathBuf>,
+}
+
+impl PromptSkillMention {
+    fn to_run_skill(&self, text: &str) -> Option<RunSkill> {
+        let visible_text = text.get(self.range.clone())?;
+        (visible_text == self.visible_text).then(|| {
+            RunSkill::new(
+                visible_text.to_string(),
+                self.name.clone(),
+                self.path.clone(),
+            )
+        })
+    }
+
+    fn sync_from_text(&self, text: &str) -> bool {
+        text.get(self.range.clone())
+            .is_some_and(|visible_text| visible_text == self.visible_text)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -504,6 +581,15 @@ fn pending_paste_matches(text: &str, pending_pastes: &[PendingPaste]) -> Vec<Pen
     }
 
     found
+}
+
+fn skills_for_submission(text: &str, skills: &[PromptSkillMention]) -> Vec<RunSkill> {
+    let mut skills = skills.iter().collect::<Vec<_>>();
+    skills.sort_unstable_by_key(|skill| skill.range.start);
+    skills
+        .into_iter()
+        .filter_map(|skill| skill.to_run_skill(text))
+        .collect()
 }
 
 impl Default for PromptComposer {

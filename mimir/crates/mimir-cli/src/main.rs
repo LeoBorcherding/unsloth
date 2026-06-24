@@ -14,6 +14,7 @@ mod llm;
 mod observability;
 mod plan;
 mod session;
+mod skills;
 mod state;
 mod trust;
 mod ui;

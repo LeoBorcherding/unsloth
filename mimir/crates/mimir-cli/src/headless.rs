@@ -370,17 +370,7 @@ pub(crate) fn dump_contract(args: &ContractDumpArgs) -> Result<()> {
     );
     let tools = contract_dump_tools(&session_config, args.interactive);
     let turn_mode = contract_dump_turn_mode(args);
-    let project_root = session_config
-        .project_trusted
-        .then_some(session_config.cwd.as_path());
-    let skills = cersei::tools::skills::discovery::discover_all(project_root, &[])
-        .into_iter()
-        .map(|skill| cersei::contract::SkillSummary {
-            name: skill.name,
-            description: skill.description,
-            path: skill.path,
-        })
-        .collect::<Vec<_>>();
+    let skills = crate::skills::skill_summaries_for_session(&session_config);
     let tool_contracts = tools
         .iter()
         .filter(|tool| contract_dump_tool_visible(turn_mode, tool.as_ref()))

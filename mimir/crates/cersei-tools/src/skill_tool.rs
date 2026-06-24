@@ -8,30 +8,15 @@ use std::path::{Component, Path, PathBuf};
 pub struct SkillTool {
     /// Project root for skill discovery.
     project_root: Option<std::path::PathBuf>,
-    /// Extra directories to search for skills.
-    extra_paths: Vec<std::path::PathBuf>,
 }
 
 impl SkillTool {
     pub fn new() -> Self {
-        Self {
-            project_root: None,
-            extra_paths: Vec::new(),
-        }
+        Self { project_root: None }
     }
 
     pub fn with_project_root(mut self, root: impl Into<std::path::PathBuf>) -> Self {
         self.project_root = Some(root.into());
-        self
-    }
-
-    pub fn with_extra_path(mut self, path: impl Into<std::path::PathBuf>) -> Self {
-        self.extra_paths.push(path.into());
-        self
-    }
-
-    pub fn with_extra_paths(mut self, paths: Vec<std::path::PathBuf>) -> Self {
-        self.extra_paths.extend(paths);
         self
     }
 }
@@ -107,15 +92,12 @@ impl Tool for SkillTool {
             Err(e) => return ToolResult::error(format!("Invalid input: {}", e)),
         };
 
-        let project_root = self
-            .project_root
-            .as_deref()
-            .or_else(|| Some(ctx.working_dir.as_path()));
+        let project_root = self.project_root.as_deref();
         let Some(name) = input.name.as_deref().filter(|name| !name.trim().is_empty()) else {
             return ToolResult::error("agent_skill_read_doc requires a non-empty name.");
         };
 
-        let loaded = discovery::load_skill(name, project_root, &self.extra_paths);
+        let loaded = discovery::load_skill(name, project_root);
 
         match loaded {
             Some(skill) => {
@@ -125,7 +107,6 @@ impl Tool for SkillTool {
 
                 let meta = serde_json::json!({
                     "skill_name": skill.meta.name,
-                    "format": format!("{:?}", skill.meta.format),
                     "bundled": skill.meta.bundled,
                     "path": skill.meta.path,
                 });
@@ -134,7 +115,7 @@ impl Tool for SkillTool {
             }
             None => {
                 // Suggest similar skills
-                let all = discovery::discover_all(project_root, &self.extra_paths);
+                let all = discovery::discover_catalog(project_root).metas();
                 let suggestions: Vec<&str> = all
                     .iter()
                     .filter(|s| s.name.contains(name) || name.contains(&s.name))
@@ -217,9 +198,6 @@ fn read_skill_path(
 }
 
 fn skill_root(skill: &crate::skills::LoadedSkill) -> Option<PathBuf> {
-    if skill.meta.format != crate::skills::SkillFormat::Skills {
-        return None;
-    }
     let skill_file = skill.meta.path.as_deref()?;
     Path::new(skill_file).parent().map(Path::to_path_buf)
 }
@@ -289,19 +267,9 @@ mod tests {
             )
             .await;
         assert!(!r.is_error);
-        assert!(r.content.contains("$ARGUMENTS"));
+        assert!(r.content.contains("Investigate"));
         assert!(r.metadata.is_some());
         assert_eq!(r.metadata.as_ref().unwrap()["bundled"], true);
-    }
-
-    #[tokio::test]
-    async fn test_skill_load_by_alias() {
-        let tool = SkillTool::new();
-        let r = tool
-            .execute(serde_json::json!({"name": "diagnose"}), &test_ctx())
-            .await;
-        assert!(!r.is_error);
-        assert!(r.content.contains("$ARGUMENTS"));
     }
 
     #[tokio::test]
@@ -317,11 +285,11 @@ mod tests {
     #[tokio::test]
     async fn test_skill_load_from_disk() {
         let tmp = tempfile::tempdir().unwrap();
-        let cmd_dir = tmp.path().join(".mimir/commands");
-        std::fs::create_dir_all(&cmd_dir).unwrap();
+        let skill_dir = tmp.path().join(".mimir/skills/my-deploy");
+        std::fs::create_dir_all(&skill_dir).unwrap();
         std::fs::write(
-            cmd_dir.join("my-deploy.md"),
-            "---\ndescription: Deploy the app\n---\n\nDeploy $ARGUMENTS to production.",
+            skill_dir.join("SKILL.md"),
+            "---\nname: my-deploy\ndescription: Deploy the app\n---\n\nDeploy to production.",
         )
         .unwrap();
 
@@ -335,8 +303,7 @@ mod tests {
             .execute(serde_json::json!({"name": "my-deploy"}), &ctx)
             .await;
         assert!(!r.is_error);
-        assert!(r.content.contains("Deploy $ARGUMENTS to production"));
-        assert_eq!(r.metadata.as_ref().unwrap()["format"], "Commands");
+        assert!(r.content.contains("Deploy to production"));
     }
 
     #[tokio::test]
@@ -361,7 +328,6 @@ mod tests {
             .await;
         assert!(!r.is_error);
         assert!(r.content.contains("CDK"));
-        assert_eq!(r.metadata.as_ref().unwrap()["format"], "Skills");
     }
 
     #[tokio::test]
@@ -473,19 +439,6 @@ mod tests {
                 .await;
             assert!(r.is_error);
             assert!(r.content.contains("inside the named skill directory"));
-        }
-    }
-
-    #[tokio::test]
-    async fn test_real_user_skills() {
-        // Try loading "design" if it exists in the user's Mimir commands.
-        let tool = SkillTool::new();
-        let r = tool
-            .execute(serde_json::json!({"name": "design"}), &test_ctx())
-            .await;
-        if !r.is_error {
-            println!("Loaded real user skill 'design': {} chars", r.content.len());
-            assert!(r.content.len() > 100); // design.md is substantial
         }
     }
 }

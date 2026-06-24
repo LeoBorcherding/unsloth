@@ -28,7 +28,7 @@ use ratatui::{
 use crate::app::App;
 use crate::state::SelectionSnapshot;
 
-use self::file_reference::render_file_reference_picker;
+use self::file_reference::render_mention_picker;
 use self::layout::{STATUS_HEIGHT, inset_x};
 use self::overlays::render_overlay;
 use self::plan_view::{
@@ -152,8 +152,8 @@ fn render_app(app: &App, prepared: &PreparedAppFrame, buf: &mut Buffer) {
             render_optional_working_status(app, prepared.areas.working_status, buf);
             render_prompt_area(app, prepared.areas.input, buf);
             render_status_area(app, prepared.areas.status, buf);
-            render_file_reference_picker(
-                &app.state.file_references,
+            render_mention_picker(
+                &app.state.mentions,
                 prepared.areas.root,
                 prepared.areas.input,
                 buf,
@@ -217,7 +217,7 @@ fn render_app_parts(app: &App, messages: Vec<Line<'static>>, areas: AppAreas, bu
     render_optional_working_status(app, areas.working_status, buf);
     render_prompt_area(app, areas.input, buf);
     render_status_area(app, areas.status, buf);
-    render_file_reference_picker(&app.state.file_references, areas.root, areas.input, buf);
+    render_mention_picker(&app.state.mentions, areas.root, areas.input, buf);
     render_overlay(
         &app.state.view.overlay,
         areas.root,

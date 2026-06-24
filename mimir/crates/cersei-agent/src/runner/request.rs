@@ -21,7 +21,7 @@ use super::context_events::emit_agent_event;
 use super::guidance::GuidanceQueue;
 
 const PROVIDER_MAX_RETRIES: u32 = 5;
-const PROVIDER_MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
+const PROVIDER_MAX_RETRY_AFTER: Duration = Duration::from_mins(1);
 
 pub(super) struct CompletionRequestBundle {
     pub(super) request: CompletionRequest,
@@ -272,6 +272,7 @@ fn contract_options_for_turn(
         plan_context: plan_prompt_context(agent, session_id),
         nudges,
         has_auto_compact: agent.runtime.auto_compact,
+        available_skills: agent.runtime.available_skills.clone(),
         ..Default::default()
     }
 }
@@ -473,10 +474,10 @@ fn provider_retry_delay(retry_count: u32) -> Duration {
 }
 
 fn provider_retry_wait_duration(error: &CerseiError, retry_count: u32) -> Duration {
-    error
-        .retry_after()
-        .map(|delay| delay.min(PROVIDER_MAX_RETRY_AFTER))
-        .unwrap_or_else(|| provider_retry_delay(retry_count))
+    error.retry_after().map_or_else(
+        || provider_retry_delay(retry_count),
+        |delay| delay.min(PROVIDER_MAX_RETRY_AFTER),
+    )
 }
 
 fn rand_jitter() -> u64 {
@@ -806,7 +807,7 @@ mod tests {
         );
 
         let excessive_retry_after = CerseiError::RateLimit {
-            retry_after: Some(Duration::from_secs(120)),
+            retry_after: Some(Duration::from_mins(2)),
         };
         assert_eq!(
             provider_retry_wait_duration(&excessive_retry_after, 1),

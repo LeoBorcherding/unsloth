@@ -13,7 +13,6 @@ default-members = [
     "crates/cersei-mcp",
     "crates/cersei-lsp",
     "crates/cersei-embeddings",
-    "crates/cersei-skills",
     "crates/cersei-test-support",
     "crates/mimir-cli",
 ]
@@ -29,7 +28,6 @@ members = [
     "crates/cersei-mcp",
     "crates/cersei-lsp",
     "crates/cersei-embeddings",
-    "crates/cersei-skills",
     "crates/cersei-test-support",
     "crates/mimir-cli",
 ]
@@ -116,7 +114,6 @@ cersei-hooks = { path = "crates/cersei-hooks", version = "0.1.9" }
 cersei-mcp = { path = "crates/cersei-mcp", version = "0.1.9" }
 cersei-lsp = { path = "crates/cersei-lsp", version = "0.1.9" }
 cersei-embeddings = { path = "crates/cersei-embeddings", version = "0.1.9" }
-cersei-skills = { path = "crates/cersei-skills", version = "0.1.9" }
 
 [profile.release]
 strip = true

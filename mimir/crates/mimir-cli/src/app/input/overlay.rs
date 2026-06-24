@@ -32,7 +32,11 @@ impl App {
             OverlayEffect::ToggleModelVisibility(choice) => self.toggle_model_visibility(&choice),
             OverlayEffect::SubmitPlanPrompt(prompt) => {
                 self.state.view.overlay = Overlay::None;
-                self.submit_prompt(SubmittedPrompt::new(format!("/plan {prompt}"), Vec::new()));
+                self.submit_prompt(SubmittedPrompt::new(
+                    format!("/plan {prompt}"),
+                    Vec::new(),
+                    Vec::new(),
+                ));
             }
             OverlayEffect::TogglePlanMode => {
                 self.state.view.overlay = Overlay::None;

@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use cersei::LineRange;
+use cersei::tools::skills::SkillMeta;
 
 use super::*;
 
@@ -231,6 +232,134 @@ fn raw_reference_text_does_not_submit_metadata() {
 
     assert_eq!(input.visible_text(), "read @sample.txt");
     assert!(input.references().is_empty());
+}
+
+#[test]
+fn selected_skill_submits_typed_metadata() {
+    let mut prompt = PromptComposer::new();
+    prompt.insert_str("use @deb");
+    let token = prompt
+        .active_reference_token()
+        .expect("mention token should be active");
+    prompt.insert_skill_mention(
+        &token,
+        &SkillMeta {
+            name: "debug".to_string(),
+            description: "Debug things".to_string(),
+            path: Some(".mimir/skills/debug/SKILL.md".to_string()),
+            bundled: false,
+        },
+    );
+
+    assert_eq!(prompt.text(), "use @debug ");
+    assert!(prompt.active_reference_token().is_none());
+
+    let submitted = prompt.submit().expect("submitted prompt");
+    let input = submitted.into_agent_input();
+
+    assert_eq!(input.visible_text(), "use @debug");
+    assert!(input.references().is_empty());
+    assert_eq!(input.skills().len(), 1);
+    assert_eq!(input.skills()[0].visible_text(), "@debug");
+    assert_eq!(input.skills()[0].name(), "debug");
+    assert_eq!(
+        input.skills()[0].path(),
+        Some(Path::new(".mimir/skills/debug/SKILL.md"))
+    );
+}
+
+#[test]
+fn selected_skill_reuses_following_space() {
+    let mut prompt = PromptComposer::new();
+    prompt.insert_str("use @deb please");
+    move_cursor_to_byte_offset(&mut prompt, "use @deb".len());
+    let token = prompt
+        .active_reference_token()
+        .expect("mention token should be active");
+    prompt.insert_skill_mention(
+        &token,
+        &SkillMeta {
+            name: "debug".to_string(),
+            description: "Debug things".to_string(),
+            path: None,
+            bundled: true,
+        },
+    );
+
+    assert_eq!(prompt.text(), "use @debug please");
+    assert!(prompt.active_reference_token().is_none());
+
+    let input = prompt
+        .submit()
+        .expect("submitted prompt")
+        .into_agent_input();
+    assert_eq!(input.visible_text(), "use @debug please");
+    assert_eq!(input.skills().len(), 1);
+}
+
+#[test]
+fn raw_skill_text_does_not_submit_metadata() {
+    let mut prompt = PromptComposer::new();
+    prompt.insert_str("use @debug");
+
+    let submitted = prompt.submit().expect("submitted prompt");
+    let input = submitted.into_agent_input();
+
+    assert_eq!(input.visible_text(), "use @debug");
+    assert!(input.skills().is_empty());
+}
+
+#[test]
+fn editing_selected_skill_drops_metadata() {
+    let mut prompt = PromptComposer::new();
+    prompt.insert_str("use @deb");
+    let token = prompt
+        .active_reference_token()
+        .expect("mention token should be active");
+    prompt.insert_skill_mention(
+        &token,
+        &SkillMeta {
+            name: "debug".to_string(),
+            description: "Debug things".to_string(),
+            path: None,
+            bundled: true,
+        },
+    );
+    move_cursor_to_byte_offset(&mut prompt, "use @debug".len());
+    prompt.apply_edit(TextEdit::plain_char('x'));
+
+    let submitted = prompt.submit().expect("submitted prompt");
+    let input = submitted.into_agent_input();
+
+    assert_eq!(input.visible_text(), "use @debugx");
+    assert!(input.skills().is_empty());
+}
+
+#[test]
+fn selected_skill_survives_text_inserted_before_it() {
+    let mut prompt = PromptComposer::new();
+    prompt.insert_str("use @deb");
+    let token = prompt
+        .active_reference_token()
+        .expect("mention token should be active");
+    prompt.insert_skill_mention(
+        &token,
+        &SkillMeta {
+            name: "debug".to_string(),
+            description: "Debug things".to_string(),
+            path: None,
+            bundled: true,
+        },
+    );
+    move_cursor_to_byte_offset(&mut prompt, "use ".len());
+    prompt.insert_str("please ");
+
+    let submitted = prompt.submit().expect("submitted prompt");
+    let input = submitted.into_agent_input();
+
+    assert_eq!(input.visible_text(), "use please @debug");
+    assert_eq!(input.skills().len(), 1);
+    assert_eq!(input.skills()[0].name(), "debug");
 }
 
 #[test]

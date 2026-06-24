@@ -4,7 +4,7 @@ use cersei::events::{ContextCompactionOutcome, ToolResultCompaction};
 use cersei::memory::{SessionLeafTarget, SessionTranscript};
 use cersei::prelude::Message;
 
-use crate::file_reference::FileReferencePicker;
+use crate::file_reference::MentionPicker;
 
 use super::{
     InputMode, InputSurface, PlanState, PromptComposer, StatsState, SubmittedPrompt, TextEdit,
@@ -17,7 +17,7 @@ use super::{
 pub struct AppState {
     pub transcript: TranscriptState,
     pub prompt: PromptComposer,
-    pub(crate) file_references: FileReferencePicker,
+    pub(crate) mentions: MentionPicker,
     input: InputModeState,
     pub plan: PlanState,
     tree_action: Option<TreeActionChooser>,
@@ -32,7 +32,7 @@ impl AppState {
         Self {
             transcript: TranscriptState::default(),
             prompt: PromptComposer::new(),
-            file_references: FileReferencePicker::default(),
+            mentions: MentionPicker::default(),
             input: InputModeState::new(),
             plan: PlanState::new(),
             tree_action: None,
@@ -248,7 +248,7 @@ impl AppState {
 
     pub fn restore_prompt_text(&mut self, text: &str) {
         self.prompt.replace_text(text);
-        self.file_references.close();
+        self.mentions.close();
         self.view.dirty = true;
     }
 
@@ -257,7 +257,7 @@ impl AppState {
             self.tree_action_prompt_backup = Some(self.prompt.clone());
         }
         self.prompt.clear();
-        self.file_references.close();
+        self.mentions.close();
         self.tree_action = Some(TreeActionChooser::new(target));
         self.view.dirty = true;
     }
@@ -275,7 +275,7 @@ impl AppState {
         if let Some(prompt) = self.tree_action_prompt_backup.take() {
             self.prompt = prompt;
         }
-        self.file_references.close();
+        self.mentions.close();
         self.view.dirty = true;
     }
 
@@ -303,7 +303,7 @@ impl AppState {
     fn clear_tree_action_prompt_after_accept(&mut self) {
         self.tree_action_prompt_backup = None;
         self.prompt.clear();
-        self.file_references.close();
+        self.mentions.close();
         self.view.dirty = true;
     }
 
@@ -416,26 +416,26 @@ impl AppState {
 
     pub fn clear_input(&mut self) {
         self.prompt.clear();
-        self.file_references.close();
+        self.mentions.close();
         self.view.dirty = true;
     }
 
     pub fn submit_input(&mut self) -> Option<SubmittedPrompt> {
         let submitted = self.prompt.submit();
-        self.file_references.close();
+        self.mentions.close();
         self.view.dirty = true;
         submitted
     }
 
     pub fn history_previous(&mut self) {
         self.prompt.history_previous();
-        self.file_references.close();
+        self.mentions.close();
         self.view.dirty = true;
     }
 
     pub fn history_next(&mut self) {
         self.prompt.history_next();
-        self.file_references.close();
+        self.mentions.close();
         self.view.dirty = true;
     }
 

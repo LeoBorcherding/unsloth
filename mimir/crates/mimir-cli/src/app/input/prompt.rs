@@ -1,5 +1,5 @@
 use crate::{
-    file_reference::{FileReferenceSearchSession, checked_search_root},
+    file_reference::{FileReferenceSearchSession, MentionSelection, checked_search_root},
     state::{AppState, InputMode, TextEdit},
 };
 
@@ -9,7 +9,7 @@ use super::super::ui_action::PromptInputAction;
 
 impl App {
     pub(super) async fn handle_prompt_action(&mut self, action: PromptInputAction) {
-        if self.handle_file_reference_action(action) {
+        if self.handle_mention_action(action) {
             return;
         }
         let effect = prompt_effect(DispatchState::from_app_state(&self.state), action);
@@ -72,7 +72,7 @@ impl App {
             Effect::InsertNewline => {
                 self.disarm_quit();
                 self.state.insert_prompt_newline();
-                self.state.file_references.close();
+                self.state.mentions.close();
             }
             Effect::Submit => self.submit_current_input().await,
             Effect::HistoryPrevious => {
@@ -103,42 +103,50 @@ impl App {
             Effect::ApplyEdit(edit) => {
                 self.disarm_quit();
                 self.state.apply_prompt_edit(edit);
-                self.refresh_file_reference_picker();
+                self.refresh_mention_picker();
             }
         }
     }
 
-    fn handle_file_reference_action(&mut self, action: PromptInputAction) -> bool {
-        if !self.state.file_references.is_active() {
+    fn handle_mention_action(&mut self, action: PromptInputAction) -> bool {
+        if !self.state.mentions.is_active() {
             return false;
         }
 
         match action {
-            PromptInputAction::Next => self.state.file_references.select_next(),
+            PromptInputAction::Next => self.state.mentions.select_next(),
             PromptInputAction::Previous | PromptInputAction::BackTab => {
-                self.state.file_references.select_previous();
+                self.state.mentions.select_previous();
             }
-            PromptInputAction::Submit => self.accept_file_reference_selection(),
-            PromptInputAction::Back => self.state.file_references.close(),
+            PromptInputAction::Submit => self.accept_mention_selection(),
+            PromptInputAction::Back => self.state.mentions.close(),
             PromptInputAction::OpenCommandMenu => {
                 self.state.apply_prompt_edit(TextEdit::plain_char('/'));
-                self.refresh_file_reference_picker();
+                self.refresh_mention_picker();
             }
             PromptInputAction::EnterBashMode => {
                 self.state.apply_prompt_edit(TextEdit::plain_char('!'));
-                self.refresh_file_reference_picker();
+                self.refresh_mention_picker();
             }
             PromptInputAction::EditText(edit) if edit.is_tab() => {
-                self.accept_file_reference_selection();
+                self.accept_mention_selection();
+            }
+            PromptInputAction::EditText(edit) if edit.is_plain_left() => {
+                self.state.mentions.cycle_mode_previous();
+                self.refresh_filesystem_mentions_for_active_mode();
+            }
+            PromptInputAction::EditText(edit) if edit.is_plain_right() => {
+                self.state.mentions.cycle_mode_next();
+                self.refresh_filesystem_mentions_for_active_mode();
             }
             PromptInputAction::EditText(edit) => {
                 self.state.apply_prompt_edit(edit);
-                self.refresh_file_reference_picker();
+                self.refresh_mention_picker();
             }
             PromptInputAction::ClearInput => self.state.clear_input(),
             PromptInputAction::InsertNewline => {
                 self.state.insert_prompt_newline();
-                self.state.file_references.close();
+                self.state.mentions.close();
             }
             PromptInputAction::Interrupt
             | PromptInputAction::OpenLatestTranscript
@@ -152,50 +160,80 @@ impl App {
         true
     }
 
-    fn accept_file_reference_selection(&mut self) {
-        let Some(token) = self.state.file_references.active_token().cloned() else {
+    fn accept_mention_selection(&mut self) {
+        let Some(token) = self.state.mentions.active_token().cloned() else {
             return;
         };
-        let Some(selected) = self.state.file_references.selected_match().cloned() else {
-            self.state.file_references.close();
+        let Some(selected) = self.state.mentions.selected_mention() else {
+            self.state.mentions.close();
             return;
         };
-        let suffix = token.line_range_suffix().to_string();
-        let selected_kind = selected.kind;
-        self.state
-            .prompt
-            .insert_reference(&token, selected.path, selected_kind, &suffix);
-        if matches!(selected_kind, cersei::RunReferenceKind::Directory) {
-            self.refresh_file_reference_picker();
-        } else {
-            self.state.file_references.close();
+        match selected.selection {
+            MentionSelection::Skill(skill) => {
+                self.state.prompt.insert_skill_mention(&token, &skill);
+                self.state.mentions.close();
+            }
+            MentionSelection::File(selected) => {
+                let suffix = token.line_range_suffix().to_string();
+                let selected_kind = selected.kind;
+                self.state
+                    .prompt
+                    .insert_reference(&token, selected.path, selected_kind, &suffix);
+                if matches!(selected_kind, cersei::RunReferenceKind::Directory) {
+                    self.refresh_mention_picker();
+                } else {
+                    self.state.mentions.close();
+                }
+            }
         }
     }
 
-    fn refresh_file_reference_picker(&mut self) {
+    fn refresh_mention_picker(&mut self) {
         if self.state.is_bash_mode() {
-            self.state.file_references.close();
-            self.file_reference_search = None;
+            self.state.mentions.close();
+            self.mention_file_search = None;
             return;
         }
         let Some(token) = self.state.prompt.active_reference_token() else {
-            self.state.file_references.close();
-            self.file_reference_search = None;
+            self.state.mentions.close();
+            self.mention_file_search = None;
             return;
         };
-        let query_changed = self.state.file_references.open_or_update(token.clone());
-        if query_changed && let Some(search) = self.file_reference_search_session() {
+        let skills = crate::skills::skill_catalog_for_session(&self.session_config).metas();
+        let query_changed = self
+            .state
+            .mentions
+            .open_or_update_with_skills(token.clone(), skills);
+        if query_changed
+            && self.state.mentions.mode().accepts_filesystem()
+            && let Some(search) = self.mention_file_search_session()
+        {
             search.update_query(&token.search_query);
         }
         self.state.request_redraw();
     }
 
-    fn file_reference_search_session(&mut self) -> Option<&FileReferenceSearchSession> {
-        if self.file_reference_search.is_none() {
-            let root = checked_search_root(&self.session_config.cwd).ok()?;
-            self.file_reference_search = Some(FileReferenceSearchSession::new(root));
+    fn refresh_filesystem_mentions_for_active_mode(&mut self) {
+        if !self.state.mentions.mode().accepts_filesystem() {
+            self.state.request_redraw();
+            return;
         }
-        self.file_reference_search.as_ref()
+        let Some(token) = self.state.mentions.active_token().cloned() else {
+            self.state.request_redraw();
+            return;
+        };
+        if let Some(search) = self.mention_file_search_session() {
+            search.update_query(&token.search_query);
+        }
+        self.state.request_redraw();
+    }
+
+    fn mention_file_search_session(&mut self) -> Option<&FileReferenceSearchSession> {
+        if self.mention_file_search.is_none() {
+            let root = checked_search_root(&self.session_config.cwd).ok()?;
+            self.mention_file_search = Some(FileReferenceSearchSession::new(root));
+        }
+        self.mention_file_search.as_ref()
     }
 
     fn handle_prompt_backtab(&mut self) {

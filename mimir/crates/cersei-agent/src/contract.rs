@@ -370,7 +370,8 @@ fn tool_contract_block(tools: &[ToolContract]) -> String {
 
 fn skills_block(opts: &AgentContractOptions) -> String {
     let mut text = String::from(
-        "- If a relevant skill is available or requested, call agent_skill_read_doc and read its instructions before applying it.\n\
+        "- If a skill is already provided in <skill> context, follow it directly; do not call agent_skill_read_doc for that selected skill.\n\
+         - For other relevant or requested skills, call agent_skill_read_doc and read its instructions before applying it.\n\
          - Do not treat skills as executable templates; they are documentation to follow.",
     );
     if !opts.available_skills.is_empty() {

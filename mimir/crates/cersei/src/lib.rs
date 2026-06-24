@@ -30,7 +30,7 @@ pub use cersei_agent::reporters;
 pub use cersei_agent::{
     AcceptedPlanContext, Agent, AgentBuilder, AgentOutput, LineRange,
     ParseLineRangeError, PlanRunIntent, Reporter, RunInput, RunReference, RunReferenceKind,
-    SessionMode, ToolCallRecord, TreeNavigationRequest, TreeSummaryMode,
+    RunSkill, SessionMode, ToolCallRecord, TreeNavigationRequest, TreeSummaryMode,
     persisted_usage_from_messages,
 };
 pub use cersei_agent::{contract, plan_mode, turn_mode};

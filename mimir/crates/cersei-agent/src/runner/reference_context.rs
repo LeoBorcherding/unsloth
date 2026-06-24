@@ -8,7 +8,7 @@ use std::{
 
 use cersei_types::{CerseiError, ContentBlock, Message, Result};
 
-use crate::{LineRange, RunInput, RunReference, RunReferenceKind};
+use crate::{LineRange, RunInput, RunReference, RunReferenceKind, RunSkill};
 
 // Mirrors the built-in open tool's default viewport so `@file` context does not
 // give the model a larger first read than an explicit tool call would.
@@ -25,11 +25,11 @@ const MAX_DIRECTORY_ENTRIES: usize = 200;
 const MAX_DIRECTORY_DEPTH: usize = 3;
 
 pub(super) fn user_message_for_input(agent: &crate::Agent, input: &RunInput) -> Result<Message> {
-    if input.references().is_empty() {
+    if input.references().is_empty() && input.skills().is_empty() {
         return Ok(Message::user(input.visible_text()));
     }
 
-    let model_context = resolve_references(&agent.runtime.working_dir, input.references())?;
+    let model_context = resolve_model_context(agent, input)?;
     if model_context.is_empty() {
         return Ok(Message::user(input.visible_text()));
     }
@@ -42,6 +42,23 @@ pub(super) fn user_message_for_input(agent: &crate::Agent, input: &RunInput) -> 
             text: model_context,
         },
     ]))
+}
+
+fn resolve_model_context(agent: &crate::Agent, input: &RunInput) -> Result<String> {
+    let mut blocks = Vec::new();
+    if !input.references().is_empty() {
+        let references = resolve_references(&agent.runtime.working_dir, input.references())?;
+        if !references.is_empty() {
+            blocks.push(references);
+        }
+    }
+    if !input.skills().is_empty() {
+        let skills = resolve_skills(agent, input.skills());
+        if !skills.is_empty() {
+            blocks.push(skills);
+        }
+    }
+    Ok(blocks.join("\n"))
 }
 
 fn resolve_references(root: &Path, references: &[RunReference]) -> Result<String> {
@@ -81,6 +98,99 @@ fn resolve_references(root: &Path, references: &[RunReference]) -> Result<String
     }
 
     Ok(rendered)
+}
+
+fn resolve_skills(agent: &crate::Agent, skills: &[RunSkill]) -> String {
+    resolve_skills_from_catalog(
+        &agent.runtime.working_dir,
+        skills,
+        &agent.runtime.available_skills,
+    )
+}
+
+fn resolve_skills_from_catalog(
+    root: &Path,
+    skills: &[RunSkill],
+    allowed_skills: &[crate::contract::SkillSummary],
+) -> String {
+    let mut rendered = String::new();
+    let mut seen = HashSet::new();
+
+    for skill in skills {
+        let key = (
+            skill.name().to_string(),
+            skill.path().map(std::path::Path::to_path_buf),
+        );
+        if !seen.insert(key) {
+            continue;
+        }
+
+        if !skill_is_allowed(skill, allowed_skills) {
+            if !rendered.is_empty() {
+                rendered.push('\n');
+            }
+            rendered.push_str(&skill_error(
+                skill,
+                "selected skill is not available in the active catalog",
+            ));
+            continue;
+        }
+
+        let loaded = cersei_tools::skills::discovery::load_selected_skill(
+            skill.name(),
+            skill.path(),
+            Some(root),
+        );
+        let Some(loaded) = loaded else {
+            if !rendered.is_empty() {
+                rendered.push('\n');
+            }
+            rendered.push_str(&skill_error(skill, "selected skill could not be loaded"));
+            continue;
+        };
+
+        if !rendered.is_empty() {
+            rendered.push('\n');
+        }
+        rendered.push_str("<skill>\n");
+        let path = loaded.meta.path.as_deref().map_or_else(
+            || format!("bundled://{}", loaded.meta.name),
+            ToString::to_string,
+        );
+        let _ = writeln!(rendered, "<name>{}</name>", loaded.meta.name);
+        let _ = writeln!(rendered, "<path>{path}</path>");
+        rendered.push_str(&loaded.content);
+        if !loaded.content.ends_with('\n') {
+            rendered.push('\n');
+        }
+        rendered.push_str("</skill>\n");
+    }
+
+    rendered
+}
+
+fn skill_is_allowed(skill: &RunSkill, allowed_skills: &[crate::contract::SkillSummary]) -> bool {
+    allowed_skills.iter().any(|allowed| {
+        if !allowed.name.eq_ignore_ascii_case(skill.name()) {
+            return false;
+        }
+        match (skill.path(), allowed.path.as_deref()) {
+            (Some(selected), Some(allowed)) => Path::new(allowed) == selected,
+            (None, None) => true,
+            _ => false,
+        }
+    })
+}
+
+fn skill_error(skill: &RunSkill, message: &str) -> String {
+    let path = skill.path().map_or_else(
+        || format!("bundled://{}", skill.name()),
+        |path| path.display().to_string(),
+    );
+    format!(
+        "<skill>\n<name>{}</name>\n<path>{path}</path>\n{message}\n</skill>\n",
+        skill.name()
+    )
 }
 
 fn reference_key(reference: &RunReference) -> (PathBuf, RunReferenceKind, Option<LineRange>) {
@@ -447,5 +557,75 @@ mod tests {
         assert!(context.contains("truncated=\"true\""));
         assert!(context.contains("do not inspect more just because of this line"));
         assert!(!context.contains("use Glob/Search"));
+    }
+
+    #[test]
+    fn selected_skill_renders_skill_context() {
+        let temp = tempdir().expect("temp dir");
+        let skill_dir = temp.path().join(".mimir/skills/test-skill");
+        fs::create_dir_all(&skill_dir).expect("create skill dir");
+        let skill_path = skill_dir.join("SKILL.md");
+        fs::write(
+            &skill_path,
+            "---\nname: test-skill\ndescription: Test skill\n---\n\n# Test Skill\n\nFollow this.",
+        )
+        .expect("write skill");
+        let skill = RunSkill::new("@test-skill", "test-skill", Some(skill_path.clone()));
+
+        let allowed = vec![crate::contract::SkillSummary {
+            name: "test-skill".to_string(),
+            description: "Test skill".to_string(),
+            path: Some(skill_path.display().to_string()),
+        }];
+
+        let context = resolve_skills_from_catalog(temp.path(), &[skill], &allowed);
+
+        assert!(context.contains("<skill>"));
+        assert!(context.contains("<name>test-skill</name>"));
+        assert!(context.contains("<path>"));
+        assert!(context.contains("Follow this."));
+    }
+
+    #[test]
+    fn selected_skills_are_deduped() {
+        let temp = tempdir().expect("temp dir");
+        let skill_dir = temp.path().join(".mimir/skills/test-skill");
+        fs::create_dir_all(&skill_dir).expect("create skill dir");
+        let skill_path = skill_dir.join("SKILL.md");
+        fs::write(
+            &skill_path,
+            "---\nname: test-skill\ndescription: Test skill\n---\n\n# Test Skill",
+        )
+        .expect("write skill");
+        let skill = RunSkill::new("@test-skill", "test-skill", Some(skill_path.clone()));
+
+        let allowed = vec![crate::contract::SkillSummary {
+            name: "test-skill".to_string(),
+            description: "Test skill".to_string(),
+            path: Some(skill_path.display().to_string()),
+        }];
+
+        let context = resolve_skills_from_catalog(temp.path(), &[skill.clone(), skill], &allowed);
+
+        assert_eq!(context.matches("<skill>").count(), 1);
+    }
+
+    #[test]
+    fn selected_skill_not_in_catalog_is_not_loaded() {
+        let temp = tempdir().expect("temp dir");
+        let skill_dir = temp.path().join(".mimir/skills/test-skill");
+        fs::create_dir_all(&skill_dir).expect("create skill dir");
+        let skill_path = skill_dir.join("SKILL.md");
+        fs::write(
+            &skill_path,
+            "---\nname: test-skill\ndescription: Test skill\n---\n\n# Test Skill",
+        )
+        .expect("write skill");
+        let skill = RunSkill::new("@test-skill", "test-skill", Some(skill_path));
+
+        let context = resolve_skills_from_catalog(temp.path(), &[skill], &[]);
+
+        assert!(context.contains("not available in the active catalog"));
+        assert!(!context.contains("# Test Skill"));
     }
 }

@@ -92,13 +92,12 @@ fn segment_runs_tests(segment: &str) -> bool {
     let words = shell_words(segment);
     if matches!(
         words.as_slice(),
-        ["cargo", "test", ..]
+        ["cargo" | "npm" | "pnpm" | "yarn", "test", ..]
             | ["cargo", "nextest", ..]
             | ["pytest", ..]
             | ["python" | "python3", "-m", "pytest", ..]
             | ["uv", "run", "pytest", ..]
             | ["uv", "run", "python" | "python3", "-m", "pytest", ..]
-            | ["npm" | "pnpm" | "yarn", "test", ..]
     ) {
         return true;
     }
@@ -116,16 +115,12 @@ fn segment_performs_verification(segment: &str) -> bool {
         return true;
     }
     let words = shell_words(segment);
-    if matches!(
-        words.as_slice(),
-        ["cargo", "check", ..] | ["cargo", "clippy", ..] | ["cargo", "fmt", ..]
-    ) {
+    if matches!(words.as_slice(), ["cargo", "check" | "clippy" | "fmt", ..]) {
         return true;
     }
     match words.as_slice() {
-        ["python" | "python3", command, ..]
-        | ["uv", "run", "python" | "python3", command, ..]
-        | ["bash" | "sh", command, ..] => command.contains("verify"),
+        ["python" | "python3" | "bash" | "sh", command, ..]
+        | ["uv", "run", "python" | "python3", command, ..] => command.contains("verify"),
         ["npm" | "pnpm" | "yarn", "run", command, ..] => {
             command.contains("verify") || command.contains("lint") || command.contains("check")
         }

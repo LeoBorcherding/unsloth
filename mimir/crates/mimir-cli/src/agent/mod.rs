@@ -44,6 +44,7 @@ pub async fn build_agent<S: BuildHasher>(
     let toolset = mimir_toolset(session, interactive);
     let guideline_context = cersei::memory::MemoryStack::new(&session.cwd).build_context();
     let available_tools = model_visible_tool_names(mode, &toolset.tools);
+    let available_skills = crate::skills::skill_summaries_for_session(session);
 
     let mut builder = cersei::Agent::builder()
         .provider_boxed(provider)
@@ -54,6 +55,7 @@ pub async fn build_agent<S: BuildHasher>(
         .working_dir(session.cwd.clone())
         .memory(memory)
         .inherited_tool_runtime(tool_runtime)
+        .available_skills(available_skills)
         .session_id(session.id.clone());
 
     if let Some(tokens) =

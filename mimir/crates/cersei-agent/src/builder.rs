@@ -14,7 +14,7 @@ use tokio::sync::broadcast;
 use crate::{
     Agent, AgentIntegrations, AgentOutput, ConversationState, ModelSettings, PromptSettings,
     Reporter, RunInput, RuntimeSettings, SessionEvent, SessionEventFilter, SessionEventHandler,
-    turn_mode::TurnClassifierRuntime,
+    contract::SkillSummary, turn_mode::TurnClassifierRuntime,
 };
 
 pub struct AgentBuilder {
@@ -41,6 +41,7 @@ struct BuilderRuntimeSettings {
     turns_elapsed_cadence: u32,
     benchmark_mode: bool,
     turn_classifier: Option<TurnClassifierRuntime>,
+    available_skills: Vec<SkillSummary>,
 }
 
 struct BuilderIntegrations {
@@ -87,6 +88,7 @@ impl Default for AgentBuilder {
                 turns_elapsed_cadence: 10,
                 benchmark_mode: false,
                 turn_classifier: None,
+                available_skills: Vec::new(),
             },
             integrations: BuilderIntegrations {
                 memory: None,
@@ -326,6 +328,13 @@ impl AgentBuilder {
         self
     }
 
+    /// Attach active Agent Skill summaries for the model contract.
+    #[must_use]
+    pub fn available_skills(mut self, skills: Vec<SkillSummary>) -> Self {
+        self.runtime.available_skills = skills;
+        self
+    }
+
     /// Builds an agent from this configuration.
     ///
     /// # Errors
@@ -426,6 +435,7 @@ impl AgentBuilder {
                 cancel_token: self.runtime.cancel_token.unwrap_or_default(),
                 active_run_cancel: Arc::new(parking_lot::Mutex::new(None)),
                 turn_classifier: self.runtime.turn_classifier,
+                available_skills: self.runtime.available_skills,
             },
             integrations: AgentIntegrations {
                 memory: self.integrations.memory,
