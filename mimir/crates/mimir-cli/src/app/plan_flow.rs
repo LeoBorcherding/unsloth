@@ -235,7 +235,7 @@ impl App {
             return;
         };
 
-        self.state.plan.mark_review_pending();
+        self.state.plan.finish_planning();
         self.state.plan.close_view();
         self.state.request_redraw();
         self.set_input_mode(InputMode::Chat);

@@ -1919,7 +1919,11 @@ async fn empty_plan_review_prompt_enter_activates_selected_action() {
         .unwrap();
 
     assert_eq!(app.state.input_mode(), crate::state::InputMode::Chat);
-    assert!(app.state.plan.review_is_pending());
+    assert!(!app.state.plan.review_is_pending());
+    assert_eq!(
+        app.state.input_surface(),
+        crate::state::InputSurface::Prompt
+    );
     assert!(
         tmp.path()
             .join(".mimir/plans/session-a-ship-feature.md")
@@ -1981,7 +1985,12 @@ async fn save_plan_and_stop_saves_without_implementing() {
         plan: submitted_plan("Ship feature"),
     })));
 
-    app.handle_key_events(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+    assert!(app.state.plan.is_view_open());
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE))
         .await
         .unwrap();
     app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
@@ -1990,13 +1999,36 @@ async fn save_plan_and_stop_saves_without_implementing() {
 
     assert_eq!(app.state.input_mode(), crate::state::InputMode::Chat);
     assert!(!app.state.plan.is_view_open());
-    assert!(app.state.plan.review_is_pending());
+    assert!(!app.state.plan.review_is_pending());
+    assert!(matches!(
+        app.state.plan.protocol_state(),
+        crate::state::PlanProtocolState::Idle
+    ));
+    assert!(app.state.plan.document().is_some());
+    assert_eq!(
+        app.state.input_surface(),
+        crate::state::InputSurface::Prompt
+    );
     assert!(
         tmp.path()
             .join(".mimir/plans/session-a-ship-feature.md")
             .exists()
     );
     assert!(app.state.view.status.starts_with("Plan saved · "));
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+    assert!(app.state.plan.is_view_open());
+    assert_eq!(
+        app.state.input_surface(),
+        crate::state::InputSurface::PlanView {
+            prompt_empty: true,
+            focus: crate::state::PlanControlFocus::Actions,
+            controls_visible: true,
+        }
+    );
+    assert!(!app.state.plan.review_is_pending());
 
     let resumed_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut resumed = App::new_with_session_config(EventHandler::new_for_test(), resumed_config);
