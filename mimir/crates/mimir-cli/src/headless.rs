@@ -393,9 +393,7 @@ pub(crate) fn dump_contract(args: &ContractDumpArgs) -> Result<()> {
             provider: Some(args.provider.clone()),
             working_directory: Some(session_config.cwd.display().to_string()),
             memory_content: Some(
-                cersei::memory::MemoryStack::new(&session_config.cwd)
-                    .with_project_instructions(session_config.project_trusted)
-                    .build_context(),
+                cersei::memory::MemoryStack::new(&session_config.cwd).build_context(),
             ),
             available_skills: skills,
             has_auto_compact: true,

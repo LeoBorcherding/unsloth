@@ -437,6 +437,8 @@ fn guideline_context_uses_mimir_context() {
 
     let prompt = cersei::memory::MemoryStack::new(&session.cwd).build_context();
 
+    assert!(prompt.contains("## GUIDELINES"));
+    assert!(prompt.contains("LOCAL PROJECT GUIDELINES (higher priority):"));
     assert!(prompt.contains("Use focused tests."));
     assert!(!prompt.contains("GUIDES.md"));
     assert!(!prompt.contains(".other"));

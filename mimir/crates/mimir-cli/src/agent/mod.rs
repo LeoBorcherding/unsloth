@@ -42,9 +42,7 @@ pub async fn build_agent<S: BuildHasher>(
     let interactive = permission_events.is_some();
     let tool_runtime = cersei::tools::ToolRuntimeState::new();
     let toolset = mimir_toolset(session, interactive);
-    let guideline_context = cersei::memory::MemoryStack::new(&session.cwd)
-        .with_project_instructions(session.project_trusted)
-        .build_context();
+    let guideline_context = cersei::memory::MemoryStack::new(&session.cwd).build_context();
     let available_tools = model_visible_tool_names(mode, &toolset.tools);
 
     let mut builder = cersei::Agent::builder()

@@ -35,18 +35,15 @@ const MAX_INCLUDE_SIZE: u64 = 40_000;
 /// and local files from the outermost ancestor to the working directory.
 #[must_use]
 pub fn load_all_instruction_files(project_root: &Path) -> Vec<InstructionFileInfo> {
-    load_instruction_files(project_root, true)
+    load_instruction_files(project_root)
 }
 
 /// Load Mimir instruction files for a project.
 ///
-/// User instructions are always loaded. Project and local instructions are
-/// loaded only when `include_project` is true.
+/// User instructions are loaded first. Project and local instructions are
+/// always loaded from the outermost ancestor to the working directory.
 #[must_use]
-pub fn load_instruction_files(
-    project_root: &Path,
-    include_project: bool,
-) -> Vec<InstructionFileInfo> {
+pub fn load_instruction_files(project_root: &Path) -> Vec<InstructionFileInfo> {
     let mut files = Vec::new();
 
     if let Some(info) = dirs::home_dir()
@@ -54,10 +51,6 @@ pub fn load_instruction_files(
         .and_then(|path| load_instruction_file(&path, InstructionScope::User))
     {
         files.push(info);
-    }
-
-    if !include_project {
-        return files;
     }
 
     for dir in ancestor_dirs(project_root) {
@@ -176,12 +169,54 @@ fn expand_includes(
 /// Build a merged instruction prompt from loaded files.
 #[must_use]
 pub fn build_instruction_prompt(files: &[InstructionFileInfo]) -> String {
-    files
+    let global = files
         .iter()
-        .filter(|file| !file.content.trim().is_empty())
-        .map(|file| file.content.as_str())
+        .filter(|file| file.scope == InstructionScope::User)
+        .filter_map(trimmed_content)
         .collect::<Vec<_>>()
-        .join("\n\n")
+        .join("\n\n");
+    let local = files
+        .iter()
+        .filter(|file| file.scope != InstructionScope::User)
+        .filter_map(trimmed_content)
+        .collect::<Vec<_>>()
+        .join("\n\n");
+
+    if global.is_empty() && local.is_empty() {
+        return String::new();
+    }
+
+    let mut prompt = String::from(
+        "## GUIDELINES\n\
+         You should follow the User's guidelines, marked by the XML tag `<guidelines>`, as closely as possible.\n\
+         <guidelines>\n",
+    );
+
+    if !global.is_empty() {
+        prompt.push_str("GLOBAL GUIDELINES FROM ~/.mimir/AGENTS.md (lower priority):\n");
+        prompt.push_str(&global);
+        prompt.push_str("\n\n");
+    }
+
+    if !local.is_empty() {
+        prompt.push_str("LOCAL PROJECT GUIDELINES (higher priority):\n");
+        prompt.push_str(&local);
+        prompt.push_str("\n\n");
+    }
+
+    if !global.is_empty() && !local.is_empty() {
+        prompt.push_str(
+            "NOTE: If global and local guidelines conflict, the LOCAL project guidelines take precedence.\n",
+        );
+    }
+
+    prompt.push_str("</guidelines>");
+    prompt
+}
+
+fn trimmed_content(file: &InstructionFileInfo) -> Option<&str> {
+    let content = file.content.trim();
+    (!content.is_empty()).then_some(content)
 }
 
 #[cfg(test)]
@@ -307,7 +342,7 @@ mod tests {
     }
 
     #[test]
-    fn builds_instruction_prompt() {
+    fn builds_instruction_prompt_with_global_and_local_sections() {
         let files = vec![
             InstructionFileInfo {
                 path: PathBuf::from("a.md"),
@@ -325,9 +360,50 @@ mod tests {
 
         let prompt = build_instruction_prompt(&files);
 
+        assert!(prompt.starts_with("## GUIDELINES"));
+        assert!(prompt.contains("<guidelines>"));
+        assert!(prompt.contains("GLOBAL GUIDELINES FROM ~/.mimir/AGENTS.md (lower priority):"));
+        assert!(prompt.contains("LOCAL PROJECT GUIDELINES (higher priority):"));
         assert!(prompt.contains("Rule 1"));
         assert!(prompt.contains("Rule 2"));
-        assert!(prompt.contains("\n\n"));
+        assert!(prompt.contains(
+            "NOTE: If global and local guidelines conflict, the LOCAL project guidelines take precedence."
+        ));
+        assert!(prompt.ends_with("</guidelines>"));
+    }
+
+    #[test]
+    fn builds_global_only_instruction_prompt() {
+        let files = vec![InstructionFileInfo {
+            path: PathBuf::from("a.md"),
+            scope: InstructionScope::User,
+            content: "Global rule".into(),
+            mtime: 0,
+        }];
+
+        let prompt = build_instruction_prompt(&files);
+
+        assert!(prompt.contains("GLOBAL GUIDELINES FROM ~/.mimir/AGENTS.md (lower priority):"));
+        assert!(prompt.contains("Global rule"));
+        assert!(!prompt.contains("LOCAL PROJECT GUIDELINES"));
+        assert!(!prompt.contains("NOTE:"));
+    }
+
+    #[test]
+    fn builds_local_only_instruction_prompt() {
+        let files = vec![InstructionFileInfo {
+            path: PathBuf::from("b.md"),
+            scope: InstructionScope::Project,
+            content: "Local rule".into(),
+            mtime: 0,
+        }];
+
+        let prompt = build_instruction_prompt(&files);
+
+        assert!(prompt.contains("LOCAL PROJECT GUIDELINES (higher priority):"));
+        assert!(prompt.contains("Local rule"));
+        assert!(!prompt.contains("GLOBAL GUIDELINES"));
+        assert!(!prompt.contains("NOTE:"));
     }
 
     #[test]

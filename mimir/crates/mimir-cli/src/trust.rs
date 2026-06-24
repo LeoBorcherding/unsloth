@@ -168,10 +168,7 @@ pub fn has_trust_requiring_project_resources(cwd: &Path) -> bool {
         let agents_skills = dir.join(".agents").join("skills");
         let has_project_agents_skills =
             agents_skills.is_dir() && Some(&agents_skills) != user_agents_skills.as_ref();
-        if dir.join("AGENTS.md").is_file()
-            || dir.join(".mimir").join("AGENTS.md").is_file()
-            || has_project_agents_skills
-        {
+        if has_project_agents_skills {
             return true;
         }
     }
@@ -266,7 +263,7 @@ fn prompt_project_trust(cwd: &Path) -> io::Result<ProjectTrustChoice> {
 
     eprintln!("Trust project folder?");
     eprintln!("{}", cwd.display());
-    eprintln!("This allows Mimir to load project settings, instructions, commands, and skills.");
+    eprintln!("This allows Mimir to load project settings, commands, and skills.");
     for (index, (label, _choice)) in choices.iter().enumerate() {
         eprintln!("  {}. {label}", index + 1);
     }
@@ -409,6 +406,29 @@ mod tests {
     }
 
     #[test]
+    fn agents_instruction_files_do_not_require_project_trust() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let repo = temp.path().join("repo");
+        fs::create_dir_all(repo.join(".mimir")).expect("mimir dir should be created");
+        fs::write(repo.join("AGENTS.md"), "Project rules").expect("agents should be written");
+        fs::write(repo.join(".mimir/AGENTS.md"), "Local rules")
+            .expect("local agents should be written");
+        let store = ProjectTrustStore::new(temp.path().join("agent"));
+
+        let (trusted, warnings) = resolve_project_trust(
+            &repo,
+            &store,
+            DefaultProjectTrust::Ask,
+            None,
+            ProjectTrustInteraction::Headless,
+        );
+
+        assert!(!has_trust_requiring_project_resources(&repo));
+        assert!(trusted);
+        assert!(warnings.is_empty());
+    }
+
+    #[test]
     fn headless_ask_denies_project_resources_without_saved_trust() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         let repo = temp.path().join("repo");
@@ -426,6 +446,46 @@ mod tests {
 
         assert!(!trusted);
         assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn trust_required_surfaces_still_require_project_trust() {
+        fn assert_requires_trust(temp: &Path, name: &str, setup: impl FnOnce(&Path)) {
+            let repo = temp.join(name);
+            fs::create_dir_all(&repo).expect("repo should be created");
+            setup(&repo);
+            let store = ProjectTrustStore::new(temp.join(format!("agent-{name}")));
+
+            let (trusted, warnings) = resolve_project_trust(
+                &repo,
+                &store,
+                DefaultProjectTrust::Ask,
+                None,
+                ProjectTrustInteraction::Headless,
+            );
+
+            assert!(has_trust_requiring_project_resources(&repo));
+            assert!(!trusted);
+            assert!(warnings.is_empty());
+        }
+
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        assert_requires_trust(temp.path(), "settings", |repo| {
+            fs::create_dir_all(repo.join(".mimir")).expect("mimir dir should be created");
+            fs::write(repo.join(".mimir/settings.json"), "{}").expect("settings should be written");
+        });
+        assert_requires_trust(temp.path(), "commands", |repo| {
+            fs::create_dir_all(repo.join(".mimir/commands"))
+                .expect("commands dir should be created");
+        });
+        assert_requires_trust(temp.path(), "mimir-skills", |repo| {
+            fs::create_dir_all(repo.join(".mimir/skills"))
+                .expect("mimir skills dir should be created");
+        });
+        assert_requires_trust(temp.path(), "agent-skills", |repo| {
+            fs::create_dir_all(repo.join(".agents/skills"))
+                .expect("agent skills dir should be created");
+        });
     }
 
     #[test]
