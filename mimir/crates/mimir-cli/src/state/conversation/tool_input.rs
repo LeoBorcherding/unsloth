@@ -1,0 +1,163 @@
+use cersei::tools::ask_user::AskUserQuestion;
+use cersei::tools::status_update::StatusItem;
+use serde_json::Value;
+
+use super::ToolInput;
+
+const TOOL_INPUT_PREVIEW_CHARS: usize = 80;
+
+impl ToolInput {
+    pub(crate) fn from_arguments(arguments: &Value) -> Self {
+        let patch = string_argument(arguments, "patch");
+        let ask_questions = ask_questions_argument(arguments);
+        let question = string_argument(arguments, "question").or_else(|| {
+            ask_questions
+                .first()
+                .map(|question| question.prompt.clone())
+        });
+        let file_paths = file_paths_argument(arguments);
+        let tool_path_arg = string_argument(arguments, "file_path")
+            .or_else(|| string_argument(arguments, "path"))
+            .or_else(|| single_file_path(&file_paths));
+        let search_path = string_argument(arguments, "path");
+        let glob = string_argument(arguments, "glob");
+        let pattern = string_argument(arguments, "pattern");
+        let query = string_argument(arguments, "query");
+        let url = string_argument(arguments, "url");
+        let plan_name = string_argument(arguments, "name");
+        let status_items = status_items_argument(arguments);
+        let summary = patch
+            .as_deref()
+            .and_then(summarize_patch_input)
+            .or_else(|| summarize_file_paths(&file_paths))
+            .or_else(|| {
+                [
+                    "command",
+                    "file_path",
+                    "path",
+                    "pattern",
+                    "query",
+                    "qualified_name",
+                    "function_name",
+                    "name_pattern",
+                    "url",
+                    "glob",
+                    "name",
+                    "question",
+                ]
+                .iter()
+                .find_map(|key| string_argument(arguments, key))
+                .map(|value| truncate_chars(&value, TOOL_INPUT_PREVIEW_CHARS))
+            })
+            .unwrap_or_else(|| truncate_chars(&arguments.to_string(), TOOL_INPUT_PREVIEW_CHARS));
+        let patch_paths = patch.as_deref().map(patch_paths).unwrap_or_default();
+
+        Self {
+            summary,
+            question,
+            ask_questions,
+            path: tool_path_arg,
+            search_path,
+            glob,
+            pattern,
+            query,
+            url,
+            patch,
+            patch_paths,
+            status_items,
+            plan_name,
+            offset: usize_argument(arguments, "offset"),
+            limit: usize_argument(arguments, "limit"),
+        }
+    }
+}
+
+fn summarize_patch_input(patch: &str) -> Option<String> {
+    patch_paths(patch)
+        .into_iter()
+        .next()
+        .or_else(|| Some("unified diff".to_string()))
+}
+
+fn patch_paths(patch: &str) -> Vec<String> {
+    let mut paths = Vec::new();
+    for line in patch.lines() {
+        let Some(file_path) = line
+            .strip_prefix("+++ ")
+            .or_else(|| line.strip_prefix("--- "))
+            .or_else(|| line.strip_prefix("*** Update File: "))
+            .or_else(|| line.strip_prefix("*** Add File: "))
+            .or_else(|| line.strip_prefix("*** Delete File: "))
+            .map(clean_patch_path)
+            .filter(|path| !path.is_empty() && *path != "/dev/null")
+        else {
+            continue;
+        };
+        if !paths.iter().any(|existing| existing == file_path) {
+            paths.push(file_path.to_string());
+        }
+    }
+    paths
+}
+
+fn clean_patch_path(path: &str) -> &str {
+    let path = path.split('\t').next().unwrap_or(path);
+    path.strip_prefix("b/")
+        .or_else(|| path.strip_prefix("a/"))
+        .unwrap_or(path)
+}
+
+fn file_paths_argument(arguments: &Value) -> Vec<String> {
+    arguments
+        .get("files")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|file| file.get("path").and_then(Value::as_str))
+        .filter(|path| !path.is_empty())
+        .map(ToOwned::to_owned)
+        .collect()
+}
+
+fn single_file_path(paths: &[String]) -> Option<String> {
+    match paths {
+        [path] => Some(path.clone()),
+        [] | [_, ..] => None,
+    }
+}
+
+fn summarize_file_paths(paths: &[String]) -> Option<String> {
+    match paths {
+        [] => None,
+        [path] => Some(path.clone()),
+        paths => Some(format!("{} files", paths.len())),
+    }
+}
+
+fn string_argument(arguments: &Value, key: &str) -> Option<String> {
+    arguments
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+fn usize_argument(arguments: &Value, key: &str) -> Option<usize> {
+    arguments
+        .get(key)
+        .and_then(Value::as_u64)
+        .and_then(|value| usize::try_from(value).ok())
+}
+
+fn status_items_argument(arguments: &Value) -> Option<Vec<StatusItem>> {
+    serde_json::from_value(arguments.get("items")?.clone()).ok()
+}
+
+fn ask_questions_argument(arguments: &Value) -> Vec<AskUserQuestion> {
+    serde_json::from_value(arguments.get("questions").cloned().unwrap_or(Value::Null))
+        .unwrap_or_default()
+}
+
+fn truncate_chars(value: &str, max_chars: usize) -> String {
+    value.chars().take(max_chars).collect()
+}

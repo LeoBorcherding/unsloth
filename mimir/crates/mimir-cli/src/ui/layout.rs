@@ -1,7 +1,6 @@
-use ratatui::{
-    buffer::CellWidth,
-    layout::{Constraint, Flex, Layout, Rect},
-};
+use ratatui::layout::{Constraint, Flex, Layout, Rect};
+
+pub(super) use super::text::width::pad_to_width;
 
 pub(super) const PROMPT_HEIGHT: u16 = 3;
 pub(super) const PROMPT_MAX_HEIGHT: u16 = 8;
@@ -48,15 +47,6 @@ pub(super) const fn inset_x(area: Rect, padding: u16) -> Rect {
         area.width.saturating_sub(padding.saturating_mul(2)),
         area.height,
     )
-}
-
-pub(super) fn pad_to_width(mut value: String, width: u16) -> String {
-    let width = usize::from(width);
-    let current_width = usize::from(value.as_str().cell_width());
-    if current_width < width {
-        value.push_str(&" ".repeat(width - current_width));
-    }
-    value
 }
 
 #[cfg(test)]

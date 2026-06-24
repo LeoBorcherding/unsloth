@@ -15,7 +15,7 @@ use crate::state::{ToolCall, ToolStatus};
 use super::super::super::{
     highlight,
     text::{
-        width::usable_content_width,
+        width::{pad_or_truncate_to_width, usable_content_width},
         wrap::{self, WrapOptions},
     },
     theme,
@@ -692,7 +692,7 @@ fn split_diff_side(
         split_diff_meta_style(kind),
     ));
     spans.push(Span::styled(
-        pad_or_truncate(&text, layout.side_width),
+        pad_or_truncate_to_width(&text, layout.side_width),
         diff_line_style(kind),
     ));
     spans
@@ -741,23 +741,6 @@ fn split_diff_text(line: &DiffRenderLine) -> String {
             .to_string(),
         DiffLineKind::Header | DiffLineKind::Hunk | DiffLineKind::Plain => line.text.clone(),
     }
-}
-
-fn pad_or_truncate(text: &str, target_width: usize) -> String {
-    let mut value = String::new();
-    let mut current_width = 0usize;
-    for ch in text.chars() {
-        let character_width = usize::from(ch.to_string().cell_width());
-        if current_width.saturating_add(character_width) > target_width {
-            break;
-        }
-        value.push(ch);
-        current_width = current_width.saturating_add(character_width);
-    }
-    if current_width < target_width {
-        value.push_str(&" ".repeat(target_width - current_width));
-    }
-    value
 }
 
 fn parse_hunk_start(line: &str) -> Option<(usize, usize)> {

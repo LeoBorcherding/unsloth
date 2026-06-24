@@ -6,19 +6,19 @@ use cersei::provider::{
 };
 
 use crate::llm::connection::{Connection, ConnectionDraft};
-use crate::state::PromptEditor;
+use crate::state::TextEditor;
 use crate::state::choice_index;
 
 #[derive(Debug, Clone)]
 pub struct LoginOverlay {
-    pub name: PromptEditor,
-    pub base_url: PromptEditor,
-    pub api_key: PromptEditor,
+    pub name: TextEditor,
+    pub base_url: TextEditor,
+    pub api_key: TextEditor,
     pub active_field: LoginField,
     pub stage: LoginStage,
     pub request_id: u64,
     pub selected_provider: usize,
-    pub model_filter: PromptEditor,
+    pub model_filter: TextEditor,
     pub models: Vec<String>,
     pub selected_model: usize,
     pub provider_api_keys: HashMap<String, String>,
@@ -52,14 +52,14 @@ impl LoginOverlay {
             .collect();
 
         Self {
-            name: PromptEditor::new(),
-            base_url: PromptEditor::new(),
-            api_key: PromptEditor::new(),
+            name: TextEditor::new(),
+            base_url: TextEditor::new(),
+            api_key: TextEditor::new(),
             active_field: LoginField::Name,
             stage: LoginStage::ProviderList,
             request_id,
             selected_provider: 0,
-            model_filter: PromptEditor::new(),
+            model_filter: TextEditor::new(),
             models: Vec::new(),
             selected_model: 0,
             provider_api_keys,
@@ -71,7 +71,7 @@ impl LoginOverlay {
         }
     }
 
-    pub const fn active_editor_mut(&mut self) -> &mut PromptEditor {
+    pub const fn active_editor_mut(&mut self) -> &mut TextEditor {
         match self.active_field {
             LoginField::Name => &mut self.name,
             LoginField::BaseUrl => &mut self.base_url,

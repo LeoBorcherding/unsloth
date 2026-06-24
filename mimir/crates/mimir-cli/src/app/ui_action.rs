@@ -1,6 +1,5 @@
 use crate::state::{
-    InputSurface, OverlayInputAction, PlanControlFocus,
-    prompt::{TextEdit, TextEditKey, TextEditModifiers},
+    InputSurface, OverlayInputAction, PlanControlFocus, TextEdit, TextEditKey, TextEditModifiers,
 };
 use ratatui::termina::event::{KeyCode, KeyEvent, Modifiers as KeyModifiers};
 

@@ -556,6 +556,68 @@ fn manage_models_toggles_visibility() {
     );
 }
 
+#[test]
+fn manage_models_reports_project_visibility_override() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let cwd = tempdir.path().join("repo");
+    std::fs::create_dir_all(cwd.join(".mimir")).expect("project config dir should be created");
+    std::fs::write(
+        cwd.join(".mimir").join("settings.json"),
+        r#"{"hiddenModels":{}}"#,
+    )
+    .expect("project settings should be written");
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.session_config.cwd = cwd;
+    app.session_config.project_trusted = true;
+    let choice = crate::state::ModelChoice::new(
+        "openrouter".to_string(),
+        "OpenRouter".to_string(),
+        "openrouter/auto".to_string(),
+    );
+    app.state.view.overlay = Overlay::Model(Box::new(crate::state::ModelOverlay::new(
+        vec![choice.clone()],
+        std::collections::HashMap::new(),
+        None,
+        None,
+    )));
+    if let Overlay::Model(model) = &mut app.state.view.overlay {
+        model.show_manage();
+    }
+
+    app.toggle_model_visibility(&choice);
+
+    assert_eq!(
+        app.state.view.status,
+        "Project settings override model visibility"
+    );
+    assert!(app.session_config.hidden_models.is_empty());
+    let Overlay::Model(model) = &app.state.view.overlay else {
+        panic!("expected model overlay");
+    };
+    assert!(!model.is_hidden(&choice));
+}
+
+#[test]
+fn trusted_project_default_override_is_detected() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let cwd = tempdir.path().join("repo");
+    std::fs::create_dir_all(cwd.join(".mimir")).expect("project config dir should be created");
+    std::fs::write(
+        cwd.join(".mimir").join("settings.json"),
+        r#"{"defaultProvider":"ollama","defaultModel":"project-model"}"#,
+    )
+    .expect("project settings should be written");
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.session_config.cwd = cwd;
+    app.session_config.project_trusted = true;
+    app.config_store
+        .save_global_default_model("ollama", "global-model")
+        .expect("global default should save");
+
+    assert!(app.trusted_project_overrides_default_model("ollama", "global-model"));
+    assert!(!app.trusted_project_overrides_default_model("ollama", "project-model"));
+}
+
 #[tokio::test]
 async fn model_selector_uses_models_json_and_persists_default() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
@@ -2375,7 +2437,7 @@ async fn paste_normalizes_carriage_return_newlines() {
 #[tokio::test]
 async fn large_paste_displays_placeholder_and_submits_full_text() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
-    let large = "x".repeat(crate::state::prompt::LARGE_PASTE_CHAR_THRESHOLD + 10);
+    let large = "x".repeat(crate::state::LARGE_PASTE_CHAR_THRESHOLD + 10);
     let placeholder = format!("[Pasted Content {} chars]", large.chars().count());
 
     app.handle_event(Event::Terminal(TerminalEvent::Paste(large.clone())))

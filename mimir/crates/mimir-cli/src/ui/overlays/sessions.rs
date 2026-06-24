@@ -13,6 +13,7 @@ use crate::{
 
 use super::super::{
     layout::pad_to_width,
+    text::width::truncate_to_width_with_ellipsis,
     theme::{ERROR, MODAL_BG, SUBTLE_TEXT, TEXT},
 };
 use super::shell::{
@@ -132,33 +133,8 @@ fn session_row_text(
     }
 
     let title_width = width.saturating_sub(time_width).saturating_sub(2);
-    let title = truncate_to_width(&session.title, title_width);
+    let title = truncate_to_width_with_ellipsis(&session.title, title_width);
     justify_between(&title, &time, row_width)
-}
-
-fn truncate_to_width(text: &str, max_width: usize) -> String {
-    const ELLIPSIS: &str = "...";
-    let text_width = usize::from(text.cell_width());
-    if text_width <= max_width {
-        return text.to_string();
-    }
-    if max_width <= ELLIPSIS.len() {
-        return ".".repeat(max_width);
-    }
-
-    let content_width = max_width - ELLIPSIS.len();
-    let mut output = String::new();
-    let mut width = 0;
-    for character in text.chars() {
-        let character_width = usize::from(character.to_string().cell_width());
-        if width + character_width > content_width {
-            break;
-        }
-        output.push(character);
-        width += character_width;
-    }
-    output.push_str(ELLIPSIS);
-    output
 }
 
 #[cfg(test)]
@@ -193,7 +169,7 @@ mod tests {
 
     #[test]
     fn long_session_title_truncates_with_dots() {
-        let title = truncate_to_width("make the session row title fit cleanly", 16);
+        let title = truncate_to_width_with_ellipsis("make the session row title fit cleanly", 16);
 
         assert_eq!(title, "make the sess...");
         assert_eq!(title.as_str().cell_width(), 16);

@@ -138,6 +138,22 @@ impl App {
         }
     }
 
+    pub(super) fn trusted_project_overrides_default_model(
+        &self,
+        provider_id: &str,
+        model: &str,
+    ) -> bool {
+        if !self.session_config.project_trusted {
+            return false;
+        }
+        let (settings, _) = self.config_store.load_settings_with_project(
+            &self.session_config.cwd,
+            self.session_config.project_trusted,
+        );
+        settings.default_provider.as_deref() != Some(provider_id)
+            || settings.default_model.as_deref() != Some(model)
+    }
+
     #[cfg(not(test))]
     fn show_startup_warning(&mut self, warnings: Vec<String>) {
         if let Some(warning) = warnings.into_iter().next() {

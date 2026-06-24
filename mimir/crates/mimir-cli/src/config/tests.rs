@@ -1,0 +1,511 @@
+use super::*;
+use std::{fs, sync::Mutex};
+
+use crate::session::ThinkingEffort;
+
+static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+struct EnvGuard {
+    key: &'static str,
+    previous: Option<std::ffi::OsString>,
+}
+
+impl EnvGuard {
+    fn set(key: &'static str, value: &Path) -> Self {
+        let previous = std::env::var_os(key);
+        // SAFETY: these tests serialize all reads and writes for this env var.
+        unsafe {
+            std::env::set_var(key, value);
+        }
+        Self { key, previous }
+    }
+}
+
+impl Drop for EnvGuard {
+    fn drop(&mut self) {
+        // SAFETY: these tests serialize all reads and writes for this env var.
+        unsafe {
+            match &self.previous {
+                Some(value) => std::env::set_var(self.key, value),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+}
+
+fn load_trusted_settings_for_test(cwd: &Path) -> (MimirSettings, Vec<String>) {
+    ConfigStore::from_env().load_settings_with_project(cwd, true)
+}
+
+#[test]
+fn settings_paths_respect_agent_dir_env() {
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+
+    assert_eq!(ConfigStore::from_env().agent_dir(), tempdir.path());
+    assert_eq!(
+        ConfigStore::from_env().settings_path(),
+        tempdir.path().join("settings.json")
+    );
+    assert_eq!(
+        ConfigStore::from_env().auth_path(),
+        tempdir.path().join("auth.json")
+    );
+    assert_eq!(
+        ConfigStore::from_env().models_path(),
+        tempdir.path().join("models.json")
+    );
+}
+
+#[test]
+fn missing_settings_and_auth_load_defaults() {
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let cwd = tempdir.path().join("repo");
+    fs::create_dir_all(&cwd).expect("repo should be created");
+    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+
+    let (settings, setting_warnings) = load_trusted_settings_for_test(&cwd);
+    let (auth, auth_warnings) = ConfigStore::from_env().load_auth();
+
+    assert_eq!(settings, MimirSettings::default());
+    assert!(setting_warnings.is_empty());
+    assert!(auth.is_empty());
+    assert!(auth_warnings.is_empty());
+}
+
+#[test]
+fn project_settings_override_global_settings() {
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let cwd = tempdir.path().join("repo");
+    fs::create_dir_all(cwd.join(".mimir")).expect("project config dir should be created");
+    let agent_dir = tempdir.path().join("agent");
+    fs::create_dir_all(&agent_dir).expect("agent config dir should be created");
+    let _env = EnvGuard::set(AGENT_DIR_ENV, &agent_dir);
+
+    fs::write(
+        ConfigStore::from_env().settings_path(),
+        r#"{"model":{"contextWindowTokens":64000}}"#,
+    )
+    .expect("global settings should be written");
+    fs::write(
+        project_settings_path(&cwd),
+        r#"{"model":{"thinkingEffort":"low"}}"#,
+    )
+    .expect("project settings should be written");
+
+    let (settings, warnings) = load_trusted_settings_for_test(&cwd);
+
+    assert!(warnings.is_empty());
+    assert_eq!(settings.model.context_window_tokens, Some(64_000));
+    assert_eq!(settings.model.thinking_effort, ThinkingEffort::Low);
+}
+
+#[test]
+fn project_settings_override_classifier_settings() {
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let cwd = tempdir.path().join("repo");
+    fs::create_dir_all(cwd.join(".mimir")).expect("project config dir should be created");
+    let agent_dir = tempdir.path().join("agent");
+    fs::create_dir_all(&agent_dir).expect("agent config dir should be created");
+    let _env = EnvGuard::set(AGENT_DIR_ENV, &agent_dir);
+
+    fs::write(
+        ConfigStore::from_env().settings_path(),
+        r#"{"classifier":{"enabled":true,"provider":"openrouter","model":"openai/gpt-4.1-mini"}}"#,
+    )
+    .expect("global settings should be written");
+    fs::write(
+        project_settings_path(&cwd),
+        r#"{"classifier":{"enabled":false,"provider":"local","model":"router"}}"#,
+    )
+    .expect("project settings should be written");
+
+    let (settings, warnings) = load_trusted_settings_for_test(&cwd);
+
+    assert!(warnings.is_empty());
+    assert!(!settings.classifier.enabled);
+    assert_eq!(settings.classifier.provider.as_deref(), Some("local"));
+    assert_eq!(settings.classifier.model.as_deref(), Some("router"));
+}
+
+#[test]
+fn saved_default_and_models_json_provider_reload() {
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let cwd = tempdir.path().join("repo");
+    fs::create_dir_all(&cwd).expect("repo should be created");
+    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+    let store = ConfigStore::from_env();
+
+    fs::write(
+            ConfigStore::from_env().models_path(),
+            r#"{"providers":{"ollama":{"name":"Ollama","baseUrl":"http://localhost:11434/v1","api":"openai-chat-completions","auth":"none","models":[{"id":"qwen2.5-coder:7b","name":"Qwen","contextWindow":128000}]}}}"#,
+        )
+        .expect("models should be written");
+    store
+        .save_global_default_model("ollama", "qwen2.5-coder:7b")
+        .expect("default model should save");
+    let (settings, warnings) = load_trusted_settings_for_test(&cwd);
+
+    assert!(warnings.is_empty());
+    assert_eq!(settings.default_provider.as_deref(), Some("ollama"));
+    assert_eq!(settings.default_model.as_deref(), Some("qwen2.5-coder:7b"));
+    let provider = settings
+        .custom_providers
+        .get("ollama")
+        .expect("provider should load");
+    assert_eq!(provider.base_url, "http://localhost:11434/v1");
+    assert_eq!(provider.models[0].id, "qwen2.5-coder:7b");
+    assert_eq!(provider.models[0].name.as_deref(), Some("Qwen"));
+    assert_eq!(provider.models[0].context_window, Some(128_000));
+}
+
+#[test]
+fn legacy_models_json_provider_schema_is_rejected() {
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let cwd = tempdir.path().join("repo");
+    fs::create_dir_all(&cwd).expect("repo should be created");
+    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+
+    fs::write(
+            ConfigStore::from_env().models_path(),
+            r#"{"providers":{"legacy":{"name":"Legacy","baseUrl":"https://example.test/v1","api":"openai-compatible","auth":"required","apiKey":"sk-old","models":[{"id":"legacy-model"}]}}}"#,
+        )
+        .expect("models should be written");
+    let (settings, warnings) = load_trusted_settings_for_test(&cwd);
+
+    assert!(settings.custom_providers.is_empty());
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("provider 'legacy'"));
+}
+
+#[test]
+fn malformed_env_keys_and_headers_reject_provider() {
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let cwd = tempdir.path().join("repo");
+    fs::create_dir_all(&cwd).expect("repo should be created");
+    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+
+    fs::write(
+            ConfigStore::from_env().models_path(),
+            r#"{"providers":{"bad-env":{"name":"Bad Env","baseUrl":"https://example.test/v1","api":"openai-chat-completions","auth":"required","envKeys":["GOOD_KEY",7],"models":[{"id":"model-a"}]},"bad-header":{"name":"Bad Header","baseUrl":"https://example.test/v1","api":"openai-chat-completions","auth":"none","headers":{"X-Provider":false},"models":[{"id":"model-b"}]}}}"#,
+        )
+        .expect("models should be written");
+    let (settings, warnings) = load_trusted_settings_for_test(&cwd);
+
+    assert!(settings.custom_providers.is_empty());
+    assert_eq!(warnings.len(), 2);
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning.contains("envKeys[1] must be a non-empty string"))
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning.contains("header 'X-Provider' must be a non-empty string"))
+    );
+}
+
+#[test]
+fn malformed_settings_fall_back_without_rewriting_file() {
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let cwd = tempdir.path().join("repo");
+    fs::create_dir_all(&cwd).expect("repo should be created");
+    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+    let path = ConfigStore::from_env().settings_path();
+    fs::write(&path, "{bad json").expect("bad settings should be written");
+
+    let (settings, warnings) = load_trusted_settings_for_test(&cwd);
+
+    assert_eq!(settings, MimirSettings::default());
+    assert_eq!(fs::read_to_string(path).unwrap(), "{bad json");
+    assert_eq!(warnings.len(), 1);
+}
+
+#[test]
+fn malformed_auth_falls_back_and_is_not_rewritten_on_save() {
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+    let path = ConfigStore::from_env().auth_path();
+    fs::write(&path, "{bad json").expect("bad auth should be written");
+
+    let (auth, warnings) = ConfigStore::from_env().load_auth();
+    let save_error = ConfigStore::from_env()
+        .save_provider_api_key("openrouter", "sk-test")
+        .unwrap_err();
+
+    assert!(auth.is_empty());
+    assert_eq!(warnings.len(), 1);
+    assert!(save_error.to_string().contains("failed to parse"));
+    assert_eq!(fs::read_to_string(path).unwrap(), "{bad json");
+}
+
+#[test]
+fn malformed_auth_provider_entry_warns_without_hiding_valid_keys() {
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+    fs::write(
+        ConfigStore::from_env().auth_path(),
+        r#"{"openrouter":{"type":"api_key","key":"sk-test"},"broken":{"type":"api_key","key":7}}"#,
+    )
+    .expect("auth should be written");
+
+    let (auth, warnings) = ConfigStore::from_env().load_auth();
+
+    assert_eq!(auth.get("openrouter"), Some(&"sk-test".to_string()));
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("broken"));
+    assert!(warnings[0].contains("key"));
+}
+
+#[test]
+fn saved_model_settings_apply_to_session_config() {
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let cwd = tempdir.path().join("repo");
+    fs::create_dir_all(&cwd).expect("repo should be created");
+    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+
+    ConfigStore::from_env()
+        .save_global_model_settings(&ModelSettings {
+            context_window_tokens: Some(200_000),
+            context_window_tokens_manual: true,
+            ..Default::default()
+        })
+        .expect("model settings should save");
+    let config = crate::session::SessionConfig::for_cwd(&cwd);
+
+    assert_eq!(config.model.context_window_tokens, Some(200_000));
+    assert_eq!(config.model.thinking_effort, ThinkingEffort::High);
+    let raw = fs::read_to_string(ConfigStore::from_env().settings_path())
+        .expect("settings should be readable");
+    assert!(raw.contains(r#""thinkingEffort": "high""#));
+}
+
+#[test]
+fn xhigh_thinking_effort_loads_from_settings() {
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let cwd = tempdir.path().join("repo");
+    fs::create_dir_all(&cwd).expect("repo should be created");
+    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+
+    fs::write(
+        ConfigStore::from_env().settings_path(),
+        r#"{"model":{"thinkingEffort":"xhigh"}}"#,
+    )
+    .expect("settings should be written");
+    let (settings, warnings) = load_trusted_settings_for_test(&cwd);
+
+    assert!(warnings.is_empty());
+    assert_eq!(settings.model.thinking_effort, ThinkingEffort::Max);
+}
+
+#[test]
+fn auth_key_persists_and_loads() {
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+
+    ConfigStore::from_env()
+        .save_provider_api_key("openrouter", "sk-test")
+        .expect("auth should save");
+    let (auth, warnings) = ConfigStore::from_env().load_auth();
+
+    assert!(warnings.is_empty());
+    assert_eq!(auth.get("openrouter"), Some(&"sk-test".to_string()));
+}
+
+#[test]
+fn auth_and_default_helpers_update_files() {
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let cwd = tempdir.path().join("repo");
+    fs::create_dir_all(&cwd).expect("repo should be created");
+    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+
+    let provider_id = "ollama";
+    ConfigStore::from_env()
+        .save_provider_api_key(provider_id, "sk-test")
+        .expect("auth should save");
+    ConfigStore::from_env()
+        .save_global_default_model(provider_id, "model-a")
+        .expect("default should save");
+
+    ConfigStore::from_env()
+        .remove_provider_api_key(provider_id)
+        .expect("auth should remove");
+    ConfigStore::from_env()
+        .clear_global_default_model()
+        .expect("default should clear");
+
+    let (settings, setting_warnings) = load_trusted_settings_for_test(&cwd);
+    let (auth, auth_warnings) = ConfigStore::from_env().load_auth();
+    assert!(setting_warnings.is_empty());
+    assert!(auth_warnings.is_empty());
+    assert!(!auth.contains_key(provider_id));
+    assert_eq!(settings.default_provider, None);
+    assert_eq!(settings.default_model, None);
+}
+
+#[test]
+fn hidden_models_toggle_in_settings() {
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let cwd = tempdir.path().join("repo");
+    fs::create_dir_all(&cwd).expect("repo should be created");
+    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+
+    assert!(
+        ConfigStore::from_env()
+            .toggle_hidden_model("openrouter", "openrouter/auto")
+            .unwrap()
+    );
+    let (settings, warnings) = load_trusted_settings_for_test(&cwd);
+    assert!(warnings.is_empty());
+    assert_eq!(
+        settings.hidden_models.get("openrouter"),
+        Some(&vec!["openrouter/auto".to_string()])
+    );
+
+    assert!(
+        !ConfigStore::from_env()
+            .toggle_hidden_model("openrouter", "openrouter/auto")
+            .unwrap()
+    );
+    let (settings, warnings) = load_trusted_settings_for_test(&cwd);
+    assert!(warnings.is_empty());
+    assert!(settings.hidden_models.is_empty());
+}
+
+#[test]
+fn save_custom_provider_writes_models_without_api_key() {
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let cwd = tempdir.path().join("repo");
+    fs::create_dir_all(&cwd).expect("repo should be created");
+    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+    fs::write(
+        ConfigStore::from_env().models_path(),
+        r#"{"providers":{"custom-local":{"apiKey":"old-key"}}}"#,
+    )
+    .expect("old models should be written");
+
+    ConfigStore::from_env()
+        .save_custom_provider(
+            "custom-local",
+            "Local",
+            "http://localhost:11434/v1",
+            AuthRequirement::Required,
+            &["model-a".to_string()],
+        )
+        .expect("custom provider should save");
+    let (settings, warnings) = load_trusted_settings_for_test(&cwd);
+
+    assert!(warnings.is_empty());
+    let provider = settings.custom_providers.get("custom-local").unwrap();
+    assert_eq!(provider.name, "Local");
+    assert_eq!(provider.models[0].id, "model-a");
+    assert!(
+        !fs::read_to_string(ConfigStore::from_env().models_path())
+            .unwrap()
+            .contains("apiKey")
+    );
+}
+
+#[test]
+fn malformed_settings_and_auth_are_not_rewritten_by_new_mutators() {
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+    fs::write(ConfigStore::from_env().settings_path(), "{bad settings")
+        .expect("bad settings should be written");
+    fs::write(ConfigStore::from_env().auth_path(), "{bad auth")
+        .expect("bad auth should be written");
+
+    assert!(
+        ConfigStore::from_env()
+            .clear_global_default_model()
+            .is_err()
+    );
+    assert!(
+        ConfigStore::from_env()
+            .toggle_hidden_model("openrouter", "openrouter/auto")
+            .is_err()
+    );
+    assert!(
+        ConfigStore::from_env()
+            .remove_provider_api_key("openrouter")
+            .is_err()
+    );
+
+    assert_eq!(
+        fs::read_to_string(ConfigStore::from_env().settings_path()).unwrap(),
+        "{bad settings"
+    );
+    assert_eq!(
+        fs::read_to_string(ConfigStore::from_env().auth_path()).unwrap(),
+        "{bad auth"
+    );
+}
+
+#[test]
+fn malformed_models_warns_without_rewriting_file() {
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let cwd = tempdir.path().join("repo");
+    fs::create_dir_all(&cwd).expect("repo should be created");
+    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+    fs::write(ConfigStore::from_env().models_path(), "{bad models")
+        .expect("bad models should be written");
+
+    let (settings, warnings) = load_trusted_settings_for_test(&cwd);
+    let save_error = ConfigStore::from_env()
+        .save_custom_provider(
+            "custom-local",
+            "Local",
+            "http://localhost:11434/v1",
+            AuthRequirement::None,
+            &[],
+        )
+        .unwrap_err();
+
+    assert!(settings.custom_providers.is_empty());
+    assert_eq!(warnings.len(), 1);
+    assert!(save_error.to_string().contains("failed to parse"));
+    assert_eq!(
+        fs::read_to_string(ConfigStore::from_env().models_path()).unwrap(),
+        "{bad models"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn auth_file_is_user_only_on_unix() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+
+    ConfigStore::from_env()
+        .save_provider_api_key("openrouter", "sk-test")
+        .expect("auth should save");
+
+    let mode = fs::metadata(ConfigStore::from_env().auth_path())
+        .expect("auth metadata should load")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o600);
+}

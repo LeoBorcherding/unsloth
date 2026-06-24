@@ -1,6 +1,6 @@
 use crate::{
     file_reference::{FileReferenceSearchSession, checked_search_root},
-    state::{AppState, InputMode, prompt::TextEdit},
+    state::{AppState, InputMode, TextEdit},
 };
 
 use super::super::App;

@@ -1,0 +1,126 @@
+use super::{ActiveRequest, ToolIdTracker};
+use crate::state::conversation::ToolStartedUpdate;
+
+#[derive(Debug, Clone, Default)]
+pub(super) struct ActiveRequests {
+    requests: Vec<ActiveRequest>,
+    ids: ToolIdTracker,
+}
+
+impl ActiveRequests {
+    pub(super) fn is_empty(&self) -> bool {
+        self.requests.is_empty()
+    }
+
+    pub(super) fn requests(&self) -> &[ActiveRequest] {
+        &self.requests
+    }
+
+    pub(super) fn current(&self) -> Option<&ActiveRequest> {
+        self.requests.first()
+    }
+
+    fn current_mut(&mut self) -> Option<&mut ActiveRequest> {
+        self.requests.first_mut()
+    }
+
+    pub(super) fn select_next_option(&mut self) -> bool {
+        self.current_mut()
+            .is_some_and(ActiveRequest::select_next_current_option)
+    }
+
+    pub(super) fn select_previous_option(&mut self) -> bool {
+        self.current_mut()
+            .is_some_and(ActiveRequest::select_previous_current_option)
+    }
+
+    pub(super) fn select_option(&mut self, index: usize) -> bool {
+        self.current_mut()
+            .is_some_and(|request| request.select_current_option(index))
+    }
+
+    pub(super) fn select_highlighted_option(&mut self) -> bool {
+        self.current_mut()
+            .is_some_and(ActiveRequest::select_highlighted_option)
+    }
+
+    pub(super) fn selected_response(&self) -> Option<String> {
+        self.current()?.selected_response()
+    }
+
+    pub(super) fn commit_current_answer(&mut self) -> bool {
+        self.current_mut()
+            .is_some_and(ActiveRequest::commit_current_answer)
+    }
+
+    pub(super) fn move_to_next_question(&mut self) -> bool {
+        self.current_mut()
+            .is_some_and(ActiveRequest::move_to_next_question)
+    }
+
+    pub(super) fn move_to_previous_question(&mut self) -> bool {
+        self.current_mut()
+            .is_some_and(ActiveRequest::move_to_previous_question)
+    }
+
+    pub(super) fn move_to_first_unanswered_question(&mut self) -> bool {
+        self.current_mut().is_some_and(|request| {
+            request
+                .first_unanswered_question_index()
+                .is_some_and(|index| request.move_to_question(index))
+        })
+    }
+
+    pub(super) fn set_current_freeform_answer(&mut self, answer: String) -> bool {
+        let Some(request) = self.current_mut() else {
+            return false;
+        };
+        if request.current_freeform_answer() == answer {
+            return false;
+        }
+        request.set_current_freeform_answer(answer);
+        true
+    }
+
+    pub(super) fn show_notes(&mut self) -> bool {
+        self.current_mut().is_some_and(ActiveRequest::show_notes)
+    }
+
+    pub(super) fn clear_notes_view(&mut self) -> bool {
+        self.current_mut()
+            .is_some_and(ActiveRequest::clear_notes_view)
+    }
+
+    pub(super) fn start_tool(&mut self, update: ToolStartedUpdate) -> bool {
+        if self.ids.has_seen(&update.id) {
+            return false;
+        }
+
+        self.ids.track(&update.id);
+        self.requests.push(ActiveRequest::from_tool_start(update));
+        true
+    }
+
+    pub(super) fn finish_tool(&mut self, id: &str) -> bool {
+        if !self.ids.has_seen(id) || self.ids.is_completed(id) {
+            return false;
+        }
+
+        self.ids.complete(id);
+        true
+    }
+
+    pub(super) fn clear(&mut self) -> bool {
+        if self.requests.is_empty() && self.ids.is_empty() {
+            return false;
+        }
+
+        self.requests.clear();
+        self.ids.clear();
+        true
+    }
+
+    pub(super) fn has_seen_tool_id(&self, id: &str) -> bool {
+        self.ids.has_seen(id)
+    }
+}

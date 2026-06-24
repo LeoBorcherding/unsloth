@@ -91,13 +91,13 @@ impl PlanStore {
         ))
     }
 
+    #[cfg(test)]
     pub fn load(&self, session_id: &str, slug: &str) -> color_eyre::Result<Option<PlanDocument>> {
         let path = self.path_for_slug(slug);
         load_document(session_id, slug, path)
     }
 
     pub fn load_artifact(
-        &self,
         artifact: &PlanArtifactSnapshot,
     ) -> color_eyre::Result<Option<PlanDocument>> {
         load_document(

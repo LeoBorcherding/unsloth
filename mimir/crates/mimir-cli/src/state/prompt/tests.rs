@@ -1,0 +1,441 @@
+use std::path::Path;
+
+use cersei::LineRange;
+
+use super::*;
+
+fn large_paste(character: char) -> String {
+    character
+        .to_string()
+        .repeat(LARGE_PASTE_CHAR_THRESHOLD + 10)
+}
+
+fn move_cursor_to_byte_offset(prompt: &mut PromptComposer, offset: usize) {
+    prompt.editor.move_cursor_to_byte_offset(offset);
+}
+
+#[test]
+fn submit_trims_and_records_history() {
+    let mut prompt = PromptComposer::new();
+    prompt.insert_str("  hello agent  ");
+
+    let submitted = prompt.submit();
+
+    assert_eq!(
+        submitted.as_ref().map(SubmittedPrompt::text),
+        Some("hello agent")
+    );
+    assert!(prompt.is_empty());
+    assert_eq!(prompt.history(), ["hello agent"]);
+}
+
+#[test]
+fn multiline_submit_preserves_internal_newline() {
+    let mut prompt = PromptComposer::new();
+    prompt.insert_str("first");
+    prompt.insert_newline();
+    prompt.insert_str("second");
+
+    let submitted = prompt.submit();
+
+    assert_eq!(
+        submitted.as_ref().map(SubmittedPrompt::text),
+        Some("first\nsecond")
+    );
+}
+
+#[test]
+fn large_paste_uses_placeholder_and_expands_on_submit() {
+    let mut prompt = PromptComposer::new();
+    let large = large_paste('x');
+    let placeholder = format!("[Pasted Content {} chars]", large.chars().count());
+
+    prompt.insert_paste(&large);
+
+    assert_eq!(prompt.text(), placeholder);
+    let submitted = prompt.submit();
+    assert_eq!(
+        submitted.as_ref().map(SubmittedPrompt::text),
+        Some(large.as_str())
+    );
+}
+
+#[test]
+fn duplicate_large_paste_placeholders_get_suffixes() {
+    let mut prompt = PromptComposer::new();
+    let large = large_paste('x');
+    let base = format!("[Pasted Content {} chars]", large.chars().count());
+
+    prompt.insert_paste(&large);
+    prompt.insert_str(" ");
+    prompt.insert_paste(&large);
+
+    assert_eq!(prompt.text(), format!("{base} {base} #2"));
+    let submitted = prompt.submit();
+    let expected = format!("{large} {large}");
+    assert_eq!(
+        submitted.as_ref().map(SubmittedPrompt::text),
+        Some(expected.as_str())
+    );
+}
+
+#[test]
+fn backspace_at_end_of_large_paste_placeholder_deletes_whole_placeholder() {
+    let mut prompt = PromptComposer::new();
+    let large = large_paste('x');
+
+    prompt.insert_paste(&large);
+    prompt.apply_edit(TextEdit::backspace());
+
+    assert_eq!(prompt.text(), "");
+    assert!(prompt.pending_pastes.is_empty());
+    assert!(prompt.submit().is_none());
+}
+
+#[test]
+fn backspace_inside_large_paste_placeholder_deletes_whole_placeholder() {
+    let mut prompt = PromptComposer::new();
+    let large = large_paste('x');
+
+    prompt.insert_paste(&large);
+    let cursor = prompt
+        .text()
+        .find("Content")
+        .expect("placeholder should contain Content");
+    move_cursor_to_byte_offset(&mut prompt, cursor);
+    prompt.apply_edit(TextEdit::backspace());
+
+    assert_eq!(prompt.text(), "");
+    assert!(prompt.pending_pastes.is_empty());
+}
+
+#[test]
+fn delete_at_start_of_large_paste_placeholder_deletes_whole_placeholder() {
+    let mut prompt = PromptComposer::new();
+    let large = large_paste('x');
+
+    prompt.insert_paste(&large);
+    move_cursor_to_byte_offset(&mut prompt, 0);
+    prompt.apply_edit(TextEdit::delete());
+
+    assert_eq!(prompt.text(), "");
+    assert!(prompt.pending_pastes.is_empty());
+}
+
+#[test]
+fn deleting_duplicate_large_paste_placeholder_keeps_other_payload() {
+    let mut prompt = PromptComposer::new();
+    let first = large_paste('x');
+    let second = large_paste('y');
+    let base = format!("[Pasted Content {} chars]", first.chars().count());
+
+    prompt.insert_paste(&first);
+    prompt.insert_str(" ");
+    prompt.insert_paste(&second);
+    move_cursor_to_byte_offset(&mut prompt, base.len());
+    prompt.apply_edit(TextEdit::backspace());
+
+    assert_eq!(prompt.text(), format!(" {base} #2"));
+    assert_eq!(prompt.pending_pastes.len(), 1);
+    let submitted = prompt.submit().expect("second placeholder should remain");
+    assert_eq!(submitted.text(), second);
+}
+
+#[test]
+fn backspace_after_multibyte_text_before_placeholder_does_not_panic() {
+    let mut prompt = PromptComposer::new();
+    let large = large_paste('x');
+
+    prompt.insert_str("é ");
+    prompt.insert_paste(&large);
+    prompt.apply_edit(TextEdit::backspace());
+
+    assert_eq!(prompt.text(), "é ");
+    assert!(prompt.pending_pastes.is_empty());
+}
+
+#[test]
+fn character_edit_inside_large_paste_placeholder_drops_pending_payload() {
+    let mut prompt = PromptComposer::new();
+    let large = large_paste('x');
+
+    prompt.insert_paste(&large);
+    move_cursor_to_byte_offset(&mut prompt, 1);
+    prompt.apply_edit(TextEdit::plain_char('x'));
+
+    assert!(prompt.pending_pastes.is_empty());
+    let submitted = prompt.submit().expect("edited placeholder text remains");
+    assert_ne!(submitted.text(), large);
+    assert!(submitted.text().contains("[xPasted Content"));
+}
+
+#[test]
+fn clear_resets_large_paste_placeholders() {
+    let mut prompt = PromptComposer::new();
+    let large = large_paste('x');
+    let base = format!("[Pasted Content {} chars]", large.chars().count());
+
+    prompt.insert_paste(&large);
+    prompt.clear();
+    prompt.insert_paste(&large);
+
+    assert_eq!(prompt.text(), base);
+}
+
+#[test]
+fn active_reference_token_tracks_current_at_word() {
+    let mut prompt = PromptComposer::new();
+    prompt.insert_str("read @src/main.rs#2-8");
+
+    let token = prompt
+        .active_reference_token()
+        .expect("reference token should be active");
+
+    assert_eq!(token.raw_query, "src/main.rs#2-8");
+    assert_eq!(token.search_query, "src/main.rs");
+}
+
+#[test]
+fn selected_reference_submits_typed_metadata() {
+    let mut prompt = PromptComposer::new();
+    prompt.insert_str("read @sam#2-3");
+    let token = prompt
+        .active_reference_token()
+        .expect("reference token should be active");
+    prompt.insert_reference(
+        &token,
+        PathBuf::from("sample.txt"),
+        RunReferenceKind::File,
+        "2-3",
+    );
+
+    let submitted = prompt.submit().expect("submitted prompt");
+    let input = submitted.into_agent_input();
+
+    assert_eq!(input.visible_text(), "read @sample.txt#2-3");
+    assert_eq!(input.references().len(), 1);
+    assert_eq!(input.references()[0].path(), Path::new("sample.txt"));
+    assert_eq!(
+        input.references()[0].line_range(),
+        Some(LineRange::new(2, 3))
+    );
+}
+
+#[test]
+fn raw_reference_text_does_not_submit_metadata() {
+    let mut prompt = PromptComposer::new();
+    prompt.insert_str("read @sample.txt");
+
+    let submitted = prompt.submit().expect("submitted prompt");
+    let input = submitted.into_agent_input();
+
+    assert_eq!(input.visible_text(), "read @sample.txt");
+    assert!(input.references().is_empty());
+}
+
+#[test]
+fn selected_reference_survives_trailing_space() {
+    let mut prompt = PromptComposer::new();
+    prompt.insert_str("read @sam");
+    let token = prompt
+        .active_reference_token()
+        .expect("reference token should be active");
+    prompt.insert_reference(
+        &token,
+        PathBuf::from("sample.txt"),
+        RunReferenceKind::File,
+        "",
+    );
+    prompt.insert_str(" please");
+
+    let submitted = prompt.submit().expect("submitted prompt");
+    let input = submitted.into_agent_input();
+
+    assert_eq!(input.visible_text(), "read @sample.txt please");
+    assert_eq!(input.references().len(), 1);
+    assert_eq!(input.references()[0].path(), Path::new("sample.txt"));
+}
+
+#[test]
+fn selected_reference_survives_text_inserted_before_it() {
+    let mut prompt = PromptComposer::new();
+    prompt.insert_str("read @sam");
+    let token = prompt
+        .active_reference_token()
+        .expect("reference token should be active");
+    prompt.insert_reference(
+        &token,
+        PathBuf::from("sample.txt"),
+        RunReferenceKind::File,
+        "",
+    );
+    move_cursor_to_byte_offset(&mut prompt, "read ".len());
+    prompt.insert_str("please ");
+
+    let submitted = prompt.submit().expect("submitted prompt");
+    let input = submitted.into_agent_input();
+
+    assert_eq!(input.visible_text(), "read please @sample.txt");
+    assert_eq!(input.references().len(), 1);
+    assert_eq!(input.references()[0].path(), Path::new("sample.txt"));
+}
+
+#[test]
+fn selected_reference_survives_large_paste_inserted_before_it() {
+    let mut prompt = PromptComposer::new();
+    prompt.insert_str("@sam");
+    let token = prompt
+        .active_reference_token()
+        .expect("reference token should be active");
+    prompt.insert_reference(
+        &token,
+        PathBuf::from("sample.txt"),
+        RunReferenceKind::File,
+        "",
+    );
+    move_cursor_to_byte_offset(&mut prompt, 0);
+    let large = large_paste('x');
+    prompt.insert_paste(&large);
+    prompt.insert_str(" ");
+
+    let submitted = prompt.submit().expect("submitted prompt");
+    let input = submitted.into_agent_input();
+
+    assert_eq!(input.visible_text(), format!("{large} @sample.txt"));
+    assert_eq!(input.references().len(), 1);
+    assert_eq!(input.references()[0].path(), Path::new("sample.txt"));
+}
+
+#[test]
+fn editing_selected_reference_path_drops_metadata() {
+    let mut prompt = PromptComposer::new();
+    prompt.insert_str("read @sam");
+    let token = prompt
+        .active_reference_token()
+        .expect("reference token should be active");
+    prompt.insert_reference(
+        &token,
+        PathBuf::from("sample.txt"),
+        RunReferenceKind::File,
+        "",
+    );
+    prompt.apply_edit(TextEdit::plain_char('x'));
+
+    let submitted = prompt.submit().expect("submitted prompt");
+    let input = submitted.into_agent_input();
+
+    assert_eq!(input.visible_text(), "read @sample.txtx");
+    assert!(input.references().is_empty());
+}
+
+#[test]
+fn editing_selected_reference_line_range_updates_metadata() {
+    let mut prompt = PromptComposer::new();
+    prompt.insert_str("read @sam");
+    let token = prompt
+        .active_reference_token()
+        .expect("reference token should be active");
+    prompt.insert_reference(
+        &token,
+        PathBuf::from("sample.txt"),
+        RunReferenceKind::File,
+        "",
+    );
+    prompt.insert_str("#4-9");
+
+    let submitted = prompt.submit().expect("submitted prompt");
+    let input = submitted.into_agent_input();
+
+    assert_eq!(input.visible_text(), "read @sample.txt#4-9");
+    assert_eq!(
+        input.references()[0].line_range(),
+        Some(LineRange::new(4, 9))
+    );
+}
+
+#[test]
+fn quoted_reference_with_spaces_submits_metadata() {
+    let mut prompt = PromptComposer::new();
+    prompt.insert_str("read @\"my file");
+    let token = prompt
+        .active_reference_token()
+        .expect("quoted reference token should be active");
+    prompt.insert_reference(
+        &token,
+        PathBuf::from("my folder/file.txt"),
+        RunReferenceKind::File,
+        "",
+    );
+
+    let submitted = prompt.submit().expect("submitted prompt");
+    let input = submitted.into_agent_input();
+
+    assert_eq!(input.visible_text(), "read @\"my folder/file.txt\"");
+    assert_eq!(input.references().len(), 1);
+    assert_eq!(
+        input.references()[0].path(),
+        Path::new("my folder/file.txt")
+    );
+}
+
+#[test]
+fn selected_directory_inserts_trailing_slash_reference() {
+    let mut prompt = PromptComposer::new();
+    prompt.insert_str("read @doc");
+    let token = prompt
+        .active_reference_token()
+        .expect("reference token should be active");
+    prompt.insert_reference(
+        &token,
+        PathBuf::from("docs"),
+        RunReferenceKind::Directory,
+        "",
+    );
+
+    let submitted = prompt.submit().expect("submitted prompt");
+    let input = submitted.into_agent_input();
+
+    assert_eq!(input.visible_text(), "read @docs/");
+    assert_eq!(input.references().len(), 1);
+    assert_eq!(input.references()[0].kind(), RunReferenceKind::Directory);
+    assert_eq!(input.references()[0].path(), Path::new("docs"));
+
+    let mut prompt = PromptComposer::new();
+    prompt.insert_str("@doc");
+    let token = prompt
+        .active_reference_token()
+        .expect("reference token should be active");
+    prompt.insert_reference(
+        &token,
+        PathBuf::from("docs"),
+        RunReferenceKind::Directory,
+        "",
+    );
+    let token = prompt
+        .active_reference_token()
+        .expect("directory token should stay active");
+    assert_eq!(token.search_query, "docs/");
+}
+
+#[test]
+fn handle_key_supports_backspace() {
+    let mut prompt = PromptComposer::new();
+    prompt.insert_str("ab");
+
+    prompt.apply_edit(TextEdit::backspace());
+
+    assert_eq!(prompt.text(), "a");
+}
+
+#[test]
+fn history_navigation_restores_empty_draft() {
+    let mut prompt = PromptComposer::new();
+    prompt.insert_str("first");
+    prompt.submit();
+
+    prompt.history_previous();
+    assert_eq!(prompt.text(), "first");
+
+    prompt.history_next();
+    assert!(prompt.is_empty());
+}

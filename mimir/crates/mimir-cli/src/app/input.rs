@@ -5,7 +5,7 @@ mod transcript;
 mod user_request;
 
 use crate::state::SelectionPoint;
-use crate::state::prompt::normalize_paste_newlines;
+use crate::state::normalize_paste_newlines;
 use crate::ui::{clipboard, plan_tab_at};
 use ratatui::termina::event::{
     KeyCode, KeyEvent, Modifiers as KeyModifiers, MouseButton, MouseEvent, MouseEventKind,

@@ -9,7 +9,7 @@ use ratatui::{
     },
 };
 
-use crate::state::PromptEditor;
+use crate::state::TextEditor;
 
 use super::super::{
     layout::{centered_rect, pad_to_width},
@@ -105,7 +105,7 @@ pub(super) fn render_field_label(label: &'static str, active: bool, area: Rect, 
 }
 
 pub(super) fn render_inline_editor(
-    editor: &PromptEditor,
+    editor: &TextEditor,
     area: Rect,
     cursor_visible: bool,
     buf: &mut Buffer,
@@ -124,7 +124,7 @@ pub(super) fn render_inline_editor(
 }
 
 pub(super) fn render_editor(
-    editor: &PromptEditor,
+    editor: &TextEditor,
     area: Rect,
     active: bool,
     cursor_visible: bool,

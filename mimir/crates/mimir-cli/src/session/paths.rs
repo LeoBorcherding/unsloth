@@ -58,11 +58,13 @@ impl ThinkingEffort {
     }
 }
 
+#[cfg(test)]
 const CONTEXT_WINDOW_TOKEN_OPTIONS: &[u64] = &[
     32_000, 64_000, 128_000, 200_000, 256_000, 512_000, 1_000_000, 2_000_000,
 ];
 
 impl ModelSettings {
+    #[cfg(test)]
     pub fn increase_context_window(&mut self) {
         self.context_window_tokens = match self.context_window_tokens {
             None => CONTEXT_WINDOW_TOKEN_OPTIONS.first().copied(),
@@ -75,6 +77,7 @@ impl ModelSettings {
         self.context_window_tokens_manual = true;
     }
 
+    #[cfg(test)]
     pub fn decrease_context_window(&mut self) {
         self.context_window_tokens = match self.context_window_tokens {
             None => None,
@@ -135,11 +138,13 @@ impl SessionConfig {
     }
 
     /// Creates a fresh session for `cwd`.
+    #[cfg(test)]
     pub fn for_cwd(cwd: impl Into<PathBuf>) -> Self {
         Self::for_cwd_with_config_warnings(cwd).0
     }
 
     /// Creates a fresh session for `cwd` and returns non-fatal config load warnings.
+    #[cfg(test)]
     pub fn for_cwd_with_config_warnings(cwd: impl Into<PathBuf>) -> (Self, Vec<String>) {
         let store = ConfigStore::from_env();
         Self::for_cwd_with_launch_options(&store, cwd, false, ProjectTrustInteraction::Headless)
@@ -196,6 +201,7 @@ impl SessionConfig {
     }
 
     /// Returns the full JSONL path for this session.
+    #[cfg(test)]
     pub fn file_path(&self) -> PathBuf {
         self.dir.join(format!("{}.jsonl", self.id))
     }

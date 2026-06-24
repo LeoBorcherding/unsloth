@@ -1,0 +1,627 @@
+use std::collections::HashMap;
+use std::time::Duration;
+
+use cersei::ContextCompactionStatus;
+use cersei::events::{ContextCompactionOutcome, ToolResultCompaction};
+use cersei::memory::{ProjectedSessionEntry, SessionCompaction, SessionTranscript};
+use cersei::prelude::{ContentBlock, Message, Role};
+use cersei::tools::ask_user::AskUserQuestion;
+use cersei::tools::status_update::StatusItem;
+use cersei::tools::tool_names::SUBMIT_PLAN;
+use cersei::tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
+use cersei::types::PlanProposal;
+use serde_json::Value;
+
+use crate::plan::{PlanDocument, sections_from_proposal};
+
+mod tool_input;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Turn {
+    pub role: TurnRole,
+    pub parts: Vec<TurnPart>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "transcript state keeps tool calls inline for straightforward mutation and matching"
+)]
+pub enum TurnPart {
+    Text(String),
+    Thinking(String),
+    Tool(ToolCall),
+    PlanReady(PlanReadyPreview),
+    Bash(BashTranscript),
+    Compaction(ContextCompactionOutcome),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurnRole {
+    User,
+    Assistant,
+    System,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BashTranscript {
+    pub command: String,
+    pub output: String,
+    pub is_error: bool,
+    pub duration_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanReadyPreview {
+    pub name: String,
+    pub section_title: String,
+    pub section_body: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    pub input: ToolInput,
+    pub status: ToolStatus,
+    pub output_full: Option<String>,
+    pub output_profile: Option<ToolOutputProfile>,
+    pub presentation: ToolPresentation,
+    pub model_compactions: Vec<ToolResultCompaction>,
+    pub duration_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ToolInput {
+    pub summary: String,
+    pub question: Option<String>,
+    pub ask_questions: Vec<AskUserQuestion>,
+    pub path: Option<String>,
+    pub search_path: Option<String>,
+    pub glob: Option<String>,
+    pub pattern: Option<String>,
+    pub query: Option<String>,
+    pub url: Option<String>,
+    pub patch: Option<String>,
+    pub patch_paths: Vec<String>,
+    pub status_items: Option<Vec<StatusItem>>,
+    pub plan_name: Option<String>,
+    pub offset: Option<usize>,
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ToolStartedUpdate {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) input: ToolInput,
+    pub(crate) presentation: ToolPresentation,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ToolFinishedUpdate {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) output: String,
+    pub(crate) status: ToolStatus,
+    pub(crate) output_profile: Option<ToolOutputProfile>,
+    pub(crate) presentation: ToolPresentation,
+    pub(crate) duration_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
+pub enum ToolStatus {
+    Running,
+    Done,
+    Error,
+}
+
+impl Turn {
+    pub fn text_content(&self) -> String {
+        self.parts
+            .iter()
+            .filter_map(|part| match part {
+                TurnPart::Text(text) => Some(text.as_str()),
+                TurnPart::Thinking(_)
+                | TurnPart::Tool(_)
+                | TurnPart::PlanReady(_)
+                | TurnPart::Bash(_)
+                | TurnPart::Compaction(_) => None,
+            })
+            .collect::<Vec<_>>()
+            .join("")
+    }
+
+    pub fn tool_count(&self) -> usize {
+        self.parts
+            .iter()
+            .filter(|part| matches!(part, TurnPart::Tool(_)))
+            .count()
+    }
+
+    pub(crate) fn text(role: TurnRole, content: impl Into<String>) -> Self {
+        Self {
+            role,
+            parts: vec![TurnPart::Text(content.into())],
+        }
+    }
+}
+
+impl PlanReadyPreview {
+    pub(crate) fn from_document(document: &PlanDocument) -> Self {
+        let Some(section) = document.final_section() else {
+            return Self {
+                name: document.display_name(),
+                section_title: "Plan".to_string(),
+                section_body: document.markdown.clone(),
+            };
+        };
+
+        Self {
+            name: document.display_name(),
+            section_title: section.title.clone(),
+            section_body: section.body.clone(),
+        }
+    }
+
+    pub(crate) fn from_proposal(proposal: &PlanProposal) -> Self {
+        let name = proposal.name.trim();
+        let name = if name.is_empty() { "plan" } else { name }.to_string();
+        let sections = sections_from_proposal(proposal);
+        let Some(section) = sections.last() else {
+            return Self {
+                name,
+                section_title: "Plan".to_string(),
+                section_body: String::new(),
+            };
+        };
+
+        Self {
+            name,
+            section_title: section.title.clone(),
+            section_body: section.body.clone(),
+        }
+    }
+}
+
+impl ToolCall {
+    pub(crate) fn running(
+        id: impl Into<String>,
+        name: impl Into<String>,
+        arguments: &Value,
+        presentation: ToolPresentation,
+    ) -> Self {
+        Self::from_started(ToolStartedUpdate::from_arguments(
+            id,
+            name,
+            arguments,
+            presentation,
+        ))
+    }
+
+    pub(crate) fn from_started(update: ToolStartedUpdate) -> Self {
+        Self {
+            id: update.id,
+            name: update.name,
+            input: update.input,
+            status: ToolStatus::Running,
+            output_full: None,
+            output_profile: None,
+            presentation: update.presentation,
+            model_compactions: Vec::new(),
+            duration_ms: None,
+        }
+    }
+
+    pub(crate) fn finish(&mut self, update: &ToolFinishedUpdate) {
+        self.status = update.status;
+        self.output_full = Some(update.output.clone());
+        self.output_profile.clone_from(&update.output_profile);
+        self.presentation.clone_from(&update.presentation);
+        self.duration_ms = update.duration_ms;
+    }
+
+    pub(crate) fn add_model_compaction(&mut self, compaction: ToolResultCompaction) {
+        self.model_compactions.push(compaction);
+    }
+
+    pub fn output_full(&self) -> Option<&str> {
+        self.output_full.as_deref()
+    }
+}
+
+impl ToolStartedUpdate {
+    pub(crate) fn from_arguments(
+        id: impl Into<String>,
+        name: impl Into<String>,
+        arguments: &Value,
+        presentation: ToolPresentation,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            input: ToolInput::from_arguments(arguments),
+            presentation,
+        }
+    }
+
+    pub(crate) const fn display_kind(&self) -> ToolDisplayKind {
+        self.presentation.display_kind
+    }
+}
+
+impl ToolFinishedUpdate {
+    pub(crate) fn from_event(
+        id: impl Into<String>,
+        name: impl Into<String>,
+        output: impl Into<String>,
+        is_error: bool,
+        output_profile: ToolOutputProfile,
+        presentation: ToolPresentation,
+        duration: Option<Duration>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            output: output.into(),
+            status: if is_error {
+                ToolStatus::Error
+            } else {
+                ToolStatus::Done
+            },
+            output_profile: Some(output_profile),
+            presentation,
+            duration_ms: duration.map(duration_millis),
+        }
+    }
+
+    pub(crate) const fn display_kind(&self) -> ToolDisplayKind {
+        self.presentation.display_kind
+    }
+}
+
+pub(crate) fn turns_from_messages(messages: &[Message]) -> Vec<Turn> {
+    let mut turns = Vec::new();
+    let mut tool_locations = HashMap::new();
+
+    for message in messages {
+        match message.role() {
+            Role::User => push_text_message_turn(&mut turns, TurnRole::User, message),
+            Role::System => push_text_message_turn(&mut turns, TurnRole::System, message),
+            Role::Assistant => {
+                let parts = assistant_parts_from_message(message);
+                if parts.is_empty() {
+                    continue;
+                }
+
+                let turn_index = turns.len();
+                for (part_index, part) in parts.iter().enumerate() {
+                    if let TurnPart::Tool(tool) = part {
+                        tool_locations.insert(tool.id.clone(), (turn_index, part_index));
+                    }
+                }
+                turns.push(Turn {
+                    role: TurnRole::Assistant,
+                    parts,
+                });
+            }
+            Role::ToolResult => apply_tool_result_message(message, &mut turns, &tool_locations),
+        }
+    }
+
+    turns
+}
+
+pub(crate) fn turns_from_transcript(
+    transcript: &SessionTranscript,
+) -> cersei::prelude::Result<Vec<Turn>> {
+    let projected = transcript.active_projected_entries(None)?;
+    let items = projected
+        .into_iter()
+        .map(|entry| match entry {
+            ProjectedSessionEntry::Message(message) => Ok(TranscriptItem::Message(message.message)),
+            ProjectedSessionEntry::Compaction(compaction) => Ok(TranscriptItem::Compaction(
+                compaction_outcome(&compaction.compaction),
+            )),
+        })
+        .collect::<cersei::prelude::Result<Vec<_>>>()?;
+    Ok(turns_from_transcript_items(&items))
+}
+
+#[derive(Debug, Clone)]
+enum TranscriptItem {
+    Message(Message),
+    Compaction(ContextCompactionOutcome),
+}
+
+fn turns_from_transcript_items(items: &[TranscriptItem]) -> Vec<Turn> {
+    let mut turns = Vec::new();
+    let mut messages = Vec::new();
+
+    for item in items {
+        match item {
+            TranscriptItem::Message(message) => messages.push(message.clone()),
+            TranscriptItem::Compaction(outcome) => {
+                turns.extend(turns_from_messages(&messages));
+                messages.clear();
+                turns.push(Turn {
+                    role: TurnRole::System,
+                    parts: vec![TurnPart::Compaction(outcome.clone())],
+                });
+            }
+        }
+    }
+
+    turns.extend(turns_from_messages(&messages));
+    turns
+}
+
+fn compaction_outcome(compaction: &SessionCompaction) -> ContextCompactionOutcome {
+    let details = compaction.details.as_ref();
+    ContextCompactionOutcome {
+        turn: details.and_then(|details| details.turn).unwrap_or_default(),
+        tokens_before: compaction.tokens_before,
+        tokens_after: details
+            .and_then(|details| details.tokens_after)
+            .unwrap_or(compaction.tokens_before),
+        input_token_estimate: details
+            .and_then(|details| details.input_token_estimate)
+            .unwrap_or_default(),
+        output_token_estimate: details
+            .and_then(|details| details.output_token_estimate)
+            .unwrap_or_default(),
+        messages_before: details
+            .and_then(|details| details.messages_before)
+            .unwrap_or_default(),
+        messages_after: details
+            .and_then(|details| details.messages_after)
+            .unwrap_or_default(),
+        context_window: details
+            .and_then(|details| details.context_window)
+            .unwrap_or_default(),
+        target_tokens_after: details
+            .and_then(|details| details.target_tokens_after)
+            .unwrap_or_default(),
+        retained_message_count: details
+            .and_then(|details| details.retained_message_count)
+            .unwrap_or(compaction.retained_user_context.len()),
+        retained_token_estimate: details
+            .and_then(|details| details.retained_token_estimate)
+            .unwrap_or_default(),
+        status: details
+            .and_then(|details| details.status)
+            .unwrap_or(ContextCompactionStatus::Succeeded),
+        reason: details.and_then(|details| details.reason),
+        strategy: details.and_then(|details| details.strategy),
+        before_breakdown: details
+            .and_then(|details| details.before_breakdown)
+            .unwrap_or_default(),
+        after_breakdown: details
+            .and_then(|details| details.after_breakdown)
+            .unwrap_or_default(),
+        summary: compaction.summary.clone(),
+    }
+}
+
+pub(crate) fn push_text_part(parts: &mut Vec<TurnPart>, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+
+    match parts.last_mut() {
+        Some(TurnPart::Text(existing)) => existing.push_str(text),
+        Some(
+            TurnPart::Thinking(_)
+            | TurnPart::Tool(_)
+            | TurnPart::PlanReady(_)
+            | TurnPart::Bash(_)
+            | TurnPart::Compaction(_),
+        )
+        | None => {
+            parts.push(TurnPart::Text(text.to_string()));
+        }
+    }
+}
+
+pub(crate) fn push_thinking_part(parts: &mut Vec<TurnPart>, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+
+    match parts.last_mut() {
+        Some(TurnPart::Thinking(existing)) => existing.push_str(text),
+        Some(
+            TurnPart::Text(_)
+            | TurnPart::Tool(_)
+            | TurnPart::PlanReady(_)
+            | TurnPart::Bash(_)
+            | TurnPart::Compaction(_),
+        )
+        | None => {
+            parts.push(TurnPart::Thinking(text.to_string()));
+        }
+    }
+}
+
+pub(crate) fn find_tool_mut<'a>(
+    parts: &'a mut [TurnPart],
+    id: &str,
+    name: &str,
+) -> Option<&'a mut ToolCall> {
+    if id.is_empty() {
+        return find_tool_matching_first_mut(parts, |tool| {
+            tool.name == name && tool.status == ToolStatus::Running
+        });
+    }
+    find_tool_matching_mut(parts, |tool| tool.id == id)
+}
+
+pub(crate) fn find_tool_by_id_mut<'a>(
+    parts: &'a mut [TurnPart],
+    id: &str,
+) -> Option<&'a mut ToolCall> {
+    find_tool_matching_mut(parts, |tool| tool.id == id)
+}
+
+fn find_tool_matching_mut(
+    parts: &mut [TurnPart],
+    matches_tool: impl Fn(&ToolCall) -> bool,
+) -> Option<&mut ToolCall> {
+    let index = find_tool_index_rev(parts, matches_tool)?;
+    tool_at_mut(parts, index)
+}
+
+fn find_tool_matching_first_mut(
+    parts: &mut [TurnPart],
+    matches_tool: impl Fn(&ToolCall) -> bool,
+) -> Option<&mut ToolCall> {
+    let index = find_tool_index(parts, matches_tool)?;
+    tool_at_mut(parts, index)
+}
+
+fn find_tool_index(parts: &[TurnPart], matches_tool: impl Fn(&ToolCall) -> bool) -> Option<usize> {
+    parts.iter().position(|part| match part {
+        TurnPart::Tool(tool) => matches_tool(tool),
+        TurnPart::Text(_)
+        | TurnPart::Thinking(_)
+        | TurnPart::PlanReady(_)
+        | TurnPart::Bash(_)
+        | TurnPart::Compaction(_) => false,
+    })
+}
+
+fn find_tool_index_rev(
+    parts: &[TurnPart],
+    matches_tool: impl Fn(&ToolCall) -> bool,
+) -> Option<usize> {
+    parts.iter().rposition(|part| match part {
+        TurnPart::Tool(tool) => matches_tool(tool),
+        TurnPart::Text(_)
+        | TurnPart::Thinking(_)
+        | TurnPart::PlanReady(_)
+        | TurnPart::Bash(_)
+        | TurnPart::Compaction(_) => false,
+    })
+}
+
+fn tool_at_mut(parts: &mut [TurnPart], index: usize) -> Option<&mut ToolCall> {
+    match parts.get_mut(index) {
+        Some(TurnPart::Tool(tool)) => Some(tool),
+        Some(
+            TurnPart::Text(_)
+            | TurnPart::Thinking(_)
+            | TurnPart::PlanReady(_)
+            | TurnPart::Bash(_)
+            | TurnPart::Compaction(_),
+        )
+        | None => None,
+    }
+}
+
+fn push_text_message_turn(turns: &mut Vec<Turn>, role: TurnRole, message: &Message) {
+    let content = message.display_text();
+    if !content.is_empty() {
+        turns.push(Turn::text(role, content));
+    }
+}
+
+fn assistant_parts_from_message(message: &Message) -> Vec<TurnPart> {
+    let mut parts = Vec::new();
+    for block in message.content_blocks() {
+        match block {
+            ContentBlock::Text { text } => push_text_part(&mut parts, &text),
+            ContentBlock::Thinking { thinking, .. } => push_thinking_part(&mut parts, &thinking),
+            ContentBlock::ToolCall {
+                id,
+                name,
+                arguments,
+                ..
+            } => parts.push(TurnPart::Tool(ToolCall::running(
+                id,
+                name,
+                &arguments,
+                ToolPresentation::default(),
+            ))),
+            ContentBlock::Image { .. }
+            | ContentBlock::ModelContext { .. }
+            | ContentBlock::RedactedThinking { .. }
+            | ContentBlock::Document { .. }
+            | ContentBlock::Unknown { .. } => {}
+        }
+    }
+    parts
+}
+
+fn apply_tool_result_message(
+    message: &Message,
+    turns: &mut [Turn],
+    tool_locations: &HashMap<String, (usize, usize)>,
+) {
+    let Some(tool_result) = message.as_tool_result() else {
+        return;
+    };
+    let Some((turn_index, part_index)) = tool_locations.get(&tool_result.tool_call_id) else {
+        return;
+    };
+    let Some(part) = turns
+        .get_mut(*turn_index)
+        .and_then(|turn| turn.parts.get_mut(*part_index))
+    else {
+        return;
+    };
+
+    let preview = match part {
+        TurnPart::Tool(tool)
+            if tool.name == SUBMIT_PLAN
+                && tool_result.tool_name == SUBMIT_PLAN
+                && !tool_result.is_error =>
+        {
+            plan_ready_preview_from_details(&tool_result.details)
+        }
+        TurnPart::Tool(_) => None,
+        TurnPart::Text(_)
+        | TurnPart::Thinking(_)
+        | TurnPart::PlanReady(_)
+        | TurnPart::Bash(_)
+        | TurnPart::Compaction(_) => return,
+    };
+    if let Some(preview) = preview {
+        *part = TurnPart::PlanReady(preview);
+        return;
+    }
+
+    let TurnPart::Tool(tool) = part else {
+        return;
+    };
+
+    let status = if tool_result.is_error {
+        ToolStatus::Error
+    } else {
+        ToolStatus::Done
+    };
+    tool.finish(&ToolFinishedUpdate {
+        id: tool_result.tool_call_id.clone(),
+        name: tool.name.clone(),
+        output: message.display_text(),
+        status,
+        output_profile: ToolOutputProfile::from_details(&tool_result.details),
+        presentation: ToolPresentation::from_details(&tool_result.details).unwrap_or_default(),
+        duration_ms: duration_ms_from_details(&tool_result.details),
+    });
+}
+
+fn plan_ready_preview_from_details(details: &Value) -> Option<PlanReadyPreview> {
+    cersei::tools::submit_plan::proposal_from_details(details)
+        .map(|proposal| PlanReadyPreview::from_proposal(&proposal))
+}
+
+fn duration_ms_from_details(details: &Value) -> Option<u64> {
+    details.get("duration_ms").and_then(Value::as_u64)
+}
+
+fn duration_millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
+#[cfg(test)]
+mod tests;

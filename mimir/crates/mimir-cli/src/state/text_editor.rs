@@ -1,0 +1,353 @@
+use std::borrow::Cow;
+
+use ratatui::{
+    buffer::CellWidth,
+    style::{Color, Modifier, Style},
+};
+use ratatui_textarea::{CursorMove, DataCursor, Input, Key, TextArea, WrapMode};
+use textwrap::Options;
+
+const CURSOR_GOLD: Color = Color::Rgb(201, 162, 77);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TextEdit {
+    key: TextEditKey,
+    modifiers: TextEditModifiers,
+}
+
+impl TextEdit {
+    pub(crate) const fn new(key: TextEditKey, modifiers: TextEditModifiers) -> Self {
+        Self { key, modifiers }
+    }
+
+    pub(crate) const fn plain_char(character: char) -> Self {
+        Self::new(
+            TextEditKey::Char(character),
+            TextEditModifiers::new(false, false, false),
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn backspace() -> Self {
+        Self::new(
+            TextEditKey::Backspace,
+            TextEditModifiers::new(false, false, false),
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn delete() -> Self {
+        Self::new(
+            TextEditKey::Delete,
+            TextEditModifiers::new(false, false, false),
+        )
+    }
+
+    pub(crate) const fn is_backspace(self) -> bool {
+        matches!(self.key, TextEditKey::Backspace)
+    }
+
+    pub(crate) const fn is_tab(self) -> bool {
+        matches!(self.key, TextEditKey::Tab)
+    }
+
+    pub(crate) const fn is_plain_backspace(self) -> bool {
+        matches!(self.key, TextEditKey::Backspace) && !self.modifiers.ctrl && !self.modifiers.alt
+    }
+
+    pub(crate) const fn is_plain_delete(self) -> bool {
+        matches!(self.key, TextEditKey::Delete) && !self.modifiers.ctrl && !self.modifiers.alt
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TextEditKey {
+    Backspace,
+    Char(char),
+    Delete,
+    Down,
+    End,
+    Enter,
+    F(u8),
+    Home,
+    Left,
+    Null,
+    PageDown,
+    PageUp,
+    Right,
+    Tab,
+    Up,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TextEditModifiers {
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+}
+
+impl TextEditModifiers {
+    pub(crate) const fn new(ctrl: bool, alt: bool, shift: bool) -> Self {
+        Self { ctrl, alt, shift }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct TextEditor {
+    textarea: TextArea<'static>,
+}
+
+impl TextEditor {
+    pub fn new() -> Self {
+        Self::with_lines(vec![String::new()], None)
+    }
+
+    pub fn with_text(text: &str) -> Self {
+        Self::with_lines(lines_from_text(text), None)
+    }
+
+    pub fn masked(mask: char) -> Self {
+        Self::with_lines(vec![String::new()], Some(mask))
+    }
+
+    fn with_lines(lines: Vec<String>, mask: Option<char>) -> Self {
+        Self {
+            textarea: configured_textarea(lines, mask),
+        }
+    }
+
+    pub const fn textarea(&self) -> &TextArea<'static> {
+        &self.textarea
+    }
+
+    pub fn mask_char(&self) -> Option<char> {
+        self.textarea.mask_char()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.text().is_empty()
+    }
+
+    pub fn text(&self) -> String {
+        self.textarea.lines().join("\n")
+    }
+
+    pub fn line_count(&self) -> usize {
+        self.textarea.lines().len()
+    }
+
+    pub fn visual_line_count(&self, width: u16) -> usize {
+        let width = usize::from(width.max(1));
+        self.textarea
+            .lines()
+            .iter()
+            .map(|line| visual_line_count(line, width))
+            .sum()
+    }
+
+    pub fn clear(&mut self) {
+        let mask = self.textarea.mask_char();
+        self.textarea = configured_textarea(vec![String::new()], mask);
+    }
+
+    pub fn replace_text(&mut self, text: &str) {
+        self.set_text(text);
+    }
+
+    pub fn insert_str(&mut self, text: &str) {
+        self.textarea.insert_str(text);
+    }
+
+    pub fn insert_paste(&mut self, text: &str) {
+        self.textarea.insert_str(normalize_paste_newlines(text));
+    }
+
+    pub fn insert_newline(&mut self) {
+        self.textarea.insert_newline();
+    }
+
+    pub(crate) fn apply_edit(&mut self, edit: TextEdit) -> bool {
+        self.textarea.input(input_from_text_edit(edit))
+    }
+
+    pub(crate) fn cursor_byte_offset(&self) -> Option<usize> {
+        let DataCursor(row, col) = self.textarea.cursor();
+        byte_offset_for_cursor(self.textarea.lines(), row, col)
+    }
+
+    pub(crate) fn replace_range(&mut self, start: usize, end: usize, replacement: &str) -> bool {
+        let old_text = self.text();
+        let Some(replaced_text) = old_text.get(start..end) else {
+            return false;
+        };
+        let Some((row, col)) = cursor_for_byte_offset(self.textarea.lines(), start) else {
+            return false;
+        };
+        self.textarea.move_cursor(CursorMove::Jump(
+            u16::try_from(row).unwrap_or(u16::MAX),
+            u16::try_from(col).unwrap_or(u16::MAX),
+        ));
+        let delete_chars = replaced_text.chars().count();
+        self.textarea.delete_str(delete_chars);
+        self.textarea.insert_str(replacement);
+        true
+    }
+
+    pub(crate) fn move_cursor_to_byte_offset(&mut self, offset: usize) {
+        if let Some((row, col)) = cursor_for_byte_offset(self.textarea.lines(), offset) {
+            self.textarea.move_cursor(CursorMove::Jump(
+                u16::try_from(row).unwrap_or(u16::MAX),
+                u16::try_from(col).unwrap_or(u16::MAX),
+            ));
+        }
+    }
+
+    fn set_text(&mut self, text: &str) {
+        let mask = self.textarea.mask_char();
+        self.textarea = configured_textarea(lines_from_text(text), mask);
+    }
+}
+
+impl Default for TextEditor {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn configured_textarea(lines: Vec<String>, mask: Option<char>) -> TextArea<'static> {
+    let mut textarea = TextArea::new(lines);
+    textarea.set_wrap_mode(WrapMode::WordOrGlyph);
+    if let Some(mask) = mask {
+        textarea.set_mask_char(mask);
+    }
+    textarea.set_cursor_line_style(Style::default());
+    textarea.set_cursor_style(
+        Style::default()
+            .fg(Color::Black)
+            .bg(CURSOR_GOLD)
+            .add_modifier(Modifier::BOLD),
+    );
+    textarea
+}
+
+fn visual_line_count(line: &str, width: usize) -> usize {
+    if line.is_empty() || usize::from(line.cell_width()) <= width {
+        return 1;
+    }
+
+    textwrap::wrap(line, Options::new(width)).len().max(1)
+}
+
+fn lines_from_text(text: &str) -> Vec<String> {
+    if text.is_empty() {
+        vec![String::new()]
+    } else {
+        text.lines().map(ToString::to_string).collect()
+    }
+}
+
+pub(crate) fn normalize_paste_newlines(text: &str) -> Cow<'_, str> {
+    if text.contains('\r') {
+        Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+fn byte_offset_for_cursor(lines: &[String], row: usize, col: usize) -> Option<usize> {
+    let mut offset = 0usize;
+    for (line_index, line) in lines.iter().enumerate() {
+        if line_index == row {
+            return line_byte_for_char(line, col).map(|line_offset| offset + line_offset);
+        }
+        offset = offset.saturating_add(line.len()).saturating_add(1);
+    }
+    None
+}
+
+fn cursor_for_byte_offset(lines: &[String], offset: usize) -> Option<(usize, usize)> {
+    let mut remaining = offset;
+    for (row, line) in lines.iter().enumerate() {
+        if remaining <= line.len() {
+            return Some((row, line[..remaining].chars().count()));
+        }
+        remaining = remaining.checked_sub(line.len().saturating_add(1))?;
+    }
+    None
+}
+
+fn line_byte_for_char(line: &str, col: usize) -> Option<usize> {
+    if col == line.chars().count() {
+        return Some(line.len());
+    }
+    line.char_indices().nth(col).map(|(index, _)| index)
+}
+
+const fn input_from_text_edit(edit: TextEdit) -> Input {
+    Input {
+        key: key_from_text_edit_key(edit.key),
+        ctrl: edit.modifiers.ctrl,
+        alt: edit.modifiers.alt,
+        shift: edit.modifiers.shift,
+    }
+}
+
+const fn key_from_text_edit_key(key: TextEditKey) -> Key {
+    match key {
+        TextEditKey::Char(character) => Key::Char(character),
+        TextEditKey::Backspace => Key::Backspace,
+        TextEditKey::Enter => Key::Enter,
+        TextEditKey::Left => Key::Left,
+        TextEditKey::Right => Key::Right,
+        TextEditKey::Up => Key::Up,
+        TextEditKey::Down => Key::Down,
+        TextEditKey::Tab => Key::Tab,
+        TextEditKey::Delete => Key::Delete,
+        TextEditKey::Home => Key::Home,
+        TextEditKey::End => Key::End,
+        TextEditKey::PageUp => Key::PageUp,
+        TextEditKey::PageDown => Key::PageDown,
+        TextEditKey::F(number) => Key::F(number),
+        TextEditKey::Null => Key::Null,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paste_normalizes_carriage_returns() {
+        let mut editor = TextEditor::new();
+
+        editor.insert_paste("first\rsecond\r\nthird");
+
+        assert_eq!(editor.text(), "first\nsecond\nthird");
+    }
+
+    #[test]
+    fn edit_supports_utf8_input() {
+        let mut editor = TextEditor::new();
+
+        editor.apply_edit(TextEdit::plain_char('é'));
+
+        assert_eq!(editor.text(), "é");
+    }
+
+    #[test]
+    fn visual_line_count_tracks_wrapped_rows() {
+        let editor = TextEditor::with_text("hello world");
+
+        assert_eq!(editor.visual_line_count(80), 1);
+        assert_eq!(editor.visual_line_count(5), 2);
+    }
+
+    #[test]
+    fn replace_range_rejects_invalid_byte_boundaries() {
+        let mut editor = TextEditor::with_text("hé");
+
+        assert!(!editor.replace_range(1, 2, "x"));
+
+        assert_eq!(editor.text(), "hé");
+    }
+}

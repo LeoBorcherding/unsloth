@@ -46,7 +46,7 @@ impl App {
             return self.state.plan.has_document();
         };
 
-        match self.plan_store.load_artifact(&artifact) {
+        match crate::plan::PlanStore::load_artifact(&artifact) {
             Ok(Some(document)) => {
                 if self.state.plan.set_document(document) {
                     self.sync_runtime_plan_artifact();

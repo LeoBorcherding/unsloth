@@ -1,12 +1,11 @@
 use std::collections::HashMap;
 
-use crate::state::PromptEditor;
 use crate::state::choice_index;
-use crate::state::prompt::TextEdit;
+use crate::state::{TextEdit, TextEditor};
 
 #[derive(Debug, Clone)]
 pub struct ModelOverlay {
-    pub filter: PromptEditor,
+    pub filter: TextEditor,
     pub mode: ModelOverlayMode,
     pub selected: usize,
     pub choices: Vec<ModelChoice>,
@@ -40,7 +39,7 @@ impl ModelOverlay {
                 |index| index.saturating_add(1),
             );
         Self {
-            filter: PromptEditor::new(),
+            filter: TextEditor::new(),
             mode: ModelOverlayMode::Select,
             selected,
             choices,

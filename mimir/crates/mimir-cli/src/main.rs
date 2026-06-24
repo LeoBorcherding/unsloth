@@ -1,30 +1,22 @@
 #![warn(clippy::pedantic)]
-#![expect(
-    clippy::missing_errors_doc,
-    reason = "Mimir is a binary crate with app-internal public module seams"
-)]
-#![expect(
-    clippy::must_use_candidate,
-    reason = "Mimir's app-internal constructors and accessors are not public API contracts"
-)]
 
 use crate::app::App;
 use crate::app::events::EventHandler;
 use crate::ui::terminal::TerminalHost;
 
-pub mod agent;
-pub mod app;
-pub mod commands;
-pub mod config;
-pub mod file_reference;
-pub mod headless;
-pub mod llm;
-pub mod observability;
-pub mod plan;
-pub mod session;
-pub mod state;
-pub mod trust;
-pub mod ui;
+mod agent;
+mod app;
+mod commands;
+mod config;
+mod file_reference;
+mod headless;
+mod llm;
+mod observability;
+mod plan;
+mod session;
+mod state;
+mod trust;
+mod ui;
 
 #[tokio::main]
 async fn main() -> color_eyre::Result<()> {

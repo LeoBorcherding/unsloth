@@ -91,7 +91,7 @@ impl App {
         self.session_config
             .model
             .apply_configured_context_window(connection.configured_context_window_tokens());
-        let supports_thinking = connection.model_supports_thinking().unwrap_or(false);
+        let supports_thinking = connection.model_supports_thinking();
         let agent = self.build_agent_for_connection(&connection).await?;
         self.session.attach_agent(Arc::new(agent));
         self.sync_agent_mode();
@@ -116,6 +116,9 @@ impl App {
         if let Err(error) = save_result {
             self.state
                 .set_status(format!("Connected · save error: {error}"));
+        } else if self.trusted_project_overrides_default_model(provider_id, connection.model()) {
+            self.state
+                .set_status("Connected · project settings override saved default");
         } else {
             self.state
                 .set_status(format!("Connected · {}", connection.display_label()));

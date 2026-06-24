@@ -1,3 +1,5 @@
+use crate::state::TextEdit;
+
 use super::super::App;
 use super::super::events::AppEvent;
 use super::super::ui_action::UserRequestInputAction;
@@ -38,7 +40,7 @@ impl App {
         }
     }
 
-    fn edit_user_request_notes(&mut self, edit: crate::state::prompt::TextEdit) {
+    fn edit_user_request_notes(&mut self, edit: TextEdit) {
         self.show_user_request_notes();
         self.state.apply_prompt_edit(edit);
     }

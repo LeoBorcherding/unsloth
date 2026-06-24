@@ -86,8 +86,8 @@ impl Connection {
         ProviderRegistry::builtin().build_provider(&self.resolved)
     }
 
-    pub fn model_supports_thinking(&self) -> cersei::types::Result<bool> {
-        Ok(self.resolved.capabilities().thinking)
+    pub fn model_supports_thinking(&self) -> bool {
+        self.resolved.capabilities().thinking
     }
 }
 
@@ -224,10 +224,7 @@ pub fn configured_provider_rows<SCustom: BuildHasher, SAuth: BuildHasher>(
     rows
 }
 
-pub fn builtin_providers() -> Vec<ProviderSpec> {
-    ProviderRegistry::builtin().providers().to_vec()
-}
-
+#[cfg(test)]
 pub fn registry_model_ids(provider_id: &str) -> Result<Vec<String>, String> {
     let registry = ProviderRegistry::builtin();
     let provider = registry

@@ -7,17 +7,15 @@ use cersei::prelude::Message;
 use crate::file_reference::FileReferencePicker;
 
 use super::{
-    InputMode, InputSurface, PlanState, StatsState, ToolFinishedUpdate, ToolStartedUpdate,
-    TranscriptExpansion, TranscriptState, ViewState,
-    input_mode::InputModeState,
-    prompt::{PromptEditor, SubmittedPrompt, TextEdit},
-    status::StatusState,
+    InputMode, InputSurface, PlanState, PromptComposer, StatsState, SubmittedPrompt, TextEdit,
+    ToolFinishedUpdate, ToolStartedUpdate, TranscriptExpansion, TranscriptState, ViewState,
+    input_mode::InputModeState, status::StatusState,
 };
 
 #[derive(Debug)]
 pub struct AppState {
     pub transcript: TranscriptState,
-    pub prompt: PromptEditor,
+    pub prompt: PromptComposer,
     pub(crate) file_references: FileReferencePicker,
     input: InputModeState,
     pub plan: PlanState,
@@ -30,7 +28,7 @@ impl AppState {
     pub fn new() -> Self {
         Self {
             transcript: TranscriptState::default(),
-            prompt: PromptEditor::new(),
+            prompt: PromptComposer::new(),
             file_references: FileReferencePicker::default(),
             input: InputModeState::new(),
             plan: PlanState::new(),

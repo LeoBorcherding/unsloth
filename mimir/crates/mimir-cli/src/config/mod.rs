@@ -1,0 +1,336 @@
+use std::{
+    collections::HashMap,
+    io,
+    path::{Path, PathBuf},
+};
+
+use cersei::provider::registry::{ApiFormat, AuthRequirement, ProviderSpec};
+use serde_json::{Map, Value, json};
+
+use crate::{session::ModelSettings, trust::DefaultProjectTrust};
+
+#[cfg(test)]
+use self::json_io::read_optional_json_for_update;
+use self::json_io::{
+    object_field, read_json_object_for_update, read_optional_json, write_json, write_private_json,
+};
+use self::provider_models::apply_models_file;
+use self::settings::apply_settings_file;
+
+mod json_io;
+mod provider_models;
+mod settings;
+
+const AGENT_DIR_ENV: &str = "MIMIR_CODING_AGENT_DIR";
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct MimirSettings {
+    pub model: ModelSettings,
+    pub session_dir: Option<PathBuf>,
+    pub default_provider: Option<String>,
+    pub default_model: Option<String>,
+    pub hidden_models: HashMap<String, Vec<String>>,
+    pub custom_providers: HashMap<String, ProviderSpec>,
+    pub classifier: ClassifierSettings,
+    pub default_project_trust: DefaultProjectTrust,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClassifierSettings {
+    pub enabled: bool,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+}
+
+impl Default for ClassifierSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            provider: Some("openrouter".to_string()),
+            model: Some("openai/gpt-4.1-mini".to_string()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigStore {
+    agent_dir: PathBuf,
+}
+
+impl ConfigStore {
+    pub fn from_env() -> Self {
+        Self::from_agent_dir(default_agent_dir())
+    }
+
+    pub fn from_agent_dir(agent_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            agent_dir: agent_dir.into(),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn for_test() -> Self {
+        Self::from_agent_dir(std::env::temp_dir().join(format!(
+            "mimir-agent-test-{}-{}",
+            std::process::id(),
+            cersei::memory::new_session_id()
+        )))
+    }
+
+    pub fn agent_dir(&self) -> &Path {
+        &self.agent_dir
+    }
+
+    pub fn settings_path(&self) -> PathBuf {
+        self.agent_dir.join("settings.json")
+    }
+
+    pub fn auth_path(&self) -> PathBuf {
+        self.agent_dir.join("auth.json")
+    }
+
+    pub fn models_path(&self) -> PathBuf {
+        self.agent_dir.join("models.json")
+    }
+
+    pub fn load_settings_with_project(
+        &self,
+        cwd: &Path,
+        include_project: bool,
+    ) -> (MimirSettings, Vec<String>) {
+        let mut settings = MimirSettings::default();
+        let mut warnings = Vec::new();
+
+        apply_settings_file(&self.settings_path(), &mut settings, &mut warnings);
+        if include_project {
+            Self::apply_project_settings(cwd, &mut settings, &mut warnings);
+        }
+        apply_models_file(&self.models_path(), &mut settings, &mut warnings);
+
+        (settings, warnings)
+    }
+
+    pub(crate) fn load_global_settings(&self) -> (MimirSettings, Vec<String>) {
+        self.load_settings_with_project(Path::new("."), false)
+    }
+
+    pub(crate) fn apply_project_settings(
+        cwd: &Path,
+        settings: &mut MimirSettings,
+        warnings: &mut Vec<String>,
+    ) {
+        apply_settings_file(&project_settings_path(cwd), settings, warnings);
+    }
+
+    #[cfg(test)]
+    pub fn save_global_model_settings(&self, model: &ModelSettings) -> io::Result<()> {
+        self.update_global_settings(|root| {
+            let model_json = object_field(root, "model");
+            let context_window_tokens = if model.context_window_tokens_manual {
+                model.context_window_tokens.map_or(Value::Null, Value::from)
+            } else {
+                Value::Null
+            };
+            model_json.insert("contextWindowTokens".to_string(), context_window_tokens);
+            model_json.insert(
+                "thinkingEffort".to_string(),
+                Value::String(model.thinking_effort.as_str().to_string()),
+            );
+        })
+    }
+
+    pub fn save_global_default_model(&self, provider_id: &str, model: &str) -> io::Result<()> {
+        self.update_global_settings(|root| {
+            root.insert(
+                "defaultProvider".to_string(),
+                Value::String(provider_id.to_string()),
+            );
+            root.insert("defaultModel".to_string(), Value::String(model.to_string()));
+        })
+    }
+
+    #[cfg(test)]
+    pub fn clear_global_default_model(&self) -> io::Result<()> {
+        self.update_global_settings(|root| {
+            root.remove("defaultProvider");
+            root.remove("defaultModel");
+        })
+    }
+
+    pub fn toggle_hidden_model(&self, provider_id: &str, model: &str) -> io::Result<bool> {
+        let path = self.settings_path();
+        let mut root = read_json_object_for_update(&path)?;
+        let hidden_models = object_field(&mut root, "hiddenModels");
+        let mut models = hidden_models
+            .get(provider_id)
+            .and_then(Value::as_array)
+            .map_or_else(Vec::new, |models| {
+                models
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
+            });
+
+        let hidden = if models.iter().any(|hidden_model| hidden_model == model) {
+            models.retain(|hidden_model| hidden_model != model);
+            false
+        } else {
+            models.push(model.to_string());
+            models.sort();
+            models.dedup();
+            true
+        };
+
+        if models.is_empty() {
+            hidden_models.remove(provider_id);
+        } else {
+            hidden_models.insert(
+                provider_id.to_string(),
+                Value::Array(models.into_iter().map(Value::String).collect()),
+            );
+        }
+        write_json(&path, &Value::Object(root))?;
+        Ok(hidden)
+    }
+
+    pub fn load_auth(&self) -> (HashMap<String, String>, Vec<String>) {
+        let path = self.auth_path();
+        let mut warnings = Vec::new();
+        let Some(value) = read_optional_json(&path, &mut warnings) else {
+            return (HashMap::new(), warnings);
+        };
+
+        let Some(providers) = value.as_object() else {
+            return (
+                HashMap::new(),
+                vec![format!("{} is not a JSON object", path.display())],
+            );
+        };
+
+        let mut keys = HashMap::new();
+        for (provider, auth) in providers {
+            let Some(auth) = auth.as_object() else {
+                warnings.push(format!(
+                    "{} auth entry for {provider} is not a JSON object",
+                    path.display()
+                ));
+                continue;
+            };
+            let Some(kind) = auth.get("type").and_then(Value::as_str) else {
+                warnings.push(format!(
+                    "{} auth entry for {provider} is missing string field type",
+                    path.display()
+                ));
+                continue;
+            };
+            if kind != "api_key" {
+                warnings.push(format!(
+                    "{} auth entry for {provider} has unsupported type {kind}",
+                    path.display()
+                ));
+                continue;
+            }
+            let Some(key) = auth
+                .get("key")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|key| !key.is_empty())
+            else {
+                warnings.push(format!(
+                    "{} auth entry for {provider} is missing non-empty string field key",
+                    path.display()
+                ));
+                continue;
+            };
+            keys.insert(provider.clone(), key.to_string());
+        }
+
+        (keys, warnings)
+    }
+
+    pub fn save_provider_api_key(&self, provider_id: &str, api_key: &str) -> io::Result<()> {
+        let path = self.auth_path();
+        let mut root = read_json_object_for_update(&path)?;
+
+        root.insert(
+            provider_id.to_string(),
+            json!({
+                "type": "api_key",
+                "key": api_key,
+            }),
+        );
+        write_private_json(&path, &Value::Object(root))
+    }
+
+    #[cfg(test)]
+    pub fn remove_provider_api_key(&self, provider_id: &str) -> io::Result<()> {
+        let path = self.auth_path();
+        let Some(Value::Object(mut root)) = read_optional_json_for_update(&path)? else {
+            return Ok(());
+        };
+        root.remove(provider_id);
+        write_private_json(&path, &Value::Object(root))
+    }
+
+    pub fn save_custom_provider(
+        &self,
+        provider_id: &str,
+        name: &str,
+        base_url: &str,
+        auth: AuthRequirement,
+        models: &[String],
+    ) -> io::Result<()> {
+        let path = self.models_path();
+        let mut root = read_json_object_for_update(&path)?;
+        let providers = object_field(&mut root, "providers");
+        let provider = object_field(providers, provider_id);
+        provider.insert("name".to_string(), Value::String(name.to_string()));
+        provider.insert("baseUrl".to_string(), Value::String(base_url.to_string()));
+        provider.insert(
+            "api".to_string(),
+            Value::String(ApiFormat::OpenAiChatCompletions.as_str().to_string()),
+        );
+        provider.insert("auth".to_string(), Value::String(auth.as_str().to_string()));
+        provider.insert(
+            "models".to_string(),
+            Value::Array(
+                models
+                    .iter()
+                    .map(|model| json!({ "id": model }))
+                    .collect::<Vec<_>>(),
+            ),
+        );
+        provider.remove("apiKey");
+        write_json(&path, &Value::Object(root))
+    }
+
+    fn update_global_settings(
+        &self,
+        update: impl FnOnce(&mut Map<String, Value>),
+    ) -> io::Result<()> {
+        let path = self.settings_path();
+        let mut root = read_json_object_for_update(&path)?;
+        update(&mut root);
+        write_json(&path, &Value::Object(root))
+    }
+}
+
+fn project_settings_path(cwd: &Path) -> PathBuf {
+    cwd.join(".mimir").join("settings.json")
+}
+
+fn default_agent_dir() -> PathBuf {
+    std::env::var_os(AGENT_DIR_ENV)
+        .map_or_else(|| home_dir().join(".mimir").join("agent"), PathBuf::from)
+}
+
+fn home_dir() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+#[cfg(test)]
+mod tests;

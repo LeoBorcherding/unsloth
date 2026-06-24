@@ -1,10 +1,10 @@
 use crate::session::SessionListItem;
-use crate::state::PromptEditor;
+use crate::state::TextEditor;
 use crate::state::choice_index;
 
 #[derive(Debug, Clone)]
 pub struct SessionsOverlay {
-    pub filter: PromptEditor,
+    pub filter: TextEditor,
     pub sessions: Vec<SessionListItem>,
     pub selected: usize,
     pub error: Option<String>,
@@ -13,7 +13,7 @@ pub struct SessionsOverlay {
 impl SessionsOverlay {
     pub fn new(sessions: Vec<SessionListItem>) -> Self {
         Self {
-            filter: PromptEditor::new(),
+            filter: TextEditor::new(),
             sessions,
             selected: 0,
             error: None,

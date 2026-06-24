@@ -1,4 +1,4 @@
-use crate::state::{PromptEditor, choice_index};
+use crate::state::{TextEditor, clamp_choice_index, next_choice_index, previous_choice_index};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandId {
@@ -46,20 +46,20 @@ const COMMANDS: &[CommandItem] = &[
 
 #[derive(Debug, Clone)]
 pub struct CommandPalette {
-    pub filter: PromptEditor,
+    pub filter: TextEditor,
     pub selected: usize,
 }
 
 impl CommandPalette {
     pub fn new() -> Self {
         Self {
-            filter: PromptEditor::new(),
+            filter: TextEditor::new(),
             selected: 0,
         }
     }
 
     pub fn inline() -> Self {
-        let mut filter = PromptEditor::new();
+        let mut filter = TextEditor::new();
         filter.insert_str("/");
         Self {
             filter,
@@ -89,17 +89,17 @@ impl CommandPalette {
 
     pub fn select_previous(&mut self) {
         let len = self.filtered_commands().len();
-        self.selected = choice_index::previous(self.selected, len);
+        self.selected = previous_choice_index(self.selected, len);
     }
 
     pub fn select_next(&mut self) {
         let len = self.filtered_commands().len();
-        self.selected = choice_index::next(self.selected, len);
+        self.selected = next_choice_index(self.selected, len);
     }
 
     pub fn clamp_selection(&mut self) {
         let len = self.filtered_commands().len();
-        self.selected = choice_index::clamp(self.selected, len);
+        self.selected = clamp_choice_index(self.selected, len);
     }
 }
 

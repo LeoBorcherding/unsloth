@@ -121,6 +121,9 @@ impl App {
         if let Err(error) = save_result {
             self.state
                 .set_status(format!("Connected · save error: {error}"));
+        } else if self.trusted_project_overrides_default_model(&choice.provider_id, &choice.model) {
+            self.state
+                .set_status("Connected · project settings override saved default");
         } else {
             self.state
                 .set_status(format!("Connected · {}", connection.display_label()));
@@ -207,16 +210,27 @@ impl App {
             .toggle_hidden_model(&choice.provider_id, &choice.model)
         {
             Ok(hidden) => {
-                if let Overlay::Model(model) = &mut self.state.view.overlay {
-                    model.set_hidden(choice, hidden);
-                }
                 let (settings, warnings) = self.config_store.load_settings_with_project(
                     &self.session_config.cwd,
                     self.session_config.project_trusted,
                 );
                 self.session_config.hidden_models = settings.hidden_models;
+                let effective_hidden = self
+                    .session_config
+                    .hidden_models
+                    .get(&choice.provider_id)
+                    .is_some_and(|models| models.iter().any(|model| model == &choice.model));
+                if let Overlay::Model(model) = &mut self.state.view.overlay {
+                    model
+                        .hidden_models
+                        .clone_from(&self.session_config.hidden_models);
+                    model.clamp_selection();
+                }
                 if let Some(warning) = warnings.into_iter().next() {
                     self.state.set_status(format!("Config warning: {warning}"));
+                } else if effective_hidden != hidden {
+                    self.state
+                        .set_status("Project settings override model visibility");
                 } else if hidden {
                     self.state.set_status("Model hidden");
                 } else {

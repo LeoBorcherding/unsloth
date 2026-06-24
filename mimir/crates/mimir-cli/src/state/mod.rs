@@ -1,36 +1,44 @@
 mod app_state;
-pub(crate) mod choice_index;
+mod choice_index;
 mod conversation;
 mod input_mode;
 mod overlay_input;
 mod plan;
 mod stats_state;
 mod status;
+mod text_editor;
 mod transcript_state;
 mod view_state;
 
-pub mod overlay;
-pub mod prompt;
-pub(crate) mod scroll;
-pub(crate) mod selection;
+mod overlay;
+mod prompt;
+mod scroll;
+mod selection;
 
 pub use app_state::AppState;
+pub(crate) use choice_index::{
+    clamp as clamp_choice_index, next as next_choice_index, previous as previous_choice_index,
+};
 pub use conversation::{
-    ActiveRequest, BashTranscript, PlanReadyPreview, ToolCall, ToolStatus, Turn, TurnPart, TurnRole,
+    BashTranscript, PlanReadyPreview, ToolCall, ToolStatus, Turn, TurnPart, TurnRole,
 };
 pub(crate) use conversation::{ToolFinishedUpdate, ToolStartedUpdate};
 pub use input_mode::InputMode;
 pub use overlay::{
     LoginField, LoginOverlay, LoginStage, ModelChoice, ModelOverlay, ModelOverlayAction,
-    ModelOverlayMode, Overlay, ProviderStatus, SessionsOverlay,
+    ModelOverlayMode, Overlay, SessionsOverlay,
 };
 pub(crate) use overlay_input::{OverlayEffect, OverlayInputAction};
 pub use plan::{PlanAction, PlanActionChooser, PlanControlFocus, PlanProtocolState, PlanState};
-pub use prompt::PromptEditor;
+#[cfg(test)]
+pub(crate) use prompt::LARGE_PASTE_CHAR_THRESHOLD;
+pub use prompt::PromptComposer;
 pub(crate) use prompt::{ReferenceToken, SubmittedPrompt};
 pub(crate) use selection::{SelectionPoint, SelectionSnapshot, TextSelection};
 pub use stats_state::StatsState;
 pub use status::StatusState;
-pub use transcript_state::{TranscriptExpansion, TranscriptState};
+pub use text_editor::TextEditor;
+pub(crate) use text_editor::{TextEdit, TextEditKey, TextEditModifiers, normalize_paste_newlines};
+pub use transcript_state::{ActiveRequest, TranscriptExpansion, TranscriptState};
 pub(crate) use view_state::InputSurface;
 pub use view_state::ViewState;

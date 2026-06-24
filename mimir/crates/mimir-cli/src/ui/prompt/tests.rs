@@ -1,0 +1,536 @@
+use ratatui::{buffer::Buffer, layout::Rect, style::Modifier};
+
+use crate::{
+    app::App,
+    commands::CommandPalette,
+    state::{InputMode, Overlay, ToolStartedUpdate},
+};
+
+use super::*;
+
+fn row_text(buffer: &Buffer, area: Rect, row: u16) -> String {
+    (area.x..area.right())
+        .map(|column| buffer[(column, row)].symbol())
+        .collect::<String>()
+}
+
+fn row_is_blank(buffer: &Buffer, area: Rect, row: u16) -> bool {
+    (area.x..area.right()).all(|column| buffer[(column, row)].symbol() == " ")
+}
+
+fn char_index(value: &str, needle: &str) -> Option<usize> {
+    value
+        .find(needle)
+        .map(|byte_index| value[..byte_index].chars().count())
+}
+
+fn cell_x_for_text(buffer: &Buffer, area: Rect, row: u16, needle: &str) -> u16 {
+    let index = char_index(&row_text(buffer, area, row), needle)
+        .unwrap_or_else(|| panic!("expected row {row} to contain {needle:?}"));
+    area.x
+        .saturating_add(u16::try_from(index).expect("test row index should fit u16"))
+}
+
+fn assert_bold_key_cell(
+    buffer: &Buffer,
+    area: Rect,
+    row: u16,
+    needle: &str,
+    color: ratatui::style::Color,
+) {
+    let x = cell_x_for_text(buffer, area, row, needle);
+    assert_eq!(buffer[(x, row)].fg, color);
+    assert!(buffer[(x, row)].modifier.contains(Modifier::BOLD));
+}
+
+fn prompt_background_fills(buffer: &Buffer) -> bool {
+    buffer
+        .content
+        .iter()
+        .all(|cell| cell.bg == super::super::theme::PROMPT_BG)
+}
+
+fn prompt_or_cursor_background_fills(buffer: &Buffer) -> bool {
+    buffer.content.iter().all(|cell| {
+        cell.bg == super::super::theme::PROMPT_BG || cell.bg == super::super::theme::ACCENT
+    })
+}
+
+#[tokio::test]
+async fn prompt_area_uses_prompt_background() {
+    let app = App::new();
+    let area = Rect::new(0, 0, 40, 3);
+    let mut buffer = Buffer::empty(area);
+
+    render_prompt_area(&app, area, &mut buffer);
+
+    assert!(buffer.content.iter().all(|cell| {
+        cell.bg == super::super::theme::PROMPT_BG || cell.bg == super::super::theme::ACCENT
+    }));
+}
+
+#[tokio::test]
+async fn prompt_area_height_tracks_visible_prompt_rows() {
+    let mut app = App::new();
+    let width = prompt_area_width(80, false);
+
+    assert_eq!(prompt_area_height(&app, width), PROMPT_HEIGHT);
+
+    app.state.prompt.replace_text("one\ntwo\nthree");
+    assert_eq!(prompt_area_height(&app, width), 5);
+
+    app.state.prompt.replace_text("one");
+    assert_eq!(prompt_area_height(&app, width), PROMPT_HEIGHT);
+}
+
+#[tokio::test]
+async fn prompt_area_height_uses_wrapped_rows_and_caps_height() {
+    let mut app = App::new();
+    let narrow_width = prompt_area_width(12, false);
+
+    app.state.prompt.replace_text("hello world");
+    assert_eq!(prompt_area_height(&app, narrow_width), 4);
+
+    app.state.prompt.replace_text(
+        &std::iter::repeat_n("line", 20)
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
+    assert_eq!(prompt_area_height(&app, narrow_width), PROMPT_MAX_HEIGHT);
+}
+
+#[tokio::test]
+async fn prompt_marker_has_left_padding() {
+    let app = App::new();
+    let area = Rect::new(0, 0, 40, 3);
+    let mut buffer = Buffer::empty(area);
+
+    render_prompt_area(&app, area, &mut buffer);
+
+    assert_eq!(buffer[(0, 1)].symbol(), PROMPT_BORDER_SYMBOL);
+    assert_eq!(buffer[(0, 1)].fg, super::super::theme::MUTED_TEXT);
+    assert_eq!(buffer[(0, 1)].bg, super::super::theme::PROMPT_BG);
+    assert_eq!(buffer[(1, 1)].symbol(), " ");
+    assert_eq!(buffer[(2, 1)].symbol(), ">");
+    assert_eq!(buffer[(4, 1)].bg, super::super::theme::ACCENT);
+}
+
+#[tokio::test]
+async fn bash_prompt_marker_uses_orange() {
+    let mut app = App::new();
+    app.state.set_input_mode(InputMode::Bash);
+    let area = Rect::new(0, 0, 40, 3);
+    let mut buffer = Buffer::empty(area);
+
+    render_prompt_area(&app, area, &mut buffer);
+
+    assert_eq!(buffer[(2, 1)].symbol(), "B");
+    assert_eq!(buffer[(2, 1)].fg, super::super::theme::ORANGE);
+}
+
+#[tokio::test]
+async fn prompt_border_uses_mode_color() {
+    let area = Rect::new(0, 0, 40, 3);
+
+    let mut plan_app = App::new();
+    plan_app.state.set_input_mode(InputMode::Plan);
+    let mut plan_buffer = Buffer::empty(area);
+    render_prompt_area(&plan_app, area, &mut plan_buffer);
+
+    assert_eq!(plan_buffer[(0, 1)].symbol(), PROMPT_BORDER_SYMBOL);
+    assert_eq!(plan_buffer[(0, 1)].fg, super::super::theme::ACCENT);
+    assert_eq!(plan_buffer[(0, 1)].bg, super::super::theme::PROMPT_BG);
+
+    let mut bash_app = App::new();
+    bash_app.state.set_input_mode(InputMode::Bash);
+    let mut bash_buffer = Buffer::empty(area);
+    render_prompt_area(&bash_app, area, &mut bash_buffer);
+
+    assert_eq!(bash_buffer[(0, 1)].symbol(), PROMPT_BORDER_SYMBOL);
+    assert_eq!(bash_buffer[(0, 1)].fg, super::super::theme::ORANGE);
+    assert_eq!(bash_buffer[(0, 1)].bg, super::super::theme::PROMPT_BG);
+}
+
+#[tokio::test]
+async fn plan_prompt_marker_stays_on_first_text_row() {
+    let mut app = App::new();
+    app.state.set_input_mode(InputMode::Plan);
+    app.state
+        .prompt
+        .replace_text("make a plan\nchanges are fine");
+    let area = Rect::new(0, 0, 60, 4);
+    let mut buffer = Buffer::empty(area);
+
+    render_prompt_area(&app, area, &mut buffer);
+
+    let first_row = row_text(&buffer, area, 1);
+    let next_row = row_text(&buffer, area, 2);
+    assert!(first_row.contains("Plan > make a plan"));
+    assert_eq!(char_index(&next_row, "changes"), Some(2));
+}
+
+#[tokio::test]
+async fn bash_prompt_wrapped_rows_do_not_keep_marker_gutter() {
+    let mut app = App::new();
+    app.state.set_input_mode(InputMode::Bash);
+    app.state.prompt.replace_text("one two three four five six");
+    let area = Rect::new(0, 0, 17, 5);
+    let mut buffer = Buffer::empty(area);
+
+    render_prompt_area(&app, area, &mut buffer);
+
+    let first_row = row_text(&buffer, area, 1);
+    let next_row = row_text(&buffer, area, 2);
+    assert!(first_row.contains("Bash ! one"));
+    assert_eq!(char_index(&next_row, "two"), Some(2));
+}
+
+#[tokio::test]
+async fn inline_command_menu_filter_renders_in_prompt_area() {
+    let mut app = App::new();
+    app.state.insert_str("draft");
+    app.state.view.overlay = Overlay::CommandMenu(Box::new(CommandPalette::inline()));
+    let area = Rect::new(0, 0, 40, 3);
+    let mut buffer = Buffer::empty(area);
+
+    render_prompt_area(&app, area, &mut buffer);
+
+    let text = buffer
+        .content
+        .iter()
+        .map(ratatui::buffer::Cell::symbol)
+        .collect::<String>();
+    assert!(text.contains('/'));
+    assert!(!text.contains("draft"));
+}
+
+#[tokio::test]
+async fn transcript_controls_replace_prompt_area() {
+    let mut app = App::new();
+    app.state.insert_str("draft");
+    app.state.open_latest_assistant_transcript();
+    let area = Rect::new(0, 0, 80, 3);
+    let mut buffer = Buffer::empty(area);
+
+    render_prompt_area(&app, area, &mut buffer);
+
+    let text = buffer
+        .content
+        .iter()
+        .map(ratatui::buffer::Cell::symbol)
+        .collect::<String>();
+    assert!(text.contains("Esc to exit"));
+    assert!(text.contains("Ctrl+N to show more"));
+    assert!(!text.contains("draft"));
+    assert!(
+        buffer
+            .content
+            .iter()
+            .all(|cell| cell.bg == super::super::theme::APP_BG)
+    );
+}
+
+#[tokio::test]
+async fn plan_review_actions_render_above_prompt_editor() {
+    let mut app = App::new();
+    app.state.set_input_mode(crate::state::InputMode::Plan);
+    app.state.plan.start_session("session-a");
+    app.state
+        .plan
+        .review_submitted_plan(crate::plan::PlanDocument::new(
+            "session-a".to_string(),
+            "plan".to_string(),
+            "plan.md".into(),
+            None,
+            "# Plan\nDo it".to_string(),
+        ));
+    let area = Rect::new(0, 0, 100, 10);
+    let mut buffer = Buffer::empty(area);
+
+    render_prompt_area(&app, area, &mut buffer);
+
+    assert!(row_is_blank(&buffer, area, 0));
+    assert_eq!(
+        row_text(&buffer, area, 1).trim_start().trim_end(),
+        "Plan is ready"
+    );
+    assert!(row_is_blank(&buffer, area, 2));
+    let implement_row = row_text(&buffer, area, 3);
+    let save_row = row_text(&buffer, area, 4);
+    let view_row = row_text(&buffer, area, 5);
+    assert!(implement_row.starts_with("→ 1. Confirm and implement"));
+    assert!(implement_row.contains("Switch to Default and start coding."));
+    assert!(save_row.starts_with("  2. Save the plan and stop"));
+    assert!(save_row.contains("Save without starting implementation."));
+    assert!(view_row.starts_with("  3. View entire plan Ctrl+P"));
+    assert!(view_row.contains("Show every plan section."));
+    assert!(row_is_blank(&buffer, area, 6));
+    assert!(row_text(&buffer, area, 8).contains("Plan >"));
+    assert!(row_text(&buffer, area, 8).contains("What are we planning?"));
+    assert!(
+        buffer
+            .content
+            .iter()
+            .all(|cell| cell.bg != super::super::theme::ACCENT)
+    );
+    assert!(prompt_or_cursor_background_fills(&buffer));
+}
+
+#[tokio::test]
+async fn plan_view_control_renders_above_prompt_editor() {
+    let mut app = App::new();
+    app.state.plan.start_session("session-a");
+    app.state.plan.set_document(crate::plan::PlanDocument::new(
+        "session-a".to_string(),
+        "plan".to_string(),
+        "plan.md".into(),
+        None,
+        "# Plan\nDo it".to_string(),
+    ));
+    app.state.plan.open_view();
+    let area = Rect::new(0, 0, 100, 8);
+    let mut buffer = Buffer::empty(area);
+
+    render_prompt_area(&app, area, &mut buffer);
+
+    assert!(row_is_blank(&buffer, area, 0));
+    assert_eq!(row_text(&buffer, area, 1).trim(), "Plan view");
+    assert!(row_is_blank(&buffer, area, 2));
+    let back_row = row_text(&buffer, area, 3);
+    assert!(back_row.starts_with("→ 1. Back to the chat Ctrl+P"));
+    assert!(back_row.contains("Return to chat."));
+    assert!(row_is_blank(&buffer, area, 4));
+    assert!(row_text(&buffer, area, 6).contains('>'));
+    assert!(row_text(&buffer, area, 6).contains("Type a prompt and press Enter"));
+}
+
+#[tokio::test]
+async fn ask_user_choices_render_in_prompt_action_chooser() {
+    let mut app = App::new();
+    app.state.begin_stream();
+    app.state.start_tool(ToolStartedUpdate::from_arguments(
+            "ask-1",
+            "ask_user",
+            &serde_json::json!({
+                "questions": [{
+                    "id": "target_file",
+                    "prompt": "Which file should I edit?",
+                    "options": [
+                        {"label": "Current file", "description": "Use the file already under discussion."},
+                        {"label": "Nearest match", "description": "Use the closest codebase match."}
+                    ]
+                }]
+            }),
+            cersei::tools::ToolPresentation::new(cersei::tools::ToolDisplayKind::UserRequest),
+        ));
+    let area = Rect::new(0, 0, 100, 9);
+    let mut buffer = Buffer::empty(area);
+
+    render_prompt_area(&app, area, &mut buffer);
+
+    assert!(row_is_blank(&buffer, area, 0));
+    assert_eq!(
+        row_text(&buffer, area, 1).trim_start().trim_end(),
+        "Question 1/1 (1 unanswered)"
+    );
+    assert_eq!(
+        row_text(&buffer, area, 2).trim_start().trim_end(),
+        "Which file should I edit?"
+    );
+    assert!(row_is_blank(&buffer, area, 3));
+    let current_file_row = row_text(&buffer, area, 4);
+    let nearest_match_row = row_text(&buffer, area, 5);
+    let none_row = row_text(&buffer, area, 6);
+    let footer_row = row_text(&buffer, area, 8);
+    assert_eq!(
+        char_index(&row_text(&buffer, area, 1), "Question"),
+        char_index(&current_file_row, "1.")
+    );
+    assert_eq!(
+        char_index(&row_text(&buffer, area, 2), "Which"),
+        char_index(&current_file_row, "1.")
+    );
+    assert_eq!(
+        char_index(&footer_row, "tab"),
+        char_index(&current_file_row, "1.")
+    );
+    assert!(current_file_row.starts_with("  → 1. Current file (Recommended)"));
+    assert!(current_file_row.contains("Use the file already under discussion."));
+    assert!(nearest_match_row.starts_with("    2. Nearest match"));
+    assert!(nearest_match_row.contains("Use the closest codebase match."));
+    assert!(none_row.starts_with("    3. None of the above"));
+    assert!(none_row.contains("Optionally, add details in notes (tab)."));
+    assert!(footer_row.contains("tab to add notes"));
+    assert!(footer_row.contains("enter to submit answer"));
+    assert!(footer_row.contains("esc to interrupt"));
+    assert_bold_key_cell(&buffer, area, 8, "tab", super::super::theme::ACCENT);
+    assert_bold_key_cell(&buffer, area, 8, "enter", super::super::theme::ACCENT);
+    assert_bold_key_cell(&buffer, area, 8, "esc", super::super::theme::ACCENT);
+    assert!(prompt_background_fills(&buffer));
+}
+
+#[tokio::test]
+async fn ask_user_freeform_question_renders_as_prompt_placeholder() {
+    let mut app = App::new();
+    app.state.begin_stream();
+    app.state.start_tool(ToolStartedUpdate::from_arguments(
+        "ask-1",
+        "ask_user",
+        &serde_json::json!({
+            "questions": [{
+                "id": "details",
+                "prompt": "What exact behavior should I preserve?"
+            }]
+        }),
+        cersei::tools::ToolPresentation::new(cersei::tools::ToolDisplayKind::UserRequest),
+    ));
+    let area = Rect::new(0, 0, 100, 10);
+    let mut buffer = Buffer::empty(area);
+
+    render_prompt_area(&app, area, &mut buffer);
+
+    assert_eq!(
+        row_text(&buffer, area, 1).trim_start().trim_end(),
+        "Question 1/1 (1 unanswered)"
+    );
+    assert_eq!(
+        row_text(&buffer, area, 2).trim_start().trim_end(),
+        "What exact behavior should I preserve?"
+    );
+    let prompt_row = row_text(&buffer, area, 4);
+    assert!(prompt_row.contains('>'));
+    assert!(prompt_row.contains("Type your answer (optional)"));
+    assert!(row_text(&buffer, area, 9).contains("enter to submit answer"));
+    assert!(prompt_or_cursor_background_fills(&buffer));
+}
+
+#[tokio::test]
+async fn ask_user_multi_question_renders_current_question_and_navigation() {
+    let mut app = App::new();
+    app.state.begin_stream();
+    app.state.start_tool(ToolStartedUpdate::from_arguments(
+            "ask-1",
+            "ask_user",
+            &serde_json::json!({
+                "questions": [
+                    {
+                        "id": "provider",
+                        "prompt": "Which provider are you testing right now?",
+                        "options": [
+                            {"label": "Both", "description": "Covers the full PR surface across RunPod and Modal."},
+                            {"label": "RunPod", "description": "Focuses on pod launch and Studio UI."},
+                            {"label": "Modal", "description": "Focuses on sandbox launch and model loading."}
+                        ]
+                    },
+                    {
+                        "id": "details",
+                        "prompt": "What should I preserve?"
+                    }
+                ]
+            }),
+            cersei::tools::ToolPresentation::new(cersei::tools::ToolDisplayKind::UserRequest),
+        ));
+    let area = Rect::new(0, 0, 120, 10);
+    let mut buffer = Buffer::empty(area);
+
+    render_prompt_area(&app, area, &mut buffer);
+
+    assert_eq!(
+        row_text(&buffer, area, 1).trim_start().trim_end(),
+        "Question 1/2 (2 unanswered)"
+    );
+    assert_eq!(
+        row_text(&buffer, area, 2).trim_start().trim_end(),
+        "Which provider are you testing right now?"
+    );
+    assert!(row_text(&buffer, area, 4).starts_with("  → 1. Both (Recommended)"));
+    assert!(row_text(&buffer, area, 7).starts_with("    4. None of the above"));
+    let footer = row_text(&buffer, area, 9);
+    assert!(footer.contains("tab to add notes"));
+    assert!(footer.contains("←/→ to navigate questions"));
+}
+
+#[tokio::test]
+async fn ask_user_all_answered_renders_submit_all_state() {
+    let mut app = App::new();
+    app.state.begin_stream();
+    app.state.start_tool(ToolStartedUpdate::from_arguments(
+            "ask-1",
+            "ask_user",
+            &serde_json::json!({
+                "questions": [
+                    {
+                        "id": "provider",
+                        "prompt": "Which provider are you testing right now?",
+                        "options": [
+                            {"label": "Both", "description": "Covers the full PR surface across RunPod and Modal."},
+                            {"label": "RunPod", "description": "Focuses on pod launch and Studio UI."}
+                        ]
+                    },
+                    {
+                        "id": "details",
+                        "prompt": "What should I preserve?"
+                    }
+                ]
+            }),
+            cersei::tools::ToolPresentation::new(cersei::tools::ToolDisplayKind::UserRequest),
+        ));
+    app.state.transcript.commit_current_user_request_answer();
+    app.state.transcript.move_to_next_user_request_question();
+    app.state
+        .transcript
+        .set_current_user_request_freeform_answer("preserve flags".to_string());
+    app.state.transcript.commit_current_user_request_answer();
+    let area = Rect::new(0, 0, 120, 10);
+    let mut buffer = Buffer::empty(area);
+
+    render_prompt_area(&app, area, &mut buffer);
+
+    assert_eq!(
+        row_text(&buffer, area, 1).trim_start().trim_end(),
+        "Question 2/2 (all answered)"
+    );
+    let footer = row_text(&buffer, area, 9);
+    assert!(footer.contains("enter to submit all"));
+    assert!(!footer.contains("0 unanswered"));
+}
+
+#[tokio::test]
+async fn ask_user_notes_height_stays_compact_for_empty_note() {
+    let mut app = App::new();
+    app.state.begin_stream();
+    app.state.start_tool(ToolStartedUpdate::from_arguments(
+            "ask-1",
+            "ask_user",
+            &serde_json::json!({
+                "questions": [{
+                    "id": "provider",
+                    "prompt": "Which provider are you testing right now?",
+                    "options": [
+                        {"label": "Both", "description": "Covers the full PR surface across RunPod and Modal."},
+                        {"label": "RunPod", "description": "Focuses on pod launch and Studio UI."},
+                        {"label": "Modal", "description": "Focuses on sandbox launch and model loading."}
+                    ]
+                }]
+            }),
+            cersei::tools::ToolPresentation::new(cersei::tools::ToolDisplayKind::UserRequest),
+        ));
+
+    let width = prompt_area_width(120, true);
+    let collapsed_height = prompt_area_height(&app, width);
+    app.state.transcript.show_user_request_notes();
+    let expanded_height = prompt_area_height(&app, width);
+
+    assert_eq!(collapsed_height, 10);
+    assert_eq!(expanded_height, 12);
+
+    let area = Rect::new(0, 0, 120, expanded_height);
+    let mut buffer = Buffer::empty(area);
+    render_prompt_area(&app, area, &mut buffer);
+
+    let notes_row = row_text(&buffer, area, 9);
+    assert!(notes_row.contains('>'));
+    assert!(notes_row.contains("Add notes"));
+    assert!(row_is_blank(&buffer, area, 10));
+    assert!(row_text(&buffer, area, 11).contains("tab or esc to clear notes"));
+}

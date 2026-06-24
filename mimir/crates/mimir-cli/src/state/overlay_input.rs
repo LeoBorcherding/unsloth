@@ -1,9 +1,8 @@
 use crate::commands::{CommandId, CommandPalette};
 use crate::session::SessionListItem;
-use crate::state::prompt::TextEdit;
 use crate::state::{
     LoginOverlay, LoginStage, ModelChoice, ModelOverlay, ModelOverlayAction, ModelOverlayMode,
-    Overlay, SessionsOverlay,
+    Overlay, SessionsOverlay, TextEdit,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -301,7 +300,7 @@ fn handle_login_model_picker(
 }
 #[cfg(test)]
 mod tests {
-    use crate::state::PromptEditor;
+    use crate::state::TextEditor;
 
     use super::*;
 
@@ -353,7 +352,7 @@ mod tests {
             model: None,
         };
         let mut overlay = Overlay::Sessions(Box::new(SessionsOverlay {
-            filter: PromptEditor::new(),
+            filter: TextEditor::new(),
             sessions: vec![session.clone()],
             selected: 0,
             error: None,
