@@ -80,12 +80,12 @@ pub(super) fn compaction_lines(
             theme::body_style(),
         )));
     }
-    if outcome.retained_message_count > 0 || outcome.retained_token_estimate > 0 {
+    if outcome.kept_message_count > 0 || outcome.kept_token_estimate > 0 {
         lines.push(Line::from(Span::styled(
             format!(
-                "  retained user context: {} messages, {} tokens",
-                comma_count(outcome.retained_message_count),
-                comma_count(outcome.retained_token_estimate)
+                "  kept suffix: {} messages, {} tokens",
+                comma_count(outcome.kept_message_count),
+                comma_count(outcome.kept_token_estimate)
             ),
             theme::body_style(),
         )));
@@ -242,8 +242,8 @@ mod tests {
             messages_after: 11,
             context_window: 200_000,
             target_tokens_after: 180_000,
-            retained_message_count: 2,
-            retained_token_estimate: 512,
+            kept_message_count: 2,
+            kept_token_estimate: 512,
             status: ContextCompactionStatus::Succeeded,
             reason: None,
             strategy: Some(ContextCompactionStrategy::LlmSummary),

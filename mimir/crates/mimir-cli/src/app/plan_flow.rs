@@ -1,8 +1,9 @@
 use std::path::Path;
 
-use cersei::prelude::{Message, Role};
+use cersei::prelude::Message;
 use cersei::types::PlanProposal;
 
+use crate::plan::PlanStatus;
 use crate::state::{InputMode, PlanAction, PlanReadyPreview};
 
 use super::{App, PLAN_FORMAT_STATUS};
@@ -30,8 +31,11 @@ impl App {
             return;
         };
 
+        if !self.mark_current_plan_accepted_on_disk() {
+            return;
+        }
         self.state.plan.mark_accepted(PlanAction::Implement);
-        self.state.plan.close_view();
+        self.clear_current_plan();
         self.state.request_redraw();
         self.set_input_mode(InputMode::Chat);
         self.state.plan.mark_implementing();
@@ -59,7 +63,7 @@ impl App {
             }
             Ok(None) => {
                 self.clear_current_plan();
-                self.state.set_status("No plan yet");
+                self.state.set_status("No submitted plan yet");
                 false
             }
             Err(error) => {
@@ -122,7 +126,14 @@ impl App {
         session_id: &str,
         plan: &PlanProposal,
     ) {
-        if !self.state.is_plan_mode() || session_id != self.session_config.id {
+        if !self.state.is_plan_mode() {
+            self.state.set_status("Plan ignored · not in Plan Mode");
+            self.state.request_redraw();
+            return;
+        }
+        if session_id != self.session_config.id {
+            self.state.set_status("Plan ignored · session mismatch");
+            self.state.request_redraw();
             return;
         }
 
@@ -132,7 +143,10 @@ impl App {
     fn save_submitted_plan(&mut self, tool_id: &str, plan: &PlanProposal) {
         let current_document = self.state.plan.document().cloned();
         let saved = if let Some(document) = current_document.as_ref().filter(|document| {
-            document.session_id == self.session_config.id && document.path.exists()
+            document.session_id == self.session_config.id
+                && document.status == PlanStatus::Pending
+                && self.state.plan.review_is_pending()
+                && document.path.exists()
         }) {
             self.plan_store.save_submitted_document(document, plan)
         } else {
@@ -163,7 +177,7 @@ impl App {
 
     pub(super) fn restore_plan_for_session_with_messages(
         &mut self,
-        messages: &[Message],
+        _messages: &[Message],
     ) -> color_eyre::Result<()> {
         if let Some(document) = self
             .plan_store
@@ -178,11 +192,7 @@ impl App {
             self.sync_plan_artifact_watch();
             self.state.plan.close_view();
             self.state.request_redraw();
-            if accepted_plan_was_implemented(messages) {
-                self.state.plan.finish_planning();
-            } else {
-                self.state.plan.mark_review_pending();
-            }
+            self.state.plan.mark_review_pending();
             return Ok(());
         }
 
@@ -192,7 +202,7 @@ impl App {
 
     fn save_current_plan(&mut self) -> Option<String> {
         let Some(plan) = self.state.plan.document() else {
-            self.state.set_status("No plan yet");
+            self.state.set_status("No submitted plan yet");
             return None;
         };
 
@@ -232,6 +242,21 @@ impl App {
         self.state.set_status(format!("Plan saved · {path}"));
     }
 
+    fn mark_current_plan_accepted_on_disk(&mut self) -> bool {
+        let Some(document) = self.state.plan.document().cloned() else {
+            return true;
+        };
+        match self.plan_store.accept(&document) {
+            Ok(_) => true,
+            Err(error) => {
+                self.state
+                    .push_system(format!("Error marking plan accepted: {error}"));
+                self.state.set_status("Plan accept save failed");
+                false
+            }
+        }
+    }
+
     fn sync_plan_artifact_watch(&mut self) {
         let Some(artifact) = self.state.plan.tracked_artifact().cloned() else {
             self.plan_watcher.clear();
@@ -250,6 +275,10 @@ impl App {
             self.session.clear_plan_artifact();
             return;
         };
+        if document.status != PlanStatus::Pending {
+            self.session.clear_plan_artifact();
+            return;
+        }
 
         self.session
             .set_plan_artifact(cersei::tools::PlanFileArtifact::new(
@@ -257,11 +286,4 @@ impl App {
                 Some(document.display_name()),
             ));
     }
-}
-
-fn accepted_plan_was_implemented(messages: &[Message]) -> bool {
-    messages.iter().any(|message| {
-        message.role() == Role::User
-            && message.display_text().trim() == cersei::RunInput::ACCEPTED_PLAN_VISIBLE_TEXT
-    })
 }

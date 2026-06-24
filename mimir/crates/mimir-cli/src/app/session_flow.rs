@@ -168,6 +168,18 @@ impl App {
         Ok(())
     }
 
+    pub(super) async fn reload_history_after_context_compaction(
+        &mut self,
+    ) -> color_eyre::Result<()> {
+        let transcript = load_transcript(&self.session_config).await?;
+        let messages = self.state.replace_history_transcript(&transcript)?;
+        if let Some(agent) = self.session.agent() {
+            agent.restore_status_state(&messages);
+        }
+        self.state.set_status("Context compacted");
+        Ok(())
+    }
+
     pub(super) fn refresh_status_from_session(&mut self) {
         self.state.set_status_items(self.session.status_items());
     }

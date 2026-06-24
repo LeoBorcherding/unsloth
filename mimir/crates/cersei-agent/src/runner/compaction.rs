@@ -41,9 +41,9 @@ pub(super) struct PendingContextCompaction {
     min_tokens_saved: u64,
     strategy: Option<ContextCompactionStrategy>,
     summary: String,
-    retained_user_context: Vec<Message>,
-    retained_message_count: usize,
-    retained_token_estimate: u64,
+    kept_start: usize,
+    kept_message_count: usize,
+    kept_token_estimate: u64,
     file_ledger: Option<String>,
     original_messages: Vec<Message>,
     before_breakdown: ContextTokenBreakdown,
@@ -170,9 +170,9 @@ async fn compact_for_pressure(
         min_tokens_saved: pressure.min_tokens_saved,
         strategy: applied.strategy,
         summary: applied.summary,
-        retained_user_context: applied.retained_user_context,
-        retained_message_count: applied.retained_message_count,
-        retained_token_estimate: applied.retained_token_estimate,
+        kept_start: applied.kept_start,
+        kept_message_count: applied.kept_message_count,
+        kept_token_estimate: applied.kept_token_estimate,
         file_ledger: applied.file_ledger,
         original_messages: applied.original_messages,
         before_breakdown: pressure.before_breakdown,
@@ -230,8 +230,8 @@ pub(super) async fn complete_preflight_compaction(
         messages_after,
         context_window: pending.context_window,
         target_tokens_after: pending.target_tokens_after,
-        retained_message_count: pending.retained_message_count,
-        retained_token_estimate: pending.retained_token_estimate,
+        kept_message_count: pending.kept_message_count,
+        kept_token_estimate: pending.kept_token_estimate,
         status,
         reason,
         strategy: pending.strategy,
@@ -313,8 +313,8 @@ async fn emit_completed_without_mutation(
         messages_after: pressure.messages_before,
         context_window: pressure.context_window,
         target_tokens_after: pressure.target_tokens_after,
-        retained_message_count: 0,
-        retained_token_estimate: 0,
+        kept_message_count: 0,
+        kept_token_estimate: 0,
         status,
         reason,
         strategy: None,
@@ -356,11 +356,11 @@ fn compactable_tokens(breakdown: &ContextTokenBreakdown) -> u64 {
         .saturating_add(breakdown.tool_results_tokens)
 }
 
-fn retained_user_context_token_budget(compactable_tokens: u64) -> u64 {
+fn kept_suffix_token_budget(compactable_tokens: u64) -> u64 {
     if compactable_tokens < 4_000 {
         return 0;
     }
-    (compactable_tokens / 20).clamp(512, 4_096)
+    (compactable_tokens / 5).clamp(2_048, 16_384)
 }
 
 fn minimum_tokens_saved(compactable_tokens: u64) -> u64 {
@@ -431,9 +431,9 @@ struct AppliedCompaction {
     messages_after: usize,
     strategy: Option<ContextCompactionStrategy>,
     summary: String,
-    retained_user_context: Vec<Message>,
-    retained_message_count: usize,
-    retained_token_estimate: u64,
+    kept_start: usize,
+    kept_message_count: usize,
+    kept_token_estimate: u64,
     file_ledger: Option<String>,
     original_messages: Vec<Message>,
     reason: Option<ContextCompactionReason>,
@@ -465,9 +465,9 @@ async fn compact_conversation_for_pressure(
             messages_after: pressure.messages_before,
             strategy: None,
             summary: String::new(),
-            retained_user_context: Vec::new(),
-            retained_message_count: 0,
-            retained_token_estimate: 0,
+            kept_start: msgs_snapshot.len(),
+            kept_message_count: 0,
+            kept_token_estimate: 0,
             file_ledger: None,
             original_messages: msgs_snapshot,
             reason: Some(ContextCompactionReason::NoReduction),
@@ -477,9 +477,9 @@ async fn compact_conversation_for_pressure(
             messages_after: pressure.messages_before,
             strategy: None,
             summary: String::new(),
-            retained_user_context: Vec::new(),
-            retained_message_count: 0,
-            retained_token_estimate: 0,
+            kept_start: msgs_snapshot.len(),
+            kept_message_count: 0,
+            kept_token_estimate: 0,
             file_ledger: None,
             original_messages: msgs_snapshot,
             reason: Some(compact::empty_compaction_reason()),
@@ -495,9 +495,9 @@ async fn compact_conversation_for_pressure(
                 messages_after: pressure.messages_before,
                 strategy: None,
                 summary: String::new(),
-                retained_user_context: Vec::new(),
-                retained_message_count: 0,
-                retained_token_estimate: 0,
+                kept_start: msgs_snapshot.len(),
+                kept_message_count: 0,
+                kept_token_estimate: 0,
                 file_ledger: None,
                 original_messages: msgs_snapshot,
                 reason: Some(ContextCompactionReason::SummaryFailed),
@@ -537,7 +537,6 @@ async fn compact_context_for_agent(agent: &Agent) -> Result<compact::CompactCont
     Ok(compact::CompactContext {
         compact_start: index + 1,
         previous_summary: Some(compaction.summary.clone()),
-        previous_retained_user_context: compaction.retained_user_context.clone(),
         previous_file_ledger: compaction
             .details
             .as_ref()
@@ -553,15 +552,9 @@ fn compact_context_from_active_messages(agent: &Agent) -> compact::CompactContex
     else {
         return compact::CompactContext::default();
     };
-    let previous_retained_user_context = messages[..index]
-        .iter()
-        .filter(|message| message.role() == cersei_types::Role::User)
-        .cloned()
-        .collect();
     compact::CompactContext {
         compact_start: index + 1,
         previous_summary: Some(messages[index].model_text()),
-        previous_retained_user_context,
         previous_file_ledger: None,
     }
 }
@@ -575,7 +568,7 @@ fn compact_budget(agent: &Agent, pressure: &ContextPressure) -> compact::Compact
         .saturating_sub(u64::from(summary_max_tokens))
         .saturating_sub(summary_reserve);
     compact::CompactBudget {
-        retained_user_context_token_budget: retained_user_context_token_budget(compactable_tokens),
+        kept_suffix_token_budget: kept_suffix_token_budget(compactable_tokens),
         summary_input_char_budget: tokens_to_chars(summary_input_tokens),
         summary_max_tokens: summary_max_tokens.min(agent.model.max_tokens),
         min_tokens_saved: pressure.min_tokens_saved,
@@ -597,12 +590,6 @@ fn apply_llm_summary(
     result: compact::CompactResult,
 ) -> AppliedCompaction {
     let file_ledger = result.file_ledger.clone();
-    let retained_user_context = result
-        .replacement_messages
-        .iter()
-        .take(result.retained_message_count)
-        .cloned()
-        .collect::<Vec<_>>();
     let (before, after) = {
         let mut msgs = agent.conversation.messages.lock();
         let before = msgs.len();
@@ -619,9 +606,9 @@ fn apply_llm_summary(
         messages_after: after,
         strategy: Some(result.strategy),
         summary: result.summary,
-        retained_user_context,
-        retained_message_count: result.retained_message_count,
-        retained_token_estimate: result.retained_token_estimate,
+        kept_start: result.kept_start,
+        kept_message_count: result.kept_message_count,
+        kept_token_estimate: result.kept_token_estimate,
         file_ledger,
         original_messages: messages_before_compaction.to_vec(),
         reason: None,
@@ -655,15 +642,33 @@ async fn append_persisted_compaction(
         messages_after: Some(outcome.messages_after),
         context_window: Some(outcome.context_window),
         target_tokens_after: Some(outcome.target_tokens_after),
-        retained_message_count: Some(outcome.retained_message_count),
-        retained_token_estimate: Some(outcome.retained_token_estimate),
+        kept_message_count: Some(outcome.kept_message_count),
+        kept_token_estimate: Some(outcome.kept_token_estimate),
         before_breakdown: Some(outcome.before_breakdown),
         after_breakdown: Some(outcome.after_breakdown),
         file_ledger: pending.file_ledger.clone(),
     };
+    let transcript = memory.load_transcript(session_id).await?;
+    let projected = transcript.active_projected_entries(None)?;
+    let first_kept_entry_id = match projected.get(pending.kept_start) {
+        Some(ProjectedSessionEntry::Message(message)) => message.entry_id.clone(),
+        Some(ProjectedSessionEntry::Compaction(compaction)) => {
+            return Err(CerseiError::Config(format!(
+                "Compaction kept suffix cannot start at compaction entry '{}'",
+                compaction.entry_id
+            )));
+        }
+        None => {
+            return Err(CerseiError::Config(format!(
+                "Compaction kept suffix start {} exceeds projected transcript length {}",
+                pending.kept_start,
+                projected.len()
+            )));
+        }
+    };
     let compaction = SessionCompaction {
         summary: outcome.summary.clone(),
-        retained_user_context: pending.retained_user_context.clone(),
+        first_kept_entry_id,
         tokens_before: outcome.tokens_before,
         details: Some(details),
     };

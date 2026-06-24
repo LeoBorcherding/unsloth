@@ -279,7 +279,11 @@ impl App {
                         };
                     }
                     StreamingAction::Agent { kind, event } => {
+                        let reload_compacted = successful_context_compaction(event.as_deref());
                         self.handle_agent_event_for_stream(kind, event.map(|event| *event));
+                        if reload_compacted {
+                            self.reload_history_after_context_compaction().await?;
+                        }
                         render_due = !self.state.view.is_streaming && self.state.view.dirty;
                     }
                 }
@@ -415,6 +419,15 @@ impl App {
             let _ = sender.send(Event::App(AppEvent::GitBranchResolved { branch }));
         });
     }
+}
+
+fn successful_context_compaction(event: Option<&cersei::events::SessionEvent>) -> bool {
+    matches!(
+        event,
+        Some(cersei::events::SessionEvent::Context(
+            cersei::events::ContextEvent::CompactionCompleted(outcome)
+        )) if outcome.status == cersei::ContextCompactionStatus::Succeeded
+    )
 }
 
 #[cfg(test)]

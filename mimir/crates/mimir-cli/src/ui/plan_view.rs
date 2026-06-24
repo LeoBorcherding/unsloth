@@ -7,11 +7,7 @@ use ratatui::{
     widgets::{Paragraph, Widget},
 };
 
-use crate::{
-    app::App,
-    plan::{DEFAULT_PLAN_BODY, PlanSection},
-    state::PlanState,
-};
+use crate::{app::App, plan::PlanSection, state::PlanState};
 
 use super::{
     layout::pad_to_width,
@@ -177,7 +173,7 @@ fn tab_line(app: &App, width: u16) -> Line<'static> {
 
     if sections.is_empty() {
         spans.push(Span::styled(
-            "Waiting for the first plan proposal",
+            "No submitted plan yet",
             Style::default().fg(SUBTLE_TEXT).bg(APP_BG),
         ));
         return Line::from(spans);
@@ -229,7 +225,10 @@ fn tab_spans(sections: &[PlanSection], width: u16) -> Vec<TabSpan> {
 
 fn body_lines(app: &App, width: u16) -> Vec<Line<'static>> {
     let Some(document) = app.state.plan.document() else {
-        return markdown::render_markdown(DEFAULT_PLAN_BODY, width);
+        return vec![Line::from(Span::styled(
+            "No submitted plan yet",
+            Style::default().fg(SUBTLE_TEXT).bg(APP_BG),
+        ))];
     };
     let Some(section) = document.selected_section(app.state.plan.selected_tab()) else {
         return Vec::new();

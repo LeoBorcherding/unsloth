@@ -669,8 +669,8 @@ async fn preflight_compaction_appends_persisted_compaction_entry() {
         .expect("typed transcript should project");
 
     assert_eq!(persisted.summary, completed.summary);
-    assert!(persisted.retained_user_context.is_empty());
-    assert_eq!(projected.len(), 1);
+    assert!(!persisted.first_kept_entry_id.is_empty());
+    assert_eq!(projected.len(), 2);
     assert_eq!(persisted.tokens_before, completed.tokens_before);
     assert_eq!(
         persisted.details.and_then(|details| details.strategy),
@@ -693,12 +693,21 @@ async fn repeated_compaction_persists_merged_file_ledger() {
         )
         .await
         .unwrap();
+    let kept_id = memory
+        .load_transcript(session_id)
+        .await
+        .unwrap()
+        .entries
+        .last()
+        .map(cersei_memory::SessionEntry::id)
+        .unwrap()
+        .to_string();
     memory
         .append_compaction(
             session_id,
             SessionCompaction {
                 summary: "previous summary".to_string(),
-                retained_user_context: vec![Message::user("old request")],
+                first_kept_entry_id: kept_id,
                 tokens_before: 100,
                 details: Some(SessionCompactionDetails {
                     file_ledger: Some("- Read: crates/old.rs:1-2".to_string()),
@@ -877,13 +886,14 @@ async fn preflight_compaction_replaces_history_with_checkpoint() {
 
     assert_eq!(captured.summary_calls(), 1);
     assert_eq!(completed.messages_before, 2);
-    assert_eq!(completed.messages_after, 1);
+    assert_eq!(completed.messages_after, 2);
     assert_eq!(completed.status, ContextCompactionStatus::Succeeded);
     assert!(
         agent.messages()[0]
             .display_text()
             .contains("[CONVERSATION_CHECKPOINT]")
     );
+    assert_eq!(agent.messages()[1].display_text(), "active request");
 }
 
 #[tokio::test]
@@ -900,12 +910,21 @@ async fn repeated_compaction_rejects_malformed_prior_file_ledger() {
         )
         .await
         .unwrap();
+    let kept_id = memory
+        .load_transcript(session_id)
+        .await
+        .unwrap()
+        .entries
+        .last()
+        .map(cersei_memory::SessionEntry::id)
+        .unwrap()
+        .to_string();
     memory
         .append_compaction(
             session_id,
             SessionCompaction {
                 summary: "previous summary".to_string(),
-                retained_user_context: vec![Message::user("old request")],
+                first_kept_entry_id: kept_id,
                 tokens_before: 100,
                 details: Some(SessionCompactionDetails {
                     file_ledger: Some("Read: missing bullet".to_string()),
@@ -975,9 +994,9 @@ fn compaction_status_reports_reduced_but_still_over_target_as_ineffective() {
         min_tokens_saved: 600,
         strategy: Some(ContextCompactionStrategy::LlmSummary),
         summary: String::new(),
-        retained_user_context: Vec::new(),
-        retained_message_count: 0,
-        retained_token_estimate: 0,
+        kept_start: 0,
+        kept_message_count: 0,
+        kept_token_estimate: 0,
         file_ledger: None,
         original_messages: Vec::new(),
         before_breakdown: ContextTokenBreakdown::default(),

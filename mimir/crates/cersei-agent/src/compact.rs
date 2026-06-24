@@ -54,8 +54,9 @@ pub struct CompactResult {
     pub strategy: ContextCompactionStrategy,
     pub summary: String,
     pub replacement_messages: Vec<Message>,
-    pub retained_message_count: usize,
-    pub retained_token_estimate: u64,
+    pub kept_start: usize,
+    pub kept_message_count: usize,
+    pub kept_token_estimate: u64,
     pub file_ledger: Option<String>,
 }
 
@@ -64,14 +65,13 @@ pub struct CompactResult {
 pub struct CompactContext {
     pub compact_start: usize,
     pub previous_summary: Option<String>,
-    pub previous_retained_user_context: Vec<Message>,
     pub previous_file_ledger: Option<String>,
 }
 
 /// Budgets used when building a compaction summary.
 #[derive(Debug, Clone, Copy)]
 pub struct CompactBudget {
-    pub retained_user_context_token_budget: u64,
+    pub kept_suffix_token_budget: u64,
     pub summary_input_char_budget: usize,
     pub summary_max_tokens: u32,
     pub min_tokens_saved: u64,
@@ -218,10 +218,7 @@ const HISTORY_PROCESSOR_INTRO: &str = "History processor: The current session in
 const CHECKPOINT_HEADER: &str = "[CONVERSATION_CHECKPOINT]";
 const SUMMARY_HEADER: &str = "[SUMMARY]";
 const PREVIOUS_SUMMARY_HEADER: &str = "[PREVIOUS_SUMMARY]";
-const PREVIOUS_RETAINED_USER_CONTEXT_HEADER: &str = "[PREVIOUS_RETAINED_USER_CONTEXT]";
 const NEW_SEGMENT_HEADER_PREFIX: &str = "[NEW_SEGMENT:";
-const RETAINED_USER_CONTEXT_OMISSION: &str =
-    "\n[... retained user context omitted during compaction ...]\n";
 const FILES_AND_CODE_HEADING: &str = "## Files and code context";
 const RECORDED_FILE_OPERATIONS_LABEL: &str = "Recorded file operations from tool metadata:";
 const REQUIRED_SUMMARY_HEADINGS: [&str; 9] = [
@@ -241,17 +238,15 @@ const REQUIRED_SUMMARY_HEADINGS: [&str; 9] = [
 pub fn get_compact_prompt(custom_instructions: Option<&str>) -> String {
     let mut prompt = String::from(
         "Compress the conversation history into continuation context for the same agent. \
-        The resulting structured summary plus a small separately-retained set of user-origin \
-        messages will be the only historical context after compaction. Do not rely on raw \
-        assistant turns, tool calls, tool results, shell output, or a preserved conversation \
-        tail surviving after this summary.\n\n",
+        The resulting structured summary plus the original recent suffix will be the only \
+        historical context after compaction. Do not rely on discarded raw assistant turns, tool \
+        calls, tool results, or shell output surviving after this summary.\n\n",
     );
     push_structured_summary_contract(&mut prompt);
     prompt.push_str(
-        "\nRepeated compaction: if the input includes an earlier compressed summary or retained \
-        user context, treat those as already-compressed continuation context. Preserve \
-        still-relevant facts, remove stale facts, and incorporate only new facts from the new \
-        segment.",
+        "\nRepeated compaction: if the input includes an earlier compressed summary, treat it as \
+        already-compressed continuation context. Preserve still-relevant facts, remove stale \
+        facts, and incorporate only new facts from the new segment.",
     );
     if let Some(instructions) = custom_instructions {
         prompt.push_str("\n\nAdditional context: ");
@@ -281,8 +276,8 @@ fn push_structured_summary_contract(prompt: &mut String) {
         - Summarize changes only from available tool output, file evidence, or diff evidence. Do \
         not invent unstated edits.\n\
         - Keep open questions, blockers, and the next concrete action explicit.\n\
-        - Prefer compact generalizations over transcript detail; raw context outside the retained \
-        user messages will be discarded after compaction.\n\
+        - Prefer compact generalizations over transcript detail; raw context outside the kept \
+        suffix will be discarded after compaction.\n\
         - Do not include XML wrappers. Do not create a separate file-operation ledger; typed file \
         operations will be merged into the Files and code context section after your summary.",
     );
@@ -574,79 +569,38 @@ fn truncate_middle_chars(text: &str, max_chars: usize) -> String {
     format!("{head}{omitted}{tail}")
 }
 
-/// Select bounded user-origin context to replay before a checkpoint summary.
+/// Select the first message in the recent suffix to keep after compaction.
 #[must_use]
-pub fn retained_user_context_messages(messages: &[Message], token_budget: u64) -> Vec<Message> {
-    if token_budget == 0 {
-        return Vec::new();
+pub fn kept_suffix_start(
+    messages: &[Message],
+    compact_start: usize,
+    token_budget: u64,
+) -> Option<usize> {
+    if compact_start >= messages.len() {
+        return None;
     }
 
-    let mut selected = Vec::new();
-    let mut remaining_tokens = token_budget;
-    for message in messages
+    let user_boundary = |index: usize, message: &Message| {
+        index > compact_start
+            && message.role() == Role::User
+            && !is_checkpoint_summary(&message.model_text())
+    };
+    messages
         .iter()
-        .rev()
-        .filter(|message| is_retainable_user_context(message))
-    {
-        let text = message.model_text();
-        if text.trim().is_empty() {
-            continue;
-        }
-
-        let message_tokens = estimate_tokens(&text).max(1);
-        if message_tokens <= remaining_tokens {
-            selected.push(Message::user(text));
-            remaining_tokens = remaining_tokens.saturating_sub(message_tokens);
-            continue;
-        }
-
-        let marker_tokens = estimate_tokens(RETAINED_USER_CONTEXT_OMISSION).max(1);
-        if remaining_tokens >= marker_tokens {
-            let truncated = truncate_user_context_to_tokens(&text, remaining_tokens);
-            if !truncated.trim().is_empty() {
-                selected.push(Message::user(truncated));
-            }
-        }
-        break;
-    }
-
-    selected.reverse();
-    selected
-}
-
-fn is_retainable_user_context(message: &Message) -> bool {
-    message.role() == Role::User && !is_checkpoint_summary(&message.model_text())
-}
-
-fn truncate_user_context_to_tokens(text: &str, token_budget: u64) -> String {
-    let max_chars = tokens_to_chars(token_budget);
-    let char_count = text.chars().count();
-    if char_count <= max_chars {
-        return text.to_string();
-    }
-
-    let marker_chars = RETAINED_USER_CONTEXT_OMISSION.chars().count();
-    if max_chars <= marker_chars {
-        return RETAINED_USER_CONTEXT_OMISSION.trim().to_string();
-    }
-
-    let keep_chars = max_chars - marker_chars;
-    let head_chars = keep_chars / 2;
-    let tail_chars = keep_chars - head_chars;
-    let head = text.chars().take(head_chars).collect::<String>();
-    let tail = text
-        .chars()
-        .rev()
-        .take(tail_chars)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect::<String>();
-    format!("{head}{RETAINED_USER_CONTEXT_OMISSION}{tail}")
-}
-
-fn tokens_to_chars(tokens: u64) -> usize {
-    usize::try_from(tokens.saturating_mul(4)).unwrap_or(usize::MAX)
+        .enumerate()
+        .skip(compact_start)
+        .filter(|(index, message)| user_boundary(*index, message))
+        .find(|(index, _)| estimate_messages_tokens(&messages[*index..]) <= token_budget)
+        .map(|(index, _)| index)
+        .or_else(|| {
+            messages
+                .iter()
+                .enumerate()
+                .skip(compact_start)
+                .filter(|(index, message)| user_boundary(*index, message))
+                .map(|(index, _)| index)
+                .next_back()
+        })
 }
 
 // ─── Full compaction (requires provider call) ────────────────────────────────
@@ -687,21 +641,18 @@ pub async fn compact_conversation(
         || (context.previous_summary.is_none()
             && messages.len().saturating_sub(context.compact_start) <= 1)
     {
-        return Ok(CompactResult {
-            messages_before,
-            messages_after: messages_before,
-            tokens_before,
-            tokens_after: tokens_before,
-            strategy: ContextCompactionStrategy::LlmSummary,
-            summary: String::new(),
-            replacement_messages: Vec::new(),
-            retained_message_count: 0,
-            retained_token_estimate: 0,
-            file_ledger: None,
-        });
+        return Ok(empty_compaction_result(messages_before, tokens_before));
     }
 
-    let compactable_messages = &messages[context.compact_start..];
+    let Some(kept_start) = kept_suffix_start(
+        messages,
+        context.compact_start,
+        budget.kept_suffix_token_budget,
+    ) else {
+        return Ok(empty_compaction_result(messages_before, tokens_before));
+    };
+
+    let compactable_messages = &messages[context.compact_start..kept_start];
     let ledger = merged_file_operation_ledger(
         context.previous_file_ledger.as_deref(),
         compactable_messages,
@@ -715,33 +666,21 @@ pub async fn compact_conversation(
         history_label: "conversation history",
         old_text: &old_text,
         previous_summary: context.previous_summary.as_deref(),
-        previous_retained_user_context: &context.previous_retained_user_context,
         compact_prompt: &compact_prompt,
         max_tokens: budget.summary_max_tokens,
     })
     .await?;
     if summary_text.trim().is_empty() {
-        return Ok(CompactResult {
-            messages_before,
-            messages_after: messages_before,
-            tokens_before,
-            tokens_after: tokens_before,
-            strategy: ContextCompactionStrategy::LlmSummary,
-            summary: String::new(),
-            replacement_messages: Vec::new(),
-            retained_message_count: 0,
-            retained_token_estimate: 0,
-            file_ledger: None,
-        });
+        return Ok(empty_compaction_result(messages_before, tokens_before));
     }
 
     let formatted_summary = format_compact_summary_with_ledger(&summary_text, &ledger);
-    let retained_user_context =
-        retained_user_context_messages(messages, budget.retained_user_context_token_budget);
-    let retained_token_estimate = estimate_messages_tokens(&retained_user_context);
-    let retained_message_count = retained_user_context.len();
-    let mut replacement_messages = retained_user_context;
+    let kept_suffix = messages[kept_start..].to_vec();
+    let kept_token_estimate = estimate_messages_tokens(&kept_suffix);
+    let kept_message_count = kept_suffix.len();
+    let mut replacement_messages = Vec::with_capacity(kept_message_count.saturating_add(1));
     replacement_messages.push(Message::user(&formatted_summary));
+    replacement_messages.extend(kept_suffix);
     let tokens_after = estimate_messages_tokens(&replacement_messages);
     let file_ledger = (!ledger.trim().is_empty()).then_some(ledger);
 
@@ -753,10 +692,27 @@ pub async fn compact_conversation(
         strategy: ContextCompactionStrategy::LlmSummary,
         summary: formatted_summary,
         replacement_messages,
-        retained_message_count,
-        retained_token_estimate,
+        kept_start,
+        kept_message_count,
+        kept_token_estimate,
         file_ledger,
     })
+}
+
+fn empty_compaction_result(messages_before: usize, tokens_before: u64) -> CompactResult {
+    CompactResult {
+        messages_before,
+        messages_after: messages_before,
+        tokens_before,
+        tokens_after: tokens_before,
+        strategy: ContextCompactionStrategy::LlmSummary,
+        summary: String::new(),
+        replacement_messages: Vec::new(),
+        kept_start: messages_before,
+        kept_message_count: 0,
+        kept_token_estimate: 0,
+        file_ledger: None,
+    }
 }
 
 struct SummaryCompletion<'a> {
@@ -765,7 +721,6 @@ struct SummaryCompletion<'a> {
     history_label: &'a str,
     old_text: &'a str,
     previous_summary: Option<&'a str>,
-    previous_retained_user_context: &'a [Message],
     compact_prompt: &'a str,
     max_tokens: u32,
 }
@@ -775,7 +730,6 @@ async fn complete_summary(input: SummaryCompletion<'_>) -> Result<String> {
         input.history_label,
         input.old_text,
         input.previous_summary,
-        input.previous_retained_user_context,
         input.compact_prompt,
     );
     let request = cersei_provider::CompletionRequest {
@@ -803,24 +757,19 @@ fn summary_request_text(
     history_label: &str,
     old_text: &str,
     previous_summary: Option<&str>,
-    previous_retained_user_context: &[Message],
     compact_prompt: &str,
 ) -> String {
     if let Some(previous_summary) = previous_summary {
         let previous_summary = checkpoint_summary_body(previous_summary);
-        let previous_retained =
-            serialize_messages_for_summary(previous_retained_user_context, usize::MAX);
         let new_segment_header = format!("{NEW_SEGMENT_HEADER_PREFIX} {history_label}]");
         return format!(
             "Update the existing already-compressed continuation summary using the new \
             {history_label} segment.\n\n\
             {PREVIOUS_SUMMARY_HEADER}\n{previous_summary}\n\n\
-            {PREVIOUS_RETAINED_USER_CONTEXT_HEADER}\n{previous_retained}\n\n\
             {new_segment_header}\n{old_text}\n\n\
-            Preserve still-relevant facts from {PREVIOUS_SUMMARY_HEADER} and \
-            {PREVIOUS_RETAINED_USER_CONTEXT_HEADER}. Remove stale facts. Incorporate only new \
-            information from {new_segment_header}; do not resummarize the previous summary as if \
-            it were raw transcript and do not stack older summaries.\n\n\
+            Preserve still-relevant facts from {PREVIOUS_SUMMARY_HEADER}. Remove stale facts. \
+            Incorporate only new information from {new_segment_header}; do not resummarize the \
+            previous summary as if it were raw transcript and do not stack older summaries.\n\n\
             {compact_prompt}"
         );
     }
@@ -955,27 +904,28 @@ mod tests {
     }
 
     #[test]
-    fn retained_user_context_selects_newest_users_chronologically() {
+    fn kept_suffix_start_selects_user_turn_boundary() {
         let messages = vec![
             Message::user("old request ".repeat(200)),
             Message::assistant("old answer"),
             Message::user("middle request"),
+            Message::assistant("middle answer"),
             Message::user("latest request"),
         ];
 
-        let retained = retained_user_context_messages(&messages, 8);
+        let kept_start = kept_suffix_start(&messages, 0, 8).expect("suffix should be selected");
 
         assert_eq!(
-            retained
+            messages[kept_start..]
                 .iter()
                 .map(Message::display_text)
                 .collect::<Vec<_>>(),
-            ["middle request", "latest request"]
+            ["latest request"]
         );
     }
 
     #[test]
-    fn retained_user_context_excludes_checkpoint_summaries() {
+    fn kept_suffix_start_skips_checkpoint_summary() {
         let checkpoint = format_compact_summary("old summary");
         let messages = vec![
             Message::user("old request"),
@@ -983,11 +933,11 @@ mod tests {
             Message::user("latest request"),
         ];
 
-        let retained = retained_user_context_messages(&messages, 1_000);
+        let kept_start =
+            kept_suffix_start(&messages, 0, 1_000).expect("latest user suffix should be selected");
 
-        assert_eq!(retained.len(), 2);
-        assert_eq!(retained[0].display_text(), "old request");
-        assert_eq!(retained[1].display_text(), "latest request");
+        assert_eq!(kept_start, 2);
+        assert_eq!(messages[kept_start].display_text(), "latest request");
     }
 
     #[test]
@@ -1069,7 +1019,7 @@ mod tests {
             &messages,
             "model",
             CompactBudget {
-                retained_user_context_token_budget: 1_000,
+                kept_suffix_token_budget: 1_000,
                 summary_input_char_budget: usize::MAX,
                 summary_max_tokens: 512,
                 min_tokens_saved: 1,
@@ -1077,7 +1027,6 @@ mod tests {
             CompactContext {
                 compact_start: 1,
                 previous_summary: Some("OLD SUMMARY UNIQUE".to_string()),
-                previous_retained_user_context: vec![Message::user("previous retained request")],
                 previous_file_ledger: None,
             },
             None,
@@ -1092,8 +1041,6 @@ mod tests {
         );
         assert!(requests[0].contains(PREVIOUS_SUMMARY_HEADER));
         assert!(requests[0].contains("OLD SUMMARY UNIQUE"));
-        assert!(requests[0].contains(PREVIOUS_RETAINED_USER_CONTEXT_HEADER));
-        assert!(requests[0].contains("previous retained request"));
         assert!(requests[0].contains("[NEW_SEGMENT: conversation history]"));
         assert!(requests[0].contains("new compacted history"));
         assert!(
@@ -1108,7 +1055,11 @@ mod tests {
         assert!(requests[0].contains("do not resummarize the previous summary"));
         assert!(is_checkpoint_summary(&result.summary));
         assert!(
-            matches!(result.replacement_messages.last(), Some(message) if is_checkpoint_summary(&message.model_text()))
+            matches!(result.replacement_messages.first(), Some(message) if is_checkpoint_summary(&message.model_text()))
+        );
+        assert_eq!(
+            result.replacement_messages[1].display_text(),
+            "recent request"
         );
     }
 
@@ -1126,7 +1077,7 @@ mod tests {
             &messages,
             "model",
             CompactBudget {
-                retained_user_context_token_budget: 1_000,
+                kept_suffix_token_budget: 1_000,
                 summary_input_char_budget: usize::MAX,
                 summary_max_tokens: 512,
                 min_tokens_saved: 1,
@@ -1134,7 +1085,6 @@ mod tests {
             CompactContext {
                 compact_start: 1,
                 previous_summary: Some("old summary".to_string()),
-                previous_retained_user_context: Vec::new(),
                 previous_file_ledger: Some("Read: missing bullet".to_string()),
             },
             None,
@@ -1163,7 +1113,7 @@ mod tests {
             &messages,
             "model",
             CompactBudget {
-                retained_user_context_token_budget: 1_000,
+                kept_suffix_token_budget: 1_000,
                 summary_input_char_budget: usize::MAX,
                 summary_max_tokens: 512,
                 min_tokens_saved: 1,
@@ -1171,7 +1121,6 @@ mod tests {
             CompactContext {
                 compact_start: 1,
                 previous_summary: Some("old summary".to_string()),
-                previous_retained_user_context: Vec::new(),
                 previous_file_ledger: Some("Read: missing bullet".to_string()),
             },
             None,

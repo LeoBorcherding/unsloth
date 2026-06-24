@@ -47,6 +47,10 @@ impl MimirSession {
         self.agent.is_some()
     }
 
+    pub(crate) fn agent(&self) -> Option<Arc<Agent>> {
+        self.agent.clone()
+    }
+
     pub fn set_mode(&self, mode: SessionMode) {
         if let Some(agent) = &self.agent {
             agent.set_mode(mode);

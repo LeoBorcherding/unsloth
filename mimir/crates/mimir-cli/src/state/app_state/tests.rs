@@ -339,7 +339,7 @@ fn replace_history_transcript_restores_compaction_entries() {
                 "2026-06-02T08:23:51.000Z".to_string(),
                 SessionCompaction {
                     summary: "summary".to_string(),
-                    retained_user_context: vec![Message::user("kept request")],
+                    first_kept_entry_id: "kept".to_string(),
                     tokens_before: 120,
                     details: Some(SessionCompactionDetails {
                         turn: Some(7),
@@ -352,8 +352,8 @@ fn replace_history_transcript_restores_compaction_entries() {
                         messages_after: Some(2),
                         context_window: Some(200),
                         target_tokens_after: Some(100),
-                        retained_message_count: Some(1),
-                        retained_token_estimate: Some(3),
+                        kept_message_count: Some(1),
+                        kept_token_estimate: Some(3),
                         before_breakdown: Some(cersei::ContextTokenBreakdown::default()),
                         after_breakdown: Some(cersei::ContextTokenBreakdown::default()),
                         ..Default::default()
@@ -373,15 +373,15 @@ fn replace_history_transcript_restores_compaction_entries() {
             .iter()
             .map(Message::display_text)
             .collect::<Vec<_>>(),
-        ["kept request", "summary"]
+        ["summary", "kept answer"]
     );
     assert_eq!(state.transcript.turns.len(), 2);
-    assert_eq!(state.transcript.turns[0].role, TurnRole::User);
-    assert_eq!(state.transcript.turns[0].text_content(), "kept request");
-    assert_eq!(state.transcript.turns[1].role, TurnRole::System);
+    assert_eq!(state.transcript.turns[0].role, TurnRole::System);
     assert!(
-        matches!(state.transcript.turns[1].parts.as_slice(), [TurnPart::Compaction(outcome)] if outcome.summary == "summary")
+        matches!(state.transcript.turns[0].parts.as_slice(), [TurnPart::Compaction(outcome)] if outcome.summary == "summary")
     );
+    assert_eq!(state.transcript.turns[1].role, TurnRole::Assistant);
+    assert_eq!(state.transcript.turns[1].text_content(), "kept answer");
 }
 
 #[test]
@@ -408,7 +408,7 @@ fn replace_history_transcript_restores_compaction_without_details() {
                 "2026-06-02T08:23:51.000Z".to_string(),
                 SessionCompaction {
                     summary: "summary".to_string(),
-                    retained_user_context: Vec::new(),
+                    first_kept_entry_id: "kept".to_string(),
                     tokens_before: 120,
                     details: None,
                 },

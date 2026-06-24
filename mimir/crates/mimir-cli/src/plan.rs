@@ -8,7 +8,6 @@ mod store;
 mod tests;
 
 pub use self::artifact::PlanArtifactSnapshot;
-pub use self::document::{PlanDocument, PlanSection};
-pub use self::markdown::DEFAULT_PLAN_BODY;
+pub use self::document::{PlanDocument, PlanSection, PlanStatus};
 pub(crate) use self::markdown::sections_from_proposal;
 pub use self::store::PlanStore;

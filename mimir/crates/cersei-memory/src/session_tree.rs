@@ -109,7 +109,7 @@ impl SessionTranscript {
         leaf_id: Option<&str>,
     ) -> Result<Vec<ProjectedSessionEntry>> {
         let path = self.active_path_entries(leaf_id)?;
-        Ok(project_entries(&path))
+        project_entries(&path)
     }
 }
 
@@ -144,8 +144,8 @@ pub enum SessionEntry {
         parent_id: Option<String>,
         timestamp: String,
         summary: String,
-        #[serde(default, rename = "retainedUserContext")]
-        retained_user_context: Vec<Message>,
+        #[serde(rename = "firstKeptEntryId")]
+        first_kept_entry_id: String,
         #[serde(rename = "tokensBefore")]
         tokens_before: u64,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -183,7 +183,7 @@ impl SessionEntry {
             parent_id,
             timestamp,
             summary: compaction.summary,
-            retained_user_context: compaction.retained_user_context,
+            first_kept_entry_id: compaction.first_kept_entry_id,
             tokens_before: compaction.tokens_before,
             details: compaction.details.map(Box::new),
         }
@@ -231,13 +231,13 @@ impl SessionEntry {
             Self::Message { .. } => None,
             Self::Compaction {
                 summary,
-                retained_user_context,
+                first_kept_entry_id,
                 tokens_before,
                 details,
                 ..
             } => Some(SessionCompactionRef {
                 summary,
-                retained_user_context,
+                first_kept_entry_id,
                 tokens_before: *tokens_before,
                 details: details.as_deref(),
             }),
@@ -249,7 +249,7 @@ impl SessionEntry {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SessionCompaction {
     pub summary: String,
-    pub retained_user_context: Vec<Message>,
+    pub first_kept_entry_id: String,
     pub tokens_before: u64,
     pub details: Option<SessionCompactionDetails>,
 }
@@ -258,7 +258,7 @@ pub struct SessionCompaction {
 #[derive(Debug, Clone, Copy)]
 pub struct SessionCompactionRef<'a> {
     pub summary: &'a str,
-    pub retained_user_context: &'a [Message],
+    pub first_kept_entry_id: &'a str,
     pub tokens_before: u64,
     pub details: Option<&'a SessionCompactionDetails>,
 }
@@ -291,9 +291,9 @@ pub struct SessionCompactionDetails {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target_tokens_after: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub retained_message_count: Option<usize>,
+    pub kept_message_count: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub retained_token_estimate: Option<u64>,
+    pub kept_token_estimate: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub before_breakdown: Option<ContextTokenBreakdown>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -434,6 +434,7 @@ pub(crate) fn parse_tree(content: &str) -> Result<SessionTranscript> {
 
 fn validate_canonical_transcript(transcript: &SessionTranscript) -> Result<()> {
     let mut seen = HashSet::new();
+    let mut seen_messages = HashSet::new();
 
     for entry in &transcript.entries {
         let id = entry.id().trim();
@@ -446,6 +447,9 @@ fn validate_canonical_transcript(transcript: &SessionTranscript) -> Result<()> {
             return Err(CerseiError::Config(format!(
                 "Session transcript contains duplicate entry id '{id}'"
             )));
+        }
+        if entry.message().is_some() {
+            seen_messages.insert(id.to_string());
         }
         if entry.timestamp().trim().is_empty() {
             return Err(CerseiError::Config(format!(
@@ -472,13 +476,22 @@ fn validate_canonical_transcript(transcript: &SessionTranscript) -> Result<()> {
                     "Compaction entry '{id}' has an empty summary"
                 )));
             }
-            if compaction
-                .retained_user_context
-                .iter()
-                .any(|message| message.role() != cersei_types::Role::User)
-            {
+            let first_kept_entry_id = compaction.first_kept_entry_id.trim();
+            if first_kept_entry_id.is_empty() {
                 return Err(CerseiError::Config(format!(
-                    "Compaction entry '{id}' has non-user retained context"
+                    "Compaction entry '{id}' has an empty firstKeptEntryId"
+                )));
+            }
+            if !seen.contains(first_kept_entry_id) {
+                return Err(CerseiError::Config(format!(
+                    "Compaction entry '{id}' references missing firstKeptEntryId \
+                     '{first_kept_entry_id}'"
+                )));
+            }
+            if !seen_messages.contains(first_kept_entry_id) {
+                return Err(CerseiError::Config(format!(
+                    "Compaction entry '{id}' firstKeptEntryId '{first_kept_entry_id}' does not \
+                     reference a message entry"
                 )));
             }
         }
@@ -488,46 +501,86 @@ fn validate_canonical_transcript(transcript: &SessionTranscript) -> Result<()> {
     Ok(())
 }
 
-fn project_entries(path: &[&SessionEntry]) -> Vec<ProjectedSessionEntry> {
+fn project_entries(path: &[&SessionEntry]) -> Result<Vec<ProjectedSessionEntry>> {
     let mut projected = Vec::new();
-
-    for entry in path {
-        match *entry {
-            SessionEntry::Message { id, message, .. } => {
+    let Some((compaction_index, compaction_entry)) = path
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, entry)| matches!(entry, SessionEntry::Compaction { .. }))
+    else {
+        for entry in path {
+            if let SessionEntry::Message { id, message, .. } = *entry {
                 projected.push(ProjectedSessionEntry::Message(ProjectedMessage {
                     entry_id: id.clone(),
                     message: message.clone(),
                 }));
             }
-            SessionEntry::Compaction {
-                id,
-                summary,
-                retained_user_context,
-                tokens_before,
-                details,
-                ..
-            } => {
-                projected.clear();
-                projected.extend(retained_user_context.iter().enumerate().map(
-                    |(index, message)| {
-                        ProjectedSessionEntry::Message(ProjectedMessage {
-                            entry_id: format!("{id}:retained:{index}"),
-                            message: message.clone(),
-                        })
-                    },
-                ));
-                projected.push(ProjectedSessionEntry::Compaction(ProjectedCompaction {
-                    entry_id: id.clone(),
-                    compaction: SessionCompaction {
-                        summary: summary.clone(),
-                        retained_user_context: retained_user_context.clone(),
-                        tokens_before: *tokens_before,
-                        details: details.as_deref().cloned(),
-                    },
-                }));
-            }
+        }
+        return Ok(projected);
+    };
+
+    let SessionEntry::Compaction {
+        id,
+        summary,
+        first_kept_entry_id,
+        tokens_before,
+        details,
+        ..
+    } = *compaction_entry
+    else {
+        unreachable!("latest compaction search only returns compaction entries");
+    };
+
+    projected.push(ProjectedSessionEntry::Compaction(ProjectedCompaction {
+        entry_id: id.clone(),
+        compaction: SessionCompaction {
+            summary: summary.clone(),
+            first_kept_entry_id: first_kept_entry_id.clone(),
+            tokens_before: *tokens_before,
+            details: details.as_deref().cloned(),
+        },
+    }));
+
+    let first_kept_index = path
+        .iter()
+        .position(|entry| entry.id() == first_kept_entry_id)
+        .ok_or_else(|| {
+            CerseiError::Config(format!(
+                "Compaction entry '{id}' references missing firstKeptEntryId \
+                 '{first_kept_entry_id}'"
+            ))
+        })?;
+    if first_kept_index >= compaction_index {
+        return Err(CerseiError::Config(format!(
+            "Compaction entry '{id}' has firstKeptEntryId '{first_kept_entry_id}' outside the \
+             compacted prefix"
+        )));
+    }
+    if path[first_kept_index].message().is_none() {
+        return Err(CerseiError::Config(format!(
+            "Compaction entry '{id}' firstKeptEntryId '{first_kept_entry_id}' does not reference \
+             a message entry"
+        )));
+    }
+
+    for entry in &path[first_kept_index..compaction_index] {
+        if let SessionEntry::Message { id, message, .. } = *entry {
+            projected.push(ProjectedSessionEntry::Message(ProjectedMessage {
+                entry_id: id.clone(),
+                message: message.clone(),
+            }));
         }
     }
 
-    projected
+    for entry in &path[compaction_index + 1..] {
+        if let SessionEntry::Message { id, message, .. } = *entry {
+            projected.push(ProjectedSessionEntry::Message(ProjectedMessage {
+                entry_id: id.clone(),
+                message: message.clone(),
+            }));
+        }
+    }
+
+    Ok(projected)
 }

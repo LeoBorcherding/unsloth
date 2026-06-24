@@ -4,9 +4,10 @@ use std::time::SystemTime;
 use cersei::types::PlanProposal;
 
 use super::artifact::PlanArtifactSnapshot;
-use super::document::PlanDocument;
+use super::document::{PlanDocument, PlanStatus};
 use super::frontmatter::{
-    frontmatter_session_id, normalize_markdown, slug_for_prompt, submitted_plan_slug,
+    frontmatter_session_id, frontmatter_status, normalize_markdown, slug_for_prompt,
+    submitted_plan_slug,
 };
 use super::markdown::submitted_plan_markdown;
 
@@ -32,13 +33,33 @@ impl PlanStore {
         slug: &str,
         markdown: &str,
     ) -> color_eyre::Result<PlanDocument> {
+        self.save_with_status(session_id, slug, markdown, PlanStatus::Pending)
+    }
+
+    pub fn accept(&self, document: &PlanDocument) -> color_eyre::Result<PlanDocument> {
+        self.save_with_status(
+            &document.session_id,
+            &document.slug,
+            &document.markdown,
+            PlanStatus::Accepted,
+        )
+    }
+
+    fn save_with_status(
+        &self,
+        session_id: &str,
+        slug: &str,
+        markdown: &str,
+        status: PlanStatus,
+    ) -> color_eyre::Result<PlanDocument> {
         std::fs::create_dir_all(&self.root)?;
-        let markdown = normalize_markdown(session_id, markdown);
+        let markdown = normalize_markdown(session_id, status, markdown);
         let path = self.path_for_slug(slug);
         std::fs::write(&path, &markdown)?;
         let modified_at = file_modified_at(&path);
-        Ok(PlanDocument::new(
+        Ok(PlanDocument::with_status(
             session_id.to_string(),
+            status,
             slug.to_string(),
             path,
             modified_at,
@@ -52,7 +73,7 @@ impl PlanStore {
         plan: &PlanProposal,
     ) -> color_eyre::Result<PlanDocument> {
         let plan_slug = slug_for_prompt(&plan.name);
-        let scoped_slug = submitted_plan_slug(session_id, &plan_slug);
+        let scoped_slug = self.unique_slug(&submitted_plan_slug(session_id, &plan_slug));
         let path = self.path_for_slug(&scoped_slug);
         self.save_submitted_at(session_id, scoped_slug, path, plan)
     }
@@ -78,17 +99,33 @@ impl PlanStore {
         plan: &PlanProposal,
     ) -> color_eyre::Result<PlanDocument> {
         std::fs::create_dir_all(&self.root)?;
-        let markdown = normalize_markdown(session_id, &submitted_plan_markdown(plan));
+        let status = PlanStatus::Pending;
+        let markdown = normalize_markdown(session_id, status, &submitted_plan_markdown(plan));
         std::fs::write(&path, &markdown)?;
         let modified_at = file_modified_at(&path);
-        Ok(PlanDocument::from_proposal(
+        Ok(PlanDocument::from_proposal_with_status(
             session_id.to_string(),
+            status,
             slug,
             path,
             modified_at,
             markdown,
             plan.clone(),
         ))
+    }
+
+    fn unique_slug(&self, base_slug: &str) -> String {
+        if !self.path_for_slug(base_slug).exists() {
+            return base_slug.to_string();
+        }
+
+        for index in 2.. {
+            let slug = format!("{base_slug}-{index}");
+            if !self.path_for_slug(&slug).exists() {
+                return slug;
+            }
+        }
+        unreachable!("usize range is unbounded");
     }
 
     #[cfg(test)]
@@ -138,6 +175,9 @@ impl PlanStore {
             if frontmatter_session_id(&markdown).as_deref() != Some(session_id) {
                 continue;
             }
+            if frontmatter_status(&markdown) != Some(PlanStatus::Pending) {
+                continue;
+            }
 
             let modified = entry
                 .metadata()
@@ -155,8 +195,9 @@ impl PlanStore {
         }
 
         Ok(latest.map(|(modified_at, path, slug, markdown)| {
-            PlanDocument::new(
+            PlanDocument::with_status(
                 session_id.to_string(),
+                PlanStatus::Pending,
                 slug,
                 path,
                 Some(modified_at),
@@ -179,10 +220,14 @@ fn load_document(
     if frontmatter_session_id(&markdown).as_deref() != Some(session_id) {
         return Ok(None);
     }
+    let Some(status @ PlanStatus::Pending) = frontmatter_status(&markdown) else {
+        return Ok(None);
+    };
 
     let modified_at = file_modified_at(&path);
-    Ok(Some(PlanDocument::new(
+    Ok(Some(PlanDocument::with_status(
         session_id.to_string(),
+        status,
         slug.to_string(),
         path,
         modified_at,

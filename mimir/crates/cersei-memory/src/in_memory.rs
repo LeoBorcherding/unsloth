@@ -77,6 +77,16 @@ impl Memory for InMemory {
     ) -> Result<String> {
         let mut store = self.store.lock();
         let transcript = store.entry(session_id.to_string()).or_default();
+        let active_path = transcript.active_path_entries(None)?;
+        if !active_path
+            .iter()
+            .any(|entry| entry.id() == compaction.first_kept_entry_id && entry.message().is_some())
+        {
+            return Err(CerseiError::Config(format!(
+                "Compaction firstKeptEntryId '{}' does not reference a message on the active path",
+                compaction.first_kept_entry_id
+            )));
+        }
 
         let id = in_memory_entry_id(transcript.entries.len());
         transcript.entries.push(SessionEntry::new_compaction(
@@ -156,7 +166,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn append_compaction_projects_retained_context_and_summary() {
+    async fn append_compaction_projects_kept_suffix_and_summary() {
         let memory = InMemory::new();
         memory
             .store(
@@ -174,7 +184,7 @@ mod tests {
                 "session-a",
                 SessionCompaction {
                     summary: "first summary".to_string(),
-                    retained_user_context: vec![Message::user("kept request")],
+                    first_kept_entry_id: "entry-2".to_string(),
                     tokens_before: 50,
                     details: None,
                 },
@@ -190,7 +200,7 @@ mod tests {
                 .iter()
                 .map(Message::display_text)
                 .collect::<Vec<_>>(),
-            ["kept request", "first summary"]
+            ["first summary", "kept answer"]
         );
         assert_eq!(transcript.entries.len(), 3);
     }

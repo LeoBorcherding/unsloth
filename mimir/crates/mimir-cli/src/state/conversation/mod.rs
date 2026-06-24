@@ -382,11 +382,11 @@ fn compaction_outcome(compaction: &SessionCompaction) -> ContextCompactionOutcom
         target_tokens_after: details
             .and_then(|details| details.target_tokens_after)
             .unwrap_or_default(),
-        retained_message_count: details
-            .and_then(|details| details.retained_message_count)
-            .unwrap_or(compaction.retained_user_context.len()),
-        retained_token_estimate: details
-            .and_then(|details| details.retained_token_estimate)
+        kept_message_count: details
+            .and_then(|details| details.kept_message_count)
+            .unwrap_or_default(),
+        kept_token_estimate: details
+            .and_then(|details| details.kept_token_estimate)
             .unwrap_or_default(),
         status: details
             .and_then(|details| details.status)

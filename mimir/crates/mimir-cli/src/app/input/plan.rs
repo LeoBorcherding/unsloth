@@ -5,13 +5,13 @@ use crate::state::{PlanActionChooser, PlanControlFocus};
 impl App {
     pub(in crate::app) fn toggle_plan_view(&mut self) {
         self.disarm_quit();
-        self.reload_current_plan();
-        if self.state.plan.has_document() || self.state.is_plan_mode() {
+        let reloaded = self.reload_current_plan();
+        if reloaded && self.state.plan.has_document() {
             self.state.plan.toggle_view();
             self.state.request_redraw();
             self.refresh_plan_status();
-        } else {
-            self.state.set_status("No plan yet");
+        } else if !self.state.plan.has_document() {
+            self.state.set_status("No submitted plan yet");
         }
     }
 

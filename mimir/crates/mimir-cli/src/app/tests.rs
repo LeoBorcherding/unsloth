@@ -760,7 +760,7 @@ async fn slash_opens_inline_command_menu() {
 }
 
 #[tokio::test]
-async fn ctrl_p_toggles_plan_view_without_clearing_draft_when_plan_active() {
+async fn ctrl_p_without_submitted_plan_keeps_plan_draft_closed() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.insert_str("draft prompt");
 
@@ -776,17 +776,11 @@ async fn ctrl_p_toggles_plan_view_without_clearing_draft_when_plan_active() {
         .await
         .unwrap();
 
-    assert!(app.state.plan.is_view_open());
-    assert!(matches!(app.state.view.overlay, Overlay::None));
-    assert_eq!(app.state.prompt.text(), "draft prompt");
-
-    app.handle_key_events(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
-        .await
-        .unwrap();
-
+    assert!(app.state.is_plan_mode());
     assert!(!app.state.plan.is_view_open());
     assert!(matches!(app.state.view.overlay, Overlay::None));
     assert_eq!(app.state.prompt.text(), "draft prompt");
+    assert_eq!(app.state.view.status, "No submitted plan yet");
 }
 
 #[tokio::test]
@@ -828,7 +822,7 @@ async fn ctrl_p_without_plan_reports_no_plan() {
 
     assert!(!app.state.plan.is_view_open());
     assert!(matches!(app.state.view.overlay, Overlay::None));
-    assert_eq!(app.state.view.status, "No plan yet");
+    assert_eq!(app.state.view.status, "No submitted plan yet");
 }
 
 #[tokio::test]
@@ -1255,6 +1249,7 @@ fn plan_submitted_event_is_ignored_outside_plan_mode() {
 
     assert!(app.state.plan.document().is_none());
     assert!(!app.state.plan.is_view_open());
+    assert_eq!(app.state.view.status, "Plan ignored · not in Plan Mode");
     assert!(
         !tmp.path()
             .join(".mimir/plans/session-a-structured-plan.md")
@@ -1276,6 +1271,7 @@ fn plan_submitted_event_for_other_session_is_ignored() {
     })));
 
     assert!(app.state.plan.document().is_none());
+    assert_eq!(app.state.view.status, "Plan ignored · session mismatch");
     assert!(
         !tmp.path()
             .join(".mimir/plans/session-a-structured-plan.md")
@@ -1443,13 +1439,17 @@ async fn restore_plan_for_session_keeps_accepted_plan_transcript_active() {
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
     attach_noop_agent(&mut app);
 
-    app.plan_store
+    let document = app
+        .plan_store
         .save(
             "session-a",
             "session-a-accepted-plan",
             "# Requirements\nSaved\n# Testing\nRun tests.",
         )
         .expect("saved plan should save");
+    app.plan_store
+        .accept(&document)
+        .expect("accepted plan should save status");
     let messages = vec![
         Message::user(cersei::RunInput::ACCEPTED_PLAN_VISIBLE_TEXT),
         Message::assistant("Implementation work after accepting the plan."),
@@ -1457,15 +1457,10 @@ async fn restore_plan_for_session_keeps_accepted_plan_transcript_active() {
 
     app.state.replace_history(&messages);
     app.restore_plan_for_session_with_messages(&messages)
-        .expect("saved plan should restore without reopening review");
+        .expect("accepted plan should not restore as active review state");
 
-    let document = app
-        .state
-        .plan
-        .document()
-        .expect("saved plan should restore");
-    assert_eq!(document.slug, "session-a-accepted-plan");
-    assert_registered_plan_artifact(&app, document, "accepted-plan");
+    assert!(app.state.plan.document().is_none());
+    assert!(app.session.plan_artifact().is_none());
     assert!(!app.state.plan.is_view_open());
     assert!(!app.state.plan.review_is_pending());
     assert_eq!(
@@ -1485,11 +1480,8 @@ async fn restore_plan_for_session_keeps_accepted_plan_transcript_active() {
         .await
         .unwrap();
 
-    assert!(app.state.plan.is_view_open());
-    assert!(matches!(
-        app.state.input_surface(),
-        crate::state::InputSurface::PlanView { .. }
-    ));
+    assert!(!app.state.plan.is_view_open());
+    assert_eq!(app.state.view.status, "No submitted plan yet");
 }
 
 #[tokio::test]
@@ -1599,7 +1591,7 @@ fn plan_artifact_change_clears_missing_current_plan_artifact() {
     assert!(app.state.plan.document().is_none());
     assert!(app.state.plan.tracked_artifact().is_none());
     assert!(app.session.plan_artifact().is_none());
-    assert_eq!(app.state.view.status, "No plan yet");
+    assert_eq!(app.state.view.status, "No submitted plan yet");
 }
 
 #[test]
@@ -2533,4 +2525,98 @@ async fn enter_on_session_resumes_full_transcript() {
         .collect::<Vec<_>>();
     assert_eq!(contents, ["root prompt", "new answer"]);
     assert_eq!(app.state.view.status, "Session selected · connect a model");
+}
+
+#[tokio::test]
+async fn context_compaction_reload_rebuilds_visible_projection() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let session_config = SessionConfig {
+        id: "session-a".to_string(),
+        dir: tempdir.path().to_path_buf(),
+        cwd: PathBuf::from("/workspace/app"),
+        model: crate::session::ModelSettings::default(),
+        default_provider: None,
+        default_model: None,
+        hidden_models: std::collections::HashMap::new(),
+        custom_providers: std::collections::HashMap::new(),
+        classifier: crate::config::ClassifierSettings::default(),
+        default_project_trust: crate::trust::DefaultProjectTrust::Ask,
+        project_trusted: true,
+        trace: crate::observability::AgentTraceSettings::disabled(),
+        yolo: false,
+    };
+    let memory =
+        cersei::memory::JsonlMemory::with_cwd(session_config.dir.clone(), &session_config.cwd);
+    let messages = vec![
+        Message::user("discarded prompt"),
+        Message::assistant("discarded answer"),
+        Message::user("kept prompt"),
+        Message::assistant("kept answer"),
+    ];
+    cersei::memory::Memory::store(&memory, &session_config.id, &messages)
+        .await
+        .expect("messages should seed JSONL history");
+    let transcript = memory
+        .load_transcript(&session_config.id)
+        .await
+        .expect("transcript should load");
+    let projected = transcript
+        .active_projected_entries(None)
+        .expect("seeded transcript should project");
+    let first_kept_entry_id = match &projected[2] {
+        cersei::memory::ProjectedSessionEntry::Message(message) => message.entry_id.clone(),
+        cersei::memory::ProjectedSessionEntry::Compaction(_) => {
+            panic!("kept boundary should be an original message")
+        }
+    };
+    memory
+        .append_compaction(
+            &session_config.id,
+            cersei::memory::SessionCompaction {
+                summary: "latest summary".to_string(),
+                first_kept_entry_id,
+                tokens_before: 400,
+                details: Some(cersei::memory::SessionCompactionDetails {
+                    status: Some(cersei::ContextCompactionStatus::Succeeded),
+                    messages_before: Some(4),
+                    messages_after: Some(3),
+                    kept_message_count: Some(2),
+                    kept_token_estimate: Some(12),
+                    ..Default::default()
+                }),
+            },
+            None,
+        )
+        .await
+        .expect("compaction entry should append");
+
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    app.state.replace_history(&messages);
+    assert_eq!(app.state.transcript.turns.len(), 4);
+
+    app.reload_history_after_context_compaction()
+        .await
+        .expect("compacted transcript should reload");
+
+    let contents = app
+        .state
+        .transcript
+        .turns
+        .iter()
+        .map(crate::state::Turn::text_content)
+        .collect::<Vec<_>>();
+    assert_eq!(contents, ["", "kept prompt", "kept answer"]);
+    assert!(!contents.iter().any(|text| text.contains("discarded")));
+    assert_eq!(
+        app.state.transcript.turns[0].role,
+        crate::state::TurnRole::System
+    );
+    assert!(
+        matches!(
+            app.state.transcript.turns[0].parts.as_slice(),
+            [crate::state::TurnPart::Compaction(outcome)] if outcome.summary == "latest summary"
+        ),
+        "first visible turn should be the compaction summary"
+    );
+    assert_eq!(app.state.view.status, "Context compacted");
 }
