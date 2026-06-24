@@ -1,6 +1,7 @@
 mod login;
 mod model;
 mod sessions;
+mod tree;
 
 #[cfg(test)]
 mod tests;
@@ -10,6 +11,10 @@ use crate::commands::CommandPalette;
 pub use self::login::{LoginField, LoginOverlay, LoginStage};
 pub use self::model::{ModelChoice, ModelOverlay, ModelOverlayAction, ModelOverlayMode};
 pub use self::sessions::SessionsOverlay;
+pub use self::tree::{
+    TreeActionChoice, TreeForkSelection, TreeNavigationSelection, TreeOverlay, TreeOverlayMode,
+    TreeOverlaySubmit,
+};
 
 #[derive(Debug, Clone, Default)]
 pub enum Overlay {
@@ -20,6 +25,7 @@ pub enum Overlay {
     Login(Box<LoginOverlay>),
     Model(Box<ModelOverlay>),
     Sessions(Box<SessionsOverlay>),
+    Tree(Box<TreeOverlay>),
 }
 
 impl Overlay {
@@ -41,6 +47,7 @@ impl Overlay {
                 sessions.clamp_selection();
                 true
             }
+            Self::Tree(tree) => tree.insert_paste_text(text),
             Self::None => false,
         }
     }

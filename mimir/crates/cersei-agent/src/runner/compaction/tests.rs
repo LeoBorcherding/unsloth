@@ -665,7 +665,7 @@ async fn preflight_compaction_appends_persisted_compaction_entry() {
         .find_map(cersei_memory::SessionEntry::compaction)
         .expect("compaction entry should be appended");
     let projected = transcript
-        .active_projection(None)
+        .active_projection(&cersei_memory::SessionLeafTarget::Default)
         .expect("typed transcript should project");
 
     assert_eq!(persisted.summary, completed.summary);

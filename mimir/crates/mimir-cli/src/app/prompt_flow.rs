@@ -1,5 +1,6 @@
 use std::fmt::Write as _;
 
+use crate::app::events::AppEvent;
 use crate::state::{InputMode, PlanAction, PlanControlFocus, PlanProtocolState, SubmittedPrompt};
 
 use super::App;
@@ -150,6 +151,14 @@ impl App {
 
     fn handle_inline_command(&mut self, prompt: &str) -> bool {
         let trimmed = prompt.trim();
+        if trimmed == "/new" {
+            self.events.send(AppEvent::NewSession);
+            return true;
+        }
+        if trimmed == "/tree" {
+            self.events.send(AppEvent::OpenTree);
+            return true;
+        }
         if trimmed == "/compact" {
             self.start_context_compaction();
             return true;

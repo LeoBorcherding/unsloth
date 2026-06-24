@@ -110,10 +110,6 @@ impl<P: EmbeddingProvider> EmbeddingMemory<P> {
 
 #[async_trait]
 impl<P: EmbeddingProvider> Memory for EmbeddingMemory<P> {
-    fn supports_ordered_transcripts(&self) -> bool {
-        false
-    }
-
     async fn store(&self, session_id: &str, messages: &[Message]) -> Result<()> {
         let items: Vec<(String, String)> = messages
             .iter()

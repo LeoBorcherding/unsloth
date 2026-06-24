@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use cersei::events::{ContextCompactionOutcome, ToolResultCompaction};
-use cersei::memory::SessionTranscript;
+use cersei::memory::{SessionLeafTarget, SessionTranscript};
 use cersei::prelude::Message;
 
 use crate::file_reference::FileReferencePicker;
@@ -197,8 +197,28 @@ impl AppState {
         &mut self,
         transcript: &SessionTranscript,
     ) -> cersei::prelude::Result<Vec<Message>> {
-        let messages = transcript.active_model_messages(None)?;
-        self.transcript.replace_history_transcript(transcript)?;
+        self.replace_history_transcript_target(transcript, &SessionLeafTarget::Default)
+    }
+
+    pub fn replace_history_transcript_at(
+        &mut self,
+        transcript: &SessionTranscript,
+        leaf_id: &str,
+    ) -> cersei::prelude::Result<Vec<Message>> {
+        self.replace_history_transcript_target(
+            transcript,
+            &SessionLeafTarget::Entry(leaf_id.to_string()),
+        )
+    }
+
+    pub fn replace_history_transcript_target(
+        &mut self,
+        transcript: &SessionTranscript,
+        target: &SessionLeafTarget,
+    ) -> cersei::prelude::Result<Vec<Message>> {
+        let messages = transcript.active_model_messages(target)?;
+        self.transcript
+            .replace_history_transcript_target(transcript, target)?;
         self.status = StatusState::from_messages(&messages);
         let usage = cersei::persisted_usage_from_messages(&messages);
         self.stats.update_cumulative_usage(
@@ -214,6 +234,17 @@ impl AppState {
         self.view.finish_stream("Ready");
         self.scroll_to_bottom();
         Ok(messages)
+    }
+
+    pub fn begin_tree_navigation(&mut self) {
+        self.view.begin_tree_navigation();
+        self.scroll_to_bottom();
+    }
+
+    pub fn restore_prompt_text(&mut self, text: &str) {
+        self.prompt.replace_text(text);
+        self.file_references.close();
+        self.view.dirty = true;
     }
 
     pub fn input_is_empty(&self) -> bool {

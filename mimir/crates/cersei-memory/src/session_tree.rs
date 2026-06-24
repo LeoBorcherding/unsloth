@@ -2,13 +2,13 @@
 
 use cersei_types::{
     CerseiError, ContextCompactionReason, ContextCompactionStatus, ContextCompactionStrategy,
-    ContextTokenBreakdown, Message, Result,
+    ContextTokenBreakdown, Message, Result, Role,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
-pub(crate) const TREE_SESSION_VERSION: u8 = 3;
+pub(crate) const TREE_SESSION_VERSION: u8 = 4;
 
 /// A tree-shaped session transcript.
 #[derive(Debug, Clone, Default)]
@@ -18,12 +18,75 @@ pub struct SessionTranscript {
     pub path: Option<PathBuf>,
 }
 
+/// Target used when resolving a session branch.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum SessionLeafTarget {
+    /// Use the transcript's latest branch entry.
+    #[default]
+    Default,
+    /// Use the root before any branch entry.
+    Root,
+    /// Use a specific branch entry.
+    Entry(String),
+}
+
+impl SessionLeafTarget {
+    /// Creates a target for one branch entry.
+    #[must_use]
+    pub fn entry(id: impl Into<String>) -> Self {
+        Self::Entry(id.into())
+    }
+
+    /// Creates a root or entry target from an optional entry id.
+    #[must_use]
+    pub fn from_entry_id(id: Option<String>) -> Self {
+        id.map_or(Self::Root, Self::Entry)
+    }
+
+    /// Resolves this target to a concrete entry id for a transcript.
+    #[must_use]
+    pub fn resolved_entry_id(&self, transcript: &SessionTranscript) -> Option<String> {
+        match self {
+            Self::Default => transcript.default_leaf_id(),
+            Self::Root => None,
+            Self::Entry(id) => {
+                let id = id.trim();
+                (!id.is_empty()).then(|| id.to_string())
+            }
+        }
+    }
+
+    pub(crate) fn entry_id_or_else(
+        self,
+        default: impl FnOnce() -> Option<String>,
+    ) -> Option<String> {
+        match self {
+            Self::Default => default(),
+            Self::Root => None,
+            Self::Entry(id) => {
+                let id = id.trim();
+                (!id.is_empty()).then(|| id.to_string())
+            }
+        }
+    }
+
+    pub(crate) fn from_path(id: Option<&str>) -> Self {
+        id.map_or(Self::Root, |id| Self::Entry(id.to_string()))
+    }
+
+    pub(crate) fn from_owned(id: Option<String>) -> Self {
+        id.map_or(Self::Root, Self::Entry)
+    }
+}
+
 impl SessionTranscript {
     /// Returns the default active leaf for this transcript.
     #[must_use]
     pub fn default_leaf_id(&self) -> Option<String> {
         self.entries
-            .last()
+            .iter()
+            .rev()
+            .find(|entry| entry.is_branch_entry())
             .map(SessionEntry::id)
             .filter(|id| !id.trim().is_empty())
             .map(ToString::to_string)
@@ -34,17 +97,16 @@ impl SessionTranscript {
     /// # Errors
     ///
     /// Returns an error if the selected leaf or one of its ancestors is absent.
-    pub fn active_path_entries(&self, leaf_id: Option<&str>) -> Result<Vec<&SessionEntry>> {
-        let Some(leaf_id) = leaf_id
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-            .or_else(|| self.entries.last().map(SessionEntry::id))
-        else {
+    pub fn active_path_entries(&self, target: &SessionLeafTarget) -> Result<Vec<&SessionEntry>> {
+        let Some(leaf_id) = target.resolved_entry_id(self) else {
             return Ok(Vec::new());
         };
 
         let mut by_id = HashMap::new();
         for entry in &self.entries {
+            if !entry.is_branch_entry() {
+                continue;
+            }
             if by_id.insert(entry.id(), entry).is_some() {
                 return Err(CerseiError::Config(format!(
                     "Session transcript contains duplicate entry id '{}'",
@@ -53,7 +115,7 @@ impl SessionTranscript {
             }
         }
         let mut path = Vec::new();
-        let mut current_id = Some(leaf_id);
+        let mut current_id = Some(leaf_id.as_str());
         let mut seen = HashSet::new();
 
         while let Some(id) = current_id {
@@ -78,9 +140,9 @@ impl SessionTranscript {
     /// # Errors
     ///
     /// Returns an error if the active path or compaction boundary is invalid.
-    pub fn active_model_messages(&self, leaf_id: Option<&str>) -> Result<Vec<Message>> {
+    pub fn active_model_messages(&self, target: &SessionLeafTarget) -> Result<Vec<Message>> {
         Ok(self
-            .active_projection(leaf_id)?
+            .active_projection(target)?
             .into_iter()
             .map(|projected| projected.message)
             .collect())
@@ -91,9 +153,9 @@ impl SessionTranscript {
     /// # Errors
     ///
     /// Returns an error if the active path or compaction boundary is invalid.
-    pub fn active_projection(&self, leaf_id: Option<&str>) -> Result<Vec<ProjectedMessage>> {
+    pub fn active_projection(&self, target: &SessionLeafTarget) -> Result<Vec<ProjectedMessage>> {
         Ok(self
-            .active_projected_entries(leaf_id)?
+            .active_projected_entries(target)?
             .into_iter()
             .map(ProjectedSessionEntry::into_message)
             .collect())
@@ -106,10 +168,76 @@ impl SessionTranscript {
     /// Returns an error if the active path or compaction boundary is invalid.
     pub fn active_projected_entries(
         &self,
-        leaf_id: Option<&str>,
+        target: &SessionLeafTarget,
     ) -> Result<Vec<ProjectedSessionEntry>> {
-        let path = self.active_path_entries(leaf_id)?;
+        let path = self.active_path_entries(target)?;
         project_entries(&path)
+    }
+
+    /// Returns tree rows for branch browsing.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the selected active path is invalid.
+    pub fn tree_rows(&self, target: &SessionLeafTarget) -> Result<Vec<SessionTreeRow>> {
+        let active_path = self.active_path_entries(target)?;
+        let active_leaf_id = active_path.last().map(|entry| entry.id());
+        let active_ids = active_path
+            .iter()
+            .map(|entry| entry.id().to_string())
+            .collect::<HashSet<_>>();
+        let child_counts = child_counts(&self.entries);
+        let mut depths = HashMap::new();
+        let mut rows = Vec::new();
+
+        for entry in self.entries.iter().filter(|entry| entry.is_branch_entry()) {
+            let parent_depth = entry
+                .parent_id()
+                .and_then(|parent_id| depths.get(parent_id).copied());
+            let depth = parent_depth.map_or(0, |depth| depth + 1);
+            depths.insert(entry.id().to_string(), depth);
+            rows.push(SessionTreeRow {
+                entry_id: entry.id().to_string(),
+                parent_id: entry.parent_id().map(ToString::to_string),
+                depth,
+                kind: SessionTreeRowKind::from_entry(entry),
+                on_active_path: active_ids.contains(entry.id()),
+                is_active_leaf: active_leaf_id == Some(entry.id()),
+                child_count: child_counts.get(entry.id()).copied().unwrap_or_default(),
+                timestamp: entry.timestamp().to_string(),
+                snippet: entry.snippet(),
+                prompt_text: entry.user_prompt_text(),
+            });
+        }
+
+        Ok(rows)
+    }
+
+    /// Returns model messages from the branch segment being abandoned.
+    ///
+    /// The segment starts after the common ancestor of `from_leaf_id` and
+    /// `to_leaf_id` and ends at `from_leaf_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if either leaf id is invalid.
+    pub fn abandoned_branch_messages(
+        &self,
+        from_leaf_id: &str,
+        to_target: &SessionLeafTarget,
+    ) -> Result<Vec<Message>> {
+        let from_projection =
+            self.active_projection(&SessionLeafTarget::Entry(from_leaf_id.to_string()))?;
+        let to_projection = self.active_projection(to_target)?;
+        let common_len = from_projection
+            .iter()
+            .zip(to_projection.iter())
+            .take_while(|(left, right)| left.entry_id == right.entry_id)
+            .count();
+        Ok(from_projection[common_len..]
+            .iter()
+            .map(|entry| entry.message.clone())
+            .collect())
     }
 }
 
@@ -151,6 +279,22 @@ pub enum SessionEntry {
         #[serde(skip_serializing_if = "Option::is_none")]
         details: Option<Box<SessionCompactionDetails>>,
     },
+    #[serde(rename = "branch_summary")]
+    BranchSummary {
+        id: String,
+        #[serde(rename = "parentId")]
+        parent_id: Option<String>,
+        timestamp: String,
+        summary: String,
+        #[serde(rename = "sourceLeafId")]
+        source_leaf_id: String,
+        #[serde(rename = "targetLeafId")]
+        target_leaf_id: Option<String>,
+        #[serde(rename = "messageCount")]
+        message_count: usize,
+        #[serde(rename = "customPrompt", skip_serializing_if = "Option::is_none")]
+        custom_prompt: Option<String>,
+    },
 }
 
 impl SessionEntry {
@@ -189,11 +333,33 @@ impl SessionEntry {
         }
     }
 
+    /// Creates a branch summary entry.
+    #[must_use]
+    pub fn new_branch_summary(
+        id: String,
+        parent_id: Option<String>,
+        timestamp: String,
+        summary: SessionBranchSummary,
+    ) -> Self {
+        Self::BranchSummary {
+            id,
+            parent_id,
+            timestamp,
+            summary: summary.summary,
+            source_leaf_id: summary.source_leaf_id,
+            target_leaf_id: summary.target_leaf_id,
+            message_count: summary.message_count,
+            custom_prompt: summary.custom_prompt,
+        }
+    }
+
     /// Returns this entry's stable id.
     #[must_use]
     pub fn id(&self) -> &str {
         match self {
-            Self::Message { id, .. } | Self::Compaction { id, .. } => id,
+            Self::Message { id, .. }
+            | Self::Compaction { id, .. }
+            | Self::BranchSummary { id, .. } => id,
         }
     }
 
@@ -201,9 +367,9 @@ impl SessionEntry {
     #[must_use]
     pub fn parent_id(&self) -> Option<&str> {
         match self {
-            Self::Message { parent_id, .. } | Self::Compaction { parent_id, .. } => {
-                parent_id.as_deref()
-            }
+            Self::Message { parent_id, .. }
+            | Self::Compaction { parent_id, .. }
+            | Self::BranchSummary { parent_id, .. } => parent_id.as_deref(),
         }
     }
 
@@ -211,7 +377,9 @@ impl SessionEntry {
     #[must_use]
     pub fn timestamp(&self) -> &str {
         match self {
-            Self::Message { timestamp, .. } | Self::Compaction { timestamp, .. } => timestamp,
+            Self::Message { timestamp, .. }
+            | Self::Compaction { timestamp, .. }
+            | Self::BranchSummary { timestamp, .. } => timestamp,
         }
     }
 
@@ -220,7 +388,7 @@ impl SessionEntry {
     pub fn message(&self) -> Option<&Message> {
         match self {
             Self::Message { message, .. } => Some(message),
-            Self::Compaction { .. } => None,
+            Self::Compaction { .. } | Self::BranchSummary { .. } => None,
         }
     }
 
@@ -228,7 +396,7 @@ impl SessionEntry {
     #[must_use]
     pub fn compaction(&self) -> Option<SessionCompactionRef<'_>> {
         match self {
-            Self::Message { .. } => None,
+            Self::Message { .. } | Self::BranchSummary { .. } => None,
             Self::Compaction {
                 summary,
                 first_kept_entry_id,
@@ -243,6 +411,60 @@ impl SessionEntry {
             }),
         }
     }
+
+    /// Returns this entry's branch summary fields when present.
+    #[must_use]
+    pub fn branch_summary(&self) -> Option<SessionBranchSummaryRef<'_>> {
+        match self {
+            Self::BranchSummary {
+                summary,
+                source_leaf_id,
+                target_leaf_id,
+                message_count,
+                custom_prompt,
+                ..
+            } => Some(SessionBranchSummaryRef {
+                summary,
+                source_leaf_id,
+                target_leaf_id: target_leaf_id.as_deref(),
+                message_count: *message_count,
+                custom_prompt: custom_prompt.as_deref(),
+            }),
+            Self::Message { .. } | Self::Compaction { .. } => None,
+        }
+    }
+
+    fn is_branch_entry(&self) -> bool {
+        matches!(
+            self,
+            Self::Message { .. } | Self::Compaction { .. } | Self::BranchSummary { .. }
+        )
+    }
+
+    fn snippet(&self) -> String {
+        const SNIPPET_CHARS: usize = 96;
+        let raw = match self {
+            Self::Message { message, .. } => message.display_text(),
+            Self::Compaction { summary, .. } | Self::BranchSummary { summary, .. } => {
+                summary.clone()
+            }
+        };
+        let single_line = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+        truncate_chars(&single_line, SNIPPET_CHARS)
+    }
+
+    fn user_prompt_text(&self) -> Option<String> {
+        match self {
+            Self::Message { message, .. } if message.role() == Role::User => {
+                Some(message.display_text())
+            }
+            Self::Message { .. } | Self::Compaction { .. } | Self::BranchSummary { .. } => None,
+        }
+    }
+
+    pub(crate) fn can_start_compaction_suffix(&self) -> bool {
+        matches!(self, Self::Message { .. } | Self::BranchSummary { .. })
+    }
 }
 
 /// A compaction entry without generated tree metadata.
@@ -252,6 +474,26 @@ pub struct SessionCompaction {
     pub first_kept_entry_id: String,
     pub tokens_before: u64,
     pub details: Option<SessionCompactionDetails>,
+}
+
+/// A branch summary entry without generated tree metadata.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionBranchSummary {
+    pub summary: String,
+    pub source_leaf_id: String,
+    pub target_leaf_id: Option<String>,
+    pub message_count: usize,
+    pub custom_prompt: Option<String>,
+}
+
+/// Borrowed branch summary fields from a session entry.
+#[derive(Debug, Clone, Copy)]
+pub struct SessionBranchSummaryRef<'a> {
+    pub summary: &'a str,
+    pub source_leaf_id: &'a str,
+    pub target_leaf_id: Option<&'a str>,
+    pub message_count: usize,
+    pub custom_prompt: Option<&'a str>,
 }
 
 /// Borrowed compaction fields from a session entry.
@@ -326,6 +568,12 @@ impl ProjectedSessionEntry {
         }
     }
 
+    /// Returns the model-visible message for this projected entry.
+    #[must_use]
+    pub fn message(&self) -> Message {
+        self.clone().into_message().message
+    }
+
     fn into_message(self) -> ProjectedMessage {
         match self {
             Self::Message(message) => message,
@@ -342,6 +590,60 @@ impl ProjectedSessionEntry {
 pub struct ProjectedCompaction {
     pub entry_id: String,
     pub compaction: SessionCompaction,
+}
+
+/// A row in the session tree browser.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionTreeRow {
+    pub entry_id: String,
+    pub parent_id: Option<String>,
+    pub depth: usize,
+    pub kind: SessionTreeRowKind,
+    pub on_active_path: bool,
+    pub is_active_leaf: bool,
+    pub child_count: usize,
+    pub timestamp: String,
+    pub snippet: String,
+    pub prompt_text: Option<String>,
+}
+
+/// Display kind for a session tree row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionTreeRowKind {
+    User,
+    Assistant,
+    Tool,
+    System,
+    Compaction,
+    BranchSummary,
+}
+
+impl SessionTreeRowKind {
+    fn from_entry(entry: &SessionEntry) -> Self {
+        match entry {
+            SessionEntry::Message { message, .. } => match message.role() {
+                Role::User => Self::User,
+                Role::Assistant => Self::Assistant,
+                Role::ToolResult => Self::Tool,
+                Role::System => Self::System,
+            },
+            SessionEntry::Compaction { .. } => Self::Compaction,
+            SessionEntry::BranchSummary { .. } => Self::BranchSummary,
+        }
+    }
+
+    /// Returns the compact badge shown in tree navigation.
+    #[must_use]
+    pub const fn badge(self) -> &'static str {
+        match self {
+            Self::User => "[user]",
+            Self::Assistant => "[assistant]",
+            Self::Tool => "[tool]",
+            Self::System => "[system]",
+            Self::Compaction => "[compact]",
+            Self::BranchSummary => "[summary]",
+        }
+    }
 }
 
 pub(crate) fn parse_tree(content: &str) -> Result<SessionTranscript> {
@@ -372,7 +674,7 @@ pub(crate) fn parse_tree(content: &str) -> Result<SessionTranscript> {
                 }
                 header = Some(serde_json::from_value(value)?);
             }
-            Some("message" | "compaction") => {
+            Some("message" | "compaction" | "branch_summary") => {
                 if header.is_none() {
                     return Err(CerseiError::Config(format!(
                         "Session transcript line {} has an entry before the session header",
@@ -434,70 +736,143 @@ pub(crate) fn parse_tree(content: &str) -> Result<SessionTranscript> {
 
 fn validate_canonical_transcript(transcript: &SessionTranscript) -> Result<()> {
     let mut seen = HashSet::new();
-    let mut seen_messages = HashSet::new();
+    let mut seen_compaction_boundaries = HashSet::new();
+    let mut seen_branch_entries = HashSet::new();
 
     for entry in &transcript.entries {
         let id = entry.id().trim();
-        if id.is_empty() {
-            return Err(CerseiError::Config(
-                "Session transcript contains an entry with an empty id".to_string(),
-            ));
-        }
-        if !seen.insert(id.to_string()) {
-            return Err(CerseiError::Config(format!(
-                "Session transcript contains duplicate entry id '{id}'"
-            )));
-        }
-        if entry.message().is_some() {
-            seen_messages.insert(id.to_string());
-        }
-        if entry.timestamp().trim().is_empty() {
-            return Err(CerseiError::Config(format!(
-                "Session transcript entry '{id}' has an empty timestamp"
-            )));
-        }
-        if let Some(parent_id) = entry.parent_id() {
-            let parent_id = parent_id.trim();
-            if parent_id.is_empty() {
-                return Err(CerseiError::Config(format!(
-                    "Session transcript entry '{id}' has an empty parentId"
-                )));
-            }
-            if !seen.contains(parent_id) {
-                return Err(CerseiError::Config(format!(
-                    "Session transcript entry '{id}' references unknown or later parentId \
-                     '{parent_id}'"
-                )));
-            }
+        validate_entry_basics(
+            entry,
+            id,
+            &mut seen,
+            &mut seen_compaction_boundaries,
+            &mut seen_branch_entries,
+        )?;
+        validate_parent(entry, id, &seen_branch_entries)?;
+        if let Some(summary) = entry.branch_summary() {
+            validate_branch_summary(id, summary)?;
         }
         if let Some(compaction) = entry.compaction() {
-            if compaction.summary.trim().is_empty() {
-                return Err(CerseiError::Config(format!(
-                    "Compaction entry '{id}' has an empty summary"
-                )));
-            }
-            let first_kept_entry_id = compaction.first_kept_entry_id.trim();
-            if first_kept_entry_id.is_empty() {
-                return Err(CerseiError::Config(format!(
-                    "Compaction entry '{id}' has an empty firstKeptEntryId"
-                )));
-            }
-            if !seen.contains(first_kept_entry_id) {
-                return Err(CerseiError::Config(format!(
-                    "Compaction entry '{id}' references missing firstKeptEntryId \
-                     '{first_kept_entry_id}'"
-                )));
-            }
-            if !seen_messages.contains(first_kept_entry_id) {
-                return Err(CerseiError::Config(format!(
-                    "Compaction entry '{id}' firstKeptEntryId '{first_kept_entry_id}' does not \
-                     reference a message entry"
-                )));
-            }
+            validate_compaction(id, compaction, &seen, &seen_compaction_boundaries)?;
         }
-        transcript.active_projected_entries(Some(id))?;
+        if entry.is_branch_entry() {
+            transcript.active_projected_entries(&SessionLeafTarget::Entry(id.to_string()))?;
+        }
     }
 
+    Ok(())
+}
+
+fn validate_entry_basics(
+    entry: &SessionEntry,
+    id: &str,
+    seen: &mut HashSet<String>,
+    seen_compaction_boundaries: &mut HashSet<String>,
+    seen_branch_entries: &mut HashSet<String>,
+) -> Result<()> {
+    if id.is_empty() {
+        return Err(CerseiError::Config(
+            "Session transcript contains an entry with an empty id".to_string(),
+        ));
+    }
+    if !seen.insert(id.to_string()) {
+        return Err(CerseiError::Config(format!(
+            "Session transcript contains duplicate entry id '{id}'"
+        )));
+    }
+    if entry.can_start_compaction_suffix() {
+        seen_compaction_boundaries.insert(id.to_string());
+    }
+    if entry.is_branch_entry() {
+        seen_branch_entries.insert(id.to_string());
+    }
+    if entry.timestamp().trim().is_empty() {
+        return Err(CerseiError::Config(format!(
+            "Session transcript entry '{id}' has an empty timestamp"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_parent(
+    entry: &SessionEntry,
+    id: &str,
+    seen_branch_entries: &HashSet<String>,
+) -> Result<()> {
+    let Some(parent_id) = entry.parent_id().map(str::trim) else {
+        return Ok(());
+    };
+    if parent_id.is_empty() {
+        return Err(CerseiError::Config(format!(
+            "Session transcript entry '{id}' has an empty parentId"
+        )));
+    }
+    if !seen_branch_entries.contains(parent_id) {
+        return Err(CerseiError::Config(format!(
+            "Session transcript entry '{id}' references unknown or later parentId \
+             '{parent_id}'"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_branch_summary(id: &str, summary: SessionBranchSummaryRef<'_>) -> Result<()> {
+    if summary.summary.trim().is_empty() {
+        return Err(CerseiError::Config(format!(
+            "Branch summary entry '{id}' has an empty summary"
+        )));
+    }
+    let source_leaf_id = summary.source_leaf_id.trim();
+    if source_leaf_id.is_empty() {
+        return Err(CerseiError::Config(format!(
+            "Branch summary entry '{id}' has an empty sourceLeafId"
+        )));
+    }
+    if let Some(target_leaf_id) = summary.target_leaf_id {
+        validate_branch_summary_target(id, target_leaf_id)?;
+    }
+    Ok(())
+}
+
+fn validate_branch_summary_target(id: &str, target_leaf_id: &str) -> Result<()> {
+    let target_leaf_id = target_leaf_id.trim();
+    if target_leaf_id.is_empty() {
+        return Err(CerseiError::Config(format!(
+            "Branch summary entry '{id}' has an empty targetLeafId"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_compaction(
+    id: &str,
+    compaction: SessionCompactionRef<'_>,
+    seen: &HashSet<String>,
+    seen_compaction_boundaries: &HashSet<String>,
+) -> Result<()> {
+    if compaction.summary.trim().is_empty() {
+        return Err(CerseiError::Config(format!(
+            "Compaction entry '{id}' has an empty summary"
+        )));
+    }
+    let first_kept_entry_id = compaction.first_kept_entry_id.trim();
+    if first_kept_entry_id.is_empty() {
+        return Err(CerseiError::Config(format!(
+            "Compaction entry '{id}' has an empty firstKeptEntryId"
+        )));
+    }
+    if !seen.contains(first_kept_entry_id) {
+        return Err(CerseiError::Config(format!(
+            "Compaction entry '{id}' references missing firstKeptEntryId \
+             '{first_kept_entry_id}'"
+        )));
+    }
+    if !seen_compaction_boundaries.contains(first_kept_entry_id) {
+        return Err(CerseiError::Config(format!(
+            "Compaction entry '{id}' firstKeptEntryId '{first_kept_entry_id}' does not \
+             reference a message or branch summary entry"
+        )));
+    }
     Ok(())
 }
 
@@ -510,12 +885,7 @@ fn project_entries(path: &[&SessionEntry]) -> Result<Vec<ProjectedSessionEntry>>
         .find(|(_, entry)| matches!(entry, SessionEntry::Compaction { .. }))
     else {
         for entry in path {
-            if let SessionEntry::Message { id, message, .. } = *entry {
-                projected.push(ProjectedSessionEntry::Message(ProjectedMessage {
-                    entry_id: id.clone(),
-                    message: message.clone(),
-                }));
-            }
+            push_projected_message(&mut projected, entry);
         }
         return Ok(projected);
     };
@@ -557,30 +927,219 @@ fn project_entries(path: &[&SessionEntry]) -> Result<Vec<ProjectedSessionEntry>>
              compacted prefix"
         )));
     }
-    if path[first_kept_index].message().is_none() {
+    if !path[first_kept_index].can_start_compaction_suffix() {
         return Err(CerseiError::Config(format!(
             "Compaction entry '{id}' firstKeptEntryId '{first_kept_entry_id}' does not reference \
-             a message entry"
+             a message or branch summary entry"
         )));
     }
 
     for entry in &path[first_kept_index..compaction_index] {
-        if let SessionEntry::Message { id, message, .. } = *entry {
-            projected.push(ProjectedSessionEntry::Message(ProjectedMessage {
-                entry_id: id.clone(),
-                message: message.clone(),
-            }));
-        }
+        push_projected_message(&mut projected, entry);
     }
 
     for entry in &path[compaction_index + 1..] {
-        if let SessionEntry::Message { id, message, .. } = *entry {
+        push_projected_message(&mut projected, entry);
+    }
+
+    Ok(projected)
+}
+
+fn push_projected_message(projected: &mut Vec<ProjectedSessionEntry>, entry: &SessionEntry) {
+    match entry {
+        SessionEntry::Message { id, message, .. } => {
             projected.push(ProjectedSessionEntry::Message(ProjectedMessage {
                 entry_id: id.clone(),
                 message: message.clone(),
             }));
         }
+        SessionEntry::BranchSummary { id, summary, .. } => {
+            projected.push(ProjectedSessionEntry::Message(ProjectedMessage {
+                entry_id: id.clone(),
+                message: Message::user(summary.clone()),
+            }));
+        }
+        SessionEntry::Compaction { .. } => {}
+    }
+}
+
+fn child_counts(entries: &[SessionEntry]) -> HashMap<String, usize> {
+    let mut counts = HashMap::new();
+    for entry in entries.iter().filter(|entry| entry.is_branch_entry()) {
+        if let Some(parent_id) = entry.parent_id() {
+            *counts.entry(parent_id.to_string()).or_default() += 1;
+        }
+    }
+    counts
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    let keep = max_chars.saturating_sub(3);
+    format!("{}...", text.chars().take(keep).collect::<String>())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn message_entry(id: &str, parent_id: Option<&str>, message: Message) -> SessionEntry {
+        SessionEntry::new_message(
+            id.to_string(),
+            parent_id.map(ToString::to_string),
+            format!("2026-06-24T12:00:{id}.000Z"),
+            message,
+        )
     }
 
-    Ok(projected)
+    fn transcript(entries: Vec<SessionEntry>) -> SessionTranscript {
+        SessionTranscript {
+            header: None,
+            entries,
+            path: None,
+        }
+    }
+
+    #[test]
+    fn tree_rows_include_child_counts_and_active_path() {
+        let transcript = transcript(vec![
+            message_entry("01", None, Message::user("root prompt")),
+            message_entry("02", Some("01"), Message::assistant("root answer")),
+            message_entry("03", Some("02"), Message::user("active branch prompt")),
+            message_entry("04", Some("01"), Message::user("side branch prompt")),
+        ]);
+
+        let rows = transcript
+            .tree_rows(&SessionLeafTarget::Entry("03".to_string()))
+            .unwrap();
+
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0].entry_id, "01");
+        assert_eq!(rows[0].child_count, 2);
+        assert!(rows[0].on_active_path);
+        assert!(!rows[0].is_active_leaf);
+        assert_eq!(rows[0].prompt_text.as_deref(), Some("root prompt"));
+
+        assert_eq!(rows[1].entry_id, "02");
+        assert_eq!(rows[1].kind, SessionTreeRowKind::Assistant);
+
+        assert_eq!(rows[2].entry_id, "03");
+        assert_eq!(rows[2].depth, 2);
+        assert!(rows[2].is_active_leaf);
+        assert_eq!(rows[2].prompt_text.as_deref(), Some("active branch prompt"));
+
+        assert_eq!(rows[3].entry_id, "04");
+        assert!(!rows[3].on_active_path);
+    }
+
+    #[test]
+    fn branch_summary_projects_as_user_message_without_compaction_entry() {
+        let transcript = transcript(vec![
+            message_entry("01", None, Message::user("original prompt")),
+            message_entry("02", Some("01"), Message::assistant("abandoned answer")),
+            SessionEntry::new_branch_summary(
+                "summary-1".to_string(),
+                Some("01".to_string()),
+                "2026-06-24T12:01:00.000Z".to_string(),
+                SessionBranchSummary {
+                    summary: "summary of abandoned answer".to_string(),
+                    source_leaf_id: "02".to_string(),
+                    target_leaf_id: Some("01".to_string()),
+                    message_count: 1,
+                    custom_prompt: None,
+                },
+            ),
+        ]);
+
+        let projected = transcript
+            .active_projected_entries(&SessionLeafTarget::Entry("summary-1".to_string()))
+            .unwrap();
+
+        assert_eq!(projected.len(), 2);
+        assert!(
+            projected
+                .iter()
+                .all(|entry| matches!(entry, ProjectedSessionEntry::Message(_)))
+        );
+        let messages = transcript
+            .active_model_messages(&SessionLeafTarget::Entry("summary-1".to_string()))
+            .unwrap();
+        assert_eq!(messages[1].role(), Role::User);
+        assert_eq!(messages[1].display_text(), "summary of abandoned answer");
+    }
+
+    #[test]
+    fn abandoned_branch_messages_start_after_common_ancestor() {
+        let transcript = transcript(vec![
+            message_entry("01", None, Message::user("root prompt")),
+            message_entry("02", Some("01"), Message::assistant("root answer")),
+            message_entry("03", Some("02"), Message::user("branch prompt")),
+            message_entry("04", Some("03"), Message::assistant("branch answer")),
+            message_entry("05", Some("02"), Message::user("target branch")),
+        ]);
+
+        let messages = transcript
+            .abandoned_branch_messages("04", &SessionLeafTarget::Entry("05".to_string()))
+            .unwrap();
+
+        assert_eq!(
+            messages
+                .iter()
+                .map(Message::display_text)
+                .collect::<Vec<_>>(),
+            vec!["branch prompt".to_string(), "branch answer".to_string()]
+        );
+    }
+
+    #[test]
+    fn invalid_leaf_ids_fail_clearly() {
+        let transcript = transcript(vec![message_entry("01", None, Message::user("root"))]);
+
+        let error = transcript
+            .active_path_entries(&SessionLeafTarget::Entry("missing".to_string()))
+            .unwrap_err();
+
+        assert!(error.to_string().contains("missing entry 'missing'"));
+    }
+
+    #[test]
+    fn branch_summary_can_start_compaction_suffix() {
+        let transcript = transcript(vec![
+            message_entry("01", None, Message::user("root prompt")),
+            message_entry("02", Some("01"), Message::assistant("abandoned answer")),
+            SessionEntry::new_branch_summary(
+                "summary-1".to_string(),
+                Some("01".to_string()),
+                "2026-06-24T12:01:00.000Z".to_string(),
+                SessionBranchSummary {
+                    summary: "summary of abandoned answer".to_string(),
+                    source_leaf_id: "02".to_string(),
+                    target_leaf_id: Some("01".to_string()),
+                    message_count: 1,
+                    custom_prompt: None,
+                },
+            ),
+            SessionEntry::new_compaction(
+                "compact-1".to_string(),
+                Some("summary-1".to_string()),
+                "2026-06-24T12:02:00.000Z".to_string(),
+                SessionCompaction {
+                    summary: "older context".to_string(),
+                    first_kept_entry_id: "summary-1".to_string(),
+                    tokens_before: 42,
+                    details: None,
+                },
+            ),
+        ]);
+
+        let projected = transcript
+            .active_projected_entries(&SessionLeafTarget::Entry("compact-1".to_string()))
+            .unwrap();
+
+        assert_eq!(projected.len(), 2);
+        assert!(matches!(projected[0], ProjectedSessionEntry::Compaction(_)));
+        assert!(matches!(projected[1], ProjectedSessionEntry::Message(_)));
+    }
 }

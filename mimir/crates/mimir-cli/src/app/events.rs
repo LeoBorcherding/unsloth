@@ -30,6 +30,8 @@ pub enum AppEvent {
     GitBranchResolved {
         branch: Option<String>,
     },
+    NewSession,
+    OpenTree,
     Cancel,
     Quit,
 }

@@ -11,6 +11,7 @@ use crate::llm::connection::{self, Connection};
 use crate::observability::AgentTraceRecorder;
 use crate::session::SessionConfig;
 use cersei::SessionMode;
+use cersei::memory::SessionLeafTarget;
 use cersei::provider::ProviderCapabilities;
 use cersei::tools::permissions::{AllowAll, AllowReadOnly, PermissionPolicy};
 use tokio::sync::mpsc;
@@ -26,12 +27,18 @@ pub async fn build_agent<S: BuildHasher>(
     mode: SessionMode,
     trace_recorder: Option<AgentTraceRecorder>,
     permission_events: Option<mpsc::UnboundedSender<Event>>,
+    active_leaf: SessionLeafTarget,
     auth_keys: &HashMap<String, String, S>,
 ) -> color_eyre::Result<cersei::Agent> {
     let provider = provider_for_session(connection, session)?;
     let model = connection.model();
     let capabilities = provider.capabilities(model);
     let memory = cersei::memory::JsonlMemory::with_cwd(session.dir.clone(), &session.cwd);
+    if !matches!(active_leaf, SessionLeafTarget::Default) {
+        memory
+            .set_active_leaf_target(&session.id, active_leaf)
+            .await?;
+    }
     let interactive = permission_events.is_some();
     let tool_runtime = cersei::tools::ToolRuntimeState::new();
     let toolset = mimir_toolset(session, interactive);

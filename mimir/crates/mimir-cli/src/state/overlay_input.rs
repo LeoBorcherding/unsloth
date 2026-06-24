@@ -2,7 +2,8 @@ use crate::commands::{CommandId, CommandPalette};
 use crate::session::SessionListItem;
 use crate::state::{
     LoginOverlay, LoginStage, ModelChoice, ModelOverlay, ModelOverlayAction, ModelOverlayMode,
-    Overlay, SessionsOverlay, TextEdit,
+    Overlay, SessionsOverlay, TextEdit, TreeForkSelection, TreeNavigationSelection, TreeOverlay,
+    TreeOverlayMode, TreeOverlaySubmit,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,6 +24,7 @@ pub(crate) enum OverlayEffect {
     Close,
     OpenCommands,
     OpenSessions,
+    OpenTree,
     OpenModel,
     OpenProviderConnector,
     ConnectModelChoice(ModelChoice),
@@ -30,6 +32,9 @@ pub(crate) enum OverlayEffect {
     SubmitPlanPrompt(String),
     TogglePlanMode,
     CompactContext,
+    NewSession,
+    NavigateTree(TreeNavigationSelection),
+    ForkTree(TreeForkSelection),
     ShowHelp,
     SubmitLogin,
     ConnectModel(String),
@@ -45,6 +50,7 @@ impl Overlay {
             Self::Login(login) => handle_login_key(login, action),
             Self::Model(model) => handle_model_key(model, action),
             Self::Sessions(sessions) => handle_sessions_key(sessions, action),
+            Self::Tree(tree) => handle_tree_key(tree, action),
         }
     }
 }
@@ -117,10 +123,68 @@ const fn dispatch_command(command: Option<CommandId>) -> OverlayEffect {
     match command {
         Some(CommandId::Model) => OverlayEffect::OpenModel,
         Some(CommandId::Sessions) => OverlayEffect::OpenSessions,
+        Some(CommandId::New) => OverlayEffect::NewSession,
+        Some(CommandId::Tree) => OverlayEffect::OpenTree,
         Some(CommandId::Plan) => OverlayEffect::TogglePlanMode,
         Some(CommandId::Compact) => OverlayEffect::CompactContext,
         Some(CommandId::Help) => OverlayEffect::ShowHelp,
         None => OverlayEffect::None,
+    }
+}
+
+fn handle_tree_key(tree: &mut TreeOverlay, action: OverlayInputAction) -> OverlayEffect {
+    match action {
+        OverlayInputAction::Back => {
+            if tree.back() {
+                OverlayEffect::None
+            } else {
+                OverlayEffect::Close
+            }
+        }
+        OverlayInputAction::Previous | OverlayInputAction::BackTab => {
+            tree.select_previous();
+            OverlayEffect::None
+        }
+        OverlayInputAction::Next => {
+            tree.select_next();
+            OverlayEffect::None
+        }
+        OverlayInputAction::Activate => match tree.activate() {
+            Some(TreeOverlaySubmit::Navigate(selection)) => OverlayEffect::NavigateTree(selection),
+            Some(TreeOverlaySubmit::Fork(selection)) => OverlayEffect::ForkTree(selection),
+            None => OverlayEffect::None,
+        },
+        OverlayInputAction::EditText(edit) if tree.mode == TreeOverlayMode::EditCustomPrompt => {
+            tree.apply_custom_prompt_edit(edit);
+            OverlayEffect::None
+        }
+        OverlayInputAction::EditText(edit) if tree.mode == TreeOverlayMode::Browse => {
+            if edit.plain_character() == Some('f') {
+                tree.fork_selection()
+                    .map_or(OverlayEffect::None, OverlayEffect::ForkTree)
+            } else {
+                OverlayEffect::None
+            }
+        }
+        OverlayInputAction::MoveLeft if tree.mode == TreeOverlayMode::Browse => {
+            tree.fold_selected();
+            OverlayEffect::None
+        }
+        OverlayInputAction::MoveRight if tree.mode == TreeOverlayMode::Browse => {
+            tree.unfold_selected();
+            OverlayEffect::None
+        }
+        OverlayInputAction::MoveLeft if tree.mode == TreeOverlayMode::EditCustomPrompt => {
+            tree.move_custom_prompt_left();
+            OverlayEffect::None
+        }
+        OverlayInputAction::MoveRight if tree.mode == TreeOverlayMode::EditCustomPrompt => {
+            tree.move_custom_prompt_right();
+            OverlayEffect::None
+        }
+        OverlayInputAction::EditText(_)
+        | OverlayInputAction::MoveLeft
+        | OverlayInputAction::MoveRight => OverlayEffect::None,
     }
 }
 

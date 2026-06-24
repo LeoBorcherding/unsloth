@@ -60,6 +60,15 @@ pub struct CompactResult {
     pub file_ledger: Option<String>,
 }
 
+/// Result of summarizing an abandoned session branch.
+#[derive(Debug, Clone)]
+pub struct BranchSummaryResult {
+    pub summary: String,
+    pub message_count: usize,
+    pub token_estimate: u64,
+    pub file_ledger: Option<String>,
+}
+
 /// Prior compaction context for repeated summarization.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CompactContext {
@@ -250,6 +259,24 @@ pub fn get_compact_prompt(custom_instructions: Option<&str>) -> String {
     );
     if let Some(instructions) = custom_instructions {
         prompt.push_str("\n\nAdditional context: ");
+        prompt.push_str(instructions);
+    }
+    prompt
+}
+
+/// Build the branch-summary prompt for the LLM.
+#[must_use]
+pub fn get_branch_summary_prompt(custom_instructions: Option<&str>) -> String {
+    let mut prompt = String::from(
+        "Summarize the abandoned branch from a tree-structured coding-agent session. \
+        The summary will be attached to the new branch as context. Preserve concrete facts that \
+        help continue work after leaving this branch, but do not imply the abandoned branch is \
+        still active.\n\n\
+        Include concise Markdown sections for: objective, decisions, files and commands, changes, \
+        blockers, and useful next context. Do not include XML wrappers.",
+    );
+    if let Some(instructions) = custom_instructions {
+        prompt.push_str("\n\nAdditional user instructions for this branch summary: ");
         prompt.push_str(instructions);
     }
     prompt
@@ -699,6 +726,45 @@ pub async fn compact_conversation(
     })
 }
 
+/// Summarize an abandoned branch without compacting active context.
+///
+/// # Errors
+/// Returns provider or stream accumulation errors from the summary request.
+pub async fn summarize_branch(
+    provider: &dyn Provider,
+    messages: &[Message],
+    model: &str,
+    summary_input_char_budget: usize,
+    summary_max_tokens: u32,
+    custom_instructions: Option<&str>,
+) -> Result<BranchSummaryResult> {
+    let token_estimate = estimate_messages_tokens(messages);
+    let ledger = merged_file_operation_ledger(None, messages)?;
+    let mut old_text = serialize_messages_for_summary(messages, summary_input_char_budget);
+    if !ledger.trim().is_empty() {
+        old_text.push_str("\n\nRecorded file operations from tool metadata:\n");
+        old_text.push_str(&ledger);
+    }
+    let branch_prompt = get_branch_summary_prompt(custom_instructions);
+    let summary = complete_summary(SummaryCompletion {
+        provider,
+        model,
+        history_label: "abandoned branch",
+        old_text: &old_text,
+        previous_summary: None,
+        compact_prompt: &branch_prompt,
+        max_tokens: summary_max_tokens,
+    })
+    .await?;
+
+    Ok(BranchSummaryResult {
+        summary,
+        message_count: messages.len(),
+        token_estimate,
+        file_ledger: (!ledger.trim().is_empty()).then_some(ledger),
+    })
+}
+
 fn empty_compaction_result(messages_before: usize, tokens_before: u64) -> CompactResult {
     CompactResult {
         messages_before,
@@ -715,7 +781,7 @@ fn empty_compaction_result(messages_before: usize, tokens_before: u64) -> Compac
     }
 }
 
-struct SummaryCompletion<'a> {
+pub(crate) struct SummaryCompletion<'a> {
     provider: &'a dyn Provider,
     model: &'a str,
     history_label: &'a str,
@@ -725,7 +791,7 @@ struct SummaryCompletion<'a> {
     max_tokens: u32,
 }
 
-async fn complete_summary(input: SummaryCompletion<'_>) -> Result<String> {
+pub(crate) async fn complete_summary(input: SummaryCompletion<'_>) -> Result<String> {
     let request_text = summary_request_text(
         input.history_label,
         input.old_text,

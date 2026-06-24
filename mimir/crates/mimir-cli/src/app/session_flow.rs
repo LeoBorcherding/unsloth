@@ -1,8 +1,13 @@
 use std::sync::Arc;
 
+use cersei::TreeNavigationRequest;
+use cersei::memory::{JsonlMemory, SessionLeafTarget};
+
 use crate::llm::connection::Connection;
 use crate::session::{SessionListItem, load_transcript};
-use crate::state::{Overlay, SessionsOverlay};
+use crate::state::{
+    Overlay, SessionsOverlay, TreeForkSelection, TreeNavigationSelection, TreeOverlay,
+};
 
 use super::{App, QUIT_CONFIRM_STATUS, events::AppEvent};
 
@@ -26,6 +31,34 @@ impl App {
         self.state.view.overlay = Overlay::None;
         self.state.push_system("Shortcuts: / command menu · /plan plan mode · Shift-Tab toggle Chat/Plan · ! bash mode · Ctrl-P plan view · Ctrl-T full transcript · Enter submit · Alt/Shift+Enter newline · Ctrl-U clear prompt · Esc/Ctrl-C cancel stream · Ctrl-C twice quit.");
         self.state.set_status("Help");
+    }
+
+    pub(super) async fn start_new_session(&mut self) -> color_eyre::Result<()> {
+        self.session.cancel();
+        self.session.clear_plan_artifact();
+        self.session_config.id = cersei::memory::new_session_id();
+        self.state = crate::state::AppState::for_session(&self.session_config.id);
+        self.session_active_leaf = SessionLeafTarget::Default;
+        self.pending_tree_restore_prompt = None;
+        self.trace_recorder = None;
+
+        let status = if let Some(provider) = self.connected_provider.clone() {
+            self.session_config
+                .model
+                .apply_configured_context_window(provider.configured_context_window_tokens());
+            let agent = self.build_agent_for_connection(&provider).await?;
+            self.session.attach_agent(Arc::new(agent));
+            self.sync_agent_mode();
+            self.sync_runtime_plan_artifact();
+            "New session"
+        } else {
+            self.session.detach_agent();
+            "New session · connect a model"
+        };
+
+        self.state.view.overlay = Overlay::None;
+        self.state.set_status(status);
+        Ok(())
     }
 
     pub(super) fn arm_quit(&mut self) {
@@ -144,8 +177,11 @@ impl App {
         self.session.cancel();
         self.session.clear_plan_artifact();
         self.session_config.id = session.id;
+        self.state.plan.start_session(&self.session_config.id);
         let transcript = load_transcript(&self.session_config).await?;
         let messages = self.state.replace_history_transcript(&transcript)?;
+        self.session_active_leaf = concrete_loaded_target(SessionLeafTarget::Default, &transcript);
+        self.pending_tree_restore_prompt = None;
         self.restore_plan_for_session_with_messages(&messages)?;
 
         let status = if let Some(provider) = &self.connected_provider {
@@ -168,11 +204,100 @@ impl App {
         Ok(())
     }
 
+    pub(super) async fn open_tree(&mut self) -> color_eyre::Result<()> {
+        let transcript = load_transcript(&self.session_config).await?;
+        self.state.view.overlay = Overlay::Tree(Box::new(TreeOverlay::new(
+            &transcript,
+            &self.session_active_leaf,
+        )));
+        self.state.set_status("Session tree");
+        Ok(())
+    }
+
+    pub(super) fn start_tree_navigation(&mut self, selection: TreeNavigationSelection) {
+        if !self.session.has_agent() {
+            self.state
+                .push_system("No agent is connected yet. Type / and choose /model.");
+            self.state.set_status("No agent attached");
+            return;
+        }
+
+        let request = TreeNavigationRequest {
+            target: selection.target,
+            from: Some(self.session_active_leaf.clone()),
+            summary: selection.summary,
+        };
+        if let Err(error) = self.session.navigate_tree(request) {
+            self.state.fail_stream(error.to_string());
+            return;
+        }
+
+        self.pending_tree_restore_prompt = selection.restore_prompt;
+        self.state.view.overlay = Overlay::None;
+        self.state.begin_tree_navigation();
+    }
+
+    pub(super) async fn fork_tree_session(
+        &mut self,
+        selection: TreeForkSelection,
+    ) -> color_eyre::Result<()> {
+        self.session.cancel();
+        self.session.clear_plan_artifact();
+
+        let source_session_id = self.session_config.id.clone();
+        let target_session_id = cersei::memory::new_session_id();
+        let memory =
+            JsonlMemory::with_cwd(self.session_config.dir.clone(), &self.session_config.cwd);
+        memory
+            .create_branched_session(
+                &source_session_id,
+                &target_session_id,
+                selection.target.clone(),
+            )
+            .await?;
+
+        self.session_config.id = target_session_id;
+        self.state.plan.start_session(&self.session_config.id);
+        let transcript = load_transcript(&self.session_config).await?;
+        let target = concrete_loaded_target(selection.target, &transcript);
+        let messages = self
+            .state
+            .replace_history_transcript_target(&transcript, &target)?;
+        self.session_active_leaf = target;
+        self.restore_plan_for_session_with_messages(&messages)?;
+
+        let status = if let Some(provider) = self.connected_provider.clone() {
+            self.session_config
+                .model
+                .apply_configured_context_window(provider.configured_context_window_tokens());
+            let agent = self.build_agent_for_connection(&provider).await?;
+            agent.restore_status_state(&messages);
+            self.session.attach_agent(Arc::new(agent));
+            self.sync_agent_mode();
+            self.sync_runtime_plan_artifact();
+            "Forked session"
+        } else {
+            self.session.detach_agent();
+            "Forked session · connect a model"
+        };
+
+        self.state.view.overlay = Overlay::None;
+        if let Some(prompt) = selection.restore_prompt {
+            self.state.restore_prompt_text(&prompt);
+        }
+        self.state.set_status(status);
+        Ok(())
+    }
+
     pub(super) async fn reload_history_after_context_compaction(
         &mut self,
     ) -> color_eyre::Result<()> {
         let transcript = load_transcript(&self.session_config).await?;
-        let messages = self.state.replace_history_transcript(&transcript)?;
+        let target = self.active_session_target_or_current().await;
+        let messages = self
+            .state
+            .replace_history_transcript_target(&transcript, &target)?;
+        self.session_active_leaf = concrete_loaded_target(target, &transcript);
         if let Some(agent) = self.session.agent() {
             agent.restore_status_state(&messages);
         }
@@ -180,7 +305,44 @@ impl App {
         Ok(())
     }
 
+    pub(super) async fn reload_history_after_tree_navigation(&mut self) -> color_eyre::Result<()> {
+        let transcript = load_transcript(&self.session_config).await?;
+        let target = self.active_session_target_or_current().await;
+        let messages = self
+            .state
+            .replace_history_transcript_target(&transcript, &target)?;
+        self.session_active_leaf = concrete_loaded_target(target, &transcript);
+        self.restore_plan_for_session_with_messages(&messages)?;
+        if let Some(agent) = self.session.agent() {
+            agent.restore_status_state(&messages);
+        }
+        if let Some(prompt) = self.pending_tree_restore_prompt.take() {
+            self.state.restore_prompt_text(&prompt);
+        }
+        self.state.set_status("Tree branch selected");
+        Ok(())
+    }
+
     pub(super) fn refresh_status_from_session(&mut self) {
         self.state.set_status_items(self.session.status_items());
+    }
+
+    async fn active_session_target_or_current(&self) -> SessionLeafTarget {
+        self.session
+            .active_leaf_target()
+            .await
+            .unwrap_or_else(|_| self.session_active_leaf.clone())
+    }
+}
+
+fn concrete_loaded_target(
+    target: SessionLeafTarget,
+    transcript: &cersei::memory::SessionTranscript,
+) -> SessionLeafTarget {
+    match target {
+        SessionLeafTarget::Default => {
+            SessionLeafTarget::from_entry_id(transcript.default_leaf_id())
+        }
+        other => other,
     }
 }

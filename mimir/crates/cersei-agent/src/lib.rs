@@ -30,7 +30,7 @@ pub use run_input::{
 pub use runner::apply_tool_result_budget;
 
 use cersei_hooks::Hook;
-use cersei_memory::Memory;
+use cersei_memory::{Memory, SessionLeafTarget};
 use cersei_provider::Provider;
 use cersei_tools::Tool;
 use cersei_tools::permissions::{PermissionGrantStore, PermissionPolicy};
@@ -55,6 +55,21 @@ pub use reporters::Reporter;
 
 pub type SessionEventHandler = Box<dyn Fn(&SessionEvent) + Send + Sync>;
 pub type SessionEventFilter = Box<dyn Fn(&SessionEvent) -> bool + Send + Sync>;
+
+/// Tree navigation request for a session transcript.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TreeNavigationRequest {
+    pub target: SessionLeafTarget,
+    pub from: Option<SessionLeafTarget>,
+    pub summary: TreeSummaryMode,
+}
+
+/// How tree navigation should handle the branch being left.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TreeSummaryMode {
+    None,
+    Summarize { custom_instructions: Option<String> },
+}
 
 // ─── Agent ───────────────────────────────────────────────────────────────────
 
@@ -274,6 +289,28 @@ impl Agent {
         AgentStream::new(event_rx, control_tx)
     }
 
+    /// Navigate the active session tree.
+    #[must_use]
+    pub fn navigate_tree_stream(self: &Arc<Self>, request: TreeNavigationRequest) -> AgentStream {
+        let (event_tx, event_rx) = mpsc::channel(512);
+        let (control_tx, control_rx) = mpsc::channel(64);
+
+        let agent = Arc::clone(self);
+
+        tokio::spawn(async move {
+            let result =
+                runner::navigate_tree_streaming(&agent, event_tx.clone(), control_rx, request)
+                    .await;
+            let event = match result {
+                Ok(output) => SessionEvent::Run(events::RunEvent::Complete(Box::new(output))),
+                Err(e) => SessionEvent::Run(events::RunEvent::Error(e.to_string())),
+            };
+            let _ = event_tx.send(event).await;
+        });
+
+        AgentStream::new(event_rx, control_tx)
+    }
+
     /// Multi-turn: send a follow-up message in the same conversation.
     ///
     /// # Errors
@@ -288,6 +325,22 @@ impl Agent {
     #[must_use]
     pub fn messages(&self) -> Vec<Message> {
         self.conversation.messages.lock().clone()
+    }
+
+    /// Return the current persisted session tree target.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when this agent was built without ordered session memory.
+    pub async fn active_session_leaf_target(&self) -> cersei_types::Result<SessionLeafTarget> {
+        let (Some(memory), Some(session_id)) =
+            (&self.integrations.memory, &self.conversation.session_id)
+        else {
+            return Err(CerseiError::Config(
+                "Active session leaf requires ordered session memory".to_string(),
+            ));
+        };
+        memory.active_leaf_target(session_id).await
     }
 
     /// Append a caller-supplied message to the active conversation.

@@ -26,7 +26,8 @@ pub(crate) use conversation::{ToolFinishedUpdate, ToolStartedUpdate};
 pub use input_mode::InputMode;
 pub use overlay::{
     LoginField, LoginOverlay, LoginStage, ModelChoice, ModelOverlay, ModelOverlayAction,
-    ModelOverlayMode, Overlay, SessionsOverlay,
+    ModelOverlayMode, Overlay, SessionsOverlay, TreeActionChoice, TreeForkSelection,
+    TreeNavigationSelection, TreeOverlay, TreeOverlayMode, TreeOverlaySubmit,
 };
 pub(crate) use overlay_input::{OverlayEffect, OverlayInputAction};
 pub use plan::{PlanAction, PlanActionChooser, PlanControlFocus, PlanProtocolState, PlanState};

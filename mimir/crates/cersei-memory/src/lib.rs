@@ -26,8 +26,10 @@ pub use paths::{
 };
 #[doc(inline)]
 pub use session_tree::{
-    ProjectedCompaction, ProjectedMessage, ProjectedSessionEntry, SessionCompaction,
-    SessionCompactionDetails, SessionCompactionRef, SessionEntry, SessionHeader, SessionTranscript,
+    ProjectedCompaction, ProjectedMessage, ProjectedSessionEntry, SessionBranchSummary,
+    SessionBranchSummaryRef, SessionCompaction, SessionCompactionDetails, SessionCompactionRef,
+    SessionEntry, SessionHeader, SessionLeafTarget, SessionTranscript, SessionTreeRow,
+    SessionTreeRowKind,
 };
 
 use async_trait::async_trait;
@@ -51,7 +53,7 @@ pub fn strip_frontmatter(content: &str) -> String {
 pub trait Memory: Send + Sync {
     /// Return whether this backend supports ordered session transcripts.
     fn supports_ordered_transcripts(&self) -> bool {
-        true
+        false
     }
 
     /// Store conversation messages for a session.
@@ -66,6 +68,36 @@ pub trait Memory: Send + Sync {
         session_id: &str,
         compaction: SessionCompaction,
     ) -> Result<String>;
+
+    /// Append a typed branch summary entry for a session.
+    async fn append_branch_summary(
+        &self,
+        _session_id: &str,
+        _summary: SessionBranchSummary,
+        _parent: SessionLeafTarget,
+    ) -> Result<String> {
+        Err(cersei_types::CerseiError::Config(
+            "Memory backend does not support ordered branch summaries".to_string(),
+        ))
+    }
+
+    /// Return the active session leaf target.
+    async fn active_leaf_target(&self, _session_id: &str) -> Result<SessionLeafTarget> {
+        Err(cersei_types::CerseiError::Config(
+            "Memory backend does not support active session leaves".to_string(),
+        ))
+    }
+
+    /// Set the active session leaf target.
+    async fn set_active_leaf_target(
+        &self,
+        _session_id: &str,
+        _target: SessionLeafTarget,
+    ) -> Result<()> {
+        Err(cersei_types::CerseiError::Config(
+            "Memory backend does not support active session leaves".to_string(),
+        ))
+    }
 
     /// Load typed session entries for a session.
     async fn load_transcript(&self, session_id: &str) -> Result<SessionTranscript>;

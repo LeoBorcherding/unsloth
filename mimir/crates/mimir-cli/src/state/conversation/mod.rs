@@ -3,7 +3,9 @@ use std::time::Duration;
 
 use cersei::ContextCompactionStatus;
 use cersei::events::{ContextCompactionOutcome, ToolResultCompaction};
-use cersei::memory::{ProjectedSessionEntry, SessionCompaction, SessionTranscript};
+use cersei::memory::{
+    ProjectedSessionEntry, SessionCompaction, SessionLeafTarget, SessionTranscript,
+};
 use cersei::prelude::{ContentBlock, Message, Role};
 use cersei::tools::ask_user::AskUserQuestion;
 use cersei::tools::status_update::StatusItem;
@@ -312,10 +314,18 @@ pub(crate) fn turns_from_messages(messages: &[Message]) -> Vec<Turn> {
     turns
 }
 
+#[cfg(test)]
 pub(crate) fn turns_from_transcript(
     transcript: &SessionTranscript,
 ) -> cersei::prelude::Result<Vec<Turn>> {
-    let projected = transcript.active_projected_entries(None)?;
+    turns_from_transcript_target(transcript, &SessionLeafTarget::Default)
+}
+
+pub(crate) fn turns_from_transcript_target(
+    transcript: &SessionTranscript,
+    target: &SessionLeafTarget,
+) -> cersei::prelude::Result<Vec<Turn>> {
+    let projected = transcript.active_projected_entries(target)?;
     let items = projected
         .into_iter()
         .map(|entry| match entry {

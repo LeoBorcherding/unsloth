@@ -11,7 +11,10 @@
 use crate::graph::{GraphMemory, GraphStats};
 use crate::instructions;
 use crate::memdir::{self, MemoryFile, MemoryFileMeta, MemoryType};
-use crate::{JsonlMemory, Memory, SessionCompaction, SessionTranscript, session_dir_for_cwd};
+use crate::{
+    JsonlMemory, Memory, SessionBranchSummary, SessionCompaction, SessionLeafTarget,
+    SessionTranscript, session_dir_for_cwd,
+};
 use cersei_types::{Message, Result, SessionInfo};
 use std::path::{Path, PathBuf};
 
@@ -258,6 +261,21 @@ impl MemoryStack {
             .await
     }
 
+    /// Write a branch summary entry to the session transcript.
+    ///
+    /// # Errors
+    /// Returns an error if the session transcript cannot be written.
+    pub async fn write_branch_summary(
+        &self,
+        session_id: &str,
+        summary: SessionBranchSummary,
+        parent: SessionLeafTarget,
+    ) -> Result<String> {
+        self.session_memory
+            .append_branch_summary(session_id, summary, parent)
+            .await
+    }
+
     /// Load a session's messages.
     ///
     /// # Errors
@@ -278,8 +296,8 @@ impl MemoryStack {
     ///
     /// # Errors
     /// Returns an error if the transcript cannot be read or parsed.
-    pub async fn active_session_leaf(&self, session_id: &str) -> Result<Option<String>> {
-        self.session_memory.active_leaf(session_id).await
+    pub async fn active_session_leaf(&self, session_id: &str) -> Result<SessionLeafTarget> {
+        self.session_memory.active_leaf_target(session_id).await
     }
 
     /// Set the active leaf used when loading a session.
@@ -289,10 +307,10 @@ impl MemoryStack {
     pub async fn set_active_session_leaf(
         &self,
         session_id: &str,
-        leaf_id: Option<&str>,
+        target: SessionLeafTarget,
     ) -> Result<()> {
         self.session_memory
-            .set_active_leaf(session_id, leaf_id)
+            .set_active_leaf_target(session_id, target)
             .await
     }
 
@@ -304,10 +322,10 @@ impl MemoryStack {
         &self,
         source_session_id: &str,
         target_session_id: &str,
-        leaf_id: Option<&str>,
+        target: SessionLeafTarget,
     ) -> Result<()> {
         self.session_memory
-            .create_branched_session(source_session_id, target_session_id, leaf_id)
+            .create_branched_session(source_session_id, target_session_id, target)
             .await
     }
 
@@ -374,6 +392,7 @@ impl MemoryStack {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session_tree::TREE_SESSION_VERSION;
 
     #[test]
     fn test_manager_basic() {
@@ -485,12 +504,16 @@ mod tests {
         std::fs::create_dir_all(&sessions_dir).unwrap();
         std::fs::write(
             sessions_dir.join("s1.jsonl"),
-            r#"{"type":"session","version":3,"id":"s1","timestamp":"2026-06-02T08:23:48.000Z","cwd":"/workspace/app"}"#,
+            format!(
+                r#"{{"type":"session","version":{TREE_SESSION_VERSION},"id":"s1","timestamp":"2026-06-02T08:23:48.000Z","cwd":"/workspace/app"}}"#
+            ),
         )
         .unwrap();
         std::fs::write(
             sessions_dir.join("s2.jsonl"),
-            r#"{"type":"session","version":3,"id":"s2","timestamp":"2026-06-02T08:23:49.000Z","cwd":"/workspace/app"}"#,
+            format!(
+                r#"{{"type":"session","version":{TREE_SESSION_VERSION},"id":"s2","timestamp":"2026-06-02T08:23:49.000Z","cwd":"/workspace/app"}}"#
+            ),
         )
         .unwrap();
         std::fs::write(sessions_dir.join("not-a-session.txt"), "x").unwrap();

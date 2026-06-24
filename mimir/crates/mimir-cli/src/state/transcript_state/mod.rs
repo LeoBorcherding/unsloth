@@ -1,4 +1,5 @@
 use cersei::events::{ContextCompactionOutcome, ToolResultCompaction};
+use cersei::memory::SessionLeafTarget;
 use cersei::prelude::Message;
 use cersei::tools::{ToolDisplayKind, tool_names::SUBMIT_PLAN};
 
@@ -6,7 +7,7 @@ use super::{
     BashTranscript, PlanReadyPreview, ToolCall, Turn, TurnPart, TurnRole,
     conversation::{
         ToolFinishedUpdate, ToolInput, ToolStartedUpdate, find_tool_by_id_mut, find_tool_mut,
-        push_text_part, push_thinking_part, turns_from_messages, turns_from_transcript,
+        push_text_part, push_thinking_part, turns_from_messages, turns_from_transcript_target,
     },
     scroll::TranscriptScroll,
 };
@@ -386,11 +387,12 @@ impl TranscriptState {
         self.reset_scrolls_to_bottom();
     }
 
-    pub(crate) fn replace_history_transcript(
+    pub(crate) fn replace_history_transcript_target(
         &mut self,
         transcript: &cersei::memory::SessionTranscript,
+        target: &SessionLeafTarget,
     ) -> cersei::prelude::Result<()> {
-        self.turns = turns_from_transcript(transcript)?;
+        self.turns = turns_from_transcript_target(transcript, target)?;
         self.progressing.clear();
         self.active_requests.clear();
         self.mark_transcript_changed();

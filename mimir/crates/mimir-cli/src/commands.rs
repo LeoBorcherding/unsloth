@@ -4,6 +4,8 @@ use crate::state::{TextEditor, clamp_choice_index, next_choice_index, previous_c
 pub enum CommandId {
     Model,
     Sessions,
+    New,
+    Tree,
     Plan,
     Compact,
     Help,
@@ -26,6 +28,16 @@ const COMMANDS: &[CommandItem] = &[
         id: CommandId::Sessions,
         name: "/sessions",
         description: "Switch session",
+    },
+    CommandItem {
+        id: CommandId::New,
+        name: "/new",
+        description: "Start fresh session",
+    },
+    CommandItem {
+        id: CommandId::Tree,
+        name: "/tree",
+        description: "Browse session tree",
     },
     CommandItem {
         id: CommandId::Plan,
@@ -165,7 +177,6 @@ mod tests {
     fn includes_sessions_command() {
         let commands = filtered_commands("sess");
 
-        assert_eq!(commands.len(), 1);
         assert_eq!(commands[0].id, CommandId::Sessions);
     }
 
@@ -183,6 +194,17 @@ mod tests {
 
         assert_eq!(commands.len(), 1);
         assert_eq!(commands[0].id, CommandId::Compact);
+    }
+
+    #[test]
+    fn includes_new_and_tree_commands() {
+        let new_commands = filtered_commands("new");
+        let tree_commands = filtered_commands("tree");
+
+        assert_eq!(new_commands.len(), 1);
+        assert_eq!(new_commands[0].id, CommandId::New);
+        assert_eq!(tree_commands.len(), 1);
+        assert_eq!(tree_commands[0].id, CommandId::Tree);
     }
 
     #[test]

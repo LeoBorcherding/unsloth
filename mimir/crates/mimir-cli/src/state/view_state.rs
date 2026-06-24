@@ -82,6 +82,14 @@ impl ViewState {
         self.dirty = true;
     }
 
+    pub(crate) fn begin_tree_navigation(&mut self) {
+        self.is_streaming = true;
+        self.compacting_context = false;
+        self.stream_started_at = Some(Instant::now());
+        self.status = "Navigating tree".to_string();
+        self.dirty = true;
+    }
+
     pub(crate) fn resume_stream_after_context_compaction(
         &mut self,
         stream_started_at: Option<Instant>,

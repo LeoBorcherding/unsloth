@@ -114,6 +114,7 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
         args.mode,
         Some(trace_recorder.clone()),
         None,
+        cersei::memory::SessionLeafTarget::Default,
         &auth_keys,
     )
     .await?;

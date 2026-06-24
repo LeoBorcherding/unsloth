@@ -30,12 +30,14 @@ pub use cersei_agent::reporters;
 pub use cersei_agent::{
     AcceptedPlanContext, Agent, AgentBuilder, AgentOutput, LineRange,
     ParseLineRangeError, PlanRunIntent, Reporter, RunInput, RunReference, RunReferenceKind,
-    SessionMode, ToolCallRecord, persisted_usage_from_messages,
+    SessionMode, ToolCallRecord, TreeNavigationRequest, TreeSummaryMode,
+    persisted_usage_from_messages,
 };
 pub use cersei_agent::{contract, plan_mode, turn_mode};
 pub use cersei_hooks as hooks;
 pub use cersei_mcp as mcp;
 pub use cersei_memory as memory;
+pub use cersei_memory::SessionLeafTarget;
 pub use cersei_provider as provider;
 pub use cersei_tools as tools;
 pub use cersei_types as types;
@@ -88,7 +90,7 @@ pub mod prelude {
     pub use cersei_memory::{
         Memory, MemoryStack, ProjectedCompaction, ProjectedMessage, ProjectedSessionEntry,
         SessionCompaction, SessionCompactionDetails, SessionCompactionRef, SessionEntry,
-        SessionHeader, SessionTranscript,
+        SessionHeader, SessionLeafTarget, SessionTranscript,
     };
 
     // Hooks

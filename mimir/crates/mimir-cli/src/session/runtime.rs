@@ -4,13 +4,14 @@ use std::sync::Arc;
 use cersei::events::{RunEvent, SessionEvent};
 use cersei::prelude::Message;
 use cersei::tools::PlanFileArtifact;
-use cersei::{Agent, AgentStream, RunInput, SessionMode, ToolCallRecord};
+use cersei::{Agent, AgentStream, RunInput, SessionMode, ToolCallRecord, TreeNavigationRequest};
 use color_eyre::eyre::{Result, eyre};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ActiveStreamKind {
     AgentTurn,
     ContextCompaction,
+    TreeNavigation,
 }
 
 #[derive(Default)]
@@ -66,6 +67,14 @@ impl MimirSession {
             .as_ref()
             .map(|agent| agent.status_items())
             .unwrap_or_default()
+    }
+
+    pub async fn active_leaf_target(&self) -> Result<cersei::memory::SessionLeafTarget> {
+        let agent = self
+            .agent
+            .as_ref()
+            .ok_or_else(|| eyre!("no Mimir session agent is attached"))?;
+        Ok(agent.active_session_leaf_target().await?)
     }
 
     pub fn set_plan_artifact(&self, artifact: PlanFileArtifact) {
@@ -145,6 +154,22 @@ impl MimirSession {
 
         self.stream = Some(agent.compact_stream_with_instructions(custom_instructions));
         self.stream_kind = Some(ActiveStreamKind::ContextCompaction);
+        self.cancel_requested = false;
+        Ok(())
+    }
+
+    pub fn navigate_tree(&mut self, request: TreeNavigationRequest) -> Result<()> {
+        if self.stream.is_some() {
+            return Err(eyre!("an agent stream is already active"));
+        }
+
+        let agent = self
+            .agent
+            .as_ref()
+            .ok_or_else(|| eyre!("no Mimir session agent is attached"))?;
+
+        self.stream = Some(agent.navigate_tree_stream(request));
+        self.stream_kind = Some(ActiveStreamKind::TreeNavigation);
         self.cancel_requested = false;
         Ok(())
     }

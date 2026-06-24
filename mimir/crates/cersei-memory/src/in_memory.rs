@@ -1,6 +1,9 @@
 //! In-memory memory backend.
 
-use crate::{Memory, SessionCompaction, SessionEntry, SessionTranscript};
+use crate::{
+    Memory, SessionBranchSummary, SessionCompaction, SessionEntry, SessionLeafTarget,
+    SessionTranscript,
+};
 use async_trait::async_trait;
 use cersei_types::{CerseiError, MemoryEntry, Message, Result, Role, SessionInfo};
 use std::collections::HashMap;
@@ -10,6 +13,7 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub struct InMemory {
     store: Arc<parking_lot::Mutex<HashMap<String, SessionTranscript>>>,
+    active: Arc<parking_lot::Mutex<HashMap<String, SessionLeafTarget>>>,
 }
 
 impl InMemory {
@@ -18,6 +22,7 @@ impl InMemory {
     pub fn new() -> Self {
         Self {
             store: Arc::new(parking_lot::Mutex::new(HashMap::new())),
+            active: Arc::new(parking_lot::Mutex::new(HashMap::new())),
         }
     }
 }
@@ -30,10 +35,22 @@ impl Default for InMemory {
 
 #[async_trait]
 impl Memory for InMemory {
+    fn supports_ordered_transcripts(&self) -> bool {
+        true
+    }
+
     async fn store(&self, session_id: &str, messages: &[Message]) -> Result<()> {
         let mut store = self.store.lock();
         let transcript = store.entry(session_id.to_string()).or_default();
-        let projected = transcript.active_projection(None)?;
+        let active_leaf = self
+            .active
+            .lock()
+            .get(session_id)
+            .cloned()
+            .unwrap_or_default();
+        let leaf_id = active_leaf.entry_id_or_else(|| transcript.default_leaf_id());
+        let active_target = SessionLeafTarget::from_owned(leaf_id.clone());
+        let projected = transcript.active_projection(&active_target)?;
         let common_len = projected
             .iter()
             .zip(messages.iter())
@@ -48,7 +65,7 @@ impl Memory for InMemory {
             ));
         }
 
-        let mut parent_id = transcript.default_leaf_id();
+        let mut parent_id = leaf_id;
 
         for message in &messages[common_len..] {
             let id = in_memory_entry_id(transcript.entries.len());
@@ -60,13 +77,26 @@ impl Memory for InMemory {
             ));
             parent_id = Some(id);
         }
+        self.active.lock().insert(
+            session_id.to_string(),
+            SessionLeafTarget::from_owned(parent_id.filter(|id| !id.trim().is_empty())),
+        );
         Ok(())
     }
 
     async fn load(&self, session_id: &str) -> Result<Vec<Message>> {
+        let active_leaf = self
+            .active
+            .lock()
+            .get(session_id)
+            .cloned()
+            .unwrap_or_default();
         self.store.lock().get(session_id).map_or_else(
             || Ok(Vec::new()),
-            |transcript| transcript.active_model_messages(None),
+            |transcript| {
+                let leaf_id = active_leaf.entry_id_or_else(|| transcript.default_leaf_id());
+                transcript.active_model_messages(&SessionLeafTarget::from_owned(leaf_id))
+            },
         )
     }
 
@@ -77,13 +107,20 @@ impl Memory for InMemory {
     ) -> Result<String> {
         let mut store = self.store.lock();
         let transcript = store.entry(session_id.to_string()).or_default();
-        let active_path = transcript.active_path_entries(None)?;
-        if !active_path
-            .iter()
-            .any(|entry| entry.id() == compaction.first_kept_entry_id && entry.message().is_some())
-        {
+        let active_leaf = self
+            .active
+            .lock()
+            .get(session_id)
+            .cloned()
+            .unwrap_or_default();
+        let leaf_id = active_leaf.entry_id_or_else(|| transcript.default_leaf_id());
+        let active_path =
+            transcript.active_path_entries(&SessionLeafTarget::from_owned(leaf_id.clone()))?;
+        if !active_path.iter().any(|entry| {
+            entry.id() == compaction.first_kept_entry_id && entry.can_start_compaction_suffix()
+        }) {
             return Err(CerseiError::Config(format!(
-                "Compaction firstKeptEntryId '{}' does not reference a message on the active path",
+                "Compaction firstKeptEntryId '{}' does not reference a message or branch summary on the active path",
                 compaction.first_kept_entry_id
             )));
         }
@@ -91,11 +128,75 @@ impl Memory for InMemory {
         let id = in_memory_entry_id(transcript.entries.len());
         transcript.entries.push(SessionEntry::new_compaction(
             id.clone(),
-            transcript.default_leaf_id(),
+            leaf_id,
             timestamp(),
             compaction,
         ));
+        self.active
+            .lock()
+            .insert(session_id.to_string(), SessionLeafTarget::Entry(id.clone()));
         Ok(id)
+    }
+
+    async fn append_branch_summary(
+        &self,
+        session_id: &str,
+        summary: SessionBranchSummary,
+        parent: SessionLeafTarget,
+    ) -> Result<String> {
+        let mut store = self.store.lock();
+        let transcript = store.entry(session_id.to_string()).or_default();
+        let parent_id = parent
+            .clone()
+            .entry_id_or_else(|| transcript.default_leaf_id());
+        if let Some(parent_id) = parent_id.as_deref() {
+            transcript.active_path_entries(&SessionLeafTarget::entry(parent_id))?;
+        }
+        transcript.active_path_entries(&SessionLeafTarget::entry(&summary.source_leaf_id))?;
+        transcript.active_path_entries(&SessionLeafTarget::from_owned(
+            summary.target_leaf_id.clone(),
+        ))?;
+
+        let id = in_memory_entry_id(transcript.entries.len());
+        transcript.entries.push(SessionEntry::new_branch_summary(
+            id.clone(),
+            parent_id,
+            timestamp(),
+            summary,
+        ));
+        self.active
+            .lock()
+            .insert(session_id.to_string(), SessionLeafTarget::Entry(id.clone()));
+        Ok(id)
+    }
+
+    async fn active_leaf_target(&self, session_id: &str) -> Result<SessionLeafTarget> {
+        if let Some(target) = self.active.lock().get(session_id).cloned() {
+            return Ok(target);
+        }
+        Ok(SessionLeafTarget::from_owned(
+            self.store
+                .lock()
+                .get(session_id)
+                .and_then(SessionTranscript::default_leaf_id),
+        ))
+    }
+
+    async fn set_active_leaf_target(
+        &self,
+        session_id: &str,
+        target: SessionLeafTarget,
+    ) -> Result<()> {
+        let store = self.store.lock();
+        if matches!(target, SessionLeafTarget::Entry(_)) {
+            let transcript = store.get(session_id).ok_or_else(|| {
+                CerseiError::Config(format!("Session '{session_id}' does not exist"))
+            })?;
+            transcript.active_path_entries(&target)?;
+        }
+        drop(store);
+        self.active.lock().insert(session_id.to_string(), target);
+        Ok(())
     }
 
     async fn load_transcript(&self, session_id: &str) -> Result<SessionTranscript> {
@@ -116,7 +217,9 @@ impl Memory for InMemory {
         Ok(store
             .iter()
             .map(|(id, transcript)| {
-                let messages = transcript.active_model_messages(None).unwrap_or_default();
+                let messages = transcript
+                    .active_model_messages(&SessionLeafTarget::Default)
+                    .unwrap_or_default();
                 SessionInfo {
                     id: id.clone(),
                     path: None,
@@ -139,6 +242,7 @@ impl Memory for InMemory {
 
     async fn delete(&self, session_id: &str) -> Result<()> {
         self.store.lock().remove(session_id);
+        self.active.lock().remove(session_id);
         Ok(())
     }
 }

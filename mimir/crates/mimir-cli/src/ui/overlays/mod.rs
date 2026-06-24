@@ -3,6 +3,7 @@ mod login;
 mod model;
 mod sessions;
 mod shell;
+mod tree;
 
 use ratatui::{buffer::Buffer, layout::Rect};
 
@@ -27,6 +28,9 @@ pub(super) fn render_overlay(
         Overlay::Model(model) => model::render_model_overlay(model, area, cursor_visible, buf),
         Overlay::Sessions(sessions) => {
             sessions::render_sessions_overlay(sessions, area, cursor_visible, buf);
+        }
+        Overlay::Tree(tree) => {
+            tree::render_tree_overlay(tree, area, cursor_visible, buf);
         }
     }
 }

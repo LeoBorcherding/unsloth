@@ -23,6 +23,7 @@ impl App {
                 let sessions = load_sessions(&self.session_config.dir).await;
                 self.open_sessions(sessions);
             }
+            OverlayEffect::OpenTree => self.open_tree().await?,
             OverlayEffect::OpenModel => self.open_model_settings(),
             OverlayEffect::OpenProviderConnector => self.open_provider_connector(),
             OverlayEffect::ConnectModelChoice(choice) => {
@@ -41,6 +42,9 @@ impl App {
                 self.state.view.overlay = Overlay::None;
                 self.start_context_compaction();
             }
+            OverlayEffect::NewSession => self.start_new_session().await?,
+            OverlayEffect::NavigateTree(selection) => self.start_tree_navigation(selection),
+            OverlayEffect::ForkTree(selection) => self.fork_tree_session(selection).await?,
             OverlayEffect::ShowHelp => self.show_help(),
             OverlayEffect::SubmitLogin => self.submit_login().await,
             OverlayEffect::ConnectModel(model) => self.connect_model(&model).await?,

@@ -45,10 +45,11 @@ impl App {
         }
         match stream_kind.unwrap_or(ActiveStreamKind::AgentTurn) {
             ActiveStreamKind::AgentTurn => {
-                self.state.commit_assistant();
-                self.handle_assistant_completion();
+                self.finish_agent_turn();
             }
-            ActiveStreamKind::ContextCompaction => self.state.view.finish_stream("Ready"),
+            ActiveStreamKind::ContextCompaction | ActiveStreamKind::TreeNavigation => {
+                self.state.view.finish_stream("Ready");
+            }
         }
     }
 
@@ -187,12 +188,20 @@ impl App {
             RunEvent::Error(message) => self.state.fail_stream(message),
             RunEvent::Complete(_) => match stream_kind.unwrap_or(ActiveStreamKind::AgentTurn) {
                 ActiveStreamKind::AgentTurn => {
-                    self.state.commit_assistant();
-                    self.handle_assistant_completion();
+                    self.finish_agent_turn();
                 }
-                ActiveStreamKind::ContextCompaction => self.state.view.finish_stream("Ready"),
+                ActiveStreamKind::ContextCompaction | ActiveStreamKind::TreeNavigation => {
+                    self.state.view.finish_stream("Ready");
+                }
             },
         }
+    }
+
+    fn finish_agent_turn(&mut self) {
+        self.state.commit_assistant();
+        self.handle_assistant_completion();
+        self.session_active_leaf = cersei::memory::SessionLeafTarget::Default;
+        self.pending_tree_restore_prompt = None;
     }
 }
 

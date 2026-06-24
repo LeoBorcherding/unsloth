@@ -25,6 +25,7 @@ mod tool_results;
 #[cfg(test)]
 mod tool_runtime_tests;
 mod tool_state;
+mod tree_navigation;
 
 use crate::{Agent, ToolCallRecord};
 
@@ -32,6 +33,7 @@ pub use run_loop::{run_agent, run_agent_streaming};
 pub use tool_output::budget::apply_tool_result_budget;
 
 pub(crate) use manual_compaction::compact_context_streaming;
+pub(crate) use tree_navigation::navigate_tree_streaming;
 
 pub(crate) async fn execute_tool_once(
     agent: &Agent,
