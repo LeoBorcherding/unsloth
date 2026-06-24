@@ -428,7 +428,7 @@ fn directory_snapshot(root: &Path, query: &str) -> Option<FileReferenceSnapshot>
                 return None;
             }
             let file_name = entry.file_name().to_string_lossy().into_owned();
-            if !prefix_lower.is_empty() && !file_name.to_lowercase().contains(&prefix_lower) {
+            if !prefix_lower.is_empty() && !file_name.to_lowercase().starts_with(&prefix_lower) {
                 return None;
             }
             let path = if directory.is_empty() {
@@ -465,10 +465,10 @@ fn directory_snapshot(root: &Path, query: &str) -> Option<FileReferenceSnapshot>
 
 fn directory_query(query: &str) -> Option<(&str, &str)> {
     if query.is_empty() {
-        Some(("", ""))
-    } else {
-        None
+        return Some(("", ""));
     }
+    let (directory, prefix) = query.rsplit_once('/')?;
+    Some((directory, prefix))
 }
 
 fn is_directory_query(query: &str) -> bool {
@@ -661,29 +661,62 @@ mod tests {
     }
 
     #[test]
-    fn slash_query_uses_recursive_fuzzy_search() {
+    fn slash_query_lists_directory_entries() {
         let temp = tempdir().expect("temp dir");
         fs::create_dir_all(temp.path().join("docs/content")).expect("create docs");
         fs::write(temp.path().join("docs/content/readme.md"), "hello").expect("write readme");
+        fs::write(temp.path().join("docs/guide.md"), "hello").expect("write guide");
         let session =
             FileReferenceSearchSession::new(checked_search_root(temp.path()).expect("root"));
 
         session.update_query("docs/");
-        let snapshot = wait_for_snapshot(&session, |candidate| {
-            !candidate.directory
-                && candidate
-                    .matches
-                    .iter()
-                    .any(|file_match| file_match.display_path() == "docs/content/readme.md")
-        });
+        let snapshot = wait_for_snapshot(&session, |candidate| candidate.directory);
 
         assert_eq!(snapshot.query, "docs/");
-        assert!(!snapshot.directory);
+        assert!(snapshot.directory);
         assert!(
             snapshot
                 .matches
                 .iter()
+                .any(|file_match| file_match.display_path() == "docs/content")
+        );
+        assert!(
+            snapshot
+                .matches
+                .iter()
+                .any(|file_match| file_match.display_path() == "docs/guide.md")
+        );
+        assert!(
+            !snapshot
+                .matches
+                .iter()
                 .any(|file_match| file_match.display_path() == "docs/content/readme.md")
+        );
+    }
+
+    #[test]
+    fn slash_query_filters_directory_entries_by_prefix() {
+        let temp = tempdir().expect("temp dir");
+        fs::create_dir_all(temp.path().join("docs/content")).expect("create docs");
+        fs::write(temp.path().join("docs/guide.md"), "hello").expect("write guide");
+        let session =
+            FileReferenceSearchSession::new(checked_search_root(temp.path()).expect("root"));
+
+        session.update_query("docs/gui");
+        let snapshot = wait_for_snapshot(&session, |candidate| candidate.directory);
+
+        assert_eq!(snapshot.query, "docs/gui");
+        assert!(
+            snapshot
+                .matches
+                .iter()
+                .any(|file_match| file_match.display_path() == "docs/guide.md")
+        );
+        assert!(
+            !snapshot
+                .matches
+                .iter()
+                .any(|file_match| file_match.display_path() == "docs/content")
         );
     }
 

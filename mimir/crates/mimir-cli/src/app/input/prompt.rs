@@ -161,10 +161,15 @@ impl App {
             return;
         };
         let suffix = token.line_range_suffix().to_string();
+        let selected_kind = selected.kind;
         self.state
             .prompt
-            .insert_reference(&token, selected.path, selected.kind, &suffix);
-        self.state.file_references.close();
+            .insert_reference(&token, selected.path, selected_kind, &suffix);
+        if matches!(selected_kind, cersei::RunReferenceKind::Directory) {
+            self.refresh_file_reference_picker();
+        } else {
+            self.state.file_references.close();
+        }
     }
 
     fn refresh_file_reference_picker(&mut self) {
