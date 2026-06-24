@@ -1,0 +1,51 @@
+use crate::{
+    Provider,
+    adapters::{
+        anthropic::AnthropicMessages, google::GoogleGenerativeAi,
+        openai_chat::OpenAiChatCompletions, openai_responses::OpenAiResponses,
+    },
+};
+use cersei_types::Result;
+
+use super::spec::{ApiFormat, ResolvedModel};
+
+pub(super) fn build_provider(resolved: &ResolvedModel) -> Result<Box<dyn Provider>> {
+    let auth = resolved.auth.adapter_auth();
+    let headers = resolved.headers.clone();
+    let provider: Box<dyn Provider> = match resolved.api_format {
+        ApiFormat::AnthropicMessages => Box::new(
+            AnthropicMessages::builder()
+                .base_url(&resolved.base_url)
+                .auth(auth)
+                .headers(headers)
+                .model(resolved.model_id())
+                .build()?,
+        ),
+        ApiFormat::OpenAiChatCompletions => Box::new(
+            OpenAiChatCompletions::builder()
+                .base_url(&resolved.base_url)
+                .auth(auth)
+                .headers(headers)
+                .model(resolved.model_id())
+                .build()?,
+        ),
+        ApiFormat::OpenAiResponses => Box::new(
+            OpenAiResponses::builder()
+                .base_url(&resolved.base_url)
+                .auth(auth)
+                .headers(headers)
+                .model(resolved.model_id())
+                .thinking_level_map(resolved.model.thinking_level_map.clone())
+                .build()?,
+        ),
+        ApiFormat::GoogleGenerativeAi => Box::new(
+            GoogleGenerativeAi::builder()
+                .base_url(&resolved.base_url)
+                .auth(auth)
+                .headers(headers)
+                .model(resolved.model_id())
+                .build()?,
+        ),
+    };
+    Ok(provider)
+}

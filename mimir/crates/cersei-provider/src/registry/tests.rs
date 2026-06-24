@@ -1,0 +1,144 @@
+use super::*;
+
+#[test]
+fn builtin_registry_resolves_current_providers() {
+    let registry = ProviderRegistry::builtin();
+    let mut auth = AuthStore::no_credentials();
+    auth.insert_provider_key("openai", "key");
+    auth.insert_provider_key("anthropic", "key");
+    auth.insert_provider_key("google", "key");
+
+    assert_eq!(
+        registry
+            .resolve_model("openai", "gpt-5.4-2026-03-05", &auth)
+            .unwrap()
+            .api_format,
+        ApiFormat::OpenAiResponses
+    );
+    assert_eq!(
+        registry
+            .resolve_model("anthropic", "claude-sonnet-4-6", &auth)
+            .unwrap()
+            .api_format,
+        ApiFormat::AnthropicMessages
+    );
+    assert_eq!(
+        registry
+            .resolve_model("google", "gemini-3.1-pro-preview", &auth)
+            .unwrap()
+            .api_format,
+        ApiFormat::GoogleGenerativeAi
+    );
+}
+
+#[test]
+fn custom_provider_specs_override_and_extend_models() {
+    let custom = ProviderSpec {
+        id: "openai".to_string(),
+        name: "OpenAI Proxy".to_string(),
+        base_url: "http://localhost:8080/v1".to_string(),
+        api_format: ApiFormat::OpenAiChatCompletions,
+        auth: AuthRequirement::None,
+        env_keys: Vec::new(),
+        headers: Vec::new(),
+        default_model: "local-default".to_string(),
+        models: vec![ModelSpec {
+            id: "local-default".to_string(),
+            name: Some("Local Default".to_string()),
+            context_window: Some(64_000),
+            ..ModelSpec::new("local-default")
+        }],
+    };
+
+    let registry = ProviderRegistry::with_configured([custom]);
+    let provider = registry.provider("openai").unwrap();
+
+    assert_eq!(provider.name, "OpenAI Proxy");
+    assert!(provider.model("gpt-4o").is_some());
+    assert!(provider.model("local-default").is_some());
+}
+
+#[test]
+fn auth_resolution_handles_required_optional_and_none() {
+    let required = ProviderRegistry::builtin()
+        .provider("openai")
+        .unwrap()
+        .clone();
+    let mut optional = required.clone();
+    optional.id = "optional".to_string();
+    optional.auth = AuthRequirement::Optional;
+    let mut none = required.clone();
+    none.id = "none".to_string();
+    none.auth = AuthRequirement::None;
+    let registry = ProviderRegistry::with_configured([optional, none]);
+    let empty = AuthStore::no_credentials();
+
+    assert!(registry.resolve_model("openai", "gpt-4o", &empty).is_err());
+    assert!(matches!(
+        registry
+            .resolve_model("optional", "gpt-4o", &empty)
+            .unwrap()
+            .auth,
+        ResolvedAuth::None
+    ));
+    assert!(matches!(
+        registry
+            .resolve_model("none", "gpt-4o", &empty)
+            .unwrap()
+            .auth,
+        ResolvedAuth::None
+    ));
+}
+
+#[test]
+fn debug_redacts_auth_store_and_header_values() {
+    let mut auth = AuthStore::no_credentials();
+    auth.insert_provider_key("openai", "sk-secret");
+    let auth_debug = format!("{auth:?}");
+
+    assert!(auth_debug.contains("openai"));
+    assert!(!auth_debug.contains("sk-secret"));
+
+    let header = HeaderSpec {
+        name: "Authorization".to_string(),
+        value: "Bearer secret".to_string(),
+    };
+    let header_debug = format!("{header:?}");
+
+    assert!(header_debug.contains("Authorization"));
+    assert!(header_debug.contains("(...)"));
+    assert!(!header_debug.contains("Bearer secret"));
+}
+
+#[test]
+fn pricing_lookup_accepts_first_party_provider_prefix() {
+    let estimate = estimate_cost("openai/gpt-4o", 1_000_000, 1_000_000).unwrap();
+
+    assert_eq!(estimate.pricing.provider, "openai");
+    assert_eq!(estimate.pricing.model, "gpt-4o");
+    assert!((estimate.total_usd - 12.5).abs() < f64::EPSILON);
+}
+
+#[test]
+fn registry_model_lookup_preserves_model_ids_with_slashes() {
+    let registry = ProviderRegistry::builtin();
+    let provider = registry.provider("together").unwrap();
+
+    assert!(
+        provider
+            .model("meta-llama/Meta-Llama-3.1-70B-Instruct-Turbo")
+            .is_some()
+    );
+    assert!(
+        provider
+            .model("together/meta-llama/Meta-Llama-3.1-70B-Instruct-Turbo")
+            .is_some()
+    );
+}
+
+#[test]
+fn estimate_cost_unknown_model_is_none() {
+    assert!(estimate_cost("custom-provider/my-model", 1_000, 1_000).is_none());
+    assert!(estimate_cost("llama3.1", 1_000, 1_000).is_none());
+    assert!(estimate_cost("openrouter/anthropic/claude-sonnet-4-6", 1_000, 1_000).is_none());
+}

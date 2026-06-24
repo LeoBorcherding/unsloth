@@ -1,0 +1,401 @@
+use crate::ProviderCapabilities;
+use std::{
+    fmt::{self, Debug, Formatter},
+    net::ToSocketAddrs,
+};
+
+use super::auth::ResolvedAuth;
+
+/// API wire format used by a provider or model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ApiFormat {
+    /// Anthropic Messages API.
+    AnthropicMessages,
+    /// OpenAI Chat Completions `/chat/completions` API.
+    OpenAiChatCompletions,
+    /// OpenAI Responses API.
+    OpenAiResponses,
+    /// Google Generative AI API.
+    GoogleGenerativeAi,
+}
+
+impl ApiFormat {
+    /// Returns the config spelling for this API format.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::AnthropicMessages => "anthropic-messages",
+            Self::OpenAiChatCompletions => "openai-chat-completions",
+            Self::OpenAiResponses => "openai-responses",
+            Self::GoogleGenerativeAi => "google-generative-ai",
+        }
+    }
+
+    /// Parses a config API format.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim() {
+            "anthropic-messages" => Some(Self::AnthropicMessages),
+            "openai-chat-completions" => Some(Self::OpenAiChatCompletions),
+            "openai-responses" => Some(Self::OpenAiResponses),
+            "google-generative-ai" => Some(Self::GoogleGenerativeAi),
+            _ => None,
+        }
+    }
+}
+
+/// Whether a provider may be used without credentials.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AuthRequirement {
+    /// Credentials are required.
+    Required,
+    /// Credentials are used when available.
+    Optional,
+    /// No credentials are sent.
+    None,
+}
+
+impl AuthRequirement {
+    /// Returns the config spelling for this auth requirement.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Required => "required",
+            Self::Optional => "optional",
+            Self::None => "none",
+        }
+    }
+
+    /// Parses a config auth requirement.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim() {
+            "required" => Some(Self::Required),
+            "optional" => Some(Self::Optional),
+            "none" => Some(Self::None),
+            _ => None,
+        }
+    }
+}
+
+/// Provider header metadata.
+#[derive(Clone, PartialEq, Eq)]
+pub struct HeaderSpec {
+    /// Header name.
+    pub name: String,
+    /// Header value.
+    pub value: String,
+}
+
+impl Debug for HeaderSpec {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HeaderSpec")
+            .field("name", &self.name)
+            .field("value", &"(...)")
+            .finish()
+    }
+}
+
+/// Per-effort thinking labels for a provider API.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThinkingLevelMap {
+    /// Provider label for low effort.
+    pub low: String,
+    /// Provider label for medium effort.
+    pub medium: String,
+    /// Provider label for high effort.
+    pub high: String,
+    /// Provider label for maximum effort.
+    pub xhigh: String,
+}
+
+impl ThinkingLevelMap {
+    /// Maps a Mimir effort label to a provider effort label.
+    #[must_use]
+    pub fn map(&self, effort: &str) -> String {
+        match effort {
+            "low" => self.low.clone(),
+            "medium" => self.medium.clone(),
+            "high" => self.high.clone(),
+            "xhigh" => self.xhigh.clone(),
+            _ => effort.to_string(),
+        }
+    }
+}
+
+/// Token pricing metadata for a known model.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TokenPricing {
+    /// Input-token price in USD per one million tokens.
+    pub input_per_million: f64,
+    /// Output-token price in USD per one million tokens.
+    pub output_per_million: f64,
+    /// Human-readable pricing provenance.
+    pub source: String,
+}
+
+impl TokenPricing {
+    pub(super) fn for_model(&self, provider: &str, model: &str) -> ModelPricing {
+        ModelPricing {
+            provider: provider.to_string(),
+            model: model.to_string(),
+            input_per_million: self.input_per_million,
+            output_per_million: self.output_per_million,
+            source: self.source.clone(),
+        }
+    }
+}
+
+/// Resolved pricing metadata for a model ID.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModelPricing {
+    /// Provider that owns this model metadata.
+    pub provider: String,
+    /// Canonical model ID this pricing applies to.
+    pub model: String,
+    /// Input-token price in USD per one million tokens.
+    pub input_per_million: f64,
+    /// Output-token price in USD per one million tokens.
+    pub output_per_million: f64,
+    /// Human-readable pricing provenance.
+    pub source: String,
+}
+
+impl ModelPricing {
+    /// Estimates the USD cost for the given token counts.
+    #[must_use]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "cost estimates are approximate telemetry derived from token counts"
+    )]
+    pub fn estimate(&self, input_tokens: u64, output_tokens: u64) -> CostEstimate {
+        let input_usd = (input_tokens as f64 / 1_000_000.0) * self.input_per_million;
+        let output_usd = (output_tokens as f64 / 1_000_000.0) * self.output_per_million;
+        CostEstimate {
+            pricing: self.clone(),
+            input_usd,
+            output_usd,
+            total_usd: input_usd + output_usd,
+        }
+    }
+}
+
+/// USD cost estimate with pricing provenance.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CostEstimate {
+    /// Pricing metadata used for the estimate.
+    pub pricing: ModelPricing,
+    /// Estimated input-token cost in USD.
+    pub input_usd: f64,
+    /// Estimated output-token cost in USD.
+    pub output_usd: f64,
+    /// Estimated total cost in USD.
+    pub total_usd: f64,
+}
+
+/// A model supported by a provider.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModelSpec {
+    /// Provider-local model ID.
+    pub id: String,
+    /// Optional display name.
+    pub name: Option<String>,
+    /// Optional API-format override.
+    pub api_format: Option<ApiFormat>,
+    /// Context window in tokens.
+    pub context_window: Option<u64>,
+    /// Maximum output tokens.
+    pub max_output_tokens: Option<u32>,
+    /// Provider capabilities for this model.
+    pub capabilities: ProviderCapabilities,
+    /// Provider-specific thinking effort label map.
+    pub thinking_level_map: Option<ThinkingLevelMap>,
+    /// Optional pricing metadata.
+    pub pricing: Option<TokenPricing>,
+}
+
+impl ModelSpec {
+    /// Creates a model spec with conservative default capabilities.
+    #[must_use]
+    pub fn new(id: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            name: None,
+            api_format: None,
+            context_window: None,
+            max_output_tokens: None,
+            capabilities: ProviderCapabilities {
+                streaming: true,
+                tool_use: true,
+                vision: false,
+                thinking: false,
+                system_prompt: true,
+                caching: false,
+            },
+            thinking_level_map: None,
+            pricing: None,
+        }
+    }
+}
+
+/// A provider supported by the registry.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProviderSpec {
+    /// Stable provider ID.
+    pub id: String,
+    /// Human-readable provider name.
+    pub name: String,
+    /// Base URL used by the provider API.
+    pub base_url: String,
+    /// Provider-level API format.
+    pub api_format: ApiFormat,
+    /// Authentication requirement.
+    pub auth: AuthRequirement,
+    /// Environment variables checked for credentials.
+    pub env_keys: Vec<String>,
+    /// Static headers sent with each request.
+    pub headers: Vec<HeaderSpec>,
+    /// Default model ID.
+    pub default_model: String,
+    /// Known models.
+    pub models: Vec<ModelSpec>,
+}
+
+impl ProviderSpec {
+    /// Try to read an API key from this provider's environment keys.
+    #[must_use]
+    pub fn api_key_from_env(&self) -> Option<String> {
+        self.env_keys.iter().find_map(|key| {
+            std::env::var(key)
+                .ok()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+        })
+    }
+
+    /// Whether this provider requires credentials.
+    #[must_use]
+    pub const fn requires_key(&self) -> bool {
+        matches!(self.auth, AuthRequirement::Required)
+    }
+
+    /// Whether this provider can be probed without credentials.
+    #[must_use]
+    pub fn is_reachable(&self) -> bool {
+        if self.auth != AuthRequirement::None {
+            return true;
+        }
+        let Some(host_port) = extract_host_port(&self.base_url) else {
+            return false;
+        };
+        let addrs: Vec<std::net::SocketAddr> = match host_port.to_socket_addrs() {
+            Ok(it) => it.collect(),
+            Err(_) => return false,
+        };
+        addrs.into_iter().any(|addr| {
+            std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(200))
+                .is_ok()
+        })
+    }
+
+    /// Gets the provider-local model spec for a model ID.
+    #[must_use]
+    pub fn model(&self, model: &str) -> Option<&ModelSpec> {
+        let model = self.canonical_model_id(model);
+        self.models.iter().find(|entry| entry.id == model)
+    }
+
+    /// Gets the context window for a model.
+    #[must_use]
+    pub fn context_window(&self, model: &str) -> u64 {
+        self.model(model)
+            .and_then(|model| model.context_window)
+            .unwrap_or(128_000)
+    }
+
+    fn canonical_model_id<'model>(&self, model: &'model str) -> &'model str {
+        let Some((provider, model_id)) = model.split_once('/') else {
+            return model;
+        };
+        if provider == self.id { model_id } else { model }
+    }
+}
+
+/// Resolved provider/model metadata ready for adapter construction.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolvedModel {
+    /// Provider metadata.
+    pub provider: ProviderSpec,
+    /// Model metadata.
+    pub model: ModelSpec,
+    /// Effective API format.
+    pub api_format: ApiFormat,
+    /// Effective base URL.
+    pub base_url: String,
+    /// Resolved authentication material.
+    pub auth: ResolvedAuth,
+    /// Static request headers.
+    pub headers: Vec<HeaderSpec>,
+}
+
+impl ResolvedModel {
+    /// Returns the provider-local model ID.
+    #[must_use]
+    pub fn model_id(&self) -> &str {
+        &self.model.id
+    }
+
+    /// Returns the stable provider ID.
+    #[must_use]
+    pub fn provider_id(&self) -> &str {
+        &self.provider.id
+    }
+
+    /// Returns model capabilities.
+    #[must_use]
+    pub const fn capabilities(&self) -> ProviderCapabilities {
+        self.model.capabilities
+    }
+
+    /// Returns the model context window when configured.
+    #[must_use]
+    pub const fn context_window(&self) -> Option<u64> {
+        self.model.context_window
+    }
+}
+
+/// A flat row for model pickers.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModelRow {
+    /// Stable provider ID.
+    pub provider_id: String,
+    /// Human-readable provider name.
+    pub provider_name: String,
+    /// Provider-local model ID.
+    pub model_id: String,
+    /// Optional display name.
+    pub model_name: Option<String>,
+    /// Context window in tokens.
+    pub context_window: Option<u64>,
+    /// Effective API format.
+    pub api_format: ApiFormat,
+    /// Whether this is the provider default.
+    pub is_default: bool,
+}
+
+fn extract_host_port(api_base: &str) -> Option<String> {
+    let trimmed = api_base
+        .trim_start_matches("https://")
+        .trim_start_matches("http://");
+    let authority = trimmed.split('/').next()?;
+    if authority.contains(':') {
+        Some(authority.to_string())
+    } else {
+        let port = if api_base.starts_with("https://") {
+            443
+        } else {
+            80
+        };
+        Some(format!("{authority}:{port}"))
+    }
+}
