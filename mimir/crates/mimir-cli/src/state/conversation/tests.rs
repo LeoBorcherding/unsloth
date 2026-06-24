@@ -8,7 +8,8 @@ fn tool_part(part: &TurnPart) -> &ToolCall {
         | TurnPart::Thinking(_)
         | TurnPart::PlanReady(_)
         | TurnPart::Bash(_)
-        | TurnPart::Compaction(_) => {
+        | TurnPart::Compaction(_)
+        | TurnPart::BranchSummary(_) => {
             panic!("expected tool part");
         }
     }
@@ -219,4 +220,47 @@ fn turns_from_transcript_renders_projected_compaction_entry() {
     assert_eq!(outcome.messages_after, 2);
     assert_eq!(turns[1].role, TurnRole::Assistant);
     assert_eq!(turns[1].text_content(), "kept answer");
+}
+
+#[test]
+fn turns_from_transcript_renders_branch_summary_as_synthetic_part() {
+    let transcript = SessionTranscript {
+        entries: vec![
+            cersei::memory::SessionEntry::new_message(
+                "root".to_string(),
+                None,
+                "2026-06-02T08:23:49.000Z".to_string(),
+                Message::user("root request"),
+            ),
+            cersei::memory::SessionEntry::new_branch_summary(
+                "summary".to_string(),
+                Some("root".to_string()),
+                "2026-06-02T08:23:50.000Z".to_string(),
+                cersei::memory::SessionBranchSummary {
+                    summary: "[BRANCH_SUMMARY]\nbranch facts".to_string(),
+                    source_leaf_id: "old-leaf".to_string(),
+                    target_leaf_id: Some("root".to_string()),
+                    message_count: 2,
+                    custom_prompt: None,
+                },
+            ),
+        ],
+        ..Default::default()
+    };
+
+    let turns = turns_from_transcript_target(
+        &transcript,
+        &SessionLeafTarget::Entry("summary".to_string()),
+    )
+    .expect("transcript should render");
+
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[0].role, TurnRole::User);
+    assert_eq!(turns[0].text_content(), "root request");
+    assert_eq!(turns[1].role, TurnRole::System);
+    let TurnPart::BranchSummary(summary) = &turns[1].parts[0] else {
+        panic!("branch summary should render as synthetic context");
+    };
+    assert_eq!(summary, "[BRANCH_SUMMARY]\nbranch facts");
+    assert!(turns[1].text_content().is_empty());
 }

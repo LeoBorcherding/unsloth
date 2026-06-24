@@ -36,6 +36,7 @@ pub enum TurnPart {
     PlanReady(PlanReadyPreview),
     Bash(BashTranscript),
     Compaction(ContextCompactionOutcome),
+    BranchSummary(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,7 +129,8 @@ impl Turn {
                 | TurnPart::Tool(_)
                 | TurnPart::PlanReady(_)
                 | TurnPart::Bash(_)
-                | TurnPart::Compaction(_) => None,
+                | TurnPart::Compaction(_)
+                | TurnPart::BranchSummary(_) => None,
             })
             .collect::<Vec<_>>()
             .join("")
@@ -330,6 +332,9 @@ pub(crate) fn turns_from_transcript_target(
         .into_iter()
         .map(|entry| match entry {
             ProjectedSessionEntry::Message(message) => Ok(TranscriptItem::Message(message.message)),
+            ProjectedSessionEntry::BranchSummary(summary) => Ok(TranscriptItem::BranchSummary(
+                summary.message.display_text(),
+            )),
             ProjectedSessionEntry::Compaction(compaction) => Ok(TranscriptItem::Compaction(
                 compaction_outcome(&compaction.compaction),
             )),
@@ -342,6 +347,7 @@ pub(crate) fn turns_from_transcript_target(
 enum TranscriptItem {
     Message(Message),
     Compaction(ContextCompactionOutcome),
+    BranchSummary(String),
 }
 
 fn turns_from_transcript_items(items: &[TranscriptItem]) -> Vec<Turn> {
@@ -357,6 +363,14 @@ fn turns_from_transcript_items(items: &[TranscriptItem]) -> Vec<Turn> {
                 turns.push(Turn {
                     role: TurnRole::System,
                     parts: vec![TurnPart::Compaction(outcome.clone())],
+                });
+            }
+            TranscriptItem::BranchSummary(summary) => {
+                turns.extend(turns_from_messages(&messages));
+                messages.clear();
+                turns.push(Turn {
+                    role: TurnRole::System,
+                    parts: vec![TurnPart::BranchSummary(summary.clone())],
                 });
             }
         }
@@ -425,7 +439,8 @@ pub(crate) fn push_text_part(parts: &mut Vec<TurnPart>, text: &str) {
             | TurnPart::Tool(_)
             | TurnPart::PlanReady(_)
             | TurnPart::Bash(_)
-            | TurnPart::Compaction(_),
+            | TurnPart::Compaction(_)
+            | TurnPart::BranchSummary(_),
         )
         | None => {
             parts.push(TurnPart::Text(text.to_string()));
@@ -445,7 +460,8 @@ pub(crate) fn push_thinking_part(parts: &mut Vec<TurnPart>, text: &str) {
             | TurnPart::Tool(_)
             | TurnPart::PlanReady(_)
             | TurnPart::Bash(_)
-            | TurnPart::Compaction(_),
+            | TurnPart::Compaction(_)
+            | TurnPart::BranchSummary(_),
         )
         | None => {
             parts.push(TurnPart::Thinking(text.to_string()));
@@ -496,7 +512,8 @@ fn find_tool_index(parts: &[TurnPart], matches_tool: impl Fn(&ToolCall) -> bool)
         | TurnPart::Thinking(_)
         | TurnPart::PlanReady(_)
         | TurnPart::Bash(_)
-        | TurnPart::Compaction(_) => false,
+        | TurnPart::Compaction(_)
+        | TurnPart::BranchSummary(_) => false,
     })
 }
 
@@ -510,7 +527,8 @@ fn find_tool_index_rev(
         | TurnPart::Thinking(_)
         | TurnPart::PlanReady(_)
         | TurnPart::Bash(_)
-        | TurnPart::Compaction(_) => false,
+        | TurnPart::Compaction(_)
+        | TurnPart::BranchSummary(_) => false,
     })
 }
 
@@ -522,7 +540,8 @@ fn tool_at_mut(parts: &mut [TurnPart], index: usize) -> Option<&mut ToolCall> {
             | TurnPart::Thinking(_)
             | TurnPart::PlanReady(_)
             | TurnPart::Bash(_)
-            | TurnPart::Compaction(_),
+            | TurnPart::Compaction(_)
+            | TurnPart::BranchSummary(_),
         )
         | None => None,
     }
@@ -593,7 +612,8 @@ fn apply_tool_result_message(
         | TurnPart::Thinking(_)
         | TurnPart::PlanReady(_)
         | TurnPart::Bash(_)
-        | TurnPart::Compaction(_) => return,
+        | TurnPart::Compaction(_)
+        | TurnPart::BranchSummary(_) => return,
     };
     if let Some(preview) = preview {
         *part = TurnPart::PlanReady(preview);

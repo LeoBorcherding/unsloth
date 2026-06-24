@@ -42,6 +42,9 @@ pub(super) enum TranscriptCell<'a> {
     System {
         content: &'a str,
     },
+    BranchSummary {
+        content: &'a str,
+    },
     Tool {
         tool: &'a ToolCall,
         output_mode: ToolOutputMode,
@@ -68,6 +71,7 @@ impl TranscriptCell<'_> {
                 show_marker,
             } => assistant_message_lines(content, width, *show_marker),
             Self::System { content } => system_message_lines(content, width),
+            Self::BranchSummary { content } => branch_summary_lines(content, width),
             Self::Tool { tool, output_mode } => tool_lines(tool, width, *output_mode),
             Self::PlanReady { preview } => plan_ready_lines(preview, width),
             Self::Bash { transcript } => bash_transcript_lines(transcript, width),
@@ -142,6 +146,38 @@ fn user_message_lines(content: &str, width: u16) -> Vec<Line<'static>> {
             prefixed_line(prefix, style_reference_mentions(line))
         })
         .collect()
+}
+
+fn branch_summary_lines(content: &str, width: u16) -> Vec<Line<'static>> {
+    let content_width = width.saturating_sub(2).max(1);
+    let lines = markdown::render_markdown(content, content_width);
+    if lines.is_empty() {
+        return vec![branch_summary_line(Line::default(), width)];
+    }
+
+    lines
+        .into_iter()
+        .map(|line| branch_summary_line(line, width))
+        .collect()
+}
+
+fn branch_summary_line(mut line: Line<'static>, width: u16) -> Line<'static> {
+    let mut spans = Vec::with_capacity(line.spans.len().saturating_add(2));
+    let used_width = 2usize.saturating_add(line.width());
+    spans.push(Span::styled("  ", theme::prompt_style()));
+    for span in line.spans.drain(..) {
+        spans.push(Span::styled(
+            span.content.into_owned(),
+            span.style.bg(theme::PROMPT_BG),
+        ));
+    }
+    if used_width < usize::from(width) {
+        spans.push(Span::styled(
+            " ".repeat(usize::from(width) - used_width),
+            theme::prompt_style(),
+        ));
+    }
+    Line::from(spans).style(theme::prompt_style())
 }
 
 fn style_reference_mentions(mut line: Line<'static>) -> Line<'static> {
@@ -471,6 +507,12 @@ where
 
 #[cfg(test)]
 mod tests {
+    use ratatui::{
+        buffer::Buffer,
+        layout::Rect,
+        widgets::{Paragraph, Widget},
+    };
+
     use super::*;
 
     fn line_text(line: &Line<'_>) -> String {
@@ -522,6 +564,27 @@ mod tests {
                 .add_modifier
                 .contains(ratatui::style::Modifier::ITALIC)
         );
+    }
+
+    #[test]
+    fn branch_summary_uses_prompt_background_for_whole_width() {
+        let lines = branch_summary_lines(
+            "[BRANCH_SUMMARY]\n\n## Current objective\n- Preserve abandoned branch context.",
+            48,
+        );
+        let area = Rect::new(0, 0, 48, u16::try_from(lines.len()).unwrap());
+        let mut buffer = Buffer::empty(area);
+
+        Paragraph::new(lines).render(area, &mut buffer);
+
+        for row in area.y..area.bottom() {
+            assert!(
+                (area.x..area.right())
+                    .all(|column| { buffer[(column, row)].bg == theme::PROMPT_BG })
+            );
+        }
+        assert_eq!(buffer[(2, 0)].symbol(), "[");
+        assert_eq!(buffer[(2, 0)].bg, theme::PROMPT_BG);
     }
 
     #[test]

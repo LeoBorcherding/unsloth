@@ -2,6 +2,7 @@ mod overlay;
 mod plan;
 mod prompt;
 mod transcript;
+mod tree_action;
 mod user_request;
 
 use crate::state::SelectionPoint;
@@ -40,6 +41,9 @@ impl App {
             }
             UiAction::UserRequest(action) => {
                 self.handle_user_request_action(action);
+            }
+            UiAction::TreeAction(action) => {
+                self.handle_tree_action(action).await?;
             }
             UiAction::PlanReview(action) => {
                 self.handle_plan_review_action(action);

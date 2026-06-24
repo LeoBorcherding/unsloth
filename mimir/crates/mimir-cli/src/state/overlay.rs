@@ -11,10 +11,7 @@ use crate::commands::CommandPalette;
 pub use self::login::{LoginField, LoginOverlay, LoginStage};
 pub use self::model::{ModelChoice, ModelOverlay, ModelOverlayAction, ModelOverlayMode};
 pub use self::sessions::SessionsOverlay;
-pub use self::tree::{
-    TreeActionChoice, TreeForkSelection, TreeNavigationSelection, TreeOverlay, TreeOverlayMode,
-    TreeOverlaySubmit,
-};
+pub use self::tree::{TreeActionTarget, TreeForkSelection, TreeNavigationSelection, TreeOverlay};
 
 #[derive(Debug, Clone, Default)]
 pub enum Overlay {
@@ -47,8 +44,7 @@ impl Overlay {
                 sessions.clamp_selection();
                 true
             }
-            Self::Tree(tree) => tree.insert_paste_text(text),
-            Self::None => false,
+            Self::Tree(_) | Self::None => false,
         }
     }
 }

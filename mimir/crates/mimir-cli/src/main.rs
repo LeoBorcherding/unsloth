@@ -23,7 +23,7 @@ async fn main() -> color_eyre::Result<()> {
     match headless::parse_env()? {
         headless::Command::Tui { yolo } => {
             color_eyre::install()?;
-            run_tui(yolo).await
+            Box::pin(run_tui(yolo)).await
         }
         headless::Command::Help => {
             print!("{}", headless::usage());

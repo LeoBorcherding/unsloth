@@ -1173,7 +1173,8 @@ async fn plan_submitted_event_saves_and_shows_inline_review() {
             | crate::state::TurnPart::Thinking(_)
             | crate::state::TurnPart::Tool(_)
             | crate::state::TurnPart::Bash(_)
-            | crate::state::TurnPart::Compaction(_) => None,
+            | crate::state::TurnPart::Compaction(_)
+            | crate::state::TurnPart::BranchSummary(_) => None,
         })
         .expect("plan-ready preview should be shown inline");
     assert_eq!(preview.name, "Structured plan");
@@ -2680,7 +2681,8 @@ async fn context_compaction_reload_rebuilds_visible_projection() {
         .active_projected_entries(&cersei::memory::SessionLeafTarget::Default)
         .expect("seeded transcript should project");
     let first_kept_entry_id = match &projected[2] {
-        cersei::memory::ProjectedSessionEntry::Message(message) => message.entry_id.clone(),
+        cersei::memory::ProjectedSessionEntry::Message(message)
+        | cersei::memory::ProjectedSessionEntry::BranchSummary(message) => message.entry_id.clone(),
         cersei::memory::ProjectedSessionEntry::Compaction(_) => {
             panic!("kept boundary should be an original message")
         }

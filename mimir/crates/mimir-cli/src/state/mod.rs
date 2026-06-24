@@ -8,6 +8,7 @@ mod stats_state;
 mod status;
 mod text_editor;
 mod transcript_state;
+mod tree_action;
 mod view_state;
 
 mod overlay;
@@ -26,8 +27,8 @@ pub(crate) use conversation::{ToolFinishedUpdate, ToolStartedUpdate};
 pub use input_mode::InputMode;
 pub use overlay::{
     LoginField, LoginOverlay, LoginStage, ModelChoice, ModelOverlay, ModelOverlayAction,
-    ModelOverlayMode, Overlay, SessionsOverlay, TreeActionChoice, TreeForkSelection,
-    TreeNavigationSelection, TreeOverlay, TreeOverlayMode, TreeOverlaySubmit,
+    ModelOverlayMode, Overlay, SessionsOverlay, TreeActionTarget, TreeForkSelection,
+    TreeNavigationSelection, TreeOverlay,
 };
 pub(crate) use overlay_input::{OverlayEffect, OverlayInputAction};
 pub use plan::{PlanAction, PlanActionChooser, PlanControlFocus, PlanProtocolState, PlanState};
@@ -41,5 +42,6 @@ pub use status::StatusState;
 pub use text_editor::TextEditor;
 pub(crate) use text_editor::{TextEdit, TextEditKey, TextEditModifiers, normalize_paste_newlines};
 pub use transcript_state::{ActiveRequest, TranscriptExpansion, TranscriptState};
+pub use tree_action::{TreeActionChoice, TreeActionChooser};
 pub(crate) use view_state::InputSurface;
 pub use view_state::ViewState;

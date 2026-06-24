@@ -529,7 +529,7 @@ async fn compact_context_for_agent(agent: &Agent) -> Result<compact::CompactCont
                 ProjectedSessionEntry::Compaction(compaction) => {
                     Some((index, &compaction.compaction))
                 }
-                ProjectedSessionEntry::Message(_) => None,
+                ProjectedSessionEntry::Message(_) | ProjectedSessionEntry::BranchSummary(_) => None,
             })
     else {
         return Ok(fallback);
@@ -653,7 +653,9 @@ async fn append_persisted_compaction(
     let target = memory.active_leaf_target(session_id).await?;
     let projected = transcript.active_projected_entries(&target)?;
     let first_kept_entry_id = match projected.get(pending.kept_start) {
-        Some(ProjectedSessionEntry::Message(message)) => message.entry_id.clone(),
+        Some(
+            ProjectedSessionEntry::Message(message) | ProjectedSessionEntry::BranchSummary(message),
+        ) => message.entry_id.clone(),
         Some(ProjectedSessionEntry::Compaction(compaction)) => {
             return Err(CerseiError::Config(format!(
                 "Compaction kept suffix cannot start at compaction entry '{}'",

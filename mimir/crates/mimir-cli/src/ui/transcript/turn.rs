@@ -58,6 +58,7 @@ fn user_turn_lines(turn: &Turn, width: u16) -> Vec<Line<'static>> {
             TurnPart::Thinking(_)
             | TurnPart::Tool(_)
             | TurnPart::PlanReady(_)
+            | TurnPart::BranchSummary(_)
             | TurnPart::Compaction(_) => {}
         }
         if index + 1 < turn.parts.len() {
@@ -76,6 +77,9 @@ fn system_turn_lines(turn: &Turn, width: u16, output_mode: ToolOutputMode) -> Ve
             }
             TurnPart::Compaction(result) => {
                 lines.extend(compaction_lines(result, width, output_mode));
+            }
+            TurnPart::BranchSummary(content) => {
+                lines.extend(TranscriptCell::BranchSummary { content }.display_lines(width));
             }
             TurnPart::Thinking(_)
             | TurnPart::Tool(_)
@@ -128,7 +132,7 @@ pub(super) fn render_parts(
                 push_blank_if_needed(&mut lines);
                 lines.extend(TranscriptCell::PlanReady { preview }.display_lines(width));
             }
-            TurnPart::Bash(_) | TurnPart::Compaction(_) => {}
+            TurnPart::Bash(_) | TurnPart::Compaction(_) | TurnPart::BranchSummary(_) => {}
         }
         let trailing_streaming_thinking = matches!(thinking_state, ThinkingState::Streaming)
             && matches!(part, TurnPart::Thinking(_));

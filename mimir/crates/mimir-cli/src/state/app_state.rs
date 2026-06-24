@@ -8,7 +8,8 @@ use crate::file_reference::FileReferencePicker;
 
 use super::{
     InputMode, InputSurface, PlanState, PromptComposer, StatsState, SubmittedPrompt, TextEdit,
-    ToolFinishedUpdate, ToolStartedUpdate, TranscriptExpansion, TranscriptState, ViewState,
+    ToolFinishedUpdate, ToolStartedUpdate, TranscriptExpansion, TranscriptState, TreeActionChoice,
+    TreeActionChooser, TreeActionTarget, TreeForkSelection, TreeNavigationSelection, ViewState,
     input_mode::InputModeState, status::StatusState,
 };
 
@@ -19,6 +20,8 @@ pub struct AppState {
     pub(crate) file_references: FileReferencePicker,
     input: InputModeState,
     pub plan: PlanState,
+    tree_action: Option<TreeActionChooser>,
+    tree_action_prompt_backup: Option<PromptComposer>,
     pub status: StatusState,
     pub stats: StatsState,
     pub view: ViewState,
@@ -32,6 +35,8 @@ impl AppState {
             file_references: FileReferencePicker::default(),
             input: InputModeState::new(),
             plan: PlanState::new(),
+            tree_action: None,
+            tree_action_prompt_backup: None,
             status: StatusState::new(),
             stats: StatsState::default(),
             view: ViewState::default(),
@@ -247,6 +252,61 @@ impl AppState {
         self.view.dirty = true;
     }
 
+    pub fn start_tree_action(&mut self, target: TreeActionTarget) {
+        if self.tree_action.is_none() {
+            self.tree_action_prompt_backup = Some(self.prompt.clone());
+        }
+        self.prompt.clear();
+        self.file_references.close();
+        self.tree_action = Some(TreeActionChooser::new(target));
+        self.view.dirty = true;
+    }
+
+    pub const fn pending_tree_action(&self) -> Option<&TreeActionChooser> {
+        self.tree_action.as_ref()
+    }
+
+    pub fn pending_tree_action_mut(&mut self) -> Option<&mut TreeActionChooser> {
+        self.tree_action.as_mut()
+    }
+
+    pub fn cancel_tree_action(&mut self) {
+        self.tree_action = None;
+        if let Some(prompt) = self.tree_action_prompt_backup.take() {
+            self.prompt = prompt;
+        }
+        self.file_references.close();
+        self.view.dirty = true;
+    }
+
+    pub fn finish_tree_action_navigation(&mut self) -> Option<TreeNavigationSelection> {
+        let chooser = self.tree_action.take()?;
+        let custom_prompt = chooser
+            .selected_is_custom_summary()
+            .then(|| self.prompt.text());
+        self.clear_tree_action_prompt_after_accept();
+        Some(chooser.navigation_selection(custom_prompt))
+    }
+
+    pub fn finish_tree_action_fork(&mut self) -> Option<TreeForkSelection> {
+        let chooser = self.tree_action.take()?;
+        self.clear_tree_action_prompt_after_accept();
+        Some(chooser.fork_selection())
+    }
+
+    pub fn selected_tree_action(&self) -> Option<TreeActionChoice> {
+        self.tree_action
+            .as_ref()
+            .map(TreeActionChooser::selected_action)
+    }
+
+    fn clear_tree_action_prompt_after_accept(&mut self) {
+        self.tree_action_prompt_backup = None;
+        self.prompt.clear();
+        self.file_references.close();
+        self.view.dirty = true;
+    }
+
     pub fn input_is_empty(&self) -> bool {
         self.prompt.is_empty()
     }
@@ -256,8 +316,12 @@ impl AppState {
     }
 
     pub(crate) fn input_surface(&self) -> InputSurface {
-        self.view
-            .input_surface(&self.plan, &self.transcript, self.input_is_empty())
+        self.view.input_surface(
+            &self.plan,
+            &self.transcript,
+            self.input_is_empty(),
+            self.tree_action.as_ref(),
+        )
     }
 
     pub const fn is_bash_mode(&self) -> bool {

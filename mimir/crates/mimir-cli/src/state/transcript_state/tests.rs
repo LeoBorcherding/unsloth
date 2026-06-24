@@ -12,7 +12,8 @@ fn tool_part(part: &TurnPart) -> &ToolCall {
         | TurnPart::Thinking(_)
         | TurnPart::PlanReady(_)
         | TurnPart::Bash(_)
-        | TurnPart::Compaction(_) => {
+        | TurnPart::Compaction(_)
+        | TurnPart::BranchSummary(_) => {
             panic!("expected tool part");
         }
     }

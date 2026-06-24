@@ -58,17 +58,6 @@ impl TextEdit {
     pub(crate) const fn is_plain_delete(self) -> bool {
         matches!(self.key, TextEditKey::Delete) && !self.modifiers.ctrl && !self.modifiers.alt
     }
-
-    pub(crate) const fn plain_character(self) -> Option<char> {
-        match self.key {
-            TextEditKey::Char(character)
-                if !self.modifiers.ctrl && !self.modifiers.alt && !self.modifiers.shift =>
-            {
-                Some(character)
-            }
-            _ => None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

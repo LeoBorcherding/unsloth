@@ -2,8 +2,7 @@ use crate::commands::{CommandId, CommandPalette};
 use crate::session::SessionListItem;
 use crate::state::{
     LoginOverlay, LoginStage, ModelChoice, ModelOverlay, ModelOverlayAction, ModelOverlayMode,
-    Overlay, SessionsOverlay, TextEdit, TreeForkSelection, TreeNavigationSelection, TreeOverlay,
-    TreeOverlayMode, TreeOverlaySubmit,
+    Overlay, SessionsOverlay, TextEdit, TreeActionTarget, TreeOverlay,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,8 +32,7 @@ pub(crate) enum OverlayEffect {
     TogglePlanMode,
     CompactContext,
     NewSession,
-    NavigateTree(TreeNavigationSelection),
-    ForkTree(TreeForkSelection),
+    BeginTreeAction(TreeActionTarget),
     ShowHelp,
     SubmitLogin,
     ConnectModel(String),
@@ -134,13 +132,7 @@ const fn dispatch_command(command: Option<CommandId>) -> OverlayEffect {
 
 fn handle_tree_key(tree: &mut TreeOverlay, action: OverlayInputAction) -> OverlayEffect {
     match action {
-        OverlayInputAction::Back => {
-            if tree.back() {
-                OverlayEffect::None
-            } else {
-                OverlayEffect::Close
-            }
-        }
+        OverlayInputAction::Back => OverlayEffect::Close,
         OverlayInputAction::Previous | OverlayInputAction::BackTab => {
             tree.select_previous();
             OverlayEffect::None
@@ -149,42 +141,18 @@ fn handle_tree_key(tree: &mut TreeOverlay, action: OverlayInputAction) -> Overla
             tree.select_next();
             OverlayEffect::None
         }
-        OverlayInputAction::Activate => match tree.activate() {
-            Some(TreeOverlaySubmit::Navigate(selection)) => OverlayEffect::NavigateTree(selection),
-            Some(TreeOverlaySubmit::Fork(selection)) => OverlayEffect::ForkTree(selection),
-            None => OverlayEffect::None,
-        },
-        OverlayInputAction::EditText(edit) if tree.mode == TreeOverlayMode::EditCustomPrompt => {
-            tree.apply_custom_prompt_edit(edit);
-            OverlayEffect::None
-        }
-        OverlayInputAction::EditText(edit) if tree.mode == TreeOverlayMode::Browse => {
-            if edit.plain_character() == Some('f') {
-                tree.fork_selection()
-                    .map_or(OverlayEffect::None, OverlayEffect::ForkTree)
-            } else {
-                OverlayEffect::None
-            }
-        }
-        OverlayInputAction::MoveLeft if tree.mode == TreeOverlayMode::Browse => {
+        OverlayInputAction::Activate => tree
+            .action_target()
+            .map_or(OverlayEffect::None, OverlayEffect::BeginTreeAction),
+        OverlayInputAction::EditText(_) => OverlayEffect::None,
+        OverlayInputAction::MoveLeft => {
             tree.fold_selected();
             OverlayEffect::None
         }
-        OverlayInputAction::MoveRight if tree.mode == TreeOverlayMode::Browse => {
+        OverlayInputAction::MoveRight => {
             tree.unfold_selected();
             OverlayEffect::None
         }
-        OverlayInputAction::MoveLeft if tree.mode == TreeOverlayMode::EditCustomPrompt => {
-            tree.move_custom_prompt_left();
-            OverlayEffect::None
-        }
-        OverlayInputAction::MoveRight if tree.mode == TreeOverlayMode::EditCustomPrompt => {
-            tree.move_custom_prompt_right();
-            OverlayEffect::None
-        }
-        OverlayInputAction::EditText(_)
-        | OverlayInputAction::MoveLeft
-        | OverlayInputAction::MoveRight => OverlayEffect::None,
     }
 }
 
@@ -364,6 +332,9 @@ fn handle_login_model_picker(
 }
 #[cfg(test)]
 mod tests {
+    use cersei::memory::{SessionEntry, SessionLeafTarget, SessionTranscript};
+    use cersei::types::Message;
+
     use crate::state::TextEditor;
 
     use super::*;
@@ -425,5 +396,33 @@ mod tests {
         let effect = overlay.handle_input(OverlayInputAction::Activate);
 
         assert_eq!(effect, OverlayEffect::ResumeSession(session));
+    }
+
+    #[test]
+    fn tree_activation_begins_inline_action_target() {
+        let transcript = SessionTranscript {
+            header: None,
+            entries: vec![SessionEntry::new_message(
+                "entry".to_string(),
+                None,
+                "2026-06-24T12:00:00.000Z".to_string(),
+                Message::user("root prompt"),
+            )],
+            path: None,
+        };
+        let mut overlay = Overlay::Tree(Box::new(TreeOverlay::new(
+            &transcript,
+            &SessionLeafTarget::Entry("entry".to_string()),
+        )));
+
+        let effect = overlay.handle_input(OverlayInputAction::Activate);
+
+        assert_eq!(
+            effect,
+            OverlayEffect::BeginTreeAction(TreeActionTarget {
+                target: SessionLeafTarget::Root,
+                restore_prompt: Some("root prompt".to_string())
+            })
+        );
     }
 }

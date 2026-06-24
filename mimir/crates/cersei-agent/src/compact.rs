@@ -269,14 +269,31 @@ pub fn get_compact_prompt(custom_instructions: Option<&str>) -> String {
 pub fn get_branch_summary_prompt(custom_instructions: Option<&str>) -> String {
     let mut prompt = String::from(
         "Summarize the abandoned branch from a tree-structured coding-agent session. \
-        The summary will be attached to the new branch as context. Preserve concrete facts that \
-        help continue work after leaving this branch, but do not imply the abandoned branch is \
-        still active.\n\n\
-        Include concise Markdown sections for: objective, decisions, files and commands, changes, \
-        blockers, and useful next context. Do not include XML wrappers.",
+        The summary will be attached to the selected branch as context, not submitted as a new \
+        user request. Preserve concrete facts that help future work understand what happened on \
+        the abandoned branch, but do not imply that branch is still active.\n\n\
+        Include these Markdown headings exactly, in this order:\n",
+    );
+    for heading in REQUIRED_SUMMARY_HEADINGS {
+        prompt.push_str(heading);
+        prompt.push('\n');
+    }
+    prompt.push_str(
+        "\nRules:\n\
+        - Preserve operational facts needed to understand the abandoned branch, not a narrative \
+        transcript.\n\
+        - Use `- None observed.` for any section with no relevant facts.\n\
+        - Preserve verbatim file paths, symbols, line ranges, exact commands, and observed \
+        command results.\n\
+        - Summarize changes only from available tool output, file evidence, or diff evidence. Do \
+        not invent unstated edits.\n\
+        - Keep open questions, blockers, and the next concrete action explicit.\n\
+        - Do not continue or answer the abandoned conversation. Do not instruct the active branch \
+        to resume abandoned work unless the user explicitly asks.\n\
+        - Do not include XML wrappers.",
     );
     if let Some(instructions) = custom_instructions {
-        prompt.push_str("\n\nAdditional user instructions for this branch summary: ");
+        prompt.push_str("\n\nAdditional context: ");
         prompt.push_str(instructions);
     }
     prompt
@@ -1231,6 +1248,19 @@ mod tests {
             assert!(prompt.contains(heading));
         }
         assert!(prompt.contains("always enclose exact command text in backticks"));
+    }
+
+    #[test]
+    fn branch_summary_prompt_uses_structured_summary_contract() {
+        let prompt = get_branch_summary_prompt(Some("Focus on file changes"));
+
+        assert!(prompt.contains("Focus on file changes"));
+        for heading in REQUIRED_SUMMARY_HEADINGS {
+            assert!(prompt.contains(heading));
+        }
+        assert!(prompt.contains("Do not include XML wrappers"));
+        assert!(prompt.contains("Do not continue or answer the abandoned conversation"));
+        assert!(!prompt.contains("<conversation>"));
     }
 
     #[test]

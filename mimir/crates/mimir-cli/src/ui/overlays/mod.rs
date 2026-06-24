@@ -29,8 +29,6 @@ pub(super) fn render_overlay(
         Overlay::Sessions(sessions) => {
             sessions::render_sessions_overlay(sessions, area, cursor_visible, buf);
         }
-        Overlay::Tree(tree) => {
-            tree::render_tree_overlay(tree, area, cursor_visible, buf);
-        }
+        Overlay::Tree(tree) => tree::render_tree_overlay(tree, area, buf),
     }
 }

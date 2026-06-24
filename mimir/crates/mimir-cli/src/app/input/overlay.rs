@@ -43,8 +43,11 @@ impl App {
                 self.start_context_compaction();
             }
             OverlayEffect::NewSession => self.start_new_session().await?,
-            OverlayEffect::NavigateTree(selection) => self.start_tree_navigation(selection),
-            OverlayEffect::ForkTree(selection) => self.fork_tree_session(selection).await?,
+            OverlayEffect::BeginTreeAction(target) => {
+                self.state.view.overlay = Overlay::None;
+                self.state.start_tree_action(target);
+                self.state.set_status("Tree action");
+            }
             OverlayEffect::ShowHelp => self.show_help(),
             OverlayEffect::SubmitLogin => self.submit_login().await,
             OverlayEffect::ConnectModel(model) => self.connect_model(&model).await?,

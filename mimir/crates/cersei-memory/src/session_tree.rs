@@ -555,6 +555,7 @@ pub struct ProjectedMessage {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ProjectedSessionEntry {
     Message(ProjectedMessage),
+    BranchSummary(ProjectedMessage),
     Compaction(ProjectedCompaction),
 }
 
@@ -563,7 +564,7 @@ impl ProjectedSessionEntry {
     #[must_use]
     pub fn entry_id(&self) -> &str {
         match self {
-            Self::Message(message) => &message.entry_id,
+            Self::Message(message) | Self::BranchSummary(message) => &message.entry_id,
             Self::Compaction(compaction) => &compaction.entry_id,
         }
     }
@@ -576,7 +577,7 @@ impl ProjectedSessionEntry {
 
     fn into_message(self) -> ProjectedMessage {
         match self {
-            Self::Message(message) => message,
+            Self::Message(message) | Self::BranchSummary(message) => message,
             Self::Compaction(compaction) => ProjectedMessage {
                 entry_id: compaction.entry_id,
                 message: Message::user(compaction.compaction.summary),
@@ -954,7 +955,7 @@ fn push_projected_message(projected: &mut Vec<ProjectedSessionEntry>, entry: &Se
             }));
         }
         SessionEntry::BranchSummary { id, summary, .. } => {
-            projected.push(ProjectedSessionEntry::Message(ProjectedMessage {
+            projected.push(ProjectedSessionEntry::BranchSummary(ProjectedMessage {
                 entry_id: id.clone(),
                 message: Message::user(summary.clone()),
             }));
@@ -1058,11 +1059,11 @@ mod tests {
             .unwrap();
 
         assert_eq!(projected.len(), 2);
-        assert!(
-            projected
-                .iter()
-                .all(|entry| matches!(entry, ProjectedSessionEntry::Message(_)))
-        );
+        assert!(matches!(projected[0], ProjectedSessionEntry::Message(_)));
+        assert!(matches!(
+            projected[1],
+            ProjectedSessionEntry::BranchSummary(_)
+        ));
         let messages = transcript
             .active_model_messages(&SessionLeafTarget::Entry("summary-1".to_string()))
             .unwrap();
@@ -1140,6 +1141,9 @@ mod tests {
 
         assert_eq!(projected.len(), 2);
         assert!(matches!(projected[0], ProjectedSessionEntry::Compaction(_)));
-        assert!(matches!(projected[1], ProjectedSessionEntry::Message(_)));
+        assert!(matches!(
+            projected[1],
+            ProjectedSessionEntry::BranchSummary(_)
+        ));
     }
 }

@@ -1,5 +1,3 @@
-use std::borrow::Cow;
-
 use ratatui::{
     buffer::{Buffer, CellWidth},
     layout::Rect,
@@ -8,46 +6,30 @@ use ratatui::{
     widgets::{Paragraph, Widget},
 };
 
-use crate::state::{TreeActionChoice, TreeOverlay, TreeOverlayMode};
+use crate::state::TreeOverlay;
 
 use super::super::{
-    action_chooser::{ActionChoice, render_action_chooser},
     layout::pad_to_width,
     text::width::truncate_to_width_with_ellipsis,
     theme::{ACCENT, BLUE, CYAN, ERROR, GREEN, MAGENTA, MODAL_BG, SUBTLE_TEXT, TEXT, YELLOW},
 };
 use super::shell::{
     DialogLayout, SESSIONS_HEADER_RUNES, dialog_layout, empty_list_line, render_dialog_header,
-    render_editor, render_modal_frame, render_selectable_list, selected_row_style,
+    render_modal_frame, render_selectable_list, selected_row_style,
 };
 
 const TREE_DIALOG_WIDTH: u16 = 92;
-const TREE_DIALOG_HEIGHT: u16 = 28;
+const TREE_DIALOG_HEIGHT: u16 = 21;
 const TREE_VISIBLE_ROWS: u16 = 14;
 const TREE_HEADER_LABEL: &str = "Session Tree";
 
-pub(super) fn render_tree_overlay(
-    tree: &TreeOverlay,
-    area: Rect,
-    cursor_visible: bool,
-    buf: &mut Buffer,
-) {
+pub(super) fn render_tree_overlay(tree: &TreeOverlay, area: Rect, buf: &mut Buffer) {
     let layout = tree_dialog_layout(area);
     render_modal_frame(layout.modal, buf);
 
     render_dialog_header(TREE_HEADER_LABEL, SESSIONS_HEADER_RUNES, layout.header, buf);
-    if tree.mode == TreeOverlayMode::Browse {
-        render_tree_list(tree, layout.list, buf);
-        render_tree_panel(tree, layout.input, cursor_visible, buf);
-    } else {
-        let panel_area = Rect::new(
-            layout.input.x,
-            layout.input.y,
-            layout.input.width,
-            layout.list.bottom().saturating_sub(layout.input.y),
-        );
-        render_tree_panel(tree, panel_area, cursor_visible, buf);
-    }
+    render_tree_list(tree, layout.list, buf);
+    render_tree_panel(layout.input, buf);
     render_footer(tree, layout.footer, buf);
 }
 
@@ -70,8 +52,10 @@ fn render_tree_list(tree: &TreeOverlay, area: Rect, buf: &mut Buffer) {
         vec![empty_list_line("No entries in this session", area.width)]
     } else {
         (0..tree.visible_len())
-            .filter_map(|index| tree.visible_row(index))
-            .map(|row| tree_row_line(tree, row, area.width))
+            .filter_map(|index| {
+                tree.visible_row(index)
+                    .map(|row| tree_row_line(tree, index, row, area.width))
+            })
             .collect::<Vec<_>>()
     };
 
@@ -86,49 +70,20 @@ fn render_tree_list(tree: &TreeOverlay, area: Rect, buf: &mut Buffer) {
     );
 }
 
-fn render_tree_panel(tree: &TreeOverlay, area: Rect, cursor_visible: bool, buf: &mut Buffer) {
-    let panel = Rect::new(area.x, area.y, area.width, area.height.min(8));
-    buf.set_style(panel, Style::default().fg(TEXT).bg(MODAL_BG));
-    if tree.mode == TreeOverlayMode::Browse {
-        Paragraph::new(Span::styled(
-            "Enter opens actions · f forks the selected point",
-            Style::default().fg(SUBTLE_TEXT).bg(MODAL_BG),
-        ))
-        .render(area, buf);
-        return;
-    }
-
-    let choices = summary_choices(tree);
-    render_action_chooser("Choose action", &choices, panel, buf);
-    if tree.mode != TreeOverlayMode::EditCustomPrompt {
-        return;
-    }
-
-    let editor_area = Rect::new(
-        area.x.saturating_add(2),
-        area.y.saturating_add(6),
-        area.width,
-        1,
-    );
-    render_editor(
-        &tree.custom_prompt,
-        editor_area,
-        true,
-        cursor_visible,
-        Some("custom summary prompt"),
-        buf,
-    );
+fn render_tree_panel(area: Rect, buf: &mut Buffer) {
+    buf.set_style(area, Style::default().fg(TEXT).bg(MODAL_BG));
+    Paragraph::new(Span::styled(
+        "Enter opens inline actions",
+        Style::default().fg(SUBTLE_TEXT).bg(MODAL_BG),
+    ))
+    .render(area, buf);
 }
 
 fn render_footer(tree: &TreeOverlay, area: Rect, buf: &mut Buffer) {
-    let help = match tree.mode {
-        TreeOverlayMode::Browse => {
-            "up/down move · left/right fold · enter actions · f fork · esc close"
-        }
-        TreeOverlayMode::ChooseSummary => "up/down choose · enter accept · esc back",
-        TreeOverlayMode::EditCustomPrompt => {
-            "type prompt · left/right cursor · enter accept · esc back"
-        }
+    let help = if tree.error.is_some() {
+        "esc close"
+    } else {
+        "up/down move · left/right fold · enter actions · esc close"
     };
     Paragraph::new(Span::styled(
         help,
@@ -137,40 +92,9 @@ fn render_footer(tree: &TreeOverlay, area: Rect, buf: &mut Buffer) {
     .render(area, buf);
 }
 
-fn summary_choices(tree: &TreeOverlay) -> Vec<ActionChoice<'static>> {
-    [
-        (
-            TreeActionChoice::ContinueHere,
-            "Continue here",
-            "continue from selected point",
-        ),
-        (
-            TreeActionChoice::Summarize,
-            "Summarize branch",
-            "append branch context",
-        ),
-        (
-            TreeActionChoice::SummarizeCustom,
-            "Custom summary",
-            "add local instructions",
-        ),
-        (
-            TreeActionChoice::ForkSession,
-            "Fork session",
-            "copy this path into a new session",
-        ),
-    ]
-    .into_iter()
-    .map(|(choice, label, description)| ActionChoice {
-        label,
-        description: Cow::Borrowed(description),
-        selected: tree.selected_action_choice() == choice,
-    })
-    .collect()
-}
-
 fn tree_row_line(
     tree: &TreeOverlay,
+    visible_index: usize,
     row: &cersei::memory::SessionTreeRow,
     row_width: u16,
 ) -> Line<'static> {
@@ -178,8 +102,8 @@ fn tree_row_line(
     let mut used_width = 0usize;
     push_span(
         &mut spans,
-        active_marker(row),
-        marker_style(row),
+        selected_marker(tree, visible_index),
+        selected_marker_style(tree, visible_index),
         &mut used_width,
     );
     push_span(
@@ -190,39 +114,19 @@ fn tree_row_line(
     );
     push_span(
         &mut spans,
-        "  ".repeat(row.depth.min(12)),
+        tree.visible_prefix(visible_index),
         Style::default().fg(SUBTLE_TEXT).bg(MODAL_BG),
         &mut used_width,
     );
     push_span(
         &mut spans,
-        fold_marker(tree, row),
-        Style::default().fg(SUBTLE_TEXT).bg(MODAL_BG),
-        &mut used_width,
-    );
-    push_span(
-        &mut spans,
-        " ",
-        Style::default().fg(SUBTLE_TEXT).bg(MODAL_BG),
-        &mut used_width,
-    );
-    push_span(
-        &mut spans,
-        row.kind.badge(),
+        row_label(tree, row),
         Style::default()
             .fg(kind_color(row.kind))
             .bg(MODAL_BG)
             .add_modifier(Modifier::BOLD),
         &mut used_width,
     );
-    if row.child_count > 0 {
-        push_span(
-            &mut spans,
-            format!(" +{}", row.child_count),
-            Style::default().fg(SUBTLE_TEXT).bg(MODAL_BG),
-            &mut used_width,
-        );
-    }
     push_span(
         &mut spans,
         " ",
@@ -260,34 +164,36 @@ fn push_span(
     spans.push(Span::styled(content, style));
 }
 
-fn active_marker(row: &cersei::memory::SessionTreeRow) -> &'static str {
-    if row.is_active_leaf {
-        "*"
-    } else if row.on_active_path {
-        "|"
+fn selected_marker(tree: &TreeOverlay, visible_index: usize) -> &'static str {
+    if tree.selected == visible_index {
+        "›"
     } else {
         " "
     }
 }
 
-fn marker_style(row: &cersei::memory::SessionTreeRow) -> Style {
-    let color = if row.is_active_leaf {
+fn selected_marker_style(tree: &TreeOverlay, visible_index: usize) -> Style {
+    let color = if tree.selected == visible_index {
         ACCENT
-    } else if row.on_active_path {
-        CYAN
     } else {
         SUBTLE_TEXT
     };
     Style::default().fg(color).bg(MODAL_BG)
 }
 
-fn fold_marker(tree: &TreeOverlay, row: &cersei::memory::SessionTreeRow) -> &'static str {
-    if row.child_count == 0 {
-        " "
-    } else if tree.is_folded(&row.entry_id) {
-        ">"
-    } else {
-        "v"
+fn row_label(tree: &TreeOverlay, row: &cersei::memory::SessionTreeRow) -> String {
+    match row.kind {
+        cersei::memory::SessionTreeRowKind::User => "user:".to_string(),
+        cersei::memory::SessionTreeRowKind::Assistant => tree.tool_name(&row.entry_id).map_or_else(
+            || "assistant:".to_string(),
+            |tool_name| format!("[{tool_name}]:"),
+        ),
+        cersei::memory::SessionTreeRowKind::Tool => {
+            format!("[{}]:", tree.tool_name(&row.entry_id).unwrap_or("tool"))
+        }
+        cersei::memory::SessionTreeRowKind::System => "[system]:".to_string(),
+        cersei::memory::SessionTreeRowKind::Compaction => "[compact]:".to_string(),
+        cersei::memory::SessionTreeRowKind::BranchSummary => "[branch summary]:".to_string(),
     }
 }
 
@@ -303,89 +209,148 @@ const fn kind_color(kind: cersei::memory::SessionTreeRowKind) -> Color {
 }
 
 #[cfg(test)]
-fn tree_row_text(row: &cersei::memory::SessionTreeRow, row_width: u16) -> String {
-    let width = usize::from(row_width);
-    let active = if row.is_active_leaf {
-        "*"
-    } else if row.on_active_path {
-        "|"
-    } else {
-        " "
-    };
-    let indent = "  ".repeat(row.depth.min(12));
-    let children = if row.child_count == 0 {
-        String::new()
-    } else {
-        format!(" +{}", row.child_count)
-    };
-    let prefix = format!("{active} {indent}{}{} ", row.kind.badge(), children);
-    let prefix_width = usize::from(prefix.as_str().cell_width());
-    if prefix_width >= width {
-        return pad_to_width(truncate_to_width_with_ellipsis(&prefix, width), row_width);
-    }
-    let snippet_width = width.saturating_sub(prefix_width);
-    let snippet = truncate_to_width_with_ellipsis(&row.snippet, snippet_width);
-    pad_to_width(format!("{prefix}{snippet}"), row_width)
-}
-
-#[cfg(test)]
 mod tests {
-    use cersei::memory::{
-        SessionEntry, SessionLeafTarget, SessionTranscript, SessionTreeRow, SessionTreeRowKind,
-    };
-    use cersei::types::Message;
-    use ratatui::{buffer::Buffer, layout::Rect};
+    use cersei::memory::{SessionEntry, SessionLeafTarget, SessionTranscript};
+    use cersei::types::{ContentBlock, Message};
 
-    use crate::state::TreeOverlayMode;
-
-    use super::super::shell::test_support::buffer_text;
     use super::*;
 
-    #[test]
-    fn tree_row_shows_badge_children_and_active_marker() {
-        let row = SessionTreeRow {
-            entry_id: "entry".to_string(),
-            parent_id: None,
-            depth: 1,
-            kind: SessionTreeRowKind::User,
-            on_active_path: true,
-            is_active_leaf: true,
-            child_count: 2,
-            timestamp: "2026-06-02T08:23:49.000Z".to_string(),
-            snippet: "hello branch".to_string(),
-            prompt_text: Some("hello branch".to_string()),
-        };
-
-        let text = tree_row_text(&row, 48);
-
-        assert!(text.contains('*'));
-        assert!(text.contains("[user]"));
-        assert!(text.contains("+2"));
-        assert!(text.contains("hello branch"));
+    fn line_text(line: &Line<'_>) -> String {
+        line.spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect::<String>()
     }
 
     #[test]
-    fn action_mode_hides_tree_rows_behind_chooser() {
-        let area = Rect::new(0, 0, 120, 40);
-        let mut buffer = Buffer::empty(area);
+    fn tree_row_shows_connector_and_selected_marker() {
         let transcript = SessionTranscript {
             header: None,
-            entries: vec![SessionEntry::new_message(
-                "entry".to_string(),
-                None,
-                "2026-06-02T08:23:49.000Z".to_string(),
-                Message::user("row text should not render under chooser"),
-            )],
+            entries: vec![
+                SessionEntry::new_message(
+                    "root".to_string(),
+                    None,
+                    "2026-06-24T12:00:00.000Z".to_string(),
+                    Message::user("root"),
+                ),
+                SessionEntry::new_message(
+                    "active-user".to_string(),
+                    Some("root".to_string()),
+                    "2026-06-24T12:00:01.000Z".to_string(),
+                    Message::user("hello branch"),
+                ),
+                SessionEntry::new_message(
+                    "active-assistant".to_string(),
+                    Some("active-user".to_string()),
+                    "2026-06-24T12:00:02.000Z".to_string(),
+                    Message::assistant("single child"),
+                ),
+                SessionEntry::new_message(
+                    "side-user".to_string(),
+                    Some("root".to_string()),
+                    "2026-06-24T12:00:03.000Z".to_string(),
+                    Message::user("side branch"),
+                ),
+                SessionEntry::new_message(
+                    "side-assistant".to_string(),
+                    Some("side-user".to_string()),
+                    "2026-06-24T12:00:04.000Z".to_string(),
+                    Message::assistant("hidden until opened"),
+                ),
+            ],
             path: None,
         };
-        let mut tree = TreeOverlay::new(&transcript, &SessionLeafTarget::Entry("entry".into()));
-        tree.mode = TreeOverlayMode::ChooseSummary;
+        let tree = TreeOverlay::new(
+            &transcript,
+            &SessionLeafTarget::Entry("active-assistant".to_string()),
+        );
 
-        render_tree_overlay(&tree, area, true, &mut buffer);
-        let text = buffer_text(&buffer);
+        let selected = tree_row_line(&tree, tree.selected, tree.selected_row().unwrap(), 72);
+        let folded_side = tree_row_line(&tree, 3, tree.visible_row(3).unwrap(), 72);
 
-        assert!(text.contains("Choose action"));
-        assert!(text.contains("Continue here"));
-        assert!(!text.contains("row text should not render under chooser"));
+        assert!(line_text(&selected).starts_with("›"));
+        assert!(line_text(&selected).contains("│  assistant: single child"));
+        assert!(line_text(&folded_side).contains("└⊞ user: side branch"));
+    }
+
+    #[test]
+    fn tool_row_uses_tool_name_label() {
+        let transcript = SessionTranscript {
+            header: None,
+            entries: vec![
+                SessionEntry::new_message(
+                    "user".to_string(),
+                    None,
+                    "2026-06-24T12:00:00.000Z".to_string(),
+                    Message::user("run a command"),
+                ),
+                SessionEntry::new_message(
+                    "tool".to_string(),
+                    Some("user".to_string()),
+                    "2026-06-24T12:00:01.000Z".to_string(),
+                    Message::tool_result("call-1", "bash", "ok", false),
+                ),
+            ],
+            path: None,
+        };
+        let tree = TreeOverlay::new(&transcript, &SessionLeafTarget::Entry("tool".to_string()));
+
+        let text = line_text(&tree_row_line(
+            &tree,
+            tree.selected,
+            tree.selected_row().unwrap(),
+            48,
+        ));
+
+        assert!(text.contains("[bash]: ok"));
+        assert!(!text.contains("[tool]"));
+    }
+
+    #[test]
+    fn active_assistant_tool_call_uses_tool_name_label() {
+        let transcript = SessionTranscript {
+            header: None,
+            entries: vec![
+                SessionEntry::new_message(
+                    "user".to_string(),
+                    None,
+                    "2026-06-24T12:00:00.000Z".to_string(),
+                    Message::user("search"),
+                ),
+                SessionEntry::new_message(
+                    "assistant-tool".to_string(),
+                    Some("user".to_string()),
+                    "2026-06-24T12:00:01.000Z".to_string(),
+                    Message::assistant_blocks(vec![ContentBlock::ToolCall {
+                        id: "call-1".to_string(),
+                        name: "search_code".to_string(),
+                        arguments: serde_json::json!({"query": "dream"}),
+                        provider_data: serde_json::Value::Null,
+                    }]),
+                ),
+                SessionEntry::new_message(
+                    "tool-result".to_string(),
+                    Some("assistant-tool".to_string()),
+                    "2026-06-24T12:00:02.000Z".to_string(),
+                    Message::tool_result("call-1", "search_code", "done", false),
+                ),
+            ],
+            path: None,
+        };
+        let tree = TreeOverlay::new(
+            &transcript,
+            &SessionLeafTarget::Entry("assistant-tool".to_string()),
+        );
+
+        let text = line_text(&tree_row_line(
+            &tree,
+            tree.selected,
+            tree.selected_row().unwrap(),
+            64,
+        ));
+
+        assert!(text.contains("[search_code]:"));
+        assert!(!text.contains("assistant:"));
+        assert!(!text.contains("[tool]:"));
     }
 }

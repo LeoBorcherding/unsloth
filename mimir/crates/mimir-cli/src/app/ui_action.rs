@@ -8,6 +8,7 @@ pub(crate) enum UiAction {
     Global(GlobalAction),
     Overlay(OverlayInputAction),
     UserRequest(UserRequestInputAction),
+    TreeAction(TreeActionInputAction),
     PlanReview(PlanReviewInputAction),
     PlanView(PlanViewInputAction),
     TranscriptExpansion(TranscriptExpansionInputAction),
@@ -35,6 +36,15 @@ pub(crate) enum UserRequestInputAction {
     Select(usize),
     Submit,
     ToggleHighlighted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TreeActionInputAction {
+    Activate,
+    Cancel,
+    Next,
+    Previous,
+    Select(usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,6 +123,10 @@ impl UiAction {
         match surface {
             InputSurface::Overlay => overlay_action(key_event),
             InputSurface::UserRequest => user_request_action(key_event),
+            InputSurface::TreeAction {
+                prompt_empty,
+                custom_selected,
+            } => tree_action(key_event, prompt_empty, custom_selected),
             InputSurface::PlanReview {
                 plan_view_open,
                 prompt_empty,
@@ -127,6 +141,29 @@ impl UiAction {
             InputSurface::Prompt => prompt_action(key_event),
         }
     }
+}
+
+fn tree_action(key_event: KeyEvent, prompt_empty: bool, custom_selected: bool) -> UiAction {
+    if custom_selected
+        && matches!(key_event.code, KeyCode::Enter)
+        && (key_event.modifiers.contains(KeyModifiers::ALT)
+            || key_event.modifiers.contains(KeyModifiers::SHIFT))
+    {
+        return prompt_action(key_event);
+    }
+
+    let action = match key_event.code {
+        KeyCode::Escape => TreeActionInputAction::Cancel,
+        KeyCode::Up | KeyCode::BackTab if prompt_empty => TreeActionInputAction::Previous,
+        KeyCode::Down | KeyCode::Tab if prompt_empty => TreeActionInputAction::Next,
+        KeyCode::Enter => TreeActionInputAction::Activate,
+        KeyCode::Char(ch) if prompt_empty && ch.is_ascii_digit() && ch != '0' => {
+            TreeActionInputAction::Select(nonzero_digit_index(ch))
+        }
+        _ if custom_selected => return prompt_action(key_event),
+        _ => return UiAction::Ignore,
+    };
+    UiAction::TreeAction(action)
 }
 
 fn user_request_action(key_event: KeyEvent) -> UiAction {
@@ -516,6 +553,52 @@ mod tests {
         assert_eq!(
             UiAction::from_key(prompt_surface, key(KeyCode::Up)),
             UiAction::PlanView(PlanViewInputAction::FocusActions)
+        );
+    }
+
+    #[test]
+    fn tree_action_surface_routes_selection_and_cancel_keys() {
+        let surface = InputSurface::TreeAction {
+            prompt_empty: true,
+            custom_selected: false,
+        };
+
+        assert_eq!(
+            UiAction::from_key(surface, key(KeyCode::Escape)),
+            UiAction::TreeAction(TreeActionInputAction::Cancel)
+        );
+        assert_eq!(
+            UiAction::from_key(surface, key(KeyCode::Down)),
+            UiAction::TreeAction(TreeActionInputAction::Next)
+        );
+        assert_eq!(
+            UiAction::from_key(surface, key(KeyCode::Char('3'))),
+            UiAction::TreeAction(TreeActionInputAction::Select(2))
+        );
+        assert_eq!(
+            UiAction::from_key(surface, key(KeyCode::Enter)),
+            UiAction::TreeAction(TreeActionInputAction::Activate)
+        );
+    }
+
+    #[test]
+    fn tree_action_custom_summary_uses_prompt_editing() {
+        let surface = InputSurface::TreeAction {
+            prompt_empty: false,
+            custom_selected: true,
+        };
+
+        assert_eq!(
+            UiAction::from_key(surface, key(KeyCode::Char('x'))),
+            UiAction::Prompt(PromptInputAction::EditText(TextEdit::plain_char('x')))
+        );
+        assert_eq!(
+            UiAction::from_key(surface, modified_key(KeyCode::Enter, KeyModifiers::ALT),),
+            UiAction::Prompt(PromptInputAction::InsertNewline)
+        );
+        assert_eq!(
+            UiAction::from_key(surface, key(KeyCode::Enter)),
+            UiAction::TreeAction(TreeActionInputAction::Activate)
         );
     }
 
