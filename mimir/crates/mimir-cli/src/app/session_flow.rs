@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use cersei::TreeNavigationRequest;
-use cersei::memory::{JsonlMemory, SessionLeafTarget};
+use cersei_agent::TreeNavigationRequest;
+use cersei_memory::{JsonlMemory, SessionLeafTarget};
 
 use crate::llm::connection::Connection;
 use crate::session::{SessionListItem, load_transcript};
@@ -36,7 +36,7 @@ impl App {
     pub(super) async fn start_new_session(&mut self) -> color_eyre::Result<()> {
         self.session.cancel();
         self.session.clear_plan_artifact();
-        self.session_config.id = cersei::memory::new_session_id();
+        self.session_config.id = cersei_memory::new_session_id();
         self.state = crate::state::AppState::for_session(&self.session_config.id);
         self.session_active_leaf = SessionLeafTarget::Default;
         self.pending_tree_restore_prompt = None;
@@ -245,7 +245,7 @@ impl App {
         self.session.clear_plan_artifact();
 
         let source_session_id = self.session_config.id.clone();
-        let target_session_id = cersei::memory::new_session_id();
+        let target_session_id = cersei_memory::new_session_id();
         let memory =
             JsonlMemory::with_cwd(self.session_config.dir.clone(), &self.session_config.cwd);
         memory
@@ -337,7 +337,7 @@ impl App {
 
 fn concrete_loaded_target(
     target: SessionLeafTarget,
-    transcript: &cersei::memory::SessionTranscript,
+    transcript: &cersei_memory::SessionTranscript,
 ) -> SessionLeafTarget {
     match target {
         SessionLeafTarget::Default => {

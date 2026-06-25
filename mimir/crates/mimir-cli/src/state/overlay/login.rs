@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use cersei::provider::{
+use cersei_provider::{
     OpenAiChatCompletions,
     registry::{ApiFormat, AuthRequirement, AuthStore, ProviderRegistry, ProviderSpec},
 };

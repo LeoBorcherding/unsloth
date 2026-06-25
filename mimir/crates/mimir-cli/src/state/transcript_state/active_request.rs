@@ -1,4 +1,4 @@
-use cersei::tools::ask_user::{AskUserOption, AskUserQuestion};
+use cersei_tools::ask_user::{AskUserOption, AskUserQuestion};
 
 use crate::state::conversation::{ToolCall, ToolStartedUpdate};
 

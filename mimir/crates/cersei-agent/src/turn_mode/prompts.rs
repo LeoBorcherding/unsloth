@@ -1,5 +1,7 @@
 use std::fmt::Write as _;
 
+use cersei_types::text::{prefix_bytes_on_char_boundary, suffix_bytes_on_char_boundary};
+
 use super::types::BuildSubmode;
 
 // Large enough to preserve natural user requests, small enough to keep the
@@ -48,31 +50,15 @@ fn push_bounded_classifier_request(prompt: &mut String, request: &str) {
         return;
     }
 
-    prompt.push_str(prefix_on_char_boundary(
+    prompt.push_str(prefix_bytes_on_char_boundary(
         request,
         CLASSIFIER_REQUEST_HEAD_BYTES,
     ));
     prompt.push_str(CLASSIFIER_TRUNCATION_MARKER);
-    prompt.push_str(suffix_on_char_boundary(
+    prompt.push_str(suffix_bytes_on_char_boundary(
         request,
         CLASSIFIER_REQUEST_TAIL_BYTES,
     ));
-}
-
-fn prefix_on_char_boundary(value: &str, max_bytes: usize) -> &str {
-    let mut end = max_bytes.min(value.len());
-    while !value.is_char_boundary(end) {
-        end -= 1;
-    }
-    &value[..end]
-}
-
-fn suffix_on_char_boundary(value: &str, max_bytes: usize) -> &str {
-    let mut start = value.len().saturating_sub(max_bytes);
-    while !value.is_char_boundary(start) {
-        start += 1;
-    }
-    &value[start..]
 }
 
 /// Returns the selected Build submode contract.

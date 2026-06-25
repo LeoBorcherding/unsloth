@@ -2,7 +2,7 @@
 
 use cersei_types::{
     CerseiError, ContextCompactionReason, ContextCompactionStatus, ContextCompactionStrategy,
-    ContextTokenBreakdown, Message, Result, Role,
+    ContextTokenBreakdown, Message, Result, Role, text::truncate_end_with_marker,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -975,11 +975,7 @@ fn child_counts(entries: &[SessionEntry]) -> HashMap<String, usize> {
 }
 
 fn truncate_chars(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
-        return text.to_string();
-    }
-    let keep = max_chars.saturating_sub(3);
-    format!("{}...", text.chars().take(keep).collect::<String>())
+    truncate_end_with_marker(text, max_chars, "...")
 }
 
 #[cfg(test)]

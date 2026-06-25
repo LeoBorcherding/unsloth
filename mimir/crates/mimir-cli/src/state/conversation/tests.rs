@@ -1,5 +1,5 @@
 use super::*;
-use cersei::types::{PlanDeliveryStage, PlanTab, ToolResultContent};
+use cersei_types::{PlanDeliveryStage, PlanTab, ToolResultContent};
 
 fn tool_part(part: &TurnPart) -> &ToolCall {
     match part {
@@ -110,7 +110,7 @@ fn turns_from_messages_projects_structured_submit_plan_to_preview() {
 fn tool_input_keeps_structured_status_preview() {
     let turns = turns_from_messages(&[Message::assistant_blocks(vec![ContentBlock::ToolCall {
         id: "status-1".to_string(),
-        name: cersei::tools::tool_names::UPDATE_STATUS.to_string(),
+        name: cersei_tools::tool_names::UPDATE_STATUS.to_string(),
         arguments: serde_json::json!({
             "items": [
                 {"step": "Inspect Python package", "status": "in_progress"}
@@ -176,19 +176,19 @@ fn user_messages_replay_verbatim() {
 fn turns_from_transcript_renders_projected_compaction_entry() {
     let transcript = SessionTranscript {
         entries: vec![
-            cersei::memory::SessionEntry::new_message(
+            cersei_memory::SessionEntry::new_message(
                 "old".to_string(),
                 None,
                 "2026-06-02T08:23:49.000Z".to_string(),
                 Message::user("old request"),
             ),
-            cersei::memory::SessionEntry::new_message(
+            cersei_memory::SessionEntry::new_message(
                 "kept".to_string(),
                 Some("old".to_string()),
                 "2026-06-02T08:23:50.000Z".to_string(),
                 Message::assistant("kept answer"),
             ),
-            cersei::memory::SessionEntry::new_compaction(
+            cersei_memory::SessionEntry::new_compaction(
                 "compact".to_string(),
                 Some("kept".to_string()),
                 "2026-06-02T08:23:51.000Z".to_string(),
@@ -196,7 +196,7 @@ fn turns_from_transcript_renders_projected_compaction_entry() {
                     summary: "latest summary".to_string(),
                     first_kept_entry_id: "kept".to_string(),
                     tokens_before: 120,
-                    details: Some(cersei::memory::SessionCompactionDetails {
+                    details: Some(cersei_memory::SessionCompactionDetails {
                         status: Some(ContextCompactionStatus::Succeeded),
                         messages_before: Some(3),
                         messages_after: Some(2),
@@ -227,17 +227,17 @@ fn turns_from_transcript_renders_projected_compaction_entry() {
 fn turns_from_transcript_renders_branch_summary_as_synthetic_part() {
     let transcript = SessionTranscript {
         entries: vec![
-            cersei::memory::SessionEntry::new_message(
+            cersei_memory::SessionEntry::new_message(
                 "root".to_string(),
                 None,
                 "2026-06-02T08:23:49.000Z".to_string(),
                 Message::user("root request"),
             ),
-            cersei::memory::SessionEntry::new_branch_summary(
+            cersei_memory::SessionEntry::new_branch_summary(
                 "summary".to_string(),
                 Some("root".to_string()),
                 "2026-06-02T08:23:50.000Z".to_string(),
-                cersei::memory::SessionBranchSummary {
+                cersei_memory::SessionBranchSummary {
                     summary: "[BRANCH_SUMMARY]\nbranch facts".to_string(),
                     source_leaf_id: "old-leaf".to_string(),
                     target_leaf_id: Some("root".to_string()),

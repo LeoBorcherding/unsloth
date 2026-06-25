@@ -1,4 +1,4 @@
-use cersei::{
+use cersei_agent::{
     AgentOutput,
     events::{
         ContextEvent, ContextSnapshot, LifecycleEvent, PlanEvent, RunEvent, SessionEvent,
@@ -222,8 +222,8 @@ fn context_event_payload(event: &ContextEvent) -> (&'static str, Value) {
                 "kept_message_count": outcome.kept_message_count,
                 "kept_token_estimate": outcome.kept_token_estimate,
                 "status": outcome.status.as_str(),
-                "reason": outcome.reason.map(cersei::ContextCompactionReason::as_str),
-                "strategy": outcome.strategy.map(cersei::ContextCompactionStrategy::as_str),
+                "reason": outcome.reason.map(cersei_agent::ContextCompactionReason::as_str),
+                "strategy": outcome.strategy.map(cersei_agent::ContextCompactionStrategy::as_str),
                 "before_breakdown": outcome.before_breakdown,
                 "after_breakdown": outcome.after_breakdown,
                 "summary": text_capture(&outcome.summary),
@@ -575,7 +575,7 @@ fn warning_state(state: WarningState) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use cersei::ContextTokenBreakdown;
+    use cersei_agent::ContextTokenBreakdown;
     use serde_json::json;
 
     use super::*;
@@ -597,7 +597,7 @@ mod tests {
             attachments_tokens: 0,
         };
         let event = SessionEvent::Context(ContextEvent::CompactionCompleted(
-            cersei::events::ContextCompactionOutcome {
+            cersei_agent::events::ContextCompactionOutcome {
                 turn: 3,
                 tokens_before: 11_133,
                 tokens_after: 10_950,
@@ -609,9 +609,9 @@ mod tests {
                 target_tokens_after: 8_000,
                 kept_message_count: 1,
                 kept_token_estimate: 128,
-                status: cersei::ContextCompactionStatus::Ineffective,
-                reason: Some(cersei::ContextCompactionReason::StillOverTarget),
-                strategy: Some(cersei::ContextCompactionStrategy::LlmSummary),
+                status: cersei_agent::ContextCompactionStatus::Ineffective,
+                reason: Some(cersei_agent::ContextCompactionReason::StillOverTarget),
+                strategy: Some(cersei_agent::ContextCompactionStrategy::LlmSummary),
                 before_breakdown: breakdown,
                 after_breakdown: ContextTokenBreakdown {
                     total_tokens: 10_950,

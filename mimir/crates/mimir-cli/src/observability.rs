@@ -6,7 +6,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use cersei::events::SessionEvent;
+use cersei_agent::events::SessionEvent;
 use color_eyre::eyre::{Context, Result};
 use serde_json::{Value, json};
 
@@ -178,7 +178,7 @@ fn trace_enabled_value(value: &str) -> bool {
 mod tests {
     use std::time::Duration;
 
-    use cersei::events::{
+    use cersei_agent::events::{
         ContextSnapshot, PlanModeNudgeEvent, PlanModeNudgeKind, ToolResultCompaction,
         ToolResultCompactionStage, ToolResultStats,
     };
@@ -216,34 +216,34 @@ mod tests {
             50_000,
             "off",
             &[
-                cersei::tools::tool_names::OPEN.to_string(),
-                cersei::tools::tool_names::GREP.to_string(),
-                cersei::tools::tool_names::BASH.to_string(),
-                cersei::tools::tool_names::POWERSHELL.to_string(),
+                cersei_tools::tool_names::OPEN.to_string(),
+                cersei_tools::tool_names::GREP.to_string(),
+                cersei_tools::tool_names::BASH.to_string(),
+                cersei_tools::tool_names::POWERSHELL.to_string(),
             ],
-            &[cersei::tools::tool_names::OPEN.to_string()],
+            &[cersei_tools::tool_names::OPEN.to_string()],
         );
         record_read_tool_fixture(recorder);
         record_grep_tool_fixture(recorder);
         recorder.record(&SessionEvent::Tool(
-            cersei::events::ToolEvent::ResultCompacted(ToolResultCompaction::new(
+            cersei_agent::events::ToolEvent::ResultCompacted(ToolResultCompaction::new(
                 ToolResultCompactionStage::PreContextCap,
-                cersei::tools::tool_names::GREP,
+                cersei_tools::tool_names::GREP,
                 12_000,
                 1_200,
                 "structured-cap-profile",
                 "retrieval:search",
             )),
         ));
-        recorder.record(&SessionEvent::Plan(cersei::events::PlanEvent::ModeNudged(
-            PlanModeNudgeEvent {
+        recorder.record(&SessionEvent::Plan(
+            cersei_agent::events::PlanEvent::ModeNudged(PlanModeNudgeEvent {
                 kind: PlanModeNudgeKind::SubmitPlan,
                 count: 1,
                 max: 2,
-            },
-        )));
+            }),
+        ));
         recorder.record(&SessionEvent::Turn(
-            cersei::events::TurnEvent::ModelRequestStarted {
+            cersei_agent::events::TurnEvent::ModelRequestStarted {
                 turn: 1,
                 message_count: 4,
                 token_estimate: 120,
@@ -256,7 +256,7 @@ mod tests {
             },
         ));
         recorder.record(&SessionEvent::Context(
-            cersei::events::ContextEvent::Snapshot(ContextSnapshot {
+            cersei_agent::events::ContextEvent::Snapshot(ContextSnapshot {
                 turn: 1,
                 message_count: 4,
                 token_estimate: 120,
@@ -272,7 +272,7 @@ mod tests {
                 tool_result_budget: 50_000,
                 compression_level: "off".to_string(),
                 tool_results_by_tool: vec![ToolResultStats {
-                    tool_name: cersei::tools::tool_names::OPEN.to_string(),
+                    tool_name: cersei_tools::tool_names::OPEN.to_string(),
                     count: 1,
                     chars: 32,
                 }],
@@ -281,56 +281,64 @@ mod tests {
     }
 
     fn record_read_tool_fixture(recorder: &AgentTraceRecorder) {
-        recorder.record(&SessionEvent::Tool(cersei::events::ToolEvent::Started {
-            name: cersei::tools::tool_names::OPEN.to_string(),
-            id: "tool-1".to_string(),
-            input: json!({ "file_path": "src/lib.rs" }),
-            presentation: cersei::tools::ToolPresentation::new(
-                cersei::tools::ToolDisplayKind::FileOpen,
-            ),
-        }));
-        recorder.record(&SessionEvent::Tool(cersei::events::ToolEvent::Finished {
-            name: cersei::tools::tool_names::OPEN.to_string(),
-            id: "tool-1".to_string(),
-            result: "hello".to_string(),
-            is_error: false,
-            details: json!({ "duration_ms": 12 }),
-            output_profile: cersei::tools::ToolOutputProfile::default(),
-            presentation: cersei::tools::ToolPresentation::new(
-                cersei::tools::ToolDisplayKind::FileOpen,
-            ),
-            duration: Duration::from_millis(12),
-        }));
+        recorder.record(&SessionEvent::Tool(
+            cersei_agent::events::ToolEvent::Started {
+                name: cersei_tools::tool_names::OPEN.to_string(),
+                id: "tool-1".to_string(),
+                input: json!({ "file_path": "src/lib.rs" }),
+                presentation: cersei_tools::ToolPresentation::new(
+                    cersei_tools::ToolDisplayKind::FileOpen,
+                ),
+            },
+        ));
+        recorder.record(&SessionEvent::Tool(
+            cersei_agent::events::ToolEvent::Finished {
+                name: cersei_tools::tool_names::OPEN.to_string(),
+                id: "tool-1".to_string(),
+                result: "hello".to_string(),
+                is_error: false,
+                details: json!({ "duration_ms": 12 }),
+                output_profile: cersei_tools::ToolOutputProfile::default(),
+                presentation: cersei_tools::ToolPresentation::new(
+                    cersei_tools::ToolDisplayKind::FileOpen,
+                ),
+                duration: Duration::from_millis(12),
+            },
+        ));
     }
 
     fn record_grep_tool_fixture(recorder: &AgentTraceRecorder) {
-        recorder.record(&SessionEvent::Tool(cersei::events::ToolEvent::Started {
-            name: cersei::tools::tool_names::GREP.to_string(),
-            id: "tool-2".to_string(),
-            input: json!({
-                "pattern": "reconnect",
-                "path": "studio/frontend",
-                "limit": 10
-            }),
-            presentation: cersei::tools::ToolPresentation::new(
-                cersei::tools::ToolDisplayKind::FileContentSearch,
-            ),
-        }));
-        recorder.record(&SessionEvent::Tool(cersei::events::ToolEvent::Finished {
-            name: cersei::tools::tool_names::GREP.to_string(),
-            id: "tool-2".to_string(),
-            result: "studio/frontend/app.ts:12: reconnect".to_string(),
-            is_error: false,
-            details: json!({
-                "duration_ms": 8,
-                "matches": 1
-            }),
-            output_profile: cersei::tools::ToolOutputProfile::default(),
-            presentation: cersei::tools::ToolPresentation::new(
-                cersei::tools::ToolDisplayKind::FileContentSearch,
-            ),
-            duration: Duration::from_millis(8),
-        }));
+        recorder.record(&SessionEvent::Tool(
+            cersei_agent::events::ToolEvent::Started {
+                name: cersei_tools::tool_names::GREP.to_string(),
+                id: "tool-2".to_string(),
+                input: json!({
+                    "pattern": "reconnect",
+                    "path": "studio/frontend",
+                    "limit": 10
+                }),
+                presentation: cersei_tools::ToolPresentation::new(
+                    cersei_tools::ToolDisplayKind::FileContentSearch,
+                ),
+            },
+        ));
+        recorder.record(&SessionEvent::Tool(
+            cersei_agent::events::ToolEvent::Finished {
+                name: cersei_tools::tool_names::GREP.to_string(),
+                id: "tool-2".to_string(),
+                result: "studio/frontend/app.ts:12: reconnect".to_string(),
+                is_error: false,
+                details: json!({
+                    "duration_ms": 8,
+                    "matches": 1
+                }),
+                output_profile: cersei_tools::ToolOutputProfile::default(),
+                presentation: cersei_tools::ToolPresentation::new(
+                    cersei_tools::ToolDisplayKind::FileContentSearch,
+                ),
+                duration: Duration::from_millis(8),
+            },
+        ));
     }
 
     fn trace_records(session: &SessionConfig) -> Vec<Value> {
@@ -363,14 +371,14 @@ mod tests {
                 .as_array()
                 .expect("active tools should be an array")
                 .iter()
-                .any(|tool| tool == cersei::tools::tool_names::BASH)
+                .any(|tool| tool == cersei_tools::tool_names::BASH)
         );
         assert!(
             records[1]["payload"]["available_tools"]
                 .as_array()
                 .expect("available tools should be an array")
                 .iter()
-                .any(|tool| tool == cersei::tools::tool_names::OPEN)
+                .any(|tool| tool == cersei_tools::tool_names::OPEN)
         );
         assert!(
             records[1]["payload"]["available_tools"]
@@ -378,8 +386,8 @@ mod tests {
                 .expect("available tools should be an array")
                 .iter()
                 .all(|tool| {
-                    tool != cersei::tools::tool_names::BASH
-                        && tool != cersei::tools::tool_names::POWERSHELL
+                    tool != cersei_tools::tool_names::BASH
+                        && tool != cersei_tools::tool_names::POWERSHELL
                 })
         );
         assert_eq!(records[2]["event"], "tool_start");
@@ -414,7 +422,7 @@ mod tests {
         assert_eq!(records[6]["payload"]["stage"], "pre_context_cap");
         assert_eq!(
             records[6]["payload"]["tool_name"],
-            cersei::tools::tool_names::GREP
+            cersei_tools::tool_names::GREP
         );
         assert_eq!(records[6]["payload"]["original_bytes"], 12_000);
         assert_eq!(records[6]["payload"]["compacted_bytes"], 1_200);
@@ -436,7 +444,7 @@ mod tests {
         assert_eq!(records[9]["payload"]["attachments_tokens"], 0);
         assert_eq!(
             records[9]["payload"]["tool_results_by_tool"][0]["tool_name"],
-            cersei::tools::tool_names::OPEN
+            cersei_tools::tool_names::OPEN
         );
     }
 }

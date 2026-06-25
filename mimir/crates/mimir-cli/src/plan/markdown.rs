@@ -1,4 +1,4 @@
-use cersei::types::{PlanDeliveryStage, PlanProposal, PlanTab};
+use cersei_types::{PlanDeliveryStage, PlanProposal, PlanTab};
 
 use super::document::PlanSection;
 use super::frontmatter::strip_frontmatter;

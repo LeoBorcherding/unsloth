@@ -1,5 +1,5 @@
-use cersei::tools::status_update::StatusItemStatus;
-use cersei::tools::{ToolDisplayKind, ToolOutputProfile, ToolPreviewPolicy};
+use cersei_tools::status_update::StatusItemStatus;
+use cersei_tools::{ToolDisplayKind, ToolOutputProfile, ToolPreviewPolicy};
 
 use crate::state::{ToolCall, ToolStatus};
 

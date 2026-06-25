@@ -1,7 +1,9 @@
 use ratatui::text::{Line, Span};
 
-use cersei::events::ContextCompactionOutcome;
-use cersei::{ContextCompactionReason, ContextCompactionStatus, ContextCompactionStrategy};
+use cersei_agent::{
+    ContextCompactionReason, ContextCompactionStatus, ContextCompactionStrategy,
+    events::ContextCompactionOutcome,
+};
 
 use crate::{app::App, state::TurnPart, ui::theme};
 
@@ -224,7 +226,7 @@ fn comma_count(value: impl TryInto<u64>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use cersei::ContextTokenBreakdown;
+    use cersei_agent::ContextTokenBreakdown;
     use ratatui::{
         buffer::Buffer,
         layout::Rect,

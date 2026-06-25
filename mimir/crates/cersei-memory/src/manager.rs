@@ -1,16 +1,14 @@
 //! Unified Memory Stack: composes all memory layers into a single API.
 //!
-//! Layers (in query order):
-//! 1. Graph (optional) — Grafeo for relationship-aware recall
-//! 2. Memdir — flat file scanning for MEMORY.md and topic files
-//! 3. Mimir AGENTS.md — hierarchical instruction loading
-//! 4. Session storage — JSONL transcript persistence
+//! Layers:
+//! 1. Memdir — flat file scanning for MEMORY.md and topic files
+//! 2. Mimir AGENTS.md — hierarchical instruction loading
+//! 3. Session storage — JSONL transcript persistence
 //!
 //! The manager delegates to the appropriate layer for each operation.
 
-use crate::graph::{GraphMemory, GraphStats};
 use crate::instructions;
-use crate::memdir::{self, MemoryFile, MemoryFileMeta, MemoryType};
+use crate::memdir::{self, MemoryFile, MemoryFileMeta};
 use crate::{
     JsonlMemory, Memory, SessionBranchSummary, SessionCompaction, SessionLeafTarget,
     SessionTranscript, session_dir_for_cwd,
@@ -28,8 +26,6 @@ pub struct MemoryStack {
     sessions_dir: PathBuf,
     /// JSONL session transcript storage.
     session_memory: JsonlMemory,
-    /// Optional graph memory layer.
-    graph: Option<GraphMemory>,
 }
 
 impl MemoryStack {
@@ -44,30 +40,7 @@ impl MemoryStack {
             memory_dir,
             session_memory: JsonlMemory::with_cwd(sessions_dir.clone(), project_root),
             sessions_dir,
-            graph: None,
         }
-    }
-
-    /// Enable graph memory at a given path.
-    ///
-    /// Requires the `graph` feature.
-    ///
-    /// # Errors
-    /// Returns an error if the graph store cannot be opened.
-    pub fn with_graph(mut self, path: &Path) -> Result<Self> {
-        self.graph = Some(GraphMemory::open(path)?);
-        Ok(self)
-    }
-
-    /// Enable in-memory graph without persistence.
-    ///
-    /// Requires the `graph` feature.
-    ///
-    /// # Errors
-    /// Returns an error if the graph store cannot be initialized.
-    pub fn with_graph_in_memory(mut self) -> Result<Self> {
-        self.graph = Some(GraphMemory::open_in_memory()?);
-        Ok(self)
     }
 
     /// Set a custom memory directory.
@@ -123,35 +96,11 @@ impl MemoryStack {
         memdir::load_memory_file(path)
     }
 
-    /// Store a memory (writes to graph if available, always returns success).
-    #[must_use]
-    pub fn store_memory(
-        &self,
-        content: &str,
-        mem_type: MemoryType,
-        confidence: f32,
-    ) -> Option<String> {
-        if let Some(graph) = &self.graph {
-            graph.store_memory(content, mem_type, confidence).ok()
-        } else {
-            None
-        }
-    }
-
     /// Recall memories matching a query.
     ///
-    /// Uses graph when available, otherwise scans memdir and text matches.
+    /// Scans memdir files and applies simple text matching.
     #[must_use]
     pub fn recall(&self, query: &str, limit: usize) -> Vec<String> {
-        // Try graph first
-        if let Some(graph) = &self.graph {
-            let results = graph.recall(query, limit);
-            if !results.is_empty() {
-                return results;
-            }
-        }
-
-        // Graph is optional; text memory remains the non-graph implementation.
         let query_lower = query.to_lowercase();
         let metas = self.scan();
         let mut results = Vec::new();
@@ -181,27 +130,6 @@ impl MemoryStack {
 
         results
     }
-
-    /// Get memories by type (graph only, returns empty without graph).
-    #[must_use]
-    pub fn by_type(&self, mem_type: MemoryType) -> Vec<String> {
-        if let Some(graph) = &self.graph {
-            graph.by_type(mem_type)
-        } else {
-            Vec::new()
-        }
-    }
-
-    /// Get memories by topic (graph only).
-    #[must_use]
-    pub fn by_topic(&self, topic: &str) -> Vec<String> {
-        if let Some(graph) = &self.graph {
-            graph.by_topic(topic)
-        } else {
-            Vec::new()
-        }
-    }
-
     // ─── Session operations ──────────────────────────────────────────────
 
     /// Get the transcript path for a session.
@@ -326,37 +254,6 @@ impl MemoryStack {
         self.session_memory.sessions().await
     }
 
-    // ─── Graph operations ────────────────────────────────────────────────
-
-    /// Check if graph memory is available.
-    #[must_use]
-    pub fn has_graph(&self) -> bool {
-        self.graph.is_some()
-    }
-
-    /// Get graph statistics (returns default if no graph).
-    #[must_use]
-    pub fn graph_stats(&self) -> GraphStats {
-        self.graph
-            .as_ref()
-            .map(GraphMemory::stats)
-            .unwrap_or_default()
-    }
-
-    /// Tag a memory in the graph (no-op without graph).
-    pub fn tag_memory(&self, memory_id: &str, topic: &str) {
-        if let Some(graph) = &self.graph {
-            let _ = graph.tag_memory(memory_id, topic);
-        }
-    }
-
-    /// Link two memories in the graph (no-op without graph).
-    pub fn link_memories(&self, from_id: &str, to_id: &str, relationship: &str) {
-        if let Some(graph) = &self.graph {
-            let _ = graph.link_memories(from_id, to_id, relationship);
-        }
-    }
-
     /// Access the memory directory path.
     #[must_use]
     pub fn memory_dir(&self) -> &Path {
@@ -390,8 +287,7 @@ mod tests {
             .with_memory_dir(tmp.path().join("memory"))
             .with_sessions_dir(tmp.path().join("sessions"));
 
-        assert!(!manager.has_graph());
-        assert_eq!(manager.graph_stats().memory_count, 0);
+        assert_eq!(manager.project_root(), tmp.path());
     }
 
     #[test]

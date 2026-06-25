@@ -1,6 +1,6 @@
-use cersei::tools::ToolDisplayKind;
-use cersei::tools::ToolResultState;
-use cersei::tools::status_update::{StatusItem, StatusItemStatus};
+use cersei_tools::ToolDisplayKind;
+use cersei_tools::ToolResultState;
+use cersei_tools::status_update::{StatusItem, StatusItemStatus};
 
 use crate::state::{ToolCall, ToolStatus};
 

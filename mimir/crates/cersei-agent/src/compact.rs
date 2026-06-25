@@ -9,6 +9,7 @@ use cersei_provider::Provider;
 use cersei_tools::{FileChangeStatus, ToolOutputProfile};
 use cersei_types::{
     ContentBlock, ContextCompactionReason, ContextCompactionStrategy, Message, Result, Role,
+    text::{truncate_end_with_marker, truncate_middle_with_marker},
 };
 use serde_json::Value;
 
@@ -557,7 +558,11 @@ pub fn serialize_messages_for_summary(messages: &[Message], char_budget: usize) 
         .map(message_summary_text)
         .collect::<Vec<_>>()
         .join("\n\n");
-    truncate_middle_chars(&old_text, char_budget)
+    truncate_middle_with_marker(
+        &old_text,
+        char_budget,
+        "\n[... old conversation omitted for compaction summary ...]\n",
+    )
 }
 
 fn message_summary_text(message: &Message) -> String {
@@ -568,49 +573,15 @@ fn message_summary_text(message: &Message) -> String {
         Role::ToolResult => "ToolResult",
     };
     let text = if message.role() == Role::ToolResult {
-        truncate_end_chars(&message.model_text(), TOOL_RESULT_SUMMARY_CHAR_LIMIT)
+        truncate_end_with_marker(
+            &message.model_text(),
+            TOOL_RESULT_SUMMARY_CHAR_LIMIT,
+            "\n[... tool result truncated for compaction summary ...]",
+        )
     } else {
         message.model_text()
     };
     format!("{role}: {text}")
-}
-
-fn truncate_end_chars(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
-        return text.to_string();
-    }
-    let omitted = "\n[... tool result truncated for compaction summary ...]";
-    let keep_chars = max_chars.saturating_sub(omitted.chars().count());
-    let mut truncated = text.chars().take(keep_chars).collect::<String>();
-    truncated.push_str(omitted);
-    truncated
-}
-
-fn truncate_middle_chars(text: &str, max_chars: usize) -> String {
-    let char_count = text.chars().count();
-    if char_count <= max_chars {
-        return text.to_string();
-    }
-
-    let omitted = "\n[... old conversation omitted for compaction summary ...]\n";
-    let omitted_chars = omitted.chars().count();
-    if max_chars <= omitted_chars {
-        return omitted.trim().to_string();
-    }
-
-    let keep_chars = max_chars - omitted_chars;
-    let head_chars = keep_chars / 2;
-    let tail_chars = keep_chars - head_chars;
-    let head = text.chars().take(head_chars).collect::<String>();
-    let tail = text
-        .chars()
-        .rev()
-        .take(tail_chars)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect::<String>();
-    format!("{head}{omitted}{tail}")
 }
 
 /// Select the first message in the recent suffix to keep after compaction.

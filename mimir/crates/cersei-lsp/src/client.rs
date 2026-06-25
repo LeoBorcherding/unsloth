@@ -3,8 +3,8 @@
 //! Communicates via JSON-RPC 2.0 over stdio with Content-Length framing.
 
 use crate::config::LspServerConfig;
-use crate::jsonrpc::{self, Notification, Request, Response};
 use crate::types::*;
+use cersei_jsonrpc::{self as jsonrpc, Notification, Request, Response};
 use dashmap::DashMap;
 use serde_json::Value;
 use std::path::Path;
@@ -109,7 +109,7 @@ impl LspClient {
         tokio::spawn(async move {
             let mut reader = BufReader::new(stdout);
             loop {
-                match jsonrpc::read_message(&mut reader).await {
+                match jsonrpc::read_content_length_message(&mut reader).await {
                     Ok(Some(data)) => {
                         if let Ok(msg) = serde_json::from_slice::<Response>(&data) {
                             dispatch_incoming(msg, &pending, &diagnostics);
@@ -363,7 +363,7 @@ impl LspClient {
             writer_guard.take().ok_or(LspError::NotStarted)?
         };
 
-        let result = jsonrpc::send_message(&mut writer, body).await;
+        let result = jsonrpc::send_content_length_message(&mut writer, body).await;
         *self.writer.lock().await = Some(writer);
         result?;
 
@@ -379,9 +379,11 @@ fn dispatch_incoming(
     diagnostics: &DashMap<String, Vec<LspDiagnostic>>,
 ) {
     // Response to a request
-    if let Some(id) = msg.id {
-        if let Some((_, tx)) = pending.remove(&id) {
-            let _ = tx.send(msg);
+    if let Some(id) = msg.id.as_ref() {
+        if let Some(id) = id.as_u64() {
+            if let Some((_, tx)) = pending.remove(&id) {
+                let _ = tx.send(msg);
+            }
         }
         return;
     }

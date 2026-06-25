@@ -449,7 +449,7 @@ mod tests {
             .find(|entry| entry.id == "openrouter")
             .expect("openrouter provider should exist")
             .clone();
-        let mut auth = cersei::provider::registry::AuthStore::no_credentials();
+        let mut auth = cersei_provider::registry::AuthStore::no_credentials();
         auth.insert_provider_key("openrouter", "key");
         login.begin_validating(2, ConnectionDraft::new(provider, auth));
         login.show_models(vec!["anthropic/claude-sonnet-4.5".to_string()]);

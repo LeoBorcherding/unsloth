@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use cersei::provider::{
+use cersei_provider::{
     ProviderCapabilities,
     registry::{
         ApiFormat, AuthRequirement, HeaderSpec, ModelSpec, ProviderSpec, ThinkingLevelMap,

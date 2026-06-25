@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use cersei::types::{PlanDeliveryStage, PlanProposal, PlanTab};
+use cersei_types::{PlanDeliveryStage, PlanProposal, PlanTab};
 
 use super::frontmatter::{normalize_markdown, slug_for_prompt};
 use super::markdown::{parse_sections, submitted_plan_markdown};

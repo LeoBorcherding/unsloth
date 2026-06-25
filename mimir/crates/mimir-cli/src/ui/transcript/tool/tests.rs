@@ -1,5 +1,5 @@
-use cersei::events::{ToolResultCompaction, ToolResultCompactionStage};
-use cersei::tools::{
+use cersei_agent::events::{ToolResultCompaction, ToolResultCompactionStage};
+use cersei_tools::{
     FILE_SCROLL_WINDOW_LINES, FileChangeFile, FileChangeProfile, FileChangeStatus, RetrievalAnchor,
     RetrievalProfile, ToolDisplayKind, ToolDisplayLabels, ToolOutputProfile,
     ToolPresentation as RuntimeToolPresentation, ToolPreviewPolicy,
@@ -236,6 +236,29 @@ fn failed_submit_plan_uses_error_label_and_output() {
             .any(|line| line.contains("Invalid submit_plan input"))
     );
     assert!(!rendered.iter().any(|line| line.contains("Submitted plan")));
+}
+
+#[test]
+fn successful_submit_plan_suppresses_tool_body() {
+    let tool = tool_with_input_presentation(
+        "submit_plan",
+        RuntimeToolPresentation::new(ToolDisplayKind::Plan)
+            .with_labels(ToolDisplayLabels::new().success("Submitted plan")),
+        json!({
+            "name": "Structured plan",
+            "proposal": [{"title": "Scope", "body": "Keep UI stable"}],
+            "delivery_plan": [{"title": "Verify", "body": "Run tests"}]
+        }),
+        Some("Plan submitted successfully."),
+    );
+
+    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(rendered, vec!["● Submitted plan: Structured plan"]);
+    assert!(!rendered.iter().any(|line| line.contains("Plan submitted")));
 }
 
 #[test]
@@ -776,6 +799,56 @@ fn failed_file_change_uses_error_lifecycle_label() {
 }
 
 #[test]
+fn created_and_deleted_file_change_profiles_keep_status_labels() {
+    let mut created = tool_with_input_kind(
+        "Write",
+        ToolDisplayKind::FileChange,
+        json!({ "file_path": "new.txt" }),
+        Some("created"),
+    );
+    created.output_profile = Some(ToolOutputProfile::FileChange(FileChangeProfile::single(
+        FileChangeFile::from_text_diff(
+            "new.txt",
+            FileChangeStatus::Created,
+            "",
+            "hello\n",
+            None,
+            1,
+        ),
+    )));
+
+    let mut deleted = tool_with_input_kind(
+        "Edit",
+        ToolDisplayKind::FileChange,
+        json!({ "file_path": "old.txt" }),
+        Some("deleted"),
+    );
+    deleted.output_profile = Some(ToolOutputProfile::FileChange(FileChangeProfile::single(
+        FileChangeFile::from_text_diff("old.txt", FileChangeStatus::Deleted, "bye\n", "", None, 1),
+    )));
+
+    let created_rendered = tool_lines(&created, 80, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    let deleted_rendered = tool_lines(&deleted, 80, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert!(
+        created_rendered
+            .iter()
+            .any(|line| { line.contains("new.txt · created") && line.contains("+1 -0") })
+    );
+    assert!(
+        deleted_rendered
+            .iter()
+            .any(|line| { line.contains("old.txt · deleted") && line.contains("+0 -1") })
+    );
+}
+
+#[test]
 fn replace_symbol_profile_renders_semantic_file_change() {
     let mut tool = tool_with_input_kind(
         "replace_symbol",
@@ -1139,7 +1212,7 @@ fn web_tools_get_specific_titles() {
    Ratatui Termina backend
 ";
     let fetch = tool_with_input_presentation(
-        cersei::tools::tool_names::WEB_FETCH,
+        cersei_tools::tool_names::WEB_FETCH,
         labeled_presentation(ToolDisplayKind::Web, "Fetched URL", None),
         json!({ "url": "https://example.com" }),
         Some("Example"),
@@ -1182,9 +1255,32 @@ fn web_tools_get_specific_titles() {
 }
 
 #[test]
+fn web_search_no_results_preview_keeps_semantic_lead() {
+    let search = tool_with_input_presentation(
+        "WebSearch",
+        labeled_presentation(ToolDisplayKind::Web, "Searched web for", None),
+        json!({ "query": "unlikely query" }),
+        Some("No results found"),
+    );
+
+    let rendered = tool_lines(&search, 80, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        rendered,
+        vec![
+            "● Searched web for \"unlikely query\"".to_string(),
+            "│ No results found".to_string()
+        ]
+    );
+}
+
+#[test]
 fn fetch_url_full_output_keeps_body() {
     let fetch = tool_with_input_presentation(
-        cersei::tools::tool_names::WEB_FETCH,
+        cersei_tools::tool_names::WEB_FETCH,
         labeled_presentation(ToolDisplayKind::Web, "Fetched URL", None),
         json!({ "url": "https://example.com" }),
         Some("Example body"),

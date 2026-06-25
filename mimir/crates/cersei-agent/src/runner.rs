@@ -6,7 +6,6 @@ mod context_events;
 mod guidance;
 mod history;
 mod manual_compaction;
-mod model_hooks;
 mod output;
 mod reference_context;
 mod request;

@@ -1,5 +1,6 @@
-use cersei::tools::ask_user::AskUserQuestion;
-use cersei::tools::status_update::StatusItem;
+use cersei_tools::ask_user::AskUserQuestion;
+use cersei_tools::status_update::StatusItem;
+use cersei_types::text::take_chars;
 use serde_json::Value;
 
 use super::ToolInput;
@@ -47,9 +48,9 @@ impl ToolInput {
                 ]
                 .iter()
                 .find_map(|key| string_argument(arguments, key))
-                .map(|value| truncate_chars(&value, TOOL_INPUT_PREVIEW_CHARS))
+                .map(|value| take_chars(&value, TOOL_INPUT_PREVIEW_CHARS))
             })
-            .unwrap_or_else(|| truncate_chars(&arguments.to_string(), TOOL_INPUT_PREVIEW_CHARS));
+            .unwrap_or_else(|| take_chars(&arguments.to_string(), TOOL_INPUT_PREVIEW_CHARS));
         let patch_paths = patch.as_deref().map(patch_paths).unwrap_or_default();
 
         Self {
@@ -156,8 +157,4 @@ fn status_items_argument(arguments: &Value) -> Option<Vec<StatusItem>> {
 fn ask_questions_argument(arguments: &Value) -> Vec<AskUserQuestion> {
     serde_json::from_value(arguments.get("questions").cloned().unwrap_or(Value::Null))
         .unwrap_or_default()
-}
-
-fn truncate_chars(value: &str, max_chars: usize) -> String {
-    value.chars().take(max_chars).collect()
 }

@@ -1,5 +1,5 @@
-use cersei::prelude::Message;
-use cersei::tools::status_update::{StatusItem, StatusItemStatus};
+use cersei_tools::status_update::{StatusItem, StatusItemStatus};
+use cersei_types::Message;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StatusState {
@@ -17,7 +17,7 @@ impl StatusState {
 
     pub fn from_messages(messages: &[Message]) -> Self {
         Self::from_items(
-            cersei::tools::status_update::latest_status_from_messages(messages)
+            cersei_tools::status_update::latest_status_from_messages(messages)
                 .map(|snapshot| snapshot.items)
                 .unwrap_or_default(),
         )

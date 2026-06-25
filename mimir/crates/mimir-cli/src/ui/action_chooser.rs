@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 
+use cersei_types::text::take_chars;
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
@@ -116,7 +117,7 @@ fn choice_line(
         let padding = description_column.saturating_sub(prefix_width + label_text_width);
         spans.push(Span::styled(" ".repeat(padding), prompt_style()));
         let remaining_width = width.saturating_sub(description_column);
-        let description = truncate_chars(&choice.description, remaining_width);
+        let description = take_chars(&choice.description, remaining_width);
         if !description.is_empty() {
             spans.push(Span::styled(description, description_style));
         }
@@ -135,10 +136,6 @@ fn selected_marker_style(selected: bool) -> Style {
 
 fn numbered_label(index: usize, label: &str) -> String {
     format!("{}. {label}", index.saturating_add(1))
-}
-
-fn truncate_chars(value: &str, width: usize) -> String {
-    value.chars().take(width).collect()
 }
 
 #[cfg(test)]

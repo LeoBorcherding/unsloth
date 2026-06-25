@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use cersei::types::PlanProposal;
+use cersei_types::PlanProposal;
 
 use super::artifact::PlanArtifactSnapshot;
 use super::document::{PlanDocument, PlanStatus};

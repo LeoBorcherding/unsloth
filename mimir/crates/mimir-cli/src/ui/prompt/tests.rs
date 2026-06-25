@@ -5,7 +5,7 @@ use crate::{
     commands::CommandPalette,
     state::{InputMode, Overlay, ToolStartedUpdate, TreeActionTarget},
 };
-use cersei::memory::SessionLeafTarget;
+use cersei_memory::SessionLeafTarget;
 
 use super::*;
 
@@ -366,7 +366,7 @@ async fn ask_user_choices_render_in_prompt_action_chooser() {
                     ]
                 }]
             }),
-            cersei::tools::ToolPresentation::new(cersei::tools::ToolDisplayKind::UserRequest),
+            cersei_tools::ToolPresentation::new(cersei_tools::ToolDisplayKind::UserRequest),
         ));
     let area = Rect::new(0, 0, 100, 9);
     let mut buffer = Buffer::empty(area);
@@ -427,7 +427,7 @@ async fn ask_user_freeform_question_renders_as_prompt_placeholder() {
                 "prompt": "What exact behavior should I preserve?"
             }]
         }),
-        cersei::tools::ToolPresentation::new(cersei::tools::ToolDisplayKind::UserRequest),
+        cersei_tools::ToolPresentation::new(cersei_tools::ToolDisplayKind::UserRequest),
     ));
     let area = Rect::new(0, 0, 100, 10);
     let mut buffer = Buffer::empty(area);
@@ -473,7 +473,7 @@ async fn ask_user_multi_question_renders_current_question_and_navigation() {
                     }
                 ]
             }),
-            cersei::tools::ToolPresentation::new(cersei::tools::ToolDisplayKind::UserRequest),
+            cersei_tools::ToolPresentation::new(cersei_tools::ToolDisplayKind::UserRequest),
         ));
     let area = Rect::new(0, 0, 120, 10);
     let mut buffer = Buffer::empty(area);
@@ -518,7 +518,7 @@ async fn ask_user_all_answered_renders_submit_all_state() {
                     }
                 ]
             }),
-            cersei::tools::ToolPresentation::new(cersei::tools::ToolDisplayKind::UserRequest),
+            cersei_tools::ToolPresentation::new(cersei_tools::ToolDisplayKind::UserRequest),
         ));
     app.state.transcript.commit_current_user_request_answer();
     app.state.transcript.move_to_next_user_request_question();
@@ -558,7 +558,7 @@ async fn ask_user_notes_height_stays_compact_for_empty_note() {
                     ]
                 }]
             }),
-            cersei::tools::ToolPresentation::new(cersei::tools::ToolDisplayKind::UserRequest),
+            cersei_tools::ToolPresentation::new(cersei_tools::ToolDisplayKind::UserRequest),
         ));
 
     let width = prompt_area_width(120, true);

@@ -1,13 +1,12 @@
 use std::time::Duration;
 
-use cersei::memory::{
+use cersei_memory::{
     SessionCompaction, SessionCompactionDetails, SessionEntry, SessionLeafTarget, SessionTranscript,
 };
-use cersei::prelude::{ContentBlock, Message};
-use cersei::tools::{ToolOutputProfile, ToolPresentation};
-use cersei::types::{
-    MessageContent, MessageMetadata, PlanDeliveryStage, PlanProposal, PlanTab, ToolResultContent,
-    Usage,
+use cersei_tools::{ToolOutputProfile, ToolPresentation};
+use cersei_types::{
+    ContentBlock, Message, MessageContent, MessageMetadata, PlanDeliveryStage, PlanProposal,
+    PlanTab, ToolResultContent, Usage,
 };
 
 use super::AppState;
@@ -50,7 +49,7 @@ fn submitted_plan_details(name: &str) -> serde_json::Value {
     let proposal_tabs = plan.tabs.len();
     let delivery_stages = plan.delivery_steps.len();
     serde_json::json!({
-        "tool": cersei::tools::tool_names::SUBMIT_PLAN,
+        "tool": cersei_tools::tool_names::SUBMIT_PLAN,
         "plan": plan,
         "proposal_tabs": proposal_tabs,
         "delivery_stages": delivery_stages
@@ -182,7 +181,7 @@ fn cancel_stream_clears_active_user_request_and_draft() {
                 ]
             }]
         }),
-        ToolPresentation::new(cersei::tools::ToolDisplayKind::UserRequest),
+        ToolPresentation::new(cersei_tools::ToolDisplayKind::UserRequest),
     ));
     state.insert_str("draft notes");
 
@@ -272,7 +271,7 @@ fn tree_action_custom_summary_consumes_prompt_text() {
     assert!(state.prompt.is_empty());
     assert_eq!(
         selection.summary,
-        cersei::TreeSummaryMode::Summarize {
+        cersei_agent::TreeSummaryMode::Summarize {
             custom_instructions: Some("focus on decisions".to_string())
         }
     );
@@ -422,8 +421,8 @@ fn replace_history_transcript_restores_compaction_entries() {
                     tokens_before: 120,
                     details: Some(SessionCompactionDetails {
                         turn: Some(7),
-                        status: Some(cersei::ContextCompactionStatus::Succeeded),
-                        strategy: Some(cersei::ContextCompactionStrategy::LlmSummary),
+                        status: Some(cersei_agent::ContextCompactionStatus::Succeeded),
+                        strategy: Some(cersei_agent::ContextCompactionStrategy::LlmSummary),
                         tokens_after: Some(40),
                         input_token_estimate: Some(20),
                         output_token_estimate: Some(5),
@@ -433,8 +432,8 @@ fn replace_history_transcript_restores_compaction_entries() {
                         target_tokens_after: Some(100),
                         kept_message_count: Some(1),
                         kept_token_estimate: Some(3),
-                        before_breakdown: Some(cersei::ContextTokenBreakdown::default()),
-                        after_breakdown: Some(cersei::ContextTokenBreakdown::default()),
+                        before_breakdown: Some(cersei_agent::ContextTokenBreakdown::default()),
+                        after_breakdown: Some(cersei_agent::ContextTokenBreakdown::default()),
                         ..Default::default()
                     }),
                 },
@@ -527,7 +526,7 @@ fn replace_history_transcript_projects_structured_submit_plan_to_preview() {
                 "2026-06-02T08:23:50.000Z".to_string(),
                 Message::assistant_blocks(vec![ContentBlock::ToolCall {
                     id: "plan-1".to_string(),
-                    name: cersei::tools::tool_names::SUBMIT_PLAN.to_string(),
+                    name: cersei_tools::tool_names::SUBMIT_PLAN.to_string(),
                     arguments: serde_json::json!({ "name": "Restored plan" }),
                     provider_data: serde_json::Value::Null,
                 }]),
@@ -538,7 +537,7 @@ fn replace_history_transcript_projects_structured_submit_plan_to_preview() {
                 "2026-06-02T08:23:51.000Z".to_string(),
                 Message::tool_result_with_details(
                     "plan-1",
-                    cersei::tools::tool_names::SUBMIT_PLAN,
+                    cersei_tools::tool_names::SUBMIT_PLAN,
                     ToolResultContent::Text("Plan submitted".to_string()),
                     false,
                     submitted_plan_details("Restored plan"),
@@ -649,7 +648,7 @@ fn replace_history_restores_status_snapshot() {
     state.replace_history(&[
         Message::assistant_blocks(vec![ContentBlock::ToolCall {
             id: "status-1".to_string(),
-            name: cersei::tools::tool_names::UPDATE_STATUS.to_string(),
+            name: cersei_tools::tool_names::UPDATE_STATUS.to_string(),
             arguments: serde_json::json!({
                 "items": [
                     {"step": "Old", "status": "pending"}
@@ -659,11 +658,11 @@ fn replace_history_restores_status_snapshot() {
         }]),
         Message::tool_result_with_details(
             "status-1",
-            cersei::tools::tool_names::UPDATE_STATUS,
+            cersei_tools::tool_names::UPDATE_STATUS,
             ToolResultContent::Text("Status updated".to_string()),
             false,
             serde_json::json!({
-                "tool": cersei::tools::tool_names::UPDATE_STATUS,
+                "tool": cersei_tools::tool_names::UPDATE_STATUS,
                 "items": [
                     {"step": "Map repository", "status": "completed"},
                     {"step": "Inspect package", "status": "in_progress"}

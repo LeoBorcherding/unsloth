@@ -2,9 +2,11 @@ use std::time::{Duration, Instant};
 
 use ratatui::text::Line;
 
-use cersei::events::ContextCompactionOutcome;
-use cersei::tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
-use cersei::{ContextCompactionStatus, ContextCompactionStrategy, ContextTokenBreakdown};
+use cersei_agent::{
+    ContextCompactionStatus, ContextCompactionStrategy, ContextTokenBreakdown,
+    events::ContextCompactionOutcome,
+};
+use cersei_tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
 
 use crate::{
     app::App,
@@ -54,7 +56,7 @@ fn started(
     id: &str,
     name: &str,
     input: &serde_json::Value,
-    presentation: cersei::tools::ToolPresentation,
+    presentation: cersei_tools::ToolPresentation,
 ) -> ToolStartedUpdate {
     ToolStartedUpdate::from_arguments(id, name, input, presentation)
 }
@@ -183,8 +185,8 @@ async fn active_user_request_is_not_rendered_inline() {
     let mut app = App::new();
     let mut cache = TranscriptRenderCache::default();
     let presentation =
-        cersei::tools::ToolPresentation::new(cersei::tools::ToolDisplayKind::UserRequest)
-            .with_labels(cersei::tools::ToolDisplayLabels::new().running("Awaiting user response"));
+        cersei_tools::ToolPresentation::new(cersei_tools::ToolDisplayKind::UserRequest)
+            .with_labels(cersei_tools::ToolDisplayLabels::new().running("Awaiting user response"));
 
     app.state.start_tool(started(
         "ask-1",
@@ -577,14 +579,14 @@ async fn progressing_lines_preserve_tool_call_location() {
         "tool-1",
         "Bash",
         &serde_json::json!({ "command": "echo ok" }),
-        cersei::tools::ToolPresentation::default(),
+        cersei_tools::ToolPresentation::default(),
     ));
     app.state.finish_tool(&finished(
         "tool-1",
         "Bash",
         "ok",
         false,
-        cersei::tools::ToolPresentation::default(),
+        cersei_tools::ToolPresentation::default(),
     ));
     app.state.push_text_delta("after");
 
@@ -624,14 +626,14 @@ async fn latest_assistant_transcript_expands_tool_output_inline() {
         "tool-1",
         "Bash",
         &serde_json::json!({ "command": "printf" }),
-        cersei::tools::ToolPresentation::default(),
+        cersei_tools::ToolPresentation::default(),
     ));
     app.state.finish_tool(&finished(
         "tool-1",
         "Bash",
         &output,
         false,
-        cersei::tools::ToolPresentation::default(),
+        cersei_tools::ToolPresentation::default(),
     ));
     app.state.commit_assistant();
 

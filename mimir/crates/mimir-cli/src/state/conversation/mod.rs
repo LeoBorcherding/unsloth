@@ -1,17 +1,16 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use cersei::ContextCompactionStatus;
-use cersei::events::{ContextCompactionOutcome, ToolResultCompaction};
-use cersei::memory::{
+use cersei_agent::ContextCompactionStatus;
+use cersei_agent::events::{ContextCompactionOutcome, ToolResultCompaction};
+use cersei_memory::{
     ProjectedSessionEntry, SessionCompaction, SessionLeafTarget, SessionTranscript,
 };
-use cersei::prelude::{ContentBlock, Message, Role};
-use cersei::tools::ask_user::AskUserQuestion;
-use cersei::tools::status_update::StatusItem;
-use cersei::tools::tool_names::SUBMIT_PLAN;
-use cersei::tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
-use cersei::types::PlanProposal;
+use cersei_tools::ask_user::AskUserQuestion;
+use cersei_tools::status_update::StatusItem;
+use cersei_tools::tool_names::SUBMIT_PLAN;
+use cersei_tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
+use cersei_types::{ContentBlock, Message, PlanProposal, Role};
 use serde_json::Value;
 
 use crate::plan::{PlanDocument, sections_from_proposal};
@@ -321,14 +320,14 @@ pub(crate) fn turns_from_messages(messages: &[Message]) -> Vec<Turn> {
 #[cfg(test)]
 pub(crate) fn turns_from_transcript(
     transcript: &SessionTranscript,
-) -> cersei::prelude::Result<Vec<Turn>> {
+) -> cersei_types::Result<Vec<Turn>> {
     turns_from_transcript_target(transcript, &SessionLeafTarget::Default)
 }
 
 pub(crate) fn turns_from_transcript_target(
     transcript: &SessionTranscript,
     target: &SessionLeafTarget,
-) -> cersei::prelude::Result<Vec<Turn>> {
+) -> cersei_types::Result<Vec<Turn>> {
     let projected = transcript.active_projected_entries(target)?;
     let items = projected
         .into_iter()
@@ -341,7 +340,7 @@ pub(crate) fn turns_from_transcript_target(
                 compaction_outcome(&compaction.compaction),
             )),
         })
-        .collect::<cersei::prelude::Result<Vec<_>>>()?;
+        .collect::<cersei_types::Result<Vec<_>>>()?;
     Ok(turns_from_transcript_items(&items))
 }
 
@@ -649,7 +648,7 @@ fn apply_tool_result_message(
 }
 
 fn plan_ready_preview_from_details(details: &Value) -> Option<PlanReadyPreview> {
-    cersei::tools::submit_plan::proposal_from_details(details)
+    cersei_tools::submit_plan::proposal_from_details(details)
         .map(|proposal| PlanReadyPreview::from_proposal(&proposal))
 }
 

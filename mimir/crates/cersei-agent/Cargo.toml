@@ -30,8 +30,7 @@ tempfile = { workspace = true }
 [features]
 # Benchmark features — opt-in for general_agent_bench example.
 jemalloc-bench = ["dep:tikv-jemallocator", "dep:tikv-jemalloc-ctl"]
-graph-bench    = ["cersei-memory/graph"]
-bench-full     = ["jemalloc-bench", "graph-bench"]
+bench-full     = ["jemalloc-bench"]
 
 [dependencies.tikv-jemallocator]
 version  = "0.7"

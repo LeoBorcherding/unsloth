@@ -22,8 +22,8 @@ use crate::plan::PlanStore;
 use crate::session::{MimirSession, SessionConfig};
 use crate::state::{AppState, Overlay};
 use crate::ui::terminal::TerminalHost;
-use cersei::events::SessionEvent;
-use cersei::memory::SessionLeafTarget;
+use cersei_agent::events::SessionEvent;
+use cersei_memory::SessionLeafTarget;
 use ratatui::termina::event::KeyEventKind;
 use std::collections::HashMap;
 use std::path::Path;
@@ -106,7 +106,7 @@ impl App {
     #[cfg(test)]
     fn new_with_events(events: EventHandler) -> Self {
         let cwd = std::env::current_dir().unwrap_or_else(|_| ".".into());
-        let session_config = SessionConfig::with_id(cwd, cersei::memory::new_session_id());
+        let session_config = SessionConfig::with_id(cwd, cersei_memory::new_session_id());
         Self::from_session_config_with_store(events, session_config, ConfigStore::for_test())
     }
 
@@ -207,12 +207,12 @@ impl App {
     pub(super) async fn build_agent_for_connection(
         &mut self,
         connection: &Connection,
-    ) -> color_eyre::Result<cersei::Agent> {
+    ) -> color_eyre::Result<cersei_agent::Agent> {
         let trace_recorder = self.trace_recorder_for_current_session()?;
         let mode = if self.state.is_plan_mode() {
-            cersei::SessionMode::Plan
+            cersei_agent::SessionMode::Plan
         } else {
-            cersei::SessionMode::Build
+            cersei_agent::SessionMode::Build
         };
         agent::build_agent(
             connection,
@@ -434,32 +434,32 @@ impl App {
         let cwd = self.session_config.cwd.clone();
         let sender = self.events.sender();
         handle.spawn(async move {
-            let branch = cersei::tools::tool_primitives::git::current_branch(&cwd).await;
+            let branch = cersei_tools::tool_primitives::git::current_branch(&cwd).await;
             let _ = sender.send(Event::App(AppEvent::GitBranchResolved { branch }));
         });
     }
 }
 
-fn successful_context_compaction(event: Option<&cersei::events::SessionEvent>) -> bool {
+fn successful_context_compaction(event: Option<&cersei_agent::events::SessionEvent>) -> bool {
     matches!(
         event,
-        Some(cersei::events::SessionEvent::Context(
-            cersei::events::ContextEvent::CompactionCompleted(outcome)
-        )) if outcome.status == cersei::ContextCompactionStatus::Succeeded
+        Some(cersei_agent::events::SessionEvent::Context(
+            cersei_agent::events::ContextEvent::CompactionCompleted(outcome)
+        )) if outcome.status == cersei_agent::ContextCompactionStatus::Succeeded
     )
 }
 
 fn successful_tree_navigation(
     stream_kind: Option<crate::session::ActiveStreamKind>,
-    event: Option<&cersei::events::SessionEvent>,
+    event: Option<&cersei_agent::events::SessionEvent>,
 ) -> bool {
     matches!(
         stream_kind,
         Some(crate::session::ActiveStreamKind::TreeNavigation)
     ) && matches!(
         event,
-        Some(cersei::events::SessionEvent::Run(
-            cersei::events::RunEvent::Complete(_)
+        Some(cersei_agent::events::SessionEvent::Run(
+            cersei_agent::events::RunEvent::Complete(_)
         ))
     )
 }

@@ -1,13 +1,13 @@
 use std::{collections::HashMap, hash::BuildHasher};
 
-use cersei::provider::{
+use cersei_provider::{
     Provider,
     registry::{
         ApiFormat, AuthRequirement, AuthStore, ModelRow, ProviderRegistry, ProviderSpec,
         ResolvedModel,
     },
 };
-use cersei::types::CerseiError;
+use cersei_types::CerseiError;
 
 /// Headless `OpenRouter` default requested for Mimir script runs.
 ///
@@ -82,7 +82,7 @@ impl Connection {
         format!("{}/{}", self.provider_id(), self.model())
     }
 
-    pub fn build_provider(&self) -> cersei::types::Result<Box<dyn Provider>> {
+    pub fn build_provider(&self) -> cersei_types::Result<Box<dyn Provider>> {
         ProviderRegistry::builtin().build_provider(&self.resolved)
     }
 
@@ -327,7 +327,7 @@ fn normalize_models(mut models: Vec<String>) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cersei::provider::registry::ModelSpec;
+    use cersei_provider::registry::ModelSpec;
 
     fn openai_proxy_provider() -> ProviderSpec {
         ProviderSpec {

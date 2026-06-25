@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use cersei::tools::{
+use cersei_tools::{
     FileChangeFile, FileChangeHunk, FileChangeLine, FileChangeLineKind, FileChangeProfile,
     FileChangeStatus, RetrievalProfile, ToolDisplayKind, ToolOutputProfile,
 };
@@ -50,25 +50,51 @@ pub(super) fn tool_output_lines(
     content: &str,
     width: u16,
 ) -> Vec<Line<'static>> {
-    let mut lines = if kind == ToolDisplayKind::FileOpen {
-        read_output_lines(content, file_read_path(tool), width)
-    } else if kind == ToolDisplayKind::FileChange {
-        if let Some(lines) = file_change_profile_output_lines(tool, width) {
-            lines
-        } else {
-            let lang = diff_language(tool, content);
-            diff_output_lines(content, lang.as_deref(), width)
-        }
-    } else {
-        let style = if kind == ToolDisplayKind::Status {
-            tool_lead_style()
-        } else {
-            theme::body_style()
-        };
-        plain_output_lines(content, width, style)
-    };
+    let mut lines = tool_body_render(tool, kind, content).render(content, width);
     mark_first_tool_body_line(&mut lines);
     lines
+}
+
+enum ToolBodyRender<'a> {
+    Read { path: Option<&'a str> },
+    FileChangeProfile(&'a FileChangeProfile),
+    Diff { language: Option<String> },
+    Plain { style: Style },
+}
+
+impl ToolBodyRender<'_> {
+    fn render(&self, content: &str, width: u16) -> Vec<Line<'static>> {
+        match self {
+            Self::Read { path } => read_output_lines(content, *path, width),
+            Self::FileChangeProfile(profile) => file_change_profile_lines(profile, width),
+            Self::Diff { language } => diff_output_lines(content, language.as_deref(), width),
+            Self::Plain { style } => plain_output_lines(content, width, *style),
+        }
+    }
+}
+
+fn tool_body_render<'a>(
+    tool: &'a ToolCall,
+    kind: ToolDisplayKind,
+    content: &str,
+) -> ToolBodyRender<'a> {
+    match kind {
+        ToolDisplayKind::FileOpen => ToolBodyRender::Read {
+            path: file_read_path(tool),
+        },
+        ToolDisplayKind::FileChange => file_change_profile(tool).map_or_else(
+            || ToolBodyRender::Diff {
+                language: diff_language(tool, content),
+            },
+            ToolBodyRender::FileChangeProfile,
+        ),
+        ToolDisplayKind::Status => ToolBodyRender::Plain {
+            style: tool_lead_style(),
+        },
+        _ => ToolBodyRender::Plain {
+            style: theme::body_style(),
+        },
+    }
 }
 
 pub(super) fn search_result_output_lines(
@@ -207,7 +233,7 @@ fn file_path_search_rows(profile: &RetrievalProfile) -> Vec<SearchResultRow> {
         .collect()
 }
 
-fn search_anchor_path(anchor: &cersei::tools::RetrievalAnchor) -> Option<&str> {
+fn search_anchor_path(anchor: &cersei_tools::RetrievalAnchor) -> Option<&str> {
     anchor
         .read_path
         .as_deref()
@@ -307,13 +333,8 @@ fn diff_output_lines(content: &str, lang: Option<&str>, width: u16) -> Vec<Line<
     render_diff_lines(&lines, lang, width)
 }
 
-fn file_change_profile_output_lines(tool: &ToolCall, width: u16) -> Option<Vec<Line<'static>>> {
-    let profile = file_change_profile(tool)?;
-    Some(file_change_profile_lines(profile, width))
-}
-
 pub(super) fn file_change_profile_lines(
-    profile: &cersei::tools::FileChangeProfile,
+    profile: &cersei_tools::FileChangeProfile,
     width: u16,
 ) -> Vec<Line<'static>> {
     let multi_file = profile.files.len() > 1;

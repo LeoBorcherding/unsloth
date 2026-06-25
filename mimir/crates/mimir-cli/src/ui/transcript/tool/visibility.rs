@@ -1,5 +1,5 @@
-use cersei::events::ToolResultCompaction;
-use cersei::tools::ToolDisplayKind;
+use cersei_agent::events::ToolResultCompaction;
+use cersei_tools::ToolDisplayKind;
 
 use crate::state::{ToolCall, ToolStatus};
 

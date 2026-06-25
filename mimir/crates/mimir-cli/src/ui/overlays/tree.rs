@@ -95,7 +95,7 @@ fn render_footer(tree: &TreeOverlay, area: Rect, buf: &mut Buffer) {
 fn tree_row_line(
     tree: &TreeOverlay,
     visible_index: usize,
-    row: &cersei::memory::SessionTreeRow,
+    row: &cersei_memory::SessionTreeRow,
     row_width: u16,
 ) -> Line<'static> {
     let mut spans = Vec::new();
@@ -181,37 +181,37 @@ fn selected_marker_style(tree: &TreeOverlay, visible_index: usize) -> Style {
     Style::default().fg(color).bg(MODAL_BG)
 }
 
-fn row_label(tree: &TreeOverlay, row: &cersei::memory::SessionTreeRow) -> String {
+fn row_label(tree: &TreeOverlay, row: &cersei_memory::SessionTreeRow) -> String {
     match row.kind {
-        cersei::memory::SessionTreeRowKind::User => "user:".to_string(),
-        cersei::memory::SessionTreeRowKind::Assistant => tree.tool_name(&row.entry_id).map_or_else(
+        cersei_memory::SessionTreeRowKind::User => "user:".to_string(),
+        cersei_memory::SessionTreeRowKind::Assistant => tree.tool_name(&row.entry_id).map_or_else(
             || "assistant:".to_string(),
             |tool_name| format!("[{tool_name}]:"),
         ),
-        cersei::memory::SessionTreeRowKind::Tool => {
+        cersei_memory::SessionTreeRowKind::Tool => {
             format!("[{}]:", tree.tool_name(&row.entry_id).unwrap_or("tool"))
         }
-        cersei::memory::SessionTreeRowKind::System => "[system]:".to_string(),
-        cersei::memory::SessionTreeRowKind::Compaction => "[compact]:".to_string(),
-        cersei::memory::SessionTreeRowKind::BranchSummary => "[branch summary]:".to_string(),
+        cersei_memory::SessionTreeRowKind::System => "[system]:".to_string(),
+        cersei_memory::SessionTreeRowKind::Compaction => "[compact]:".to_string(),
+        cersei_memory::SessionTreeRowKind::BranchSummary => "[branch summary]:".to_string(),
     }
 }
 
-const fn kind_color(kind: cersei::memory::SessionTreeRowKind) -> Color {
+const fn kind_color(kind: cersei_memory::SessionTreeRowKind) -> Color {
     match kind {
-        cersei::memory::SessionTreeRowKind::User => GREEN,
-        cersei::memory::SessionTreeRowKind::Assistant => BLUE,
-        cersei::memory::SessionTreeRowKind::Tool => CYAN,
-        cersei::memory::SessionTreeRowKind::System => MAGENTA,
-        cersei::memory::SessionTreeRowKind::Compaction => YELLOW,
-        cersei::memory::SessionTreeRowKind::BranchSummary => ACCENT,
+        cersei_memory::SessionTreeRowKind::User => GREEN,
+        cersei_memory::SessionTreeRowKind::Assistant => BLUE,
+        cersei_memory::SessionTreeRowKind::Tool => CYAN,
+        cersei_memory::SessionTreeRowKind::System => MAGENTA,
+        cersei_memory::SessionTreeRowKind::Compaction => YELLOW,
+        cersei_memory::SessionTreeRowKind::BranchSummary => ACCENT,
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use cersei::memory::{SessionEntry, SessionLeafTarget, SessionTranscript};
-    use cersei::types::{ContentBlock, Message};
+    use cersei_memory::{SessionEntry, SessionLeafTarget, SessionTranscript};
+    use cersei_types::{ContentBlock, Message};
 
     use super::*;
 

@@ -1,6 +1,6 @@
 use std::{collections::HashMap, path::PathBuf};
 
-use cersei::provider::registry::ProviderSpec;
+use cersei_provider::registry::ProviderSpec;
 
 use crate::config::{ClassifierSettings, ConfigStore};
 use crate::observability::AgentTraceSettings;
@@ -49,10 +49,10 @@ impl ThinkingEffort {
     pub fn thinking_budget_tokens(self) -> Option<u32> {
         let effort = match self {
             Self::Off => return None,
-            Self::Low => cersei::EffortLevel::Low,
-            Self::Medium => cersei::EffortLevel::Medium,
-            Self::High => cersei::EffortLevel::High,
-            Self::Max => cersei::EffortLevel::Max,
+            Self::Low => cersei_agent::EffortLevel::Low,
+            Self::Medium => cersei_agent::EffortLevel::Medium,
+            Self::High => cersei_agent::EffortLevel::High,
+            Self::Max => cersei_agent::EffortLevel::Max,
         };
         Some(effort.thinking_budget_tokens())
     }
@@ -157,7 +157,7 @@ impl SessionConfig {
         interaction: ProjectTrustInteraction,
     ) -> (Self, Vec<String>) {
         let cwd = cwd.into();
-        let mut config = Self::with_id(&cwd, cersei::memory::new_session_id());
+        let mut config = Self::with_id(&cwd, cersei_memory::new_session_id());
         config.yolo = yolo;
 
         let (mut settings, mut warnings) = store.load_global_settings();
@@ -182,7 +182,7 @@ impl SessionConfig {
     /// Creates a session config for `cwd` with a fixed id.
     pub fn with_id(cwd: impl Into<PathBuf>, id: impl Into<String>) -> Self {
         let cwd = cwd.into();
-        let dir = cersei::memory::session_dir_for_cwd(&cwd);
+        let dir = cersei_memory::session_dir_for_cwd(&cwd);
         Self {
             id: id.into(),
             dir,

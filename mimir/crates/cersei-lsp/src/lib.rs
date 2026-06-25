@@ -22,7 +22,7 @@
 
 pub mod client;
 pub mod config;
-pub mod jsonrpc;
+pub use cersei_jsonrpc as jsonrpc;
 pub mod manager;
 pub mod types;
 

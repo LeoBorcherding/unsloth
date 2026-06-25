@@ -33,7 +33,6 @@ pub use cersei_agent::{
     persisted_usage_from_messages,
 };
 pub use cersei_agent::{contract, plan_mode, turn_mode};
-pub use cersei_hooks as hooks;
 pub use cersei_mcp as mcp;
 pub use cersei_memory as memory;
 pub use cersei_memory::SessionLeafTarget;
@@ -91,9 +90,6 @@ pub mod prelude {
         SessionCompaction, SessionCompactionDetails, SessionCompactionRef, SessionEntry,
         SessionHeader, SessionLeafTarget, SessionTranscript,
     };
-
-    // Hooks
-    pub use cersei_hooks::{Hook, HookAction, HookContext, HookEvent};
 
     // Derive macro
     pub use cersei_tools_derive::Tool;

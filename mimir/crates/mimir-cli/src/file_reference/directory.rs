@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use cersei::RunReferenceKind;
+use cersei_agent::RunReferenceKind;
 
 use super::{FileReferenceMatch, FileReferenceSnapshot, is_hidden_directory_path, path_kind};
 

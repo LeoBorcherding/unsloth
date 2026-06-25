@@ -1,9 +1,9 @@
 use std::collections::{HashMap, HashSet};
 
-use cersei::memory::{
+use cersei_memory::{
     SessionEntry, SessionLeafTarget, SessionTranscript, SessionTreeRow, SessionTreeRowKind,
 };
-use cersei::types::{ContentBlock, Message, StopReason};
+use cersei_types::{ContentBlock, Message, StopReason};
 
 use crate::state::choice_index;
 
@@ -28,7 +28,7 @@ pub struct TreeActionTarget {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TreeNavigationSelection {
     pub target: SessionLeafTarget,
-    pub summary: cersei::TreeSummaryMode,
+    pub summary: cersei_agent::TreeSummaryMode,
     pub restore_prompt: Option<String>,
 }
 
@@ -562,8 +562,8 @@ fn fold_marker(foldable_child_count: usize, is_folded: bool) -> char {
 
 #[cfg(test)]
 mod tests {
-    use cersei::memory::{SessionBranchSummary, SessionEntry, SessionTranscript};
-    use cersei::types::{ContentBlock, Message, MessageContent, MessageMetadata, StopReason};
+    use cersei_memory::{SessionBranchSummary, SessionEntry, SessionTranscript};
+    use cersei_types::{ContentBlock, Message, MessageContent, MessageMetadata, StopReason};
 
     use super::*;
 

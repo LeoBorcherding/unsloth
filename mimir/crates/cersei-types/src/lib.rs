@@ -8,6 +8,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 use std::time::Duration;
 
+pub mod text;
+
 // ─── Plan proposals ─────────────────────────────────────────────────────────
 
 /// A structured implementation plan proposed by an agent.

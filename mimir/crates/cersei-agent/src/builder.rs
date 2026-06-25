@@ -38,8 +38,6 @@ struct BuilderRuntimeSettings {
     auto_compact: bool,
     compact_threshold: f64,
     tool_result_budget: usize,
-    turns_elapsed_cadence: u32,
-    benchmark_mode: bool,
     turn_classifier: Option<TurnClassifierRuntime>,
     available_skills: Vec<SkillSummary>,
 }
@@ -84,8 +82,6 @@ impl Default for AgentBuilder {
                 auto_compact: true,
                 compact_threshold: 0.9,
                 tool_result_budget: 50_000,
-                turns_elapsed_cadence: 10,
-                benchmark_mode: false,
                 turn_classifier: None,
                 available_skills: Vec::new(),
             },
@@ -291,25 +287,10 @@ impl AgentBuilder {
         self
     }
 
-    /// How often `HookEvent::TurnsElapsed` fires (default 10). Set to 0 to
-    /// disable. Used by skill-nudge hooks for agent-curated skill review.
-    #[must_use]
-    pub fn turns_elapsed_cadence(mut self, n: u32) -> Self {
-        self.runtime.turns_elapsed_cadence = n;
-        self
-    }
-
     /// Pre-populate conversation history (for provider switching mid-session).
     #[must_use]
     pub fn with_messages(mut self, msgs: Vec<Message>) -> Self {
         self.conversation.initial_messages = Some(msgs);
-        self
-    }
-
-    /// Enable benchmark mode (self-verification loop for terminal-bench).
-    #[must_use]
-    pub fn benchmark_mode(mut self, enabled: bool) -> Self {
-        self.runtime.benchmark_mode = enabled;
         self
     }
 
@@ -418,12 +399,6 @@ impl AgentBuilder {
                 auto_compact: self.runtime.auto_compact,
                 compact_threshold: self.runtime.compact_threshold,
                 tool_result_budget: self.runtime.tool_result_budget,
-                turns_elapsed_cadence: if self.runtime.turns_elapsed_cadence == 0 {
-                    u32::MAX
-                } else {
-                    self.runtime.turns_elapsed_cadence
-                },
-                benchmark_mode: self.runtime.benchmark_mode,
                 cancel_token: self.runtime.cancel_token.unwrap_or_default(),
                 active_run_cancel: Arc::new(parking_lot::Mutex::new(None)),
                 turn_classifier: self.runtime.turn_classifier,

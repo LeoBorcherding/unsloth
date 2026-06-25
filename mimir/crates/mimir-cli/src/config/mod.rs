@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use cersei::provider::registry::{ApiFormat, AuthRequirement, ProviderSpec};
+use cersei_provider::registry::{ApiFormat, AuthRequirement, ProviderSpec};
 use serde_json::{Map, Value, json};
 
 use crate::{session::ModelSettings, trust::DefaultProjectTrust};
@@ -73,7 +73,7 @@ impl ConfigStore {
         Self::from_agent_dir(std::env::temp_dir().join(format!(
             "mimir-agent-test-{}-{}",
             std::process::id(),
-            cersei::memory::new_session_id()
+            cersei_memory::new_session_id()
         )))
     }
 

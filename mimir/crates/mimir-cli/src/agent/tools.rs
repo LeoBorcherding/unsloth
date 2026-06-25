@@ -1,21 +1,21 @@
-use cersei::SessionMode;
+use cersei_agent::SessionMode;
 
 use crate::session::SessionConfig;
 
 pub(crate) struct MimirToolset {
-    pub tools: Vec<Box<dyn cersei::tools::Tool>>,
+    pub tools: Vec<Box<dyn cersei_tools::Tool>>,
     pub installed_tool_names: Vec<String>,
 }
 
 pub(crate) fn mimir_toolset(session: &SessionConfig, interactive: bool) -> MimirToolset {
-    let mut tools = cersei::tools::coding();
-    tools.retain(|tool| tool.name() != cersei::tools::tool_names::NOTEBOOK_EDIT);
-    tools.extend(cersei::tools::planning());
+    let mut tools = cersei_tools::coding();
+    tools.retain(|tool| tool.name() != cersei_tools::tool_names::NOTEBOOK_EDIT);
+    tools.extend(cersei_tools::planning());
     if interactive {
-        tools.push(Box::new(cersei::tools::ask_user::AskUserQuestionTool));
+        tools.push(Box::new(cersei_tools::ask_user::AskUserQuestionTool));
     }
-    tools.push(Box::new(cersei::turn_mode::EscalateToCodeTool));
-    let skill_tool = cersei::tools::skill_tool::SkillTool::new();
+    tools.push(Box::new(cersei_agent::turn_mode::EscalateToCodeTool));
+    let skill_tool = cersei_tools::skill_tool::SkillTool::new();
     let skill_tool = if session.project_trusted {
         skill_tool.with_project_root(session.cwd.clone())
     } else {
@@ -29,7 +29,7 @@ pub(crate) fn mimir_toolset(session: &SessionConfig, interactive: bool) -> Mimir
     }
 }
 
-pub(crate) fn installed_tool_names(tools: &[Box<dyn cersei::tools::Tool>]) -> Vec<String> {
+pub(crate) fn installed_tool_names(tools: &[Box<dyn cersei_tools::Tool>]) -> Vec<String> {
     tools
         .iter()
         .filter(|tool| tool.is_available())
@@ -39,18 +39,22 @@ pub(crate) fn installed_tool_names(tools: &[Box<dyn cersei::tools::Tool>]) -> Ve
 
 pub(crate) fn model_visible_tool_names(
     mode: SessionMode,
-    tools: &[Box<dyn cersei::tools::Tool>],
+    tools: &[Box<dyn cersei_tools::Tool>],
 ) -> Vec<String> {
     let turn_mode = match mode {
         SessionMode::Build => {
-            cersei::turn_mode::TurnMode::Build(cersei::turn_mode::BuildSubmode::Code)
+            cersei_agent::turn_mode::TurnMode::Build(cersei_agent::turn_mode::BuildSubmode::Code)
         }
-        SessionMode::Plan => cersei::turn_mode::TurnMode::Plan,
+        SessionMode::Plan => cersei_agent::turn_mode::TurnMode::Plan,
     };
     tools
         .iter()
         .filter(|tool| {
-            cersei::turn_mode::tool_policy::model_visible_tool(turn_mode, tool.as_ref(), false)
+            cersei_agent::turn_mode::tool_policy::model_visible_tool(
+                turn_mode,
+                tool.as_ref(),
+                false,
+            )
         })
         .map(|tool| tool.name().to_string())
         .collect()

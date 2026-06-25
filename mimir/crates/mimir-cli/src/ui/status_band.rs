@@ -1,4 +1,4 @@
-use cersei::tools::status_update::{StatusItem, StatusItemStatus};
+use cersei_tools::status_update::{StatusItem, StatusItemStatus};
 use ratatui::{
     buffer::Buffer,
     layout::Rect,

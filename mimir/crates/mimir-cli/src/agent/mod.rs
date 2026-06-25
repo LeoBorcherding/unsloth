@@ -10,10 +10,10 @@ use crate::app::events::Event;
 use crate::llm::connection::{self, Connection};
 use crate::observability::AgentTraceRecorder;
 use crate::session::SessionConfig;
-use cersei::SessionMode;
-use cersei::memory::SessionLeafTarget;
-use cersei::provider::ProviderCapabilities;
-use cersei::tools::permissions::{AllowAll, AllowReadOnly, PermissionPolicy};
+use cersei_agent::SessionMode;
+use cersei_memory::SessionLeafTarget;
+use cersei_provider::ProviderCapabilities;
+use cersei_tools::permissions::{AllowAll, AllowReadOnly, PermissionPolicy};
 use tokio::sync::mpsc;
 
 use self::provider::provider_for_session;
@@ -29,24 +29,24 @@ pub async fn build_agent<S: BuildHasher>(
     permission_events: Option<mpsc::UnboundedSender<Event>>,
     active_leaf: SessionLeafTarget,
     auth_keys: &HashMap<String, String, S>,
-) -> color_eyre::Result<cersei::Agent> {
+) -> color_eyre::Result<cersei_agent::Agent> {
     let provider = provider_for_session(connection, session)?;
     let model = connection.model();
     let capabilities = provider.capabilities(model);
-    let memory = cersei::memory::JsonlMemory::with_cwd(session.dir.clone(), &session.cwd);
+    let memory = cersei_memory::JsonlMemory::with_cwd(session.dir.clone(), &session.cwd);
     if !matches!(active_leaf, SessionLeafTarget::Default) {
         memory
             .set_active_leaf_target(&session.id, active_leaf)
             .await?;
     }
     let interactive = permission_events.is_some();
-    let tool_runtime = cersei::tools::ToolRuntimeState::new();
+    let tool_runtime = cersei_tools::ToolRuntimeState::new();
     let toolset = mimir_toolset(session, interactive);
-    let guideline_context = cersei::memory::MemoryStack::new(&session.cwd).build_context();
+    let guideline_context = cersei_memory::MemoryStack::new(&session.cwd).build_context();
     let available_tools = model_visible_tool_names(mode, &toolset.tools);
     let available_skills = crate::skills::skill_summaries_for_session(session);
 
-    let mut builder = cersei::Agent::builder()
+    let mut builder = cersei_agent::Agent::builder()
         .provider_boxed(provider)
         .model(model)
         .tools(toolset.tools)
@@ -88,7 +88,7 @@ pub async fn build_agent<S: BuildHasher>(
 fn turn_classifier_for_session<S: BuildHasher>(
     session: &SessionConfig,
     auth_keys: &HashMap<String, String, S>,
-) -> Option<cersei::turn_mode::TurnClassifierRuntime> {
+) -> Option<cersei_agent::turn_mode::TurnClassifierRuntime> {
     if !session.classifier.enabled {
         return None;
     }
@@ -111,7 +111,7 @@ fn turn_classifier_for_session<S: BuildHasher>(
     ) {
         Ok(connection) => connection,
         Err(error) => {
-            return Some(cersei::turn_mode::TurnClassifierRuntime::unavailable(
+            return Some(cersei_agent::turn_mode::TurnClassifierRuntime::unavailable(
                 provider_id,
                 model,
                 error,
@@ -119,12 +119,12 @@ fn turn_classifier_for_session<S: BuildHasher>(
         }
     };
     match connection.build_provider() {
-        Ok(provider) => Some(cersei::turn_mode::TurnClassifierRuntime::provider(
+        Ok(provider) => Some(cersei_agent::turn_mode::TurnClassifierRuntime::provider(
             provider,
             provider_id,
             model,
         )),
-        Err(error) => Some(cersei::turn_mode::TurnClassifierRuntime::unavailable(
+        Err(error) => Some(cersei_agent::turn_mode::TurnClassifierRuntime::unavailable(
             provider_id,
             model,
             error.to_string(),

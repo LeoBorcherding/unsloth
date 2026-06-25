@@ -1,10 +1,10 @@
 use std::path::PathBuf;
 
-use cersei::{
+use cersei_agent::{
     AgentOutput, SessionMode,
     events::{PlanEvent, RunEvent, SessionEvent, StreamEvent, ToolEvent, TurnEvent, UsageEvent},
-    types::{PlanProposal, Usage},
 };
+use cersei_types::{PlanProposal, Usage};
 use color_eyre::eyre::Result;
 use serde_json::Value;
 

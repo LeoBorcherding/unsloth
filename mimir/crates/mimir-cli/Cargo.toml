@@ -11,7 +11,12 @@ name = "mimir"
 path = "src/main.rs"
 
 [dependencies]
-cersei = { workspace = true }
+async-trait = { workspace = true }
+cersei-agent = { workspace = true }
+cersei-memory = { workspace = true }
+cersei-provider = { workspace = true }
+cersei-tools = { workspace = true }
+cersei-types = { workspace = true }
 chrono = { workspace = true }
 crossbeam-channel = { workspace = true }
 ignore = { workspace = true }

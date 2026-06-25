@@ -332,8 +332,8 @@ fn handle_login_model_picker(
 }
 #[cfg(test)]
 mod tests {
-    use cersei::memory::{SessionEntry, SessionLeafTarget, SessionTranscript};
-    use cersei::types::Message;
+    use cersei_memory::{SessionEntry, SessionLeafTarget, SessionTranscript};
+    use cersei_types::Message;
 
     use crate::state::TextEditor;
 

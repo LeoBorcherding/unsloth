@@ -160,7 +160,7 @@ mod tests {
     use crate::commands::CommandPalette;
     use crate::plan::PlanDocument;
 
-    use cersei::memory::SessionLeafTarget;
+    use cersei_memory::SessionLeafTarget;
 
     use crate::state::TreeActionTarget;
 
@@ -236,7 +236,7 @@ mod tests {
                     ]
                 }]
             }),
-            cersei::tools::ToolPresentation::new(cersei::tools::ToolDisplayKind::UserRequest),
+            cersei_tools::ToolPresentation::new(cersei_tools::ToolDisplayKind::UserRequest),
         ));
 
         assert_eq!(

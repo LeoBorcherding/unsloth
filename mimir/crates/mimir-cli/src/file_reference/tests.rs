@@ -6,7 +6,7 @@ use std::{
 use tempfile::tempdir;
 
 use super::*;
-use cersei::tools::skills::SkillMeta;
+use cersei_tools::skills::SkillMeta;
 
 #[test]
 fn picker_ignores_stale_snapshots() {

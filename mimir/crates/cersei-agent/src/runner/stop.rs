@@ -2,7 +2,6 @@ use tokio::sync::mpsc;
 
 use crate::{
     Agent, ToolCallRecord,
-    benchmark::{BenchmarkVerification, check_tests, is_verification_tool_call},
     events::{PlanModeNudgeEvent, PlanModeNudgeKind, SessionEvent},
     plan_mode::{PlanModeContract, PlanModeNudge, PlanModeStopAction},
     plan_worker::{PlanNudgeOutcome, PlanNudgePolicy},
@@ -11,7 +10,6 @@ use crate::{
 use super::guidance::GuidanceQueue;
 
 const MAX_TOKENS_RETRY_LIMIT: u32 = 3;
-const BENCHMARK_MAX_RETRIES: u32 = 4;
 const DOOM_LOOP_WINDOW: usize = 6;
 const DOOM_LOOP_IDENTICAL_FAILURES: usize = 3;
 // Tool inputs can contain long commands or generated JSON. Keep signatures bounded so
@@ -30,15 +28,12 @@ pub(super) enum StopDecision {
 pub(super) struct StopPolicy {
     max_tokens_retries: u32,
     plan_nudges: PlanNudgePolicy,
-    benchmark_retries: u32,
     doom_loop_warned: bool,
-    completion_verified: bool,
 }
 
 pub(super) struct EndTurnContext<'a> {
     pub(super) agent: &'a Agent,
     pub(super) tool_calls: &'a [ToolCallRecord],
-    pub(super) turn: u32,
     pub(super) event_tx: &'a mpsc::Sender<SessionEvent>,
     pub(super) guidance: &'a mut GuidanceQueue,
 }
@@ -60,32 +55,8 @@ impl StopPolicy {
     }
 
     pub(super) async fn handle_end_turn(&mut self, context: EndTurnContext<'_>) -> StopDecision {
-        if self.should_verify_completion(context.agent, context.tool_calls, context.turn) {
-            self.completion_verified = true;
-            context.guidance.push_completion_verify();
-            send_status(
-                context.agent,
-                context.event_tx,
-                "Nudging agent to verify before completion",
-            )
-            .await;
-            return StopDecision::Continue;
-        }
-
         if let Some(decision) = self
             .handle_plan_stop(
-                context.agent,
-                context.tool_calls,
-                context.event_tx,
-                context.guidance,
-            )
-            .await
-        {
-            return decision;
-        }
-
-        if let Some(decision) = self
-            .handle_benchmark(
                 context.agent,
                 context.tool_calls,
                 context.event_tx,
@@ -169,72 +140,6 @@ impl StopPolicy {
         }
 
         false
-    }
-
-    fn should_verify_completion(
-        &self,
-        agent: &Agent,
-        tool_calls: &[ToolCallRecord],
-        turn: u32,
-    ) -> bool {
-        agent.runtime.benchmark_mode
-            && !self.completion_verified
-            && turn >= 3
-            && !tool_calls
-                .iter()
-                .rev()
-                .take(5)
-                .any(is_verification_tool_call)
-    }
-
-    async fn handle_benchmark(
-        &mut self,
-        agent: &Agent,
-        tool_calls: &[ToolCallRecord],
-        event_tx: &mpsc::Sender<SessionEvent>,
-        guidance: &mut GuidanceQueue,
-    ) -> Option<StopDecision> {
-        if !agent.runtime.benchmark_mode || self.benchmark_retries >= BENCHMARK_MAX_RETRIES {
-            return None;
-        }
-
-        match check_tests(tool_calls) {
-            BenchmarkVerification::NotRun => {
-                if self.benchmark_retries == 0 {
-                    self.benchmark_retries = self.benchmark_retries.saturating_add(1);
-                    guidance.push_benchmark_test();
-                    send_status(
-                        agent,
-                        event_tx,
-                        "Benchmark: nudge to run instruction's test command",
-                    )
-                    .await;
-                    Some(StopDecision::Continue)
-                } else {
-                    Some(StopDecision::Break)
-                }
-            }
-            BenchmarkVerification::Failed(test_output) => {
-                self.benchmark_retries = self.benchmark_retries.saturating_add(1);
-                let truncated: String = test_output.chars().take(3000).collect();
-                guidance.push_benchmark_failed(
-                    self.benchmark_retries,
-                    BENCHMARK_MAX_RETRIES,
-                    &truncated,
-                );
-                send_status(
-                    agent,
-                    event_tx,
-                    &format!(
-                        "Benchmark: retry {}/{}",
-                        self.benchmark_retries, BENCHMARK_MAX_RETRIES
-                    ),
-                )
-                .await;
-                Some(StopDecision::Continue)
-            }
-            BenchmarkVerification::Passed => Some(StopDecision::Break),
-        }
     }
 
     async fn handle_plan_stop(

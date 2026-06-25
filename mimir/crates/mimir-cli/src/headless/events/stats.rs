@@ -1,4 +1,4 @@
-use cersei::events::{
+use cersei_agent::events::{
     ContextEvent, PlanEvent, RunEvent, SessionEvent, ToolEvent, ToolResultCompactionStage,
     TurnEvent,
 };

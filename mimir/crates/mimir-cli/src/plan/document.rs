@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use cersei::types::PlanProposal;
+use cersei_types::PlanProposal;
 
 use super::frontmatter::slug_for_prompt;
 use super::markdown::{parse_sections, sections_from_proposal};

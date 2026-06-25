@@ -1,5 +1,5 @@
-use cersei::events::{ToolResultCompaction, ToolResultCompactionStage};
-use cersei::tools::{ToolDisplayKind, ToolDisplayLabels, ToolOutputProfile, ToolPresentation};
+use cersei_agent::events::{ToolResultCompaction, ToolResultCompactionStage};
+use cersei_tools::{ToolDisplayKind, ToolDisplayLabels, ToolOutputProfile, ToolPresentation};
 
 use std::time::Duration;
 

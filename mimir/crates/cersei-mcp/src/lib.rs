@@ -4,7 +4,7 @@
 //! to MCP servers. Discovers tools and resources, makes them available
 //! as standard Cersei tool definitions.
 
-pub mod jsonrpc;
+pub use cersei_jsonrpc as jsonrpc;
 pub mod transport;
 
 use cersei_types::*;

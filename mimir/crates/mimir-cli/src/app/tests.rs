@@ -3,11 +3,11 @@ use crate::plan::PlanDocument;
 use crate::session::ActiveStreamKind;
 use crate::session::load_sessions;
 use crate::state::PlanActionChooser;
-use cersei::events::{PlanEvent, RunEvent, SessionEvent, ToolEvent};
-use cersei::prelude::{ContentBlock, Message};
-use cersei::tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
-use cersei::types::{
-    PlanDeliveryStage, PlanProposal, PlanTab, StopReason, ToolResultContent, Usage,
+use cersei_agent::events::{PlanEvent, RunEvent, SessionEvent, ToolEvent};
+use cersei_tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
+use cersei_types::{
+    ContentBlock, Message, PlanDeliveryStage, PlanProposal, PlanTab, StopReason, ToolResultContent,
+    Usage,
 };
 use ratatui::termina::{
     Event as TerminalEvent, WindowSize,
@@ -22,8 +22,8 @@ use std::time::{Duration, Instant};
 
 struct NoopProvider;
 
-#[cersei::prelude::async_trait]
-impl cersei::provider::Provider for NoopProvider {
+#[async_trait::async_trait]
+impl cersei_provider::Provider for NoopProvider {
     fn name(&self) -> &'static str {
         "noop"
     }
@@ -32,15 +32,15 @@ impl cersei::provider::Provider for NoopProvider {
         4096
     }
 
-    fn capabilities(&self, _: &str) -> cersei::provider::ProviderCapabilities {
-        cersei::provider::ProviderCapabilities::default()
+    fn capabilities(&self, _: &str) -> cersei_provider::ProviderCapabilities {
+        cersei_provider::ProviderCapabilities::default()
     }
 
     async fn complete(
         &self,
-        _: cersei::provider::CompletionRequest,
-    ) -> cersei::types::Result<cersei::provider::CompletionStream> {
-        Err(cersei::types::CerseiError::Provider(
+        _: cersei_provider::CompletionRequest,
+    ) -> cersei_types::Result<cersei_provider::CompletionStream> {
+        Err(cersei_types::CerseiError::Provider(
             "noop provider should not run".to_string(),
         ))
     }
@@ -79,17 +79,17 @@ fn submitted_plan(name: &str) -> PlanProposal {
 fn submitted_plan_details(name: &str) -> serde_json::Value {
     let plan = submitted_plan(name);
     json!({
-        "tool": cersei::tools::tool_names::SUBMIT_PLAN,
+        "tool": cersei_tools::tool_names::SUBMIT_PLAN,
         "plan": plan,
         "proposal_tabs": plan.tabs.len(),
         "delivery_stages": plan.delivery_steps.len()
     })
 }
 
-fn in_progress_status(step: &str) -> cersei::tools::status_update::StatusItem {
-    cersei::tools::status_update::StatusItem {
+fn in_progress_status(step: &str) -> cersei_tools::status_update::StatusItem {
+    cersei_tools::status_update::StatusItem {
         step: step.to_string(),
-        status: cersei::tools::status_update::StatusItemStatus::InProgress,
+        status: cersei_tools::status_update::StatusItemStatus::InProgress,
     }
 }
 
@@ -97,8 +97,8 @@ fn prompt_submission(text: &str) -> crate::state::SubmittedPrompt {
     crate::state::SubmittedPrompt::new(text.to_string(), Vec::new(), Vec::new())
 }
 
-fn empty_agent_output() -> cersei::AgentOutput {
-    cersei::AgentOutput {
+fn empty_agent_output() -> cersei_agent::AgentOutput {
+    cersei_agent::AgentOutput {
         message: Message::assistant(""),
         usage: Usage::default(),
         stop_reason: StopReason::EndTurn,
@@ -108,7 +108,7 @@ fn empty_agent_output() -> cersei::AgentOutput {
 }
 
 fn attach_noop_agent(app: &mut App) {
-    let agent = cersei::Agent::builder()
+    let agent = cersei_agent::Agent::builder()
         .provider(NoopProvider)
         .session_id(app.session_config.id.clone())
         .working_dir(app.session_config.cwd.clone())
@@ -1072,13 +1072,13 @@ async fn raw_submit_plan_tool_end_does_not_save_or_open_actions() {
     app.state.set_input_mode(crate::state::InputMode::Plan);
 
     app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Finished {
-        name: cersei::tools::tool_names::SUBMIT_PLAN.to_string(),
+        name: cersei_tools::tool_names::SUBMIT_PLAN.to_string(),
         id: "plan-1".to_string(),
         result: "Plan submitted".to_string(),
         is_error: false,
         details: submitted_plan_details("Structured plan"),
         output_profile: ToolOutputProfile::default(),
-        presentation: cersei::tools::ToolPresentation::new(cersei::tools::ToolDisplayKind::Plan),
+        presentation: cersei_tools::ToolPresentation::new(cersei_tools::ToolDisplayKind::Plan),
         duration: Duration::from_millis(25),
     })));
 
@@ -1102,19 +1102,19 @@ async fn plan_submitted_event_saves_and_shows_inline_review() {
         .set_status_items(vec![in_progress_status("Draft plan")]);
 
     app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
-        name: cersei::tools::tool_names::SUBMIT_PLAN.to_string(),
+        name: cersei_tools::tool_names::SUBMIT_PLAN.to_string(),
         id: "plan-1".to_string(),
         input: json!({}),
-        presentation: cersei::tools::ToolPresentation::new(cersei::tools::ToolDisplayKind::Plan),
+        presentation: cersei_tools::ToolPresentation::new(cersei_tools::ToolDisplayKind::Plan),
     })));
     app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Finished {
-        name: cersei::tools::tool_names::SUBMIT_PLAN.to_string(),
+        name: cersei_tools::tool_names::SUBMIT_PLAN.to_string(),
         id: "plan-1".to_string(),
         result: "Plan submitted".to_string(),
         is_error: false,
         details: submitted_plan_details("Structured plan"),
         output_profile: ToolOutputProfile::default(),
-        presentation: cersei::tools::ToolPresentation::new(cersei::tools::ToolDisplayKind::Plan),
+        presentation: cersei_tools::ToolPresentation::new(cersei_tools::ToolDisplayKind::Plan),
         duration: Duration::from_millis(25),
     })));
     app.handle_agent_event(Some(SessionEvent::Plan(PlanEvent::Submitted {
@@ -1184,7 +1184,7 @@ async fn plan_submitted_event_saves_and_shows_inline_review() {
     assert!(!transcript_parts.iter().any(|part| matches!(
         part,
         crate::state::TurnPart::Tool(tool)
-            if tool.name == cersei::tools::tool_names::SUBMIT_PLAN
+            if tool.name == cersei_tools::tool_names::SUBMIT_PLAN
     )));
     assert!(
         tmp.path()
@@ -1208,10 +1208,10 @@ async fn plan_submitted_event_commits_work_duration_footer() {
     app.state.set_input_mode(crate::state::InputMode::Plan);
 
     app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
-        name: cersei::tools::tool_names::SUBMIT_PLAN.to_string(),
+        name: cersei_tools::tool_names::SUBMIT_PLAN.to_string(),
         id: "plan-1".to_string(),
         input: json!({}),
-        presentation: cersei::tools::ToolPresentation::new(cersei::tools::ToolDisplayKind::Plan),
+        presentation: cersei_tools::ToolPresentation::new(cersei_tools::ToolDisplayKind::Plan),
     })));
     app.state.view.stream_started_at = Instant::now().checked_sub(Duration::from_secs(121));
     app.handle_agent_event(Some(SessionEvent::Plan(PlanEvent::Submitted {
@@ -1436,13 +1436,13 @@ fn restore_plan_for_session_keeps_structured_submit_plan_history_display_only() 
         Message::user("Add structured plan submission"),
         Message::assistant_blocks(vec![ContentBlock::ToolCall {
             id: "plan-1".to_string(),
-            name: cersei::tools::tool_names::SUBMIT_PLAN.to_string(),
+            name: cersei_tools::tool_names::SUBMIT_PLAN.to_string(),
             arguments: json!({ "name": "Structured restored plan" }),
             provider_data: serde_json::Value::Null,
         }]),
         Message::tool_result_with_details(
             "plan-1",
-            cersei::tools::tool_names::SUBMIT_PLAN,
+            cersei_tools::tool_names::SUBMIT_PLAN,
             ToolResultContent::Text("Plan submitted".to_string()),
             false,
             submitted_plan_details("Structured restored plan"),
@@ -1524,7 +1524,7 @@ async fn restore_plan_for_session_keeps_accepted_plan_transcript_active() {
         .accept(&document)
         .expect("accepted plan should save status");
     let messages = vec![
-        Message::user(cersei::RunInput::ACCEPTED_PLAN_VISIBLE_TEXT),
+        Message::user(cersei_agent::RunInput::ACCEPTED_PLAN_VISIBLE_TEXT),
         Message::assistant("Implementation work after accepting the plan."),
     ];
 
@@ -2638,8 +2638,8 @@ async fn fork_tree_session_starts_new_plan_session() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let session_config = SessionConfig::with_id(tempdir.path(), "source-session");
     let memory =
-        cersei::memory::JsonlMemory::with_cwd(session_config.dir.clone(), &session_config.cwd);
-    cersei::memory::Memory::store(
+        cersei_memory::JsonlMemory::with_cwd(session_config.dir.clone(), &session_config.cwd);
+    cersei_memory::Memory::store(
         &memory,
         &session_config.id,
         &[
@@ -2653,7 +2653,7 @@ async fn fork_tree_session_starts_new_plan_session() {
         .load_transcript(&session_config.id)
         .await
         .expect("source transcript should load");
-    let target = cersei::memory::SessionLeafTarget::from_entry_id(transcript.default_leaf_id());
+    let target = cersei_memory::SessionLeafTarget::from_entry_id(transcript.default_leaf_id());
 
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
     app.fork_tree_session(crate::state::TreeForkSelection {
@@ -2698,14 +2698,14 @@ async fn context_compaction_reload_rebuilds_visible_projection() {
         yolo: false,
     };
     let memory =
-        cersei::memory::JsonlMemory::with_cwd(session_config.dir.clone(), &session_config.cwd);
+        cersei_memory::JsonlMemory::with_cwd(session_config.dir.clone(), &session_config.cwd);
     let messages = vec![
         Message::user("discarded prompt"),
         Message::assistant("discarded answer"),
         Message::user("kept prompt"),
         Message::assistant("kept answer"),
     ];
-    cersei::memory::Memory::store(&memory, &session_config.id, &messages)
+    cersei_memory::Memory::store(&memory, &session_config.id, &messages)
         .await
         .expect("messages should seed JSONL history");
     let transcript = memory
@@ -2713,24 +2713,24 @@ async fn context_compaction_reload_rebuilds_visible_projection() {
         .await
         .expect("transcript should load");
     let projected = transcript
-        .active_projected_entries(&cersei::memory::SessionLeafTarget::Default)
+        .active_projected_entries(&cersei_memory::SessionLeafTarget::Default)
         .expect("seeded transcript should project");
     let first_kept_entry_id = match &projected[2] {
-        cersei::memory::ProjectedSessionEntry::Message(message)
-        | cersei::memory::ProjectedSessionEntry::BranchSummary(message) => message.entry_id.clone(),
-        cersei::memory::ProjectedSessionEntry::Compaction(_) => {
+        cersei_memory::ProjectedSessionEntry::Message(message)
+        | cersei_memory::ProjectedSessionEntry::BranchSummary(message) => message.entry_id.clone(),
+        cersei_memory::ProjectedSessionEntry::Compaction(_) => {
             panic!("kept boundary should be an original message")
         }
     };
     memory
         .append_compaction(
             &session_config.id,
-            cersei::memory::SessionCompaction {
+            cersei_memory::SessionCompaction {
                 summary: "latest summary".to_string(),
                 first_kept_entry_id,
                 tokens_before: 400,
-                details: Some(cersei::memory::SessionCompactionDetails {
-                    status: Some(cersei::ContextCompactionStatus::Succeeded),
+                details: Some(cersei_memory::SessionCompactionDetails {
+                    status: Some(cersei_agent::ContextCompactionStatus::Succeeded),
                     messages_before: Some(4),
                     messages_after: Some(3),
                     kept_message_count: Some(2),

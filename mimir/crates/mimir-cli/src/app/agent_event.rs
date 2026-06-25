@@ -1,9 +1,9 @@
-use cersei::events::{
+use cersei_agent::events::{
     ContextEvent, LifecycleEvent, PlanEvent, RunEvent, SessionEvent, StreamEvent, ToolEvent,
     TurnEvent, UsageEvent,
 };
-use cersei::tools::ToolDisplayKind;
-use cersei::turn_mode::TurnMode;
+use cersei_agent::turn_mode::TurnMode;
+use cersei_tools::ToolDisplayKind;
 
 use super::App;
 use crate::session::ActiveStreamKind;
@@ -205,7 +205,7 @@ impl App {
                 .append_work_duration_to_latest_assistant(work_duration);
         }
         self.handle_assistant_completion();
-        self.session_active_leaf = cersei::memory::SessionLeafTarget::Default;
+        self.session_active_leaf = cersei_memory::SessionLeafTarget::Default;
         self.pending_tree_restore_prompt = None;
     }
 
@@ -229,13 +229,13 @@ fn tokens_per_second(output_tokens: u64, elapsed: Option<std::time::Duration>) -
 mod tests {
     use std::time::Duration;
 
-    use cersei::events::{
+    use cersei_agent::events::{
         ContextCompactionOutcome, ContextCompactionStart, ContextEvent, ContextSnapshot,
         SessionEvent, StreamEvent, ToolEvent, ToolResultCompaction, TurnEvent, UsageEvent,
     };
-    use cersei::tools::{ToolOutputProfile, ToolPresentation};
-    use cersei::types::{StopReason, Usage};
-    use cersei::{ContextCompactionStatus, ContextCompactionStrategy, ContextTokenBreakdown};
+    use cersei_agent::{ContextCompactionStatus, ContextCompactionStrategy, ContextTokenBreakdown};
+    use cersei_tools::{ToolOutputProfile, ToolPresentation};
+    use cersei_types::{StopReason, Usage};
 
     use super::super::events::EventHandler;
     use super::*;
@@ -490,7 +490,7 @@ mod tests {
 
         app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::ResultCompacted(
             ToolResultCompaction::new(
-                cersei::events::ToolResultCompactionStage::PreContextCap,
+                cersei_agent::events::ToolResultCompactionStage::PreContextCap,
                 "Read",
                 12_000,
                 1_200,
@@ -529,7 +529,7 @@ mod tests {
 
         app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::ResultCompacted(
             ToolResultCompaction::new(
-                cersei::events::ToolResultCompactionStage::Budget,
+                cersei_agent::events::ToolResultCompactionStage::Budget,
                 "Read",
                 12_000,
                 1_200,
@@ -543,7 +543,7 @@ mod tests {
         assert_eq!(tool.model_compactions.len(), 1);
         assert_eq!(
             tool.model_compactions[0].stage,
-            cersei::events::ToolResultCompactionStage::Budget
+            cersei_agent::events::ToolResultCompactionStage::Budget
         );
     }
 

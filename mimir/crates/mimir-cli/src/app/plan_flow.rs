@@ -1,7 +1,7 @@
 use std::path::Path;
 
-use cersei::prelude::Message;
-use cersei::types::PlanProposal;
+use cersei_types::Message;
+use cersei_types::PlanProposal;
 
 use crate::plan::PlanStatus;
 use crate::state::{InputMode, PlanAction, PlanReadyPreview};
@@ -39,9 +39,9 @@ impl App {
         self.state.request_redraw();
         self.set_input_mode(InputMode::Chat);
         self.state.plan.mark_implementing();
-        self.start_agent_input(cersei::RunInput::accepted_plan(
+        self.start_agent_input(cersei_agent::RunInput::accepted_plan(
             plan,
-            cersei::AcceptedPlanContext::CurrentSession,
+            cersei_agent::AcceptedPlanContext::CurrentSession,
         ));
     }
 
@@ -286,7 +286,7 @@ impl App {
         }
 
         self.session
-            .set_plan_artifact(cersei::tools::PlanFileArtifact::new(
+            .set_plan_artifact(cersei_tools::PlanFileArtifact::new(
                 document.path.clone(),
                 Some(document.display_name()),
             ));

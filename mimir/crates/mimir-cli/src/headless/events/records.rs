@@ -1,4 +1,4 @@
-use cersei::{
+use cersei_agent::{
     SessionMode,
     events::{ContextEvent, PlanEvent, RunEvent, SessionEvent, StreamEvent, ToolEvent, TurnEvent},
 };
@@ -178,8 +178,8 @@ pub(in crate::headless) fn event_record(event: &SessionEvent, state: &RunState) 
             "kept_message_count": outcome.kept_message_count,
             "kept_token_estimate": outcome.kept_token_estimate,
             "status": outcome.status.as_str(),
-            "reason": outcome.reason.map(cersei::ContextCompactionReason::as_str),
-            "strategy": outcome.strategy.map(cersei::ContextCompactionStrategy::as_str),
+            "reason": outcome.reason.map(cersei_agent::ContextCompactionReason::as_str),
+            "strategy": outcome.strategy.map(cersei_agent::ContextCompactionStrategy::as_str),
             "before_breakdown": outcome.before_breakdown,
             "after_breakdown": outcome.after_breakdown,
             "summary_preview": preview(&outcome.summary),

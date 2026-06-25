@@ -1,6 +1,6 @@
 //! MCP transports: stdio subprocess communication.
 
-use crate::jsonrpc;
+use cersei_jsonrpc as jsonrpc;
 use cersei_types::*;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -12,8 +12,22 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 /// Stdio transport: communicates with an MCP server via stdin/stdout of a subprocess.
 pub struct StdioTransport {
     child: Child,
-    request_tx: mpsc::Sender<(jsonrpc::Request, Option<oneshot::Sender<serde_json::Value>>)>,
+    request_tx: mpsc::Sender<(OutboundMessage, Option<oneshot::Sender<serde_json::Value>>)>,
     next_id: AtomicU64,
+}
+
+enum OutboundMessage {
+    Request(jsonrpc::Request),
+    Notification(jsonrpc::Notification),
+}
+
+impl OutboundMessage {
+    fn id(&self) -> Option<u64> {
+        match self {
+            Self::Request(request) => request.id.as_u64(),
+            Self::Notification(_) => None,
+        }
+    }
 }
 
 impl StdioTransport {
@@ -88,7 +102,7 @@ impl StdioTransport {
 
         // Request sender channel
         let (request_tx, mut request_rx) =
-            mpsc::channel::<(jsonrpc::Request, Option<oneshot::Sender<serde_json::Value>>)>(64);
+            mpsc::channel::<(OutboundMessage, Option<oneshot::Sender<serde_json::Value>>)>(64);
 
         let pending_for_writer = Arc::clone(&pending);
 
@@ -97,12 +111,19 @@ impl StdioTransport {
             let mut stdin = stdin;
             while let Some((req, resp_tx)) = request_rx.recv().await {
                 // Register pending response handler
-                if let (Some(tx), Some(id)) = (resp_tx, req.id.as_u64()) {
+                if let (Some(tx), Some(id)) = (resp_tx, req.id()) {
                     pending_for_writer.lock().await.insert(id, tx);
                 }
 
-                // Write request as JSON line
-                let mut json = serde_json::to_string(&req).unwrap_or_default();
+                // Write request as JSON line.
+                let mut json = match &req {
+                    OutboundMessage::Request(request) => {
+                        serde_json::to_string(request).unwrap_or_default()
+                    }
+                    OutboundMessage::Notification(notification) => {
+                        serde_json::to_string(notification).unwrap_or_default()
+                    }
+                };
                 json.push('\n');
                 if stdin.write_all(json.as_bytes()).await.is_err() {
                     break;
@@ -132,7 +153,7 @@ impl StdioTransport {
         let (resp_tx, resp_rx) = oneshot::channel();
 
         self.request_tx
-            .send((req, Some(resp_tx)))
+            .send((OutboundMessage::Request(req), Some(resp_tx)))
             .await
             .map_err(|_| CerseiError::Mcp("Transport channel closed".into()))?;
 
@@ -155,10 +176,10 @@ impl StdioTransport {
 
     /// Send a JSON-RPC notification (no response expected).
     pub async fn notify(&mut self, method: &str, params: Option<serde_json::Value>) -> Result<()> {
-        let req = jsonrpc::Request::notification(method, params);
+        let req = jsonrpc::Notification::new(method, params);
 
         self.request_tx
-            .send((req, None))
+            .send((OutboundMessage::Notification(req), None))
             .await
             .map_err(|_| CerseiError::Mcp("Transport channel closed".into()))?;
 

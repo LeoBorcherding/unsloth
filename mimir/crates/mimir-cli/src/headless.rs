@@ -5,7 +5,7 @@ use std::{
     sync::Arc,
 };
 
-use cersei::{
+use cersei_agent::{
     RunInput, SessionMode,
     events::{SessionEvent, StreamEvent},
     turn_mode::{BuildSubmode, TurnMode},
@@ -114,7 +114,7 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
         args.mode,
         Some(trace_recorder.clone()),
         None,
-        cersei::memory::SessionLeafTarget::Default,
+        cersei_memory::SessionLeafTarget::Default,
         &auth_keys,
     )
     .await?;
@@ -376,14 +376,14 @@ pub(crate) fn dump_contract(args: &ContractDumpArgs) -> Result<()> {
         .filter(|tool| contract_dump_tool_visible(turn_mode, tool.as_ref()))
         .map(|tool| tool.contract())
         .collect::<Vec<_>>();
-    let contract = cersei::contract::render_agent_contract(
-        &cersei::contract::AgentContractOptions {
+    let contract = cersei_agent::contract::render_agent_contract(
+        &cersei_agent::contract::AgentContractOptions {
             mode: args.mode,
             turn_mode: Some(turn_mode),
             provider: Some(args.provider.clone()),
             working_directory: Some(session_config.cwd.display().to_string()),
             memory_content: Some(
-                cersei::memory::MemoryStack::new(&session_config.cwd).build_context(),
+                cersei_memory::MemoryStack::new(&session_config.cwd).build_context(),
             ),
             available_skills: skills,
             has_auto_compact: true,
@@ -429,7 +429,7 @@ fn contract_dump_turn_mode(args: &ContractDumpArgs) -> TurnMode {
 }
 
 fn print_contract_json(
-    contract: &cersei::contract::AgentContract,
+    contract: &cersei_agent::contract::AgentContract,
     stats: Option<&ContractDumpStats>,
 ) -> Result<()> {
     let mut value = serde_json::to_value(contract)?;
@@ -490,7 +490,7 @@ struct ContractDumpToolStats {
 
 fn contract_dump_stats(
     provider: &str,
-    contract: &cersei::contract::AgentContract,
+    contract: &cersei_agent::contract::AgentContract,
 ) -> Result<ContractDumpStats> {
     let provider_tool_json =
         serde_json::to_string(&provider_tools_json(provider, &contract.tools))?;
@@ -514,7 +514,7 @@ fn contract_dump_stats(
     })
 }
 
-fn tool_stats(tool: &cersei::types::ToolDefinition) -> Result<ContractDumpToolStats> {
+fn tool_stats(tool: &cersei_types::ToolDefinition) -> Result<ContractDumpToolStats> {
     let schema_json = serde_json::to_string(&tool.input_schema)?;
     Ok(ContractDumpToolStats {
         name: tool.name.clone(),
@@ -525,7 +525,7 @@ fn tool_stats(tool: &cersei::types::ToolDefinition) -> Result<ContractDumpToolSt
     })
 }
 
-fn provider_tools_json(provider: &str, tools: &[cersei::types::ToolDefinition]) -> Value {
+fn provider_tools_json(provider: &str, tools: &[cersei_types::ToolDefinition]) -> Value {
     if tools.is_empty() {
         return Value::Array(Vec::new());
     }
@@ -580,14 +580,14 @@ fn estimate_tokens(text: &str) -> u64 {
     u64::try_from(text.len() / 4).unwrap_or(u64::MAX)
 }
 
-fn contract_dump_tool_visible(turn_mode: TurnMode, tool: &dyn cersei::tools::Tool) -> bool {
-    cersei::turn_mode::tool_policy::model_visible_tool(turn_mode, tool, false)
+fn contract_dump_tool_visible(turn_mode: TurnMode, tool: &dyn cersei_tools::Tool) -> bool {
+    cersei_agent::turn_mode::tool_policy::model_visible_tool(turn_mode, tool, false)
 }
 
 fn contract_dump_tools(
     session: &crate::session::SessionConfig,
     interactive: bool,
-) -> Vec<Box<dyn cersei::tools::Tool>> {
+) -> Vec<Box<dyn cersei_tools::Tool>> {
     crate::agent::tools::mimir_toolset(session, interactive).tools
 }
 
@@ -886,12 +886,12 @@ mod tests {
         assert!(
             interactive
                 .iter()
-                .any(|tool| tool.name() == cersei::tools::tool_names::ASK_USER)
+                .any(|tool| tool.name() == cersei_tools::tool_names::ASK_USER)
         );
         assert!(
             !headless
                 .iter()
-                .any(|tool| tool.name() == cersei::tools::tool_names::ASK_USER)
+                .any(|tool| tool.name() == cersei_tools::tool_names::ASK_USER)
         );
     }
 
@@ -916,7 +916,7 @@ mod tests {
             .collect::<Vec<_>>();
 
         assert_eq!(
-            visible_names.contains(&cersei::tools::tool_names::POWERSHELL.to_string()),
+            visible_names.contains(&cersei_tools::tool_names::POWERSHELL.to_string()),
             cfg!(windows)
         );
     }
@@ -949,8 +949,8 @@ mod tests {
                 .filter(|tool| contract_dump_tool_visible(turn_mode, tool.as_ref()))
                 .map(|tool| tool.contract())
                 .collect::<Vec<_>>();
-            let contract = cersei::contract::render_agent_contract(
-                &cersei::contract::AgentContractOptions {
+            let contract = cersei_agent::contract::render_agent_contract(
+                &cersei_agent::contract::AgentContractOptions {
                     mode: SessionMode::Build,
                     turn_mode: Some(turn_mode),
                     provider: Some(args.provider.clone()),
@@ -969,7 +969,7 @@ mod tests {
                 contract
                     .tools
                     .iter()
-                    .any(|tool| tool.name == cersei::turn_mode::ESCALATE_TO_CODE_TOOL),
+                    .any(|tool| tool.name == cersei_agent::turn_mode::ESCALATE_TO_CODE_TOOL),
                 submode.can_escalate_to_code()
             );
         }
@@ -977,9 +977,9 @@ mod tests {
 
     #[test]
     fn contract_dump_stats_reports_prompt_provider_and_tool_sizes() {
-        let contract = cersei::contract::AgentContract {
+        let contract = cersei_agent::contract::AgentContract {
             system_prompt: "system prompt text".to_string(),
-            tools: vec![cersei::types::ToolDefinition {
+            tools: vec![cersei_types::ToolDefinition {
                 name: "open".to_string(),
                 description: "Open a file".to_string(),
                 input_schema: serde_json::json!({

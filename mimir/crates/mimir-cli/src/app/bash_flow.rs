@@ -1,4 +1,5 @@
-use cersei::prelude::Message;
+use cersei_types::Message;
+use cersei_types::text::truncate_end_with_marker;
 use serde_json::json;
 
 use super::App;
@@ -28,7 +29,7 @@ impl App {
         let result = self
             .session
             .execute_tool_once(
-                cersei::tools::tool_names::BASH,
+                cersei_tools::tool_names::BASH,
                 json!({
                     "command": command,
                 }),
@@ -67,18 +68,9 @@ impl App {
 fn bash_context_message(command: &str, output: &str, is_error: bool) -> String {
     const MAX_OUTPUT_CHARS: usize = 8_000;
     let status = if is_error { "failed" } else { "succeeded" };
-    let output = truncate_chars(output.trim_end(), MAX_OUTPUT_CHARS);
+    let output =
+        truncate_end_with_marker(output.trim_end(), MAX_OUTPUT_CHARS, "\n[output truncated]");
     format!(
         "<user_bash_command status=\"{status}\">\n$ {command}\n\n{output}\n</user_bash_command>"
     )
-}
-
-fn truncate_chars(value: &str, max_chars: usize) -> String {
-    if value.chars().count() <= max_chars {
-        return value.to_string();
-    }
-
-    let mut truncated = value.chars().take(max_chars).collect::<String>();
-    truncated.push_str("\n[output truncated]");
-    truncated
 }

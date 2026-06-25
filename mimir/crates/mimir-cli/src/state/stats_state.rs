@@ -1,4 +1,4 @@
-use cersei::events::{ContextCompactionOutcome, ContextSnapshot};
+use cersei_agent::events::{ContextCompactionOutcome, ContextSnapshot};
 
 #[derive(Debug, Clone)]
 pub struct StatsState {

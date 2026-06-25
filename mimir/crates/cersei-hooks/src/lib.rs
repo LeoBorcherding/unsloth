@@ -1,7 +1,8 @@
-//! cersei-hooks: Hook/middleware system for the Mimir runtime.
+//! Mimir runtime hooks.
 //!
-//! Hooks intercept events in the agent lifecycle (pre/post tool use, model turns, etc.)
-//! and can block or modify operations.
+//! Hooks are limited to tool execution points so config-backed shell hooks can
+//! observe, block, or rewrite concrete commands without becoming a generic
+//! agent middleware system.
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -32,17 +33,6 @@ pub enum HookEvent {
     PreToolUse,
     PostToolUse,
     PostToolBatch,
-    PreModelTurn,
-    PostModelTurn,
-    PreCompact,
-    PostCompact,
-    Stop,
-    Error,
-    /// Fires every N turns (agent-configured cadence, default 10). Used by
-    /// the skills-nudge hook to trigger background skill review/creation
-    /// without blocking the agent loop. `HookContext::turn` carries the
-    /// current turn counter.
-    TurnsElapsed,
 }
 
 /// One completed tool result included in a batch hook.
@@ -88,9 +78,9 @@ pub enum HookAction {
     ModifyInput(Value),
 }
 
-// ─── Shell hook (compat with cc-core HookEntry) ──────────────────────────────
+// ─── Shell hook ─────────────────────────────────────────────────────────────
 
-/// A hook that runs a shell command from settings.json configuration.
+/// A hook that runs a shell command from Mimir configuration.
 pub struct ShellHook {
     pub command: String,
     pub hook_events: Vec<HookEvent>,

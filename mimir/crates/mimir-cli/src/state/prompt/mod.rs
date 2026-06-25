@@ -6,7 +6,7 @@ use std::{
     path::PathBuf,
 };
 
-use cersei::{RunReference, RunReferenceKind, RunSkill};
+use cersei_agent::{RunReference, RunReferenceKind, RunSkill};
 
 use super::text_editor::{TextEdit, TextEditor, normalize_paste_newlines};
 use references::{
@@ -46,8 +46,8 @@ impl SubmittedPrompt {
         &self.text
     }
 
-    pub(crate) fn into_agent_input(self) -> cersei::RunInput {
-        cersei::RunInput::new(self.text)
+    pub(crate) fn into_agent_input(self) -> cersei_agent::RunInput {
+        cersei_agent::RunInput::new(self.text)
             .with_references(self.references)
             .with_skills(self.skills)
     }
@@ -203,7 +203,7 @@ impl PromptComposer {
     pub fn insert_skill_mention(
         &mut self,
         token: &ReferenceToken,
-        skill: &cersei::tools::skills::SkillMeta,
+        skill: &cersei_tools::skills::SkillMeta,
     ) {
         self.leave_history_browse();
         let visible_text = format!("@{}", skill.name);

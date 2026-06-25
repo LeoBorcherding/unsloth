@@ -1,10 +1,12 @@
 use std::fmt;
 use std::sync::Arc;
 
-use cersei::events::{RunEvent, SessionEvent};
-use cersei::prelude::Message;
-use cersei::tools::PlanFileArtifact;
-use cersei::{Agent, AgentStream, RunInput, SessionMode, ToolCallRecord, TreeNavigationRequest};
+use cersei_agent::events::{RunEvent, SessionEvent};
+use cersei_agent::{
+    Agent, AgentStream, RunInput, SessionMode, ToolCallRecord, TreeNavigationRequest,
+};
+use cersei_tools::PlanFileArtifact;
+use cersei_types::Message;
 use color_eyre::eyre::{Result, eyre};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,14 +64,14 @@ impl MimirSession {
         self.agent.as_ref().map(|agent| agent.mode())
     }
 
-    pub fn status_items(&self) -> Vec<cersei::tools::status_update::StatusItem> {
+    pub fn status_items(&self) -> Vec<cersei_tools::status_update::StatusItem> {
         self.agent
             .as_ref()
             .map(|agent| agent.status_items())
             .unwrap_or_default()
     }
 
-    pub async fn active_leaf_target(&self) -> Result<cersei::memory::SessionLeafTarget> {
+    pub async fn active_leaf_target(&self) -> Result<cersei_memory::SessionLeafTarget> {
         let agent = self
             .agent
             .as_ref()

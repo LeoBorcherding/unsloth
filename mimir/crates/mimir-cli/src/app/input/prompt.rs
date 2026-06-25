@@ -179,7 +179,7 @@ impl App {
                 self.state
                     .prompt
                     .insert_reference(&token, selected.path, selected_kind, &suffix);
-                if matches!(selected_kind, cersei::RunReferenceKind::Directory) {
+                if matches!(selected_kind, cersei_agent::RunReferenceKind::Directory) {
                     self.refresh_mention_picker();
                 } else {
                     self.state.mentions.close();

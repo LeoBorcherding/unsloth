@@ -1,4 +1,4 @@
-use cersei::memory::{JsonlMemory, SessionTranscript};
+use cersei_memory::{JsonlMemory, SessionTranscript};
 
 use super::SessionConfig;
 

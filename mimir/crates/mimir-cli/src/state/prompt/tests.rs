@@ -1,7 +1,7 @@
 use std::path::Path;
 
-use cersei::LineRange;
-use cersei::tools::skills::SkillMeta;
+use cersei_agent::LineRange;
+use cersei_tools::skills::SkillMeta;
 
 use super::*;
 

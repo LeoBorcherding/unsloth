@@ -1,4 +1,3 @@
-use cersei_hooks::{HookAction, HookContext, HookEvent};
 use cersei_memory::{ProjectedSessionEntry, SessionCompaction, SessionCompactionDetails};
 use cersei_types::{
     CerseiError, ContextCompactionReason, ContextCompactionStatus, ContextCompactionStrategy,
@@ -135,11 +134,6 @@ async fn compact_for_pressure(
         .await;
         return Ok(None);
     }
-    if !run_compact_hook(agent, HookEvent::PreCompact, turn).await {
-        tracing::warn!("PreCompact hook blocked context compaction");
-        return Ok(None);
-    }
-
     emit_compaction_started(agent, event_tx, turn, &pressure).await;
     let applied = compact_conversation_for_pressure(agent, &pressure, custom_instructions).await?;
     if !applied.applied {
@@ -156,7 +150,6 @@ async fn compact_for_pressure(
             compaction_failure_summary(reason),
         )
         .await;
-        let _ = run_compact_hook(agent, HookEvent::PostCompact, turn).await;
         return Ok(None);
     }
 
@@ -248,7 +241,6 @@ pub(super) async fn complete_preflight_compaction(
         SessionEvent::Context(ContextEvent::CompactionCompleted(outcome)),
     )
     .await;
-    let _ = run_compact_hook(agent, HookEvent::PostCompact, turn).await;
     Ok(succeeded)
 }
 
@@ -678,29 +670,6 @@ async fn append_persisted_compaction(
     };
     memory.append_compaction(session_id, compaction).await?;
     Ok(())
-}
-
-async fn run_compact_hook(agent: &Agent, event: HookEvent, turn: u32) -> bool {
-    let hook_ctx = HookContext {
-        event,
-        tool_name: None,
-        tool_input: None,
-        tool_result: None,
-        tool_is_error: None,
-        tool_batch: Vec::new(),
-        turn,
-        cumulative_cost_usd: agent
-            .conversation
-            .cumulative_usage
-            .lock()
-            .cost_usd
-            .unwrap_or(0.0),
-        message_count: agent.conversation.messages.lock().len(),
-    };
-    !matches!(
-        cersei_hooks::run_hooks(&agent.integrations.hooks, &hook_ctx).await,
-        HookAction::Block(_)
-    )
 }
 
 fn compaction_failure_summary(reason: ContextCompactionReason) -> &'static str {

@@ -48,8 +48,6 @@ pub enum ContractNudge {
     RepeatedToolErrors,
     MaxTokenContinuation,
     PreCompactionStatusRefresh,
-    BenchmarkVerification,
-    CompletionVerification,
     InvestigationProgressBuild,
     InvestigationProgressPlan,
     PlanIntent(String),
@@ -68,8 +66,6 @@ impl ContractNudge {
             Self::RepeatedToolErrors => "repeated_tool_errors",
             Self::MaxTokenContinuation => "max_token_continuation",
             Self::PreCompactionStatusRefresh => "pre_compaction_status_refresh",
-            Self::BenchmarkVerification => "benchmark_verification",
-            Self::CompletionVerification => "completion_verification",
             Self::InvestigationProgressBuild => "investigation_progress_build",
             Self::InvestigationProgressPlan => "investigation_progress_plan",
             Self::PlanIntent(_) => "plan_intent",
@@ -98,14 +94,6 @@ impl ContractNudge {
             Self::MaxTokenContinuation => "Continue from exactly where you stopped.".to_string(),
             Self::PreCompactionStatusRefresh => {
                 "Before context compaction, record any important current state with update_status or concise text."
-                    .to_string()
-            }
-            Self::BenchmarkVerification => {
-                "The task instruction mentions a verification command. Run that exact command now and use the result."
-                    .to_string()
-            }
-            Self::CompletionVerification => {
-                "Before finishing, verify the solution when feasible and re-check the user request."
                     .to_string()
             }
             Self::InvestigationProgressBuild => {

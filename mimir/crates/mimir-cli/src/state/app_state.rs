@@ -1,8 +1,8 @@
 use std::time::Duration;
 
-use cersei::events::{ContextCompactionOutcome, ToolResultCompaction};
-use cersei::memory::{SessionLeafTarget, SessionTranscript};
-use cersei::prelude::Message;
+use cersei_agent::events::{ContextCompactionOutcome, ToolResultCompaction};
+use cersei_memory::{SessionLeafTarget, SessionTranscript};
+use cersei_types::Message;
 
 use crate::file_reference::MentionPicker;
 
@@ -49,7 +49,7 @@ impl AppState {
         state
     }
 
-    pub fn set_status_items(&mut self, status: Vec<cersei::tools::status_update::StatusItem>) {
+    pub fn set_status_items(&mut self, status: Vec<cersei_tools::status_update::StatusItem>) {
         self.status.set_items(status);
         self.view.dirty = true;
     }
@@ -184,7 +184,7 @@ impl AppState {
     pub fn replace_history(&mut self, messages: &[Message]) {
         self.transcript.replace_history(messages);
         self.status = StatusState::from_messages(messages);
-        let usage = cersei::persisted_usage_from_messages(messages);
+        let usage = cersei_agent::persisted_usage_from_messages(messages);
         self.stats.update_cumulative_usage(
             usage.input_tokens,
             usage.output_tokens,
@@ -202,7 +202,7 @@ impl AppState {
     pub fn replace_history_transcript(
         &mut self,
         transcript: &SessionTranscript,
-    ) -> cersei::prelude::Result<Vec<Message>> {
+    ) -> cersei_types::Result<Vec<Message>> {
         self.replace_history_transcript_target(transcript, &SessionLeafTarget::Default)
     }
 
@@ -210,7 +210,7 @@ impl AppState {
         &mut self,
         transcript: &SessionTranscript,
         leaf_id: &str,
-    ) -> cersei::prelude::Result<Vec<Message>> {
+    ) -> cersei_types::Result<Vec<Message>> {
         self.replace_history_transcript_target(
             transcript,
             &SessionLeafTarget::Entry(leaf_id.to_string()),
@@ -221,12 +221,12 @@ impl AppState {
         &mut self,
         transcript: &SessionTranscript,
         target: &SessionLeafTarget,
-    ) -> cersei::prelude::Result<Vec<Message>> {
+    ) -> cersei_types::Result<Vec<Message>> {
         let messages = transcript.active_model_messages(target)?;
         self.transcript
             .replace_history_transcript_target(transcript, target)?;
         self.status = StatusState::from_messages(&messages);
-        let usage = cersei::persisted_usage_from_messages(&messages);
+        let usage = cersei_agent::persisted_usage_from_messages(&messages);
         self.stats.update_cumulative_usage(
             usage.input_tokens,
             usage.output_tokens,

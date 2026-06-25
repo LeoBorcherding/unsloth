@@ -20,7 +20,6 @@ use super::{
     },
     guidance::GuidanceQueue,
     history,
-    model_hooks::{run_post_model_hooks, run_pre_model_hooks, run_turns_elapsed_hooks},
     output::build_output,
     reference_context, request,
     request_budget::{self, ToolBudgetEvents},
@@ -240,7 +239,6 @@ async fn prepare_next_turn(
     }
 
     emit_turn_start(agent, event_tx, turn).await;
-    run_pre_model_hooks(agent, turn).await?;
     Ok(Some(turn))
 }
 
@@ -395,8 +393,6 @@ async fn record_completed_model_turn(
 ) -> Result<Usage> {
     let model = agent.model.model.as_deref().unwrap_or("claude-sonnet-4-6");
     let cumulative = record_model_response(agent, event_tx, model, response).await;
-    run_post_model_hooks(agent, turn, &cumulative).await?;
-    run_turns_elapsed_hooks(agent, turn, &cumulative).await;
     emit_turn_complete(
         agent,
         event_tx,
@@ -425,7 +421,6 @@ async fn handle_stop_reason(
                 .handle_end_turn(EndTurnContext {
                     agent,
                     tool_calls: &state.tool_calls,
-                    turn,
                     event_tx,
                     guidance: &mut state.guidance,
                 })

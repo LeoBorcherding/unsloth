@@ -2,7 +2,6 @@
 //! realtime event streaming, and broadcast channels.
 
 pub mod auto_dream;
-mod benchmark;
 mod builder;
 pub mod compact;
 pub mod context_analyzer;
@@ -21,6 +20,7 @@ pub mod session_memory;
 pub mod turn_mode;
 
 // Re-export runner utilities
+pub use effort::EffortLevel;
 pub use output::{AgentOutput, SessionMode, ToolCallRecord};
 pub use run_input::{
     AcceptedPlanContext, LineRange, ParseLineRangeError, PlanRunIntent, RunInput, RunReference,
@@ -105,9 +105,6 @@ struct RuntimeSettings {
     auto_compact: bool,
     compact_threshold: f64,
     tool_result_budget: usize,
-    /// Cadence in turns for `HookEvent::TurnsElapsed`.
-    turns_elapsed_cadence: u32,
-    benchmark_mode: bool,
     cancel_token: tokio_util::sync::CancellationToken,
     active_run_cancel: Arc<parking_lot::Mutex<Option<tokio_util::sync::CancellationToken>>>,
     turn_classifier: Option<turn_mode::TurnClassifierRuntime>,

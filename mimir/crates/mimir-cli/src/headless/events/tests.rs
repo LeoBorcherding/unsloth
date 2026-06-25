@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use cersei::{
+use cersei_agent::{
     AgentOutput, ContextCompactionReason, ContextCompactionStatus, ContextCompactionStrategy,
     ContextTokenBreakdown, SessionMode,
     events::{
@@ -8,10 +8,10 @@ use cersei::{
         PlanModeNudgeKind, RunEvent, SessionEvent, ToolEvent, ToolResultCompaction,
         ToolResultCompactionStage, TurnEvent, UsageEvent,
     },
-    provider::registry::{ApiFormat, AuthRequirement, AuthStore, ProviderSpec},
-    tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation},
-    types::{Message, StopReason, Usage},
 };
+use cersei_provider::registry::{ApiFormat, AuthRequirement, AuthStore, ProviderSpec};
+use cersei_tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
+use cersei_types::{Message, StopReason, Usage};
 use serde_json::{Value, json};
 
 use crate::{llm::connection::Connection, plan::PlanStore, session::SessionConfig};
@@ -228,8 +228,10 @@ fn event_records_include_mode_classification_and_escalation() {
     let state = RunState::new();
     let classified = event_record(
         &SessionEvent::Turn(TurnEvent::ModeClassified {
-            mode: cersei::turn_mode::TurnMode::Build(cersei::turn_mode::BuildSubmode::RunVerify),
-            source: cersei::turn_mode::ClassificationSource::Classifier,
+            mode: cersei_agent::turn_mode::TurnMode::Build(
+                cersei_agent::turn_mode::BuildSubmode::RunVerify,
+            ),
+            source: cersei_agent::turn_mode::ClassificationSource::Classifier,
             provider: Some("openrouter".to_string()),
             model: Some("openai/gpt-4.1-mini".to_string()),
             fallback_reason: None,
@@ -238,8 +240,8 @@ fn event_records_include_mode_classification_and_escalation() {
     );
     let escalated = event_record(
         &SessionEvent::Turn(TurnEvent::ModeEscalated {
-            from: cersei::turn_mode::BuildSubmode::RunVerify,
-            to: cersei::turn_mode::BuildSubmode::Code,
+            from: cersei_agent::turn_mode::BuildSubmode::RunVerify,
+            to: cersei_agent::turn_mode::BuildSubmode::Code,
             reason: "source edits are required".to_string(),
         }),
         &state,

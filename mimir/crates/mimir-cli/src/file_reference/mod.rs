@@ -14,8 +14,8 @@ use color_eyre::eyre::{Result, eyre};
 use crossbeam_channel::{Receiver, unbounded};
 use nucleo::{Config, Nucleo};
 
-use cersei::RunReferenceKind;
-use cersei::tools::skills::SkillMeta;
+use cersei_agent::RunReferenceKind;
+use cersei_tools::skills::SkillMeta;
 
 use crate::state::ReferenceToken;
 

@@ -22,7 +22,7 @@ impl App {
         self.start_agent_input(input);
     }
 
-    pub(super) fn start_agent_input(&mut self, input: cersei::RunInput) {
+    pub(super) fn start_agent_input(&mut self, input: cersei_agent::RunInput) {
         let prompt = input.visible_text().to_string();
         self.state.push_user(&prompt);
         if !self.session.has_agent() {
@@ -133,7 +133,7 @@ impl App {
         Some(context)
     }
 
-    fn agent_input_for_current_mode(&self, prompt: SubmittedPrompt) -> cersei::RunInput {
+    fn agent_input_for_current_mode(&self, prompt: SubmittedPrompt) -> cersei_agent::RunInput {
         let input = prompt.into_agent_input();
         let Some(plan) = self.state.plan.document() else {
             return input;
@@ -142,7 +142,7 @@ impl App {
             return input;
         }
 
-        input.with_plan_intent(cersei::PlanRunIntent::refinement_artifact(
+        input.with_plan_intent(cersei_agent::PlanRunIntent::refinement_artifact(
             plan.markdown.as_str(),
             plan.path.clone(),
             Some(plan.display_name()),
@@ -229,11 +229,11 @@ impl App {
         self.session.set_mode(self.session_mode());
     }
 
-    fn session_mode(&self) -> cersei::SessionMode {
+    fn session_mode(&self) -> cersei_agent::SessionMode {
         if self.state.is_plan_mode() {
-            cersei::SessionMode::Plan
+            cersei_agent::SessionMode::Plan
         } else {
-            cersei::SessionMode::Build
+            cersei_agent::SessionMode::Build
         }
     }
 }

@@ -10,6 +10,7 @@ default-members = [
     "crates/cersei-agent",
     "crates/cersei-memory",
     "crates/cersei-hooks",
+    "crates/cersei-jsonrpc",
     "crates/cersei-mcp",
     "crates/cersei-lsp",
     "crates/cersei-embeddings",
@@ -24,6 +25,7 @@ members = [
     "crates/cersei-agent",
     "crates/cersei-memory",
     "crates/cersei-hooks",
+    "crates/cersei-jsonrpc",
     "crates/cersei-mcp",
     "crates/cersei-lsp",
     "crates/cersei-embeddings",
@@ -109,6 +111,7 @@ cersei-tools-derive = { path = "crates/cersei-tools-derive", version = "0.1.9" }
 cersei-agent = { path = "crates/cersei-agent", version = "0.1.9" }
 cersei-memory = { path = "crates/cersei-memory", version = "0.1.9" }
 cersei-hooks = { path = "crates/cersei-hooks", version = "0.1.9" }
+cersei-jsonrpc = { path = "crates/cersei-jsonrpc", version = "0.1.9" }
 cersei-mcp = { path = "crates/cersei-mcp", version = "0.1.9" }
 cersei-lsp = { path = "crates/cersei-lsp", version = "0.1.9" }
 cersei-embeddings = { path = "crates/cersei-embeddings", version = "0.1.9" }

@@ -8,6 +8,7 @@ description = "MCP (Model Context Protocol) client for the Mimir runtime"
 
 [dependencies]
 cersei-types = { workspace = true }
+cersei-jsonrpc = { workspace = true }
 async-trait = { workspace = true }
 tokio = { workspace = true }
 serde = { workspace = true }

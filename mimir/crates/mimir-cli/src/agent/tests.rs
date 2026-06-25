@@ -1,11 +1,11 @@
-use cersei::provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
-use cersei::tools::permissions::{
+use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
+use cersei_tools::permissions::{
     PathAccess, PermissionDecision, PermissionRequest, PermissionTarget,
 };
-use cersei::tools::{PermissionLevel, ToolCategory, ToolUseScope};
+use cersei_tools::{PermissionLevel, ToolCategory, ToolUseScope};
 use std::collections::HashMap;
 
-use cersei::provider::registry::{ApiFormat, AuthRequirement, ModelSpec, ProviderSpec};
+use cersei_provider::registry::{ApiFormat, AuthRequirement, ModelSpec, ProviderSpec};
 
 use crate::llm::connection::connection_for_saved_model;
 use crate::observability::AgentTraceRecorder;
@@ -56,11 +56,11 @@ fn custom_provider(
     }
 }
 
-fn mimir_tools(session: &SessionConfig) -> Vec<Box<dyn cersei::tools::Tool>> {
+fn mimir_tools(session: &SessionConfig) -> Vec<Box<dyn cersei_tools::Tool>> {
     mimir_toolset(session, true).tools
 }
 
-#[cersei::prelude::async_trait]
+#[async_trait::async_trait]
 impl Provider for TestProvider {
     #[expect(
         clippy::unnecessary_literal_bound,
@@ -81,7 +81,7 @@ impl Provider for TestProvider {
     async fn complete(
         &self,
         _request: CompletionRequest,
-    ) -> cersei::types::Result<CompletionStream> {
+    ) -> cersei_types::Result<CompletionStream> {
         let (_tx, rx) = tokio::sync::mpsc::channel(1);
         Ok(CompletionStream::new(rx))
     }
@@ -153,7 +153,7 @@ fn thinking_effort_sets_budget_only_when_supported() {
 
     assert_eq!(
         thinking_budget_for_capabilities(ThinkingEffort::High, supported),
-        Some(cersei::EffortLevel::High.thinking_budget_tokens())
+        Some(cersei_agent::EffortLevel::High.thinking_budget_tokens())
     );
     assert_eq!(
         thinking_budget_for_capabilities(ThinkingEffort::High, unsupported),
@@ -192,10 +192,10 @@ async fn built_mimir_agent_traces_the_output_settings() {
     let agent = build_agent(
         &connection,
         &session,
-        cersei::SessionMode::Build,
+        cersei_agent::SessionMode::Build,
         Some(trace_recorder),
         None,
-        cersei::memory::SessionLeafTarget::Default,
+        cersei_memory::SessionLeafTarget::Default,
         &auth,
     )
     .await
@@ -221,27 +221,27 @@ fn tools_include_skill_status_submit_plan_and_intermediate_answer() {
     assert!(
         tools
             .iter()
-            .any(|tool| tool.name() == cersei::tools::tool_names::SKILL)
+            .any(|tool| tool.name() == cersei_tools::tool_names::SKILL)
     );
     assert!(
         tools
             .iter()
-            .any(|tool| tool.name() == cersei::tools::tool_names::UPDATE_STATUS)
+            .any(|tool| tool.name() == cersei_tools::tool_names::UPDATE_STATUS)
     );
     assert!(
         tools
             .iter()
-            .any(|tool| tool.name() == cersei::tools::tool_names::SUBMIT_PLAN)
+            .any(|tool| tool.name() == cersei_tools::tool_names::SUBMIT_PLAN)
     );
     assert!(
         tools
             .iter()
-            .any(|tool| { tool.name() == cersei::tools::tool_names::INTERMEDIATE_ANSWER })
+            .any(|tool| { tool.name() == cersei_tools::tool_names::INTERMEDIATE_ANSWER })
     );
     assert!(
         !tools
             .iter()
-            .any(|tool| { tool.name() == cersei::tools::tool_names::NOTEBOOK_EDIT })
+            .any(|tool| { tool.name() == cersei_tools::tool_names::NOTEBOOK_EDIT })
     );
 }
 
@@ -251,15 +251,15 @@ fn broad_code_discovery_tools_are_available_in_plan_mode() {
     let tools = mimir_tools(&session);
 
     assert!(tools.iter().any(|tool| {
-        tool.name() == cersei::tools::tool_names::GREP && tool.use_scope() == ToolUseScope::AllModes
+        tool.name() == cersei_tools::tool_names::GREP && tool.use_scope() == ToolUseScope::AllModes
     }));
     assert!(tools.iter().any(|tool| {
-        tool.name() == cersei::tools::tool_names::GLOB && tool.use_scope() == ToolUseScope::AllModes
+        tool.name() == cersei_tools::tool_names::GLOB && tool.use_scope() == ToolUseScope::AllModes
     }));
     assert!(
         tools
             .iter()
-            .any(|tool| tool.name() == cersei::tools::tool_names::CODE_SEARCH
+            .any(|tool| tool.name() == cersei_tools::tool_names::CODE_SEARCH
                 && tool.use_scope() == ToolUseScope::AllModes)
     );
 }
@@ -273,22 +273,22 @@ fn plan_mode_trace_available_tools_include_shell_tools() {
     assert!(
         toolset
             .installed_tool_names
-            .contains(&cersei::tools::tool_names::BASH.to_string())
+            .contains(&cersei_tools::tool_names::BASH.to_string())
     );
     assert_eq!(
         toolset
             .installed_tool_names
-            .contains(&cersei::tools::tool_names::POWERSHELL.to_string()),
+            .contains(&cersei_tools::tool_names::POWERSHELL.to_string()),
         cfg!(windows)
     );
 
-    let available_tools = model_visible_tool_names(cersei::SessionMode::Plan, &toolset.tools);
+    let available_tools = model_visible_tool_names(cersei_agent::SessionMode::Plan, &toolset.tools);
 
-    assert!(available_tools.contains(&cersei::tools::tool_names::OPEN.to_string()));
-    assert!(available_tools.contains(&cersei::tools::tool_names::SUBMIT_PLAN.to_string()));
-    assert!(available_tools.contains(&cersei::tools::tool_names::BASH.to_string()));
+    assert!(available_tools.contains(&cersei_tools::tool_names::OPEN.to_string()));
+    assert!(available_tools.contains(&cersei_tools::tool_names::SUBMIT_PLAN.to_string()));
+    assert!(available_tools.contains(&cersei_tools::tool_names::BASH.to_string()));
     assert_eq!(
-        available_tools.contains(&cersei::tools::tool_names::POWERSHELL.to_string()),
+        available_tools.contains(&cersei_tools::tool_names::POWERSHELL.to_string()),
         cfg!(windows)
     );
 }
@@ -299,11 +299,12 @@ fn build_mode_visible_tools_include_source_edit_tools() {
     let session = SessionConfig::with_id(tmp.path(), "session-a");
     let toolset = mimir_toolset(&session, true);
 
-    let available_tools = model_visible_tool_names(cersei::SessionMode::Build, &toolset.tools);
+    let available_tools =
+        model_visible_tool_names(cersei_agent::SessionMode::Build, &toolset.tools);
 
-    assert!(available_tools.contains(&cersei::tools::tool_names::WRITE.to_string()));
-    assert!(available_tools.contains(&cersei::tools::tool_names::EDIT_FILE.to_string()));
-    assert!(available_tools.contains(&cersei::tools::tool_names::REPLACE_SYMBOL.to_string()));
+    assert!(available_tools.contains(&cersei_tools::tool_names::WRITE.to_string()));
+    assert!(available_tools.contains(&cersei_tools::tool_names::EDIT_FILE.to_string()));
+    assert!(available_tools.contains(&cersei_tools::tool_names::REPLACE_SYMBOL.to_string()));
 }
 
 #[tokio::test]
@@ -372,7 +373,7 @@ fn plan_delegate_is_not_in_mimir_toolset() {
     let visible = tools
         .iter()
         .filter(|tool| {
-            tool.is_available() && tool.use_scope() == cersei::tools::ToolUseScope::AllModes
+            tool.is_available() && tool.use_scope() == cersei_tools::ToolUseScope::AllModes
         })
         .map(|tool| tool.name())
         .collect::<Vec<_>>();
@@ -390,12 +391,12 @@ fn ask_user_is_interactive_only_in_mimir_toolset() {
     assert!(
         interactive
             .installed_tool_names
-            .contains(&cersei::tools::tool_names::ASK_USER.to_string())
+            .contains(&cersei_tools::tool_names::ASK_USER.to_string())
     );
     assert!(
         !headless
             .installed_tool_names
-            .contains(&cersei::tools::tool_names::ASK_USER.to_string())
+            .contains(&cersei_tools::tool_names::ASK_USER.to_string())
     );
 }
 
@@ -403,10 +404,13 @@ fn ask_user_is_interactive_only_in_mimir_toolset() {
 fn mimir_visible_builtin_tools_have_explicit_contracts() {
     let tmp = tempfile::tempdir().unwrap();
     let session = SessionConfig::with_id(tmp.path(), "session-a");
-    for mode in [cersei::SessionMode::Build, cersei::SessionMode::Plan] {
+    for mode in [
+        cersei_agent::SessionMode::Build,
+        cersei_agent::SessionMode::Plan,
+    ] {
         let tools = mimir_toolset(&session, true).tools;
         for tool in tools.iter().filter(|tool| {
-            cersei::plan_mode::PlanModeContract::new().tool_visible(mode, tool.as_ref())
+            cersei_agent::plan_mode::PlanModeContract::new().tool_visible(mode, tool.as_ref())
         }) {
             let contract = tool.contract();
             assert!(
@@ -435,7 +439,7 @@ fn guideline_context_uses_mimir_context() {
     std::fs::write(tmp.path().join("AGENTS.md"), "Use focused tests.").unwrap();
     let session = SessionConfig::with_id(tmp.path(), "session-a");
 
-    let prompt = cersei::memory::MemoryStack::new(&session.cwd).build_context();
+    let prompt = cersei_memory::MemoryStack::new(&session.cwd).build_context();
 
     assert!(prompt.contains("## GUIDELINES"));
     assert!(prompt.contains("LOCAL PROJECT GUIDELINES (higher priority):"));

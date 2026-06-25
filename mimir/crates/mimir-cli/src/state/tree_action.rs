@@ -1,4 +1,4 @@
-use cersei::TreeSummaryMode;
+use cersei_agent::TreeSummaryMode;
 
 use super::{
     TreeActionTarget, TreeForkSelection, TreeNavigationSelection, next_choice_index,
@@ -92,7 +92,7 @@ impl TreeActionChooser {
 
 #[cfg(test)]
 mod tests {
-    use cersei::memory::SessionLeafTarget;
+    use cersei_memory::SessionLeafTarget;
 
     use super::*;
 

@@ -1,4 +1,4 @@
-use cersei::tools::{FileChangeProfile, ToolDisplayKind, ToolOutputProfile};
+use cersei_tools::{FileChangeProfile, ToolDisplayKind, ToolOutputProfile};
 
 use crate::state::ToolCall;
 

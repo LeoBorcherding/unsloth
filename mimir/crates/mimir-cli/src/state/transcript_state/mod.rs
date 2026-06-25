@@ -1,9 +1,9 @@
 use std::time::Duration;
 
-use cersei::events::{ContextCompactionOutcome, ToolResultCompaction};
-use cersei::memory::SessionLeafTarget;
-use cersei::prelude::Message;
-use cersei::tools::{ToolDisplayKind, tool_names::SUBMIT_PLAN};
+use cersei_agent::events::{ContextCompactionOutcome, ToolResultCompaction};
+use cersei_memory::SessionLeafTarget;
+use cersei_tools::{ToolDisplayKind, tool_names::SUBMIT_PLAN};
+use cersei_types::Message;
 
 use super::{
     BashTranscript, PlanReadyPreview, ToolCall, Turn, TurnPart, TurnRole,
@@ -425,9 +425,9 @@ impl TranscriptState {
 
     pub(crate) fn replace_history_transcript_target(
         &mut self,
-        transcript: &cersei::memory::SessionTranscript,
+        transcript: &cersei_memory::SessionTranscript,
         target: &SessionLeafTarget,
-    ) -> cersei::prelude::Result<()> {
+    ) -> cersei_types::Result<()> {
         self.turns = turns_from_transcript_target(transcript, target)?;
         self.progressing.clear();
         self.active_requests.clear();

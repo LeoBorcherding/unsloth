@@ -10,22 +10,6 @@ impl GuidanceQueue {
         Self::default()
     }
 
-    pub(super) fn push_completion_verify(&mut self) {
-        self.push(ContractNudge::CompletionVerification);
-    }
-
-    pub(super) fn push_benchmark_test(&mut self) {
-        self.push(ContractNudge::BenchmarkVerification);
-    }
-
-    pub(super) fn push_benchmark_failed(&mut self, attempt: u32, max_attempts: u32, output: &str) {
-        self.pending.push(ContractNudge::Custom(format!(
-            "Verification FAILED (attempt {attempt}/{max_attempts}).\n\n\
-             Output:\n```\n{output}\n```\n\n\
-             Try a different approach informed by this output. Do not repeat the same patch pattern."
-        )));
-    }
-
     pub(super) fn push_doom_loop(&mut self) {
         self.push(ContractNudge::RepeatedToolErrors);
     }

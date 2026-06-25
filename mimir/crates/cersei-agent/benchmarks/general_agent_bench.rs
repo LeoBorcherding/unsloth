@@ -1,11 +1,10 @@
 //! Mimir agent runtime benchmark.
 //!
-//! Five axes:
+//! Four axes:
 //!   1. Instantiation (μs) — Agent::builder().build_sync()
 //!   2. Per-agent memory (bytes) — jemalloc allocated delta over N instantiations
 //!   3. Max concurrent agents — spawn N tasks, first-tool-call latency p99, process RSS
-//!   4. Graph memory recall under load — Cersei-only
-//!   5. Semantic search under load — Cersei-only
+//!   4. Semantic search under load — Cersei-only
 //!
 //! Writes JSON output to bench/general-agents/results/cersei.json matching the
 //! shared schema read by bench/general-agents/aggregate.py.
@@ -459,105 +458,7 @@ async fn axis_3_max_concurrent(steps: &[usize]) -> Vec<ConcurrencyPoint> {
     out
 }
 
-// ─── Axis 4 — Graph memory recall under load ───────────────────────────────
-
-#[cfg(feature = "graph-bench")]
-async fn axis_4_graph_under_load() -> ScalingLatency {
-    use cersei_memory::MemoryStack;
-    use cersei_memory::memdir::MemoryType;
-
-    async fn measure(n_nodes: usize) -> LatencyStats {
-        let tmp = tempfile::tempdir().unwrap();
-        let graph_path = tmp.path().join("bench.grafeo");
-        let mm = Arc::new(
-            MemoryStack::new(tmp.path())
-                .with_graph(&graph_path)
-                .expect("open graph"),
-        );
-
-        println!("  axis-4  seeding {n_nodes} nodes...");
-        for i in 0..n_nodes {
-            let _ = mm.store_memory(
-                &format!("Memory {i}: topic_{} about rust {}", i % 20, i % 7),
-                match i % 4 {
-                    0 => MemoryType::User,
-                    1 => MemoryType::Feedback,
-                    2 => MemoryType::Project,
-                    _ => MemoryType::Reference,
-                },
-                0.8,
-            );
-        }
-
-        // 10 concurrent "agents" × 100 recalls each. Graph recall is sync
-        // (spawn_blocking) so higher concurrency just measures blocking-pool
-        // contention, not per-query latency.
-        let concurrency = 10usize;
-        let per_agent = 100usize;
-        let mut handles = Vec::with_capacity(concurrency);
-        for a in 0..concurrency {
-            let mm = Arc::clone(&mm);
-            handles.push(tokio::task::spawn_blocking(move || {
-                let mut samples = Vec::with_capacity(per_agent);
-                for q in 0..per_agent {
-                    let query = format!("topic_{} rust", (a + q) % 20);
-                    let t = Instant::now();
-                    let _ = mm.recall(&query, 5);
-                    samples.push(us(t.elapsed()));
-                }
-                samples
-            }));
-        }
-        let mut all = Vec::with_capacity(concurrency * per_agent);
-        for h in handles {
-            all.extend(h.await.unwrap());
-        }
-        let stats = summarize(all);
-        println!(
-            "  axis-4  n={n_nodes} p50={:.1}us p95={:.1}us p99={:.1}us",
-            stats.p50, stats.p95, stats.p99
-        );
-        stats
-    }
-
-    // Scale tunable via CERSEI_BENCH_GRAPH_MAX (default 10k; large for 100k).
-    let max = std::env::var("CERSEI_BENCH_GRAPH_MAX")
-        .ok()
-        .and_then(|s| s.parse::<usize>().ok())
-        .unwrap_or(10_000);
-    ScalingLatency {
-        at_10k: measure(max.min(10_000)).await,
-        at_100k: if max >= 100_000 {
-            measure(100_000).await
-        } else {
-            LatencyStats {
-                p50: 0.0,
-                p95: 0.0,
-                p99: 0.0,
-                mean: 0.0,
-                samples: 0,
-            }
-        },
-    }
-}
-
-#[cfg(not(feature = "graph-bench"))]
-async fn axis_4_graph_under_load() -> ScalingLatency {
-    println!("  axis-4  skipped (build with --features graph-bench)");
-    let empty = LatencyStats {
-        p50: 0.0,
-        p95: 0.0,
-        p99: 0.0,
-        mean: 0.0,
-        samples: 0,
-    };
-    ScalingLatency {
-        at_10k: empty,
-        at_100k: empty,
-    }
-}
-
-// ─── Axis 5 — Semantic search under load ───────────────────────────────────
+// ─── Axis 4 — Semantic search under load ───────────────────────────────────
 
 use cersei_embeddings::{EmbeddingError, EmbeddingProvider, EmbeddingStore, Metric};
 
@@ -754,16 +655,8 @@ async fn main() {
     };
 
     // Axis 4
-    let axis_4 = if enabled(&axes, 4) {
-        println!("\n[axis 4] graph memory recall under load (100 agents × 100 recalls)...");
-        Some(axis_4_graph_under_load().await)
-    } else {
-        None
-    };
-
-    // Axis 5
-    let axis_5 = if enabled(&axes, 5) {
-        println!("\n[axis 5] semantic search under load (100 agents × 100 queries)...");
+    let axis_5 = if enabled(&axes, 4) {
+        println!("\n[axis 4] semantic search under load (100 agents × 100 queries)...");
         Some(axis_5_semantic_under_load().await)
     } else {
         None
@@ -776,7 +669,7 @@ async fn main() {
         axis_1_instantiation_us: axis_1,
         axis_2_per_agent_bytes: axis_2,
         axis_3_max_concurrent: axis_3,
-        axis_4_graph_recall_us: axis_4,
+        axis_4_graph_recall_us: None,
         axis_5_semantic_search_us: axis_5,
     };
 

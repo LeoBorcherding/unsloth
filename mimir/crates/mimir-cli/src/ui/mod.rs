@@ -329,7 +329,7 @@ mod tests {
     use super::*;
     use crate::llm::connection::Connection;
     use crate::ui::layout::PROMPT_HEIGHT;
-    use cersei::provider::registry::{AuthStore, ProviderRegistry};
+    use cersei_provider::registry::{AuthStore, ProviderRegistry};
 
     fn model_connection(model: &str) -> Connection {
         let provider = ProviderRegistry::builtin()
@@ -493,9 +493,9 @@ mod tests {
     async fn render_app_places_todos_above_prompt() {
         let mut app = App::new();
         app.state
-            .set_status_items(vec![cersei::tools::status_update::StatusItem {
+            .set_status_items(vec![cersei_tools::status_update::StatusItem {
                 step: "Map repository".to_string(),
-                status: cersei::tools::status_update::StatusItemStatus::InProgress,
+                status: cersei_tools::status_update::StatusItemStatus::InProgress,
             }]);
         let mut cache = TranscriptRenderCache::default();
         let area = Rect::new(0, 0, 80, 10);
@@ -643,9 +643,9 @@ mod tests {
         let mut app = App::new();
         app.state.plan.start_session("session-a");
         app.state
-            .set_status_items(vec![cersei::tools::status_update::StatusItem {
+            .set_status_items(vec![cersei_tools::status_update::StatusItem {
                 step: "Map repository".to_string(),
-                status: cersei::tools::status_update::StatusItemStatus::InProgress,
+                status: cersei_tools::status_update::StatusItemStatus::InProgress,
             }]);
         app.state.plan.set_document(crate::plan::PlanDocument::new(
             "session-a".to_string(),

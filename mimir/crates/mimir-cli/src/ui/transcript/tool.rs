@@ -32,33 +32,9 @@ pub(super) fn tool_lines(
     let presentation = tool_presentation(tool, kind);
     let mut lines = tool_header_lines(tool, &presentation.heading, width);
 
-    if kind == cersei::tools::ToolDisplayKind::FileChange
-        && let Some(profile) = file_change_profile(tool)
-    {
-        if let Some(lead_lines) = file_change_lead_lines(profile, width) {
-            lines.extend(lead_lines);
-        }
-    } else if let Some(lead) = presentation.lead {
-        lines.extend(tool_lead_lines(&lead, width));
-    }
+    append_tool_lead(&mut lines, tool, kind, presentation.lead.as_deref(), width);
 
-    if let Some(search_output) = search_result_output_lines(tool, kind, output_mode, width) {
-        lines.extend(search_output.lines);
-        if search_output.preview_hidden {
-            lines.push(tool_truncation_line());
-        }
-        if output_mode == ToolOutputMode::Full {
-            lines.extend(
-                model_visibility_notes(tool, kind)
-                    .into_iter()
-                    .map(|note| tool_footer_line(&note)),
-            );
-        }
-        return lines;
-    }
-
-    if let Some(web_preview) = web_search_preview_lines(tool, kind, output_mode, width) {
-        lines.extend(web_preview);
+    if append_special_output(&mut lines, tool, kind, output_mode, width) {
         return lines;
     }
 
@@ -76,6 +52,61 @@ pub(super) fn tool_lines(
     } else if display.clipped {
         lines.push(tool_clipped_line());
     }
+
+    append_full_visibility_notes(&mut lines, tool, kind, output_mode);
+    lines
+}
+
+fn append_tool_lead(
+    lines: &mut Vec<Line<'static>>,
+    tool: &ToolCall,
+    kind: cersei_tools::ToolDisplayKind,
+    lead: Option<&str>,
+    width: u16,
+) {
+    if kind == cersei_tools::ToolDisplayKind::FileChange
+        && let Some(profile) = file_change_profile(tool)
+        && let Some(lead_lines) = file_change_lead_lines(profile, width)
+    {
+        lines.extend(lead_lines);
+        return;
+    }
+
+    if let Some(lead) = lead {
+        lines.extend(tool_lead_lines(lead, width));
+    }
+}
+
+fn append_special_output(
+    lines: &mut Vec<Line<'static>>,
+    tool: &ToolCall,
+    kind: cersei_tools::ToolDisplayKind,
+    output_mode: ToolOutputMode,
+    width: u16,
+) -> bool {
+    if let Some(search_output) = search_result_output_lines(tool, kind, output_mode, width) {
+        lines.extend(search_output.lines);
+        if search_output.preview_hidden {
+            lines.push(tool_truncation_line());
+        }
+        append_full_visibility_notes(lines, tool, kind, output_mode);
+        return true;
+    }
+
+    if let Some(web_preview) = web_search_preview_lines(tool, kind, output_mode, width) {
+        lines.extend(web_preview);
+        return true;
+    }
+
+    false
+}
+
+fn append_full_visibility_notes(
+    lines: &mut Vec<Line<'static>>,
+    tool: &ToolCall,
+    kind: cersei_tools::ToolDisplayKind,
+    output_mode: ToolOutputMode,
+) {
     if output_mode == ToolOutputMode::Full {
         lines.extend(
             model_visibility_notes(tool, kind)
@@ -83,24 +114,23 @@ pub(super) fn tool_lines(
                 .map(|note| tool_footer_line(&note)),
         );
     }
-    lines
 }
 
-fn preview_omits_body(tool: &ToolCall, kind: cersei::tools::ToolDisplayKind) -> bool {
-    kind == cersei::tools::ToolDisplayKind::FileOpen
-        || kind == cersei::tools::ToolDisplayKind::Web
-            && tool.name == cersei::tools::tool_names::WEB_FETCH
+fn preview_omits_body(tool: &ToolCall, kind: cersei_tools::ToolDisplayKind) -> bool {
+    kind == cersei_tools::ToolDisplayKind::FileOpen
+        || kind == cersei_tools::ToolDisplayKind::Web
+            && tool.name == cersei_tools::tool_names::WEB_FETCH
 }
 
 fn web_search_preview_lines(
     tool: &ToolCall,
-    kind: cersei::tools::ToolDisplayKind,
+    kind: cersei_tools::ToolDisplayKind,
     output_mode: ToolOutputMode,
     width: u16,
 ) -> Option<Vec<Line<'static>>> {
     if output_mode != ToolOutputMode::Preview
-        || kind != cersei::tools::ToolDisplayKind::Web
-        || tool.name == cersei::tools::tool_names::WEB_FETCH
+        || kind != cersei_tools::ToolDisplayKind::Web
+        || tool.name == cersei_tools::tool_names::WEB_FETCH
         || tool.input.query.is_none()
         || tool.status != ToolStatus::Done
     {

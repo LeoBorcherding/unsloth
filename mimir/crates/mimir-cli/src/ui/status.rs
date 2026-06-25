@@ -291,7 +291,7 @@ fn spans_width(spans: &[Span<'_>]) -> usize {
 mod tests {
     use super::*;
     use crate::llm::connection::Connection;
-    use cersei::provider::registry::{AuthStore, ProviderRegistry};
+    use cersei_provider::registry::{AuthStore, ProviderRegistry};
 
     fn line_text(line: &Line<'_>) -> String {
         line.spans
