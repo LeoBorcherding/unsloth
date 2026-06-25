@@ -269,6 +269,12 @@ fn compaction_status_and_reason(
             Some(ContextCompactionReason::NoReduction),
         );
     }
+    if pending.kept_token_estimate >= pending.target_tokens_after {
+        return (
+            ContextCompactionStatus::Ineffective,
+            Some(ContextCompactionReason::RecentSuffixOverTarget),
+        );
+    }
     (
         ContextCompactionStatus::Ineffective,
         Some(ContextCompactionReason::StillOverTarget),
@@ -676,6 +682,9 @@ fn compaction_failure_summary(reason: ContextCompactionReason) -> &'static str {
     match reason {
         ContextCompactionReason::SummaryFailed => {
             "Summary compaction failed; conversation history was left unchanged."
+        }
+        ContextCompactionReason::RecentSuffixOverTarget => {
+            "Recent conversation context already exceeds the compaction target."
         }
         ContextCompactionReason::NoCompactableHistory
         | ContextCompactionReason::StaticOverheadExceedsContextWindow

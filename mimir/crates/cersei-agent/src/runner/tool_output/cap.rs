@@ -336,6 +336,47 @@ mod tests {
     }
 
     #[test]
+    fn cap_tool_result_runs_aggressive_compression_before_pre_context_cap() {
+        let agent = agent_for_output_tests();
+        let content = (1..=260)
+            .map(|line| {
+                format!(
+                    "fn demo_{line}() {{\n    let hidden_value_{line} = {line};\n    println!(\"{{}}\", hidden_value_{line});\n}}"
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let result = cersei_tools::ToolResult::success(content).with_output_profile(
+            ToolOutputProfile::FileRead {
+                path: "src/lib.rs".to_string(),
+                anchors: None,
+                start_line: Some(1),
+                end_line: Some(1_040),
+                total_lines: Some(1_040),
+                lines_returned: Some(1_040),
+                requested_offset: Some(0),
+                requested_limit: Some(1_040),
+            },
+        );
+
+        let capped = cap_tool_result(
+            &agent,
+            "tool-1",
+            cersei_tools::tool_names::OPEN,
+            &serde_json::json!({ "file_path": "src/lib.rs" }),
+            &result,
+        );
+
+        assert!(capped.content.contains("fn demo_1"));
+        assert!(!capped.content.contains("hidden_value_"));
+        assert!(capped.content.contains("lines omitted"));
+        assert_eq!(
+            capped.compaction.as_ref().map(|event| event.stage),
+            Some(ToolResultCompactionStage::PreContextCap)
+        );
+    }
+
+    #[test]
     fn cap_tool_result_still_caps_when_compression_leaves_output_unchanged() {
         let agent = agent_for_output_tests();
         let result = cersei_tools::ToolResult::success(numbered_lines(220));

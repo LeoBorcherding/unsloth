@@ -97,6 +97,7 @@ struct PromptSettings {
 
 struct RuntimeSettings {
     working_dir: PathBuf,
+    tool_output_artifact_dir: Option<PathBuf>,
     permission_policy: Arc<dyn PermissionPolicy>,
     permission_grants: PermissionGrantStore,
     permission_scope_id: String,
@@ -405,6 +406,12 @@ impl Agent {
         if let Some(token) = self.runtime.active_run_cancel.lock().as_ref() {
             token.cancel();
         }
+    }
+
+    /// Get the configured tool-output artifact directory.
+    #[must_use]
+    pub fn tool_output_artifact_dir(&self) -> Option<&std::path::Path> {
+        self.runtime.tool_output_artifact_dir.as_deref()
     }
 
     /// Subscribe to the broadcast channel (requires `enable_broadcast` on builder).

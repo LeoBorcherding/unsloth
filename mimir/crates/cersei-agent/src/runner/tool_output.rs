@@ -1,5 +1,6 @@
 pub(in crate::runner) mod budget;
 pub(in crate::runner) mod cap;
+pub(in crate::runner) mod finalize;
 
 use cersei_tools::ToolOutputProfile;
 

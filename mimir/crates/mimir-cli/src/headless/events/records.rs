@@ -61,6 +61,8 @@ pub(in crate::headless) fn event_record(event: &SessionEvent, state: &RunState) 
             "strategy": &compaction.strategy,
             "profile_kind": &compaction.profile_kind,
             "tool_call_id": &compaction.tool_call_id,
+            "artifact_path": &compaction.artifact_path,
+            "artifact_strategy": &compaction.artifact_strategy,
         }),
         SessionEvent::Plan(PlanEvent::Submitted { plan, .. }) => json!({
             "event": "plan_submitted",

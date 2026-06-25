@@ -29,6 +29,7 @@ pub struct AgentBuilder {
 
 struct BuilderRuntimeSettings {
     working_dir: Option<PathBuf>,
+    tool_output_artifact_dir: Option<PathBuf>,
     permission_policy: Option<Arc<dyn PermissionPolicy>>,
     permission_grants: PermissionGrantStore,
     permission_scope_id: Option<String>,
@@ -73,6 +74,7 @@ impl Default for AgentBuilder {
             prompts: PromptSettings::default(),
             runtime: BuilderRuntimeSettings {
                 working_dir: None,
+                tool_output_artifact_dir: None,
                 permission_policy: None,
                 permission_grants: PermissionGrantStore::new(),
                 permission_scope_id: None,
@@ -172,6 +174,13 @@ impl AgentBuilder {
     #[must_use]
     pub fn working_dir(mut self, p: impl Into<PathBuf>) -> Self {
         self.runtime.working_dir = Some(p.into());
+        self
+    }
+
+    /// Set the session directory used for tool-output artifacts.
+    #[must_use]
+    pub fn tool_output_artifact_dir(mut self, p: impl Into<PathBuf>) -> Self {
+        self.runtime.tool_output_artifact_dir = Some(p.into());
         self
     }
 
@@ -388,6 +397,7 @@ impl AgentBuilder {
             prompts: self.prompts,
             runtime: RuntimeSettings {
                 working_dir,
+                tool_output_artifact_dir: self.runtime.tool_output_artifact_dir,
                 permission_policy: self
                     .runtime
                     .permission_policy

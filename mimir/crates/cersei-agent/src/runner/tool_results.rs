@@ -31,7 +31,11 @@ pub(super) async fn record_tool_results(
         annotate_tool_error_counts(state, &tool_name, &tool_input, &mut result);
         let capped =
             tool_output::cap::cap_tool_result(agent, &tool_id, &tool_name, &tool_input, &result);
-        if let Some(compaction) = capped.compaction.clone() {
+        let finalized = tool_output::finalize::finalize_model_visible_tool_result(
+            agent, &tool_id, &tool_name, &result, capped,
+        )
+        .await;
+        for compaction in finalized.compactions.clone() {
             emit_agent_event(
                 agent,
                 event_tx,
@@ -39,8 +43,11 @@ pub(super) async fn record_tool_results(
             )
             .await;
         }
-        let content = capped.content;
-        let details = result.details();
+        let content = finalized.content;
+        let mut details = result.details();
+        if let Some(artifact) = finalized.raw_output_artifact.as_ref() {
+            artifact.write_to_details(&mut details);
+        }
         emit_tool_end(
             agent, event_tx, state, &tool_name, &tool_id, &content, &details, &result, duration,
         )

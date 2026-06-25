@@ -206,6 +206,9 @@ fn reason_label(reason: ContextCompactionReason) -> &'static str {
         }
         ContextCompactionReason::NoCompactableHistory => "no compactable history",
         ContextCompactionReason::NoReduction => "no reduction",
+        ContextCompactionReason::RecentSuffixOverTarget => {
+            "recent context exceeds compaction target"
+        }
         ContextCompactionReason::StillOverTarget => "still over compaction target",
         ContextCompactionReason::SummaryFailed => "summary failed",
     }

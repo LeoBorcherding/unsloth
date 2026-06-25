@@ -79,6 +79,40 @@ fn turns_from_messages_pairs_tool_result_to_original_tool_call() {
 }
 
 #[test]
+fn turns_from_messages_uses_compact_tool_content_when_artifact_is_missing() {
+    let turns = turns_from_messages(&[
+        Message::assistant_blocks(vec![ContentBlock::ToolCall {
+            id: "tool-1".to_string(),
+            name: cersei_tools::tool_names::BASH.to_string(),
+            arguments: serde_json::json!({ "command": "printf lots" }),
+            provider_data: serde_json::Value::Null,
+        }]),
+        Message::tool_result_with_details(
+            "tool-1",
+            cersei_tools::tool_names::BASH,
+            ToolResultContent::Text("compact summary\nartifact path is stale".to_string()),
+            false,
+            serde_json::json!({
+                "raw_output_artifact": {
+                    "path": "artifacts/tool-output/ab/missing.txt",
+                    "sha256": "missing",
+                    "bytes": 999,
+                    "strategy": "llm-summary"
+                }
+            }),
+        ),
+    ]);
+
+    let tool = tool_part(&turns[0].parts[0]);
+
+    assert_eq!(
+        tool.output_full(),
+        Some("compact summary\nartifact path is stale")
+    );
+    assert_eq!(tool.status, ToolStatus::Done);
+}
+
+#[test]
 fn turns_from_messages_projects_structured_submit_plan_to_preview() {
     let turns = turns_from_messages(&[
         Message::assistant_blocks(vec![ContentBlock::ToolCall {

@@ -201,6 +201,10 @@ async fn built_mimir_agent_traces_the_output_settings() {
     .await
     .expect("agent should build");
 
+    assert_eq!(
+        agent.tool_output_artifact_dir(),
+        Some(session.dir.as_path())
+    );
 
     let trace =
         std::fs::read_to_string(session.trace_path()).expect("trace file should be readable");

@@ -917,6 +917,7 @@ pub enum ContextCompactionReason {
     StaticOverheadExceedsContextWindow,
     NoCompactableHistory,
     NoReduction,
+    RecentSuffixOverTarget,
     StillOverTarget,
     SummaryFailed,
 }
@@ -929,6 +930,7 @@ impl ContextCompactionReason {
             Self::StaticOverheadExceedsContextWindow => "static_overhead_exceeds_context_window",
             Self::NoCompactableHistory => "no_compactable_history",
             Self::NoReduction => "no_reduction",
+            Self::RecentSuffixOverTarget => "recent_suffix_over_target",
             Self::StillOverTarget => "still_over_target",
             Self::SummaryFailed => "summary_failed",
         }

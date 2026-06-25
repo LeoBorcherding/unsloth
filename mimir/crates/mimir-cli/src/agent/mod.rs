@@ -56,6 +56,7 @@ pub async fn build_agent<S: BuildHasher>(
         .memory(memory)
         .inherited_tool_runtime(tool_runtime)
         .available_skills(available_skills)
+        .tool_output_artifact_dir(session.dir.clone())
         .session_id(session.id.clone());
 
     if let Some(tokens) =

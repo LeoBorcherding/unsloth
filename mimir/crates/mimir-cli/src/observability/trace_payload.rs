@@ -77,6 +77,8 @@ fn tool_event_payload(event: &ToolEvent) -> (&'static str, Value) {
                 "strategy": &compaction.strategy,
                 "profile_kind": &compaction.profile_kind,
                 "tool_call_id": &compaction.tool_call_id,
+                "artifact_path": &compaction.artifact_path,
+                "artifact_strategy": &compaction.artifact_strategy,
             }),
         ),
     }

@@ -53,11 +53,15 @@ fn file_read_visibility_notes(tool: &ToolCall) -> Vec<String> {
 }
 
 fn compaction_note(compaction: &ToolResultCompaction) -> String {
-    format!(
+    let base = format!(
         "sent compacted: {} -> {} before model",
         compact_bytes(compaction.original_bytes),
         compact_bytes(compaction.compacted_bytes)
-    )
+    );
+    if compaction.artifact_path.is_some() {
+        return format!("{base}; raw artifact saved");
+    }
+    base
 }
 
 fn compact_bytes(bytes: u64) -> String {

@@ -1008,6 +1008,39 @@ fn compaction_status_reports_reduced_but_still_over_target_as_ineffective() {
     assert_eq!(reason, Some(ContextCompactionReason::StillOverTarget));
 }
 
+#[test]
+fn compaction_status_reports_recent_suffix_over_target() {
+    let pending = PendingContextCompaction {
+        turn: 1,
+        tokens_before: 1_000,
+        messages_before: 10,
+        messages_after: 4,
+        context_window: 500,
+        target_tokens_after: 400,
+        min_tokens_saved: 600,
+        strategy: Some(ContextCompactionStrategy::LlmSummary),
+        summary: String::new(),
+        kept_start: 0,
+        kept_message_count: 3,
+        kept_token_estimate: 450,
+        file_ledger: None,
+        original_messages: Vec::new(),
+        before_breakdown: ContextTokenBreakdown::default(),
+    };
+
+    let (status, reason) = compaction_status_and_reason(&pending, 450);
+
+    assert_eq!(status, ContextCompactionStatus::Ineffective);
+    assert_eq!(
+        reason,
+        Some(ContextCompactionReason::RecentSuffixOverTarget)
+    );
+    assert_eq!(
+        compaction_failure_summary(ContextCompactionReason::RecentSuffixOverTarget),
+        "Recent conversation context already exceeds the compaction target."
+    );
+}
+
 #[tokio::test]
 async fn preflight_compaction_uses_provider_context_window() {
     let provider = CompactingProvider::summary(u64::MAX);

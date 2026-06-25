@@ -276,6 +276,8 @@ pub struct ToolResultCompaction {
     pub compacted_bytes: u64,
     pub strategy: String,
     pub profile_kind: String,
+    pub artifact_path: Option<String>,
+    pub artifact_strategy: Option<String>,
 }
 
 impl ToolResultCompaction {
@@ -296,12 +298,21 @@ impl ToolResultCompaction {
             compacted_bytes: usize_to_u64(compacted_bytes),
             strategy: strategy.to_string(),
             profile_kind: profile_kind.to_string(),
+            artifact_path: None,
+            artifact_strategy: None,
         }
     }
 
     #[must_use]
     pub fn with_tool_call_id(mut self, tool_call_id: impl Into<String>) -> Self {
         self.tool_call_id = Some(tool_call_id.into());
+        self
+    }
+
+    #[must_use]
+    pub fn with_artifact(mut self, path: impl Into<String>, strategy: impl Into<String>) -> Self {
+        self.artifact_path = Some(path.into());
+        self.artifact_strategy = Some(strategy.into());
         self
     }
 

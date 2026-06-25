@@ -283,6 +283,17 @@ async fn stream_model_turn(
     {
         (request_bundle, analysis) =
             request_budget::build_analyzed_request(agent, &nudges, turn_mode);
+        if request_budget::apply_request_tool_result_budget(
+            agent,
+            event_tx,
+            &mut request_bundle,
+            &analysis,
+            ToolBudgetEvents::Emit,
+        )
+        .await
+        {
+            analysis = request_context_analysis(&request_bundle.request);
+        }
         if !compaction::complete_preflight_compaction(
             agent,
             event_tx,

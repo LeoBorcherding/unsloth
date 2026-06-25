@@ -980,6 +980,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn create_branched_session_preserves_tool_output_artifact_metadata() {
+        let temp = tempfile::tempdir().unwrap();
+        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+
+        let root = memory
+            .append_message("source", Message::user("run command"), None)
+            .await
+            .unwrap();
+        let assistant = memory
+            .append_message(
+                "source",
+                Message::assistant_blocks(vec![cersei_types::ContentBlock::ToolCall {
+                    id: "tool-1".to_string(),
+                    name: "bash".to_string(),
+                    arguments: json!({ "command": "printf lots" }),
+                    provider_data: serde_json::Value::Null,
+                }]),
+                Some(&root),
+            )
+            .await
+            .unwrap();
+        let artifact = json!({
+            "path": "artifacts/tool-output/ab/hash.txt",
+            "sha256": "hash",
+            "bytes": 123_456,
+            "strategy": "llm-summary"
+        });
+        let tool_result = memory
+            .append_message(
+                "source",
+                Message::tool_result_with_details(
+                    "tool-1",
+                    "bash",
+                    cersei_types::ToolResultContent::Text("summary plus pointer".to_string()),
+                    false,
+                    json!({ "raw_output_artifact": artifact.clone() }),
+                ),
+                Some(&assistant),
+            )
+            .await
+            .unwrap();
+
+        memory
+            .create_branched_session("source", "target", SessionLeafTarget::Entry(tool_result))
+            .await
+            .unwrap();
+
+        let messages = memory.load("target").await.unwrap();
+        let stored_artifact = messages
+            .iter()
+            .filter_map(Message::as_tool_result)
+            .find(|result| result.tool_call_id == "tool-1")
+            .map(|result| result.details["raw_output_artifact"].clone())
+            .expect("tool result artifact metadata should be present");
+
+        assert_eq!(stored_artifact, artifact);
+    }
+
+    #[tokio::test]
     async fn create_branched_session_preserves_compaction_entry() {
         let temp = tempfile::tempdir().unwrap();
         let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");

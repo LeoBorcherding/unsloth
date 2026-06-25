@@ -464,6 +464,37 @@ fn full_output_shows_model_compaction_note() {
 }
 
 #[test]
+fn full_output_keeps_artifact_compaction_note_compact() {
+    let artifact_path =
+        "artifacts/tool-output/ab/abcdef0123456789abcdef0123456789abcdef0123456789.txt";
+    let mut tool = tool_with_kind("Bash", ToolDisplayKind::Shell, "run", Some("short"));
+    tool.add_model_compaction(
+        ToolResultCompaction::new(
+            ToolResultCompactionStage::PreContextCap,
+            "Bash",
+            120_000,
+            1_200,
+            "llm-summary",
+            "generic",
+        )
+        .with_tool_call_id("tool-1")
+        .with_artifact(artifact_path, "llm-summary"),
+    );
+
+    let rendered = tool_lines(&tool, 80, ToolOutputMode::Full)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert!(
+        rendered
+            .iter()
+            .any(|line| line.contains("raw artifact saved"))
+    );
+    assert!(!rendered.iter().any(|line| line.contains(artifact_path)));
+}
+
+#[test]
 fn read_preview_omits_returned_snippet_and_truncation_footer() {
     let output = (1..=20)
         .map(|line| format!("{line}  const value{line} = {line};"))
