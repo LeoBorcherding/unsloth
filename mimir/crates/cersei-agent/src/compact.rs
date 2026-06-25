@@ -9,7 +9,7 @@ use cersei_provider::Provider;
 use cersei_tools::{FileChangeStatus, ToolOutputProfile};
 use cersei_types::{
     ContentBlock, ContextCompactionReason, ContextCompactionStrategy, Message, Result, Role,
-    text::{truncate_end_with_marker, truncate_middle_with_marker},
+    text::truncate_middle_with_marker,
 };
 use serde_json::Value;
 
@@ -84,7 +84,6 @@ pub struct CompactBudget {
     pub kept_suffix_token_budget: u64,
     pub summary_input_char_budget: usize,
     pub summary_max_tokens: u32,
-    pub min_tokens_saved: u64,
 }
 
 /// What triggered the compaction.
@@ -93,6 +92,12 @@ pub enum CompactTrigger {
     AutoThreshold,
     Manual,
     ContextOverflow,
+}
+
+struct PreparedCompaction<'a> {
+    kept_start: usize,
+    compactable_messages: &'a [Message],
+    kept_suffix: &'a [Message],
 }
 
 // ─── Token estimation ────────────────────────────────────────────────────────
@@ -573,10 +578,10 @@ fn message_summary_text(message: &Message) -> String {
         Role::ToolResult => "ToolResult",
     };
     let text = if message.role() == Role::ToolResult {
-        truncate_end_with_marker(
+        truncate_middle_with_marker(
             &message.model_text(),
             TOOL_RESULT_SUMMARY_CHAR_LIMIT,
-            "\n[... tool result truncated for compaction summary ...]",
+            "\n[... tool result middle omitted for compaction summary ...]\n",
         )
     } else {
         message.model_text()
@@ -595,16 +600,16 @@ pub fn kept_suffix_start(
         return None;
     }
 
-    let user_boundary = |index: usize, message: &Message| {
+    let suffix_boundary = |index: usize, message: &Message| {
         index > compact_start
-            && message.role() == Role::User
+            && matches!(message.role(), Role::User | Role::Assistant)
             && !is_checkpoint_summary(&message.model_text())
     };
     messages
         .iter()
         .enumerate()
         .skip(compact_start)
-        .filter(|(index, message)| user_boundary(*index, message))
+        .filter(|(index, message)| suffix_boundary(*index, message))
         .find(|(index, _)| estimate_messages_tokens(&messages[*index..]) <= token_budget)
         .map(|(index, _)| index)
         .or_else(|| {
@@ -612,7 +617,7 @@ pub fn kept_suffix_start(
                 .iter()
                 .enumerate()
                 .skip(compact_start)
-                .filter(|(index, message)| user_boundary(*index, message))
+                .filter(|(index, message)| suffix_boundary(*index, message))
                 .map(|(index, _)| index)
                 .next_back()
         })
@@ -659,21 +664,18 @@ pub async fn compact_conversation(
         return Ok(empty_compaction_result(messages_before, tokens_before));
     }
 
-    let Some(kept_start) = kept_suffix_start(
-        messages,
-        context.compact_start,
-        budget.kept_suffix_token_budget,
-    ) else {
+    let Some(prepared) = prepare_compaction(messages, &context, &budget) else {
         return Ok(empty_compaction_result(messages_before, tokens_before));
     };
 
-    let compactable_messages = &messages[context.compact_start..kept_start];
     let ledger = merged_file_operation_ledger(
         context.previous_file_ledger.as_deref(),
-        compactable_messages,
+        prepared.compactable_messages,
     )?;
-    let old_text =
-        serialize_messages_for_summary(compactable_messages, budget.summary_input_char_budget);
+    let old_text = serialize_messages_for_summary(
+        prepared.compactable_messages,
+        budget.summary_input_char_budget,
+    );
     let compact_prompt = get_compact_prompt(custom_instructions);
     let summary_text = complete_summary(SummaryCompletion {
         provider,
@@ -690,12 +692,9 @@ pub async fn compact_conversation(
     }
 
     let formatted_summary = format_compact_summary_with_ledger(&summary_text, &ledger);
-    let kept_suffix = messages[kept_start..].to_vec();
-    let kept_token_estimate = estimate_messages_tokens(&kept_suffix);
-    let kept_message_count = kept_suffix.len();
-    let mut replacement_messages = Vec::with_capacity(kept_message_count.saturating_add(1));
-    replacement_messages.push(Message::user(&formatted_summary));
-    replacement_messages.extend(kept_suffix);
+    let kept_token_estimate = estimate_messages_tokens(prepared.kept_suffix);
+    let kept_message_count = prepared.kept_suffix.len();
+    let replacement_messages = replacement_messages(&formatted_summary, prepared.kept_suffix);
     let tokens_after = estimate_messages_tokens(&replacement_messages);
     let file_ledger = (!ledger.trim().is_empty()).then_some(ledger);
 
@@ -707,11 +706,36 @@ pub async fn compact_conversation(
         strategy: ContextCompactionStrategy::LlmSummary,
         summary: formatted_summary,
         replacement_messages,
-        kept_start,
+        kept_start: prepared.kept_start,
         kept_message_count,
         kept_token_estimate,
         file_ledger,
     })
+}
+
+fn prepare_compaction<'a>(
+    messages: &'a [Message],
+    context: &CompactContext,
+    budget: &CompactBudget,
+) -> Option<PreparedCompaction<'a>> {
+    let kept_start = kept_suffix_start(
+        messages,
+        context.compact_start,
+        budget.kept_suffix_token_budget,
+    )?;
+
+    Some(PreparedCompaction {
+        kept_start,
+        compactable_messages: &messages[context.compact_start..kept_start],
+        kept_suffix: &messages[kept_start..],
+    })
+}
+
+fn replacement_messages(formatted_summary: &str, kept_suffix: &[Message]) -> Vec<Message> {
+    let mut replacement_messages = Vec::with_capacity(kept_suffix.len().saturating_add(1));
+    replacement_messages.push(Message::user(formatted_summary));
+    replacement_messages.extend(kept_suffix.iter().cloned());
+    replacement_messages
 }
 
 /// Summarize an abandoned branch without compacting active context.
@@ -958,7 +982,7 @@ mod tests {
     }
 
     #[test]
-    fn kept_suffix_start_selects_user_turn_boundary() {
+    fn kept_suffix_start_selects_earliest_safe_boundary_within_budget() {
         let messages = vec![
             Message::user("old request ".repeat(200)),
             Message::assistant("old answer"),
@@ -974,7 +998,7 @@ mod tests {
                 .iter()
                 .map(Message::display_text)
                 .collect::<Vec<_>>(),
-            ["latest request"]
+            ["middle answer", "latest request"]
         );
     }
 
@@ -995,6 +1019,35 @@ mod tests {
     }
 
     #[test]
+    fn kept_suffix_start_allows_assistant_boundary() {
+        let messages = vec![
+            Message::user("old request ".repeat(200)),
+            Message::tool_result("call-1", "read", "tool output", false),
+            Message::assistant("assistant checkpoint"),
+            Message::user("latest request"),
+        ];
+
+        let kept_start =
+            kept_suffix_start(&messages, 0, 1_000).expect("assistant suffix should be selected");
+
+        assert_eq!(kept_start, 2);
+        assert_eq!(messages[kept_start].display_text(), "assistant checkpoint");
+    }
+
+    #[test]
+    fn kept_suffix_start_rejects_tool_result_system_and_checkpoint_boundaries() {
+        let checkpoint = format_compact_summary("old summary");
+        let messages = vec![
+            Message::user("old request"),
+            Message::tool_result("call-1", "read", "tool output", false),
+            Message::system("system note"),
+            Message::user(checkpoint),
+        ];
+
+        assert_eq!(kept_suffix_start(&messages, 0, 1_000), None);
+    }
+
+    #[test]
     fn summary_serializer_caps_tool_results() {
         let messages = vec![Message::tool_result(
             "call-1",
@@ -1006,8 +1059,28 @@ mod tests {
         let serialized = serialize_messages_for_summary(&messages, usize::MAX);
 
         assert!(serialized.contains("ToolResult:"));
-        assert!(serialized.contains("tool result truncated"));
+        assert!(serialized.contains("tool result middle omitted"));
         assert!(serialized.len() < TOOL_RESULT_SUMMARY_CHAR_LIMIT * 2);
+    }
+
+    #[test]
+    fn summary_serializer_preserves_tool_result_artifact_tail() {
+        let artifact_pointer = "Full raw tool output artifact: `artifacts/tool-output/ab/hash.txt` (sha256 `hash`, 123 bytes).";
+        let messages = vec![Message::tool_result(
+            "call-1",
+            "bash",
+            format!(
+                "{}\n{artifact_pointer}",
+                "head line\nmiddle line\n".repeat(TOOL_RESULT_SUMMARY_CHAR_LIMIT)
+            ),
+            false,
+        )];
+
+        let serialized = serialize_messages_for_summary(&messages, usize::MAX);
+
+        assert!(serialized.contains("ToolResult:"));
+        assert!(serialized.contains("tool result middle omitted"));
+        assert!(serialized.contains(artifact_pointer));
     }
 
     #[test]
@@ -1076,7 +1149,6 @@ mod tests {
                 kept_suffix_token_budget: 1_000,
                 summary_input_char_budget: usize::MAX,
                 summary_max_tokens: 512,
-                min_tokens_saved: 1,
             },
             CompactContext {
                 compact_start: 1,
@@ -1134,7 +1206,6 @@ mod tests {
                 kept_suffix_token_budget: 1_000,
                 summary_input_char_budget: usize::MAX,
                 summary_max_tokens: 512,
-                min_tokens_saved: 1,
             },
             CompactContext {
                 compact_start: 1,
@@ -1170,7 +1241,6 @@ mod tests {
                 kept_suffix_token_budget: 1_000,
                 summary_input_char_budget: usize::MAX,
                 summary_max_tokens: 512,
-                min_tokens_saved: 1,
             },
             CompactContext {
                 compact_start: 1,

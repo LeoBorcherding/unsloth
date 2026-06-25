@@ -23,8 +23,6 @@ struct ContextPressure {
     output_tokens: u64,
     messages_before: usize,
     context_window: u64,
-    target_tokens_after: u64,
-    min_tokens_saved: u64,
     pct_used: f64,
     before_breakdown: ContextTokenBreakdown,
 }
@@ -36,8 +34,6 @@ pub(super) struct PendingContextCompaction {
     messages_before: usize,
     messages_after: usize,
     context_window: u64,
-    target_tokens_after: u64,
-    min_tokens_saved: u64,
     strategy: Option<ContextCompactionStrategy>,
     summary: String,
     kept_start: usize,
@@ -96,9 +92,6 @@ fn context_pressure(
     message_count: usize,
 ) -> ContextPressure {
     let context_window = agent.provider.context_window(model);
-    let compactable_tokens = compactable_tokens(&token_breakdown(analysis));
-    let min_tokens_saved = minimum_tokens_saved(compactable_tokens);
-    let target_tokens_after = analysis.total_tokens.saturating_sub(min_tokens_saved);
     ContextPressure {
         model_name: model.to_string(),
         tokens_used: analysis.total_tokens,
@@ -106,8 +99,6 @@ fn context_pressure(
         output_tokens: analysis.active_output_tokens,
         messages_before: message_count,
         context_window,
-        target_tokens_after,
-        min_tokens_saved,
         pct_used: context_pct(analysis.total_tokens, context_window),
         before_breakdown: token_breakdown(analysis),
     }
@@ -159,8 +150,6 @@ async fn compact_for_pressure(
         messages_before: pressure.messages_before,
         messages_after: applied.messages_after,
         context_window: pressure.context_window,
-        target_tokens_after: pressure.target_tokens_after,
-        min_tokens_saved: pressure.min_tokens_saved,
         strategy: applied.strategy,
         summary: applied.summary,
         kept_start: applied.kept_start,
@@ -222,7 +211,6 @@ pub(super) async fn complete_preflight_compaction(
         messages_before: pending.messages_before,
         messages_after,
         context_window: pending.context_window,
-        target_tokens_after: pending.target_tokens_after,
         kept_message_count: pending.kept_message_count,
         kept_token_estimate: pending.kept_token_estimate,
         status,
@@ -259,25 +247,12 @@ fn compaction_status_and_reason(
     pending: &PendingContextCompaction,
     tokens_after: u64,
 ) -> (ContextCompactionStatus, Option<ContextCompactionReason>) {
-    let saved_tokens = pending.tokens_before.saturating_sub(tokens_after);
-    if tokens_after < pending.tokens_before && saved_tokens >= pending.min_tokens_saved {
+    if tokens_after < pending.tokens_before {
         return (ContextCompactionStatus::Succeeded, None);
-    }
-    if tokens_after >= pending.tokens_before {
-        return (
-            ContextCompactionStatus::Ineffective,
-            Some(ContextCompactionReason::NoReduction),
-        );
-    }
-    if pending.kept_token_estimate >= pending.target_tokens_after {
-        return (
-            ContextCompactionStatus::Ineffective,
-            Some(ContextCompactionReason::RecentSuffixOverTarget),
-        );
     }
     (
         ContextCompactionStatus::Ineffective,
-        Some(ContextCompactionReason::StillOverTarget),
+        Some(ContextCompactionReason::NoReduction),
     )
 }
 
@@ -310,7 +285,6 @@ async fn emit_completed_without_mutation(
         messages_before: pressure.messages_before,
         messages_after: pressure.messages_before,
         context_window: pressure.context_window,
-        target_tokens_after: pressure.target_tokens_after,
         kept_message_count: 0,
         kept_token_estimate: 0,
         status,
@@ -361,14 +335,6 @@ fn kept_suffix_token_budget(compactable_tokens: u64) -> u64 {
     (compactable_tokens / 5).clamp(2_048, 16_384)
 }
 
-fn minimum_tokens_saved(compactable_tokens: u64) -> u64 {
-    if compactable_tokens < 4_000 {
-        1
-    } else {
-        1_000.max(compactable_tokens / 2)
-    }
-}
-
 fn context_pct(tokens_used: u64, context_window: u64) -> f64 {
     if context_window > 0 {
         tokens_as_f64(tokens_used) / tokens_as_f64(context_window)
@@ -417,7 +383,6 @@ async fn emit_compaction_started(
             tokens_before: pressure.tokens_used,
             messages_before: pressure.messages_before,
             context_window: pressure.context_window,
-            target_tokens_after: pressure.target_tokens_after,
         })),
     )
     .await;
@@ -570,7 +535,6 @@ fn compact_budget(agent: &Agent, pressure: &ContextPressure) -> compact::Compact
         kept_suffix_token_budget: kept_suffix_token_budget(compactable_tokens),
         summary_input_char_budget: tokens_to_chars(summary_input_tokens),
         summary_max_tokens: summary_max_tokens.min(agent.model.max_tokens),
-        min_tokens_saved: pressure.min_tokens_saved,
     }
 }
 
@@ -640,7 +604,6 @@ async fn append_persisted_compaction(
         messages_before: Some(outcome.messages_before),
         messages_after: Some(outcome.messages_after),
         context_window: Some(outcome.context_window),
-        target_tokens_after: Some(outcome.target_tokens_after),
         kept_message_count: Some(outcome.kept_message_count),
         kept_token_estimate: Some(outcome.kept_token_estimate),
         before_breakdown: Some(outcome.before_breakdown),
@@ -683,13 +646,9 @@ fn compaction_failure_summary(reason: ContextCompactionReason) -> &'static str {
         ContextCompactionReason::SummaryFailed => {
             "Summary compaction failed; conversation history was left unchanged."
         }
-        ContextCompactionReason::RecentSuffixOverTarget => {
-            "Recent conversation context already exceeds the compaction target."
-        }
         ContextCompactionReason::NoCompactableHistory
         | ContextCompactionReason::StaticOverheadExceedsContextWindow
-        | ContextCompactionReason::NoReduction
-        | ContextCompactionReason::StillOverTarget => {
+        | ContextCompactionReason::NoReduction => {
             "No older conversation history was available to summarize."
         }
     }

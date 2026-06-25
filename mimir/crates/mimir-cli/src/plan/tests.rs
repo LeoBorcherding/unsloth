@@ -480,6 +480,13 @@ fn accepted_plan_does_not_restore_as_pending() {
             .expect("latest lookup should succeed")
             .is_none()
     );
+
+    let latest_accepted = store
+        .latest_accepted_for_session("session-a")
+        .expect("accepted lookup should succeed")
+        .expect("accepted plan should be discoverable explicitly");
+    assert_eq!(latest_accepted.status, PlanStatus::Accepted);
+    assert!(latest_accepted.markdown.contains("# Requirements\nCurrent"));
 }
 
 #[test]

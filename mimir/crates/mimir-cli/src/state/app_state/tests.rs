@@ -429,7 +429,6 @@ fn replace_history_transcript_restores_compaction_entries() {
                         messages_before: Some(2),
                         messages_after: Some(2),
                         context_window: Some(200),
-                        target_tokens_after: Some(100),
                         kept_message_count: Some(1),
                         kept_token_estimate: Some(3),
                         before_breakdown: Some(cersei_agent::ContextTokenBreakdown::default()),

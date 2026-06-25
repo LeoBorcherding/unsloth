@@ -1559,7 +1559,103 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn compaction_first_kept_entry_must_be_message() {
+    async fn compaction_first_kept_entry_can_be_assistant_message() {
+        let temp = tempfile::tempdir().unwrap();
+        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+
+        memory
+            .append_message("session-a", Message::user("old request"), None)
+            .await
+            .unwrap();
+        let kept = memory
+            .append_message("session-a", Message::assistant("kept answer"), None)
+            .await
+            .unwrap();
+
+        memory
+            .append_compaction(
+                "session-a",
+                SessionCompaction {
+                    summary: "summary".to_string(),
+                    first_kept_entry_id: kept,
+                    tokens_before: 50,
+                    details: None,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+
+        let restored = memory.load("session-a").await.unwrap();
+
+        assert_eq!(
+            restored
+                .iter()
+                .map(Message::display_text)
+                .collect::<Vec<_>>(),
+            ["summary", "kept answer"]
+        );
+    }
+
+    #[tokio::test]
+    async fn compaction_first_kept_entry_can_be_branch_summary() {
+        let temp = tempfile::tempdir().unwrap();
+        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+
+        let root = memory
+            .append_message("session-a", Message::user("root request"), None)
+            .await
+            .unwrap();
+        let abandoned = memory
+            .append_message(
+                "session-a",
+                Message::assistant("abandoned answer"),
+                Some(&root),
+            )
+            .await
+            .unwrap();
+        let summary = memory
+            .append_branch_summary(
+                "session-a",
+                SessionBranchSummary {
+                    summary: "branch summary context".to_string(),
+                    source_leaf_id: abandoned,
+                    target_leaf_id: Some(root.clone()),
+                    message_count: 1,
+                    custom_prompt: None,
+                },
+                SessionLeafTarget::Entry(root),
+            )
+            .await
+            .unwrap();
+
+        memory
+            .append_compaction(
+                "session-a",
+                SessionCompaction {
+                    summary: "compacted root".to_string(),
+                    first_kept_entry_id: summary,
+                    tokens_before: 50,
+                    details: None,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+
+        let restored = memory.load("session-a").await.unwrap();
+
+        assert_eq!(
+            restored
+                .iter()
+                .map(Message::display_text)
+                .collect::<Vec<_>>(),
+            ["compacted root", "branch summary context"]
+        );
+    }
+
+    #[tokio::test]
+    async fn compaction_first_kept_entry_rejects_compaction_entry() {
         let temp = tempfile::tempdir().unwrap();
         let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
 
@@ -1593,9 +1689,13 @@ mod tests {
                 None,
             )
             .await
-            .expect_err("compaction boundary should point at an original message entry");
+            .expect_err("compaction boundary should point at an original suffix entry");
 
-        assert!(error.to_string().contains("reference a message"));
+        assert!(
+            error
+                .to_string()
+                .contains("reference a message or branch summary")
+        );
     }
 
     #[tokio::test]

@@ -1000,14 +1000,15 @@ fn plan_review_compaction_context_marks_highlighted_action_as_unaccepted() {
 }
 
 #[test]
-fn idle_plan_document_does_not_add_compaction_plan_context() {
+fn idle_plan_document_adds_path_only_compaction_hint() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    let plan_path = tmp.path().join(".mimir/plans/session-a-old-plan.md");
     assert!(app.state.plan.set_document(PlanDocument::new(
         "session-a".to_string(),
         "session-a-old-plan".to_string(),
-        tmp.path().join(".mimir/plans/session-a-old-plan.md"),
+        plan_path.clone(),
         None,
         "# Requirements\nOld completed plan".to_string(),
     )));
@@ -1016,7 +1017,47 @@ fn idle_plan_document_does_not_add_compaction_plan_context() {
         app.state.plan.protocol_state(),
         crate::state::PlanProtocolState::Idle
     ));
-    assert!(app.compaction_plan_mode_context().is_none());
+    let context = app
+        .compaction_plan_mode_context()
+        .expect("idle saved plan should produce a path-only compaction hint");
+
+    assert!(context.contains("[CURRENT_PLAN_MODE_STATE]"));
+    assert!(context.contains("plan mode is idle and chat is active"));
+    assert!(context.contains("The user has not accepted this plan for implementation"));
+    assert!(context.contains(&plan_path.display().to_string()));
+    assert!(!context.contains("[CURRENT_SESSION_PLAN]"));
+    assert!(!context.contains("Old completed plan"));
+}
+
+#[test]
+fn implementing_compaction_context_recovers_accepted_plan_from_disk() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    let document = app
+        .plan_store
+        .save(
+            "session-a",
+            "session-a-accepted-plan",
+            "# Requirements\nAccepted implementation plan",
+        )
+        .expect("plan should save");
+    let accepted = app
+        .plan_store
+        .accept(&document)
+        .expect("plan should be accepted");
+    app.state.plan.mark_implementing();
+
+    let context = app
+        .compaction_plan_mode_context()
+        .expect("implementing state should recover accepted plan context");
+
+    assert!(context.contains("[CURRENT_PLAN_MODE_STATE]"));
+    assert!(context.contains("plan implementation has started after user acceptance"));
+    assert!(context.contains("[CURRENT_SESSION_PLAN]"));
+    assert!(context.contains("Accepted implementation plan"));
+    assert!(context.contains("status: accepted"));
+    assert!(context.contains(&accepted.path.display().to_string()));
 }
 
 #[test]

@@ -983,15 +983,13 @@ async fn repeated_compaction_rejects_malformed_prior_file_ledger() {
 }
 
 #[test]
-fn compaction_status_reports_reduced_but_still_over_target_as_ineffective() {
+fn compaction_status_reports_any_reduction_as_success() {
     let pending = PendingContextCompaction {
         turn: 1,
         tokens_before: 1_000,
         messages_before: 10,
         messages_after: 4,
         context_window: 500,
-        target_tokens_after: 400,
-        min_tokens_saved: 600,
         strategy: Some(ContextCompactionStrategy::LlmSummary),
         summary: String::new(),
         kept_start: 0,
@@ -1004,20 +1002,18 @@ fn compaction_status_reports_reduced_but_still_over_target_as_ineffective() {
 
     let (status, reason) = compaction_status_and_reason(&pending, 450);
 
-    assert_eq!(status, ContextCompactionStatus::Ineffective);
-    assert_eq!(reason, Some(ContextCompactionReason::StillOverTarget));
+    assert_eq!(status, ContextCompactionStatus::Succeeded);
+    assert_eq!(reason, None);
 }
 
 #[test]
-fn compaction_status_reports_recent_suffix_over_target() {
+fn compaction_status_allows_large_kept_suffix_when_tokens_decrease() {
     let pending = PendingContextCompaction {
         turn: 1,
         tokens_before: 1_000,
         messages_before: 10,
         messages_after: 4,
         context_window: 500,
-        target_tokens_after: 400,
-        min_tokens_saved: 600,
         strategy: Some(ContextCompactionStrategy::LlmSummary),
         summary: String::new(),
         kept_start: 0,
@@ -1030,15 +1026,107 @@ fn compaction_status_reports_recent_suffix_over_target() {
 
     let (status, reason) = compaction_status_and_reason(&pending, 450);
 
+    assert_eq!(status, ContextCompactionStatus::Succeeded);
+    assert_eq!(reason, None);
+}
+
+#[test]
+fn compaction_status_reports_no_reduction_as_ineffective() {
+    let pending = PendingContextCompaction {
+        turn: 1,
+        tokens_before: 1_000,
+        messages_before: 10,
+        messages_after: 10,
+        context_window: 500,
+        strategy: Some(ContextCompactionStrategy::LlmSummary),
+        summary: String::new(),
+        kept_start: 0,
+        kept_message_count: 3,
+        kept_token_estimate: 450,
+        file_ledger: None,
+        original_messages: Vec::new(),
+        before_breakdown: ContextTokenBreakdown::default(),
+    };
+
+    let (status, reason) = compaction_status_and_reason(&pending, 1_000);
+
     assert_eq!(status, ContextCompactionStatus::Ineffective);
-    assert_eq!(
-        reason,
-        Some(ContextCompactionReason::RecentSuffixOverTarget)
-    );
-    assert_eq!(
-        compaction_failure_summary(ContextCompactionReason::RecentSuffixOverTarget),
-        "Recent conversation context already exceeds the compaction target."
-    );
+    assert_eq!(reason, Some(ContextCompactionReason::NoReduction));
+}
+
+#[tokio::test]
+async fn no_reduction_restores_messages_and_does_not_persist_compaction() {
+    let original_messages = compactable_messages(3);
+    let memory = InMemory::new();
+    let memory_handle = memory.clone();
+    memory
+        .store("no-reduction", &original_messages)
+        .await
+        .expect("history should store");
+    let agent = Agent::builder()
+        .provider(CompactingProvider::summary(10_000))
+        .model("custom/tiny-context")
+        .memory(memory)
+        .session_id("no-reduction")
+        .with_messages(vec![
+            Message::user("checkpoint summary"),
+            Message::user("kept request"),
+        ])
+        .build_sync()
+        .expect("agent should build");
+    let pending = PendingContextCompaction {
+        turn: 1,
+        tokens_before: 1_000,
+        messages_before: original_messages.len(),
+        messages_after: 2,
+        context_window: 10_000,
+        strategy: Some(ContextCompactionStrategy::LlmSummary),
+        summary: "summary".to_string(),
+        kept_start: 1,
+        kept_message_count: 1,
+        kept_token_estimate: 10,
+        file_ledger: None,
+        original_messages: original_messages.clone(),
+        before_breakdown: ContextTokenBreakdown {
+            total_tokens: 1_000,
+            conversation_history_tokens: 1_000,
+            ..Default::default()
+        },
+    };
+    let after_analysis = ContextAnalysis {
+        total_tokens: 1_000,
+        conversation_history_tokens: 1_000,
+        ..Default::default()
+    };
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(4);
+
+    let succeeded = complete_preflight_compaction(&agent, &event_tx, pending, &after_analysis)
+        .await
+        .expect("completion should not fail");
+    drop(event_tx);
+    let outcome = event_rx
+        .recv()
+        .await
+        .and_then(|event| match event {
+            SessionEvent::Context(ContextEvent::CompactionCompleted(outcome)) => Some(outcome),
+            _ => None,
+        })
+        .expect("completion outcome should emit");
+    let transcript = memory_handle
+        .load_transcript("no-reduction")
+        .await
+        .expect("typed transcript should load");
+    let compaction_count = transcript
+        .entries
+        .iter()
+        .filter_map(cersei_memory::SessionEntry::compaction)
+        .count();
+
+    assert!(!succeeded);
+    assert_eq!(outcome.status, ContextCompactionStatus::Ineffective);
+    assert_eq!(outcome.reason, Some(ContextCompactionReason::NoReduction));
+    assert_eq!(agent.messages(), original_messages);
+    assert_eq!(compaction_count, 0);
 }
 
 #[tokio::test]

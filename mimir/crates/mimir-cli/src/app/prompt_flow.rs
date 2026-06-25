@@ -1,6 +1,7 @@
 use std::fmt::Write as _;
 
 use crate::app::events::AppEvent;
+use crate::plan::{PlanDocument, PlanStatus};
 use crate::state::{InputMode, PlanAction, PlanControlFocus, PlanProtocolState, SubmittedPrompt};
 
 use super::App;
@@ -64,11 +65,7 @@ impl App {
     }
 
     pub(super) fn compaction_plan_mode_context(&self) -> Option<String> {
-        if matches!(self.state.plan.protocol_state(), PlanProtocolState::Idle) {
-            return None;
-        }
-
-        let plan = self.state.plan.document()?;
+        let plan = self.compaction_plan_document();
         let mut context = String::from("[CURRENT_PLAN_MODE_STATE]\n");
         match self.state.plan.protocol_state() {
             PlanProtocolState::ReviewPending { chooser } => {
@@ -102,6 +99,11 @@ impl App {
             PlanProtocolState::Implementing => {
                 context
                     .push_str("- State: plan implementation has started after user acceptance.\n");
+                if plan.is_none() {
+                    context.push_str(
+                        "- Accepted plan file was not available for compaction context.\n",
+                    );
+                }
             }
             PlanProtocolState::Planning => {
                 context.push_str(
@@ -114,23 +116,66 @@ impl App {
                 );
             }
             PlanProtocolState::Idle => {
-                context.push_str("- State: no active plan action has been accepted.\n");
+                let plan = plan?;
+                if plan.status == PlanStatus::Accepted {
+                    context.push_str(
+                        "- State: accepted plan file is present, but no plan implementation stream is active.\n",
+                    );
+                } else {
+                    context.push_str(
+                        "- State: saved plan is present, but plan mode is idle and chat is active.\n",
+                    );
+                    context.push_str("- The user has not accepted this plan for implementation.\n");
+                }
+                writeln!(&mut context, "- Plan name: {}", plan.display_name())
+                    .expect("writing to String should not fail");
+                writeln!(
+                    &mut context,
+                    "- Plan artifact path: {}",
+                    plan.path.display()
+                )
+                .expect("writing to String should not fail");
+                context.push_str(
+                    "- Plan body omitted because this is not an active plan review or accepted implementation.\n",
+                );
+                return Some(context);
             }
         }
-        context.push_str(
-            "- Future behavior: choosing Implement must attach the full plan via accepted-plan run intent; refinement feedback must attach the full plan via refinement run intent.\n",
-        );
-        writeln!(&mut context, "- Plan name: {}", plan.display_name())
+        if let Some(plan) = plan {
+            context.push_str(
+                "- Future behavior: choosing Implement must attach the full plan via accepted-plan run intent; refinement feedback must attach the full plan via refinement run intent.\n",
+            );
+            writeln!(&mut context, "- Plan name: {}", plan.display_name())
+                .expect("writing to String should not fail");
+            writeln!(
+                &mut context,
+                "- Plan artifact path: {}",
+                plan.path.display()
+            )
             .expect("writing to String should not fail");
-        writeln!(
-            &mut context,
-            "- Plan artifact path: {}",
-            plan.path.display()
-        )
-        .expect("writing to String should not fail");
-        context.push_str("\n[CURRENT_SESSION_PLAN]\n");
-        context.push_str(&plan.markdown);
+            context.push_str("\n[CURRENT_SESSION_PLAN]\n");
+            context.push_str(&plan.markdown);
+        }
         Some(context)
+    }
+
+    fn compaction_plan_document(&self) -> Option<PlanDocument> {
+        if let Some(plan) = self.state.plan.document() {
+            return Some(plan.clone());
+        }
+
+        if matches!(
+            self.state.plan.protocol_state(),
+            PlanProtocolState::Implementing
+        ) {
+            return self
+                .plan_store
+                .latest_accepted_for_session(&self.session_config.id)
+                .ok()
+                .flatten();
+        }
+
+        None
     }
 
     fn agent_input_for_current_mode(&self, prompt: SubmittedPrompt) -> cersei_agent::RunInput {

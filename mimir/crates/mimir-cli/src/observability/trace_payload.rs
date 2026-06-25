@@ -206,7 +206,6 @@ fn context_event_payload(event: &ContextEvent) -> (&'static str, Value) {
                 "tokens_before": start.tokens_before,
                 "messages_before": start.messages_before,
                 "context_window": start.context_window,
-                "target_tokens_after": start.target_tokens_after,
             }),
         ),
         ContextEvent::CompactionCompleted(outcome) => (
@@ -220,7 +219,6 @@ fn context_event_payload(event: &ContextEvent) -> (&'static str, Value) {
                 "messages_before": outcome.messages_before,
                 "messages_after": outcome.messages_after,
                 "context_window": outcome.context_window,
-                "target_tokens_after": outcome.target_tokens_after,
                 "kept_message_count": outcome.kept_message_count,
                 "kept_token_estimate": outcome.kept_token_estimate,
                 "status": outcome.status.as_str(),
@@ -602,22 +600,21 @@ mod tests {
             cersei_agent::events::ContextCompactionOutcome {
                 turn: 3,
                 tokens_before: 11_133,
-                tokens_after: 10_950,
+                tokens_after: 11_133,
                 input_token_estimate: 9_800,
                 output_token_estimate: 1_150,
                 messages_before: 12,
                 messages_after: 4,
                 context_window: 10_000,
-                target_tokens_after: 8_000,
                 kept_message_count: 1,
                 kept_token_estimate: 128,
                 status: cersei_agent::ContextCompactionStatus::Ineffective,
-                reason: Some(cersei_agent::ContextCompactionReason::StillOverTarget),
+                reason: Some(cersei_agent::ContextCompactionReason::NoReduction),
                 strategy: Some(cersei_agent::ContextCompactionStrategy::LlmSummary),
                 before_breakdown: breakdown,
                 after_breakdown: ContextTokenBreakdown {
-                    total_tokens: 10_950,
-                    conversation_history_tokens: 1_817,
+                    total_tokens: 11_133,
+                    conversation_history_tokens: 2_000,
                     ..breakdown
                 },
                 summary: "Kept current task state.".to_string(),
@@ -628,12 +625,12 @@ mod tests {
 
         assert_eq!(name, "context_compaction_completed");
         assert_eq!(payload["status"], "ineffective");
-        assert_eq!(payload["reason"], "still_over_target");
+        assert_eq!(payload["reason"], "no_reduction");
         assert_eq!(payload["strategy"], "llm_summary");
         assert_eq!(payload["input_token_estimate"], 9_800);
         assert_eq!(payload["output_token_estimate"], 1_150);
         assert_eq!(payload["before_breakdown"]["total_tokens"], 11_133);
-        assert_eq!(payload["after_breakdown"]["total_tokens"], 10_950);
+        assert_eq!(payload["after_breakdown"]["total_tokens"], 11_133);
     }
 
     #[test]

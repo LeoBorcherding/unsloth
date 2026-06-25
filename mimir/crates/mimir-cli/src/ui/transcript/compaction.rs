@@ -51,11 +51,7 @@ pub(super) fn compaction_lines(
             theme::body_style(),
         )),
         Line::from(Span::styled(
-            format!(
-                "  window: {} target: {}",
-                comma_count(outcome.context_window),
-                comma_count(outcome.target_tokens_after)
-            ),
+            format!("  window: {}", comma_count(outcome.context_window)),
             theme::body_style(),
         )),
         Line::from(Span::styled(
@@ -206,10 +202,6 @@ fn reason_label(reason: ContextCompactionReason) -> &'static str {
         }
         ContextCompactionReason::NoCompactableHistory => "no compactable history",
         ContextCompactionReason::NoReduction => "no reduction",
-        ContextCompactionReason::RecentSuffixOverTarget => {
-            "recent context exceeds compaction target"
-        }
-        ContextCompactionReason::StillOverTarget => "still over compaction target",
         ContextCompactionReason::SummaryFailed => "summary failed",
     }
 }
@@ -248,7 +240,6 @@ mod tests {
             messages_before: 44,
             messages_after: 11,
             context_window: 200_000,
-            target_tokens_after: 180_000,
             kept_message_count: 2,
             kept_token_estimate: 512,
             status: ContextCompactionStatus::Succeeded,
@@ -312,5 +303,47 @@ mod tests {
         assert_eq!(buffer[(2, 1)].symbol(), "[");
         assert_eq!(buffer[(2, 1)].fg, theme::ORANGE);
         assert_eq!(buffer[(2, 1)].bg, theme::PROMPT_BG);
+    }
+
+    #[test]
+    fn full_details_render_without_target_line() {
+        let lines = compaction_lines(&compaction_outcome(), 100, ToolOutputMode::Full)
+            .iter()
+            .map(line_text)
+            .collect::<Vec<_>>();
+
+        assert!(lines.iter().any(|line| line == "  window: 200,000"));
+        assert!(!lines.iter().any(|line| line.contains("target:")));
+    }
+
+    #[test]
+    fn successful_partial_reduction_renders_compacted_context() {
+        let mut outcome = compaction_outcome();
+        outcome.tokens_after = 210_000;
+        outcome.status = ContextCompactionStatus::Succeeded;
+        outcome.reason = None;
+
+        let lines = compaction_lines(&outcome, 100, ToolOutputMode::Preview);
+
+        assert!(
+            line_text(&lines[1])
+                .contains("[compaction] Compacted context: 233,509 -> 210,000 tokens")
+        );
+    }
+
+    #[test]
+    fn no_reduction_renders_compaction_ineffective() {
+        let mut outcome = compaction_outcome();
+        outcome.tokens_after = outcome.tokens_before;
+        outcome.status = ContextCompactionStatus::Ineffective;
+        outcome.reason = Some(ContextCompactionReason::NoReduction);
+
+        let lines = compaction_lines(&outcome, 100, ToolOutputMode::Preview);
+
+        assert!(
+            line_text(&lines[1]).contains(
+                "[compaction] Compaction ineffective: 233,509 -> 233,509 / 200,000 tokens"
+            )
+        );
     }
 }

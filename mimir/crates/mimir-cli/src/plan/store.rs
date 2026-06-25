@@ -145,6 +145,21 @@ impl PlanStore {
     }
 
     pub fn latest_for_session(&self, session_id: &str) -> color_eyre::Result<Option<PlanDocument>> {
+        self.latest_for_session_with_status(session_id, PlanStatus::Pending)
+    }
+
+    pub fn latest_accepted_for_session(
+        &self,
+        session_id: &str,
+    ) -> color_eyre::Result<Option<PlanDocument>> {
+        self.latest_for_session_with_status(session_id, PlanStatus::Accepted)
+    }
+
+    fn latest_for_session_with_status(
+        &self,
+        session_id: &str,
+        status: PlanStatus,
+    ) -> color_eyre::Result<Option<PlanDocument>> {
         let session_slug = slug_for_prompt(session_id);
         let prefix = format!("{session_slug}-");
         let mut latest: Option<(SystemTime, PathBuf, String, String)> = None;
@@ -175,7 +190,7 @@ impl PlanStore {
             if frontmatter_session_id(&markdown).as_deref() != Some(session_id) {
                 continue;
             }
-            if frontmatter_status(&markdown) != Some(PlanStatus::Pending) {
+            if frontmatter_status(&markdown) != Some(status) {
                 continue;
             }
 
@@ -197,7 +212,7 @@ impl PlanStore {
         Ok(latest.map(|(modified_at, path, slug, markdown)| {
             PlanDocument::with_status(
                 session_id.to_string(),
-                PlanStatus::Pending,
+                status,
                 slug,
                 path,
                 Some(modified_at),

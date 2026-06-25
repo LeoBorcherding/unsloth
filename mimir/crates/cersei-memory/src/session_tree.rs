@@ -531,8 +531,6 @@ pub struct SessionCompactionDetails {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub target_tokens_after: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub kept_message_count: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kept_token_estimate: Option<u64>,

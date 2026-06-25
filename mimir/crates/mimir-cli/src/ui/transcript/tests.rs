@@ -89,7 +89,6 @@ fn compaction_outcome() -> ContextCompactionOutcome {
         messages_before: 44,
         messages_after: 11,
         context_window: 200_000,
-        target_tokens_after: 180_000,
         kept_message_count: 2,
         kept_token_estimate: 512,
         status: ContextCompactionStatus::Succeeded,

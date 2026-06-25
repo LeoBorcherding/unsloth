@@ -274,22 +274,21 @@ fn event_records_include_compaction_outcome_fields() {
             ContextCompactionOutcome {
                 turn: 3,
                 tokens_before: 11_133,
-                tokens_after: 10_950,
+                tokens_after: 11_133,
                 input_token_estimate: 9_800,
                 output_token_estimate: 1_150,
                 messages_before: 12,
                 messages_after: 4,
                 context_window: 10_000,
-                target_tokens_after: 8_000,
                 kept_message_count: 1,
                 kept_token_estimate: 128,
                 status: ContextCompactionStatus::Ineffective,
-                reason: Some(ContextCompactionReason::StillOverTarget),
+                reason: Some(ContextCompactionReason::NoReduction),
                 strategy: Some(ContextCompactionStrategy::LlmSummary),
                 before_breakdown: breakdown,
                 after_breakdown: ContextTokenBreakdown {
-                    total_tokens: 10_950,
-                    conversation_history_tokens: 1_817,
+                    total_tokens: 11_133,
+                    conversation_history_tokens: 2_000,
                     ..breakdown
                 },
                 summary: "Kept current task state.".to_string(),
@@ -300,12 +299,12 @@ fn event_records_include_compaction_outcome_fields() {
 
     assert_eq!(record["event"], "context_compaction_completed");
     assert_eq!(record["status"], "ineffective");
-    assert_eq!(record["reason"], "still_over_target");
+    assert_eq!(record["reason"], "no_reduction");
     assert_eq!(record["strategy"], "llm_summary");
     assert_eq!(record["input_token_estimate"], 9_800);
     assert_eq!(record["output_token_estimate"], 1_150);
     assert_eq!(record["before_breakdown"]["total_tokens"], 11_133);
-    assert_eq!(record["after_breakdown"]["total_tokens"], 10_950);
+    assert_eq!(record["after_breakdown"]["total_tokens"], 11_133);
 }
 
 #[test]

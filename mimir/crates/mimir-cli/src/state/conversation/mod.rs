@@ -404,9 +404,6 @@ fn compaction_outcome(compaction: &SessionCompaction) -> ContextCompactionOutcom
         context_window: details
             .and_then(|details| details.context_window)
             .unwrap_or_default(),
-        target_tokens_after: details
-            .and_then(|details| details.target_tokens_after)
-            .unwrap_or_default(),
         kept_message_count: details
             .and_then(|details| details.kept_message_count)
             .unwrap_or_default(),
