@@ -1,6 +1,8 @@
 use cersei::events::{ToolResultCompaction, ToolResultCompactionStage};
 use cersei::tools::{ToolDisplayKind, ToolDisplayLabels, ToolOutputProfile, ToolPresentation};
 
+use std::time::Duration;
+
 use crate::state::ToolStatus;
 
 use super::*;
@@ -11,6 +13,7 @@ fn tool_part(part: &TurnPart) -> &ToolCall {
         TurnPart::Text(_)
         | TurnPart::Thinking(_)
         | TurnPart::PlanReady(_)
+        | TurnPart::WorkDuration(_)
         | TurnPart::Bash(_)
         | TurnPart::Compaction(_)
         | TurnPart::BranchSummary(_) => {
@@ -78,6 +81,21 @@ fn commit_assistant_moves_progressing_parts_to_ready_turn() {
         ToolStatus::Done
     );
     assert!(matches!(transcript.turns[0].parts[2], TurnPart::Text(_)));
+}
+
+#[test]
+fn work_duration_footer_is_gated_and_not_duplicated() {
+    let mut transcript = TranscriptState::default();
+    transcript.push_text_delta("done");
+    assert!(transcript.commit_assistant());
+
+    assert!(!transcript.append_work_duration_to_latest_assistant(Some(Duration::from_mins(1))));
+    assert_eq!(transcript.turns[0].parts.len(), 1);
+
+    assert!(transcript.append_work_duration_to_latest_assistant(Some(Duration::from_secs(61))));
+    assert_eq!(transcript.turns[0].parts.len(), 2);
+    assert!(!transcript.append_work_duration_to_latest_assistant(Some(Duration::from_mins(2))));
+    assert_eq!(transcript.turns[0].parts.len(), 2);
 }
 
 #[test]

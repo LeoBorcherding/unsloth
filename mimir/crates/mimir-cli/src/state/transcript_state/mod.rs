@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use cersei::events::{ContextCompactionOutcome, ToolResultCompaction};
 use cersei::memory::SessionLeafTarget;
 use cersei::prelude::Message;
@@ -19,6 +21,8 @@ mod active_requests;
 mod tool_ids;
 
 pub use active_request::ActiveRequest;
+
+const WORK_DURATION_LABEL_THRESHOLD_SECS: u64 = 60;
 
 #[derive(Debug, Clone)]
 pub struct TranscriptState {
@@ -377,6 +381,38 @@ impl TranscriptState {
         true
     }
 
+    pub(crate) fn append_work_duration_to_latest_assistant(
+        &mut self,
+        duration: Option<Duration>,
+    ) -> bool {
+        let Some(duration) =
+            duration.filter(|duration| duration.as_secs() > WORK_DURATION_LABEL_THRESHOLD_SECS)
+        else {
+            return false;
+        };
+        let Some(turn) = self
+            .turns
+            .last_mut()
+            .filter(|turn| turn.role == TurnRole::Assistant)
+        else {
+            return false;
+        };
+        if !assistant_turn_has_visible_part(turn) {
+            return false;
+        }
+        if turn
+            .parts
+            .last()
+            .is_some_and(|part| matches!(part, TurnPart::WorkDuration(_)))
+        {
+            return false;
+        }
+
+        turn.parts.push(TurnPart::WorkDuration(duration));
+        self.mark_transcript_changed();
+        true
+    }
+
     pub(crate) fn replace_history(&mut self, messages: &[Message]) {
         self.turns = turns_from_messages(messages);
         self.progressing.clear();
@@ -464,6 +500,18 @@ impl TranscriptState {
         self.turns.push(Turn { role, parts });
         self.mark_transcript_changed();
     }
+}
+
+fn assistant_turn_has_visible_part(turn: &Turn) -> bool {
+    turn.parts.iter().any(|part| match part {
+        TurnPart::Text(text) => !text.trim().is_empty(),
+        TurnPart::Tool(_) | TurnPart::PlanReady(_) => true,
+        TurnPart::Thinking(_)
+        | TurnPart::WorkDuration(_)
+        | TurnPart::Bash(_)
+        | TurnPart::Compaction(_)
+        | TurnPart::BranchSummary(_) => false,
+    })
 }
 
 impl Default for TranscriptState {

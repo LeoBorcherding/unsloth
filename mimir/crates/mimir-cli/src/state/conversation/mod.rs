@@ -34,6 +34,7 @@ pub enum TurnPart {
     Thinking(String),
     Tool(ToolCall),
     PlanReady(PlanReadyPreview),
+    WorkDuration(Duration),
     Bash(BashTranscript),
     Compaction(ContextCompactionOutcome),
     BranchSummary(String),
@@ -128,6 +129,7 @@ impl Turn {
                 TurnPart::Thinking(_)
                 | TurnPart::Tool(_)
                 | TurnPart::PlanReady(_)
+                | TurnPart::WorkDuration(_)
                 | TurnPart::Bash(_)
                 | TurnPart::Compaction(_)
                 | TurnPart::BranchSummary(_) => None,
@@ -438,6 +440,7 @@ pub(crate) fn push_text_part(parts: &mut Vec<TurnPart>, text: &str) {
             TurnPart::Thinking(_)
             | TurnPart::Tool(_)
             | TurnPart::PlanReady(_)
+            | TurnPart::WorkDuration(_)
             | TurnPart::Bash(_)
             | TurnPart::Compaction(_)
             | TurnPart::BranchSummary(_),
@@ -459,6 +462,7 @@ pub(crate) fn push_thinking_part(parts: &mut Vec<TurnPart>, text: &str) {
             TurnPart::Text(_)
             | TurnPart::Tool(_)
             | TurnPart::PlanReady(_)
+            | TurnPart::WorkDuration(_)
             | TurnPart::Bash(_)
             | TurnPart::Compaction(_)
             | TurnPart::BranchSummary(_),
@@ -511,6 +515,7 @@ fn find_tool_index(parts: &[TurnPart], matches_tool: impl Fn(&ToolCall) -> bool)
         TurnPart::Text(_)
         | TurnPart::Thinking(_)
         | TurnPart::PlanReady(_)
+        | TurnPart::WorkDuration(_)
         | TurnPart::Bash(_)
         | TurnPart::Compaction(_)
         | TurnPart::BranchSummary(_) => false,
@@ -526,6 +531,7 @@ fn find_tool_index_rev(
         TurnPart::Text(_)
         | TurnPart::Thinking(_)
         | TurnPart::PlanReady(_)
+        | TurnPart::WorkDuration(_)
         | TurnPart::Bash(_)
         | TurnPart::Compaction(_)
         | TurnPart::BranchSummary(_) => false,
@@ -539,6 +545,7 @@ fn tool_at_mut(parts: &mut [TurnPart], index: usize) -> Option<&mut ToolCall> {
             TurnPart::Text(_)
             | TurnPart::Thinking(_)
             | TurnPart::PlanReady(_)
+            | TurnPart::WorkDuration(_)
             | TurnPart::Bash(_)
             | TurnPart::Compaction(_)
             | TurnPart::BranchSummary(_),
@@ -611,6 +618,7 @@ fn apply_tool_result_message(
         TurnPart::Text(_)
         | TurnPart::Thinking(_)
         | TurnPart::PlanReady(_)
+        | TurnPart::WorkDuration(_)
         | TurnPart::Bash(_)
         | TurnPart::Compaction(_)
         | TurnPart::BranchSummary(_) => return,

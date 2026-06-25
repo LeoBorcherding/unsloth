@@ -16,14 +16,14 @@ use super::formatting::{normalize_tool_output_line, prefixed_line, tool_body_con
 use super::tool::{ToolOutputMode, tool_lines};
 
 const USER_MARKER: &str = "> ";
-const ASSISTANT_MARKER: &str = "• ";
-const ASSISTANT_CONTINUATION_MARKER: &str = "  ";
+const ASSISTANT_MARKER: &str = "● ";
+const ASSISTANT_CONTINUATION_MARKER: &str = "│ ";
 const THINKING_CLOSED_PREFIX: &str = "+ ";
 const THINKING_OPEN_PREFIX: &str = "- ";
-const THINKING_CONTINUATION_PREFIX: &str = "  ";
+const THINKING_CONTINUATION_PREFIX: &str = "│ ";
 const THINKING_RESERVED_COLS: u16 = 2;
-const TOOL_BODY_PREFIX: &str = "  │ ";
-const TOOL_BODY_RESERVED_COLS: u16 = 4;
+const BASH_OUTPUT_PREFIX: &str = "  │ ";
+const BASH_OUTPUT_RESERVED_COLS: u16 = 4;
 
 #[derive(Clone, Copy)]
 pub(super) enum ThinkingState {
@@ -86,12 +86,12 @@ impl TranscriptCell<'_> {
 
 fn plan_ready_lines(preview: &PlanReadyPreview, width: u16) -> Vec<Line<'static>> {
     let Some(content_width) = usable_content_width(width, 2) else {
-        return vec![Line::from(Span::styled("✓", theme::running_style()))];
+        return vec![Line::from(Span::styled("●", theme::running_style()))];
     };
     let content_width_u16 = usize_to_u16_saturating(content_width);
     let mut lines = vec![
         Line::from(vec![
-            Span::styled("✓ ", theme::running_style()),
+            Span::styled("● ", theme::running_style()),
             Span::styled(
                 "Plan is ready: ",
                 theme::body_style().add_modifier(Modifier::BOLD),
@@ -99,14 +99,14 @@ fn plan_ready_lines(preview: &PlanReadyPreview, width: u16) -> Vec<Line<'static>
             Span::styled(preview.name.clone(), theme::tool_name_style()),
         ]),
         prefixed_line(
-            Span::raw("  "),
+            Span::styled(ASSISTANT_CONTINUATION_MARKER, theme::block_border_style()),
             Line::from(Span::styled(
                 "─".repeat(content_width),
                 theme::muted_style(),
             )),
         ),
         prefixed_line(
-            Span::raw("  "),
+            Span::styled(ASSISTANT_CONTINUATION_MARKER, theme::block_border_style()),
             Line::from(Span::styled(
                 preview.section_title.clone(),
                 theme::heading_style(2),
@@ -118,7 +118,12 @@ fn plan_ready_lines(preview: &PlanReadyPreview, width: u16) -> Vec<Line<'static>
         lines.extend(
             markdown::render_markdown(&preview.section_body, content_width_u16)
                 .into_iter()
-                .map(|line| prefixed_line(Span::raw("  "), line)),
+                .map(|line| {
+                    prefixed_line(
+                        Span::styled(ASSISTANT_CONTINUATION_MARKER, theme::block_border_style()),
+                        line,
+                    )
+                }),
         );
     }
     lines
@@ -250,8 +255,8 @@ fn assistant_message_lines(content: &str, width: u16, show_marker: bool) -> Vec<
 
     let Some(content_width) = usable_content_width(width, 2) else {
         return vec![Line::from(Span::styled(
-            "•",
-            theme::assistant_marker_style(),
+            "●",
+            assistant_event_marker_style(),
         ))];
     };
     let mut output = Vec::new();
@@ -261,13 +266,17 @@ fn assistant_message_lines(content: &str, width: u16, show_marker: bool) -> Vec<
             .enumerate()
     {
         let prefix = if show_marker && source_index == 0 {
-            Span::styled(ASSISTANT_MARKER, theme::assistant_marker_style())
+            Span::styled(ASSISTANT_MARKER, assistant_event_marker_style())
         } else {
-            Span::raw(ASSISTANT_CONTINUATION_MARKER)
+            Span::styled(ASSISTANT_CONTINUATION_MARKER, theme::block_border_style())
         };
         output.push(prefixed_line(prefix, line));
     }
     output
+}
+
+fn assistant_event_marker_style() -> Style {
+    theme::body_style().add_modifier(Modifier::BOLD)
 }
 
 fn system_message_lines(content: &str, width: u16) -> Vec<Line<'static>> {
@@ -276,7 +285,7 @@ fn system_message_lines(content: &str, width: u16) -> Vec<Line<'static>> {
     };
     markdown::render_markdown(content, usize_to_u16_saturating(content_width))
         .into_iter()
-        .map(|line| prefixed_line(Span::styled("• ", theme::system_marker_style()), line))
+        .map(|line| prefixed_line(Span::styled("● ", theme::system_marker_style()), line))
         .collect()
 }
 
@@ -371,12 +380,16 @@ fn thinking_lines(
     state: ThinkingState,
     expanded: bool,
 ) -> Vec<Line<'static>> {
+    if matches!(state, ThinkingState::Complete) {
+        return Vec::new();
+    }
+
     let summary = thinking_summary(content);
     if summary.body.is_empty() && summary.title.is_none() {
         return Vec::new();
     }
 
-    let mut lines = thinking_header_lines(summary.title, width, state, expanded);
+    let mut lines = thinking_header_lines(summary.title, width, expanded);
     if !expanded || summary.body.trim().is_empty() {
         return lines;
     }
@@ -385,22 +398,12 @@ fn thinking_lines(
     lines
 }
 
-fn thinking_header_lines(
-    title: Option<&str>,
-    width: u16,
-    state: ThinkingState,
-    expanded: bool,
-) -> Vec<Line<'static>> {
-    let label = match state {
-        ThinkingState::Streaming => "Thinking",
-        ThinkingState::Complete => "Thought",
-    };
+fn thinking_header_lines(title: Option<&str>, width: u16, expanded: bool) -> Vec<Line<'static>> {
     let prefix = if expanded {
         THINKING_OPEN_PREFIX
     } else {
         THINKING_CLOSED_PREFIX
     };
-
     let Some(content_width) = usable_content_width(width, THINKING_RESERVED_COLS) else {
         return vec![Line::from(Span::styled(
             prefix.trim(),
@@ -408,10 +411,7 @@ fn thinking_header_lines(
         ))];
     };
 
-    let mut header_spans = vec![Span::styled(
-        label.to_string(),
-        theme::thinking_label_style(),
-    )];
+    let mut header_spans = vec![Span::styled("Thinking", theme::thinking_label_style())];
     if let Some(title) = title {
         header_spans.push(Span::styled(
             format!(": {}", normalize_tool_output_line(title)),
@@ -427,7 +427,7 @@ fn thinking_header_lines(
             let prefix = if index == 0 {
                 Span::styled(prefix, theme::thinking_label_style())
             } else {
-                Span::styled(THINKING_CONTINUATION_PREFIX, theme::thinking_label_style())
+                Span::styled(THINKING_CONTINUATION_PREFIX, theme::block_border_style())
             };
             prefixed_line(prefix, wrapped_line)
         })
@@ -445,7 +445,7 @@ fn thinking_body_lines(content: &str, width: u16) -> Vec<Line<'static>> {
         if normalized.is_empty() {
             lines.push(Line::from(Span::styled(
                 THINKING_CONTINUATION_PREFIX,
-                theme::thinking_body_style(),
+                theme::block_border_style(),
             )));
             continue;
         }
@@ -460,7 +460,7 @@ fn thinking_body_lines(content: &str, width: u16) -> Vec<Line<'static>> {
         );
         for wrapped_line in wrapped {
             lines.push(prefixed_line(
-                Span::styled(THINKING_CONTINUATION_PREFIX, theme::thinking_body_style()),
+                Span::styled(THINKING_CONTINUATION_PREFIX, theme::block_border_style()),
                 wrapped_line,
             ));
         }
@@ -472,7 +472,7 @@ fn block_body_lines<F>(content: &str, width: u16, style_for_line: F) -> Vec<Line
 where
     F: Fn(&str) -> ratatui::style::Style,
 {
-    let Some(content_width) = usable_content_width(width, TOOL_BODY_RESERVED_COLS) else {
+    let Some(content_width) = usable_content_width(width, BASH_OUTPUT_RESERVED_COLS) else {
         return Vec::new();
     };
 
@@ -481,7 +481,7 @@ where
         let normalized = normalize_tool_output_line(source_line);
         if normalized.is_empty() {
             lines.push(Line::from(Span::styled(
-                TOOL_BODY_PREFIX,
+                BASH_OUTPUT_PREFIX,
                 theme::block_border_style(),
             )));
             continue;
@@ -497,7 +497,7 @@ where
         );
         for wrapped_line in wrapped {
             lines.push(prefixed_line(
-                Span::styled(TOOL_BODY_PREFIX, theme::block_border_style()),
+                Span::styled(BASH_OUTPUT_PREFIX, theme::block_border_style()),
                 wrapped_line,
             ));
         }
@@ -528,7 +528,7 @@ mod tests {
         let bullet_count = lines
             .iter()
             .map(line_text)
-            .filter(|line| line.starts_with('•'))
+            .filter(|line| line.starts_with('●'))
             .count();
 
         assert_eq!(bullet_count, 1);
@@ -593,7 +593,7 @@ mod tests {
             assistant_message_lines("- parent\n  - indented item text that wraps", 20, true);
         let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
-        assert!(rendered.iter().any(|line| line.starts_with("    ")));
+        assert!(rendered.iter().any(|line| line.starts_with("│   ")));
     }
 
     #[test]
@@ -653,7 +653,7 @@ After"#;
             .map(line_text)
             .collect::<Vec<_>>();
 
-        assert!(rendered[0].contains("✓ Plan is ready: Structured plan"));
+        assert!(rendered[0].contains("● Plan is ready: Structured plan"));
         assert!(rendered.iter().any(|line| line.contains("Delivery Plan")));
         assert!(
             rendered
@@ -684,17 +684,11 @@ After"#;
     }
 
     #[test]
-    fn completed_thinking_header_stays_static() {
+    fn completed_thinking_is_hidden() {
         let lines = thinking_lines("checked the plan", 80, ThinkingState::Complete, false);
         let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
-        assert_eq!(rendered, ["+ Thought"]);
-        assert!(
-            lines[0]
-                .spans
-                .iter()
-                .all(|span| span.style.fg == Some(theme::DIM_BLUE))
-        );
+        assert!(rendered.is_empty());
     }
 
     #[test]
@@ -716,12 +710,12 @@ After"#;
         let lines = thinking_lines(
             "**Inspecting context**\n\nchecking the plan\nthen editing",
             80,
-            ThinkingState::Complete,
+            ThinkingState::Streaming,
             true,
         );
         let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
-        assert_eq!(rendered[0], "- Thought: Inspecting context");
+        assert_eq!(rendered[0], "- Thinking: Inspecting context");
         assert!(
             rendered
                 .iter()

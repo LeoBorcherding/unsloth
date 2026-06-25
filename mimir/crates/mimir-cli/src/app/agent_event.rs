@@ -198,10 +198,20 @@ impl App {
     }
 
     fn finish_agent_turn(&mut self) {
-        self.state.commit_assistant();
+        let work_duration = self.state.stream_elapsed();
+        if self.state.commit_assistant() {
+            self.state
+                .transcript
+                .append_work_duration_to_latest_assistant(work_duration);
+        }
         self.handle_assistant_completion();
         self.session_active_leaf = cersei::memory::SessionLeafTarget::Default;
         self.pending_tree_restore_prompt = None;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn finish_agent_turn_for_test(&mut self) {
+        self.finish_agent_turn();
     }
 }
 
@@ -241,6 +251,7 @@ mod tests {
             TurnPart::Text(_)
             | TurnPart::Thinking(_)
             | TurnPart::PlanReady(_)
+            | TurnPart::WorkDuration(_)
             | TurnPart::Bash(_)
             | TurnPart::Compaction(_)
             | TurnPart::BranchSummary(_) => {

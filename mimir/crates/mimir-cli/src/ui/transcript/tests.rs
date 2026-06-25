@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use ratatui::text::Line;
 
 use cersei::events::ContextCompactionOutcome;
@@ -9,7 +11,14 @@ use crate::{
     state::{ToolCall, ToolFinishedUpdate, ToolStartedUpdate, Turn, TurnPart, TurnRole},
 };
 
-use super::{TranscriptRenderCache, transcript_lines, turn::turn_lines, visible_transcript_lines};
+use super::{
+    TranscriptRenderCache,
+    cell::ThinkingState,
+    tool::ToolOutputMode,
+    transcript_lines,
+    turn::{committed_turn_lines, render_live_parts, turn_lines},
+    visible_transcript_lines,
+};
 
 fn rendered_text(lines: &[Line<'_>]) -> String {
     lines
@@ -165,7 +174,7 @@ async fn transcript_lines_render_streaming_thinking_disclosure() {
         .expect("streaming thinking disclosure should render");
     assert_eq!(
         rendered.get(thinking_index + 1).map(String::as_str),
-        Some("")
+        Some("│")
     );
 }
 
@@ -222,7 +231,7 @@ async fn active_user_request_is_not_rendered_inline() {
 }
 
 #[test]
-fn turn_lines_render_committed_thinking_disclosure() {
+fn turn_lines_hide_committed_thinking() {
     let turn = Turn {
         role: TurnRole::Assistant,
         parts: vec![
@@ -236,25 +245,17 @@ fn turn_lines_render_committed_thinking_disclosure() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert!(rendered.iter().any(|line| line.contains("+ Thought")));
     assert!(
         !rendered
             .iter()
             .any(|line| line.contains("checking context"))
     );
-    let thought_index = rendered
-        .iter()
-        .position(|line| line.contains("+ Thought"))
-        .expect("thinking disclosure should render");
-    assert_eq!(
-        rendered.get(thought_index + 1).map(String::as_str),
-        Some("")
-    );
-    assert!(rendered.iter().any(|line| line.contains("done")));
+    assert!(!rendered.iter().any(|line| line.contains("Thought")));
+    assert_eq!(rendered, ["● done"]);
 }
 
 #[test]
-fn turn_lines_gap_thinking_disclosure_above_and_below() {
+fn turn_lines_drop_committed_thinking_between_text_parts() {
     let turn = Turn {
         role: TurnRole::Assistant,
         parts: vec![
@@ -268,24 +269,38 @@ fn turn_lines_gap_thinking_disclosure_above_and_below() {
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
-    let thought_index = rendered
-        .iter()
-        .position(|line| line.contains("+ Thought"))
-        .expect("thinking disclosure should render");
-    let line_before_thought = thought_index
-        .checked_sub(1)
-        .expect("thinking disclosure should have a line above");
 
-    assert_eq!(
-        rendered.get(line_before_thought).map(String::as_str),
-        Some("")
+    assert_eq!(rendered, ["● before", "│", "● after"]);
+    assert!(!rendered.iter().any(|line| line.contains("Thought")));
+    assert!(!rendered.iter().any(|line| line.contains("checking")));
+}
+
+#[test]
+fn live_turn_lines_only_show_trailing_active_thinking() {
+    let parts = vec![
+        TurnPart::Thinking("**Old thought**\n\nchecking context".to_string()),
+        TurnPart::Text("after old".to_string()),
+        TurnPart::Thinking("**Active thought**\n\nstill checking".to_string()),
+    ];
+
+    let rendered = render_live_parts(
+        &parts,
+        80,
+        ToolOutputMode::Preview,
+        ThinkingState::Streaming,
+    )
+    .iter()
+    .map(line_text)
+    .collect::<Vec<_>>();
+
+    assert!(!rendered.iter().any(|line| line.contains("Old thought")));
+    assert!(rendered.iter().any(|line| line == "● after old"));
+    assert!(
+        rendered
+            .iter()
+            .any(|line| line == "+ Thinking: Active thought")
     );
-    assert_eq!(
-        rendered.get(thought_index + 1).map(String::as_str),
-        Some("")
-    );
-    assert!(rendered.iter().any(|line| line.contains("before")));
-    assert!(rendered.iter().any(|line| line.contains("after")));
+    assert_eq!(rendered.last().map(String::as_str), Some("│"));
 }
 
 #[test]
@@ -324,12 +339,15 @@ fn turn_lines_preserves_text_tool_text_order() {
 
     assert!(before < tool);
     assert!(tool < after);
-    assert_eq!(rendered[tool - 1], "");
-    assert_eq!(rendered[tool + 2], "");
+    assert!(rendered[before].starts_with("● before"));
+    assert!(rendered[tool].starts_with("● Bash"));
+    assert!(rendered[after].starts_with("● after"));
+    assert_eq!(rendered[tool - 1], "│");
+    assert_eq!(rendered[tool + 2], "│");
 }
 
 #[test]
-fn turn_lines_insert_blank_between_consecutive_tools() {
+fn turn_lines_connect_consecutive_tools_with_rail_gap() {
     let turn = Turn {
         role: TurnRole::Assistant,
         parts: vec![
@@ -361,8 +379,192 @@ fn turn_lines_insert_blank_between_consecutive_tools() {
         .position(|line| line.contains("two"))
         .expect("second tool should render");
 
-    assert_eq!(rendered[second_tool - 1], "");
+    assert_eq!(rendered[second_tool - 1], "│");
     assert!(first_tool < second_tool);
+}
+
+#[test]
+fn turn_lines_render_work_duration_as_final_rail_footer() {
+    let turn = Turn {
+        role: TurnRole::Assistant,
+        parts: vec![
+            TurnPart::Text("Final assistant text".to_string()),
+            TurnPart::WorkDuration(Duration::from_mins(2)),
+        ],
+    };
+
+    let rendered = turn_lines(&turn, 80)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(rendered[0], "● Final assistant text");
+    assert_eq!(rendered[1], "│");
+    assert!(rendered[2].starts_with("└─ Worked for 2m 00s ─"));
+    assert!(!rendered[2].starts_with("●"));
+}
+
+#[tokio::test]
+async fn final_work_duration_footer_is_added_only_after_one_minute() {
+    let mut short_app = App::new();
+    let mut short_cache = TranscriptRenderCache::default();
+    short_app.state.push_text_delta("short answer");
+    short_app.state.view.stream_started_at = Instant::now().checked_sub(Duration::from_mins(1));
+    short_app.finish_agent_turn_for_test();
+
+    let short_rendered = transcript_lines(&short_app, 80, &mut short_cache)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    assert!(
+        !short_rendered
+            .iter()
+            .any(|line| line.contains("Worked for"))
+    );
+
+    let mut long_app = App::new();
+    let mut long_cache = TranscriptRenderCache::default();
+    long_app.state.push_text_delta("long answer");
+    long_app.state.view.stream_started_at = Instant::now().checked_sub(Duration::from_secs(121));
+    long_app.finish_agent_turn_for_test();
+
+    let long_rendered = transcript_lines(&long_app, 80, &mut long_cache)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    let footer = long_rendered
+        .iter()
+        .position(|line| line.contains("Worked for"))
+        .expect("long completed turn should render a worked-for footer");
+
+    assert_eq!(long_rendered[footer - 1], "│");
+    assert!(long_rendered[footer].starts_with("└─ Worked for "));
+}
+
+#[test]
+fn work_duration_footer_closes_rail_before_next_assistant_turn() {
+    let mut app = App::new();
+    app.state.transcript.turns.push(Turn {
+        role: TurnRole::Assistant,
+        parts: vec![
+            TurnPart::Text("done".to_string()),
+            TurnPart::WorkDuration(Duration::from_mins(2)),
+        ],
+    });
+    app.state.transcript.turns.push(Turn {
+        role: TurnRole::Assistant,
+        parts: vec![TurnPart::Text("new turn".to_string())],
+    });
+
+    let rendered = committed_turn_lines(&app, 80, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    let next_turn = rendered
+        .iter()
+        .position(|line| line.contains("new turn"))
+        .expect("next assistant turn should render");
+
+    assert_eq!(rendered[next_turn - 1], "");
+}
+
+#[test]
+fn committed_assistant_turns_share_rail_until_user_turn() {
+    let mut app = App::new();
+    app.state.transcript.turns.push(Turn {
+        role: TurnRole::Assistant,
+        parts: vec![TurnPart::Tool(finished_tool(
+            "tool-1",
+            "Bash",
+            &serde_json::json!({ "command": "find . -name '*.rs'" }),
+            "src/main.rs",
+        ))],
+    });
+    app.state.transcript.turns.push(Turn {
+        role: TurnRole::Assistant,
+        parts: vec![TurnPart::Text("found one".to_string())],
+    });
+    app.state.transcript.turns.push(Turn {
+        role: TurnRole::User,
+        parts: vec![TurnPart::Text("next request".to_string())],
+    });
+    app.state.transcript.turns.push(Turn {
+        role: TurnRole::Assistant,
+        parts: vec![TurnPart::Text("new turn".to_string())],
+    });
+
+    let rendered = committed_turn_lines(&app, 80, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    let found_one = rendered
+        .iter()
+        .position(|line| line.contains("found one"))
+        .expect("assistant text after tool should render");
+    let user = rendered
+        .iter()
+        .position(|line| line.contains("next request"))
+        .expect("user turn should render");
+    let new_turn = rendered
+        .iter()
+        .position(|line| line.contains("new turn"))
+        .expect("assistant after user should render");
+
+    assert_eq!(rendered[found_one - 1], "│");
+    assert_eq!(rendered[user - 1], "");
+    assert_eq!(rendered[new_turn - 1], "");
+}
+
+#[tokio::test]
+async fn live_assistant_progress_connects_to_last_committed_assistant_turn() {
+    let mut app = App::new();
+    let mut cache = TranscriptRenderCache::default();
+    app.state.transcript.turns.push(Turn {
+        role: TurnRole::Assistant,
+        parts: vec![TurnPart::Tool(finished_tool(
+            "tool-1",
+            "Bash",
+            &serde_json::json!({ "command": "find . -name '*.rs'" }),
+            "src/main.rs",
+        ))],
+    });
+    app.state.push_text_delta("continuing");
+
+    let rendered = transcript_lines(&app, 80, &mut cache)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    let continuing = rendered
+        .iter()
+        .position(|line| line.contains("continuing"))
+        .expect("live assistant text should render");
+
+    assert_eq!(rendered[continuing - 1], "│");
+}
+
+#[tokio::test]
+async fn live_assistant_progress_does_not_reopen_closed_work_duration_footer() {
+    let mut app = App::new();
+    let mut cache = TranscriptRenderCache::default();
+    app.state.transcript.turns.push(Turn {
+        role: TurnRole::Assistant,
+        parts: vec![
+            TurnPart::Text("done".to_string()),
+            TurnPart::WorkDuration(Duration::from_mins(2)),
+        ],
+    });
+    app.state.push_text_delta("continuing");
+
+    let rendered = transcript_lines(&app, 80, &mut cache)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    let continuing = rendered
+        .iter()
+        .position(|line| line.contains("continuing"))
+        .expect("live assistant text should render");
+
+    assert_eq!(rendered[continuing - 1], "");
 }
 
 #[tokio::test]
@@ -405,7 +607,7 @@ async fn progressing_lines_preserve_tool_call_location() {
 
     assert!(before < tool);
     assert!(tool < after);
-    assert_eq!(rendered[tool - 1], "");
+    assert_eq!(rendered[tool - 1], "│");
 }
 
 #[tokio::test]
@@ -592,8 +794,14 @@ async fn full_session_streaming_reuses_committed_full_lines() {
 
     app.state.push_text_delta("b");
     let lines = transcript_lines(&app, 80, &mut cache);
+    let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
     assert_eq!(cache.expanded_rebuild_count(), 1);
     assert!(rendered_text(&lines).contains("ab"));
+    let live = rendered
+        .iter()
+        .position(|line| line.contains("ab"))
+        .expect("live assistant text should render in full transcript");
+    assert_eq!(rendered[live - 1], "│");
 }
 
 #[test]

@@ -23,6 +23,7 @@ pub(super) fn latest_compaction_result(app: &App) -> Option<&ContextCompactionOu
             | TurnPart::Thinking(_)
             | TurnPart::Tool(_)
             | TurnPart::PlanReady(_)
+            | TurnPart::WorkDuration(_)
             | TurnPart::Bash(_)
             | TurnPart::BranchSummary(_) => None,
         })

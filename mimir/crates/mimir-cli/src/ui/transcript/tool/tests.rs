@@ -22,6 +22,10 @@ fn line_text(line: &Line<'_>) -> String {
         .collect()
 }
 
+fn is_tool_body_row(line: &str) -> bool {
+    line.starts_with("│ └ ") || line.starts_with("│   ")
+}
+
 fn tool_with_kind(
     name: &str,
     display_kind: ToolDisplayKind,
@@ -125,7 +129,7 @@ fn tool_status_block_styles_marker_and_title_separately() {
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
     assert_eq!(rendered[0], "● Bash: cargo test");
-    assert_eq!(rendered[1], "  │ ok");
+    assert_eq!(rendered[1], "│ └ ok");
     assert!(!rendered[0].contains('✓'));
     assert!(!rendered[0].contains("12ms"));
     assert_eq!(lines[0].spans[0].style.fg, Some(theme::CYAN));
@@ -169,7 +173,7 @@ fn update_status_output_uses_active_item_summary() {
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
     assert_eq!(rendered[0], "● Updated status: → Inspect Python package");
-    assert_eq!(rendered[1], "  │ ◐ in progress");
+    assert_eq!(rendered[1], "│ └ ◐ in progress");
     assert_eq!(lines[0].spans[0].style.fg, Some(theme::CYAN));
     assert_eq!(lines[0].spans[1].style.fg, Some(theme::TEXT));
     assert_eq!(lines[1].spans[1].style.fg, Some(theme::DIM_WHITE));
@@ -199,7 +203,7 @@ fn update_status_completed_output_is_compact() {
         .collect::<Vec<_>>();
 
     assert_eq!(rendered[0], "● Updated status: ✓ Summarize findings");
-    assert_eq!(rendered[1], "  │ ✓ completed");
+    assert_eq!(rendered[1], "│ └ ✓ completed");
 }
 
 #[test]
@@ -257,11 +261,11 @@ fn read_output_uses_muted_line_gutter_and_highlighted_code() {
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
     assert_eq!(rendered[0], "● Opened file");
-    assert_eq!(rendered[1], "  src/lib.rs [7 – 7 of 7]");
-    assert_eq!(rendered[2], "  │ 7  fn main() {}");
+    assert_eq!(rendered[1], "│ src/lib.rs [7 – 7 of 7]");
+    assert_eq!(rendered[2], "│ └ 7  fn main() {}");
     assert_eq!(lines[0].spans[0].style.fg, Some(theme::CYAN));
     assert_eq!(lines[0].spans[1].style.fg, Some(theme::TEXT));
-    assert_eq!(lines[1].spans[0].style.fg, Some(theme::DIM_WHITE));
+    assert_eq!(lines[1].spans[0].style.fg, Some(theme::BRIGHT_BLACK));
     assert_eq!(lines[1].spans[1].style.fg, Some(theme::DIM_WHITE));
     assert_eq!(lines[2].spans[1].style.fg, Some(theme::MUTED_TEXT));
     assert!(
@@ -296,9 +300,9 @@ fn read_preview_shows_compact_event_and_total_range() {
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
     assert_eq!(rendered[0], "● Opened file");
-    assert_eq!(rendered[1], "  big-file.ts [1 – 700 of 5,000]");
+    assert_eq!(rendered[1], "│ big-file.ts [1 – 700 of 5,000]");
     assert!(!rendered.iter().any(|line| line.contains("const x")));
-    assert!(!rendered.iter().any(|line| line.starts_with("  │ ")));
+    assert!(!rendered.iter().any(|line| is_tool_body_row(line)));
 }
 
 #[test]
@@ -331,7 +335,7 @@ fn scroll_read_lead_uses_profile_path_and_scroll_label() {
         .collect::<Vec<_>>();
 
     assert_eq!(rendered[0], "● Scrolled down");
-    assert_eq!(rendered[1], "  /repo/Cargo.toml [31 – 340 of 340]");
+    assert_eq!(rendered[1], "│ /repo/Cargo.toml [31 – 340 of 340]");
     assert!(!rendered.iter().any(|line| line.contains("[workspace]")));
     assert!(!rendered.iter().any(|line| line.contains("resolver")));
     assert!(!rendered.iter().any(|line| line.contains("{}")));
@@ -367,9 +371,9 @@ fn scroll_up_preview_shows_compact_event_without_body() {
         .collect::<Vec<_>>();
 
     assert_eq!(rendered[0], "● Scrolled up");
-    assert_eq!(rendered[1], "  /repo/Cargo.toml [1 – 310 of 340]");
+    assert_eq!(rendered[1], "│ /repo/Cargo.toml [1 – 310 of 340]");
     assert!(!rendered.iter().any(|line| line.contains("[package]")));
-    assert!(!rendered.iter().any(|line| line.starts_with("  │ ")));
+    assert!(!rendered.iter().any(|line| is_tool_body_row(line)));
 }
 
 #[test]
@@ -396,7 +400,7 @@ fn file_view_full_output_shows_model_visibility_notes() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert!(rendered.iter().any(|line| line == "  │ 1  const x = 1;"));
+    assert!(rendered.iter().any(|line| line == "│ └ 1  const x = 1;"));
     assert!(
         rendered
             .iter()
@@ -466,9 +470,9 @@ fn read_preview_omits_returned_snippet_and_truncation_footer() {
         .collect::<Vec<_>>();
 
     assert_eq!(rendered[0], "● Opened file");
-    assert_eq!(rendered[1], "  src/lib.ts [1 – 20]");
+    assert_eq!(rendered[1], "│ src/lib.ts [1 – 20]");
     assert!(!rendered.iter().any(|line| line.contains("value")));
-    assert!(!rendered.iter().any(|line| line.starts_with("  │ ")));
+    assert!(!rendered.iter().any(|line| is_tool_body_row(line)));
     assert!(
         !rendered
             .iter()
@@ -490,7 +494,7 @@ fn read_lead_keeps_path_only_without_range_data() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[1], "  src/lib.rs");
+    assert_eq!(rendered[1], "│ src/lib.rs");
 }
 
 #[test]
@@ -507,9 +511,9 @@ fn numbered_read_output_wraps_under_content_column() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[2], "  │ 7  a very long");
-    assert_eq!(rendered[3], "  │    line that wraps");
-    assert_eq!(rendered[4], "  │    cleanly");
+    assert_eq!(rendered[2], "│ └ 7  a very long");
+    assert_eq!(rendered[3], "│      line that wraps");
+    assert_eq!(rendered[4], "│      cleanly");
 }
 
 #[test]
@@ -527,7 +531,7 @@ fn edit_profile_uses_semantic_diff_styles() {
         .find(|line| line_text(line).contains("+1  added"))
         .expect("addition line should render");
 
-    assert_eq!(rendered[1], "  src/main.rs · +1 -1 · 1 replacement");
+    assert_eq!(rendered[1], "│ src/main.rs · +1 -1 · 1 replacement");
     assert_eq!(
         lines[1]
             .spans
@@ -608,21 +612,21 @@ fn wide_diff_output_uses_sign_line_gutters() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert!(rendered.iter().any(|line| line == "  │   9  context"));
+    assert!(rendered.iter().any(|line| line == "│     9  context"));
     assert!(
         rendered
             .iter()
-            .any(|line| line.trim_end() == "  │ -10  old")
+            .any(|line| line.trim_end() == "│   -10  old")
     );
     assert!(
         rendered
             .iter()
-            .any(|line| line.trim_end() == "  │ +10  new")
+            .any(|line| line.trim_end() == "│   +10  new")
     );
     assert!(
         rendered
             .iter()
-            .any(|line| line.trim_end() == "  │ +11  more")
+            .any(|line| line.trim_end() == "│   +11  more")
     );
     assert!(!rendered.iter().any(|line| line.contains("old -")));
     assert!(!rendered.iter().any(|line| line.contains("new +")));
@@ -643,8 +647,8 @@ fn narrow_diff_output_keeps_plain_unified_lines() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert!(rendered.iter().any(|line| line.trim_end() == "  │ - old"));
-    assert!(rendered.iter().any(|line| line.trim_end() == "  │ + new"));
+    assert!(rendered.iter().any(|line| line.trim_end() == "│   - old"));
+    assert!(rendered.iter().any(|line| line.trim_end() == "│   + new"));
     assert!(!rendered.iter().any(|line| line.contains("old -")));
     assert!(!rendered.iter().any(|line| line.contains("new +")));
 }
@@ -701,7 +705,7 @@ fn wide_insert_only_diff_stays_unified() {
     assert!(
         rendered
             .iter()
-            .any(|line| line.trim_end() == "  │ +14  ## Section 3")
+            .any(|line| line.trim_end() == "│   +14  ## Section 3")
     );
     assert!(!rendered.iter().any(|line| line.contains("old │")));
     assert!(!rendered.iter().any(|line| line.contains("new │")));
@@ -727,7 +731,7 @@ fn compact_file_write_preview_uses_header_and_lead_only() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(preview, vec!["● Wrote file", "  sample.txt"]);
+    assert_eq!(preview, vec!["● Wrote file", "│ sample.txt"]);
     assert!(
         full.iter()
             .any(|line| line.contains("File created successfully at:"))
@@ -754,7 +758,7 @@ fn failed_file_change_uses_error_lifecycle_label() {
         .collect::<Vec<_>>();
 
     assert_eq!(rendered[0], "● Editing failed");
-    assert_eq!(rendered[1], "  sample.txt");
+    assert_eq!(rendered[1], "│ sample.txt");
     assert!(
         rendered
             .iter()
@@ -788,7 +792,7 @@ fn replace_symbol_profile_renders_semantic_file_change() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[1], "  README.md · +1 -1");
+    assert_eq!(rendered[1], "│ README.md · +1 -1");
     assert!(rendered.iter().any(|line| line.contains("-1  old")));
     assert!(rendered.iter().any(|line| line.contains("+1  new")));
     assert!(!rendered.iter().any(|line| line.contains("replacements")));
@@ -838,7 +842,7 @@ fn replace_symbol_lead_is_plural_for_multi_file_change() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[1], "  2 files · +2 -2");
+    assert_eq!(rendered[1], "│ 2 files · +2 -2");
 }
 
 #[test]
@@ -869,7 +873,7 @@ fn generic_unified_diff_text_stays_plain_without_file_change_kind() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert!(rendered.iter().any(|line| line == "  │ -old"));
+    assert!(rendered.iter().any(|line| line == "│   -old"));
     assert!(!rendered.iter().any(|line| line.contains("old - old")));
     assert!(!rendered.iter().any(|line| line.contains("new + new")));
 }
@@ -887,8 +891,8 @@ fn shell_preview_uses_tighter_line_cap() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert!(rendered.iter().any(|line| line == "  │ line-15"));
-    assert!(!rendered.iter().any(|line| line == "  │ line-16"));
+    assert!(rendered.iter().any(|line| line == "│   line-15"));
+    assert!(!rendered.iter().any(|line| line == "│   line-16"));
     assert!(
         rendered
             .iter()
@@ -957,7 +961,7 @@ fn shell_full_output_keeps_lines_beyond_preview_cap() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert!(rendered.iter().any(|line| line == "  │ line-29"));
+    assert!(rendered.iter().any(|line| line == "│   line-29"));
     assert!(
         !rendered
             .iter()
@@ -987,7 +991,7 @@ fn content_search_header_describes_no_match_result() {
         .collect::<Vec<_>>();
 
     assert_eq!(rendered[0], "● No text matches: \"auto dream\"");
-    assert_eq!(rendered[1], "  │ No matches found.");
+    assert_eq!(rendered[1], "│ └ No matches found.");
 }
 
 #[test]
@@ -1037,13 +1041,13 @@ fn grep_search_preview_groups_files_and_shows_more_count() {
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
     assert_eq!(rendered[0], "● Found \"def main\"");
-    assert_eq!(rendered[1], "  scripts/file_0.py [10]");
+    assert_eq!(rendered[1], "│ scripts/file_0.py [10]");
     assert_eq!(lines[0].spans[0].style.fg, Some(theme::CYAN));
     assert_eq!(lines[0].spans[1].style.fg, Some(theme::TEXT));
-    assert_eq!(lines[1].spans[0].style.fg, Some(theme::DIM_WHITE));
+    assert_eq!(lines[1].spans[0].style.fg, Some(theme::BRIGHT_BLACK));
     assert_eq!(lines[1].spans[1].style.fg, Some(theme::DIM_WHITE));
-    assert!(rendered.iter().any(|line| line == "  ..."));
-    assert!(rendered.iter().any(|line| line == "  2 files more"));
+    assert!(rendered.iter().any(|line| line == "│ ..."));
+    assert!(rendered.iter().any(|line| line == "│ 2 files more"));
     assert!(
         rendered
             .iter()
@@ -1073,7 +1077,7 @@ fn glob_header_describes_pattern_matching() {
         .collect::<Vec<_>>();
 
     assert_eq!(rendered[0], "● No files matched: \"**/*.rs\"");
-    assert_eq!(rendered[1], "  │ No files matched.");
+    assert_eq!(rendered[1], "│ └ No files matched.");
 }
 
 #[test]
@@ -1102,11 +1106,11 @@ fn glob_search_preview_shows_ellipsis_and_more_files() {
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
     assert_eq!(rendered[0], "● Found \"**/*.md\"");
-    assert_eq!(rendered[1], "  docs/page_0.md");
-    assert_eq!(lines[1].spans[0].style.fg, Some(theme::DIM_WHITE));
+    assert_eq!(rendered[1], "│ docs/page_0.md");
+    assert_eq!(lines[1].spans[0].style.fg, Some(theme::BRIGHT_BLACK));
     assert_eq!(lines[1].spans[1].style.fg, Some(theme::DIM_WHITE));
-    assert!(rendered.iter().any(|line| line == "  ..."));
-    assert!(rendered.iter().any(|line| line == "  4 files more"));
+    assert!(rendered.iter().any(|line| line == "│ ..."));
+    assert!(rendered.iter().any(|line| line == "│ 4 files more"));
     assert!(
         rendered
             .iter()
@@ -1158,7 +1162,7 @@ fn web_tools_get_specific_titles() {
         search_rendered,
         vec![
             "● Searched web for \"rust tui\"".to_string(),
-            "  Found 2 results".to_string()
+            "│ Found 2 results".to_string()
         ]
     );
     assert!(

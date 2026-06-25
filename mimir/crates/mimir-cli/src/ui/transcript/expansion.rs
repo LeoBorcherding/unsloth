@@ -9,7 +9,7 @@ use super::{
     cache::TranscriptRenderCache,
     compaction::{compaction_lines, latest_compaction_result},
     tool::ToolOutputMode,
-    turn::turn_lines_with_mode,
+    turn::{separator_before_live_turn, turn_lines_with_mode},
 };
 
 pub(super) fn latest_assistant_transcript_lines(app: &App, width: u16) -> Vec<Line<'static>> {
@@ -78,14 +78,17 @@ pub(super) fn full_session_transcript_lines(
     );
     lines.push(Line::default());
 
-    lines.extend(cache.committed_full_lines(app, width).iter().cloned());
+    let committed = cache.committed_full_lines(app, width);
+    let committed_is_empty = committed.is_empty();
+    lines.extend(committed.iter().cloned());
     if app.state.transcript.has_live_parts() {
-        lines.extend(
-            cache
-                .progressing_lines(app, width, ToolOutputMode::Full)
-                .iter()
-                .cloned(),
-        );
+        let progressing = cache.progressing_lines(app, width, ToolOutputMode::Full);
+        if !committed_is_empty && !progressing.is_empty() {
+            lines.push(separator_before_live_turn(
+                app.state.transcript.turns.last(),
+            ));
+        }
+        lines.extend(progressing.iter().cloned());
     }
     lines
 }

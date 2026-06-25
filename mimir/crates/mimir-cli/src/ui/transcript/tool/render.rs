@@ -28,11 +28,12 @@ use super::ToolOutputMode;
 use super::metadata::{file_change_profile, file_read_path, format_count, tool_path};
 use super::presentation::ToolHeading;
 
-const ASSISTANT_CONTINUATION_MARKER: &str = "  ";
+const ASSISTANT_CONTINUATION_MARKER: &str = "│ ";
 const TOOL_HEADER_PREFIX: &str = "● ";
-const TOOL_LEAD_PREFIX: &str = "  ";
-const TOOL_BODY_PREFIX: &str = "  │ ";
-const TOOL_FOOTER_PREFIX: &str = "  └ ";
+const TOOL_LEAD_PREFIX: &str = "│ ";
+const TOOL_BODY_START_PREFIX: &str = "│ └ ";
+const TOOL_BODY_PREFIX: &str = "│   ";
+const TOOL_FOOTER_PREFIX: &str = "│ └ ";
 const TOOL_LEAD_RESERVED_COLS: u16 = 2;
 const TOOL_BODY_RESERVED_COLS: u16 = 4;
 const DIFF_GUTTER_MIN_WIDTH: u16 = 56;
@@ -51,22 +52,25 @@ pub(super) fn tool_output_lines(
     content: &str,
     width: u16,
 ) -> Vec<Line<'static>> {
-    if kind == ToolDisplayKind::FileOpen {
-        return read_output_lines(content, file_read_path(tool), width);
-    }
-    if kind == ToolDisplayKind::FileChange {
+    let mut lines = if kind == ToolDisplayKind::FileOpen {
+        read_output_lines(content, file_read_path(tool), width)
+    } else if kind == ToolDisplayKind::FileChange {
         if let Some(lines) = file_change_profile_output_lines(tool, width) {
-            return lines;
+            lines
+        } else {
+            let lang = diff_language(tool, content);
+            diff_output_lines(content, lang.as_deref(), width)
         }
-        let lang = diff_language(tool, content);
-        return diff_output_lines(content, lang.as_deref(), width);
-    }
-    let style = if kind == ToolDisplayKind::Status {
-        tool_lead_style()
     } else {
-        theme::body_style()
+        let style = if kind == ToolDisplayKind::Status {
+            tool_lead_style()
+        } else {
+            theme::body_style()
+        };
+        plain_output_lines(content, width, style)
     };
-    plain_output_lines(content, width, style)
+    mark_first_tool_body_line(&mut lines);
+    lines
 }
 
 pub(super) fn search_result_output_lines(
@@ -121,6 +125,10 @@ pub(super) fn search_result_output_lines(
             output_mode,
             width,
         ));
+    }
+
+    if output_mode == ToolOutputMode::Full {
+        mark_first_tool_body_line(&mut lines);
     }
 
     Some(SearchResultOutput {
@@ -977,11 +985,19 @@ pub(super) fn tool_header_lines(
         spans.push(Span::styled(summary.clone(), theme::body_style()));
     }
 
-    wrap::adaptive_wrap_line(
+    let mut lines = wrap::adaptive_wrap_line(
         &Line::from(spans),
         &WrapOptions::new(usize::from(width.max(1)))
             .subsequent_indent(ASSISTANT_CONTINUATION_MARKER),
-    )
+    );
+    for line in lines.iter_mut().skip(1) {
+        style_leading_prefix(
+            line,
+            ASSISTANT_CONTINUATION_MARKER,
+            theme::block_border_style(),
+        );
+    }
+    lines
 }
 
 pub(super) fn tool_lead_lines(content: &str, width: u16) -> Vec<Line<'static>> {
@@ -995,7 +1011,7 @@ pub(super) fn tool_lead_lines(content: &str, width: u16) -> Vec<Line<'static>> {
         if normalized.is_empty() {
             lines.push(Line::from(Span::styled(
                 TOOL_LEAD_PREFIX,
-                tool_lead_style(),
+                theme::block_border_style(),
             )));
             continue;
         }
@@ -1035,11 +1051,38 @@ fn styled_tool_lead_line(
         .into_iter()
         .map(|wrapped_line| {
             prefixed_line(
-                Span::styled(TOOL_LEAD_PREFIX, tool_lead_style()),
+                Span::styled(TOOL_LEAD_PREFIX, theme::block_border_style()),
                 wrapped_line,
             )
         })
         .collect()
+}
+
+fn style_leading_prefix(line: &mut Line<'static>, prefix: &str, style: Style) {
+    if let Some(span) = line.spans.first_mut()
+        && span.content.as_ref() == prefix
+    {
+        span.style = style;
+    }
+}
+
+fn mark_first_tool_body_line(lines: &mut [Line<'static>]) {
+    for line in lines {
+        if replace_leading_prefix(line, TOOL_BODY_PREFIX, TOOL_BODY_START_PREFIX) {
+            break;
+        }
+    }
+}
+
+fn replace_leading_prefix(line: &mut Line<'static>, from: &str, to: &str) -> bool {
+    let Some(span) = line.spans.first_mut() else {
+        return false;
+    };
+    if span.content.as_ref() != from {
+        return false;
+    }
+    span.content = to.to_string().into();
+    true
 }
 
 fn styled_body_lines(

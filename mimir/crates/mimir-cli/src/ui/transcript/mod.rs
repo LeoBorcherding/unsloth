@@ -13,11 +13,13 @@ use std::sync::Arc;
 
 use ratatui::text::Line;
 
-use crate::{app::App, state::TranscriptExpansion};
+use crate::app::App;
+use crate::state::TranscriptExpansion;
 
 pub(crate) use self::cache::TranscriptRenderCache;
 use self::cache::shared_lines;
 use self::tool::ToolOutputMode;
+use self::turn::separator_before_live_turn;
 use super::splash::startup_splash_transcript_lines;
 
 // A small forward overscan keeps wrapped lines stable when the user scrolls one row.
@@ -65,6 +67,11 @@ fn normal_transcript_lines(
     let progressing = cache.progressing_lines(app, width, ToolOutputMode::Preview);
     let mut lines = Vec::with_capacity(committed.len().saturating_add(progressing.len()));
     lines.extend(committed.iter().cloned());
+    if !committed.is_empty() && !progressing.is_empty() {
+        lines.push(separator_before_live_turn(
+            app.state.transcript.turns.last(),
+        ));
+    }
     lines.extend(progressing.iter().cloned());
     with_startup_splash(app, lines)
 }

@@ -18,7 +18,7 @@ use ratatui::termina::{
 use serde_json::json;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 struct NoopProvider;
 
@@ -1172,6 +1172,7 @@ async fn plan_submitted_event_saves_and_shows_inline_review() {
             crate::state::TurnPart::Text(_)
             | crate::state::TurnPart::Thinking(_)
             | crate::state::TurnPart::Tool(_)
+            | crate::state::TurnPart::WorkDuration(_)
             | crate::state::TurnPart::Bash(_)
             | crate::state::TurnPart::Compaction(_)
             | crate::state::TurnPart::BranchSummary(_) => None,
@@ -1197,6 +1198,40 @@ async fn plan_submitted_event_saves_and_shows_inline_review() {
         .unwrap();
 
     assert!(app.state.plan.is_view_open());
+}
+
+#[tokio::test]
+async fn plan_submitted_event_commits_work_duration_footer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    app.state.set_input_mode(crate::state::InputMode::Plan);
+
+    app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
+        name: cersei::tools::tool_names::SUBMIT_PLAN.to_string(),
+        id: "plan-1".to_string(),
+        input: json!({}),
+        presentation: cersei::tools::ToolPresentation::new(cersei::tools::ToolDisplayKind::Plan),
+    })));
+    app.state.view.stream_started_at = Instant::now().checked_sub(Duration::from_secs(121));
+    app.handle_agent_event(Some(SessionEvent::Plan(PlanEvent::Submitted {
+        id: "plan-1".to_string(),
+        session_id: "session-a".to_string(),
+        plan: submitted_plan("Structured plan"),
+    })));
+
+    let parts = app
+        .state
+        .transcript
+        .turns
+        .last()
+        .expect("assistant turn should be committed")
+        .parts
+        .as_slice();
+    assert!(parts.iter().any(|part| matches!(
+        part,
+        crate::state::TurnPart::WorkDuration(duration) if duration.as_secs() > 60
+    )));
 }
 
 #[test]

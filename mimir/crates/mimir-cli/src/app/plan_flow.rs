@@ -161,7 +161,12 @@ impl App {
                 self.sync_runtime_plan_artifact();
                 self.state.transcript.show_plan_ready(tool_id, preview);
                 if self.state.view.is_streaming {
-                    self.state.commit_assistant();
+                    let work_duration = self.state.stream_elapsed();
+                    if self.state.commit_assistant() {
+                        self.state
+                            .transcript
+                            .append_work_duration_to_latest_assistant(work_duration);
+                    }
                 }
                 self.sync_plan_artifact_watch();
                 self.refresh_status_from_session();

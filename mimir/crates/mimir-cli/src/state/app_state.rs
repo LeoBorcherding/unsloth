@@ -153,14 +153,15 @@ impl AppState {
         self.scroll_to_bottom();
     }
 
-    pub fn commit_assistant(&mut self) {
+    pub fn commit_assistant(&mut self) -> bool {
         if !self.transcript.commit_assistant() {
             self.view.finish_stream("Ready");
-            return;
+            return false;
         }
 
         self.stats.record_assistant_turn();
         self.view.finish_stream("Ready");
+        true
     }
 
     pub fn fail_stream(&mut self, message: impl Into<String>) {
