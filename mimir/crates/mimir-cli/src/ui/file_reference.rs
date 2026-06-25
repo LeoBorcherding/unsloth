@@ -17,6 +17,10 @@ use super::{
 const MENTION_MENU_MAX_ROWS: u16 = 8;
 const MENTION_HIGHLIGHT_SYMBOL: &str = "→ ";
 const MENTION_SCROLL_GUTTER_WIDTH: u16 = 2;
+const MENTION_TAG_GAP: &str = "  ";
+const MENTION_TRUNCATION_MARK: &str = "…";
+const MENTION_FOOTER_HINT: &str = "enter insert · esc close · ←/→ switch search modes";
+const MENTION_FOOTER_HINT_COMPACT: &str = "enter insert · esc close · ←/→ modes";
 
 pub(super) fn render_mention_picker(
     picker: &MentionPicker,
@@ -56,7 +60,10 @@ pub(super) fn render_mention_picker(
             .y
             .saturating_add(u16::try_from(index).unwrap_or(u16::MAX));
         let content_bottom = if menu_layout.has_footer {
-            list_area.bottom().saturating_sub(1)
+            list_area
+                .bottom()
+                .saturating_sub(1)
+                .saturating_sub(menu_layout.footer_gap_rows)
         } else {
             list_area.bottom()
         };
@@ -87,24 +94,27 @@ struct MentionMenuLayout {
     row_count: u16,
     match_rows: u16,
     has_footer: bool,
+    footer_gap_rows: u16,
 }
 
 fn mention_menu_layout(picker: &MentionPicker, available_rows: u16) -> MentionMenuLayout {
     let capped_rows = available_rows.min(MENTION_MENU_MAX_ROWS);
     let has_footer = capped_rows >= 2;
-    let available_match_rows = if has_footer {
-        capped_rows.saturating_sub(1)
-    } else {
-        capped_rows
-    };
+    let footer_gap_rows = u16::from(capped_rows >= 3);
+    let available_match_rows = capped_rows
+        .saturating_sub(u16::from(has_footer))
+        .saturating_sub(footer_gap_rows);
     let matches = picker.mention_rows().len();
     let match_rows = u16::try_from(matches.max(1))
         .unwrap_or(u16::MAX)
         .min(available_match_rows);
     MentionMenuLayout {
-        row_count: match_rows.saturating_add(u16::from(has_footer)),
+        row_count: match_rows
+            .saturating_add(footer_gap_rows)
+            .saturating_add(u16::from(has_footer)),
         match_rows,
         has_footer,
+        footer_gap_rows,
     }
 }
 
@@ -169,69 +179,160 @@ fn mention_line(
     };
     spans.push(Span::styled(marker, marker_style));
 
-    let mut used_width = marker.cell_width();
-    if mode != MentionSearchMode::Filesystem {
-        let tag = mention_kind_label(mention_match.kind);
-        used_width = used_width.saturating_add(tag.cell_width());
-        spans.push(Span::styled(tag, kind_style(mention_match.kind, selected)));
-        spans.push(Span::raw(" "));
-        used_width = used_width.saturating_add(1);
-    }
-
-    let mut display = mention_match.display_name.clone();
+    let mut display = renderable_mention_text(&mention_match.display_name);
     if mention_match.kind == MentionKind::Directory {
         display.push('/');
     }
-    used_width = used_width.saturating_add(display.cell_width());
-    let path_style = if selected {
+
+    let primary_style = if selected {
         Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
     } else {
         Style::default().fg(TEXT)
     };
-    spans.push(Span::styled(display, path_style));
-    if mode != MentionSearchMode::Filesystem
-        && let Some(description) = &mention_match.description
-    {
-        let separator = " - ";
-        used_width = used_width.saturating_add(separator.cell_width());
-        used_width = used_width.saturating_add(description.cell_width());
-        spans.push(Span::styled(separator, Style::default().fg(SUBTLE_TEXT)));
-        spans.push(Span::styled(
-            description.clone(),
-            Style::default().fg(SUBTLE_TEXT),
-        ));
+    let detail_style = if selected {
+        primary_style
+    } else {
+        Style::default().fg(SUBTLE_TEXT)
+    };
+    let tag =
+        (mode != MentionSearchMode::Filesystem).then_some(mention_kind_label(mention_match.kind));
+    let tag_width = tag.map_or(0usize, |tag| usize::from(tag.cell_width()));
+    let tag_gap_width = tag.map_or(0usize, |_| usize::from(MENTION_TAG_GAP.cell_width()));
+    let content_width = usize::from(row_width).saturating_sub(tag_width + tag_gap_width);
+    let description = if mode == MentionSearchMode::Filesystem {
+        None
+    } else {
+        mention_match
+            .description
+            .as_ref()
+            .map(|value| format!(" - {}", renderable_mention_text(value)))
+    };
+    let used_width = push_mention_content_spans(
+        &mut spans,
+        &display,
+        description.as_deref(),
+        content_width,
+        primary_style,
+        detail_style,
+    );
+
+    let padding = usize::from(row_width).saturating_sub(used_width.saturating_add(tag_width));
+    spans.push(Span::raw(" ".repeat(padding)));
+    if let Some(tag) = tag {
+        spans.push(Span::styled(tag, kind_style(mention_match.kind, selected)));
+    }
+    Line::from(spans)
+}
+
+fn renderable_mention_text(value: &str) -> String {
+    value
+        .chars()
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect()
+}
+
+fn push_mention_content_spans(
+    spans: &mut Vec<Span<'static>>,
+    display: &str,
+    description: Option<&str>,
+    max_width: usize,
+    primary_style: Style,
+    detail_style: Style,
+) -> usize {
+    let mut full_text = display.to_string();
+    if let Some(description) = description {
+        full_text.push_str(description);
     }
 
-    let padding = usize::from(row_width)
-        .saturating_add(usize::from(MENTION_HIGHLIGHT_SYMBOL.cell_width()))
-        .saturating_sub(usize::from(used_width));
-    spans.push(Span::raw(" ".repeat(padding)));
-    Line::from(spans)
+    let visible_text = truncate_mention_content(&full_text, max_width);
+    let width = usize::from(visible_text.as_str().cell_width());
+    if visible_text.is_empty() {
+        return 0;
+    }
+
+    if let Some(prefix) = visible_text.strip_suffix(MENTION_TRUNCATION_MARK) {
+        if prefix.len() < display.len() {
+            spans.push(Span::styled(visible_text, primary_style));
+            return width;
+        }
+
+        spans.push(Span::styled(display.to_string(), primary_style));
+        let mut visible_description = prefix[display.len()..].to_string();
+        visible_description.push_str(MENTION_TRUNCATION_MARK);
+        if !visible_description.is_empty() {
+            spans.push(Span::styled(visible_description, detail_style));
+        }
+        return width;
+    }
+
+    if visible_text.len() <= display.len() {
+        spans.push(Span::styled(visible_text, primary_style));
+    } else {
+        spans.push(Span::styled(display.to_string(), primary_style));
+        spans.push(Span::styled(
+            visible_text[display.len()..].to_string(),
+            detail_style,
+        ));
+    }
+    width
+}
+
+fn truncate_mention_content(text: &str, max_width: usize) -> String {
+    if max_width == 0 {
+        return String::new();
+    }
+    if usize::from(text.cell_width()) <= max_width {
+        return text.to_string();
+    }
+
+    let ellipsis_width = usize::from(MENTION_TRUNCATION_MARK.cell_width());
+    if max_width <= ellipsis_width {
+        return MENTION_TRUNCATION_MARK.to_string();
+    }
+
+    let mut output = String::new();
+    let mut width = 0usize;
+    let content_width = max_width - ellipsis_width;
+    for character in text.chars() {
+        let character_width = usize::from(character.to_string().cell_width());
+        if width.saturating_add(character_width) > content_width {
+            break;
+        }
+        output.push(character);
+        width = width.saturating_add(character_width);
+    }
+    output.push_str(MENTION_TRUNCATION_MARK);
+    output
 }
 
 fn mention_kind_label(kind: MentionKind) -> &'static str {
     match kind {
         MentionKind::Skill => "Skill",
-        MentionKind::File => "File ",
-        MentionKind::Directory => "Dir  ",
+        MentionKind::File => "File",
+        MentionKind::Directory => "Dir",
     }
 }
 
 fn kind_style(kind: MentionKind, selected: bool) -> Style {
-    let style = match kind {
-        MentionKind::Skill => Style::default().fg(SUBTLE_TEXT),
-        MentionKind::File => Style::default().fg(super::theme::CYAN),
-        MentionKind::Directory => Style::default().fg(TEXT),
-    };
     if selected {
-        style.add_modifier(Modifier::BOLD)
+        Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
     } else {
-        style
+        match kind {
+            MentionKind::Skill => Style::default().fg(SUBTLE_TEXT),
+            MentionKind::File => Style::default().fg(super::theme::CYAN),
+            MentionKind::Directory => Style::default().fg(TEXT),
+        }
     }
 }
 
 fn footer_line(active: MentionSearchMode, row_width: u16) -> Line<'static> {
-    let mut spans = Vec::new();
+    let mut mode_spans = Vec::new();
     for (index, (mode, label)) in [
         (MentionSearchMode::All, "All Results"),
         (MentionSearchMode::Filesystem, "Filesystem Only"),
@@ -241,7 +342,7 @@ fn footer_line(active: MentionSearchMode, row_width: u16) -> Line<'static> {
     .enumerate()
     {
         if index > 0 {
-            spans.push(Span::raw("  "));
+            mode_spans.push(Span::raw("  "));
         }
         let label = if mode == active {
             format!("[{label}]")
@@ -253,16 +354,42 @@ fn footer_line(active: MentionSearchMode, row_width: u16) -> Line<'static> {
         } else {
             Style::default().fg(SUBTLE_TEXT)
         };
-        spans.push(Span::styled(label, style));
+        mode_spans.push(Span::styled(label, style));
     }
 
-    let used_width = spans.iter().fold(0u16, |width, span| {
-        width.saturating_add(span.content.cell_width())
-    });
-    if used_width < row_width {
-        spans.push(Span::raw(" ".repeat(usize::from(row_width - used_width))));
+    let row_width = usize::from(row_width);
+    let mode_width = spans_width(&mode_spans);
+    let available_hint_width = row_width.saturating_sub(mode_width.saturating_add(1));
+    let hint = footer_hint_for_width(available_hint_width);
+    let hint_width = usize::from(hint.as_str().cell_width());
+
+    let mut spans = Vec::new();
+    if !hint.is_empty() {
+        spans.push(Span::styled(hint, Style::default().fg(SUBTLE_TEXT)));
     }
+    let padding = row_width.saturating_sub(hint_width.saturating_add(mode_width));
+    spans.push(Span::raw(" ".repeat(padding)));
+    spans.extend(mode_spans);
     Line::from(spans)
+}
+
+fn footer_hint_for_width(width: usize) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    if usize::from(MENTION_FOOTER_HINT.cell_width()) <= width {
+        return MENTION_FOOTER_HINT.to_string();
+    }
+    if usize::from(MENTION_FOOTER_HINT_COMPACT.cell_width()) <= width {
+        return MENTION_FOOTER_HINT_COMPACT.to_string();
+    }
+    truncate_mention_content(MENTION_FOOTER_HINT_COMPACT, width)
+}
+
+fn spans_width(spans: &[Span<'_>]) -> usize {
+    spans.iter().fold(0usize, |width, span| {
+        width.saturating_add(usize::from(span.content.cell_width()))
+    })
 }
 
 fn render_scroll_indicators(picker: &MentionPicker, area: Rect, buf: &mut Buffer) {
@@ -300,8 +427,9 @@ mod tests {
     use std::path::PathBuf;
 
     use cersei::RunReferenceKind;
+    use cersei::tools::skills::SkillMeta;
 
-    use crate::file_reference::{FileReferenceMatch, FileReferenceSnapshot};
+    use crate::file_reference::{FileReferenceMatch, FileReferenceSnapshot, MentionSelection};
 
     use super::*;
 
@@ -329,9 +457,11 @@ mod tests {
 
         let layout = mention_menu_layout(&picker, 8);
         let lines = mention_lines(&picker, 40, layout.match_rows);
-        assert_eq!(layout.match_rows, 7);
+        assert_eq!(layout.match_rows, 6);
         assert!(layout.has_footer);
-        assert_eq!(lines.len(), 7);
+        assert_eq!(layout.footer_gap_rows, 1);
+        assert_eq!(layout.row_count, 8);
+        assert_eq!(lines.len(), 6);
         let text = lines
             .iter()
             .flat_map(|line| line.spans.iter())
@@ -339,7 +469,7 @@ mod tests {
             .collect::<String>();
 
         assert!(text.contains("sample-0.txt"));
-        assert!(!text.contains("sample-7.txt"));
+        assert!(!text.contains("sample-6.txt"));
         assert!(!text.contains("files more"));
         assert!(lines[0].spans.iter().any(|span| {
             span.content.contains("sample-0.txt") && span.style.fg == Some(ACCENT)
@@ -349,6 +479,127 @@ mod tests {
                 span.content.contains("sample-1.txt") && span.style.fg == Some(TEXT)
             })
         );
+    }
+
+    #[test]
+    fn picker_rows_skip_footer_gap_when_height_is_tight() {
+        let mut picker = MentionPicker::default();
+        picker.open_or_update(crate::state::ReferenceToken::new(0, 1, String::new()));
+
+        let layout = mention_menu_layout(&picker, 2);
+
+        assert_eq!(layout.match_rows, 1);
+        assert!(layout.has_footer);
+        assert_eq!(layout.footer_gap_rows, 0);
+        assert_eq!(layout.row_count, 2);
+    }
+
+    #[test]
+    fn mention_rows_place_kind_label_at_right_edge() {
+        let skill = MentionMatch {
+            display_name: "commit".to_string(),
+            description: Some("Create a git commit".to_string()),
+            kind: MentionKind::Skill,
+            selection: MentionSelection::Skill(SkillMeta {
+                name: "commit".to_string(),
+                description: "Create a git commit".to_string(),
+                path: None,
+                bundled: true,
+            }),
+        };
+        let skill_line = mention_line(&skill, false, 48, MentionSearchMode::All);
+        let skill_text = skill_line
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect::<String>();
+
+        assert!(skill_text.starts_with("  commit - Create a git commit"));
+        assert!(skill_text.ends_with("Skill"));
+        assert!(!skill_text.starts_with("  Skill"));
+        assert!(skill_line.spans.iter().any(|span| {
+            span.content.as_ref() == "Skill" && span.style.fg == Some(SUBTLE_TEXT)
+        }));
+
+        let truncated_skill_line = mention_line(&skill, false, 20, MentionSearchMode::All);
+        let truncated_skill_text = truncated_skill_line
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect::<String>();
+        assert!(truncated_skill_text.contains("…  Skill"));
+        assert!(truncated_skill_text.ends_with("  Skill"));
+        assert_eq!(
+            usize::from(truncated_skill_text.as_str().cell_width()),
+            usize::from(20 + MENTION_HIGHLIGHT_SYMBOL.cell_width())
+        );
+
+        let selected_skill_line = mention_line(&skill, true, 48, MentionSearchMode::All);
+        assert!(selected_skill_line.spans.iter().any(|span| {
+            span.content.contains("Create a git commit") && span.style.fg == Some(ACCENT)
+        }));
+        assert!(
+            selected_skill_line
+                .spans
+                .iter()
+                .any(|span| { span.content.as_ref() == "Skill" && span.style.fg == Some(ACCENT) })
+        );
+
+        let file_match = FileReferenceMatch {
+            score: 10,
+            path: PathBuf::from("src/main.rs"),
+            kind: RunReferenceKind::File,
+            root: PathBuf::from("."),
+            indices: vec![0, 1, 2],
+        };
+        let file = MentionMatch {
+            display_name: file_match.display_path(),
+            description: None,
+            kind: MentionKind::File,
+            selection: MentionSelection::File(file_match),
+        };
+        let all_results_file_line = mention_line(&file, false, 48, MentionSearchMode::All);
+        let all_results_file_text = all_results_file_line
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect::<String>();
+        let filesystem_file_line = mention_line(&file, false, 48, MentionSearchMode::Filesystem);
+        let filesystem_file_text = filesystem_file_line
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect::<String>();
+
+        assert!(all_results_file_text.starts_with("  src/main.rs"));
+        assert!(all_results_file_text.ends_with("File"));
+        assert!(!filesystem_file_text.contains("File"));
+    }
+
+    #[test]
+    fn mention_rows_filter_control_characters_before_measuring_width() {
+        let skill = MentionMatch {
+            display_name: "commit\nnow".to_string(),
+            description: Some("Create\tcommit\rquickly".to_string()),
+            kind: MentionKind::Skill,
+            selection: MentionSelection::Skill(SkillMeta {
+                name: "commit".to_string(),
+                description: "Create commit quickly".to_string(),
+                path: None,
+                bundled: true,
+            }),
+        };
+
+        let line = mention_line(&skill, false, 32, MentionSearchMode::All);
+        let text = line
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect::<String>();
+
+        assert!(!text.chars().any(char::is_control));
+        assert!(text.starts_with("  commit now - Create"));
+        assert!(text.ends_with("Skill"));
     }
 
     #[test]
@@ -432,8 +683,23 @@ mod tests {
             .map(|span| span.content.as_ref())
             .collect::<String>();
 
+        assert!(text.starts_with(MENTION_FOOTER_HINT_COMPACT));
         assert!(text.contains("All Results"));
         assert!(text.contains("Filesystem Only"));
-        assert!(text.contains("[Skills]"));
+        assert!(text.ends_with("All Results  Filesystem Only  [Skills]"));
+        assert_eq!(usize::from(text.as_str().cell_width()), 80);
+    }
+
+    #[test]
+    fn footer_shows_full_hint_when_space_allows() {
+        let line = footer_line(MentionSearchMode::All, 120);
+        let text = line
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect::<String>();
+
+        assert!(text.starts_with(MENTION_FOOTER_HINT));
+        assert!(text.ends_with("[All Results]  Filesystem Only  Skills"));
     }
 }
