@@ -1,10 +1,10 @@
 //! AnthropicMessages provider: Claude API client with streaming SSE support.
 
 use crate::registry::HeaderSpec;
+use crate::sse::{SseByteStream, SseRead};
 use crate::tool_names::ProviderToolNameMapper;
 use crate::*;
 use cersei_types::*;
-use futures::StreamExt;
 use std::time::Duration;
 use tokio::sync::mpsc;
 
@@ -138,10 +138,7 @@ impl Provider for AnthropicMessages {
         }
 
         // Thinking config
-        let thinking_budget = request
-            .options
-            .get::<u32>("thinking_budget")
-            .or(self.thinking_budget);
+        let thinking_budget = request.options.thinking_budget.or(self.thinking_budget);
         if let Some(budget) = thinking_budget {
             body["thinking"] = serde_json::json!({
                 "type": "enabled",
@@ -215,7 +212,7 @@ async fn parse_response_with_idle_timeout(
 }
 
 async fn parse_byte_stream_with_idle_timeout<S, B, E>(
-    mut stream: S,
+    stream: S,
     tx: mpsc::Sender<StreamEvent>,
     idle_timeout: Duration,
 ) where
@@ -223,51 +220,18 @@ async fn parse_byte_stream_with_idle_timeout<S, B, E>(
     B: AsRef<[u8]>,
     E: std::fmt::Display,
 {
-    let mut buffer = String::new();
+    let mut events = SseByteStream::new(stream, idle_timeout, "AnthropicMessages");
 
     loop {
-        let chunk = match tokio::time::timeout(idle_timeout, stream.next()).await {
-            Ok(Some(chunk)) => chunk,
-            Ok(None) => return,
-            Err(_) => {
-                let _ = tx
-                    .send(StreamEvent::Error {
-                        message: format!(
-                            "AnthropicMessages stream timed out after {}s without provider data",
-                            idle_timeout.as_secs()
-                        ),
-                        retryable: true,
-                        retry_after: None,
-                    })
-                    .await;
-                return;
-            }
+        let event_str = match events.next_event(&tx).await {
+            SseRead::Item(event) => event,
+            SseRead::End | SseRead::Failed => return,
         };
 
-        match chunk {
-            Ok(bytes) => {
-                buffer.push_str(&String::from_utf8_lossy(bytes.as_ref()));
-                while let Some(pos) = buffer.find("\n\n") {
-                    let event_str = buffer[..pos].to_string();
-                    buffer = buffer[pos + 2..].to_string();
-
-                    if let Some(event) = parse_sse_event(&event_str)
-                        && tx.send(event).await.is_err()
-                    {
-                        return;
-                    }
-                }
-            }
-            Err(e) => {
-                let _ = tx
-                    .send(StreamEvent::Error {
-                        message: e.to_string(),
-                        retryable: true,
-                        retry_after: None,
-                    })
-                    .await;
-                return;
-            }
+        if let Some(event) = parse_sse_event(&event_str)
+            && tx.send(event).await.is_err()
+        {
+            return;
         }
     }
 }
@@ -531,6 +495,7 @@ impl AnthropicMessagesBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures::StreamExt;
 
     #[test]
     fn anthropic_content_preserves_multimodal_blocks() {

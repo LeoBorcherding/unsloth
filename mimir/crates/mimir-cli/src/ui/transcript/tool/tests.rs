@@ -654,7 +654,7 @@ fn narrow_diff_output_keeps_plain_unified_lines() {
 }
 
 #[test]
-fn wide_diff_output_uses_split_old_new_layout() {
+fn wide_replacement_diff_stays_unified() {
     let diff = "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -9,2 +9,3 @@\n context\n-old\n+new\n+more";
     let tool = tool_with_input_kind(
         "Edit",
@@ -680,9 +680,18 @@ fn wide_diff_output_uses_split_old_new_layout() {
     assert!(
         rendered
             .iter()
-            .any(|line| line.contains("-10  old") && line.contains("+10  new"))
+            .any(|line| line.trim_end() == "│   -10  old")
     );
-    assert!(rendered.iter().any(|line| line.contains("+11  more")));
+    assert!(
+        rendered
+            .iter()
+            .any(|line| line.trim_end() == "│   +10  new")
+    );
+    assert!(
+        rendered
+            .iter()
+            .any(|line| line.trim_end() == "│   +11  more")
+    );
     assert!(!rendered.iter().any(|line| line.contains("10 old │")));
     assert!(!rendered.iter().any(|line| line.contains("10 new │")));
 }

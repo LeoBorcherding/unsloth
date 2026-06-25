@@ -1,5 +1,5 @@
 //! cersei-agent: The high-level Agent API with builder pattern, agentic loop,
-//! realtime event streaming, broadcast channels, and reporters.
+//! realtime event streaming, and broadcast channels.
 
 pub mod auto_dream;
 mod benchmark;
@@ -15,7 +15,6 @@ pub mod events;
 mod output;
 pub mod plan_mode;
 pub mod plan_worker;
-pub mod reporters;
 mod run_input;
 mod runner;
 pub mod session_memory;
@@ -51,7 +50,6 @@ pub use events::{
     AgentStream, ContextCompactionOutcome, ContextCompactionStart, ContextEvent, LifecycleEvent,
     PlanEvent, RunEvent, SessionEvent, StreamEvent, ToolEvent, TurnEvent, UsageEvent, WarningState,
 };
-pub use reporters::Reporter;
 
 pub type SessionEventHandler = Box<dyn Fn(&SessionEvent) + Send + Sync>;
 pub type SessionEventFilter = Box<dyn Fn(&SessionEvent) -> bool + Send + Sync>;
@@ -122,7 +120,6 @@ struct AgentIntegrations {
     mcp_manager: Option<Arc<cersei_mcp::McpManager>>,
     event_handler: Option<SessionEventHandler>,
     broadcast_tx: Option<broadcast::Sender<SessionEvent>>,
-    reporters: Vec<Arc<dyn Reporter>>,
     event_filter: Option<SessionEventFilter>,
 }
 
@@ -439,15 +436,6 @@ impl Agent {
         // Broadcast channel
         if let Some(tx) = &self.integrations.broadcast_tx {
             let _ = tx.send(event.clone());
-        }
-
-        // Reporters
-        for reporter in &self.integrations.reporters {
-            let reporter = Arc::clone(reporter);
-            let event = event.clone();
-            tokio::spawn(async move {
-                reporter.on_event(&event).await;
-            });
         }
     }
 }

@@ -21,7 +21,7 @@ use super::{
     guidance::GuidanceQueue,
     history,
     model_hooks::{run_post_model_hooks, run_pre_model_hooks, run_turns_elapsed_hooks},
-    output::build_output_and_report,
+    output::build_output,
     reference_context, request,
     request_budget::{self, ToolBudgetEvents},
     stop::{EndTurnContext, StopDecision, StopPolicy, TerminalStopContext},
@@ -93,7 +93,12 @@ pub async fn run_agent_streaming(
     }
 
     history::persist_session_history(agent, &event_tx).await?;
-    Ok(build_output_and_report(agent, state.last_stop_reason, state.turn, state.tool_calls).await)
+    Ok(build_output(
+        agent,
+        state.last_stop_reason,
+        state.turn,
+        state.tool_calls,
+    ))
 }
 
 struct StreamingRunState {

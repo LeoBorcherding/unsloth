@@ -26,11 +26,10 @@ pub use cersei_agent::events::{
     self as events, AgentStream, ContextCompactionOutcome, ContextCompactionStart, SessionEvent,
     WarningState,
 };
-pub use cersei_agent::reporters;
 pub use cersei_agent::{
     AcceptedPlanContext, Agent, AgentBuilder, AgentOutput, LineRange,
-    ParseLineRangeError, PlanRunIntent, Reporter, RunInput, RunReference, RunReferenceKind,
-    RunSkill, SessionMode, ToolCallRecord, TreeNavigationRequest, TreeSummaryMode,
+    ParseLineRangeError, PlanRunIntent, RunInput, RunReference, RunReferenceKind, RunSkill,
+    SessionMode, ToolCallRecord, TreeNavigationRequest, TreeSummaryMode,
     persisted_usage_from_messages,
 };
 pub use cersei_agent::{contract, plan_mode, turn_mode};
@@ -60,7 +59,7 @@ pub mod prelude {
     };
     pub use crate::{
         AgentStream, ContextCompactionOutcome, ContextCompactionReason, ContextCompactionStart,
-        ContextCompactionStatus, ContextCompactionStrategy, Reporter, SessionEvent,
+        ContextCompactionStatus, ContextCompactionStrategy, SessionEvent,
     };
 
     // Providers

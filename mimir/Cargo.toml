@@ -13,7 +13,6 @@ default-members = [
     "crates/cersei-mcp",
     "crates/cersei-lsp",
     "crates/cersei-embeddings",
-    "crates/cersei-test-support",
     "crates/mimir-cli",
 ]
 members = [
@@ -28,7 +27,6 @@ members = [
     "crates/cersei-mcp",
     "crates/cersei-lsp",
     "crates/cersei-embeddings",
-    "crates/cersei-test-support",
     "crates/mimir-cli",
 ]
 

@@ -13,7 +13,7 @@ use tokio::sync::broadcast;
 
 use crate::{
     Agent, AgentIntegrations, AgentOutput, ConversationState, ModelSettings, PromptSettings,
-    Reporter, RunInput, RuntimeSettings, SessionEvent, SessionEventFilter, SessionEventHandler,
+    RunInput, RuntimeSettings, SessionEvent, SessionEventFilter, SessionEventHandler,
     contract::SkillSummary, turn_mode::TurnClassifierRuntime,
 };
 
@@ -51,7 +51,6 @@ struct BuilderIntegrations {
     mcp_servers: Vec<McpServerConfig>,
     event_handler: Option<SessionEventHandler>,
     broadcast_capacity: Option<usize>,
-    reporters: Vec<Arc<dyn Reporter>>,
     event_filter: Option<SessionEventFilter>,
 }
 
@@ -97,7 +96,6 @@ impl Default for AgentBuilder {
                 mcp_servers: Vec::new(),
                 event_handler: None,
                 broadcast_capacity: None,
-                reporters: Vec::new(),
                 event_filter: None,
             },
             conversation: BuilderConversationState::default(),
@@ -257,12 +255,6 @@ impl AgentBuilder {
     #[must_use]
     pub fn enable_broadcast(mut self, capacity: usize) -> Self {
         self.integrations.broadcast_capacity = Some(capacity);
-        self
-    }
-
-    #[must_use]
-    pub fn reporter(mut self, r: impl Reporter + 'static) -> Self {
-        self.integrations.reporters.push(Arc::new(r));
         self
     }
 
@@ -443,7 +435,6 @@ impl AgentBuilder {
                 mcp_manager,
                 event_handler: self.integrations.event_handler,
                 broadcast_tx,
-                reporters: self.integrations.reporters,
                 event_filter: self.integrations.event_filter,
             },
             conversation: ConversationState {

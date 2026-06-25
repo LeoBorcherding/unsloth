@@ -1,24 +1,13 @@
-//! `search_code` tool: BM25 code search with optional vector reranking.
-//!
-//! Two modes:
-//! 1. BM25 only (default): tantivy full-text search. No API calls.
-//! 2. `semantic-code-search`: BM25 candidates merged with HNSW vector k-NN
-//!    search backed by `cersei-embeddings`.
+//! `search_code` tool: local BM25 code search.
 
 use crate::{
     PermissionLevel, RetrievalAnchor, RetrievalProfile, Tool, ToolCategory, ToolContext,
     ToolOutputProfile, ToolResult, ToolUseScope,
 };
 use async_trait::async_trait;
-#[cfg(feature = "semantic-code-search")]
-use cersei_embeddings::{EmbeddingProvider, Metric, VectorIndex};
 use serde::Deserialize;
-#[cfg(feature = "semantic-code-search")]
-use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-#[cfg(feature = "semantic-code-search")]
-use std::sync::Arc;
 use std::sync::{LazyLock, Mutex};
 use tantivy::collector::TopDocs;
 use tantivy::query::QueryParser;
@@ -30,11 +19,7 @@ use tantivy::{Index, IndexReader, ReloadPolicy, TantivyDocument, doc};
 const CHUNK_LINES: usize = 50;
 const CHUNK_OVERLAP: usize = 10;
 const BM25_CANDIDATES: usize = 20;
-#[cfg(feature = "semantic-code-search")]
-const VECTOR_CANDIDATES: usize = 20;
 const DEFAULT_RESULTS: usize = 10;
-#[cfg(feature = "semantic-code-search")]
-const CHUNK_EMBED_CHARS: usize = 500;
 
 const INDEXED_EXTENSIONS: &[&str] = &[
     "bash", "c", "cc", "cpp", "cs", "css", "go", "h", "hh", "hpp", "htm", "html", "java", "js",
@@ -63,11 +48,6 @@ struct CachedIndex {
     path_field: Field,
     content_field: Field,
     lines_field: Field,
-    // Vector (optional)
-    #[cfg(feature = "semantic-code-search")]
-    vector_index: Option<VectorIndex>,
-    #[cfg(feature = "semantic-code-search")]
-    chunks: Vec<ChunkMeta>, // chunk_id (vector key) → metadata
 }
 
 static INDEX_CACHE: LazyLock<Mutex<Option<CachedIndex>>> = LazyLock::new(|| Mutex::new(None));
@@ -173,7 +153,7 @@ fn collect_chunks(working_dir: &Path) -> Vec<ChunkMeta> {
     all_chunks
 }
 
-fn build_index(working_dir: &Path, embeddings: Option<&[Vec<f32>]>) -> Result<CachedIndex, String> {
+fn build_index(working_dir: &Path) -> Result<CachedIndex, String> {
     let chunks = collect_chunks(working_dir);
     let file_count = chunks
         .iter()
@@ -187,25 +167,6 @@ fn build_index(working_dir: &Path, embeddings: Option<&[Vec<f32>]>) -> Result<Ca
 
     let (bm25_index, reader, path_field, content_field, lines_field) = build_bm25_index(&chunks)?;
 
-    #[cfg(feature = "semantic-code-search")]
-    let vector_index = if let Some(embs) = embeddings {
-        if !embs.is_empty() && !embs[0].is_empty() {
-            match VectorIndex::from_vectors(embs, Metric::Cosine) {
-                Ok(idx) => Some(idx),
-                Err(e) => {
-                    tracing::warn!("Vector index failed, BM25 only: {e}");
-                    None
-                }
-            }
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-    #[cfg(not(feature = "semantic-code-search"))]
-    let _ = embeddings;
-
     Ok(CachedIndex {
         working_dir: working_dir.to_path_buf(),
         bm25_index,
@@ -213,10 +174,6 @@ fn build_index(working_dir: &Path, embeddings: Option<&[Vec<f32>]>) -> Result<Ca
         path_field,
         content_field,
         lines_field,
-        #[cfg(feature = "semantic-code-search")]
-        vector_index,
-        #[cfg(feature = "semantic-code-search")]
-        chunks,
     })
 }
 
@@ -228,10 +185,6 @@ struct SearchResult {
     content: String,
     start_line: usize,
     end_line: usize,
-    #[cfg(feature = "semantic-code-search")]
-    bm25_score: f32,
-    #[cfg(feature = "semantic-code-search")]
-    vector_score: f32,
     final_score: f32,
 }
 
@@ -275,121 +228,21 @@ fn bm25_search(
             content,
             start_line: start,
             end_line: end,
-            #[cfg(feature = "semantic-code-search")]
-            bm25_score: score,
-            #[cfg(feature = "semantic-code-search")]
-            vector_score: 0.0,
             final_score: score,
         });
     }
     Ok(results)
 }
 
-#[cfg(feature = "semantic-code-search")]
-fn vector_search(
-    cached: &CachedIndex,
-    query_embedding: &[f32],
-    limit: usize,
-) -> Result<Vec<SearchResult>, String> {
-    let vi = cached.vector_index.as_ref().ok_or("No vector index")?;
-    let hits = vi
-        .search(query_embedding, limit)
-        .map_err(|e| format!("Vector search: {e}"))?;
-
-    let mut results = Vec::new();
-    for hit in hits {
-        let key = hit.key as usize;
-        if key < cached.chunks.len() {
-            let chunk = &cached.chunks[key];
-            results.push(SearchResult {
-                path: chunk.path.clone(),
-                content: chunk.content.clone(),
-                start_line: chunk.start_line,
-                end_line: chunk.end_line,
-                bm25_score: 0.0,
-                vector_score: hit.similarity,
-                final_score: hit.similarity * 100.0,
-            });
-        }
-    }
-    Ok(results)
-}
-
-#[cfg(feature = "semantic-code-search")]
-fn merge_results(
-    bm25: Vec<SearchResult>,
-    vector: Vec<SearchResult>,
-    limit: usize,
-) -> Vec<SearchResult> {
-    let mut merged: HashMap<String, SearchResult> = HashMap::new();
-
-    // Normalize BM25 scores to 0-1 range
-    let max_bm25 = bm25
-        .iter()
-        .map(|r| r.bm25_score)
-        .fold(0.0f32, f32::max)
-        .max(1.0);
-
-    for mut r in bm25 {
-        let key = format!("{}:{}:{}", r.path, r.start_line, r.end_line);
-        r.bm25_score /= max_bm25; // normalize to 0-1
-        merged.insert(key, r);
-    }
-
-    for r in vector {
-        let key = format!("{}:{}:{}", r.path, r.start_line, r.end_line);
-        if let Some(existing) = merged.get_mut(&key) {
-            existing.vector_score = r.vector_score;
-        } else {
-            merged.insert(key, r);
-        }
-    }
-
-    // Blend: 60% BM25 + 40% vector
-    let mut results: Vec<SearchResult> = merged
-        .into_values()
-        .map(|mut r| {
-            r.final_score = r.bm25_score * 0.6 + r.vector_score * 0.4;
-            r
-        })
-        .collect();
-
-    results.sort_by(|a, b| {
-        b.final_score
-            .partial_cmp(&a.final_score)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    results.truncate(limit);
-    results
-}
-
 // ─── Tool implementation ───────────────────────────────────────────────────
 
-pub struct CodeSearchTool {
-    #[cfg(feature = "semantic-code-search")]
-    embedding_provider: Option<Arc<dyn EmbeddingProvider>>,
-}
+pub struct CodeSearchTool;
 
 impl CodeSearchTool {
     /// BM25-only search. No network, no API key required.
     #[must_use]
     pub fn new() -> Self {
-        Self {
-            #[cfg(feature = "semantic-code-search")]
-            embedding_provider: None,
-        }
-    }
-
-    /// Enable hybrid BM25 + vector search using the given embedding provider.
-    ///
-    /// Use [`cersei_embeddings::auto_from_model`] to construct a provider
-    /// from an LLM model string, or build one explicitly with
-    /// [`cersei_embeddings::GeminiEmbeddings`] / [`cersei_embeddings::OpenAiEmbeddings`].
-    #[cfg(feature = "semantic-code-search")]
-    pub fn with_embeddings(provider: Arc<dyn EmbeddingProvider>) -> Self {
-        Self {
-            embedding_provider: Some(provider),
-        }
+        Self
     }
 }
 
@@ -432,98 +285,26 @@ fn index_needs_build(search_dir: &Path) -> bool {
         .is_none_or(|cached| cached.working_dir != search_dir)
 }
 
-#[cfg(feature = "semantic-code-search")]
-async fn rebuild_index_if_needed(tool: &CodeSearchTool, search_dir: &Path) -> Result<(), String> {
-    if !index_needs_build(search_dir) {
-        return Ok(());
-    }
-
-    let chunks = collect_chunks(search_dir);
-    let chunk_texts: Vec<String> = chunks
-        .iter()
-        .map(|c| c.content.chars().take(CHUNK_EMBED_CHARS).collect())
-        .collect();
-
-    let embeddings = if let Some(provider) = &tool.embedding_provider {
-        if chunk_texts.is_empty() {
-            None
-        } else {
-            match provider.embed_batch(&chunk_texts).await {
-                Ok(embs) => Some(embs),
-                Err(e) => {
-                    tracing::warn!("Embedding failed, BM25 only: {e}");
-                    None
-                }
-            }
-        }
-    } else {
-        None
-    };
-
-    let index_result = build_index(search_dir, embeddings.as_deref());
-
-    let index = index_result.map_err(|e| format!("Index error: {e}"))?;
-    *INDEX_CACHE.lock().unwrap() = Some(index);
-    Ok(())
-}
-
-#[cfg(not(feature = "semantic-code-search"))]
 fn rebuild_index_if_needed(search_dir: &Path) -> Result<(), String> {
     if !index_needs_build(search_dir) {
         return Ok(());
     }
 
-    let embeddings: Option<&[Vec<f32>]> = None;
-    let index = build_index(search_dir, embeddings).map_err(|e| format!("Index error: {e}"))?;
+    let index = build_index(search_dir).map_err(|e| format!("Index error: {e}"))?;
     *INDEX_CACHE.lock().unwrap() = Some(index);
     Ok(())
 }
 
-fn cached_bm25_results(query: &str) -> Result<(Vec<SearchResult>, bool), String> {
+fn cached_bm25_results(query: &str) -> Result<Vec<SearchResult>, String> {
     let cache = INDEX_CACHE.lock().unwrap();
     let Some(cached) = cache.as_ref() else {
         return Err("No index available".to_string());
     };
     let bm25 =
         bm25_search(cached, query, BM25_CANDIDATES).map_err(|e| format!("BM25 error: {e}"))?;
-    #[cfg(feature = "semantic-code-search")]
-    let has_vector = cached.vector_index.is_some();
-    #[cfg(not(feature = "semantic-code-search"))]
-    let has_vector = false;
-    Ok((bm25, has_vector))
+    Ok(bm25)
 }
 
-#[cfg(feature = "semantic-code-search")]
-async fn final_search_results(
-    tool: &CodeSearchTool,
-    query: &str,
-    bm25_results: Vec<SearchResult>,
-    has_vector: bool,
-    limit: usize,
-) -> Vec<SearchResult> {
-    if has_vector && let Some(provider) = &tool.embedding_provider {
-        return match provider.embed(query).await {
-            Ok(query_emb) => {
-                let vec_results = {
-                    let cache = INDEX_CACHE.lock().unwrap();
-                    let Some(cached) = cache.as_ref() else {
-                        return Vec::new();
-                    };
-                    vector_search(cached, &query_emb, VECTOR_CANDIDATES).unwrap_or_default()
-                };
-                merge_results(bm25_results, vec_results, limit)
-            }
-            Err(e) => {
-                tracing::warn!("Query embedding failed, BM25 only: {e}");
-                truncate_results(bm25_results, limit)
-            }
-        };
-    }
-
-    truncate_results(bm25_results, limit)
-}
-
-#[cfg(not(feature = "semantic-code-search"))]
 fn final_search_results(bm25_results: Vec<SearchResult>, limit: usize) -> Vec<SearchResult> {
     truncate_results(bm25_results, limit)
 }
@@ -653,7 +434,7 @@ impl Tool for CodeSearchTool {
     fn contract(&self) -> crate::ToolContract {
         crate::explicit_contract(
             self,
-            "Search code semantically in default mode.",
+            "Search code with local BM25 indexing.",
             "Use search_code in default mode to find relevant implementations, behavior, and concepts before editing. It is the default discovery tool for behavior. Use path and limit filters for large projects. It returns paths and snippets; open exact files before making changes.",
             &[
                 r#"{"query":"where plan mode filters visible tools","path":"crates/cersei-agent/src","limit":10}"#,
@@ -674,26 +455,16 @@ impl Tool for CodeSearchTool {
         };
         let limit = input.limit.unwrap_or(DEFAULT_RESULTS);
 
-        #[cfg(feature = "semantic-code-search")]
-        let rebuild_result = rebuild_index_if_needed(self, &search_dir).await;
-        #[cfg(not(feature = "semantic-code-search"))]
         let rebuild_result = rebuild_index_if_needed(&search_dir);
         if let Err(error) = rebuild_result {
             return ToolResult::error(error);
         }
 
-        let (bm25_results, has_vector) = match cached_bm25_results(&input.query) {
+        let bm25_results = match cached_bm25_results(&input.query) {
             Ok(results) => results,
             Err(error) => return ToolResult::error(error),
         };
-        #[cfg(feature = "semantic-code-search")]
-        let results =
-            final_search_results(self, &input.query, bm25_results, has_vector, limit).await;
-        #[cfg(not(feature = "semantic-code-search"))]
-        let results = {
-            let _ = has_vector;
-            final_search_results(bm25_results, limit)
-        };
+        let results = final_search_results(bm25_results, limit);
 
         if results.is_empty() {
             return ToolResult::success(format!(
@@ -741,10 +512,6 @@ mod tests {
             content: "fn retrieval_anchor() {}".to_string(),
             start_line: 7,
             end_line: 8,
-            #[cfg(feature = "semantic-code-search")]
-            bm25_score: 1.0,
-            #[cfg(feature = "semantic-code-search")]
-            vector_score: 0.0,
             final_score: 3.5,
         };
         let formatted = format_search_results(std::slice::from_ref(&result));

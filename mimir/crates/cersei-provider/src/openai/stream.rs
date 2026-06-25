@@ -1,10 +1,12 @@
 //! OpenAI stream parsing helpers.
 
-use crate::tool_names::ProviderToolNameMapper;
+use crate::{
+    sse::{SseByteStream, SseRead},
+    tool_names::ProviderToolNameMapper,
+};
 use cersei_types::{
     StopReason, StreamEvent, Usage, is_retryable_provider_status, retry_after_from_headers,
 };
-use futures::StreamExt;
 use std::{collections::HashMap, time::Duration};
 use tokio::sync::mpsc;
 
@@ -105,7 +107,7 @@ async fn parse_response_with_idle_timeout(
 }
 
 async fn parse_byte_stream_with_idle_timeout<S, B, E>(
-    mut stream: S,
+    stream: S,
     tx: mpsc::Sender<StreamEvent>,
     idle_timeout: Duration,
 ) where
@@ -113,60 +115,24 @@ async fn parse_byte_stream_with_idle_timeout<S, B, E>(
     B: AsRef<[u8]>,
     E: std::fmt::Display,
 {
-    let mut buffer = String::new();
+    let mut lines = SseByteStream::new(stream, idle_timeout, "OpenAI Chat Completions");
     let mut state = OpenAiStreamState::default();
 
     loop {
-        let chunk = match tokio::time::timeout(idle_timeout, stream.next()).await {
-            Ok(Some(chunk)) => chunk,
-            Ok(None) => return,
-            Err(_) => {
-                let _ = tx
-                    .send(StreamEvent::Error {
-                        message: format!(
-                            "OpenAI Chat Completions stream timed out after {}s without provider data",
-                            idle_timeout.as_secs()
-                        ),
-                        retryable: true,
-                        retry_after: None,
-                    })
-                    .await;
-                return;
-            }
+        let data = match lines.next_data_line(&tx).await {
+            SseRead::Item(data) => data,
+            SseRead::End | SseRead::Failed => return,
         };
 
-        match chunk {
-            Ok(bytes) => {
-                buffer.push_str(&String::from_utf8_lossy(bytes.as_ref()));
-                while let Some(pos) = buffer.find('\n') {
-                    let line = buffer[..pos].to_string();
-                    buffer = buffer[pos + 1..].to_string();
+        if data == "[DONE]" {
+            finish_stream(&tx, &state).await;
+            return;
+        }
 
-                    if let Some(data) = line.strip_prefix("data: ") {
-                        let data = data.trim();
-                        if data == "[DONE]" {
-                            finish_stream(&tx, &state).await;
-                            return;
-                        }
-
-                        if let Ok(json) = serde_json::from_str::<serde_json::Value>(data)
-                            && let Some(reason) = handle_chunk(&tx, &json, &mut state).await
-                        {
-                            state.stop_reason = Some(reason);
-                        }
-                    }
-                }
-            }
-            Err(error) => {
-                let _ = tx
-                    .send(StreamEvent::Error {
-                        message: error.to_string(),
-                        retryable: true,
-                        retry_after: None,
-                    })
-                    .await;
-                return;
-            }
+        if let Ok(json) = serde_json::from_str::<serde_json::Value>(&data)
+            && let Some(reason) = handle_chunk(&tx, &json, &mut state).await
+        {
+            state.stop_reason = Some(reason);
         }
     }
 }
@@ -371,6 +337,7 @@ mod tests {
     use super::*;
     use crate::StreamAccumulator;
     use cersei_types::{ContentBlock, MessageContent};
+    use futures::StreamExt;
 
     async fn collect_response(mut rx: mpsc::Receiver<StreamEvent>) -> crate::CompletionResponse {
         let mut accumulator = StreamAccumulator::new();

@@ -124,7 +124,7 @@ fn reasoning_effort(request: &CompletionRequest, model: &str) -> Option<&'static
     }
     request
         .options
-        .get::<u32>("thinking_budget")
+        .thinking_budget
         .map(reasoning_effort_for_budget)
 }
 
@@ -269,7 +269,7 @@ mod tests {
     #[test]
     fn reasoning_budget_sets_openai_reasoning_effort_for_supported_models() {
         let mut request = CompletionRequest::new("gpt-5.5");
-        request.options.set("thinking_budget", 8_192_u32);
+        request.options.thinking_budget = Some(8_192);
 
         let body = build_body(&request, "gpt-5.5", false);
 
@@ -279,7 +279,7 @@ mod tests {
     #[test]
     fn max_reasoning_budget_sets_xhigh_effort_for_supported_models() {
         let mut request = CompletionRequest::new("gpt-5.5");
-        request.options.set("thinking_budget", 32_768_u32);
+        request.options.thinking_budget = Some(32_768);
 
         let body = build_body(&request, "gpt-5.5", false);
 
@@ -289,7 +289,7 @@ mod tests {
     #[test]
     fn reasoning_budget_is_omitted_for_non_reasoning_models() {
         let mut request = CompletionRequest::new("gpt-4o");
-        request.options.set("thinking_budget", 8_192_u32);
+        request.options.thinking_budget = Some(8_192);
 
         let body = build_body(&request, "gpt-4o", false);
 

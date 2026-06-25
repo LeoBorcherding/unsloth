@@ -50,15 +50,6 @@ pub(in crate::ui) fn truncate_to_width_with_ellipsis(text: &str, max_width: usiz
     output
 }
 
-pub(in crate::ui) fn pad_or_truncate_to_width(text: &str, target_width: usize) -> String {
-    let mut value = truncate_to_width(text, target_width);
-    let current_width = usize::from(value.as_str().cell_width());
-    if current_width < target_width {
-        value.push_str(&" ".repeat(target_width - current_width));
-    }
-    value
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -74,8 +65,6 @@ mod tests {
     fn pads_and_truncates_to_cell_width() {
         assert_eq!(pad_to_width("ab".to_string(), 4), "ab  ");
         assert_eq!(truncate_to_width("abcdef", 3), "abc");
-        assert_eq!(pad_or_truncate_to_width("abcdef", 3), "abc");
-        assert_eq!(pad_or_truncate_to_width("ab", 4), "ab  ");
         assert_eq!(
             truncate_to_width_with_ellipsis("make this fit", 8),
             "make ..."

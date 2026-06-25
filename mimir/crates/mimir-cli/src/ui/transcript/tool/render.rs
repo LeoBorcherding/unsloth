@@ -15,7 +15,7 @@ use crate::state::{ToolCall, ToolStatus};
 use super::super::super::{
     highlight,
     text::{
-        width::{pad_or_truncate_to_width, usable_content_width},
+        width::usable_content_width,
         wrap::{self, WrapOptions},
     },
     theme,
@@ -37,8 +37,6 @@ const TOOL_FOOTER_PREFIX: &str = "│ └ ";
 const TOOL_LEAD_RESERVED_COLS: u16 = 2;
 const TOOL_BODY_RESERVED_COLS: u16 = 4;
 const DIFF_GUTTER_MIN_WIDTH: u16 = 56;
-const DIFF_SPLIT_MIN_WIDTH: u16 = 120;
-const DIFF_SPLIT_SEPARATOR: &str = " │ ";
 const SEARCH_PREVIEW_MAX_ROWS: usize = 5;
 
 pub(super) struct SearchResultOutput {
@@ -486,13 +484,6 @@ fn render_diff_lines(
     width: u16,
 ) -> Vec<Line<'static>> {
     let gutter_width = diff_line_number_width(lines);
-    if width >= DIFF_SPLIT_MIN_WIDTH
-        && has_replacement_change(lines)
-        && let Some(split_lines) = split_diff_output_lines(lines, gutter_width, width)
-    {
-        return split_lines;
-    }
-
     let show_gutter = gutter_width > 0 && width >= DIFF_GUTTER_MIN_WIDTH;
 
     lines
@@ -504,29 +495,6 @@ fn render_diff_lines(
             styled_diff_body_lines(&rendered, width, Some(continuation_indent), line.kind)
         })
         .collect()
-}
-
-#[derive(Debug, Clone, Copy)]
-struct SplitDiffLayout {
-    line_number_width: usize,
-    side_width: usize,
-}
-
-impl SplitDiffLayout {
-    fn new(line_number_width: usize, width: u16) -> Option<Self> {
-        let content_width = usable_content_width(width, TOOL_BODY_RESERVED_COLS)?;
-        let line_number_width = line_number_width.max(2);
-        let meta_width = split_meta_width(line_number_width);
-        let fixed_width = meta_width
-            .saturating_mul(2)
-            .saturating_add(DIFF_SPLIT_SEPARATOR.chars().count());
-        let remaining = content_width.checked_sub(fixed_width)?;
-        let side_width = remaining / 2;
-        (side_width >= 16).then_some(Self {
-            line_number_width,
-            side_width,
-        })
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -571,184 +539,6 @@ fn parse_diff_render_lines(content: &str) -> Vec<DiffRenderLine> {
             }
         })
         .collect()
-}
-
-fn split_diff_output_lines(
-    lines: &[DiffRenderLine],
-    gutter_width: usize,
-    width: u16,
-) -> Option<Vec<Line<'static>>> {
-    let layout = SplitDiffLayout::new(gutter_width, width)?;
-    let mut rendered = Vec::new();
-    let mut index = 0usize;
-    while index < lines.len() {
-        match lines[index].kind {
-            DiffLineKind::Header | DiffLineKind::Hunk | DiffLineKind::Plain => {
-                rendered.extend(styled_body_lines(
-                    &diff_line(&lines[index], None, gutter_width, false),
-                    width,
-                    Some(diff_continuation_indent(&lines[index].text)),
-                ));
-                index = index.saturating_add(1);
-            }
-            DiffLineKind::Context => {
-                rendered.push(split_diff_body_line(
-                    layout,
-                    Some(&lines[index]),
-                    Some(&lines[index]),
-                ));
-                index = index.saturating_add(1);
-            }
-            DiffLineKind::Delete => {
-                let delete_start = index;
-                while index < lines.len() && lines[index].kind == DiffLineKind::Delete {
-                    index = index.saturating_add(1);
-                }
-                let insert_start = index;
-                while index < lines.len() && lines[index].kind == DiffLineKind::Insert {
-                    index = index.saturating_add(1);
-                }
-                let deletes = &lines[delete_start..insert_start];
-                let inserts = &lines[insert_start..index];
-                let pair_count = deletes.len().max(inserts.len());
-                for pair_index in 0..pair_count {
-                    rendered.push(split_diff_body_line(
-                        layout,
-                        deletes.get(pair_index),
-                        inserts.get(pair_index),
-                    ));
-                }
-            }
-            DiffLineKind::Insert => {
-                rendered.push(split_diff_body_line(layout, None, Some(&lines[index])));
-                index = index.saturating_add(1);
-            }
-        }
-    }
-    Some(rendered)
-}
-
-fn has_replacement_change(lines: &[DiffRenderLine]) -> bool {
-    let mut index = 0usize;
-    while index < lines.len() {
-        if lines[index].kind != DiffLineKind::Delete {
-            index = index.saturating_add(1);
-            continue;
-        }
-
-        let delete_start = index;
-        while index < lines.len() && lines[index].kind == DiffLineKind::Delete {
-            index = index.saturating_add(1);
-        }
-        let insert_start = index;
-        while index < lines.len() && lines[index].kind == DiffLineKind::Insert {
-            index = index.saturating_add(1);
-        }
-
-        if insert_start > delete_start && index > insert_start {
-            return true;
-        }
-    }
-
-    false
-}
-
-fn split_diff_body_line(
-    layout: SplitDiffLayout,
-    old_line: Option<&DiffRenderLine>,
-    new_line: Option<&DiffRenderLine>,
-) -> Line<'static> {
-    let mut spans = vec![Span::styled(TOOL_BODY_PREFIX, theme::block_border_style())];
-    spans.extend(split_diff_side(old_line, DiffSide::Old, layout));
-    spans.push(Span::styled(
-        DIFF_SPLIT_SEPARATOR,
-        theme::block_border_style(),
-    ));
-    spans.extend(split_diff_side(new_line, DiffSide::New, layout));
-    Line::from(spans).style(theme::body_style())
-}
-
-#[derive(Debug, Clone, Copy)]
-enum DiffSide {
-    Old,
-    New,
-}
-
-fn split_diff_side(
-    line: Option<&DiffRenderLine>,
-    side: DiffSide,
-    layout: SplitDiffLayout,
-) -> Vec<Span<'static>> {
-    let Some(line) = line else {
-        return vec![
-            Span::styled(
-                " ".repeat(split_meta_width(layout.line_number_width)),
-                theme::muted_style(),
-            ),
-            Span::styled(" ".repeat(layout.side_width), theme::body_style()),
-        ];
-    };
-
-    let mut spans = Vec::new();
-    let (line_number, text, kind) = match side {
-        DiffSide::Old => (line.old_line, split_diff_text(line), line.kind),
-        DiffSide::New => (line.new_line, split_diff_text(line), line.kind),
-    };
-
-    spans.push(Span::styled(
-        split_diff_meta(line_number, side, kind, layout.line_number_width),
-        split_diff_meta_style(kind),
-    ));
-    spans.push(Span::styled(
-        pad_or_truncate_to_width(&text, layout.side_width),
-        diff_line_style(kind),
-    ));
-    spans
-}
-
-fn split_diff_meta(
-    line_number: Option<usize>,
-    side: DiffSide,
-    kind: DiffLineKind,
-    width: usize,
-) -> String {
-    let number = line_number.map_or_else(String::new, |line| line.to_string());
-    let sign = match (side, kind) {
-        (DiffSide::Old, DiffLineKind::Delete) => '-',
-        (DiffSide::New, DiffLineKind::Insert) => '+',
-        _ => ' ',
-    };
-    if line_number.is_some() {
-        format!("{sign}{number:>width$}  ")
-    } else {
-        format!(" {number:>width$}  ")
-    }
-}
-
-fn split_meta_width(line_number_width: usize) -> usize {
-    line_number_width.saturating_add(3)
-}
-
-fn split_diff_meta_style(kind: DiffLineKind) -> Style {
-    match kind {
-        DiffLineKind::Insert | DiffLineKind::Delete => diff_line_style(kind),
-        DiffLineKind::Header | DiffLineKind::Hunk | DiffLineKind::Context | DiffLineKind::Plain => {
-            theme::muted_style()
-        }
-    }
-}
-
-fn split_diff_text(line: &DiffRenderLine) -> String {
-    match line.kind {
-        DiffLineKind::Insert => line.text.trim_start_matches('+').to_string(),
-        DiffLineKind::Delete => line.text.trim_start_matches('-').to_string(),
-        DiffLineKind::Context => line
-            .text
-            .strip_prefix(' ')
-            .unwrap_or(&line.text)
-            .to_string(),
-        DiffLineKind::Header | DiffLineKind::Hunk | DiffLineKind::Plain => line.text.clone(),
-    }
 }
 
 fn parse_hunk_start(line: &str) -> Option<(usize, usize)> {

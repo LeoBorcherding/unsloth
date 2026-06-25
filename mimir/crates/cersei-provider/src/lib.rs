@@ -26,14 +26,13 @@ mod gemini;
 mod openai;
 mod openai_responses;
 pub mod registry;
+mod sse;
 mod stream;
 mod tool_args;
 mod tool_names;
 
 use async_trait::async_trait;
 use cersei_types::*;
-use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use tokio::sync::mpsc;
 
 /// Protocol-specific provider adapters.
@@ -156,7 +155,7 @@ pub struct CompletionRequest {
     pub max_tokens: u32,
     pub temperature: Option<f32>,
     pub stop_sequences: Vec<String>,
-    /// Provider-specific options (thinking budget, top_p, etc.)
+    /// Provider-specific typed options.
     pub options: ProviderOptions,
 }
 
@@ -175,27 +174,11 @@ impl CompletionRequest {
     }
 }
 
+/// Provider-specific request options.
 #[derive(Debug, Clone, Default)]
 pub struct ProviderOptions {
-    entries: HashMap<String, serde_json::Value>,
-}
-
-impl ProviderOptions {
-    pub fn set(&mut self, key: impl Into<String>, value: impl Serialize) {
-        if let Ok(v) = serde_json::to_value(value) {
-            self.entries.insert(key.into(), v);
-        }
-    }
-
-    pub fn get<T: for<'de> Deserialize<'de>>(&self, key: &str) -> Option<T> {
-        self.entries
-            .get(key)
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
-    }
-
-    pub fn has(&self, key: &str) -> bool {
-        self.entries.contains_key(key)
-    }
+    /// Token budget for provider reasoning or thinking features.
+    pub thinking_budget: Option<u32>,
 }
 
 #[derive(Debug, Clone)]

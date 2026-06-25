@@ -2,11 +2,11 @@
 
 use crate::openai::supports_reasoning_effort;
 use crate::registry::{HeaderSpec, ThinkingLevelMap};
+use crate::sse::{SseByteStream, SseRead};
 use crate::tool_args::tool_arguments_json;
 use crate::tool_names::ProviderToolNameMapper;
 use crate::*;
 use cersei_types::*;
-use futures::StreamExt;
 use std::{collections::HashMap, time::Duration};
 use tokio::sync::mpsc;
 
@@ -202,7 +202,7 @@ fn build_body(
     for message in &request.messages {
         match message {
             Message::User(_) => {
-                input.push(message_item("user", "input_text", &message.model_text()))
+                input.push(message_item("user", "input_text", &message.model_text()));
             }
             Message::System(_) => {
                 input.push(message_item("system", "input_text", &message.model_text()));
@@ -304,7 +304,7 @@ fn reasoning_effort(
     if !supports_reasoning_effort(model) {
         return None;
     }
-    let budget = request.options.get::<u32>("thinking_budget")?;
+    let budget = request.options.thinking_budget?;
     let raw = if thinking_level_map.is_some() {
         raw_reasoning_effort_for_budget(budget)
     } else {
@@ -372,7 +372,7 @@ async fn parse_response_with_idle_timeout(
 }
 
 async fn parse_byte_stream_with_idle_timeout<S, B, E>(
-    mut stream: S,
+    stream: S,
     tx: mpsc::Sender<StreamEvent>,
     idle_timeout: Duration,
 ) where
@@ -380,59 +380,23 @@ async fn parse_byte_stream_with_idle_timeout<S, B, E>(
     B: AsRef<[u8]>,
     E: std::fmt::Display,
 {
-    let mut buffer = String::new();
+    let mut lines = SseByteStream::new(stream, idle_timeout, "OpenAI Responses");
     let mut state = ResponsesStreamState::default();
 
     loop {
-        let chunk = match tokio::time::timeout(idle_timeout, stream.next()).await {
-            Ok(Some(chunk)) => chunk,
-            Ok(None) => return,
-            Err(_) => {
-                let _ = tx
-                    .send(StreamEvent::Error {
-                        message: format!(
-                            "OpenAI Responses stream timed out after {}s without provider data",
-                            idle_timeout.as_secs()
-                        ),
-                        retryable: true,
-                        retry_after: None,
-                    })
-                    .await;
-                return;
-            }
+        let data = match lines.next_data_line(&tx).await {
+            SseRead::Item(data) => data,
+            SseRead::End | SseRead::Failed => return,
         };
 
-        match chunk {
-            Ok(bytes) => {
-                buffer.push_str(&String::from_utf8_lossy(bytes.as_ref()));
-                while let Some(pos) = buffer.find('\n') {
-                    let line = buffer[..pos].to_string();
-                    buffer = buffer[pos + 1..].to_string();
-
-                    if let Some(data) = line.strip_prefix("data: ") {
-                        let data = data.trim();
-                        if data == "[DONE]" {
-                            finish_stream(&tx, &state, StopReason::EndTurn).await;
-                            return;
-                        }
-                        if let Ok(json) = serde_json::from_str::<serde_json::Value>(data)
-                            && handle_event(&tx, &json, &mut state).await
-                        {
-                            return;
-                        }
-                    }
-                }
-            }
-            Err(error) => {
-                let _ = tx
-                    .send(StreamEvent::Error {
-                        message: error.to_string(),
-                        retryable: true,
-                        retry_after: None,
-                    })
-                    .await;
-                return;
-            }
+        if data == "[DONE]" {
+            finish_stream(&tx, &state, StopReason::EndTurn).await;
+            return;
+        }
+        if let Ok(json) = serde_json::from_str::<serde_json::Value>(&data)
+            && handle_event(&tx, &json, &mut state).await
+        {
+            return;
         }
     }
 }
@@ -746,7 +710,7 @@ mod tests {
         request.messages.push(Message::user("Hello"));
         request.max_tokens = 2048;
         request.temperature = Some(0.2);
-        request.options.set("thinking_budget", 32_768_u32);
+        request.options.thinking_budget = Some(32_768);
         request.tools.push(ToolDefinition {
             name: "Search-Files.v2".to_string(),
             description: "Search files".to_string(),
@@ -772,7 +736,7 @@ mod tests {
     #[test]
     fn explicit_thinking_map_can_override_xhigh() {
         let mut request = CompletionRequest::new("gpt-5.4");
-        request.options.set("thinking_budget", 32_768_u32);
+        request.options.thinking_budget = Some(32_768);
         let map = ThinkingLevelMap {
             low: "low".to_string(),
             medium: "medium".to_string(),

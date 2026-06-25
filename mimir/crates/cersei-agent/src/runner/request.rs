@@ -1,6 +1,6 @@
 use std::time::{Duration, SystemTime};
 
-use cersei_provider::{CompletionRequest, CompletionResponse, ProviderOptions, StreamAccumulator};
+use cersei_provider::{CompletionRequest, CompletionResponse, StreamAccumulator};
 use cersei_types::{CerseiError, Message, Result, StreamEvent};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -59,11 +59,6 @@ pub(super) fn build_completion_request_with_nudges(
         .clone()
         .unwrap_or_else(|| "claude-sonnet-4-6".to_string());
 
-    let mut options = ProviderOptions::default();
-    if let Some(budget) = agent.model.thinking_budget {
-        options.set("thinking_budget", budget);
-    }
-
     let session_id = agent
         .conversation
         .session_id
@@ -94,7 +89,9 @@ pub(super) fn build_completion_request_with_nudges(
             max_tokens: agent.model.max_tokens,
             temperature: agent.model.temperature,
             stop_sequences: Vec::new(),
-            options,
+            options: cersei_provider::ProviderOptions {
+                thinking_budget: agent.model.thinking_budget,
+            },
         },
         model,
         message_count,
