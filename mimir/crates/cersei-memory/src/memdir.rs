@@ -9,6 +9,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+/// Environment variable that points Mimir memory at an explicit directory.
+const MIMIR_MEMORY_DIR_ENV: &str = "MIMIR_MEMORY_DIR";
+
 // ─── Types ───────────────────────────────────────────────────────────────────
 
 /// Memory types for categorized memory entries.
@@ -90,9 +93,8 @@ pub fn sanitize_path_component(path: &str) -> String {
 /// Default: `~/.mimir/agent/memory/<sanitized-root>/`
 #[must_use]
 pub fn auto_memory_path(project_root: &Path) -> PathBuf {
-    // Check override env var first
-    if let Ok(override_path) = std::env::var("CERSEI_MEMORY_PATH_OVERRIDE") {
-        return PathBuf::from(override_path);
+    if let Ok(memory_dir) = std::env::var(MIMIR_MEMORY_DIR_ENV) {
+        return PathBuf::from(memory_dir);
     }
 
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
