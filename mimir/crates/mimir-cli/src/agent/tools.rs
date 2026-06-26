@@ -1,4 +1,7 @@
-use cersei_agent::SessionMode;
+use cersei_agent::{
+    SessionMode,
+    turn_mode::{BuildSubmode, TurnMode},
+};
 
 use crate::session::SessionConfig;
 
@@ -55,21 +58,21 @@ pub(crate) fn model_visible_tool_names(
     mode: SessionMode,
     tools: &[Box<dyn cersei_tools::Tool>],
 ) -> Vec<String> {
-    let turn_mode = match mode {
-        SessionMode::Build => {
-            cersei_agent::turn_mode::TurnMode::Build(cersei_agent::turn_mode::BuildSubmode::Code)
-        }
-        SessionMode::Plan => cersei_agent::turn_mode::TurnMode::Plan,
-    };
+    let turn_mode = default_turn_mode(mode);
     tools
         .iter()
-        .filter(|tool| {
-            cersei_agent::turn_mode::tool_policy::model_visible_tool(
-                turn_mode,
-                tool.as_ref(),
-                false,
-            )
-        })
+        .filter(|tool| mimir_tool_visible(turn_mode, tool.as_ref()))
         .map(|tool| tool.name().to_string())
         .collect()
+}
+
+pub(crate) fn mimir_tool_visible(turn_mode: TurnMode, tool: &dyn cersei_tools::Tool) -> bool {
+    cersei_agent::turn_mode::tool_policy::model_visible_tool(turn_mode, tool, false)
+}
+
+fn default_turn_mode(mode: SessionMode) -> TurnMode {
+    match mode {
+        SessionMode::Build => TurnMode::Build(BuildSubmode::Code),
+        SessionMode::Plan => TurnMode::Plan,
+    }
 }

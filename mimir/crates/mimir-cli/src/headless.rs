@@ -366,7 +366,7 @@ pub(crate) fn dump_contract(args: &ContractDumpArgs) -> Result<()> {
     let skills = crate::skills::skill_summaries_for_session(&session_config);
     let tool_contracts = tools
         .iter()
-        .filter(|tool| contract_dump_tool_visible(selection.selected(), tool.as_ref()))
+        .filter(|tool| crate::agent::tools::mimir_tool_visible(selection.selected(), tool.as_ref()))
         .map(|tool| tool.contract())
         .collect::<Vec<_>>();
     let contract = cersei_agent::contract::render_agent_contract(
@@ -423,10 +423,6 @@ fn contract_dump_turn_mode(args: &ContractDumpArgs) -> TurnMode {
 fn print_contract_json(contract: &cersei_agent::contract::AgentContract) -> Result<()> {
     println!("{}", serde_json::to_string_pretty(contract)?);
     Ok(())
-}
-
-fn contract_dump_tool_visible(turn_mode: TurnMode, tool: &dyn cersei_tools::Tool) -> bool {
-    cersei_agent::turn_mode::tool_policy::model_visible_tool(turn_mode, tool, false)
 }
 
 fn contract_dump_tools(
@@ -753,7 +749,10 @@ mod tests {
         let visible_names = contract_dump_tools(&session, false)
             .iter()
             .filter(|tool| {
-                contract_dump_tool_visible(contract_dump_turn_mode(&args), tool.as_ref())
+                crate::agent::tools::mimir_tool_visible(
+                    contract_dump_turn_mode(&args),
+                    tool.as_ref(),
+                )
             })
             .map(|tool| tool.name().to_string())
             .collect::<Vec<_>>();
@@ -788,7 +787,9 @@ mod tests {
             let selection = contract_dump_selection(&args);
             let tool_contracts = tools
                 .iter()
-                .filter(|tool| contract_dump_tool_visible(selection.selected(), tool.as_ref()))
+                .filter(|tool| {
+                    crate::agent::tools::mimir_tool_visible(selection.selected(), tool.as_ref())
+                })
                 .map(|tool| tool.contract())
                 .collect::<Vec<_>>();
             let contract = cersei_agent::contract::render_agent_contract(

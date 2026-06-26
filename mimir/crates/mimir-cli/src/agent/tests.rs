@@ -1,3 +1,4 @@
+use cersei_agent::turn_mode::{BuildSubmode, TurnMode};
 use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
 use cersei_tools::permissions::{
     PathAccess, PermissionDecision, PermissionRequest, PermissionTarget,
@@ -15,7 +16,7 @@ use super::{
     build_agent, permission_policy_for_session,
     provider::{ContextWindowOverrideProvider, provider_for_session},
     thinking_budget_for_capabilities,
-    tools::{mimir_toolset, model_visible_tool_names},
+    tools::{mimir_tool_visible, mimir_toolset, model_visible_tool_names},
 };
 
 struct TestProvider;
@@ -451,14 +452,12 @@ fn mimir_tool_catalog_names_match_product_contract() {
 fn mimir_visible_builtin_tools_have_explicit_contracts() {
     let tmp = tempfile::tempdir().unwrap();
     let session = SessionConfig::with_id(tmp.path(), "session-a");
-    for mode in [
-        cersei_agent::SessionMode::Build,
-        cersei_agent::SessionMode::Plan,
-    ] {
+    for mode in [TurnMode::Build(BuildSubmode::Code), TurnMode::Plan] {
         let tools = mimir_toolset(&session, true).tools;
-        for tool in tools.iter().filter(|tool| {
-            cersei_agent::plan_mode::PlanModeContract::new().tool_visible(mode, tool.as_ref())
-        }) {
+        for tool in tools
+            .iter()
+            .filter(|tool| mimir_tool_visible(mode, tool.as_ref()))
+        {
             let contract = tool.contract();
             assert!(
                 !contract.examples.is_empty(),
