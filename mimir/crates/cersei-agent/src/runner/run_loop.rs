@@ -187,7 +187,7 @@ async fn select_mode_for_run(
             agent,
             event_tx,
             selection.clone(),
-            ModeSelectionOrigin::Override,
+            ModeSelectionOrigin::Requested,
             PersistSelection::Yes,
         )
         .await?;
@@ -222,7 +222,7 @@ async fn select_mode_for_run(
 }
 
 fn typed_mode_selection(input: &RunInput, requested_mode: SessionMode) -> Option<ModeSelection> {
-    if let Some(selection) = input.mode_selection_override() {
+    if let Some(selection) = input.requested_mode_selection() {
         return Some(selection.clone());
     }
 

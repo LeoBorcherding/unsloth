@@ -11,7 +11,7 @@ pub struct RunInput {
     references: Vec<RunReference>,
     skills: Vec<RunSkill>,
     plan_intent: Option<PlanRunIntent>,
-    mode_selection_override: Option<ModeSelection>,
+    requested_mode_selection: Option<ModeSelection>,
 }
 
 /// A selected prompt reference resolved as model-only context.
@@ -106,7 +106,7 @@ impl RunInput {
             references: Vec::new(),
             skills: Vec::new(),
             plan_intent: None,
-            mode_selection_override: None,
+            requested_mode_selection: None,
         }
     }
 
@@ -148,7 +148,7 @@ impl RunInput {
     /// Forces this run to use Mimir's `CodeTask` mode family.
     #[must_use]
     pub fn with_code_task_mode(mut self) -> Self {
-        self.mode_selection_override = Some(ModeSelection::new(
+        self.requested_mode_selection = Some(ModeSelection::new(
             TurnMode::Build(BuildSubmode::Code),
             ModeFamily::CodeTask,
         ));
@@ -157,7 +157,7 @@ impl RunInput {
 
     #[cfg(test)]
     pub(crate) fn with_test_mode_selection(mut self, selection: ModeSelection) -> Self {
-        self.mode_selection_override = Some(selection);
+        self.requested_mode_selection = Some(selection);
         self
     }
 
@@ -201,10 +201,10 @@ impl RunInput {
         self.plan_intent.as_ref()
     }
 
-    /// Returns the typed mode selection override attached to this run.
+    /// Returns the typed mode selection requested for this run.
     #[must_use]
-    pub(crate) fn mode_selection_override(&self) -> Option<&ModeSelection> {
-        self.mode_selection_override.as_ref()
+    pub(crate) fn requested_mode_selection(&self) -> Option<&ModeSelection> {
+        self.requested_mode_selection.as_ref()
     }
 }
 

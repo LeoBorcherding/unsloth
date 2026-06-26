@@ -147,7 +147,7 @@ impl TurnMode {
 #[serde(rename_all = "snake_case")]
 pub enum ModeSelectionOrigin {
     Persisted,
-    Override,
+    Requested,
     Default,
     Switch,
 }
@@ -158,7 +158,7 @@ impl ModeSelectionOrigin {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Persisted => "persisted",
-            Self::Override => "override",
+            Self::Requested => "requested",
             Self::Default => "default",
             Self::Switch => "switch",
         }

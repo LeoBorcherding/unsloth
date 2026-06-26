@@ -188,7 +188,7 @@ fn run_summary_uses_recorded_final_mode() {
                 selected_mode: cersei_agent::turn_mode::TurnMode::Plan,
                 mode_family: cersei_agent::turn_mode::ModeFamily::Plan,
                 allowed_modes: vec![cersei_agent::turn_mode::TurnMode::Plan],
-                origin: cersei_agent::turn_mode::ModeSelectionOrigin::Override,
+                origin: cersei_agent::turn_mode::ModeSelectionOrigin::Requested,
             }),
             &session,
             &plan_store,
@@ -269,7 +269,7 @@ fn event_records_include_mode_selection_and_switch() {
             allowed_modes: vec![cersei_agent::turn_mode::TurnMode::Build(
                 cersei_agent::turn_mode::BuildSubmode::RunVerify,
             )],
-            origin: cersei_agent::turn_mode::ModeSelectionOrigin::Override,
+            origin: cersei_agent::turn_mode::ModeSelectionOrigin::Requested,
         }),
         &state,
     );
@@ -291,7 +291,7 @@ fn event_records_include_mode_selection_and_switch() {
     assert_eq!(selected["selected_mode"], "run_verify");
     assert_eq!(selected["mode_family"], "run_verify");
     assert_eq!(selected["allowed_modes"], serde_json::json!(["run_verify"]));
-    assert_eq!(selected["origin"], "override");
+    assert_eq!(selected["origin"], "requested");
     assert_eq!(switched["event"], "mode_switched");
     assert_eq!(switched["from"], "run_verify");
     assert_eq!(switched["to"], "code");
