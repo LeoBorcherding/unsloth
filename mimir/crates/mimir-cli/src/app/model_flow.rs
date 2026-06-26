@@ -69,11 +69,7 @@ impl App {
             &self.session_config.cwd,
             self.session_config.project_trusted,
         );
-        self.session_config.model = settings.model;
-        self.session_config.default_provider = settings.default_provider;
-        self.session_config.default_model = settings.default_model;
-        self.session_config.hidden_models = settings.hidden_models;
-        self.session_config.custom_providers = settings.custom_providers;
+        self.session_config.apply_settings(settings);
         let (auth, auth_warnings) = self.config_store.load_auth();
         self.provider_api_keys = auth;
         warnings.extend(auth_warnings);

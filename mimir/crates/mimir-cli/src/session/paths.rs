@@ -213,7 +213,7 @@ impl SessionConfig {
             .join(format!("{}.trace.jsonl", self.id))
     }
 
-    fn apply_settings(&mut self, settings: crate::config::MimirSettings) {
+    pub(crate) fn apply_settings(&mut self, settings: crate::config::MimirSettings) {
         self.model = settings.model;
         self.default_provider = settings.default_provider;
         self.default_model = settings.default_model;
