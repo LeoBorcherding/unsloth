@@ -215,10 +215,11 @@ pub(in crate::headless) fn event_record(event: &SessionEvent, state: &RunState) 
 pub(in crate::headless) fn summary_record(
     event: &str,
     session: &SessionConfig,
-    mode: SessionMode,
+    initial_mode: SessionMode,
     connection: &Connection,
     state: &RunState,
 ) -> Value {
+    let mode = state.mode().unwrap_or(initial_mode);
     let final_text = state.final_text();
     let run_stats = state.stats.finish(&final_text);
     let turns = state

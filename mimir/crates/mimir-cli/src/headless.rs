@@ -131,11 +131,10 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
         output.write_event(&event, &state)?;
     }
 
-    let final_mode = state.mode().unwrap_or(args.mode);
     let summary = summary_record(
         "run_complete",
         &session_config,
-        final_mode,
+        args.mode,
         &connection,
         &state,
     );

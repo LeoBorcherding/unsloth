@@ -176,6 +176,38 @@ fn run_summary_exposes_behavior_metrics_from_events() {
 }
 
 #[test]
+fn run_summary_uses_recorded_final_mode() {
+    let temp = tempfile::tempdir().expect("tempdir should be created");
+    let session = SessionConfig::with_id(temp.path(), "session-mode");
+    let plan_store = PlanStore::for_cwd(temp.path());
+    let mut state = RunState::new();
+
+    state
+        .record_event(
+            &SessionEvent::Turn(TurnEvent::ModeSelected {
+                selected_mode: cersei_agent::turn_mode::TurnMode::Plan,
+                mode_family: cersei_agent::turn_mode::ModeFamily::Plan,
+                allowed_modes: vec![cersei_agent::turn_mode::TurnMode::Plan],
+                origin: cersei_agent::turn_mode::ModeSelectionOrigin::Override,
+            }),
+            &session,
+            &plan_store,
+            SessionMode::Build,
+        )
+        .expect("mode selection should record");
+
+    let summary = summary_record(
+        "run_complete",
+        &session,
+        SessionMode::Build,
+        &test_connection("test", "model-a"),
+        &state,
+    );
+
+    assert_eq!(summary["mode"], "plan");
+}
+
+#[test]
 fn event_records_include_context_breakdown_fields() {
     let state = RunState::new();
     let request_record = event_record(
