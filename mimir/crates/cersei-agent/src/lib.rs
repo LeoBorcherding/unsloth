@@ -321,16 +321,6 @@ impl Agent {
         AgentStream::new(event_rx, control_tx)
     }
 
-    /// Multi-turn: send a follow-up message in the same conversation.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when provider completion, tool execution, memory, MCP,
-    /// or hook processing fails.
-    pub async fn reply(&self, input: RunInput) -> cersei_types::Result<AgentOutput> {
-        runner::run_agent(self, input).await
-    }
-
     /// Access the conversation history.
     #[must_use]
     pub fn messages(&self) -> Vec<Message> {
