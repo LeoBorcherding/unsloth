@@ -6,6 +6,7 @@ pub enum CommandId {
     Sessions,
     New,
     Tree,
+    Init,
     Plan,
     Compact,
     Help,
@@ -38,6 +39,11 @@ const COMMANDS: &[CommandItem] = &[
         id: CommandId::Tree,
         name: "/tree",
         description: "Browse session tree",
+    },
+    CommandItem {
+        id: CommandId::Init,
+        name: "/init",
+        description: "Create project AGENTS.md",
     },
     CommandItem {
         id: CommandId::Plan,
@@ -136,6 +142,17 @@ pub fn filtered_commands(filter: &str) -> Vec<CommandItem> {
     matches.into_iter().map(|(_, command)| command).collect()
 }
 
+pub fn slash_command_tail<'a>(text: &'a str, command: &str) -> Option<&'a str> {
+    let rest = text.trim().strip_prefix(command)?;
+    if rest.is_empty() {
+        return Some("");
+    }
+    if !rest.chars().next().is_some_and(char::is_whitespace) {
+        return None;
+    }
+    Some(rest.trim())
+}
+
 fn command_match_rank(command: CommandItem, needle: &str) -> Option<u8> {
     let name = command.name.trim_start_matches('/').to_lowercase();
     let description = command.description.to_lowercase();
@@ -205,6 +222,29 @@ mod tests {
         assert_eq!(new_commands[0].id, CommandId::New);
         assert_eq!(tree_commands.len(), 1);
         assert_eq!(tree_commands[0].id, CommandId::Tree);
+    }
+
+    #[test]
+    fn includes_init_command() {
+        let commands = filtered_commands("/in");
+
+        assert_eq!(commands.len(), 1);
+        assert_eq!(commands[0].id, CommandId::Init);
+    }
+
+    #[test]
+    fn slash_command_tail_matches_exact_command() {
+        assert_eq!(slash_command_tail("/init", "/init"), Some(""));
+        assert_eq!(
+            slash_command_tail("/init api docs", "/init"),
+            Some("api docs")
+        );
+        assert_eq!(
+            slash_command_tail("/plan refactor", "/plan"),
+            Some("refactor")
+        );
+        assert_eq!(slash_command_tail("/initx", "/init"), None);
+        assert_eq!(slash_command_tail("/initialize", "/init"), None);
     }
 
     #[test]

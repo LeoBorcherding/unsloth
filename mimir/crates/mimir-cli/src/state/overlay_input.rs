@@ -1,4 +1,4 @@
-use crate::commands::{CommandId, CommandPalette};
+use crate::commands::{CommandId, CommandPalette, slash_command_tail};
 use crate::session::SessionListItem;
 use crate::state::{
     LoginOverlay, LoginStage, ModelChoice, ModelOverlay, ModelOverlayAction, ModelOverlayMode,
@@ -28,6 +28,7 @@ pub(crate) enum OverlayEffect {
     OpenProviderConnector,
     ConnectModelChoice(ModelChoice),
     ToggleModelVisibility(ModelChoice),
+    SubmitInitPrompt(String),
     SubmitPlanPrompt(String),
     TogglePlanMode,
     CompactContext,
@@ -64,10 +65,9 @@ fn handle_command_key(commands: &mut CommandPalette, action: OverlayInputAction)
             commands.select_next();
             OverlayEffect::None
         }
-        OverlayInputAction::Activate => plan_prompt_from_filter(commands).map_or_else(
-            || dispatch_command(commands.selected_command().map(|command| command.id)),
-            OverlayEffect::SubmitPlanPrompt,
-        ),
+        OverlayInputAction::Activate => prompt_effect_from_filter(commands).unwrap_or_else(|| {
+            dispatch_command(commands.selected_command().map(|command| command.id))
+        }),
         OverlayInputAction::EditText(edit) => {
             commands.filter.apply_edit(edit);
             commands.clamp_selection();
@@ -94,10 +94,9 @@ fn handle_command_menu_key(
             commands.select_next();
             OverlayEffect::None
         }
-        OverlayInputAction::Activate => plan_prompt_from_filter(commands).map_or_else(
-            || dispatch_command(commands.selected_command().map(|command| command.id)),
-            OverlayEffect::SubmitPlanPrompt,
-        ),
+        OverlayInputAction::Activate => prompt_effect_from_filter(commands).unwrap_or_else(|| {
+            dispatch_command(commands.selected_command().map(|command| command.id))
+        }),
         OverlayInputAction::EditText(edit) => {
             commands.filter.apply_edit(edit);
             commands.clamp_selection();
@@ -107,14 +106,13 @@ fn handle_command_menu_key(
     }
 }
 
-fn plan_prompt_from_filter(commands: &CommandPalette) -> Option<String> {
+fn prompt_effect_from_filter(commands: &CommandPalette) -> Option<OverlayEffect> {
     let text = commands.filter.text();
-    let rest = text.trim().strip_prefix("/plan")?;
-    if rest.is_empty() || !rest.chars().next().is_some_and(char::is_whitespace) {
-        return None;
+    if let Some(prompt) = slash_command_tail(&text, "/plan").filter(|prompt| !prompt.is_empty()) {
+        return Some(OverlayEffect::SubmitPlanPrompt(prompt.to_string()));
     }
-    let prompt = rest.trim();
-    (!prompt.is_empty()).then(|| prompt.to_string())
+    slash_command_tail(&text, "/init")
+        .map(|focus| OverlayEffect::SubmitInitPrompt(focus.to_string()))
 }
 
 const fn dispatch_command(command: Option<CommandId>) -> OverlayEffect {
@@ -123,6 +121,7 @@ const fn dispatch_command(command: Option<CommandId>) -> OverlayEffect {
         Some(CommandId::Sessions) => OverlayEffect::OpenSessions,
         Some(CommandId::New) => OverlayEffect::NewSession,
         Some(CommandId::Tree) => OverlayEffect::OpenTree,
+        Some(CommandId::Init) => OverlayEffect::SubmitInitPrompt(String::new()),
         Some(CommandId::Plan) => OverlayEffect::TogglePlanMode,
         Some(CommandId::Compact) => OverlayEffect::CompactContext,
         Some(CommandId::Help) => OverlayEffect::ShowHelp,
@@ -350,6 +349,20 @@ mod tests {
         assert_eq!(
             effect,
             OverlayEffect::SubmitPlanPrompt("refactor input".to_string())
+        );
+    }
+
+    #[test]
+    fn command_menu_submits_init_prompt_from_inline_filter() {
+        let mut commands = CommandPalette::inline();
+        commands.filter.insert_str("init api docs");
+        let mut overlay = Overlay::CommandMenu(Box::new(commands));
+
+        let effect = overlay.handle_input(OverlayInputAction::Activate);
+
+        assert_eq!(
+            effect,
+            OverlayEffect::SubmitInitPrompt("api docs".to_string())
         );
     }
 

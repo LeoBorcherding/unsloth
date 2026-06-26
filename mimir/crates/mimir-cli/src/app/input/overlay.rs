@@ -30,6 +30,10 @@ impl App {
                 self.connect_model_choice(choice).await?;
             }
             OverlayEffect::ToggleModelVisibility(choice) => self.toggle_model_visibility(&choice),
+            OverlayEffect::SubmitInitPrompt(focus) => {
+                self.state.view.overlay = Overlay::None;
+                self.submit_init_prompt(&focus);
+            }
             OverlayEffect::SubmitPlanPrompt(prompt) => {
                 self.state.view.overlay = Overlay::None;
                 self.submit_prompt(SubmittedPrompt::new(

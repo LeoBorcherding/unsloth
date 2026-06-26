@@ -1,10 +1,47 @@
 use std::fmt::Write as _;
 
 use crate::app::events::AppEvent;
+use crate::commands::slash_command_tail;
 use crate::plan::{PlanDocument, PlanStatus};
 use crate::state::{InputMode, PlanAction, PlanControlFocus, PlanProtocolState, SubmittedPrompt};
 
 use super::App;
+
+const INIT_PROMPT: &str = r#"## [INIT] Project Guidelines
+
+## Objective
+- Create a project-root `AGENTS.md` file that gives future coding agents concise, durable context for working in this repository.
+
+## Preflight
+- Check whether `AGENTS.md` already exists in the current working directory.
+- If it exists, do not modify it. Report that it already exists and stop.
+
+## Repository Investigation
+- Inspect the repository before writing.
+- Use evidence from manifests, README files, source layout, tests, configuration, scripts, and existing conventions.
+- Include concrete commands, paths, and naming patterns only when verified.
+- Omit unknown details instead of guessing.
+
+## Document Requirements
+- Title the document `Repository Guidelines`.
+- Use Markdown headings and short, direct bullets.
+- Aim for 200-500 words unless the repository clearly needs more.
+- Keep guidance durable: avoid current session state, active plans, chat history, and speculation.
+- Modify only the project-root `AGENTS.md`.
+
+## Recommended Sections
+Adapt or omit sections based on what the repository contains:
+- Project Structure & Module Organization
+- Build, Test, and Development Commands
+- Coding Style & Naming Conventions
+- Testing Guidelines
+- Architecture or Implementation Notes
+- Security & Configuration Notes
+- Agent Workflow Notes
+
+## Completion
+- After writing `AGENTS.md`, summarize what was created and mention important unknowns that were intentionally left out.
+"#;
 
 impl App {
     pub(super) fn submit_prompt(&mut self, prompt: SubmittedPrompt) {
@@ -209,14 +246,14 @@ impl App {
             return true;
         }
 
-        let Some(rest) = trimmed.strip_prefix("/plan") else {
-            return false;
-        };
-        if !rest.is_empty() && !rest.chars().next().is_some_and(char::is_whitespace) {
-            return false;
+        if let Some(focus) = slash_command_tail(trimmed, "/init") {
+            self.submit_init_prompt(focus);
+            return true;
         }
 
-        let plan_prompt = rest.trim();
+        let Some(plan_prompt) = slash_command_tail(trimmed, "/plan") else {
+            return false;
+        };
         if plan_prompt.is_empty() {
             self.toggle_plan_mode();
         } else {
@@ -229,6 +266,19 @@ impl App {
             ));
         }
         true
+    }
+
+    pub(super) fn submit_init_prompt(&mut self, focus: &str) {
+        if self.state.is_plan_mode() {
+            self.toggle_plan_mode();
+        } else if self.state.is_bash_mode() {
+            self.set_input_mode(InputMode::Chat);
+        }
+        self.start_agent_prompt(SubmittedPrompt::new(
+            init_prompt_text(focus),
+            Vec::new(),
+            Vec::new(),
+        ));
     }
 
     fn handle_plan_review_approval(&mut self, prompt: &str) -> bool {
@@ -281,6 +331,14 @@ impl App {
             cersei_agent::SessionMode::Build
         }
     }
+}
+
+fn init_prompt_text(focus: &str) -> String {
+    let focus = focus.trim();
+    if focus.is_empty() {
+        return INIT_PROMPT.trim_end().to_string();
+    }
+    format!("{}\n\n## User Focus\n{focus}", INIT_PROMPT.trim_end())
 }
 
 const fn plan_action_label(action: PlanAction) -> &'static str {
@@ -355,7 +413,7 @@ fn contains_plan_refinement_marker(normalized: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_plan_approval_prompt;
+    use super::{init_prompt_text, is_plan_approval_prompt};
 
     #[test]
     fn approval_prompt_requires_explicit_approval() {
@@ -382,5 +440,34 @@ mod tests {
         assert!(!is_plan_approval_prompt("go ahead?"));
         assert!(!is_plan_approval_prompt("remove the migration step"));
         assert!(!is_plan_approval_prompt("not yet"));
+    }
+
+    #[test]
+    fn init_prompt_adds_focus_without_sidecar_terms() {
+        let prompt = init_prompt_text("api docs");
+
+        assert!(prompt.contains("## [INIT] Project Guidelines"));
+        assert!(prompt.contains("## User Focus\napi docs"));
+        assert!(!prompt.contains(".mimir"));
+        assert!(!prompt.contains("playbook"));
+        assert!(!prompt.contains("@include"));
+        assert!(!prompt.to_ascii_lowercase().contains("global"));
+    }
+
+    #[test]
+    fn init_prompt_classifies_as_code() {
+        let result = cersei_agent::turn_mode::heuristics::classify(
+            cersei_agent::SessionMode::Build,
+            &init_prompt_text(""),
+        );
+
+        assert_eq!(
+            result.classification.mode,
+            cersei_agent::turn_mode::TurnMode::Build(cersei_agent::turn_mode::BuildSubmode::Code)
+        );
+        assert_eq!(
+            result.confidence,
+            cersei_agent::turn_mode::heuristics::HeuristicConfidence::Deterministic
+        );
     }
 }

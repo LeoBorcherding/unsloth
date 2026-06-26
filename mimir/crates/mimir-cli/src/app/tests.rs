@@ -2231,6 +2231,80 @@ fn slash_plan_with_prompt_enters_plan_mode_and_submits_seed() {
 }
 
 #[test]
+fn slash_init_submits_bundled_prompt_without_agent() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.submit_prompt(prompt_submission("/init api docs"));
+
+    assert_eq!(app.state.input_mode(), crate::state::InputMode::Chat);
+    assert_eq!(app.state.view.status, "No agent attached");
+    let text = app
+        .state
+        .transcript
+        .turns
+        .first()
+        .map(crate::state::Turn::text_content)
+        .expect("init prompt should be submitted");
+    assert!(text.contains("## [INIT] Project Guidelines"));
+    assert!(text.contains("Create a project-root `AGENTS.md`"));
+    assert!(text.contains("## User Focus\napi docs"));
+    assert!(!text.contains(".mimir"));
+    assert!(!text.contains("playbook"));
+    assert!(!text.contains("@include"));
+    assert!(!text.to_ascii_lowercase().contains("global"));
+}
+
+#[test]
+fn slash_init_exact_matching_rejects_longer_commands() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.submit_prompt(prompt_submission("/initx"));
+
+    assert_eq!(
+        app.state
+            .transcript
+            .turns
+            .first()
+            .map(crate::state::Turn::text_content)
+            .as_deref(),
+        Some("/initx")
+    );
+}
+
+#[test]
+fn slash_init_exits_plan_mode_without_clearing_plan_document() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.set_input_mode(crate::state::InputMode::Plan);
+    app.state.plan.start_session("session-a");
+    app.state.plan.review_submitted_plan(PlanDocument::new(
+        "session-a".to_string(),
+        "ship-feature".to_string(),
+        "plan.md".into(),
+        None,
+        "# Requirements\nShip it".to_string(),
+    ));
+
+    app.submit_prompt(prompt_submission("/init"));
+
+    assert_eq!(app.state.input_mode(), crate::state::InputMode::Chat);
+    assert!(matches!(
+        app.state.plan.protocol_state(),
+        crate::state::PlanProtocolState::Idle
+    ));
+    assert!(app.state.plan.has_document());
+    assert!(!app.state.plan.is_view_open());
+    assert_eq!(app.state.view.status, "No agent attached");
+    assert!(
+        app.state
+            .transcript
+            .turns
+            .first()
+            .map(crate::state::Turn::text_content)
+            .is_some_and(|text| text.contains("## [INIT] Project Guidelines"))
+    );
+}
+
+#[test]
 fn plan_prompt_without_agent_does_not_mark_submit_pending() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
 
@@ -2357,6 +2431,67 @@ async fn inline_command_menu_keeps_space_as_filter_text() {
         panic!("expected inline command menu");
     };
     assert_eq!(commands.filter.text(), "/plan r");
+}
+
+#[tokio::test]
+async fn inline_init_command_submits_expanded_prompt() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+    for character in ['i', 'n', 'i', 't', ' ', 'a', 'p', 'i'] {
+        app.handle_key_events(KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE))
+            .await
+            .unwrap();
+    }
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert!(matches!(app.state.view.overlay, Overlay::None));
+    assert_eq!(app.state.view.status, "No agent attached");
+    assert!(
+        app.state
+            .transcript
+            .turns
+            .first()
+            .map(crate::state::Turn::text_content)
+            .is_some_and(|text| text.contains("## User Focus\napi"))
+    );
+}
+
+#[tokio::test]
+async fn inline_init_command_from_bash_mode_returns_to_chat() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('!'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+    assert_eq!(app.state.input_mode(), crate::state::InputMode::Bash);
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+    for character in ['i', 'n', 'i', 't'] {
+        app.handle_key_events(KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE))
+            .await
+            .unwrap();
+    }
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(app.state.input_mode(), crate::state::InputMode::Chat);
+    assert!(matches!(app.state.view.overlay, Overlay::None));
+    assert!(
+        app.state
+            .transcript
+            .turns
+            .first()
+            .map(crate::state::Turn::text_content)
+            .is_some_and(|text| text.contains("## [INIT] Project Guidelines"))
+    );
 }
 
 #[tokio::test]
