@@ -103,7 +103,7 @@ fn file_read_tool(id: &str, path: &str, start_line: u64, end_line: u64, output: 
 fn search_tool(id: &str, query: &str, path: &str) -> ToolCall {
     finished_presented_tool(
         id,
-        "Grep",
+        "search_contents_by_grep",
         &serde_json::json!({ "pattern": query, "path": path }),
         "raw search output",
         ToolPresentation::new(ToolDisplayKind::FileContentSearch),
@@ -393,7 +393,7 @@ fn turn_lines_preserves_text_tool_text_order() {
             TurnPart::Text("before".to_string()),
             TurnPart::Tool(finished_tool(
                 "tool-1",
-                "Bash",
+                "bash",
                 &serde_json::json!({ "command": "echo ok" }),
                 "ok",
             )),
@@ -412,7 +412,7 @@ fn turn_lines_preserves_text_tool_text_order() {
         .expect("assistant text before tool should render");
     let tool = rendered
         .iter()
-        .position(|line| line.contains("Bash"))
+        .position(|line| line.contains("echo ok"))
         .expect("tool should render");
     let after = rendered
         .iter()
@@ -422,7 +422,7 @@ fn turn_lines_preserves_text_tool_text_order() {
     assert!(before < tool);
     assert!(tool < after);
     assert!(rendered[before].starts_with("● before"));
-    assert!(rendered[tool].starts_with("● Bash"));
+    assert!(rendered[tool].starts_with("● bash"));
     assert!(rendered[after].starts_with("● after"));
     assert_eq!(rendered[tool - 1], "│");
     assert_eq!(rendered[tool + 2], "│");
@@ -435,13 +435,13 @@ fn turn_lines_connect_consecutive_tools_with_rail_gap() {
         parts: vec![
             TurnPart::Tool(finished_tool(
                 "tool-1",
-                "Bash",
+                "bash",
                 &serde_json::json!({ "command": "one" }),
                 "ok",
             )),
             TurnPart::Tool(finished_tool(
                 "tool-2",
-                "Bash",
+                "bash",
                 &serde_json::json!({ "command": "two" }),
                 "ok",
             )),
@@ -797,7 +797,7 @@ fn committed_assistant_turns_share_rail_until_user_turn() {
         role: TurnRole::Assistant,
         parts: vec![TurnPart::Tool(finished_tool(
             "tool-1",
-            "Bash",
+            "bash",
             &serde_json::json!({ "command": "find . -name '*.rs'" }),
             "src/main.rs",
         ))],
@@ -845,7 +845,7 @@ async fn live_assistant_progress_connects_to_last_committed_assistant_turn() {
         role: TurnRole::Assistant,
         parts: vec![TurnPart::Tool(finished_tool(
             "tool-1",
-            "Bash",
+            "bash",
             &serde_json::json!({ "command": "find . -name '*.rs'" }),
             "src/main.rs",
         ))],
@@ -897,13 +897,13 @@ async fn progressing_lines_preserve_tool_call_location() {
     app.state.push_text_delta("before");
     app.state.start_tool(started(
         "tool-1",
-        "Bash",
+        "bash",
         &serde_json::json!({ "command": "echo ok" }),
         cersei_tools::ToolPresentation::default(),
     ));
     app.state.finish_tool(&finished(
         "tool-1",
-        "Bash",
+        "bash",
         "ok",
         false,
         cersei_tools::ToolPresentation::default(),
@@ -920,7 +920,7 @@ async fn progressing_lines_preserve_tool_call_location() {
         .expect("assistant text before tool should render");
     let tool = rendered
         .iter()
-        .position(|line| line.contains("Bash"))
+        .position(|line| line.contains("echo ok"))
         .expect("tool should render");
     let after = rendered
         .iter()
@@ -944,13 +944,13 @@ async fn latest_assistant_transcript_expands_tool_output_inline() {
     app.state.push_user("run it");
     app.state.start_tool(started(
         "tool-1",
-        "Bash",
+        "bash",
         &serde_json::json!({ "command": "printf" }),
         cersei_tools::ToolPresentation::default(),
     ));
     app.state.finish_tool(&finished(
         "tool-1",
-        "Bash",
+        "bash",
         &output,
         false,
         cersei_tools::ToolPresentation::default(),

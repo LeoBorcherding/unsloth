@@ -79,14 +79,14 @@ fn run_summary_exposes_behavior_metrics_from_events() {
         })),
         SessionEvent::Tool(ToolEvent::ResultCompacted(ToolResultCompaction::new(
             ToolResultCompactionStage::PreContextCap,
-            "Grep",
+            "search_contents_by_grep",
             1_000,
             100,
             "structured-cap-profile",
             "retrieval:search",
         ))),
         SessionEvent::Tool(ToolEvent::Finished {
-            name: "Grep".to_string(),
+            name: "search_contents_by_grep".to_string(),
             id: "tool-a".to_string(),
             result: "a".repeat(100),
             is_error: false,
@@ -96,7 +96,7 @@ fn run_summary_exposes_behavior_metrics_from_events() {
             duration: Duration::from_millis(12),
         }),
         SessionEvent::Tool(ToolEvent::Finished {
-            name: "Bash".to_string(),
+            name: "bash".to_string(),
             id: "tool-b".to_string(),
             result: "not allowed".to_string(),
             is_error: true,
@@ -107,7 +107,7 @@ fn run_summary_exposes_behavior_metrics_from_events() {
         }),
         SessionEvent::Tool(ToolEvent::ResultCompacted(ToolResultCompaction::new(
             ToolResultCompactionStage::Budget,
-            "Grep",
+            "search_contents_by_grep",
             100,
             30,
             "structured-budget-profile",
@@ -161,7 +161,10 @@ fn run_summary_exposes_behavior_metrics_from_events() {
     assert_eq!(summary["plan_nudge_count"], 1);
     assert_eq!(summary["tool_error_count"], 1);
     assert_eq!(summary["evidence_anchor_count"], 3);
-    assert_eq!(summary["largest_tool_result"]["name"], "Grep");
+    assert_eq!(
+        summary["largest_tool_result"]["name"],
+        "search_contents_by_grep"
+    );
     assert_eq!(summary["largest_tool_result"]["bytes"], 100);
     assert_eq!(summary["final_output_length"], 5);
     assert_eq!(summary["turns"], 2);

@@ -67,11 +67,7 @@ fn files_read_from_history(messages: &[Message], working_dir: &Path) -> HashSet<
         .iter()
         .filter_map(Message::as_tool_result)
         .filter(|result| !result.is_error)
-        .filter(|result| {
-            result
-                .tool_name
-                .eq_ignore_ascii_case(cersei_tools::tool_names::READ_FILE)
-        })
+        .filter(|result| result.tool_name == cersei_tools::tool_names::READ_FILE)
         .flat_map(|result| {
             let visible_text = result.display_content_text();
             match ToolOutputProfile::from_details(&result.details) {

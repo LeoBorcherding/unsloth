@@ -56,13 +56,13 @@ fn commit_assistant_moves_progressing_parts_to_ready_turn() {
     transcript.push_text_delta("before");
     transcript.start_tool(started(
         "tool-1",
-        "Bash",
+        "bash",
         &serde_json::json!({ "command": "echo ok" }),
         ToolPresentation::default(),
     ));
     transcript.finish_tool(&finished(
         "tool-1",
-        "Bash",
+        "bash",
         "ok",
         false,
         ToolPresentation::default(),
@@ -164,20 +164,20 @@ fn duplicate_tool_finish_by_id_is_ignored() {
 
     transcript.start_tool(started(
         "tool-1",
-        "Bash",
+        "bash",
         &serde_json::json!({ "command": "echo ok" }),
         ToolPresentation::default(),
     ));
     transcript.finish_tool(&finished(
         "tool-1",
-        "Bash",
+        "bash",
         "first",
         false,
         ToolPresentation::default(),
     ));
     transcript.finish_tool(&finished(
         "tool-1",
-        "Bash",
+        "bash",
         "second",
         true,
         ToolPresentation::default(),

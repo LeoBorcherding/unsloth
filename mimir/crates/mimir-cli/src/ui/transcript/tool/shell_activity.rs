@@ -23,7 +23,7 @@ pub(super) fn shell_activity(tool: &ToolCall, kind: ToolDisplayKind) -> Option<S
 }
 
 pub(super) fn is_bash_tool_name(name: &str) -> bool {
-    name.eq_ignore_ascii_case(cersei_tools::tool_names::BASH)
+    name == cersei_tools::tool_names::BASH
 }
 
 fn activity_from_command(command: &str) -> Option<ShellActivity> {

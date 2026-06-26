@@ -159,7 +159,13 @@ mod tests {
         std::fs::write(&file, "original").unwrap();
 
         let mut mgr = SnapshotManager::new();
-        mgr.record(&file, "original", "modified", "Edit", "call-1");
+        mgr.record(
+            &file,
+            "original",
+            "modified",
+            crate::tool_names::EDIT_FILE,
+            "call-1",
+        );
         std::fs::write(&file, "modified").unwrap();
 
         assert_eq!(mgr.count(), 1);
@@ -177,8 +183,20 @@ mod tests {
         std::fs::write(&f2, "b-orig").unwrap();
 
         let mut mgr = SnapshotManager::new();
-        mgr.record(&f1, "a-orig", "a-new", "Edit", "call-1");
-        mgr.record(&f2, "b-orig", "b-new", "Edit", "call-1");
+        mgr.record(
+            &f1,
+            "a-orig",
+            "a-new",
+            crate::tool_names::EDIT_FILE,
+            "call-1",
+        );
+        mgr.record(
+            &f2,
+            "b-orig",
+            "b-new",
+            crate::tool_names::EDIT_FILE,
+            "call-1",
+        );
         std::fs::write(&f1, "a-new").unwrap();
         std::fs::write(&f2, "b-new").unwrap();
 
@@ -191,9 +209,21 @@ mod tests {
     #[test]
     fn test_modified_files() {
         let mut mgr = SnapshotManager::new();
-        mgr.record(Path::new("/a.rs"), "x", "y", "Edit", "c1");
-        mgr.record(Path::new("/b.rs"), "x", "y", "Write", "c2");
-        mgr.record(Path::new("/a.rs"), "y", "z", "Edit", "c3");
+        mgr.record(
+            Path::new("/a.rs"),
+            "x",
+            "y",
+            crate::tool_names::EDIT_FILE,
+            "c1",
+        );
+        mgr.record(Path::new("/b.rs"), "x", "y", crate::tool_names::WRITE, "c2");
+        mgr.record(
+            Path::new("/a.rs"),
+            "y",
+            "z",
+            crate::tool_names::EDIT_FILE,
+            "c3",
+        );
         assert_eq!(mgr.modified_files().len(), 2);
     }
 }

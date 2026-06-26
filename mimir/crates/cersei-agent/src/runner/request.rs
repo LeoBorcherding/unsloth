@@ -441,8 +441,7 @@ fn is_investigation_tool(name: &str) -> bool {
         cersei_tools::tool_names::WEB_SEARCH,
         cersei_tools::tool_names::EXA_SEARCH,
     ]
-    .iter()
-    .any(|tool| name.eq_ignore_ascii_case(tool))
+    .contains(&name)
 }
 
 fn status_update(agent: &Agent, session_id: &str) -> Option<StatusUpdate> {

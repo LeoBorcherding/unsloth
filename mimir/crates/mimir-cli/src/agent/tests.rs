@@ -381,7 +381,7 @@ fn write_permission_request() -> PermissionRequest {
         session_id: "session-a".to_string(),
         permission_scope_id: "scope-a".to_string(),
         working_dir: std::env::current_dir().unwrap_or_default(),
-        tool_name: "Edit".to_string(),
+        tool_name: "edit_file".to_string(),
         tool_category: ToolCategory::FileSystem,
         permission_level: PermissionLevel::Write,
         tool_input: serde_json::json!({ "file_path": "sample.txt" }),

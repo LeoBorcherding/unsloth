@@ -367,7 +367,7 @@ mod tests {
         let mut policy = StopPolicy::new();
         let calls = vec![
             tool_call(
-                "Grep",
+                "search_contents_by_grep",
                 serde_json::json!({ "pattern": "provider", "path": "src" }),
                 false,
             ),
@@ -377,7 +377,7 @@ mod tests {
                 false,
             ),
             tool_call(
-                "Grep",
+                "search_contents_by_grep",
                 serde_json::json!({ "pattern": "provider", "path": "src" }),
                 false,
             ),
@@ -387,7 +387,7 @@ mod tests {
                 false,
             ),
             tool_call(
-                "Grep",
+                "search_contents_by_grep",
                 serde_json::json!({ "pattern": "provider", "path": "src" }),
                 false,
             ),
@@ -406,17 +406,17 @@ mod tests {
         let mut policy = StopPolicy::new();
         let calls = vec![
             tool_call(
-                "Grep",
+                "search_contents_by_grep",
                 serde_json::json!({ "pattern": "provider", "path": "src" }),
                 true,
             ),
             tool_call(
-                "Grep",
+                "search_contents_by_grep",
                 serde_json::json!({ "pattern": "provider enum", "path": "src" }),
                 true,
             ),
             tool_call(
-                "Grep",
+                "search_contents_by_grep",
                 serde_json::json!({ "pattern": "provider trait", "path": "src" }),
                 true,
             ),
@@ -459,7 +459,7 @@ mod tests {
                 true,
             ),
             tool_call(
-                "Bash",
+                "bash",
                 serde_json::json!({ "command": "cat missing.rs" }),
                 true,
             ),
@@ -469,7 +469,7 @@ mod tests {
                 true,
             ),
             tool_call(
-                "Bash",
+                "bash",
                 serde_json::json!({ "command": "cat missing.rs" }),
                 true,
             ),
@@ -479,7 +479,7 @@ mod tests {
                 true,
             ),
             tool_call(
-                "Bash",
+                "bash",
                 serde_json::json!({ "command": "cat missing.rs" }),
                 true,
             ),

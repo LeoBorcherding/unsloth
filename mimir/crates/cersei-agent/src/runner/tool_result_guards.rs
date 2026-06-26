@@ -16,7 +16,7 @@ pub(super) fn read_before_edit_preflight(
     tool_name: &str,
     tool_input: &serde_json::Value,
 ) -> Option<ToolResult> {
-    if tool_name.eq_ignore_ascii_case(cersei_tools::tool_names::EDIT_FILE) {
+    if tool_name == cersei_tools::tool_names::EDIT_FILE {
         return anchored_read_before_edit_preflight(files_read, tool_ctx, tool_input);
     }
     None
@@ -92,7 +92,7 @@ pub(super) fn record_read_before_edit_observation(
         return;
     }
 
-    if !tool_name.eq_ignore_ascii_case(cersei_tools::tool_names::READ_FILE) {
+    if tool_name != cersei_tools::tool_names::READ_FILE {
         return;
     }
     let ToolOutputProfile::FileRead(profile) = &result.output_profile else {
@@ -122,7 +122,7 @@ pub(super) fn model_visible_read_matches_profile(
 }
 
 fn is_file_read_tool(tool_name: &str) -> bool {
-    tool_name.eq_ignore_ascii_case(cersei_tools::tool_names::READ_FILE)
+    tool_name == cersei_tools::tool_names::READ_FILE
 }
 
 pub(super) fn annotate_tool_error_counts(
@@ -153,9 +153,7 @@ pub(super) fn annotate_tool_error_counts(
             };
             append_model_guidance(result, guidance);
         }
-        ToolRetryPolicy::ContractRejected
-            if tool_name.eq_ignore_ascii_case(cersei_tools::tool_names::EDIT_FILE) =>
-        {
+        ToolRetryPolicy::ContractRejected if tool_name == cersei_tools::tool_names::EDIT_FILE => {
             let count = state.tool_error_counts.entry(key).or_insert(0);
             *count = count.saturating_add(1);
             append_model_guidance(
@@ -305,7 +303,7 @@ fn tool_error_count_key(
     tool_input: &serde_json::Value,
     working_dir: &Path,
 ) -> String {
-    if tool_name.eq_ignore_ascii_case(cersei_tools::tool_names::EDIT_FILE)
+    if tool_name == cersei_tools::tool_names::EDIT_FILE
         && let Some(paths) = edit_file_input_paths_key(tool_input, working_dir)
     {
         return format!("{tool_name}:paths:{paths}:input:{tool_input}");

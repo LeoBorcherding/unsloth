@@ -683,7 +683,7 @@ mod tests {
             .collect::<Vec<_>>();
         let capture = tool_details_capture(&json!({
             "source": "local_search",
-            "tool": "Grep",
+            "tool": "search_contents_by_grep",
             "project": "cersei",
             "total": 12,
             "shown": 12,
@@ -703,7 +703,7 @@ mod tests {
         }));
 
         assert_eq!(capture["source"], "local_search");
-        assert_eq!(capture["tool"], "Grep");
+        assert_eq!(capture["tool"], "search_contents_by_grep");
         assert_eq!(capture["project"], "cersei");
         assert_eq!(capture["total"], 12);
         assert_eq!(capture["arguments"]["query"], "tool output");

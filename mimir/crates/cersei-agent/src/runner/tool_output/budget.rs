@@ -193,11 +193,7 @@ fn collapse_duplicate_read_results(messages: &mut [Message]) -> ReadCollapseOutc
 fn visible_read_duplicate_key(
     tool_result: &cersei_types::ToolResultMessage,
 ) -> Option<ReadDuplicateKey> {
-    if tool_result.is_error
-        || !tool_result
-            .tool_name
-            .eq_ignore_ascii_case(cersei_tools::tool_names::READ_FILE)
-    {
+    if tool_result.is_error || tool_result.tool_name != cersei_tools::tool_names::READ_FILE {
         return None;
     }
 
@@ -946,7 +942,7 @@ mod tests {
                 false,
                 details,
             ),
-            Message::tool_result("old_generic", "Bash", "generic output ".repeat(500), false),
+            Message::tool_result("old_generic", "bash", "generic output ".repeat(500), false),
         ];
         for i in 0..7 {
             messages.push(Message::assistant(format!("recent message {i}")));

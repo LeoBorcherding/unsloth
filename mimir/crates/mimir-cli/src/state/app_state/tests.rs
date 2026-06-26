@@ -284,13 +284,13 @@ fn progressing_parts_preserve_text_tool_text_order() {
     state.push_text_delta("before");
     state.start_tool(started(
         "tool-1",
-        "Bash",
+        "bash",
         &serde_json::json!({ "command": "echo ok" }),
         ToolPresentation::default(),
     ));
     state.finish_tool(&finished(
         "tool-1",
-        "Bash",
+        "bash",
         "ok",
         false,
         ToolPresentation::default(),
@@ -619,7 +619,7 @@ fn replace_history_pairs_tool_result_to_original_tool_call() {
             },
             ContentBlock::ToolCall {
                 id: "tool-1".to_string(),
-                name: "Bash".to_string(),
+                name: "bash".to_string(),
                 arguments: serde_json::json!({ "command": "echo ok" }),
                 provider_data: serde_json::Value::Null,
             },
@@ -627,7 +627,7 @@ fn replace_history_pairs_tool_result_to_original_tool_call() {
                 text: "after".to_string(),
             },
         ]),
-        Message::tool_result("tool-1", "Bash", "ok", false),
+        Message::tool_result("tool-1", "bash", "ok", false),
     ]);
 
     assert_eq!(state.transcript.turns.len(), 1);
