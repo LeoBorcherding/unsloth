@@ -219,7 +219,7 @@ impl App {
             &self.session_config,
             mode,
             trace_recorder,
-            Some(self.events.sender()),
+            true,
             self.session_active_leaf.clone(),
         )
         .await

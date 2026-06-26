@@ -9,17 +9,15 @@ pub mod graph;
 mod in_memory;
 pub mod instructions;
 mod jsonl;
-pub mod manager;
 pub mod memdir;
 mod paths;
 mod session_tree;
+pub mod stack;
 
 #[doc(inline)]
 pub use in_memory::InMemory;
 #[doc(inline)]
 pub use jsonl::JsonlMemory;
-#[doc(inline)]
-pub use manager::MemoryStack;
 #[doc(inline)]
 pub use paths::{
     is_valid_session_id, new_session_id, sanitize_session_cwd, session_dir_for_cwd, sessions_root,
@@ -31,6 +29,8 @@ pub use session_tree::{
     SessionEntry, SessionHeader, SessionLeafTarget, SessionTranscript, SessionTreeRow,
     SessionTreeRowKind,
 };
+#[doc(inline)]
+pub use stack::MemoryStack;
 
 use async_trait::async_trait;
 use cersei_types::{MemoryEntry, Message, Result, SessionInfo};

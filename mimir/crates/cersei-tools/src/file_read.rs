@@ -433,17 +433,6 @@ mod tests {
         assert!(contract.recovery.contains("read_file"));
     }
 
-    #[test]
-    fn filesystem_registers_read_file_without_legacy_read_tools() {
-        let tools = crate::filesystem();
-        let names = tools.iter().map(|tool| tool.name()).collect::<Vec<_>>();
-
-        assert!(names.contains(&crate::tool_names::READ_FILE));
-        for legacy in ["open", "open_entire_file", "scroll_down", "scroll_up"] {
-            assert!(!names.contains(&legacy));
-        }
-    }
-
     #[tokio::test]
     async fn single_file_full_read_works() {
         let temp = tempfile::tempdir().expect("tempdir should be created");

@@ -3,7 +3,7 @@ use cersei_tools::permissions::{
     PathAccess, PermissionDecision, PermissionRequest, PermissionTarget,
 };
 use cersei_tools::{PermissionLevel, ToolCategory, ToolUseScope};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use cersei_provider::registry::{ApiFormat, AuthRequirement, ModelSpec, ProviderSpec};
 
@@ -195,7 +195,7 @@ async fn built_mimir_agent_traces_the_output_settings() {
         &session,
         cersei_agent::SessionMode::Build,
         Some(trace_recorder),
-        None,
+        false,
         cersei_memory::SessionLeafTarget::Default,
     )
     .await
@@ -315,43 +315,37 @@ fn build_mode_visible_tools_include_source_edit_tools() {
 async fn session_permission_policy_uses_allow_all_when_trusted() {
     let mut session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
     session.project_trusted = true;
-    let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-    let policy = permission_policy_for_session(&session, Some(sender));
+    let policy = permission_policy_for_session(&session);
     let request = write_permission_request();
 
     assert!(matches!(
         policy.check(&request).await,
         PermissionDecision::Allow
     ));
-    assert!(receiver.try_recv().is_err());
 }
 
 #[tokio::test]
 async fn session_permission_policy_uses_read_only_when_untrusted() {
     let mut session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
     session.project_trusted = false;
-    let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-    let policy = permission_policy_for_session(&session, Some(sender));
+    let policy = permission_policy_for_session(&session);
 
     assert!(matches!(
         policy.check(&write_permission_request()).await,
         PermissionDecision::Deny { .. }
     ));
-    assert!(receiver.try_recv().is_err());
 }
 
 #[tokio::test]
 async fn session_permission_policy_uses_allow_all_in_yolo() {
     let mut session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
     session.yolo = true;
-    let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-    let policy = permission_policy_for_session(&session, Some(sender));
+    let policy = permission_policy_for_session(&session);
 
     assert!(matches!(
         policy.check(&write_permission_request()).await,
         PermissionDecision::Allow
     ));
-    assert!(receiver.try_recv().is_err());
 }
 
 fn write_permission_request() -> PermissionRequest {
@@ -402,6 +396,55 @@ fn ask_user_is_interactive_only_in_mimir_toolset() {
             .installed_tool_names
             .contains(&cersei_tools::tool_names::ASK_USER.to_string())
     );
+}
+
+#[test]
+fn mimir_tool_catalog_names_match_product_contract() {
+    let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
+    let interactive = mimir_toolset(&session, true);
+    let headless = mimir_toolset(&session, false);
+
+    let interactive_names = interactive
+        .tools
+        .iter()
+        .map(|tool| tool.name().to_string())
+        .collect::<HashSet<_>>();
+    let headless_names = headless
+        .tools
+        .iter()
+        .map(|tool| tool.name().to_string())
+        .collect::<HashSet<_>>();
+    let expected_interactive = [
+        cersei_tools::tool_names::READ_FILE,
+        cersei_tools::tool_names::WRITE,
+        cersei_tools::tool_names::EDIT_FILE,
+        cersei_tools::tool_names::REPLACE_SYMBOL,
+        cersei_tools::tool_names::GLOB,
+        cersei_tools::tool_names::GREP,
+        cersei_tools::tool_names::CODE_SEARCH,
+        cersei_tools::tool_names::BASH,
+        cersei_tools::tool_names::POWERSHELL,
+        cersei_tools::tool_names::WEB_FETCH,
+        cersei_tools::tool_names::WEB_SEARCH,
+        cersei_tools::tool_names::EXA_SEARCH,
+        cersei_tools::tool_names::UPDATE_STATUS,
+        cersei_tools::tool_names::SUBMIT_PLAN,
+        cersei_tools::tool_names::INTERMEDIATE_ANSWER,
+        cersei_tools::tool_names::ASK_USER,
+        cersei_tools::tool_names::SKILL,
+        cersei_agent::turn_mode::SWITCH_MODE_TOOL,
+    ]
+    .iter()
+    .map(|name| (*name).to_string())
+    .collect::<HashSet<_>>();
+    let expected_headless = expected_interactive
+        .iter()
+        .filter(|name| name.as_str() != cersei_tools::tool_names::ASK_USER)
+        .cloned()
+        .collect::<HashSet<_>>();
+
+    assert_eq!(interactive_names, expected_interactive);
+    assert_eq!(headless_names, expected_headless);
 }
 
 #[test]

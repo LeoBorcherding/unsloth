@@ -1,11 +1,11 @@
-//! Unified Memory Stack: composes all memory layers into a single API.
+//! Memory stack for Mimir session context and persistence.
 //!
 //! Layers:
 //! 1. Memdir — flat file scanning for MEMORY.md and topic files
 //! 2. Mimir AGENTS.md — hierarchical instruction loading
 //! 3. Session storage — JSONL transcript persistence
 //!
-//! The manager delegates to the appropriate layer for each operation.
+//! The stack delegates to the appropriate layer for each operation.
 
 use crate::instructions;
 use crate::memdir::{self, MemoryFile, MemoryFileMeta};
@@ -281,17 +281,17 @@ mod tests {
     use crate::session_tree::TREE_SESSION_VERSION;
 
     #[test]
-    fn test_manager_basic() {
+    fn stack_records_project_root() {
         let tmp = tempfile::tempdir().unwrap();
-        let manager = MemoryStack::new(tmp.path())
+        let stack = MemoryStack::new(tmp.path())
             .with_memory_dir(tmp.path().join("memory"))
             .with_sessions_dir(tmp.path().join("sessions"));
 
-        assert_eq!(manager.project_root(), tmp.path());
+        assert_eq!(stack.project_root(), tmp.path());
     }
 
     #[test]
-    fn test_manager_context_with_mimir_agents_md() {
+    fn stack_context_includes_mimir_agents_md() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(
             tmp.path().join("AGENTS.md"),
@@ -303,33 +303,33 @@ mod tests {
         std::fs::create_dir_all(&mem_dir).unwrap();
         std::fs::write(mem_dir.join("MEMORY.md"), "- [pref](pref.md) — user prefs").unwrap();
 
-        let manager = MemoryStack::new(tmp.path()).with_memory_dir(mem_dir);
+        let stack = MemoryStack::new(tmp.path()).with_memory_dir(mem_dir);
 
-        let context = manager.build_context();
+        let context = stack.build_context();
         assert!(context.contains("Use Rust only"));
         assert!(context.contains("user prefs"));
     }
 
     #[tokio::test]
-    async fn test_manager_session_write_load() {
+    async fn stack_writes_and_loads_session_messages() {
         let tmp = tempfile::tempdir().unwrap();
-        let manager = MemoryStack::new(tmp.path()).with_sessions_dir(tmp.path().join("sessions"));
+        let stack = MemoryStack::new(tmp.path()).with_sessions_dir(tmp.path().join("sessions"));
 
-        let uuid = manager
+        let uuid = stack
             .write_user_message("s1", Message::user("Hello"))
             .await
             .unwrap();
-        let assistant_uuid = manager
+        let assistant_uuid = stack
             .write_assistant_message("s1", Message::assistant("Hi!"), Some(&uuid))
             .await
             .unwrap();
 
-        let messages = manager.load_session_messages("s1").await.unwrap();
+        let messages = stack.load_session_messages("s1").await.unwrap();
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[0].get_text().unwrap(), "Hello");
         assert_eq!(messages[1].get_text().unwrap(), "Hi!");
 
-        let content = tokio::fs::read_to_string(manager.session_path("s1"))
+        let content = tokio::fs::read_to_string(stack.session_path("s1"))
             .await
             .unwrap();
         let lines = content
@@ -342,7 +342,7 @@ mod tests {
     }
 
     #[test]
-    fn test_manager_recall_uses_memdir_without_graph_hits() {
+    fn stack_recall_uses_memdir_text_matching() {
         let tmp = tempfile::tempdir().unwrap();
         let mem_dir = tmp.path().join("memory");
         std::fs::create_dir_all(&mem_dir).unwrap();
@@ -357,18 +357,18 @@ mod tests {
         )
         .unwrap();
 
-        let manager = MemoryStack::new(tmp.path()).with_memory_dir(mem_dir);
+        let stack = MemoryStack::new(tmp.path()).with_memory_dir(mem_dir);
 
-        let results = manager.recall("clippy", 10);
+        let results = stack.recall("clippy", 10);
         assert_eq!(results.len(), 1);
         assert!(results[0].contains("clippy"));
 
-        let results = manager.recall("linting", 10);
+        let results = stack.recall("linting", 10);
         assert_eq!(results.len(), 2);
     }
 
     #[test]
-    fn test_manager_scan() {
+    fn stack_scan_excludes_memdir_index() {
         let tmp = tempfile::tempdir().unwrap();
         let mem_dir = tmp.path().join("memory");
         std::fs::create_dir_all(&mem_dir).unwrap();
@@ -376,14 +376,14 @@ mod tests {
         std::fs::write(mem_dir.join("b.md"), "content b").unwrap();
         std::fs::write(mem_dir.join("MEMORY.md"), "index").unwrap();
 
-        let manager = MemoryStack::new(tmp.path()).with_memory_dir(mem_dir);
+        let stack = MemoryStack::new(tmp.path()).with_memory_dir(mem_dir);
 
-        let metas = manager.scan();
+        let metas = stack.scan();
         assert_eq!(metas.len(), 2); // excludes MEMORY.md
     }
 
     #[tokio::test]
-    async fn test_manager_list_sessions() {
+    async fn stack_lists_jsonl_sessions() {
         let tmp = tempfile::tempdir().unwrap();
         let sessions_dir = tmp.path().join("sessions");
         std::fs::create_dir_all(&sessions_dir).unwrap();
@@ -403,9 +403,9 @@ mod tests {
         .unwrap();
         std::fs::write(sessions_dir.join("not-a-session.txt"), "x").unwrap();
 
-        let manager = MemoryStack::new(tmp.path()).with_sessions_dir(sessions_dir);
+        let stack = MemoryStack::new(tmp.path()).with_sessions_dir(sessions_dir);
 
-        let sessions = manager.list_sessions().await.unwrap();
+        let sessions = stack.list_sessions().await.unwrap();
         assert_eq!(sessions.len(), 2);
     }
 }

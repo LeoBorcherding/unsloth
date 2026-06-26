@@ -452,16 +452,4 @@ mod tests {
                 .has_line_anchor_state(&ctx.session_id, &path)
         );
     }
-
-    #[test]
-    fn write_tool_is_registered_without_legacy_alias() {
-        let names = crate::filesystem()
-            .into_iter()
-            .map(|tool| tool.name().to_string())
-            .collect::<Vec<_>>();
-        let legacy_name = ["create", "file"].join("_");
-
-        assert!(names.iter().any(|name| name == crate::tool_names::WRITE));
-        assert!(!names.iter().any(|name| name == &legacy_name));
-    }
 }

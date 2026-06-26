@@ -6,7 +6,6 @@ mod tests;
 
 use std::sync::Arc;
 
-use crate::app::events::Event;
 use crate::llm::connection::Connection;
 use crate::observability::AgentTraceRecorder;
 use crate::session::SessionConfig;
@@ -14,7 +13,6 @@ use cersei_agent::SessionMode;
 use cersei_memory::SessionLeafTarget;
 use cersei_provider::ProviderCapabilities;
 use cersei_tools::permissions::{AllowAll, AllowReadOnly, PermissionPolicy};
-use tokio::sync::mpsc;
 
 use self::provider::provider_for_session;
 use self::tools::{mimir_toolset, model_visible_tool_names};
@@ -26,7 +24,7 @@ pub async fn build_agent(
     session: &SessionConfig,
     mode: SessionMode,
     trace_recorder: Option<AgentTraceRecorder>,
-    permission_events: Option<mpsc::UnboundedSender<Event>>,
+    interactive: bool,
     active_leaf: SessionLeafTarget,
 ) -> color_eyre::Result<cersei_agent::Agent> {
     let provider = provider_for_session(connection, session)?;
@@ -38,7 +36,6 @@ pub async fn build_agent(
             .set_active_leaf_target(&session.id, active_leaf)
             .await?;
     }
-    let interactive = permission_events.is_some();
     let tool_runtime = cersei_tools::ToolRuntimeState::new();
     let toolset = mimir_toolset(session, interactive);
     let guideline_context = cersei_memory::MemoryStack::new(&session.cwd).build_context();
@@ -50,7 +47,7 @@ pub async fn build_agent(
         .model(model)
         .tools(toolset.tools)
         .system_prompt(guideline_context)
-        .permission_policy_arc(permission_policy_for_session(session, permission_events))
+        .permission_policy_arc(permission_policy_for_session(session))
         .working_dir(session.cwd.clone())
         .memory(memory)
         .inherited_tool_runtime(tool_runtime)
@@ -95,10 +92,7 @@ fn thinking_budget_for_capabilities(
     }
 }
 
-fn permission_policy_for_session(
-    session: &SessionConfig,
-    _permission_events: Option<mpsc::UnboundedSender<Event>>,
-) -> Arc<dyn PermissionPolicy> {
+fn permission_policy_for_session(session: &SessionConfig) -> Arc<dyn PermissionPolicy> {
     if session.project_trusted || session.yolo {
         Arc::new(AllowAll)
     } else {
