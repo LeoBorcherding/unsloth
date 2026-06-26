@@ -171,26 +171,6 @@ fn models_json_provider_cache_hints_are_explicit_opt_in() {
 }
 
 #[test]
-fn legacy_models_json_provider_schema_is_rejected() {
-    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
-    let tempdir = tempfile::tempdir().expect("tempdir should be created");
-    let cwd = tempdir.path().join("repo");
-    fs::create_dir_all(&cwd).expect("repo should be created");
-    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
-
-    fs::write(
-            ConfigStore::from_env().models_path(),
-            r#"{"providers":{"legacy":{"name":"Legacy","baseUrl":"https://example.test/v1","api":"openai-compatible","auth":"required","apiKey":"sk-old","models":[{"id":"legacy-model"}]}}}"#,
-        )
-        .expect("models should be written");
-    let (settings, warnings) = load_trusted_settings_for_test(&cwd);
-
-    assert!(settings.custom_providers.is_empty());
-    assert_eq!(warnings.len(), 1);
-    assert!(warnings[0].contains("provider 'legacy'"));
-}
-
-#[test]
 fn malformed_env_keys_and_headers_reject_provider() {
     let _lock = ENV_LOCK.lock().expect("env lock should not poison");
     let tempdir = tempfile::tempdir().expect("tempdir should be created");

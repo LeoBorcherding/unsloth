@@ -8,9 +8,23 @@ pub(crate) struct MimirToolset {
 }
 
 pub(crate) fn mimir_toolset(session: &SessionConfig, interactive: bool) -> MimirToolset {
-    let mut tools = cersei_tools::coding();
-    tools.retain(|tool| tool.name() != cersei_tools::tool_names::NOTEBOOK_EDIT);
-    tools.extend(cersei_tools::planning());
+    let mut tools = vec![
+        Box::new(cersei_tools::file_read::ReadFileTool) as Box<dyn cersei_tools::Tool>,
+        Box::new(cersei_tools::file_write::FileWriteTool),
+        Box::new(cersei_tools::anchor_edit::EditFileTool),
+        Box::new(cersei_tools::replace_symbol::ReplaceSymbolTool),
+        Box::new(cersei_tools::glob_tool::GlobTool),
+        Box::new(cersei_tools::grep_tool::GrepTool),
+        Box::new(cersei_tools::code_search::CodeSearchTool::new()),
+        Box::new(cersei_tools::bash::BashTool),
+        Box::new(cersei_tools::powershell::PowerShellTool),
+        Box::new(cersei_tools::web_fetch::WebFetchTool),
+        Box::new(cersei_tools::web_search::WebSearchTool),
+        Box::new(cersei_tools::exa_search::ExaSearchTool),
+        Box::new(cersei_tools::status_update::StatusUpdateTool),
+        Box::new(cersei_tools::submit_plan::SubmitPlanTool),
+        Box::new(cersei_tools::intermediate_answer::IntermediateAnswerTool),
+    ];
     if interactive {
         tools.push(Box::new(cersei_tools::ask_user::AskUserQuestionTool));
     }
