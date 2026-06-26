@@ -24,6 +24,7 @@ impl ToolInput {
         let glob = string_argument(arguments, "glob");
         let pattern = string_argument(arguments, "pattern");
         let query = string_argument(arguments, "query");
+        let command = string_argument(arguments, "command");
         let url = string_argument(arguments, "url");
         let plan_name = string_argument(arguments, "name");
         let status_items = status_items_argument(arguments);
@@ -55,6 +56,7 @@ impl ToolInput {
 
         Self {
             summary,
+            command,
             question,
             ask_questions,
             path: tool_path_arg,

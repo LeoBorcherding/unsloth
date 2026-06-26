@@ -7,7 +7,8 @@ use cersei_agent::{
     events::ContextCompactionOutcome,
 };
 use cersei_tools::{
-    FileReadEntry, FileReadProfile, ToolDisplayKind, ToolOutputProfile, ToolPresentation,
+    FileReadEntry, FileReadProfile, RetrievalAnchor, RetrievalProfile, ToolDisplayKind,
+    ToolDisplayLabels, ToolOutputProfile, ToolPresentation,
 };
 
 use crate::{
@@ -52,6 +53,84 @@ fn finished_tool(id: &str, name: &str, input: &serde_json::Value, output: &str) 
         None,
     ));
     tool
+}
+
+fn finished_presented_tool(
+    id: &str,
+    name: &str,
+    input: &serde_json::Value,
+    output: &str,
+    presentation: ToolPresentation,
+    output_profile: ToolOutputProfile,
+) -> ToolCall {
+    let mut tool = ToolCall::running(id, name, input, presentation.clone());
+    tool.finish(&ToolFinishedUpdate::from_event(
+        id,
+        name,
+        output,
+        false,
+        output_profile,
+        presentation,
+        None,
+    ));
+    tool
+}
+
+fn file_read_tool(id: &str, path: &str, start_line: u64, end_line: u64, output: &str) -> ToolCall {
+    finished_presented_tool(
+        id,
+        "read_file",
+        &serde_json::json!({ "paths": [path], "start_line": start_line, "end_line": end_line }),
+        output,
+        ToolPresentation::new(ToolDisplayKind::FileRead),
+        ToolOutputProfile::FileRead(FileReadProfile {
+            files: vec![FileReadEntry {
+                path: path.to_string(),
+                include_anchors: false,
+                start_line: Some(start_line),
+                end_line: Some(end_line),
+                total_lines: end_line,
+                lines_returned: end_line.saturating_sub(start_line).saturating_add(1),
+                requested_start_line: Some(start_line),
+                requested_end_line: Some(end_line),
+                content_fingerprint: "file-fingerprint".to_string(),
+            }],
+            content_fingerprint: "result-fingerprint".to_string(),
+        }),
+    )
+}
+
+fn search_tool(id: &str, query: &str, path: &str) -> ToolCall {
+    finished_presented_tool(
+        id,
+        "Grep",
+        &serde_json::json!({ "pattern": query, "path": path }),
+        "raw search output",
+        ToolPresentation::new(ToolDisplayKind::FileContentSearch),
+        ToolOutputProfile::Retrieval(RetrievalProfile {
+            subject: format!("pattern=\"{query}\"; path=\"{path}\""),
+            total: Some(1),
+            shown: Some(1),
+            anchors: vec![RetrievalAnchor {
+                label: None,
+                read_path: Some(format!("{path}/match.rs")),
+                start_line: Some(10),
+                end_line: Some(10),
+            }],
+        }),
+    )
+}
+
+fn plan_tool(id: &str) -> ToolCall {
+    finished_presented_tool(
+        id,
+        "submit_plan",
+        &serde_json::json!({ "name": "Implementation plan" }),
+        "Plan submitted successfully.",
+        ToolPresentation::new(ToolDisplayKind::Plan)
+            .with_labels(ToolDisplayLabels::new().success("Submitted plan")),
+        ToolOutputProfile::default(),
+    )
 }
 
 fn started(
@@ -384,6 +463,195 @@ fn turn_lines_connect_consecutive_tools_with_rail_gap() {
 
     assert_eq!(rendered[second_tool - 1], "│");
     assert!(first_tool < second_tool);
+}
+
+#[test]
+fn adjacent_exploration_tools_group_into_one_cell() {
+    let turn = Turn {
+        role: TurnRole::Assistant,
+        parts: vec![
+            TurnPart::Tool(file_read_tool(
+                "read-1",
+                "src/render.rs",
+                979,
+                1011,
+                "fn render() {}",
+            )),
+            TurnPart::Tool(search_tool("search-1", "tool_header_lines", "src")),
+        ],
+    };
+
+    let rendered = turn_lines(&turn, 100)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(rendered[0], "● Explored");
+    assert_eq!(rendered[1], "│ └ Read src/render.rs:979-1011");
+    assert_eq!(rendered[2], "│   Search tool_header_lines in src");
+    assert_eq!(
+        rendered.iter().filter(|line| line.starts_with('●')).count(),
+        1
+    );
+    assert!(!rendered.iter().any(|line| line.contains("fn render")));
+}
+
+#[test]
+fn text_between_exploration_tools_breaks_groups() {
+    let turn = Turn {
+        role: TurnRole::Assistant,
+        parts: vec![
+            TurnPart::Text("first note".to_string()),
+            TurnPart::Tool(file_read_tool("read-1", "src/a.rs", 1, 1, "a")),
+            TurnPart::Text("second note".to_string()),
+            TurnPart::Tool(search_tool("search-1", "needle", "src")),
+        ],
+    };
+
+    let rendered = turn_lines(&turn, 100)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    let first_note = rendered
+        .iter()
+        .position(|line| line == "● first note")
+        .expect("first text should render");
+    let first_group = rendered
+        .iter()
+        .position(|line| line == "│ └ Read src/a.rs:1")
+        .expect("read group should render after first text");
+    let second_note = rendered
+        .iter()
+        .position(|line| line == "● second note")
+        .expect("second text should render between groups");
+    let second_group = rendered
+        .iter()
+        .position(|line| line == "│ └ Search needle in src")
+        .expect("search group should render after second text");
+
+    assert!(first_note < first_group);
+    assert!(first_group < second_note);
+    assert!(second_note < second_group);
+    assert_eq!(
+        rendered.iter().filter(|line| line == &"● Explored").count(),
+        2
+    );
+}
+
+#[test]
+fn standalone_tools_break_exploration_groups() {
+    let turn = Turn {
+        role: TurnRole::Assistant,
+        parts: vec![
+            TurnPart::Tool(file_read_tool("read-1", "src/a.rs", 1, 2, "a")),
+            TurnPart::Tool(plan_tool("plan-1")),
+            TurnPart::Tool(file_read_tool("read-2", "src/b.rs", 3, 3, "b")),
+        ],
+    };
+
+    let rendered = turn_lines(&turn, 100)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        rendered.iter().filter(|line| line == &"● Explored").count(),
+        2
+    );
+    assert!(
+        rendered
+            .iter()
+            .any(|line| line == "● Submitted plan: Implementation plan")
+    );
+    assert!(!rendered.iter().any(|line| line.contains("Plan submitted")));
+}
+
+#[test]
+fn exploration_group_lifecycle_uses_running_and_error_states() {
+    let mut running = ToolCall::running(
+        "read-running",
+        "read_file",
+        &serde_json::json!({ "paths": ["src/lib.rs"] }),
+        ToolPresentation::new(ToolDisplayKind::FileRead),
+    );
+    running.output_profile = Some(ToolOutputProfile::FileRead(FileReadProfile {
+        files: vec![FileReadEntry {
+            path: "src/lib.rs".to_string(),
+            include_anchors: false,
+            start_line: Some(1),
+            end_line: Some(1),
+            total_lines: 1,
+            lines_returned: 0,
+            requested_start_line: Some(1),
+            requested_end_line: Some(1),
+            content_fingerprint: "file-fingerprint".to_string(),
+        }],
+        content_fingerprint: "result-fingerprint".to_string(),
+    }));
+    let running_turn = Turn {
+        role: TurnRole::Assistant,
+        parts: vec![TurnPart::Tool(running)],
+    };
+    let running_rendered = turn_lines(&running_turn, 100)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    let mut failed = search_tool("search-error", "missing", "src");
+    failed.status = crate::state::ToolStatus::Error;
+    failed.output_full = Some("command failed".to_string());
+    let failed_turn = Turn {
+        role: TurnRole::Assistant,
+        parts: vec![TurnPart::Tool(failed)],
+    };
+    let failed_rendered = turn_lines(&failed_turn, 100)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(running_rendered[0], "● Exploring");
+    assert_eq!(failed_rendered[0], "● Exploration failed");
+    assert!(
+        !failed_rendered
+            .iter()
+            .any(|line| line.contains("command failed"))
+    );
+}
+
+#[test]
+fn full_mode_keeps_group_header_and_adds_tool_details() {
+    let parts = vec![
+        TurnPart::Tool(file_read_tool(
+            "read-1",
+            "src/render.rs",
+            10,
+            12,
+            "fn render() {}",
+        )),
+        TurnPart::Tool(search_tool("search-1", "render", "src")),
+    ];
+
+    let rendered = render_live_parts(&parts, 100, ToolOutputMode::Full, ThinkingState::Complete)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(rendered[0], "● Explored");
+    assert!(
+        rendered
+            .iter()
+            .any(|line| line == "│ └ Read src/render.rs:10-12")
+    );
+    assert!(
+        rendered
+            .iter()
+            .any(|line| line == "│   Search render in src")
+    );
+    assert!(rendered.iter().any(|line| line == "│ └ fn render() {}"));
+    assert!(rendered.iter().any(|line| line == "│ └ src/match.rs [10]"));
+    assert!(!rendered.iter().any(|line| line == "● Read file"));
+    assert!(!rendered.iter().any(|line| line.starts_with("● Found")));
 }
 
 #[test]
@@ -720,7 +988,8 @@ async fn ctrl_t_transcript_expands_read_file_human_output_and_visibility_notes()
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
-    assert!(normal.iter().any(|line| line.contains("Read file")));
+    assert!(normal.iter().any(|line| line.contains("Explored")));
+    assert!(normal.iter().any(|line| line.contains("Read lib.rs:10-12")));
     assert!(!normal.iter().any(|line| line.contains("fn main() {}")));
 
     app.state.open_latest_assistant_transcript();

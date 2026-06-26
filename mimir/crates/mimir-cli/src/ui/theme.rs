@@ -9,7 +9,6 @@ pub(super) const PROMPT_BG: Color = Color::Rgb(0x2A, 0x30, 0x40);
 pub(super) const HIGHLIGHT_BG: Color = Color::Rgb(0x3C, 0x43, 0x5F);
 pub(super) const BORDER: Color = Color::Rgb(0x39, 0x3F, 0x59);
 pub(super) const TEXT: Color = Color::Rgb(0xE4, 0xF0, 0xFB);
-pub(super) const SECONDARY_TEXT: Color = Color::Rgb(0xA6, 0xAC, 0xCD);
 pub(super) const MUTED_TEXT: Color = Color::Rgb(0x73, 0x90, 0xAA);
 pub(super) const SUBTLE_TEXT: Color = Color::Rgb(0x50, 0x64, 0x77);
 pub(super) const ACCENT: Color = Color::Rgb(0x27, 0xE8, 0xA7);
@@ -20,7 +19,8 @@ pub(super) const WARNING: Color = Color::Rgb(0xFF, 0xCB, 0x6B);
 pub(super) const ERROR: Color = Color::Rgb(0xDF, 0x45, 0x76);
 pub(super) const SUCCESS: Color = ACCENT;
 pub(super) const PLAN_TAB_BG: Color = HIGHLIGHT_BG;
-pub(super) const TOOL_LEAD: Color = SECONDARY_TEXT;
+pub(super) const TOOL_LEAD: Color = MUTED_TEXT;
+pub(super) const TOOL_ACTIVITY_DETAIL: Color = Color::Rgb(0xA6, 0xAC, 0xCD);
 pub(super) const DIFF_ADDITION_TEXT: Color = ACCENT;
 pub(super) const DIFF_DELETION_TEXT: Color = ERROR;
 pub(super) const DIFF_ADDITION_BG: Color = Color::Rgb(0x24, 0x40, 0x45);
@@ -32,7 +32,7 @@ const USER_MARKER: Color = SUCCESS;
 const ASSISTANT_MARKER: Color = INFO_HIGHLIGHT;
 const SYSTEM_MARKER: Color = WARNING;
 const HEADING: Color = INFO_HIGHLIGHT;
-const INLINE_CODE: Color = WARNING;
+const INLINE_CODE: Color = ACCENT;
 const QUOTE: Color = MUTED_TEXT;
 
 pub(super) fn prompt_style() -> Style {
@@ -153,11 +153,15 @@ pub(super) fn table_cell_style() -> Style {
 }
 
 pub(super) fn tool_name_style() -> Style {
-    Style::default().fg(LINK).add_modifier(Modifier::BOLD)
+    Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
 }
 
 pub(super) fn tool_lead_style() -> Style {
     Style::default().fg(TOOL_LEAD)
+}
+
+pub(super) fn tool_activity_detail_style() -> Style {
+    Style::default().fg(TOOL_ACTIVITY_DETAIL)
 }
 
 pub(super) fn reference_mention_style() -> Style {
@@ -184,7 +188,6 @@ mod tests {
         assert_eq!(HIGHLIGHT_BG, Color::Rgb(0x3C, 0x43, 0x5F));
         assert_eq!(BORDER, Color::Rgb(0x39, 0x3F, 0x59));
         assert_eq!(TEXT, Color::Rgb(0xE4, 0xF0, 0xFB));
-        assert_eq!(SECONDARY_TEXT, Color::Rgb(0xA6, 0xAC, 0xCD));
         assert_eq!(MUTED_TEXT, Color::Rgb(0x73, 0x90, 0xAA));
         assert_eq!(SUBTLE_TEXT, Color::Rgb(0x50, 0x64, 0x77));
         assert_eq!(ACCENT, Color::Rgb(0x27, 0xE8, 0xA7));
@@ -195,6 +198,7 @@ mod tests {
         assert_eq!(ERROR, Color::Rgb(0xDF, 0x45, 0x76));
         assert_eq!(SUCCESS, ACCENT);
         assert_eq!(PLAN_TAB_BG, HIGHLIGHT_BG);
+        assert_eq!(TOOL_ACTIVITY_DETAIL, Color::Rgb(0xA6, 0xAC, 0xCD));
         assert_eq!(DIFF_ADDITION_BG, Color::Rgb(0x24, 0x40, 0x45));
         assert_eq!(DIFF_DELETION_BG, Color::Rgb(0x3A, 0x2C, 0x3F));
     }
@@ -209,8 +213,10 @@ mod tests {
         assert_eq!(user_marker_style().fg, Some(SUCCESS));
         assert_eq!(assistant_marker_style().fg, Some(INFO_HIGHLIGHT));
         assert_eq!(system_marker_style().fg, Some(WARNING));
-        assert_eq!(tool_name_style().fg, Some(LINK));
+        assert_eq!(inline_code_style().fg, Some(ACCENT));
+        assert_eq!(tool_name_style().fg, Some(ACCENT));
         assert_eq!(tool_lead_style().fg, Some(TOOL_LEAD));
+        assert_eq!(tool_activity_detail_style().fg, Some(TOOL_ACTIVITY_DETAIL));
         assert_eq!(table_border_style().fg, Some(BORDER));
         assert_eq!(table_header_style().fg, Some(TEXT));
         assert_eq!(table_cell_style().fg, Some(TEXT));

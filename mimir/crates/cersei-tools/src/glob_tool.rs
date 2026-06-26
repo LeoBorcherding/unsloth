@@ -112,8 +112,7 @@ impl Tool for GlobTool {
                     ))
                     .with_presentation(
                         ToolPresentation::no_matches(ToolDisplayKind::FilePathSearch)
-                            .with_summary(input.pattern)
-                            .with_primary_anchor(base_dir.display().to_string()),
+                            .with_summary(input.pattern),
                     )
                 } else {
                     let total = paths.len();
@@ -141,8 +140,7 @@ impl Tool for GlobTool {
                         ))
                         .with_presentation(
                             ToolPresentation::new(ToolDisplayKind::FilePathSearch)
-                                .with_summary(input.pattern)
-                                .with_primary_anchor(base_dir.display().to_string()),
+                                .with_summary(input.pattern),
                         )
                 }
             }

@@ -15,8 +15,6 @@ pub struct ToolPresentation {
     pub labels: ToolDisplayLabels,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub primary_anchor: Option<String>,
 }
 
 impl ToolPresentation {
@@ -31,7 +29,6 @@ impl ToolPresentation {
             preview: ToolPreviewPolicy::Auto,
             labels: ToolDisplayLabels::EMPTY,
             summary: None,
-            primary_anchor: None,
         }
     }
 
@@ -44,7 +41,6 @@ impl ToolPresentation {
             preview: ToolPreviewPolicy::Auto,
             labels: ToolDisplayLabels::EMPTY,
             summary: None,
-            primary_anchor: None,
         }
     }
 
@@ -59,13 +55,6 @@ impl ToolPresentation {
     #[must_use]
     pub fn with_summary(mut self, summary: impl Into<String>) -> Self {
         self.summary = Some(summary.into());
-        self
-    }
-
-    /// Stores the primary file path, URL, or result anchor.
-    #[must_use]
-    pub fn with_primary_anchor(mut self, primary_anchor: impl Into<String>) -> Self {
-        self.primary_anchor = Some(primary_anchor.into());
         self
     }
 
@@ -106,9 +95,6 @@ impl ToolPresentation {
         self.labels = self.labels.merge_defaults(defaults.labels);
         if self.summary.is_none() {
             self.summary = defaults.summary;
-        }
-        if self.primary_anchor.is_none() {
-            self.primary_anchor = defaults.primary_anchor;
         }
         self
     }
@@ -253,7 +239,6 @@ pub enum ToolPreviewPolicy {
     #[default]
     Auto,
     Compact,
-    Full,
 }
 
 impl ToolPreviewPolicy {

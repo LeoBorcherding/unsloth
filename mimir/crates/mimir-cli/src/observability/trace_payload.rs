@@ -465,9 +465,10 @@ fn anchor_capture(anchor: &Value) -> Value {
 }
 
 fn common_tool_input_fields(input: &Value) -> Value {
-    const COMMON_FIELDS: [&str; 11] = [
+    const COMMON_FIELDS: [&str; 12] = [
         "command",
         "file_path",
+        "paths",
         "path",
         "path_filter",
         "query",

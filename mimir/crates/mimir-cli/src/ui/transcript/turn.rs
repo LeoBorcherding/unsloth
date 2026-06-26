@@ -11,7 +11,7 @@ use super::{
     super::theme,
     cell::{ThinkingState, TranscriptCell},
     compaction::compaction_lines,
-    tool::ToolOutputMode,
+    tool::{ToolOutputMode, grouped_exploration_lines, tool_is_groupable_exploration},
 };
 
 pub(super) fn committed_turn_lines(
@@ -138,7 +138,21 @@ pub(super) fn render_parts(
 ) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     let mut rendered_part = false;
-    for (index, part) in parts.iter().enumerate() {
+    let mut index = 0usize;
+    while let Some(part) = parts.get(index) {
+        if let Some((tools, next_index)) = exploration_group_at(parts, index) {
+            let part_lines = grouped_exploration_lines(&tools, width, output_mode);
+            if !part_lines.is_empty() {
+                if rendered_part {
+                    push_rail_gap_if_needed(&mut lines);
+                }
+                lines.extend(part_lines);
+                rendered_part = true;
+            }
+            index = next_index;
+            continue;
+        }
+
         let render_active_thinking = matches!(thinking_state, ThinkingState::Streaming)
             && matches!(part, TurnPart::Thinking(_))
             && index + 1 == parts.len();
@@ -175,6 +189,7 @@ pub(super) fn render_parts(
         if rendered_active_thinking {
             push_rail_gap_if_needed(&mut lines);
         }
+        index = index.saturating_add(1);
     }
     lines
 }
@@ -202,6 +217,23 @@ fn push_rail_gap_if_needed(lines: &mut Vec<Line<'static>>) {
 
 pub(super) fn rail_gap_line() -> Line<'static> {
     Line::from(Span::styled("│", theme::block_border_style()))
+}
+
+fn exploration_group_at(
+    parts: &[TurnPart],
+    start: usize,
+) -> Option<(Vec<&crate::state::ToolCall>, usize)> {
+    let mut tools = Vec::new();
+    let mut index = start;
+    while let Some(TurnPart::Tool(tool)) = parts.get(index) {
+        if !tool_is_groupable_exploration(tool) {
+            break;
+        }
+        tools.push(tool);
+        index = index.saturating_add(1);
+    }
+
+    (!tools.is_empty()).then_some((tools, index))
 }
 
 fn work_duration_lines(duration: Duration, width: u16) -> Vec<Line<'static>> {

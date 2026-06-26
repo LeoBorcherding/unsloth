@@ -77,6 +77,7 @@ pub struct ToolCall {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ToolInput {
     pub summary: String,
+    pub command: Option<String>,
     pub question: Option<String>,
     pub ask_questions: Vec<AskUserQuestion>,
     pub path: Option<String>,

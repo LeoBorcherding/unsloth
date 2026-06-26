@@ -2,8 +2,9 @@
 
 use crate::{
     FileChangeFile, FileChangeProfile, FileChangeStatus, PermissionLevel, PermissionPreview, Tool,
-    ToolCategory, ToolContext, ToolDisplayKind, ToolDisplayLabels, ToolPresentation,
-    ToolPreviewPolicy, ToolResult, ToolRetryPolicy, line_anchors, tool_primitives::fs as pfs,
+    ToolCategory, ToolContext, ToolDisplayKind, ToolDisplayLabels, ToolOutputProfile,
+    ToolPresentation, ToolPreviewPolicy, ToolResult, ToolRetryPolicy, line_anchors,
+    tool_primitives::fs as pfs,
 };
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -145,6 +146,11 @@ impl Tool for FileWriteTool {
         }
         let existed = path.exists();
         let content = line_anchors::strip_anchor_prefixes(&input.content);
+        let before = if existed {
+            tokio::fs::read_to_string(&path).await.ok()
+        } else {
+            Some(String::new())
+        };
         match pfs::write_file(&path, &content).await {
             Ok(()) => {
                 let split = line_anchors::split_file_text(&content);
@@ -152,8 +158,29 @@ impl Tool for FileWriteTool {
                     ctx.tool_runtime
                         .reconcile_line_anchors(&ctx.session_id, &path, &split.lines);
                 let action = if existed { "overwritten" } else { "created" };
-                ToolResult::success(format!("File {action} successfully at: {}", path.display()))
-                    .with_presentation(self.presentation())
+                let result = ToolResult::success(format!(
+                    "File {action} successfully at: {}",
+                    path.display()
+                ))
+                .with_presentation(self.presentation());
+                if let Some(before) = before {
+                    result.with_output_profile(ToolOutputProfile::FileChange(
+                        FileChangeProfile::single(FileChangeFile::from_text_diff(
+                            &input.path,
+                            if existed {
+                                FileChangeStatus::Updated
+                            } else {
+                                FileChangeStatus::Created
+                            },
+                            &before,
+                            &content,
+                            None,
+                            FILE_CHANGE_CONTEXT_LINES,
+                        )),
+                    ))
+                } else {
+                    result
+                }
             }
             Err(e) => ToolResult::error(crate::path_guidance::path_io_error(
                 "Failed to write file",
@@ -301,6 +328,17 @@ mod tests {
                 .expect("file should be readable"),
             "created\n"
         );
+        let ToolOutputProfile::FileChange(profile) = &result.output_profile else {
+            panic!("file write should return a file change profile");
+        };
+        let file = profile
+            .files
+            .first()
+            .expect("profile should include changed file");
+        assert_eq!(file.path, "nested/sample.txt");
+        assert_eq!(file.status, FileChangeStatus::Created);
+        assert_eq!(file.additions, 1);
+        assert_eq!(file.deletions, 0);
     }
 
     #[tokio::test]
@@ -330,6 +368,17 @@ mod tests {
             "new\n"
         );
         assert!(result.content.contains("overwritten"));
+        let ToolOutputProfile::FileChange(profile) = &result.output_profile else {
+            panic!("file overwrite should return a file change profile");
+        };
+        let file = profile
+            .files
+            .first()
+            .expect("profile should include changed file");
+        assert_eq!(file.path, "sample.txt");
+        assert_eq!(file.status, FileChangeStatus::Updated);
+        assert_eq!(file.additions, 1);
+        assert_eq!(file.deletions, 1);
     }
 
     #[tokio::test]

@@ -33,6 +33,7 @@ ratatui = { version = "0.30.2", default-features = false, features = [
 reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+shlex = { workspace = true }
 syntect = "5"
 textwrap = "0.16"
 tokio = { workspace = true }

@@ -2,18 +2,25 @@ use ratatui::text::Line;
 
 use crate::state::{ToolCall, ToolStatus};
 
+mod activity;
 mod metadata;
 mod output;
 mod presentation;
 mod render;
+mod shell_activity;
 mod visibility;
 
+use activity::ToolActivity;
 use metadata::{file_change_profile, tool_display_kind};
 use output::display_text;
-use presentation::tool_presentation;
+use presentation::{
+    StandaloneLead, ToolDetailPolicy, ToolGrouping, ToolHeading, exploration_title,
+    standalone_lead, tool_activities, tool_grouping, tool_transcript_view,
+};
 use render::{
-    file_change_lead_lines, search_result_output_lines, tool_clipped_line, tool_footer_line,
-    tool_header_lines, tool_lead_lines, tool_output_lines, tool_truncation_line,
+    file_change_lead_lines, search_result_output_lines, shell_command_detail_lines,
+    tool_activity_lines, tool_clipped_line, tool_footer_line, tool_header_lines,
+    tool_header_lines_for_status, tool_lead_lines, tool_output_lines, tool_truncation_line,
 };
 use visibility::model_visibility_notes;
 
@@ -23,82 +30,232 @@ pub(super) enum ToolOutputMode {
     Full,
 }
 
+const FILE_CHANGE_PROFILE_PREVIEW_MAX_LINES: usize = 80;
+
 pub(super) fn tool_lines(
     tool: &ToolCall,
     width: u16,
     output_mode: ToolOutputMode,
 ) -> Vec<Line<'static>> {
     let kind = tool_display_kind(tool);
-    let presentation = tool_presentation(tool, kind);
-    let mut lines = tool_header_lines(tool, &presentation.heading, width);
+    let view = tool_transcript_view(tool, kind, output_mode);
+    let mut lines = tool_header_lines(tool, &view.heading, width);
 
-    append_tool_lead(&mut lines, tool, kind, presentation.lead.as_deref(), width);
-
-    if append_special_output(&mut lines, tool, kind, output_mode, width) {
-        return lines;
+    if kind == cersei_tools::ToolDisplayKind::Shell && view.grouping == ToolGrouping::Explore {
+        append_activity_summaries(
+            &mut lines,
+            view.activities.iter().flat_map(ToolActivity::summaries),
+            width,
+        );
+    } else {
+        append_standalone_lead(&mut lines, tool, standalone_lead(tool, kind), width);
     }
 
-    if output_mode == ToolOutputMode::Preview && preview_omits_body(tool, kind) {
-        return lines;
+    if output_mode == ToolOutputMode::Full && view.grouping == ToolGrouping::Explore {
+        append_grouped_shell_command_detail(&mut lines, tool, kind, output_mode, width);
     }
 
-    let display = display_text(tool, kind, output_mode);
-    if !display.content.is_empty() {
-        lines.extend(tool_output_lines(tool, kind, &display.content, width));
-    }
+    let body = append_tool_body(
+        &mut lines,
+        tool,
+        kind,
+        output_mode,
+        view.detail_policy,
+        width,
+    );
 
-    if display.truncated {
+    if body.truncated {
         lines.push(tool_truncation_line());
-    } else if display.clipped {
+    } else if body.clipped {
         lines.push(tool_clipped_line());
     }
 
-    append_full_visibility_notes(&mut lines, tool, kind, output_mode);
+    if body.visibility_notes {
+        append_full_visibility_notes(&mut lines, tool, kind, output_mode);
+    }
     lines
 }
 
-fn append_tool_lead(
-    lines: &mut Vec<Line<'static>>,
-    tool: &ToolCall,
-    kind: cersei_tools::ToolDisplayKind,
-    lead: Option<&str>,
+pub(super) fn tool_is_groupable_exploration(tool: &ToolCall) -> bool {
+    let kind = tool_display_kind(tool);
+    let activities = tool_activities(tool, kind);
+    tool_grouping(&activities) == ToolGrouping::Explore
+}
+
+pub(super) fn grouped_exploration_lines(
+    tools: &[&ToolCall],
     width: u16,
-) {
-    if kind == cersei_tools::ToolDisplayKind::FileChange
-        && let Some(profile) = file_change_profile(tool)
-        && let Some(lead_lines) = file_change_lead_lines(profile, width)
-    {
-        lines.extend(lead_lines);
-        return;
+    output_mode: ToolOutputMode,
+) -> Vec<Line<'static>> {
+    let status = exploration_group_status(tools);
+    let heading = ToolHeading {
+        title: exploration_title(status).to_string(),
+        inline_summary: None,
+    };
+    let mut lines = tool_header_lines_for_status(status, &heading, width);
+
+    append_activity_summaries(
+        &mut lines,
+        tools.iter().flat_map(|tool| {
+            let kind = tool_display_kind(tool);
+            tool_activities(tool, kind)
+                .into_iter()
+                .flat_map(|activity| activity.summaries())
+        }),
+        width,
+    );
+
+    if output_mode == ToolOutputMode::Full {
+        for tool in tools {
+            append_tool_detail_lines(&mut lines, tool, width, output_mode);
+        }
     }
 
-    if let Some(lead) = lead {
-        lines.extend(tool_lead_lines(lead, width));
+    lines
+}
+
+fn append_tool_detail_lines(
+    lines: &mut Vec<Line<'static>>,
+    tool: &ToolCall,
+    width: u16,
+    output_mode: ToolOutputMode,
+) {
+    let kind = tool_display_kind(tool);
+    let view = tool_transcript_view(tool, kind, output_mode);
+    append_grouped_shell_command_detail(lines, tool, kind, output_mode, width);
+    let body = append_tool_body(lines, tool, kind, output_mode, view.detail_policy, width);
+
+    if body.truncated {
+        lines.push(tool_truncation_line());
+    } else if body.clipped {
+        lines.push(tool_clipped_line());
+    }
+
+    if body.visibility_notes {
+        append_full_visibility_notes(lines, tool, kind, output_mode);
     }
 }
 
-fn append_special_output(
+fn append_grouped_shell_command_detail(
     lines: &mut Vec<Line<'static>>,
     tool: &ToolCall,
     kind: cersei_tools::ToolDisplayKind,
     output_mode: ToolOutputMode,
     width: u16,
-) -> bool {
-    if let Some(search_output) = search_result_output_lines(tool, kind, output_mode, width) {
-        lines.extend(search_output.lines);
-        if search_output.preview_hidden {
-            lines.push(tool_truncation_line());
+) {
+    if output_mode == ToolOutputMode::Full
+        && kind == cersei_tools::ToolDisplayKind::Shell
+        && let Some(command) = tool.input.command.as_deref()
+    {
+        lines.extend(shell_command_detail_lines(command, width));
+    }
+}
+
+fn append_standalone_lead(
+    lines: &mut Vec<Line<'static>>,
+    tool: &ToolCall,
+    lead: StandaloneLead,
+    width: u16,
+) {
+    match lead {
+        StandaloneLead::None => {}
+        StandaloneLead::Text(lead) => lines.extend(tool_lead_lines(&lead, width)),
+        StandaloneLead::FileChangeProfile => {
+            if let Some(profile) = file_change_profile(tool)
+                && let Some(lead_lines) = file_change_lead_lines(profile, width)
+            {
+                lines.extend(lead_lines);
+            }
         }
-        append_full_visibility_notes(lines, tool, kind, output_mode);
-        return true;
     }
+}
 
-    if let Some(web_preview) = web_search_preview_lines(tool, kind, output_mode, width) {
-        lines.extend(web_preview);
-        return true;
+struct ToolBodyResult {
+    truncated: bool,
+    clipped: bool,
+    visibility_notes: bool,
+}
+
+fn append_tool_body(
+    lines: &mut Vec<Line<'static>>,
+    tool: &ToolCall,
+    kind: cersei_tools::ToolDisplayKind,
+    output_mode: ToolOutputMode,
+    policy: ToolDetailPolicy,
+    width: u16,
+) -> ToolBodyResult {
+    match policy {
+        ToolDetailPolicy::Hidden => ToolBodyResult {
+            truncated: false,
+            clipped: false,
+            visibility_notes: false,
+        },
+        ToolDetailPolicy::DefaultOutput => {
+            append_default_output(lines, tool, kind, output_mode, width)
+        }
+        ToolDetailPolicy::SearchResults => {
+            if let Some(search_output) = search_result_output_lines(tool, kind, output_mode, width)
+            {
+                lines.extend(search_output.lines);
+                ToolBodyResult {
+                    truncated: search_output.preview_hidden,
+                    clipped: false,
+                    visibility_notes: true,
+                }
+            } else {
+                ToolBodyResult {
+                    truncated: false,
+                    clipped: false,
+                    visibility_notes: false,
+                }
+            }
+        }
+        ToolDetailPolicy::WebSearchSummary => {
+            if let Some(web_preview) = web_search_preview_lines(tool, kind, output_mode, width) {
+                lines.extend(web_preview);
+                ToolBodyResult {
+                    truncated: false,
+                    clipped: false,
+                    visibility_notes: false,
+                }
+            } else {
+                ToolBodyResult {
+                    truncated: false,
+                    clipped: false,
+                    visibility_notes: false,
+                }
+            }
+        }
     }
+}
 
-    false
+fn append_default_output(
+    lines: &mut Vec<Line<'static>>,
+    tool: &ToolCall,
+    kind: cersei_tools::ToolDisplayKind,
+    output_mode: ToolOutputMode,
+    width: u16,
+) -> ToolBodyResult {
+    let display = display_text(tool, kind, output_mode);
+    let file_change_profile_body =
+        kind == cersei_tools::ToolDisplayKind::FileChange && file_change_profile(tool).is_some();
+    let mut profile_truncated = false;
+    if !display.content.is_empty() || file_change_profile_body {
+        let mut body_lines = tool_output_lines(tool, kind, &display.content, width);
+        if output_mode == ToolOutputMode::Preview
+            && file_change_profile_body
+            && body_lines.len() > FILE_CHANGE_PROFILE_PREVIEW_MAX_LINES
+        {
+            body_lines.truncate(FILE_CHANGE_PROFILE_PREVIEW_MAX_LINES);
+            profile_truncated = true;
+        }
+        lines.extend(body_lines);
+    }
+    ToolBodyResult {
+        truncated: display.truncated || profile_truncated,
+        clipped: display.clipped,
+        visibility_notes: true,
+    }
 }
 
 fn append_full_visibility_notes(
@@ -116,10 +273,15 @@ fn append_full_visibility_notes(
     }
 }
 
-fn preview_omits_body(tool: &ToolCall, kind: cersei_tools::ToolDisplayKind) -> bool {
-    kind == cersei_tools::ToolDisplayKind::FileRead
-        || kind == cersei_tools::ToolDisplayKind::Web
-            && tool.name == cersei_tools::tool_names::WEB_FETCH
+fn append_activity_summaries(
+    lines: &mut Vec<Line<'static>>,
+    summaries: impl Iterator<Item = String>,
+    width: u16,
+) {
+    let content = summaries.collect::<Vec<_>>().join("\n");
+    if !content.is_empty() {
+        lines.extend(tool_activity_lines(&content, width));
+    }
 }
 
 fn web_search_preview_lines(
@@ -165,6 +327,16 @@ fn is_web_search_result_heading(line: &str) -> bool {
     !number.is_empty()
         && number.chars().all(|character| character.is_ascii_digit())
         && rest.starts_with("**")
+}
+
+fn exploration_group_status(tools: &[&ToolCall]) -> ToolStatus {
+    if tools.iter().any(|tool| tool.status == ToolStatus::Error) {
+        ToolStatus::Error
+    } else if tools.iter().any(|tool| tool.status == ToolStatus::Running) {
+        ToolStatus::Running
+    } else {
+        ToolStatus::Done
+    }
 }
 
 #[cfg(test)]

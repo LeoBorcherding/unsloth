@@ -11,7 +11,7 @@ use crate::state::{ToolCall, ToolStatus};
 
 use super::super::super::theme;
 use super::output::{FULL_MAX_CHARS, PREVIEW_MAX_CHARS};
-use super::{ToolOutputMode, tool_lines};
+use super::{ToolOutputMode, grouped_exploration_lines, tool_lines};
 
 fn line_text(line: &Line<'_>) -> String {
     line.spans
@@ -159,7 +159,7 @@ fn tool_status_block_styles_marker_and_title_separately() {
     let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● Bash: cargo test");
+    assert_eq!(rendered[0], "● Ran cargo test");
     assert_eq!(rendered[1], "│ └ ok");
     assert!(!rendered[0].contains('✓'));
     assert!(!rendered[0].contains("12ms"));
@@ -170,7 +170,7 @@ fn tool_status_block_styles_marker_and_title_separately() {
             .add_modifier
             .contains(Modifier::BOLD)
     );
-    assert_eq!(lines[0].spans[1].style.fg, theme::body_style().fg);
+    assert_eq!(lines[0].spans[1].style.fg, theme::tool_name_style().fg);
     assert!(
         lines[0].spans[1]
             .style
@@ -206,7 +206,7 @@ fn update_status_output_uses_active_item_summary() {
     assert_eq!(rendered[0], "● Updated status: → Inspect Python package");
     assert_eq!(rendered[1], "│ └ ◐ in progress");
     assert_eq!(lines[0].spans[0].style.fg, theme::tool_name_style().fg);
-    assert_eq!(lines[0].spans[1].style.fg, theme::body_style().fg);
+    assert_eq!(lines[0].spans[1].style.fg, theme::tool_name_style().fg);
     assert_eq!(lines[1].spans[1].style.fg, theme::tool_lead_style().fg);
     assert!(!rendered.iter().any(|line| line.contains("Status updated")));
 }
@@ -309,7 +309,7 @@ fn read_file_full_output_preserves_plain_text_and_highlighting() {
     assert_eq!(rendered[1], "│ src/lib.rs [7 – 7 of 7]");
     assert_eq!(rendered[2], "│ └ fn main() {}");
     assert_eq!(lines[0].spans[0].style.fg, theme::tool_name_style().fg);
-    assert_eq!(lines[0].spans[1].style.fg, theme::body_style().fg);
+    assert_eq!(lines[0].spans[1].style.fg, theme::tool_name_style().fg);
     assert_eq!(lines[1].spans[0].style.fg, theme::block_border_style().fg);
     assert_eq!(lines[1].spans[1].style.fg, theme::tool_lead_style().fg);
     assert!(
@@ -743,6 +743,22 @@ fn edit_profile_uses_semantic_diff_styles() {
 }
 
 #[test]
+fn wrapped_diff_rows_paint_continuation_indent_background() {
+    let long_line = "Cersei is a Cargo workspace of Rust runtime crates that back Mimir sessions, permissions, tools, and transcript rendering.\n";
+    let tool = edit_tool_with_file_change_profile("src/main.rs", "", long_line, 1);
+
+    let lines = tool_lines(&tool, 72, ToolOutputMode::Preview);
+    let continuation = lines
+        .iter()
+        .find(|line| line_text(line).contains("transcript rendering"))
+        .expect("wrapped addition continuation should render");
+
+    for span in continuation.spans.iter().skip(1) {
+        assert_eq!(span.style.bg, Some(theme::DIFF_ADDITION_BG));
+    }
+}
+
+#[test]
 fn wide_diff_output_uses_sign_line_gutters() {
     let diff = "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -9,2 +9,3 @@\n context\n-old\n+new\n+more";
     let tool = tool_with_input_kind(
@@ -866,8 +882,8 @@ fn wide_insert_only_diff_stays_unified() {
 }
 
 #[test]
-fn compact_file_write_preview_uses_header_and_lead_only() {
-    let tool = tool_with_input_presentation(
+fn compact_file_write_preview_renders_created_file_diff() {
+    let mut tool = tool_with_input_presentation(
         "Write",
         RuntimeToolPresentation::new(ToolDisplayKind::FileChange)
             .with_labels(ToolDisplayLabels::new().success("Wrote file"))
@@ -875,6 +891,16 @@ fn compact_file_write_preview_uses_header_and_lead_only() {
         json!({ "file_path": "sample.txt" }),
         Some("File created successfully at: /home/alice/code/cersei/sample.txt"),
     );
+    tool.output_profile = Some(ToolOutputProfile::FileChange(FileChangeProfile::single(
+        FileChangeFile::from_text_diff(
+            "sample.txt",
+            FileChangeStatus::Created,
+            "",
+            "hello\nworld\n",
+            None,
+            3,
+        ),
+    )));
 
     let preview = tool_lines(&tool, 80, ToolOutputMode::Preview)
         .iter()
@@ -885,11 +911,66 @@ fn compact_file_write_preview_uses_header_and_lead_only() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(preview, vec!["● Wrote file", "│ sample.txt"]);
+    assert_eq!(preview[0], "● Wrote file");
     assert!(
-        full.iter()
-            .any(|line| line.contains("File created successfully at:"))
+        preview
+            .iter()
+            .any(|line| line.contains("sample.txt · created") && line.contains("+2 -0"))
     );
+    assert!(preview.iter().any(|line| line.contains("+1  hello")));
+    assert!(preview.iter().any(|line| line.contains("+2  world")));
+    assert!(full.iter().any(|line| line.contains("+1  hello")));
+}
+
+#[test]
+fn compact_file_write_preview_caps_large_created_file_diff() {
+    use std::fmt::Write as _;
+
+    let mut content = String::new();
+    for line in 1..=120 {
+        writeln!(&mut content, "line-{line}").expect("writing test content should succeed");
+    }
+    let mut tool = tool_with_input_presentation(
+        "Write",
+        RuntimeToolPresentation::new(ToolDisplayKind::FileChange)
+            .with_labels(ToolDisplayLabels::new().success("Wrote file"))
+            .with_preview(ToolPreviewPolicy::Compact),
+        json!({ "file_path": "generated.txt" }),
+        Some("File created successfully at: /home/alice/code/cersei/generated.txt"),
+    );
+    tool.output_profile = Some(ToolOutputProfile::FileChange(FileChangeProfile::single(
+        FileChangeFile::from_text_diff(
+            "generated.txt",
+            FileChangeStatus::Created,
+            "",
+            &content,
+            None,
+            3,
+        ),
+    )));
+
+    let preview = tool_lines(&tool, 80, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    let full = tool_lines(&tool, 80, ToolOutputMode::Full)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert!(
+        preview
+            .iter()
+            .any(|line| line.contains("generated.txt · created") && line.contains("+120 -0"))
+    );
+    assert!(preview.iter().any(|line| line.contains("line-1")));
+    assert!(!preview.iter().any(|line| line.contains("line-120")));
+    assert!(
+        preview
+            .iter()
+            .any(|line| line.contains("ctrl+t to see the full output"))
+    );
+    assert!(full.iter().any(|line| line.contains("line-120")));
 }
 
 #[test]
@@ -1060,7 +1141,175 @@ fn plain_bash_output_does_not_use_diff_kind_for_plus_text() {
 
     let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
 
-    assert_eq!(lines[1].spans[1].style.fg, theme::body_style().fg);
+    assert_eq!(
+        lines[1].spans[1].style.fg,
+        theme::tool_activity_detail_style().fg
+    );
+}
+
+#[test]
+fn bash_exploration_done_shows_activity_without_body() {
+    let tool = tool_with_kind(
+        cersei_tools::tool_names::BASH,
+        ToolDisplayKind::Shell,
+        "ls crates",
+        Some("cersei\nmimir-cli"),
+    );
+
+    let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
+    let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+
+    assert_eq!(rendered, vec!["● Explored", "│ └ List crates"]);
+    assert_eq!(lines[0].spans[1].style.fg, theme::tool_name_style().fg);
+    assert_eq!(lines[1].spans[1].style.fg, theme::tool_name_style().fg);
+    assert_eq!(
+        lines[1].spans[3].style.fg,
+        theme::tool_activity_detail_style().fg
+    );
+}
+
+#[test]
+fn grouped_exploration_styles_semantic_activity_words() {
+    let tool = tool_with_kind(
+        cersei_tools::tool_names::BASH,
+        ToolDisplayKind::Shell,
+        "ls crates",
+        Some("cersei\nmimir-cli"),
+    );
+
+    let lines = grouped_exploration_lines(&[&tool], 80, ToolOutputMode::Preview);
+    let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+
+    assert_eq!(rendered, vec!["● Explored", "│ └ List crates"]);
+    assert_eq!(lines[0].spans[1].style.fg, theme::tool_name_style().fg);
+    assert_eq!(lines[1].spans[1].style.fg, theme::tool_name_style().fg);
+    assert_eq!(
+        lines[1].spans[3].style.fg,
+        theme::tool_activity_detail_style().fg
+    );
+}
+
+#[test]
+fn bash_find_piped_to_head_renders_exploration_summary() {
+    let tool = tool_with_kind(
+        cersei_tools::tool_names::BASH,
+        ToolDisplayKind::Shell,
+        "find /home/alice/code/cersei -maxdepth 2 -type d | head -50",
+        Some("/home/alice/code/cersei\n/home/alice/code/cersei/crates"),
+    );
+
+    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(rendered, vec!["● Explored", "│ └ List cersei"]);
+}
+
+#[test]
+fn bash_exploration_running_shows_activity() {
+    let tool = ToolCall::running(
+        "tool-1",
+        cersei_tools::tool_names::BASH,
+        &json!({ "command": "rg ToolInput crates/mimir-cli/src" }),
+        RuntimeToolPresentation::new(ToolDisplayKind::Shell),
+    );
+
+    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        rendered,
+        vec![
+            "● Exploring",
+            "│ └ Search ToolInput in crates/mimir-cli/src"
+        ]
+    );
+}
+
+#[test]
+fn bash_exploration_error_hides_output() {
+    let mut tool = tool_with_kind(
+        cersei_tools::tool_names::BASH,
+        ToolDisplayKind::Shell,
+        "rg missing src",
+        Some("command failed"),
+    );
+    tool.status = ToolStatus::Error;
+
+    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        rendered,
+        vec!["● Exploration failed", "│ └ Search missing in src"]
+    );
+    assert!(!rendered.iter().any(|line| line.contains("command failed")));
+}
+
+#[test]
+fn bash_exploration_full_mode_adds_detail() {
+    let tool = tool_with_kind(
+        cersei_tools::tool_names::BASH,
+        ToolDisplayKind::Shell,
+        "cat Cargo.toml",
+        Some("[workspace]\nmembers = []"),
+    );
+
+    let rendered = tool_lines(&tool, 80, ToolOutputMode::Full)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(rendered[0], "● Explored");
+    assert_eq!(rendered[1], "│ └ Read Cargo.toml");
+    assert!(rendered.iter().any(|line| line == "│ └ Ran cat Cargo.toml"));
+    assert!(rendered.iter().any(|line| line == "│ └ [workspace]"));
+    assert!(rendered.iter().any(|line| line == "│   members = []"));
+}
+
+#[test]
+fn non_exploring_bash_preserves_command_and_output() {
+    let tool = tool_with_kind(
+        cersei_tools::tool_names::BASH,
+        ToolDisplayKind::Shell,
+        "cargo build",
+        Some("Finished dev profile"),
+    );
+
+    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(rendered[0], "● Ran cargo build");
+    assert!(
+        rendered
+            .iter()
+            .any(|line| line == "│ └ Finished dev profile")
+    );
+}
+
+#[test]
+fn non_bash_shell_does_not_use_bash_exploration() {
+    let tool = tool_with_kind(
+        cersei_tools::tool_names::POWERSHELL,
+        ToolDisplayKind::Shell,
+        "ls crates",
+        Some("listing"),
+    );
+
+    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(rendered[0], "● powershell: ls crates");
+    assert_eq!(rendered[1], "│ └ listing");
 }
 
 #[test]
@@ -1088,17 +1337,25 @@ fn shell_preview_uses_tighter_line_cap() {
         .map(|index| format!("line-{index}"))
         .collect::<Vec<_>>()
         .join("\n");
-    let tool = tool_with_kind("Bash", ToolDisplayKind::Shell, "ls -R", Some(&output));
+    let tool = tool_with_kind("Bash", ToolDisplayKind::Shell, "cargo build", Some(&output));
 
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert!(rendered.iter().any(|line| line == "│   line-15"));
-    assert!(!rendered.iter().any(|line| line == "│   line-16"));
+    assert!(rendered.iter().any(|line| line == "│ └ line-0"));
+    assert!(rendered.iter().any(|line| line == "│   line-1"));
     assert!(
         rendered
+            .iter()
+            .any(|line| { line == "│   ... +26 lines (ctrl + t to view transcript)" })
+    );
+    assert!(rendered.iter().any(|line| line == "│   line-28"));
+    assert!(rendered.iter().any(|line| line == "│   line-29"));
+    assert!(!rendered.iter().any(|line| line == "│   line-15"));
+    assert!(
+        !rendered
             .iter()
             .any(|line| line.contains("ctrl+t to see the full output"))
     );
@@ -1158,7 +1415,7 @@ fn shell_full_output_keeps_lines_beyond_preview_cap() {
         .map(|index| format!("line-{index}"))
         .collect::<Vec<_>>()
         .join("\n");
-    let tool = tool_with_kind("Bash", ToolDisplayKind::Shell, "ls -R", Some(&output));
+    let tool = tool_with_kind("Bash", ToolDisplayKind::Shell, "cargo build", Some(&output));
 
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Full)
         .iter()
@@ -1247,7 +1504,7 @@ fn grep_search_preview_groups_files_and_shows_more_count() {
     assert_eq!(rendered[0], "● Found \"def main\"");
     assert_eq!(rendered[1], "│ scripts/file_0.py [10]");
     assert_eq!(lines[0].spans[0].style.fg, theme::tool_name_style().fg);
-    assert_eq!(lines[0].spans[1].style.fg, theme::body_style().fg);
+    assert_eq!(lines[0].spans[1].style.fg, theme::tool_name_style().fg);
     assert_eq!(lines[1].spans[0].style.fg, theme::block_border_style().fg);
     assert_eq!(lines[1].spans[1].style.fg, theme::tool_lead_style().fg);
     assert!(rendered.iter().any(|line| line == "│ ..."));

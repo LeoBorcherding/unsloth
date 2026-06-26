@@ -195,6 +195,15 @@ fn tool_input_summarizes_multiple_files_array_paths() {
 }
 
 #[test]
+fn tool_input_keeps_raw_command_separate_from_summary() {
+    let command = "printf 'abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz'";
+    let input = ToolInput::from_arguments(&serde_json::json!({ "command": command }));
+
+    assert_eq!(input.command.as_deref(), Some(command));
+    assert!(input.summary.len() < command.len());
+}
+
+#[test]
 fn user_messages_replay_verbatim() {
     let turns = turns_from_messages(&[Message::user(
         "tell me about this\n\n[system hint: old polluted analysis guidance]",

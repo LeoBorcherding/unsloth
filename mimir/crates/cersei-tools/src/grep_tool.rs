@@ -114,8 +114,7 @@ impl Tool for GrepTool {
                     ))
                     .with_presentation(
                         ToolPresentation::no_matches(ToolDisplayKind::FileContentSearch)
-                            .with_summary(input.pattern)
-                            .with_primary_anchor(search_path.display().to_string()),
+                            .with_summary(input.pattern),
                     )
                 } else {
                     let output: Vec<String> = matches
@@ -139,8 +138,7 @@ impl Tool for GrepTool {
                         ))
                         .with_presentation(
                             ToolPresentation::new(ToolDisplayKind::FileContentSearch)
-                                .with_summary(input.pattern)
-                                .with_primary_anchor(search_path.display().to_string()),
+                                .with_summary(input.pattern),
                         )
                 }
             }

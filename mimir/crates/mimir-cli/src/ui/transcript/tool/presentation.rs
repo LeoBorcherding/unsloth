@@ -1,91 +1,237 @@
-use cersei_tools::ToolDisplayKind;
 use cersei_tools::ToolResultState;
 use cersei_tools::status_update::{StatusItem, StatusItemStatus};
+use cersei_tools::{ToolDisplayKind, ToolOutputProfile, ToolPreviewPolicy};
 
 use crate::state::{ToolCall, ToolStatus};
 
-use super::metadata::{FileReadView, file_read_path, file_read_summary, file_read_view, tool_path};
+use super::ToolOutputMode;
+use super::activity::{ToolActivity, activity_from_tool};
+use super::metadata::{
+    FileReadView, file_change_profile, file_read_path, file_read_summary, file_read_view, tool_path,
+};
+use super::shell_activity::{is_bash_tool_name, shell_activity};
 
 const READ_LEAD_MAX_FILES: usize = 5;
 
 pub(super) struct ToolHeading {
     pub(super) title: String,
-    pub(super) inline_summary: Option<String>,
+    pub(super) inline_summary: Option<ToolInlineSummary>,
 }
 
-pub(super) struct ToolRenderPresentation {
+pub(super) enum ToolInlineSummary {
+    Text(String),
+    BashCommand(String),
+}
+
+impl ToolInlineSummary {
+    fn text(summary: Option<String>) -> Option<Self> {
+        summary.map(Self::Text)
+    }
+}
+
+pub(super) struct ToolTranscriptView {
     pub(super) heading: ToolHeading,
-    pub(super) lead: Option<String>,
+    pub(super) activities: Vec<ToolActivity>,
+    pub(super) detail_policy: ToolDetailPolicy,
+    pub(super) grouping: ToolGrouping,
 }
 
-pub(super) fn tool_presentation(tool: &ToolCall, kind: ToolDisplayKind) -> ToolRenderPresentation {
-    match kind {
-        ToolDisplayKind::Shell | ToolDisplayKind::Generic => ToolRenderPresentation {
-            heading: ToolHeading {
-                title: lifecycle_label(tool).unwrap_or(&tool.name).to_string(),
-                inline_summary: non_empty_summary(tool),
-            },
-            lead: None,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ToolDetailPolicy {
+    Hidden,
+    DefaultOutput,
+    SearchResults,
+    WebSearchSummary,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ToolGrouping {
+    Explore,
+    Standalone,
+}
+
+pub(super) fn tool_transcript_view(
+    tool: &ToolCall,
+    kind: ToolDisplayKind,
+    output_mode: ToolOutputMode,
+) -> ToolTranscriptView {
+    let activities = tool_activities(tool, kind);
+    let grouping = tool_grouping(&activities);
+    let detail_policy = detail_policy(tool, kind, output_mode);
+
+    let heading = match kind {
+        ToolDisplayKind::Shell if grouping == ToolGrouping::Explore => ToolHeading {
+            title: exploration_title(tool.status).to_string(),
+            inline_summary: None,
         },
-        ToolDisplayKind::Web => {
-            let heading = web_heading(tool);
-            ToolRenderPresentation {
-                heading,
-                lead: None,
-            }
-        }
-        ToolDisplayKind::FileRead => ToolRenderPresentation {
-            heading: ToolHeading {
-                title: read_title(tool),
-                inline_summary: None,
-            },
-            lead: read_lead(tool),
+        ToolDisplayKind::Shell if is_bash_tool_name(&tool.name) => ToolHeading {
+            title: bash_command_title(tool).to_string(),
+            inline_summary: bash_command_summary(tool).map(ToolInlineSummary::BashCommand),
         },
-        ToolDisplayKind::FileChange => ToolRenderPresentation {
-            heading: ToolHeading {
-                title: lifecycle_title(tool, "Edited files"),
-                inline_summary: None,
-            },
-            lead: file_change_lead(tool),
+        ToolDisplayKind::Shell | ToolDisplayKind::Generic => ToolHeading {
+            title: lifecycle_label(tool).unwrap_or(&tool.name).to_string(),
+            inline_summary: ToolInlineSummary::text(non_empty_summary(tool)),
         },
-        ToolDisplayKind::FileContentSearch => ToolRenderPresentation {
-            heading: search_heading(tool, SearchPresentationKind::Content),
-            lead: None,
+        ToolDisplayKind::Web => web_heading(tool),
+        ToolDisplayKind::FileRead => ToolHeading {
+            title: read_title(tool),
+            inline_summary: None,
         },
-        ToolDisplayKind::FilePathSearch => ToolRenderPresentation {
-            heading: search_heading(tool, SearchPresentationKind::Path),
-            lead: None,
+        ToolDisplayKind::FileChange => ToolHeading {
+            title: lifecycle_title(tool, "Edited files"),
+            inline_summary: None,
         },
-        ToolDisplayKind::Status => ToolRenderPresentation {
-            heading: ToolHeading {
-                title: lifecycle_label(tool).unwrap_or(&tool.name).to_string(),
-                inline_summary: status_inline_summary(tool).or_else(|| non_empty_summary(tool)),
-            },
-            lead: None,
+        ToolDisplayKind::FileContentSearch => search_heading(tool, SearchPresentationKind::Content),
+        ToolDisplayKind::FilePathSearch => search_heading(tool, SearchPresentationKind::Path),
+        ToolDisplayKind::Status => ToolHeading {
+            title: lifecycle_label(tool).unwrap_or(&tool.name).to_string(),
+            inline_summary: ToolInlineSummary::text(
+                status_inline_summary(tool).or_else(|| non_empty_summary(tool)),
+            ),
         },
-        ToolDisplayKind::Plan => ToolRenderPresentation {
-            heading: ToolHeading {
-                title: lifecycle_title(tool, "Submitted plan"),
-                inline_summary: tool
-                    .input
+        ToolDisplayKind::Plan => ToolHeading {
+            title: lifecycle_title(tool, "Submitted plan"),
+            inline_summary: ToolInlineSummary::text(
+                tool.input
                     .plan_name
                     .clone()
                     .or_else(|| non_empty_summary(tool)),
-            },
-            lead: None,
+            ),
         },
-        ToolDisplayKind::UserRequest => ToolRenderPresentation {
-            heading: ToolHeading {
-                title: lifecycle_title(tool, "Asked user"),
-                inline_summary: tool
-                    .input
+        ToolDisplayKind::UserRequest => ToolHeading {
+            title: lifecycle_title(tool, "Asked user"),
+            inline_summary: ToolInlineSummary::text(
+                tool.input
                     .question
                     .clone()
                     .or_else(|| non_empty_summary(tool)),
-            },
-            lead: tool.input.question.clone(),
+            ),
         },
+    };
+
+    ToolTranscriptView {
+        heading,
+        activities,
+        detail_policy,
+        grouping,
     }
+}
+
+pub(super) fn tool_activities(tool: &ToolCall, kind: ToolDisplayKind) -> Vec<ToolActivity> {
+    if let Some(activity) = shell_activity(tool, kind) {
+        return activity.activities().to_vec();
+    }
+    vec![activity_from_tool(tool, kind)]
+}
+
+fn detail_policy(
+    tool: &ToolCall,
+    kind: ToolDisplayKind,
+    output_mode: ToolOutputMode,
+) -> ToolDetailPolicy {
+    match kind {
+        ToolDisplayKind::FileRead if output_mode == ToolOutputMode::Preview => {
+            ToolDetailPolicy::Hidden
+        }
+        ToolDisplayKind::FileRead => ToolDetailPolicy::DefaultOutput,
+        ToolDisplayKind::FileChange if file_change_profile(tool).is_some() => {
+            ToolDetailPolicy::DefaultOutput
+        }
+        ToolDisplayKind::FileContentSearch | ToolDisplayKind::FilePathSearch
+            if has_retrieval_rows(tool) =>
+        {
+            ToolDetailPolicy::SearchResults
+        }
+        ToolDisplayKind::Web
+            if output_mode == ToolOutputMode::Preview
+                && tool.name == cersei_tools::tool_names::WEB_FETCH =>
+        {
+            ToolDetailPolicy::Hidden
+        }
+        ToolDisplayKind::Web
+            if output_mode == ToolOutputMode::Preview
+                && tool.input.query.is_some()
+                && tool.status == ToolStatus::Done =>
+        {
+            ToolDetailPolicy::WebSearchSummary
+        }
+        _ if output_mode == ToolOutputMode::Preview
+            && tool.status != ToolStatus::Error
+            && tool.presentation.preview == ToolPreviewPolicy::Compact =>
+        {
+            ToolDetailPolicy::Hidden
+        }
+        ToolDisplayKind::Plan if tool.status != ToolStatus::Error => ToolDetailPolicy::Hidden,
+        ToolDisplayKind::UserRequest => ToolDetailPolicy::Hidden,
+        ToolDisplayKind::Shell
+            if shell_activity(tool, kind).is_some() && output_mode == ToolOutputMode::Preview =>
+        {
+            ToolDetailPolicy::Hidden
+        }
+        ToolDisplayKind::Generic
+        | ToolDisplayKind::Shell
+        | ToolDisplayKind::FileChange
+        | ToolDisplayKind::FileContentSearch
+        | ToolDisplayKind::FilePathSearch
+        | ToolDisplayKind::Status
+        | ToolDisplayKind::Plan
+        | ToolDisplayKind::Web => ToolDetailPolicy::DefaultOutput,
+    }
+}
+
+pub(super) fn tool_grouping(activities: &[ToolActivity]) -> ToolGrouping {
+    if !activities.is_empty() && activities.iter().all(ToolActivity::is_exploration) {
+        ToolGrouping::Explore
+    } else {
+        ToolGrouping::Standalone
+    }
+}
+
+pub(super) fn exploration_title(status: ToolStatus) -> &'static str {
+    match status {
+        ToolStatus::Running => "Exploring",
+        ToolStatus::Done => "Explored",
+        ToolStatus::Error => "Exploration failed",
+    }
+}
+
+pub(super) fn standalone_lead(tool: &ToolCall, kind: ToolDisplayKind) -> StandaloneLead {
+    match kind {
+        ToolDisplayKind::FileRead => {
+            read_lead(tool).map_or(StandaloneLead::None, StandaloneLead::Text)
+        }
+        ToolDisplayKind::FileChange if file_change_profile(tool).is_some() => {
+            StandaloneLead::FileChangeProfile
+        }
+        ToolDisplayKind::FileChange => {
+            file_change_lead(tool).map_or(StandaloneLead::None, StandaloneLead::Text)
+        }
+        ToolDisplayKind::UserRequest => tool
+            .input
+            .question
+            .clone()
+            .map_or(StandaloneLead::None, StandaloneLead::Text),
+        ToolDisplayKind::Generic
+        | ToolDisplayKind::Shell
+        | ToolDisplayKind::FileContentSearch
+        | ToolDisplayKind::FilePathSearch
+        | ToolDisplayKind::Status
+        | ToolDisplayKind::Plan
+        | ToolDisplayKind::Web => StandaloneLead::None,
+    }
+}
+
+pub(super) enum StandaloneLead {
+    None,
+    Text(String),
+    FileChangeProfile,
+}
+
+fn has_retrieval_rows(tool: &ToolCall) -> bool {
+    matches!(
+        tool.output_profile.as_ref(),
+        Some(ToolOutputProfile::Retrieval(profile)) if !profile.anchors.is_empty()
+    )
 }
 
 fn search_heading(tool: &ToolCall, kind: SearchPresentationKind) -> ToolHeading {
@@ -106,12 +252,26 @@ fn search_heading(tool: &ToolCall, kind: SearchPresentationKind) -> ToolHeading 
 
     ToolHeading {
         title: search_lifecycle_title(tool, kind),
-        inline_summary,
+        inline_summary: ToolInlineSummary::text(inline_summary),
     }
 }
 
 fn non_empty_summary(tool: &ToolCall) -> Option<String> {
     summary_text(tool).map(ToOwned::to_owned)
+}
+
+fn bash_command_title(tool: &ToolCall) -> &'static str {
+    match tool.status {
+        ToolStatus::Running => "Running",
+        ToolStatus::Done | ToolStatus::Error => "Ran",
+    }
+}
+
+fn bash_command_summary(tool: &ToolCall) -> Option<String> {
+    tool.input
+        .command
+        .clone()
+        .or_else(|| non_empty_summary(tool))
 }
 
 fn summary_text(tool: &ToolCall) -> Option<&str> {
@@ -132,7 +292,9 @@ fn web_heading(tool: &ToolCall) -> ToolHeading {
 
     ToolHeading {
         title: lifecycle_title(tool, "Web tool"),
-        inline_summary: tool.input.url.clone().or_else(|| non_empty_summary(tool)),
+        inline_summary: ToolInlineSummary::text(
+            tool.input.url.clone().or_else(|| non_empty_summary(tool)),
+        ),
     }
 }
 
