@@ -377,6 +377,44 @@ mod tests {
     }
 
     #[test]
+    fn cap_tool_result_keeps_numbered_crate_root_file_reads_nonempty() {
+        let agent = agent_for_output_tests();
+        let content = "\
+1  //! # cersei-embeddings
+2  //! Provider-agnostic text embeddings.
+3  mod error;
+4  mod provider;
+5  pub use error::EmbeddingError;
+6  pub use provider::EmbeddingProvider;
+";
+        let result = cersei_tools::ToolResult::success(content).with_output_profile(
+            ToolOutputProfile::FileRead {
+                path: "crates/cersei-embeddings/src/lib.rs".to_string(),
+                anchors: None,
+                start_line: Some(1),
+                end_line: Some(8),
+                total_lines: Some(8),
+                lines_returned: Some(8),
+                requested_offset: Some(0),
+                requested_limit: Some(100),
+            },
+        );
+
+        let capped = cap_tool_result(
+            &agent,
+            "tool-1",
+            cersei_tools::tool_names::OPEN,
+            &serde_json::json!({ "file_path": "crates/cersei-embeddings/src/lib.rs" }),
+            &result,
+        );
+
+        assert!(!capped.content.trim().is_empty());
+        assert!(capped.content.contains("Provider-agnostic text embeddings"));
+        assert!(capped.content.contains("pub use error::EmbeddingError"));
+        assert!(capped.compaction.is_none());
+    }
+
+    #[test]
     fn cap_tool_result_still_caps_when_compression_leaves_output_unchanged() {
         let agent = agent_for_output_tests();
         let result = cersei_tools::ToolResult::success(numbered_lines(220));

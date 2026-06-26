@@ -105,10 +105,16 @@ pub(crate) fn prepare_app_view(
 ) -> PreparedAppFrame {
     let prompt_full_width = prompt_area_uses_full_width(app);
     let prompt_width = prompt_area_width(area.width, prompt_full_width);
+    let work_status_height = work_status_height(app);
+    let prompt_gap_height = idle_prompt_gap_height(
+        work_status_height,
+        prompt_full_width,
+        app.state.view.is_streaming,
+    );
     let areas = app_areas(
         area,
-        work_status_height(app),
-        0,
+        work_status_height,
+        prompt_gap_height,
         prompt_area_height(app, prompt_width),
         prompt_full_width,
         app.state.view.is_streaming,
@@ -179,10 +185,16 @@ fn prepare_app_view_readonly(
 ) -> PreparedAppFrame {
     let prompt_full_width = prompt_area_uses_full_width(app);
     let prompt_width = prompt_area_width(area.width, prompt_full_width);
+    let work_status_height = work_status_height(app);
+    let prompt_gap_height = idle_prompt_gap_height(
+        work_status_height,
+        prompt_full_width,
+        app.state.view.is_streaming,
+    );
     let areas = app_areas(
         area,
-        work_status_height(app),
-        0,
+        work_status_height,
+        prompt_gap_height,
         prompt_area_height(app, prompt_width),
         prompt_full_width,
         app.state.view.is_streaming,
@@ -244,6 +256,18 @@ fn work_status_height(app: &App) -> u16 {
         0
     } else {
         app.state.status.visible_height(MAX_STATUS_HEIGHT)
+    }
+}
+
+const fn idle_prompt_gap_height(
+    work_status_height: u16,
+    prompt_full_width: bool,
+    working_status_visible: bool,
+) -> u16 {
+    if work_status_height == 0 && !prompt_full_width && !working_status_visible {
+        1
+    } else {
+        0
     }
 }
 
@@ -549,6 +573,25 @@ mod tests {
             (prepared.areas.input.y..prepared.areas.input.bottom())
                 .any(|row| row_text(&buffer, area, row).contains("Ctrl-C to cancel"))
         );
+    }
+
+    #[tokio::test]
+    async fn render_app_leaves_blank_row_between_transcript_and_idle_prompt() {
+        let mut app = App::new();
+        app.state.push_user("hello");
+        let mut cache = TranscriptRenderCache::default();
+        let area = Rect::new(0, 0, 80, 12);
+        let mut buffer = Buffer::empty(area);
+
+        let prepared = prepare_app_view(&mut app, area, &mut cache);
+        render_app(&app, &prepared, &mut buffer);
+
+        let gap_row = prepared.areas.input.y.saturating_sub(1);
+        assert_eq!(
+            prepared.areas.input.y,
+            prepared.areas.messages.y + prepared.areas.messages.height + 1
+        );
+        assert!(row_is_blank(&buffer, area, gap_row));
     }
 
     #[test]
