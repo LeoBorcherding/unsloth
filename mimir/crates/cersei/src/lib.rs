@@ -5,20 +5,6 @@
 //! Cersei provides Mimir's `Agent` runtime, combining LLM providers, tools,
 //! memory, permissions, and hooks into a session engine used by the TUI and
 //! headless runner.
-//!
-//! ## Quick Start
-//!
-//! ```rust,ignore
-//! use cersei::prelude::*;
-//!
-//! let output = Agent::builder()
-//!     .provider(AnthropicMessages::from_env()?)
-//!     .tools(cersei::tools::coding())
-//!     .run_with(RunInput::new("Fix the failing tests"))
-//!     .await?;
-//!
-//! println!("{}", output.text());
-//! ```
 
 // Re-export sub-crates
 pub use cersei_agent::effort::EffortLevel;
@@ -43,60 +29,3 @@ pub use cersei_types::{
     ContextCompactionReason, ContextCompactionStatus, ContextCompactionStrategy,
     ContextTokenBreakdown,
 };
-
-// Convenience re-exports for common providers
-pub use cersei_provider::{
-    AnthropicMessages, GoogleGenerativeAi, OpenAiChatCompletions, OpenAiResponses,
-};
-
-/// The prelude — import this for the most common types.
-pub mod prelude {
-    // Core agent
-    pub use crate::{
-        Agent, AgentBuilder, AgentOutput, RunInput, SessionMode,
-        ToolCallRecord,
-    };
-    pub use crate::{
-        AgentStream, ContextCompactionOutcome, ContextCompactionReason, ContextCompactionStart,
-        ContextCompactionStatus, ContextCompactionStrategy, SessionEvent,
-    };
-
-    // Providers
-    pub use crate::provider::{Auth, CompletionRequest, Provider, ProviderOptions};
-    pub use crate::{
-        AnthropicMessages, GoogleGenerativeAi, OpenAiChatCompletions, OpenAiResponses,
-    };
-
-    // Types
-    pub use cersei_types::{
-        CerseiError, ContentBlock, ContextTokenBreakdown, Message, MessageContent, MessageMetadata,
-        PlanDeliveryStage, PlanProposal, PlanTab, Result, Role, StopReason, StreamEvent,
-        ToolDefinition, Usage,
-    };
-
-    // Tools
-    pub use cersei_tools::permissions::{
-        AllowAll, AllowReadOnly, DenyAll, InteractivePolicy, PathAccess, PermissionDecision,
-        PermissionPolicy, PermissionRequest, PermissionTarget, RuleBased,
-    };
-    pub use cersei_tools::tasks::{TaskId, TaskStore};
-    pub use cersei_tools::{
-        PermissionLevel, Tool, ToolCategory, ToolContext, ToolExecute, ToolResult,
-    };
-
-    // Memory
-    pub use cersei_memory::{
-        Memory, MemoryStack, ProjectedCompaction, ProjectedMessage, ProjectedSessionEntry,
-        SessionCompaction, SessionCompactionDetails, SessionCompactionRef, SessionEntry,
-        SessionHeader, SessionLeafTarget, SessionTranscript,
-    };
-
-    // Derive macro
-    pub use cersei_tools_derive::Tool;
-
-    // Re-export for derive macro usage
-    pub use async_trait::async_trait;
-    pub use schemars;
-    pub use serde;
-    pub use serde_json;
-}
