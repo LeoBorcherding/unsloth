@@ -16,10 +16,6 @@ use crate::{
 // ─── Session events ──────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "SessionEvent is a public event API; boxing ToolEvent would churn every emitter and consumer."
-)]
 pub enum SessionEvent {
     Stream(StreamEvent),
     Tool(ToolEvent),

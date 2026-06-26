@@ -2934,18 +2934,18 @@ async fn context_compaction_reload_rebuilds_visible_projection() {
         .iter()
         .map(crate::state::Turn::text_content)
         .collect::<Vec<_>>();
-    assert_eq!(contents, ["", "kept prompt", "kept answer"]);
+    assert_eq!(contents, ["kept prompt", "kept answer", ""]);
     assert!(!contents.iter().any(|text| text.contains("discarded")));
     assert_eq!(
-        app.state.transcript.turns[0].role,
+        app.state.transcript.turns[2].role,
         crate::state::TurnRole::System
     );
     assert!(
         matches!(
-            app.state.transcript.turns[0].parts.as_slice(),
+            app.state.transcript.turns[2].parts.as_slice(),
             [crate::state::TurnPart::Compaction(outcome)] if outcome.summary == "latest summary"
         ),
-        "first visible turn should be the compaction summary"
+        "last visible turn should be the compaction summary"
     );
     assert_eq!(app.state.view.status, "Context compacted");
 }

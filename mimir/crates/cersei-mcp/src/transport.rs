@@ -1,7 +1,7 @@
 //! MCP transports: stdio subprocess communication.
 
 use cersei_jsonrpc as jsonrpc;
-use cersei_types::*;
+use cersei_types::{CerseiError, Result};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -32,11 +32,11 @@ impl OutboundMessage {
 
 impl StdioTransport {
     /// Spawn a subprocess and start the JSON-RPC transport.
-    pub async fn spawn(
-        command: &str,
-        args: &[String],
-        env: &HashMap<String, String>,
-    ) -> Result<Self> {
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the process cannot start or stdio cannot be opened.
+    pub fn spawn(command: &str, args: &[String], env: &HashMap<String, String>) -> Result<Self> {
         let mut cmd = Command::new(command);
         cmd.args(args)
             .stdin(std::process::Stdio::piped())
@@ -48,7 +48,7 @@ impl StdioTransport {
         }
 
         let mut child = cmd.spawn().map_err(|e| {
-            CerseiError::Mcp(format!("Failed to spawn MCP server '{}': {}", command, e))
+            CerseiError::Mcp(format!("Failed to spawn MCP server '{command}': {e}"))
         })?;
 
         let stdin = child
@@ -73,14 +73,14 @@ impl StdioTransport {
             loop {
                 line.clear();
                 match reader.read_line(&mut line).await {
-                    Ok(0) => break, // EOF
+                    Ok(0) | Err(_) => break,
                     Ok(_) => {
                         let trimmed = line.trim();
                         if trimmed.is_empty() {
                             continue;
                         }
                         if let Ok(resp) = serde_json::from_str::<jsonrpc::Response>(trimmed)
-                            && let Some(id) = resp.id.as_ref().and_then(|v| v.as_u64())
+                            && let Some(id) = resp.id.as_ref().and_then(jsonrpc::Id::as_u64)
                         {
                             let mut pending = pending_clone.lock().await;
                             if let Some(tx) = pending.remove(&id) {
@@ -95,7 +95,6 @@ impl StdioTransport {
                             // Notifications (no id) are silently consumed
                         }
                     }
-                    Err(_) => break,
                 }
             }
         });
@@ -142,6 +141,10 @@ impl StdioTransport {
     }
 
     /// Send a JSON-RPC request and wait for the response.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when sending fails, the request times out, or the server errors.
     pub async fn request(
         &mut self,
         method: &str,
@@ -159,7 +162,7 @@ impl StdioTransport {
 
         let result = tokio::time::timeout(std::time::Duration::from_secs(30), resp_rx)
             .await
-            .map_err(|_| CerseiError::Mcp(format!("MCP request '{}' timed out (30s)", method)))?
+            .map_err(|_| CerseiError::Mcp(format!("MCP request '{method}' timed out (30s)")))?
             .map_err(|_| CerseiError::Mcp("Response channel dropped".into()))?;
 
         // Check for error response
@@ -168,13 +171,17 @@ impl StdioTransport {
                 .get("message")
                 .and_then(|m| m.as_str())
                 .unwrap_or("Unknown error");
-            return Err(CerseiError::Mcp(format!("MCP error: {}", msg)));
+            return Err(CerseiError::Mcp(format!("MCP error: {msg}")));
         }
 
         Ok(result)
     }
 
     /// Send a JSON-RPC notification (no response expected).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the transport channel is closed.
     pub async fn notify(&mut self, method: &str, params: Option<serde_json::Value>) -> Result<()> {
         let req = jsonrpc::Notification::new(method, params);
 

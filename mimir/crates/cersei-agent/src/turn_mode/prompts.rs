@@ -107,7 +107,8 @@ const CHAT_CONTRACT: &str = r"## [CHAT] Chat Mode (quick/general queries)
 - Trigger: greeting, small talk, simple factual question, quick calculation.
 - Actions (Workflow):
   1. Immediately answer directly.
-- Constraints: do not inspect or modify the project, do not start any workflow, no plan, no status updates.";
+  2. Use web lookup only when the answer depends on current public information or the user supplied a URL.
+- Constraints: do not inspect or modify the project, do not start any project workflow, no plan, no status updates.";
 
 const ANALYZE_CONTRACT: &str = r"## [ANALYZE] Analyze Mode (project advice/explanations; read-only project analysis)
 - Trigger: the user asks to explain something, tell how it works, do an analysis, find relevant code or information, or propose options, and does not explicitly ask for project modifications.

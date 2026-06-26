@@ -5,7 +5,7 @@ use crate::tool_names::ProviderToolNameMapper;
 use crate::{Auth, CompletionRequest};
 use cersei_types::{ContentBlock, Message, MessageContent};
 
-use super::supports_reasoning_effort;
+use super::{supports_glm52_reasoning_effort, supports_reasoning_effort};
 
 pub(crate) fn build_body(
     request: &CompletionRequest,
@@ -125,15 +125,26 @@ fn reasoning_effort(request: &CompletionRequest, model: &str) -> Option<&'static
     request
         .options
         .thinking_budget
-        .map(reasoning_effort_for_budget)
+        .map(|budget| reasoning_effort_for_budget(model, budget))
 }
 
-fn reasoning_effort_for_budget(budget: u32) -> &'static str {
+fn reasoning_effort_for_budget(model: &str, budget: u32) -> &'static str {
+    if supports_glm52_reasoning_effort(model) {
+        return glm52_reasoning_effort_for_budget(budget);
+    }
+
     match budget {
         0..=1_024 => "low",
         1_025..=4_096 => "medium",
         4_097..=8_192 => "high",
         _ => "xhigh",
+    }
+}
+
+fn glm52_reasoning_effort_for_budget(budget: u32) -> &'static str {
+    match budget {
+        0..=8_192 => "high",
+        _ => "max",
     }
 }
 
@@ -275,6 +286,21 @@ mod tests {
         let body = build_body(&request, "gpt-5.5", false);
 
         assert_eq!(body["reasoning_effort"], "high");
+    }
+
+    #[test]
+    fn glm52_reasoning_budget_uses_high_and_max_efforts() {
+        let mut request = CompletionRequest::new("glm-5.2-urg");
+
+        for (budget, effort) in [(1_024, "high"), (4_096, "high"), (8_192, "high")] {
+            request.options.thinking_budget = Some(budget);
+            let body = build_body(&request, "glm-5.2-urg", true);
+            assert_eq!(body["reasoning_effort"], effort);
+        }
+
+        request.options.thinking_budget = Some(32_768);
+        let body = build_body(&request, "glm-5.2-urg", true);
+        assert_eq!(body["reasoning_effort"], "max");
     }
 
     #[test]

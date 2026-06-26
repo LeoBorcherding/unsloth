@@ -33,6 +33,7 @@ pub enum DiagnosticSeverity {
 }
 
 impl DiagnosticSeverity {
+    #[must_use]
     pub fn from_lsp(value: u64) -> Self {
         match value {
             1 => Self::Error,
@@ -42,6 +43,7 @@ impl DiagnosticSeverity {
         }
     }
 
+    #[must_use]
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Error => "error",
@@ -51,6 +53,7 @@ impl DiagnosticSeverity {
         }
     }
 
+    #[must_use]
     pub fn badge(&self) -> &'static str {
         match self {
             Self::Error => "[E]",
@@ -98,6 +101,7 @@ pub struct SymbolInfo {
 
 impl SymbolInfo {
     /// Format as indented text for display.
+    #[must_use]
     pub fn format(&self, indent: usize) -> String {
         let mut out = format!("{}{} ({})\n", "  ".repeat(indent), self.name, self.kind);
         for child in &self.children {
@@ -108,6 +112,7 @@ impl SymbolInfo {
 }
 
 /// Map LSP symbol kind integer to human-readable name.
+#[must_use]
 pub fn symbol_kind_name(kind: u64) -> &'static str {
     match kind {
         1 => "file",

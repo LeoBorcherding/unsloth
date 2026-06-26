@@ -37,8 +37,19 @@ impl Tool for SkillTool {
         ToolDisplayKind::Generic
     }
 
+    fn presentation(&self) -> ToolPresentation {
+        ToolPresentation::new(self.display_kind())
+            .with_labels(
+                ToolDisplayLabels::new()
+                    .running("Reading skill")
+                    .success("Read skill")
+                    .error("Skill read failed"),
+            )
+            .with_preview(ToolPreviewPolicy::Compact)
+    }
+
     fn description(&self) -> &str {
-        "Read a specific skill document before applying that skill. This does not execute or expand skill templates."
+        "Read a named skill's instructions before applying that skill. This only reads documentation; it does not execute templates."
     }
 
     fn permission_level(&self) -> PermissionLevel {
@@ -54,11 +65,11 @@ impl Tool for SkillTool {
             "properties": {
                 "name": {
                     "type": "string",
-                    "description": "Skill name to read."
+                    "description": "Exact skill name from the active Available skills list."
                 },
                 "path": {
                     "type": "string",
-                    "description": "Optional path relative to the named skill directory."
+                    "description": "Optional file path relative to the named skill directory."
                 }
             },
             "required": ["name"],
@@ -69,13 +80,13 @@ impl Tool for SkillTool {
     fn contract(&self) -> ToolContract {
         crate::explicit_contract(
             self,
-            "Read the documentation for a named skill.",
-            "Call this before applying a requested or relevant skill. name is required. Optional path must be relative to the named skill directory and cannot be absolute or contain parent traversal.",
+            "Read instructions for a named skill.",
+            "Call this before applying a requested or relevant skill that was not already provided in <skill> context. name is required and must match the active skill list. Optional path must stay relative to that skill directory.",
             &[
-                r#"{"name":"debug"}"#,
+                r#"{"name":"find-docs"}"#,
                 r#"{"name":"aws-deploy","path":"docs/guide.md"}"#,
             ],
-            "If the skill is missing, use an exact skill name from the active skill instructions. If path is rejected, keep it relative to that skill directory.",
+            "If the skill is missing, use an exact name from Available skills. If path is rejected, keep it relative to that skill directory.",
         )
     }
 
@@ -94,7 +105,7 @@ impl Tool for SkillTool {
 
         let project_root = self.project_root.as_deref();
         let Some(name) = input.name.as_deref().filter(|name| !name.trim().is_empty()) else {
-            return ToolResult::error("agent_skill_read_doc requires a non-empty name.");
+            return ToolResult::error("read_skill requires a non-empty name.");
         };
 
         let loaded = discovery::load_skill(name, project_root);
@@ -140,9 +151,7 @@ fn read_skill_path(
     working_dir: &Path,
 ) -> ToolResult {
     let Some(root) = skill_root(skill) else {
-        return ToolResult::error(
-            "agent_skill_read_doc path is only available for directory-backed skills.",
-        );
+        return ToolResult::error("read_skill path is only available for directory-backed skills.");
     };
     if let Err(error) = validate_relative_skill_path(relative_path) {
         return ToolResult::error(error);
@@ -176,9 +185,7 @@ fn read_skill_path(
         }
     };
     if !canonical_target.starts_with(&canonical_root) {
-        return ToolResult::error(
-            "agent_skill_read_doc path must stay inside the named skill directory.",
-        );
+        return ToolResult::error("read_skill path must stay inside the named skill directory.");
     }
 
     match std::fs::read_to_string(&canonical_target) {
@@ -205,9 +212,7 @@ fn skill_root(skill: &crate::skills::LoadedSkill) -> Option<PathBuf> {
 fn validate_relative_skill_path(path: &str) -> std::result::Result<(), String> {
     let path = Path::new(path);
     if path.is_absolute() {
-        return Err(
-            "agent_skill_read_doc path must be relative to the named skill directory.".to_string(),
-        );
+        return Err("read_skill path must be relative to the named skill directory.".to_string());
     }
     if path.components().any(|component| {
         matches!(
@@ -215,9 +220,7 @@ fn validate_relative_skill_path(path: &str) -> std::result::Result<(), String> {
             Component::ParentDir | Component::RootDir | Component::Prefix(_)
         )
     }) {
-        return Err(
-            "agent_skill_read_doc path cannot contain '..' or root components.".to_string(),
-        );
+        return Err("read_skill path cannot contain '..' or root components.".to_string());
     }
     Ok(())
 }
@@ -245,13 +248,19 @@ mod tests {
         assert!(!tool.description().contains("List available skills"));
         assert!(
             tool.description()
-                .contains("Read a specific skill document")
+                .contains("Read a named skill's instructions")
         );
         assert_eq!(
             tool.input_schema()["required"]
                 .as_array()
                 .expect("required fields should be an array")[0],
             "name"
+        );
+        assert_eq!(tool.name(), crate::tool_names::SKILL);
+        assert_eq!(tool.presentation().preview, ToolPreviewPolicy::Compact);
+        assert_eq!(
+            tool.presentation().labels.success.as_deref(),
+            Some("Read skill")
         );
     }
 

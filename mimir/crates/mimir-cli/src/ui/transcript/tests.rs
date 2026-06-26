@@ -611,12 +611,44 @@ fn exploration_group_lifecycle_uses_running_and_error_states() {
         .collect::<Vec<_>>();
 
     assert_eq!(running_rendered[0], "● Exploring");
-    assert_eq!(failed_rendered[0], "● Exploration failed");
+    assert_eq!(failed_rendered[0], "● Explored");
     assert!(
         !failed_rendered
             .iter()
             .any(|line| line.contains("command failed"))
     );
+}
+
+#[test]
+fn failed_exploration_item_does_not_fail_group_title() {
+    let mut failed = search_tool("search-error", "missing", "src");
+    failed.status = crate::state::ToolStatus::Error;
+    failed.output_full = Some("command failed".to_string());
+    let turn = Turn {
+        role: TurnRole::Assistant,
+        parts: vec![
+            TurnPart::Tool(file_read_tool("read-1", "src/lib.rs", 1, 2, "content")),
+            TurnPart::Tool(failed),
+        ],
+    };
+
+    let rendered = turn_lines(&turn, 100)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(rendered[0], "● Explored");
+    assert!(
+        rendered
+            .iter()
+            .any(|line| line == "│ └ Read src/lib.rs:1-2")
+    );
+    assert!(
+        rendered
+            .iter()
+            .any(|line| line == "│   Search missing in src")
+    );
+    assert!(!rendered.iter().any(|line| line.contains("command failed")));
 }
 
 #[test]
@@ -1036,15 +1068,10 @@ async fn ctrl_t_transcript_expands_latest_compaction_notice() {
 
     let compaction_index = normal
         .iter()
-        .position(|line| line.contains("[compaction] Compacted context: 233,509 -> 21,004 tokens"))
+        .position(|line| line.contains("● Compacted context: 233,509 -> 21,004 tokens"))
         .expect("compaction notice should render");
     assert!(compaction_index > 0);
     assert!(normal[compaction_index - 1].trim().is_empty());
-    assert!(
-        normal
-            .get(compaction_index + 1)
-            .is_some_and(|line| line.trim().is_empty())
-    );
     assert!(!normal.iter().any(|line| line.contains("strategy:")));
 
     app.state.open_latest_assistant_transcript();

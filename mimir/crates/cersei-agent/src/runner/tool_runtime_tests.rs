@@ -535,13 +535,17 @@ mod tests {
             plan_path.clone(),
             Some("session-plan".into()),
         ));
-        let state = tool_state(&agent);
+        let mut state = tool_state(&agent);
         let split = cersei_tools::line_anchors::split_file_text("# Requirements\nOld\n");
         let anchors = state
             .tool_ctx
             .tool_runtime
             .reconcile_line_anchors(&state.tool_ctx.session_id, &plan_path, &split.lines)
             .expect("anchors should reconcile");
+        state.files_read.insert(tool_path_key(
+            plan_path.to_string_lossy().as_ref(),
+            &state.tool_ctx.working_dir,
+        ));
         let blocks = vec![(
             "tool-1".to_string(),
             cersei_tools::tool_names::EDIT_FILE.to_string(),

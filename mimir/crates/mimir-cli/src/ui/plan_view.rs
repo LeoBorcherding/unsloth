@@ -182,11 +182,11 @@ fn tab_line(app: &App, width: u16) -> Line<'static> {
     for span in tab_spans(sections, width) {
         let style = if span.index == app.state.plan.selected_tab() {
             Style::default()
-                .fg(APP_BG)
+                .fg(TEXT)
                 .bg(PLAN_TAB_BG)
                 .add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(MUTED_TEXT).bg(APP_BG)
+            Style::default().fg(TEXT).bg(APP_BG)
         };
         spans.push(Span::styled(span.label, style));
         spans.push(Span::raw(" "));
@@ -300,8 +300,10 @@ mod tests {
         assert!(text.contains("Plan · ship-feature"));
         assert!(text.contains("Requirements"));
         assert!(text.contains("Back to the chat Ctrl+P"));
-        assert_eq!(buffer[(1, 1)].fg, APP_BG);
+        assert_eq!(buffer[(1, 1)].fg, TEXT);
         assert_eq!(buffer[(1, 1)].bg, PLAN_TAB_BG);
+        assert_eq!(buffer[(16, 1)].fg, TEXT);
+        assert_eq!(buffer[(16, 1)].bg, APP_BG);
         assert!(!row_text(&buffer, area, 10).contains("Back to the chat Ctrl+P"));
         assert!(row_text(&buffer, area, 11).contains("Back to the chat Ctrl+P"));
     }

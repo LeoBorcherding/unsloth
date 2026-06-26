@@ -109,6 +109,10 @@ fn provider(
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "The central provider catalog is easier to audit in one table."
+)]
 pub(super) fn builtin_provider_specs() -> Vec<ProviderSpec> {
     vec![
         provider(

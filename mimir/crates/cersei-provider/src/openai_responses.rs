@@ -1,6 +1,6 @@
 //! OpenAI Responses API adapter.
 
-use crate::openai::supports_reasoning_effort;
+use crate::openai::{supports_glm52_reasoning_effort, supports_reasoning_effort};
 use crate::registry::{HeaderSpec, ThinkingLevelMap};
 use crate::sse::{SseByteStream, SseRead};
 use crate::tool_args::tool_arguments_json;
@@ -307,6 +307,8 @@ fn reasoning_effort(
     let budget = request.options.thinking_budget?;
     let raw = if thinking_level_map.is_some() {
         raw_reasoning_effort_for_budget(budget)
+    } else if supports_glm52_reasoning_effort(model) {
+        glm52_reasoning_effort_for_budget(budget)
     } else {
         openai_reasoning_effort_for_budget(budget)
     };
@@ -319,6 +321,13 @@ fn openai_reasoning_effort_for_budget(budget: u32) -> &'static str {
         1_025..=4_096 => "medium",
         4_097..=8_192 => "high",
         _ => "high",
+    }
+}
+
+fn glm52_reasoning_effort_for_budget(budget: u32) -> &'static str {
+    match budget {
+        0..=8_192 => "high",
+        _ => "max",
     }
 }
 
@@ -747,6 +756,19 @@ mod tests {
         let body = build_body(&request, "gpt-5.4", Some(&map));
 
         assert_eq!(body["reasoning"]["effort"], "xhigh");
+    }
+
+    #[test]
+    fn glm52_responses_reasoning_budget_uses_high_and_max_efforts() {
+        let mut request = CompletionRequest::new("glm-5.2");
+        request.options.thinking_budget = Some(8_192);
+
+        let body = build_body(&request, "glm-5.2", None);
+        assert_eq!(body["reasoning"]["effort"], "high");
+
+        request.options.thinking_budget = Some(32_768);
+        let body = build_body(&request, "glm-5.2", None);
+        assert_eq!(body["reasoning"]["effort"], "max");
     }
 
     #[tokio::test]

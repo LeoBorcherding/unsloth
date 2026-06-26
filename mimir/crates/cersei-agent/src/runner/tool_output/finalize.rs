@@ -152,13 +152,13 @@ fn should_summarize(tool_name: &str, profile: &ToolOutputProfile) -> bool {
 
     matches!(tool_name, tool_names::WEB_SEARCH | tool_names::EXA_SEARCH | tool_names::SYNTHETIC_OUTPUT) || !matches!(
         tool_name.trim().to_ascii_lowercase().as_str(),
-        "agent_skill_read_doc"
-            | "ask_user"
+        "ask_user"
             | "edit_file"
             | "edit_notebook"
             | "escalate_to_code"
             | "intermediate_answer"
             | "read_file"
+            | "read_skill"
             | "replace_symbol"
             | "search_code"
             | "search_contents_by_grep"

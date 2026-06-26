@@ -18,8 +18,8 @@ use presentation::{
     standalone_lead, tool_activities, tool_grouping, tool_transcript_view,
 };
 use render::{
-    file_change_lead_lines, search_result_output_lines, shell_command_detail_lines,
-    tool_activity_lines, tool_clipped_line, tool_footer_line, tool_header_lines,
+    ActivitySummary, file_change_lead_lines, search_result_output_lines,
+    shell_command_detail_lines, tool_activity_lines, tool_clipped_line, tool_footer_line,
     tool_header_lines_for_status, tool_lead_lines, tool_output_lines, tool_truncation_line,
 };
 use visibility::model_visibility_notes;
@@ -39,12 +39,17 @@ pub(super) fn tool_lines(
 ) -> Vec<Line<'static>> {
     let kind = tool_display_kind(tool);
     let view = tool_transcript_view(tool, kind, output_mode);
-    let mut lines = tool_header_lines(tool, &view.heading, width);
+    let header_status = if view.grouping == ToolGrouping::Explore {
+        exploration_header_status(tool.status)
+    } else {
+        tool.status
+    };
+    let mut lines = tool_header_lines_for_status(header_status, &view.heading, width);
 
     if kind == cersei_tools::ToolDisplayKind::Shell && view.grouping == ToolGrouping::Explore {
         append_activity_summaries(
             &mut lines,
-            view.activities.iter().flat_map(ToolActivity::summaries),
+            activity_summaries(&view.activities, tool.status),
             width,
         );
     } else {
@@ -98,9 +103,8 @@ pub(super) fn grouped_exploration_lines(
         &mut lines,
         tools.iter().flat_map(|tool| {
             let kind = tool_display_kind(tool);
-            tool_activities(tool, kind)
-                .into_iter()
-                .flat_map(|activity| activity.summaries())
+            let activities = tool_activities(tool, kind);
+            activity_summaries(&activities, tool.status)
         }),
         width,
     );
@@ -275,13 +279,18 @@ fn append_full_visibility_notes(
 
 fn append_activity_summaries(
     lines: &mut Vec<Line<'static>>,
-    summaries: impl Iterator<Item = String>,
+    summaries: impl IntoIterator<Item = ActivitySummary>,
     width: u16,
 ) {
-    let content = summaries.collect::<Vec<_>>().join("\n");
-    if !content.is_empty() {
-        lines.extend(tool_activity_lines(&content, width));
-    }
+    lines.extend(tool_activity_lines(summaries, width));
+}
+
+fn activity_summaries(activities: &[ToolActivity], status: ToolStatus) -> Vec<ActivitySummary> {
+    activities
+        .iter()
+        .flat_map(ToolActivity::summaries)
+        .map(move |text| ActivitySummary { text, status })
+        .collect()
 }
 
 fn web_search_preview_lines(
@@ -330,12 +339,17 @@ fn is_web_search_result_heading(line: &str) -> bool {
 }
 
 fn exploration_group_status(tools: &[&ToolCall]) -> ToolStatus {
-    if tools.iter().any(|tool| tool.status == ToolStatus::Error) {
-        ToolStatus::Error
-    } else if tools.iter().any(|tool| tool.status == ToolStatus::Running) {
+    if tools.iter().any(|tool| tool.status == ToolStatus::Running) {
         ToolStatus::Running
     } else {
         ToolStatus::Done
+    }
+}
+
+fn exploration_header_status(status: ToolStatus) -> ToolStatus {
+    match status {
+        ToolStatus::Running => ToolStatus::Running,
+        ToolStatus::Done | ToolStatus::Error => ToolStatus::Done,
     }
 }
 

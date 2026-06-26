@@ -1,7 +1,7 @@
 use cersei_agent::events::{ToolResultCompaction, ToolResultCompactionStage};
 use cersei_tools::{
     FileChangeFile, FileChangeProfile, FileChangeStatus, FileReadEntry, FileReadProfile,
-    RetrievalAnchor, RetrievalProfile, ToolDisplayKind, ToolDisplayLabels, ToolOutputProfile,
+    RetrievalAnchor, RetrievalProfile, Tool, ToolDisplayKind, ToolDisplayLabels, ToolOutputProfile,
     ToolPresentation as RuntimeToolPresentation, ToolPreviewPolicy,
 };
 use ratatui::{style::Modifier, text::Line};
@@ -18,6 +18,13 @@ fn line_text(line: &Line<'_>) -> String {
         .iter()
         .map(|span| span.content.as_ref())
         .collect()
+}
+
+fn span_fg(line: &Line<'_>, text: &str) -> Option<ratatui::style::Color> {
+    line.spans
+        .iter()
+        .find(|span| span.content.as_ref() == text)
+        .and_then(|span| span.style.fg)
 }
 
 fn is_tool_body_row(line: &str) -> bool {
@@ -1190,6 +1197,34 @@ fn grouped_exploration_styles_semantic_activity_words() {
 }
 
 #[test]
+fn search_activity_mutes_only_connector_words() {
+    let tool = tool_with_kind(
+        cersei_tools::tool_names::BASH,
+        ToolDisplayKind::Shell,
+        "rg 'web_(search|fetch)' crates",
+        Some("crates/mimir-cli/src/agent/tools.rs"),
+    );
+
+    let lines = grouped_exploration_lines(&[&tool], 80, ToolOutputMode::Preview);
+    let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+
+    assert_eq!(
+        rendered,
+        vec!["● Explored", "│ └ Search web_(search|fetch) in crates"]
+    );
+    assert_eq!(
+        lines[1].spans[3].style.fg,
+        theme::tool_activity_detail_style().fg
+    );
+    assert_eq!(lines[1].spans[4].content.as_ref(), " in ");
+    assert_eq!(lines[1].spans[4].style.fg, theme::muted_style().fg);
+    assert_eq!(
+        lines[1].spans[5].style.fg,
+        theme::tool_activity_detail_style().fg
+    );
+}
+
+#[test]
 fn bash_find_piped_to_head_renders_exploration_summary() {
     let tool = tool_with_kind(
         cersei_tools::tool_names::BASH,
@@ -1239,15 +1274,11 @@ fn bash_exploration_error_hides_output() {
     );
     tool.status = ToolStatus::Error;
 
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
+    let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
-    assert_eq!(
-        rendered,
-        vec!["● Exploration failed", "│ └ Search missing in src"]
-    );
+    assert_eq!(rendered, vec!["● Explored", "│ └ Search missing in src"]);
+    assert_eq!(span_fg(&lines[1], "Search"), theme::error_style().fg);
     assert!(!rendered.iter().any(|line| line.contains("command failed")));
 }
 
@@ -1618,6 +1649,14 @@ fn web_tools_get_specific_titles() {
 
     assert_eq!(fetch_rendered[0], "● Fetched URL: https://example.com");
     assert_eq!(fetch_rendered.len(), 1);
+    let fetch_header = tool_lines(&fetch, 80, ToolOutputMode::Preview)
+        .into_iter()
+        .next()
+        .expect("fetch header should render");
+    assert_eq!(
+        fetch_header.spans[3].style.fg,
+        theme::tool_activity_detail_style().fg
+    );
     assert!(!fetch_rendered.iter().any(|line| line.contains("Example")));
     assert_eq!(
         search_rendered,
@@ -1630,6 +1669,32 @@ fn web_tools_get_specific_titles() {
         search_full
             .iter()
             .any(|line| line.contains("2. **Termina backend**"))
+    );
+}
+
+#[test]
+fn read_skill_uses_semantic_label_and_compact_preview() {
+    let skill_tool = cersei_tools::skill_tool::SkillTool::new();
+    let tool = tool_with_input_presentation(
+        skill_tool.name(),
+        skill_tool.presentation(),
+        json!({ "name": "find-docs" }),
+        Some("# Documentation Lookup\n\nLong skill body"),
+    );
+
+    let preview = tool_lines(&tool, 80, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    let full = tool_lines(&tool, 80, ToolOutputMode::Full)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(preview, vec!["● Read skill: find-docs".to_string()]);
+    assert!(
+        full.iter()
+            .any(|line| line.contains("# Documentation Lookup"))
     );
 }
 

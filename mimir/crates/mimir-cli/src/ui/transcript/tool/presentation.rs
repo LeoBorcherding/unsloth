@@ -190,8 +190,7 @@ pub(super) fn tool_grouping(activities: &[ToolActivity]) -> ToolGrouping {
 pub(super) fn exploration_title(status: ToolStatus) -> &'static str {
     match status {
         ToolStatus::Running => "Exploring",
-        ToolStatus::Done => "Explored",
-        ToolStatus::Error => "Exploration failed",
+        ToolStatus::Done | ToolStatus::Error => "Explored",
     }
 }
 

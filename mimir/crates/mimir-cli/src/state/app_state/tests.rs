@@ -453,12 +453,12 @@ fn replace_history_transcript_restores_compaction_entries() {
         ["summary", "kept answer"]
     );
     assert_eq!(state.transcript.turns.len(), 2);
-    assert_eq!(state.transcript.turns[0].role, TurnRole::System);
+    assert_eq!(state.transcript.turns[0].role, TurnRole::Assistant);
+    assert_eq!(state.transcript.turns[0].text_content(), "kept answer");
+    assert_eq!(state.transcript.turns[1].role, TurnRole::System);
     assert!(
-        matches!(state.transcript.turns[0].parts.as_slice(), [TurnPart::Compaction(outcome)] if outcome.summary == "summary")
+        matches!(state.transcript.turns[1].parts.as_slice(), [TurnPart::Compaction(outcome)] if outcome.summary == "summary")
     );
-    assert_eq!(state.transcript.turns[1].role, TurnRole::Assistant);
-    assert_eq!(state.transcript.turns[1].text_content(), "kept answer");
 }
 
 #[test]
@@ -499,7 +499,7 @@ fn replace_history_transcript_restores_compaction_without_details() {
         .expect("details-free compaction should restore");
 
     assert!(matches!(
-        state.transcript.turns[0].parts.as_slice(),
+        state.transcript.turns[1].parts.as_slice(),
         [TurnPart::Compaction(outcome)]
             if outcome.summary == "summary"
                 && outcome.tokens_before == 120

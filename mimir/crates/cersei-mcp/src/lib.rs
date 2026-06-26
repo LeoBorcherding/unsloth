@@ -7,7 +7,7 @@
 pub use cersei_jsonrpc as jsonrpc;
 pub mod transport;
 
-use cersei_types::*;
+use cersei_types::{CerseiError, Result, ToolDefinition};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -33,17 +33,19 @@ fn default_type() -> String {
 }
 
 impl McpServerConfig {
+    #[must_use]
     pub fn stdio(name: impl Into<String>, command: impl Into<String>, args: &[&str]) -> Self {
         Self {
             name: name.into(),
             command: Some(command.into()),
-            args: args.iter().map(|s| s.to_string()).collect(),
+            args: args.iter().map(ToString::to_string).collect(),
             env: HashMap::new(),
             url: None,
             server_type: "stdio".to_string(),
         }
     }
 
+    #[must_use]
     pub fn sse(name: impl Into<String>, url: impl Into<String>) -> Self {
         Self {
             name: name.into(),
@@ -126,6 +128,10 @@ pub struct McpClient {
 
 impl McpClient {
     /// Connect to an MCP server and perform the handshake.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the server cannot be spawned or the handshake fails.
     pub async fn connect(config: McpServerConfig) -> Result<Self> {
         let config_expanded = expand_server_config(&config);
 
@@ -139,8 +145,7 @@ impl McpClient {
                 command,
                 &config_expanded.args,
                 &config_expanded.env,
-            )
-            .await?;
+            )?;
 
             // Initialize handshake
             let init_params = serde_json::json!({
@@ -200,6 +205,10 @@ impl McpClient {
     }
 
     /// Call a tool on this MCP server.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when disconnected, the request fails, or the tool reports an error.
     pub async fn call_tool(
         &mut self,
         tool_name: &str,
@@ -212,7 +221,7 @@ impl McpClient {
 
         let params = serde_json::json!({
             "name": tool_name,
-            "arguments": arguments.unwrap_or(serde_json::Value::Object(Default::default())),
+            "arguments": arguments.unwrap_or(serde_json::Value::Object(serde_json::Map::default())),
         });
 
         let result = transport.request("tools/call", Some(params)).await?;
@@ -225,7 +234,7 @@ impl McpClient {
 
         let is_error = result
             .get("isError")
-            .and_then(|v| v.as_bool())
+            .and_then(serde_json::Value::as_bool)
             .unwrap_or(false);
 
         let text: String = content
@@ -245,6 +254,10 @@ impl McpClient {
     }
 
     /// Read a resource from this MCP server.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when disconnected or the resource request fails.
     pub async fn read_resource(&mut self, uri: &str) -> Result<String> {
         let transport = self
             .transport
@@ -269,6 +282,7 @@ impl McpClient {
     }
 
     /// Get tool definitions for the provider.
+    #[must_use]
     pub fn tool_definitions(&self) -> Vec<ToolDefinition> {
         self.tools.iter().map(ToolDefinition::from).collect()
     }
@@ -283,6 +297,10 @@ pub struct McpManager {
 
 impl McpManager {
     /// Connect to all configured MCP servers.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when manager initialization fails.
     pub async fn connect(configs: &[McpServerConfig]) -> Result<Self> {
         let mut clients = HashMap::new();
 
@@ -307,11 +325,15 @@ impl McpManager {
         let clients = self.clients.lock().await;
         clients
             .values()
-            .flat_map(|c| c.tool_definitions())
+            .flat_map(McpClient::tool_definitions)
             .collect()
     }
 
     /// Call a tool by name (routes to the correct server).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when no connected server owns the tool or the call fails.
     pub async fn call_tool(
         &self,
         tool_name: &str,
@@ -326,8 +348,7 @@ impl McpManager {
         }
 
         Err(CerseiError::Mcp(format!(
-            "No MCP server has tool '{}'",
-            tool_name
+            "No MCP server has tool '{tool_name}'"
         )))
     }
 
@@ -338,6 +359,10 @@ impl McpManager {
     }
 
     /// Read a resource by URI (routes to the correct server).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when no connected server owns the resource or reading fails.
     pub async fn read_resource(&self, uri: &str) -> Result<String> {
         let mut clients = self.clients.lock().await;
 
@@ -348,8 +373,7 @@ impl McpManager {
         }
 
         Err(CerseiError::Mcp(format!(
-            "No MCP server has resource '{}'",
-            uri
+            "No MCP server has resource '{uri}'"
         )))
     }
 
@@ -372,48 +396,41 @@ impl McpManager {
 // ─── Env var expansion ───────────────────────────────────────────────────────
 
 /// Expand `${VAR}` and `${VAR:-default}` patterns.
+#[must_use]
 pub fn expand_env_vars(input: &str) -> String {
     let mut result = input.to_string();
     let mut search_from = 0;
-    loop {
-        match result[search_from..].find("${") {
-            None => break,
-            Some(rel_start) => {
-                let start = search_from + rel_start;
-                match result[start..].find('}') {
-                    None => break,
-                    Some(rel_end) => {
-                        let end = start + rel_end;
-                        let inner = &result[start + 2..end];
-                        let (var_name, default_value) = if let Some(pos) = inner.find(":-") {
-                            (&inner[..pos], Some(&inner[pos + 2..]))
-                        } else {
-                            (inner, None)
-                        };
+    while let Some(rel_start) = result[search_from..].find("${") {
+        let start = search_from + rel_start;
+        let Some(rel_end) = result[start..].find('}') else {
+            break;
+        };
+        let end = start + rel_end;
+        let inner = &result[start + 2..end];
+        let (var_name, default_value) = inner
+            .split_once(":-")
+            .map_or((inner, None), |(name, default)| (name, Some(default)));
 
-                        let replacement = match std::env::var(var_name) {
-                            Ok(val) => val,
-                            Err(_) => match default_value {
-                                Some(def) => def.to_string(),
-                                None => {
-                                    search_from = end + 1;
-                                    continue;
-                                }
-                            },
-                        };
-
-                        result =
-                            format!("{}{}{}", &result[..start], replacement, &result[end + 1..]);
-                        search_from = start + replacement.len();
-                    }
+        let replacement = match std::env::var(var_name) {
+            Ok(val) => val,
+            Err(_) => {
+                if let Some(default) = default_value {
+                    default.to_string()
+                } else {
+                    search_from = end + 1;
+                    continue;
                 }
             }
-        }
+        };
+
+        result = format!("{}{}{}", &result[..start], replacement, &result[end + 1..]);
+        search_from = start + replacement.len();
     }
     result
 }
 
 /// Expand env vars in all string fields of a server config.
+#[must_use]
 pub fn expand_server_config(config: &McpServerConfig) -> McpServerConfig {
     McpServerConfig {
         name: config.name.clone(),
@@ -428,7 +445,6 @@ pub fn expand_server_config(config: &McpServerConfig) -> McpServerConfig {
         server_type: config.server_type.clone(),
     }
 }
-
 // ─── Tests ───────────────────────────────────────────────────────────────────
 
 #[cfg(test)]

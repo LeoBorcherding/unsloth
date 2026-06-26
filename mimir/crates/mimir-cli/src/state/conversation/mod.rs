@@ -3,9 +3,7 @@ use std::time::Duration;
 
 use cersei_agent::ContextCompactionStatus;
 use cersei_agent::events::{ContextCompactionOutcome, ToolResultCompaction};
-use cersei_memory::{
-    ProjectedSessionEntry, SessionCompaction, SessionLeafTarget, SessionTranscript,
-};
+use cersei_memory::{SessionCompaction, SessionEntry, SessionLeafTarget, SessionTranscript};
 use cersei_tools::ask_user::AskUserQuestion;
 use cersei_tools::status_update::StatusItem;
 use cersei_tools::tool_names::SUBMIT_PLAN;
@@ -331,19 +329,7 @@ pub(crate) fn turns_from_transcript_target(
     transcript: &SessionTranscript,
     target: &SessionLeafTarget,
 ) -> cersei_types::Result<Vec<Turn>> {
-    let projected = transcript.active_projected_entries(target)?;
-    let items = projected
-        .into_iter()
-        .map(|entry| match entry {
-            ProjectedSessionEntry::Message(message) => Ok(TranscriptItem::Message(message.message)),
-            ProjectedSessionEntry::BranchSummary(summary) => Ok(TranscriptItem::BranchSummary(
-                summary.message.display_text(),
-            )),
-            ProjectedSessionEntry::Compaction(compaction) => Ok(TranscriptItem::Compaction(
-                compaction_outcome(&compaction.compaction),
-            )),
-        })
-        .collect::<cersei_types::Result<Vec<_>>>()?;
+    let items = display_transcript_items(transcript, target)?;
     Ok(turns_from_transcript_items(&items))
 }
 
@@ -352,6 +338,67 @@ enum TranscriptItem {
     Message(Message),
     Compaction(ContextCompactionOutcome),
     BranchSummary(String),
+}
+
+fn display_transcript_items(
+    transcript: &SessionTranscript,
+    target: &SessionLeafTarget,
+) -> cersei_types::Result<Vec<TranscriptItem>> {
+    let path = transcript.active_path_entries(target)?;
+    if path
+        .iter()
+        .any(|entry| matches!(entry, SessionEntry::Compaction { .. }))
+    {
+        // Validate the model projection while keeping display order chronological.
+        transcript.active_projected_entries(target)?;
+    }
+    let start_index = latest_compaction_display_start(&path);
+    Ok(path[start_index..]
+        .iter()
+        .map(|entry| transcript_item_from_entry(entry))
+        .collect())
+}
+
+fn latest_compaction_display_start(path: &[&SessionEntry]) -> usize {
+    let Some((
+        _,
+        SessionEntry::Compaction {
+            first_kept_entry_id,
+            ..
+        },
+    )) = path
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, entry)| matches!(entry, SessionEntry::Compaction { .. }))
+    else {
+        return 0;
+    };
+
+    path.iter()
+        .position(|entry| entry.id() == first_kept_entry_id)
+        .unwrap_or(0)
+}
+
+fn transcript_item_from_entry(entry: &SessionEntry) -> TranscriptItem {
+    match entry {
+        SessionEntry::Message { message, .. } => TranscriptItem::Message(message.clone()),
+        SessionEntry::BranchSummary { summary, .. } => {
+            TranscriptItem::BranchSummary(summary.clone())
+        }
+        SessionEntry::Compaction {
+            summary,
+            first_kept_entry_id,
+            tokens_before,
+            details,
+            ..
+        } => TranscriptItem::Compaction(compaction_outcome(&SessionCompaction {
+            summary: summary.clone(),
+            first_kept_entry_id: first_kept_entry_id.clone(),
+            tokens_before: *tokens_before,
+            details: details.as_deref().cloned(),
+        })),
+    }
 }
 
 fn turns_from_transcript_items(items: &[TranscriptItem]) -> Vec<Turn> {

@@ -980,7 +980,7 @@ pub mod tool_names {
     pub const GREP: &str = "search_contents_by_grep";
     pub const CODE_SEARCH: &str = "search_code";
     pub const LSP: &str = "lsp";
-    pub const SKILL: &str = "agent_skill_read_doc";
+    pub const SKILL: &str = "read_skill";
     pub const NOTEBOOK_EDIT: &str = "edit_notebook";
     pub const BASH: &str = "bash";
     pub const POWERSHELL: &str = "powershell";

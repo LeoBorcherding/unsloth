@@ -3,7 +3,9 @@
 //! Communicates via JSON-RPC 2.0 over stdio with Content-Length framing.
 
 use crate::config::LspServerConfig;
-use crate::types::*;
+use crate::types::{
+    DiagnosticSeverity, LspDiagnostic, Position, Range, SymbolInfo, symbol_kind_name,
+};
 use cersei_jsonrpc::{self as jsonrpc, Notification, Request, Response};
 use dashmap::DashMap;
 use serde_json::Value;
@@ -52,6 +54,7 @@ pub struct LspClient {
 
 impl LspClient {
     /// Create a new unstarted client.
+    #[must_use]
     pub fn new(config: LspServerConfig) -> Self {
         Self {
             config,
@@ -67,16 +70,22 @@ impl LspClient {
     }
 
     /// Server name.
+    #[must_use]
     pub fn name(&self) -> &str {
         &self.config.name
     }
 
     /// Whether the server has been initialized.
+    #[must_use]
     pub fn is_initialized(&self) -> bool {
         self.is_initialized.load(Ordering::Relaxed)
     }
 
     /// Start the server process and the I/O pump.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the process cannot start or stdio cannot be opened.
     pub async fn start(&self, working_dir: &Path) -> LspResult<()> {
         let mut cmd = tokio::process::Command::new(&self.config.command);
         cmd.args(&self.config.args)
@@ -108,15 +117,9 @@ impl LspClient {
         let diagnostics = Arc::clone(&self.diagnostics);
         tokio::spawn(async move {
             let mut reader = BufReader::new(stdout);
-            loop {
-                match jsonrpc::read_content_length_message(&mut reader).await {
-                    Ok(Some(data)) => {
-                        if let Ok(msg) = serde_json::from_slice::<Response>(&data) {
-                            dispatch_incoming(msg, &pending, &diagnostics);
-                        }
-                    }
-                    Ok(None) => break, // EOF
-                    Err(_) => break,
+            while let Ok(Some(data)) = jsonrpc::read_content_length_message(&mut reader).await {
+                if let Ok(msg) = serde_json::from_slice::<Response>(&data) {
+                    dispatch_incoming(msg, &pending, &diagnostics);
                 }
             }
         });
@@ -126,6 +129,10 @@ impl LspClient {
     }
 
     /// Send the LSP `initialize` handshake.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the server rejects initialization or I/O fails.
     pub async fn initialize(&self) -> LspResult<Value> {
         let root_uri = self.root_uri.lock().await.clone();
         let params = serde_json::json!({
@@ -158,6 +165,10 @@ impl LspClient {
     }
 
     /// Notify the server about an opened file.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the notification cannot be sent.
     pub async fn open_document(&self, path: &Path) -> LspResult<()> {
         let content = tokio::fs::read_to_string(path).await.unwrap_or_default();
         let ext = path
@@ -182,6 +193,10 @@ impl LspClient {
     }
 
     /// Get hover information at a position.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the request fails or times out.
     pub async fn hover(&self, path: &Path, line: u32, character: u32) -> LspResult<Option<String>> {
         let result = self
             .send_request(
@@ -220,6 +235,10 @@ impl LspClient {
     }
 
     /// Go to definition.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the request fails or times out.
     pub async fn definition(
         &self,
         path: &Path,
@@ -240,6 +259,10 @@ impl LspClient {
     }
 
     /// Find all references.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the request fails or times out.
     pub async fn references(
         &self,
         path: &Path,
@@ -261,6 +284,10 @@ impl LspClient {
     }
 
     /// Get document symbols (outline).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the request fails or times out.
     pub async fn document_symbols(&self, path: &Path) -> LspResult<Vec<SymbolInfo>> {
         let result = self
             .send_request(
@@ -281,6 +308,7 @@ impl LspClient {
     }
 
     /// Get cached diagnostics for a file.
+    #[must_use]
     pub fn get_diagnostics(&self, path: &Path) -> Vec<LspDiagnostic> {
         let uri = path_to_uri(path);
         self.diagnostics
@@ -290,6 +318,7 @@ impl LspClient {
     }
 
     /// Get all cached diagnostics.
+    #[must_use]
     pub fn all_diagnostics(&self) -> Vec<LspDiagnostic> {
         self.diagnostics
             .iter()
@@ -298,6 +327,10 @@ impl LspClient {
     }
 
     /// Gracefully shutdown the server.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when shutdown messages cannot be serialized or sent.
     pub async fn shutdown(&self) -> LspResult<()> {
         if self.is_initialized() {
             let _ = self.send_request("shutdown", None).await;
@@ -380,10 +413,10 @@ fn dispatch_incoming(
 ) {
     // Response to a request
     if let Some(id) = msg.id.as_ref() {
-        if let Some(id) = id.as_u64() {
-            if let Some((_, tx)) = pending.remove(&id) {
-                let _ = tx.send(msg);
-            }
+        if let Some(id) = id.as_u64()
+            && let Some((_, tx)) = pending.remove(&id)
+        {
+            let _ = tx.send(msg);
         }
         return;
     }
@@ -415,12 +448,11 @@ fn handle_publish_diagnostics(params: &Value, store: &DashMap<String, Vec<LspDia
 
 fn parse_diagnostic(d: &Value, file: &str) -> Option<LspDiagnostic> {
     let range = &d["range"]["start"];
-    let line = range["line"].as_u64()? as u32;
-    let col = range["character"].as_u64().unwrap_or(0) as u32;
+    let line = json_u32(&range["line"])?;
+    let col = json_u32(&range["character"]).unwrap_or(0);
     let severity = d["severity"]
         .as_u64()
-        .map(DiagnosticSeverity::from_lsp)
-        .unwrap_or(DiagnosticSeverity::Warning);
+        .map_or(DiagnosticSeverity::Warning, DiagnosticSeverity::from_lsp);
     let message = d["message"].as_str()?.to_string();
     let source = d["source"].as_str().map(String::from);
     let code = d["code"]
@@ -466,6 +498,10 @@ fn extract_locations(value: &Value) -> Vec<String> {
     locations
 }
 
+fn json_u32(value: &Value) -> Option<u32> {
+    u32::try_from(value.as_u64()?).ok()
+}
+
 /// Recursively collect document symbols.
 fn collect_symbol(value: &Value) -> SymbolInfo {
     let name = value["name"].as_str().unwrap_or("?").to_string();
@@ -475,12 +511,12 @@ fn collect_symbol(value: &Value) -> SymbolInfo {
     let range_val = &value["range"];
     let range = Range {
         start: Position {
-            line: range_val["start"]["line"].as_u64().unwrap_or(0) as u32,
-            character: range_val["start"]["character"].as_u64().unwrap_or(0) as u32,
+            line: json_u32(&range_val["start"]["line"]).unwrap_or(0),
+            character: json_u32(&range_val["start"]["character"]).unwrap_or(0),
         },
         end: Position {
-            line: range_val["end"]["line"].as_u64().unwrap_or(0) as u32,
-            character: range_val["end"]["character"].as_u64().unwrap_or(0) as u32,
+            line: json_u32(&range_val["end"]["line"]).unwrap_or(0),
+            character: json_u32(&range_val["end"]["character"]).unwrap_or(0),
         },
     };
 
@@ -498,6 +534,7 @@ fn collect_symbol(value: &Value) -> SymbolInfo {
 }
 
 /// Convert a file path to a file:// URI.
+#[must_use]
 pub fn path_to_uri(path: &Path) -> String {
     let abs = if path.is_absolute() {
         path.to_path_buf()
@@ -516,6 +553,7 @@ pub fn path_to_uri(path: &Path) -> String {
 }
 
 /// Convert a file:// URI to a path string.
+#[must_use]
 pub fn uri_to_path(uri: &str) -> String {
     let path = uri.strip_prefix("file://").unwrap_or(uri);
 
@@ -530,6 +568,7 @@ pub fn uri_to_path(uri: &str) -> String {
 }
 
 /// Format diagnostics for display.
+#[must_use]
 pub fn format_diagnostics(diagnostics: &[LspDiagnostic]) -> String {
     if diagnostics.is_empty() {
         return "No diagnostics.".to_string();

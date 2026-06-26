@@ -13,7 +13,7 @@ pub struct LspServerConfig {
     /// Arguments to pass.
     #[serde(default)]
     pub args: Vec<String>,
-    /// File glob patterns this server handles (e.g. ["*.rs", "*.toml"]).
+    /// File glob patterns this server handles, such as `*.rs` or `*.toml`.
     #[serde(default)]
     pub file_patterns: Vec<String>,
     /// Map file extension to LSP language ID (e.g. ".rs" -> "rust").
@@ -29,6 +29,7 @@ pub struct LspServerConfig {
 
 impl LspServerConfig {
     /// Create a simple server config.
+    #[must_use]
     pub fn new(
         name: impl Into<String>,
         command: impl Into<String>,
@@ -39,7 +40,7 @@ impl LspServerConfig {
             name: name.into(),
             command: command.into(),
             args: vec![],
-            file_patterns: patterns.iter().map(|s| s.to_string()).collect(),
+            file_patterns: patterns.iter().map(ToString::to_string).collect(),
             extension_to_language: lang_map
                 .iter()
                 .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -50,6 +51,7 @@ impl LspServerConfig {
     }
 
     /// Check if this server handles a given file extension.
+    #[must_use]
     pub fn matches_extension(&self, ext: &str) -> bool {
         // Check extension_to_language map
         if self.extension_to_language.contains_key(ext) {
@@ -61,6 +63,7 @@ impl LspServerConfig {
     }
 
     /// Get the language ID for a file extension.
+    #[must_use]
     pub fn language_id(&self, ext: &str) -> String {
         self.extension_to_language
             .get(ext)
@@ -73,6 +76,7 @@ impl LspServerConfig {
 
 /// Returns built-in LSP server configs for common languages.
 /// Users can override or extend via config.
+#[must_use]
 pub fn builtin_servers() -> Vec<LspServerConfig> {
     vec![
         // Rust

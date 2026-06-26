@@ -47,6 +47,11 @@ pub(super) struct SearchResultOutput {
     pub(super) preview_hidden: bool,
 }
 
+pub(super) struct ActivitySummary {
+    pub(super) text: String,
+    pub(super) status: ToolStatus,
+}
+
 pub(super) fn tool_output_lines(
     tool: &ToolCall,
     kind: ToolDisplayKind,
@@ -982,14 +987,6 @@ fn plain_output_lines(content: &str, width: u16, style: Style) -> Vec<Line<'stat
         .collect()
 }
 
-pub(super) fn tool_header_lines(
-    tool: &ToolCall,
-    heading: &ToolHeading,
-    width: u16,
-) -> Vec<Line<'static>> {
-    tool_header_lines_for_status(tool.status, heading, width)
-}
-
 pub(super) fn tool_header_lines_for_status(
     status: ToolStatus,
     heading: &ToolHeading,
@@ -1020,18 +1017,21 @@ pub(super) fn tool_header_lines_for_status(
     lines
 }
 
-pub(super) fn tool_activity_lines(content: &str, width: u16) -> Vec<Line<'static>> {
+pub(super) fn tool_activity_lines(
+    summaries: impl IntoIterator<Item = ActivitySummary>,
+    width: u16,
+) -> Vec<Line<'static>> {
     let Some(content_width) = usable_content_width(width, TOOL_BODY_RESERVED_COLS) else {
         return Vec::new();
     };
 
     let mut lines = Vec::new();
-    for source_line in content.lines() {
-        let normalized = normalize_tool_output_line(source_line);
+    for summary in summaries {
+        let normalized = normalize_tool_output_line(&summary.text);
         if normalized.is_empty() {
             continue;
         }
-        let line = activity_summary_line(&normalized);
+        let line = activity_summary_line(&normalized, summary.status);
         let continuation_indent = tool_body_continuation_indent(&normalized);
         let wrapped = wrap::adaptive_wrap_line(
             &line,
@@ -1133,7 +1133,10 @@ fn append_heading_summary(spans: &mut Vec<Span<'static>>, summary: &ToolInlineSu
     match summary {
         ToolInlineSummary::Text(summary) => {
             spans.push(Span::styled(": ", theme::muted_style()));
-            spans.push(Span::styled(summary.clone(), theme::muted_style()));
+            spans.push(Span::styled(
+                summary.clone(),
+                theme::tool_activity_detail_style(),
+            ));
         }
         ToolInlineSummary::BashCommand(command) => {
             spans.push(Span::styled(" ", theme::muted_style()));
@@ -1151,16 +1154,43 @@ fn highlighted_bash_spans(command: &str) -> Vec<Span<'static>> {
     })
 }
 
-fn activity_summary_line(summary: &str) -> Line<'static> {
+fn activity_summary_line(summary: &str, status: ToolStatus) -> Line<'static> {
+    let verb_style = activity_verb_style(status);
     if let Some((verb, rest)) = summary.split_once(' ') {
-        return Line::from(vec![
-            Span::styled(verb.to_string(), theme::tool_name_style()),
+        let mut spans = vec![
+            Span::styled(verb.to_string(), verb_style),
             Span::styled(" ", theme::tool_activity_detail_style()),
-            Span::styled(rest.to_string(), theme::tool_activity_detail_style()),
-        ]);
+        ];
+        spans.extend(activity_detail_spans(verb, rest));
+        return Line::from(spans);
     }
 
-    Line::from(Span::styled(summary.to_string(), theme::tool_name_style()))
+    Line::from(Span::styled(summary.to_string(), verb_style))
+}
+
+fn activity_verb_style(status: ToolStatus) -> Style {
+    match status {
+        ToolStatus::Error => theme::error_style(),
+        ToolStatus::Running | ToolStatus::Done => theme::tool_name_style(),
+    }
+}
+
+fn activity_detail_spans(verb: &str, rest: &str) -> Vec<Span<'static>> {
+    if verb == "Search"
+        && !rest.starts_with("web ")
+        && let Some((query, paths)) = rest.rsplit_once(" in ")
+    {
+        return vec![
+            Span::styled(query.to_string(), theme::tool_activity_detail_style()),
+            Span::styled(" in ", theme::muted_style()),
+            Span::styled(paths.to_string(), theme::tool_activity_detail_style()),
+        ];
+    }
+
+    vec![Span::styled(
+        rest.to_string(),
+        theme::tool_activity_detail_style(),
+    )]
 }
 
 fn mark_first_tool_body_line(lines: &mut [Line<'static>]) {

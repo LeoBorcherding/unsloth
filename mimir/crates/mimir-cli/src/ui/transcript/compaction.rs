@@ -9,9 +9,6 @@ use crate::{app::App, state::TurnPart, ui::theme};
 
 use super::tool::ToolOutputMode;
 
-const COMPACTION_TAG: &str = "[compaction]";
-const PREVIEW_LEFT_PADDING: &str = "  ";
-
 pub(super) fn latest_compaction_result(app: &App) -> Option<&ContextCompactionOutcome> {
     app.state
         .transcript
@@ -112,51 +109,34 @@ pub(super) fn compaction_lines(
 }
 
 fn preview_notice_lines(outcome: &ContextCompactionOutcome, width: u16) -> Vec<Line<'static>> {
-    vec![
-        preview_blank_line(width),
-        preview_notice_line(outcome, width),
-        preview_blank_line(width),
-    ]
+    vec![preview_notice_line(outcome, width)]
 }
 
-fn preview_notice_line(outcome: &ContextCompactionOutcome, width: u16) -> Line<'static> {
-    let detail = preview_detail(outcome);
-    let content_width = PREVIEW_LEFT_PADDING
-        .len()
-        .saturating_add(COMPACTION_TAG.len())
-        .saturating_add(1)
-        .saturating_add(detail.len());
-    let trailing_padding = usize::from(width).saturating_sub(content_width);
+fn preview_notice_line(outcome: &ContextCompactionOutcome, _width: u16) -> Line<'static> {
+    compaction_summary_line(outcome.status, preview_detail(outcome))
+}
+
+fn compaction_summary_line(
+    status: ContextCompactionStatus,
+    detail: impl Into<String>,
+) -> Line<'static> {
     Line::from(vec![
-        Span::styled(PREVIEW_LEFT_PADDING, theme::prompt_style()),
-        Span::styled(
-            COMPACTION_TAG,
-            theme::system_marker_style().bg(theme::PROMPT_BG),
-        ),
-        Span::styled(" ", theme::prompt_style()),
-        Span::styled(detail, theme::prompt_style()),
-        Span::styled(" ".repeat(trailing_padding), theme::prompt_style()),
+        Span::styled("● ", theme::tool_name_style()),
+        Span::styled(header_label(status), theme::tool_name_style()),
+        Span::styled(": ", theme::muted_style()),
+        Span::styled(detail.into(), theme::tool_activity_detail_style()),
     ])
-    .style(theme::prompt_style())
-}
-
-fn preview_blank_line(width: u16) -> Line<'static> {
-    Line::from(Span::styled(
-        " ".repeat(usize::from(width)),
-        theme::prompt_style(),
-    ))
-    .style(theme::prompt_style())
 }
 
 fn preview_detail(outcome: &ContextCompactionOutcome) -> String {
     match outcome.status {
         ContextCompactionStatus::Succeeded => format!(
-            "Compacted context: {} -> {} tokens",
+            "{} -> {} tokens",
             comma_count(outcome.tokens_before),
             comma_count(outcome.tokens_after)
         ),
         ContextCompactionStatus::Ineffective => format!(
-            "Compaction ineffective: {} -> {} / {} tokens",
+            "{} -> {} / {} tokens",
             comma_count(outcome.tokens_before),
             comma_count(outcome.tokens_after),
             comma_count(outcome.context_window)
@@ -170,9 +150,8 @@ fn preview_detail(outcome: &ContextCompactionOutcome) -> String {
 
 fn header_line(status: ContextCompactionStatus) -> Line<'static> {
     Line::from(vec![
-        Span::styled(COMPACTION_TAG, theme::system_marker_style()),
-        Span::styled(" ", theme::system_marker_style()),
-        Span::styled(header_label(status), theme::system_marker_style()),
+        Span::styled("● ", theme::tool_name_style()),
+        Span::styled(header_label(status), theme::tool_name_style()),
     ])
 }
 
@@ -222,11 +201,6 @@ fn comma_count(value: impl TryInto<u64>) -> String {
 #[cfg(test)]
 mod tests {
     use cersei_agent::ContextTokenBreakdown;
-    use ratatui::{
-        buffer::Buffer,
-        layout::Rect,
-        widgets::{Paragraph, Widget},
-    };
 
     use super::*;
 
@@ -272,37 +246,20 @@ mod tests {
             .collect()
     }
 
-    fn row_text(buffer: &Buffer, area: Rect, row: u16) -> String {
-        (area.x..area.right())
-            .map(|column| buffer[(column, row)].symbol())
-            .collect()
-    }
-
     #[test]
-    fn preview_notice_uses_prompt_style_three_row_block() {
+    fn preview_notice_uses_semantic_single_line() {
         let lines = compaction_lines(&compaction_outcome(), 72, ToolOutputMode::Preview);
 
-        assert_eq!(lines.len(), 3);
+        assert_eq!(lines.len(), 1);
         assert_eq!(
-            line_text(&lines[1]).trim_end(),
-            "  [compaction] Compacted context: 233,509 -> 21,004 tokens"
+            line_text(&lines[0]),
+            "● Compacted context: 233,509 -> 21,004 tokens"
         );
-
-        let area = Rect::new(0, 0, 72, 3);
-        let mut buffer = Buffer::empty(area);
-        Paragraph::new(lines).render(area, &mut buffer);
-
-        for row in area.y..area.bottom() {
-            assert!(
-                (area.x..area.right())
-                    .all(|column| { buffer[(column, row)].bg == theme::PROMPT_BG })
-            );
-        }
-        assert!(row_text(&buffer, area, 0).trim().is_empty());
-        assert!(row_text(&buffer, area, 2).trim().is_empty());
-        assert_eq!(buffer[(2, 1)].symbol(), "[");
-        assert_eq!(buffer[(2, 1)].fg, theme::WARNING);
-        assert_eq!(buffer[(2, 1)].bg, theme::PROMPT_BG);
+        assert_eq!(lines[0].spans[1].style.fg, theme::tool_name_style().fg);
+        assert_eq!(
+            lines[0].spans[3].style.fg,
+            theme::tool_activity_detail_style().fg
+        );
     }
 
     #[test]
@@ -325,10 +282,7 @@ mod tests {
 
         let lines = compaction_lines(&outcome, 100, ToolOutputMode::Preview);
 
-        assert!(
-            line_text(&lines[1])
-                .contains("[compaction] Compacted context: 233,509 -> 210,000 tokens")
-        );
+        assert!(line_text(&lines[0]).contains("Compacted context: 233,509 -> 210,000 tokens"));
     }
 
     #[test]
@@ -341,9 +295,8 @@ mod tests {
         let lines = compaction_lines(&outcome, 100, ToolOutputMode::Preview);
 
         assert!(
-            line_text(&lines[1]).contains(
-                "[compaction] Compaction ineffective: 233,509 -> 233,509 / 200,000 tokens"
-            )
+            line_text(&lines[0])
+                .contains("Compaction ineffective: 233,509 -> 233,509 / 200,000 tokens")
         );
     }
 }

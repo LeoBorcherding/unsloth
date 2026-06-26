@@ -25,6 +25,7 @@ pub struct LspManager {
 
 impl LspManager {
     /// Create a new manager for a given working directory.
+    #[must_use]
     pub fn new(working_dir: impl Into<std::path::PathBuf>) -> Self {
         Self {
             configs: Vec::new(),
@@ -71,26 +72,33 @@ impl LspManager {
     }
 
     /// Get all registered server configs.
+    #[must_use]
     pub fn servers(&self) -> &[LspServerConfig] {
         &self.configs
     }
 
     /// Find which server handles a given file extension.
+    #[must_use]
     pub fn server_name_for_file(&self, path: &Path) -> Option<&str> {
         let ext = path
             .extension()
             .and_then(|e| e.to_str())
             .map(|e| format!(".{e}"))?;
 
-        self.extension_map.get(&ext).map(|s| s.as_str())
+        self.extension_map.get(&ext).map(String::as_str)
     }
 
     /// Check if any server is configured for a file.
+    #[must_use]
     pub fn has_server_for(&self, path: &Path) -> bool {
         self.server_name_for_file(path).is_some()
     }
 
     /// Ensure a server is started and initialized. Returns the client.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the server is unknown or cannot be initialized.
     pub async fn ensure_started(&mut self, server_name: &str) -> LspResult<Arc<LspClient>> {
         // Already started?
         if let Some(client) = self.clients.get(server_name) {
@@ -125,6 +133,10 @@ impl LspManager {
     }
 
     /// Open a file on the appropriate server.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when no server handles the file or opening fails.
     pub async fn open_file(&mut self, path: &Path) -> LspResult<()> {
         let abs = if path.is_absolute() {
             path.to_path_buf()
@@ -149,6 +161,10 @@ impl LspManager {
     }
 
     /// Hover at position.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the file cannot be opened or the request fails.
     pub async fn hover(
         &mut self,
         path: &Path,
@@ -165,6 +181,10 @@ impl LspManager {
     }
 
     /// Go to definition.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the file cannot be opened or the request fails.
     pub async fn definition(
         &mut self,
         path: &Path,
@@ -181,6 +201,10 @@ impl LspManager {
     }
 
     /// Find references.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the file cannot be opened or the request fails.
     pub async fn references(
         &mut self,
         path: &Path,
@@ -197,6 +221,10 @@ impl LspManager {
     }
 
     /// Document symbols (outline).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the file cannot be opened or the request fails.
     pub async fn document_symbols(&mut self, path: &Path) -> LspResult<Vec<SymbolInfo>> {
         self.open_file(path).await?;
         let server = self
@@ -208,6 +236,10 @@ impl LspManager {
     }
 
     /// Get diagnostics for a file.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the file cannot be opened or diagnostics cannot be read.
     pub async fn diagnostics(&mut self, path: &Path) -> LspResult<Vec<LspDiagnostic>> {
         self.open_file(path).await?;
         // Wait briefly for async diagnostics to arrive
@@ -222,6 +254,7 @@ impl LspManager {
     }
 
     /// Get all diagnostics across all servers.
+    #[must_use]
     pub fn all_diagnostics(&self) -> Vec<LspDiagnostic> {
         self.clients
             .values()
@@ -237,6 +270,7 @@ impl LspManager {
     }
 
     /// Format diagnostics for display.
+    #[must_use]
     pub fn format_diagnostics(diagnostics: &[LspDiagnostic]) -> String {
         client::format_diagnostics(diagnostics)
     }
@@ -257,6 +291,7 @@ impl Drop for LspManager {
 static GLOBAL_MANAGER: std::sync::OnceLock<Arc<Mutex<LspManager>>> = std::sync::OnceLock::new();
 
 /// Get or create the global LSP manager.
+#[must_use]
 pub fn global_lsp_manager(working_dir: &Path) -> Arc<Mutex<LspManager>> {
     Arc::clone(GLOBAL_MANAGER.get_or_init(|| Arc::new(Mutex::new(LspManager::new(working_dir)))))
 }

@@ -17,6 +17,11 @@ pub(crate) fn supports_reasoning_effort(model: &str) -> bool {
         || model.starts_with("o1")
         || model.starts_with("o3")
         || model.starts_with("o4")
+        || supports_glm52_reasoning_effort(&model)
+}
+
+pub(crate) fn supports_glm52_reasoning_effort(model: &str) -> bool {
+    model.trim().to_ascii_lowercase().contains("glm-5.2")
 }
 
 pub struct OpenAiChatCompletions {
@@ -314,6 +319,7 @@ mod tests {
 
         assert!(provider.capabilities("gpt-5.5").thinking);
         assert!(provider.capabilities("o3-pro").thinking);
+        assert!(provider.capabilities("glm-5.2-urg").thinking);
         assert!(!provider.capabilities("gpt-4o").thinking);
     }
 

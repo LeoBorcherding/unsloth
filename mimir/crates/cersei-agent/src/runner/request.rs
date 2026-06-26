@@ -582,7 +582,7 @@ mod tests {
     }
 
     #[test]
-    fn chat_submode_request_has_no_tools_or_tool_docs() {
+    fn chat_submode_request_allows_web_lookup_only() {
         let agent = coding_planning_agent();
         let mut guidance = GuidanceQueue::new();
 
@@ -596,8 +596,13 @@ mod tests {
         .request;
         let system = request.system.as_deref().unwrap_or_default();
 
-        assert!(request.tools.is_empty());
-        assert!(!system.contains("## Tool Docs"));
+        assert!(has_tool(&request, cersei_tools::tool_names::WEB_FETCH));
+        assert!(!has_tool(&request, cersei_tools::tool_names::READ_FILE));
+        assert!(!has_tool(&request, cersei_tools::tool_names::BASH));
+        assert!(!has_tool(&request, cersei_tools::tool_names::EDIT_FILE));
+        assert!(!has_tool(&request, cersei_tools::tool_names::UPDATE_STATUS));
+        assert!(system.contains("## Tool Docs"));
+        assert!(system.contains("Use web lookup only"));
         assert!(system.contains("[CHAT]"));
     }
 
