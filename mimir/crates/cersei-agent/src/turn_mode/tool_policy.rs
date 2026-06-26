@@ -70,10 +70,7 @@ fn is_read_or_search_tool(tool: &dyn Tool) -> bool {
     tool.permission_level() == PermissionLevel::ReadOnly
         || matches!(
             tool.name(),
-            tool_names::OPEN
-                | tool_names::OPEN_ENTIRE_FILE
-                | tool_names::SCROLL_DOWN
-                | tool_names::SCROLL_UP
+            tool_names::READ_FILE
                 | tool_names::GLOB
                 | tool_names::GREP
                 | tool_names::CODE_SEARCH

@@ -22,7 +22,7 @@ use super::super::super::{
 };
 use super::super::formatting::{
     DiffLineKind, classify_diff_line, diff_continuation_indent, first_diff_path,
-    normalize_tool_output_line, parse_numbered_line, prefixed_line, tool_body_continuation_indent,
+    normalize_tool_output_line, prefixed_line, tool_body_continuation_indent,
 };
 use super::ToolOutputMode;
 use super::metadata::{file_change_profile, file_read_path, format_count, tool_path};
@@ -79,7 +79,7 @@ fn tool_body_render<'a>(
     content: &str,
 ) -> ToolBodyRender<'a> {
     match kind {
-        ToolDisplayKind::FileOpen => ToolBodyRender::Read {
+        ToolDisplayKind::FileRead => ToolBodyRender::Read {
             path: file_read_path(tool),
         },
         ToolDisplayKind::FileChange => file_change_profile(tool).map_or_else(
@@ -288,7 +288,7 @@ fn read_output_lines(content: &str, path: Option<&str>, width: u16) -> Vec<Line<
     let parsed = content
         .lines()
         .map(normalize_tool_output_line)
-        .map(|line| parse_numbered_line(&line).unwrap_or_else(|| (String::new(), line)))
+        .map(|line| (String::new(), line))
         .collect::<Vec<_>>();
 
     let lang = path.and_then(lang_for_path);

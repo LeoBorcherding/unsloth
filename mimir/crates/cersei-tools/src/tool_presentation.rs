@@ -121,7 +121,7 @@ pub enum ToolDisplayKind {
     #[default]
     Generic,
     Shell,
-    FileOpen,
+    FileRead,
     FileChange,
     FileContentSearch,
     FilePathSearch,

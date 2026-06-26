@@ -1,14 +1,20 @@
-use cersei_tools::{FileChangeProfile, ToolDisplayKind, ToolOutputProfile};
+use cersei_tools::{FileChangeProfile, FileReadEntry, ToolDisplayKind, ToolOutputProfile};
 
 use crate::state::ToolCall;
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct FileReadView<'a> {
-    pub(super) path: &'a str,
-    pub(super) start_line: Option<u64>,
-    pub(super) end_line: Option<u64>,
-    pub(super) total_lines: Option<u64>,
-    pub(super) requested_limit: Option<u64>,
+    pub(super) files: &'a [FileReadEntry],
+}
+
+impl FileReadView<'_> {
+    pub(super) fn first_file(&self) -> Option<&FileReadEntry> {
+        self.files.first()
+    }
+
+    pub(super) fn is_multi_file(self) -> bool {
+        self.files.len() > 1
+    }
 }
 
 pub(super) fn format_count(value: u64) -> String {
@@ -29,19 +35,8 @@ pub(super) fn tool_display_kind(tool: &ToolCall) -> ToolDisplayKind {
 
 pub(super) fn file_read_view(tool: &ToolCall) -> Option<FileReadView<'_>> {
     match tool.output_profile.as_ref()? {
-        ToolOutputProfile::FileRead {
-            path,
-            start_line,
-            end_line,
-            total_lines,
-            requested_limit,
-            ..
-        } => Some(FileReadView {
-            path,
-            start_line: *start_line,
-            end_line: *end_line,
-            total_lines: *total_lines,
-            requested_limit: *requested_limit,
+        ToolOutputProfile::FileRead(profile) => Some(FileReadView {
+            files: profile.files.as_slice(),
         }),
         ToolOutputProfile::Generic
         | ToolOutputProfile::FileChange(_)
@@ -60,7 +55,14 @@ pub(super) fn file_read_path(tool: &ToolCall) -> Option<&str> {
     tool.input
         .path
         .as_deref()
-        .or_else(|| file_read_view(tool).map(|view| view.path))
+        .or_else(|| match tool.output_profile.as_ref()? {
+            ToolOutputProfile::FileRead(profile) => {
+                profile.files.first().map(|file| file.path.as_str())
+            }
+            ToolOutputProfile::Generic
+            | ToolOutputProfile::FileChange(_)
+            | ToolOutputProfile::Retrieval(_) => None,
+        })
         .or_else(|| non_empty_summary(tool))
 }
 

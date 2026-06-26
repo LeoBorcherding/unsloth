@@ -110,7 +110,7 @@ mod tests {
         let tools = cersei_tools::all();
         let ctx = coordinator_context(&tools);
         assert!(ctx.contains("Available tools"));
-        assert!(ctx.contains(cersei_tools::tool_names::OPEN));
+        assert!(ctx.contains(cersei_tools::tool_names::READ_FILE));
         assert!(ctx.contains(cersei_tools::tool_names::BASH));
     }
 }

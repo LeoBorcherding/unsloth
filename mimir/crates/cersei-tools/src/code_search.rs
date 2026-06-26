@@ -435,7 +435,7 @@ impl Tool for CodeSearchTool {
         crate::explicit_contract(
             self,
             "Search code with local BM25 indexing.",
-            "Use search_code in default mode to find relevant implementations, behavior, and concepts before editing. It is the default discovery tool for behavior. Use path and limit filters for large projects. It returns paths and snippets; open exact files before making changes.",
+            "Use search_code in default mode to find relevant implementations, behavior, and concepts before editing. It is the default discovery tool for behavior. Use path and limit filters for large projects. It returns paths and snippets; read_file exact files before making changes.",
             &[
                 r#"{"query":"where plan mode filters visible tools","path":"crates/cersei-agent/src","limit":10}"#,
             ],

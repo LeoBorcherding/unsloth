@@ -10,9 +10,8 @@ use cersei_types::{CerseiError, ContentBlock, Message, Result};
 
 use crate::{LineRange, RunInput, RunReference, RunReferenceKind, RunSkill};
 
-// Mirrors the built-in open tool's default viewport so `@file` context does not
-// give the model a larger first read than an explicit tool call would.
-const MAX_REFERENCE_LINES: usize = cersei_tools::FILE_VIEWPORT_LINES;
+// Keep prompt references smaller than an unconstrained `read_file`.
+const MAX_REFERENCE_LINES: usize = 100;
 // Match the runner's pre-context single-result cap to avoid bypassing
 // tool-output compaction with prompt references.
 const MAX_REFERENCE_CHARS: usize = 20_000;

@@ -186,7 +186,7 @@ impl cersei_tools::Tool for UnavailableReadTool {
     }
 
     fn display_kind(&self) -> cersei_tools::ToolDisplayKind {
-        cersei_tools::ToolDisplayKind::FileOpen
+        cersei_tools::ToolDisplayKind::FileRead
     }
 
     fn description(&self) -> &'static str {
@@ -1189,8 +1189,8 @@ async fn investigation_nudge_does_not_deadlock_request_build() {
         let mut messages = agent.conversation.messages.lock();
         for index in 0..5 {
             messages.push(cersei_types::Message::tool_result(
-                format!("open-{index}"),
-                cersei_tools::tool_names::OPEN,
+                format!("read-{index}"),
+                cersei_tools::tool_names::READ_FILE,
                 "ok",
                 false,
             ));
@@ -1229,31 +1229,31 @@ async fn request_pressure_compacts_active_turn_tool_prefix_before_model_call() {
             cersei_types::Message::user("inspect auto_dream.rs"),
             cersei_types::Message::assistant_blocks(vec![cersei_types::ContentBlock::ToolCall {
                 id: "old_open".to_string(),
-                name: cersei_tools::tool_names::OPEN.to_string(),
+                name: cersei_tools::tool_names::READ_FILE.to_string(),
                 arguments: serde_json::json!({
-                    "file_path": "src/auto_dream.rs",
+                    "paths": ["src/auto_dream.rs"],
                     "start_line": 1
                 }),
                 provider_data: serde_json::Value::Null,
             }]),
             cersei_types::Message::tool_result(
                 "old_open",
-                cersei_tools::tool_names::OPEN,
+                cersei_tools::tool_names::READ_FILE,
                 "old source lines ".repeat(2_500),
                 false,
             ),
             cersei_types::Message::assistant_blocks(vec![cersei_types::ContentBlock::ToolCall {
                 id: "latest_open".to_string(),
-                name: cersei_tools::tool_names::OPEN.to_string(),
+                name: cersei_tools::tool_names::READ_FILE.to_string(),
                 arguments: serde_json::json!({
-                    "file_path": "src/auto_dream.rs",
+                    "paths": ["src/auto_dream.rs"],
                     "start_line": 225
                 }),
                 provider_data: serde_json::Value::Null,
             }]),
             cersei_types::Message::tool_result(
                 "latest_open",
-                cersei_tools::tool_names::OPEN,
+                cersei_tools::tool_names::READ_FILE,
                 "latest source lines ".repeat(2_500),
                 false,
             ),
@@ -1324,31 +1324,31 @@ async fn request_tool_result_budget_does_not_rewrite_persisted_history() {
         cersei_types::Message::user("inspect auto_dream.rs"),
         cersei_types::Message::assistant_blocks(vec![cersei_types::ContentBlock::ToolCall {
             id: "old_open".to_string(),
-            name: cersei_tools::tool_names::OPEN.to_string(),
+            name: cersei_tools::tool_names::READ_FILE.to_string(),
             arguments: serde_json::json!({
-                "file_path": "src/auto_dream.rs",
+                "paths": ["src/auto_dream.rs"],
                 "start_line": 1
             }),
             provider_data: serde_json::Value::Null,
         }]),
         cersei_types::Message::tool_result(
             "old_open",
-            cersei_tools::tool_names::OPEN,
+            cersei_tools::tool_names::READ_FILE,
             old_source.clone(),
             false,
         ),
         cersei_types::Message::assistant_blocks(vec![cersei_types::ContentBlock::ToolCall {
             id: "latest_open".to_string(),
-            name: cersei_tools::tool_names::OPEN.to_string(),
+            name: cersei_tools::tool_names::READ_FILE.to_string(),
             arguments: serde_json::json!({
-                "file_path": "src/auto_dream.rs",
+                "paths": ["src/auto_dream.rs"],
                 "start_line": 225
             }),
             provider_data: serde_json::Value::Null,
         }]),
         cersei_types::Message::tool_result(
             "latest_open",
-            cersei_tools::tool_names::OPEN,
+            cersei_tools::tool_names::READ_FILE,
             latest_source,
             false,
         ),
@@ -1597,7 +1597,7 @@ async fn plan_mode_request_exposes_planning_read_and_execute_tools() {
     let captured = provider.clone();
     let agent = Agent::builder()
         .provider(provider)
-        .tool(cersei_tools::file_read::OpenTool)
+        .tool(cersei_tools::file_read::ReadFileTool)
         .tool(cersei_tools::glob_tool::GlobTool)
         .tool(cersei_tools::grep_tool::GrepTool)
         .tool(cersei_tools::code_search::CodeSearchTool::new())
@@ -1630,7 +1630,7 @@ async fn plan_mode_request_exposes_planning_read_and_execute_tools() {
         .iter()
         .map(|tool| tool.name.as_str())
         .collect();
-    assert!(default_tools.contains(&cersei_tools::tool_names::OPEN));
+    assert!(default_tools.contains(&cersei_tools::tool_names::READ_FILE));
     assert!(default_tools.contains(&cersei_tools::tool_names::GLOB));
     assert!(default_tools.contains(&cersei_tools::tool_names::GREP));
     assert!(default_tools.contains(&cersei_tools::tool_names::CODE_SEARCH));
@@ -1644,13 +1644,16 @@ async fn plan_mode_request_exposes_planning_read_and_execute_tools() {
     );
     assert!(default_tools.contains(&cersei_tools::tool_names::UPDATE_STATUS));
     assert!(!default_tools.contains(&cersei_tools::tool_names::SUBMIT_PLAN));
+    for legacy in ["open", "open_entire_file", "scroll_down", "scroll_up"] {
+        assert!(!default_tools.contains(&legacy));
+    }
 
     let plan_tools: Vec<_> = requests[1]
         .tools
         .iter()
         .map(|tool| tool.name.as_str())
         .collect();
-    assert!(plan_tools.contains(&cersei_tools::tool_names::OPEN));
+    assert!(plan_tools.contains(&cersei_tools::tool_names::READ_FILE));
     assert!(plan_tools.contains(&cersei_tools::tool_names::GLOB));
     assert!(plan_tools.contains(&cersei_tools::tool_names::GREP));
     assert!(plan_tools.contains(&cersei_tools::tool_names::CODE_SEARCH));
@@ -1664,20 +1667,23 @@ async fn plan_mode_request_exposes_planning_read_and_execute_tools() {
     assert!(!plan_tools.contains(&cersei_tools::tool_names::WRITE));
     assert!(!plan_tools.contains(&cersei_tools::tool_names::EDIT_FILE));
     assert!(!plan_tools.contains(&cersei_tools::tool_names::REPLACE_SYMBOL));
+    for legacy in ["open", "open_entire_file", "scroll_down", "scroll_up"] {
+        assert!(!plan_tools.contains(&legacy));
+    }
 
-    let plan_open = requests[1]
+    let plan_read = requests[1]
         .tools
         .iter()
-        .find(|tool| tool.name == cersei_tools::tool_names::OPEN)
-        .expect("plan mode should expose open");
-    assert!(plan_open.description.contains("regular text file"));
+        .find(|tool| tool.name == cersei_tools::tool_names::READ_FILE)
+        .expect("plan mode should expose read_file");
+    assert!(plan_read.description.contains("regular text file"));
     assert!(
-        plan_open
+        plan_read
             .description
-            .contains("Do not pass directory paths")
+            .contains("Directory paths are not valid")
     );
     assert!(
-        plan_open.input_schema["properties"]["file_path"]["description"]
+        plan_read.input_schema["properties"]["paths"]["description"]
             .as_str()
             .is_some_and(|description| description.contains("Directory paths are not valid"))
     );
@@ -2140,7 +2146,7 @@ async fn unavailable_tools_are_hidden_from_model_requests() {
     let captured = provider.clone();
     let agent = Agent::builder()
         .provider(provider)
-        .tool(cersei_tools::file_read::OpenTool)
+        .tool(cersei_tools::file_read::ReadFileTool)
         .tool(UnavailableReadTool)
         .auto_compact(false)
         .build()
@@ -2158,7 +2164,7 @@ async fn unavailable_tools_are_hidden_from_model_requests() {
         .iter()
         .map(|tool| tool.name.as_str())
         .collect();
-    assert!(tools.contains(&cersei_tools::tool_names::OPEN));
+    assert!(tools.contains(&cersei_tools::tool_names::READ_FILE));
     assert!(!tools.contains(&"UnavailableRead"));
 }
 

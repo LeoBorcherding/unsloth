@@ -216,12 +216,12 @@ mod tests {
             50_000,
             "off",
             &[
-                cersei_tools::tool_names::OPEN.to_string(),
+                cersei_tools::tool_names::READ_FILE.to_string(),
                 cersei_tools::tool_names::GREP.to_string(),
                 cersei_tools::tool_names::BASH.to_string(),
                 cersei_tools::tool_names::POWERSHELL.to_string(),
             ],
-            &[cersei_tools::tool_names::OPEN.to_string()],
+            &[cersei_tools::tool_names::READ_FILE.to_string()],
         );
         record_read_tool_fixture(recorder);
         record_grep_tool_fixture(recorder);
@@ -272,7 +272,7 @@ mod tests {
                 tool_result_budget: 50_000,
                 compression_level: "off".to_string(),
                 tool_results_by_tool: vec![ToolResultStats {
-                    tool_name: cersei_tools::tool_names::OPEN.to_string(),
+                    tool_name: cersei_tools::tool_names::READ_FILE.to_string(),
                     count: 1,
                     chars: 32,
                 }],
@@ -283,24 +283,24 @@ mod tests {
     fn record_read_tool_fixture(recorder: &AgentTraceRecorder) {
         recorder.record(&SessionEvent::Tool(
             cersei_agent::events::ToolEvent::Started {
-                name: cersei_tools::tool_names::OPEN.to_string(),
+                name: cersei_tools::tool_names::READ_FILE.to_string(),
                 id: "tool-1".to_string(),
-                input: json!({ "file_path": "src/lib.rs" }),
+                input: json!({ "paths": ["src/lib.rs"] }),
                 presentation: cersei_tools::ToolPresentation::new(
-                    cersei_tools::ToolDisplayKind::FileOpen,
+                    cersei_tools::ToolDisplayKind::FileRead,
                 ),
             },
         ));
         recorder.record(&SessionEvent::Tool(
             cersei_agent::events::ToolEvent::Finished {
-                name: cersei_tools::tool_names::OPEN.to_string(),
+                name: cersei_tools::tool_names::READ_FILE.to_string(),
                 id: "tool-1".to_string(),
                 result: "hello".to_string(),
                 is_error: false,
                 details: json!({ "duration_ms": 12 }),
                 output_profile: cersei_tools::ToolOutputProfile::default(),
                 presentation: cersei_tools::ToolPresentation::new(
-                    cersei_tools::ToolDisplayKind::FileOpen,
+                    cersei_tools::ToolDisplayKind::FileRead,
                 ),
                 duration: Duration::from_millis(12),
             },
@@ -378,7 +378,7 @@ mod tests {
                 .as_array()
                 .expect("available tools should be an array")
                 .iter()
-                .any(|tool| tool == cersei_tools::tool_names::OPEN)
+                .any(|tool| tool == cersei_tools::tool_names::READ_FILE)
         );
         assert!(
             records[1]["payload"]["available_tools"]
@@ -392,7 +392,7 @@ mod tests {
         );
         assert_eq!(records[2]["event"], "tool_start");
         assert_eq!(
-            records[2]["payload"]["input"]["fields"]["file_path"],
+            records[2]["payload"]["input"]["fields"]["paths"][0],
             "src/lib.rs"
         );
         assert!(
@@ -444,7 +444,7 @@ mod tests {
         assert_eq!(records[9]["payload"]["attachments_tokens"], 0);
         assert_eq!(
             records[9]["payload"]["tool_results_by_tool"][0]["tool_name"],
-            cersei_tools::tool_names::OPEN
+            cersei_tools::tool_names::READ_FILE
         );
     }
 }

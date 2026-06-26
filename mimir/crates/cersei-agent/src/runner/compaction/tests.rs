@@ -206,16 +206,20 @@ fn compactable_messages(count: usize) -> Vec<Message> {
 
 fn file_read_details(path: &str, start_line: u64, end_line: u64) -> serde_json::Value {
     let mut details = serde_json::Value::Null;
-    cersei_tools::ToolOutputProfile::FileRead {
-        path: path.to_string(),
-        anchors: None,
-        start_line: Some(start_line),
-        end_line: Some(end_line),
-        total_lines: None,
-        lines_returned: Some(end_line.saturating_sub(start_line).saturating_add(1)),
-        requested_offset: None,
-        requested_limit: None,
-    }
+    cersei_tools::ToolOutputProfile::FileRead(cersei_tools::FileReadProfile {
+        files: vec![cersei_tools::FileReadEntry {
+            path: path.to_string(),
+            include_anchors: false,
+            start_line: Some(start_line),
+            end_line: Some(end_line),
+            total_lines: end_line,
+            lines_returned: end_line.saturating_sub(start_line).saturating_add(1),
+            requested_start_line: Some(start_line),
+            requested_end_line: Some(end_line),
+            content_fingerprint: "file-fingerprint".to_string(),
+        }],
+        content_fingerprint: "result-fingerprint".to_string(),
+    })
     .write_to_details(&mut details);
     details
 }
@@ -720,7 +724,7 @@ async fn repeated_compaction_persists_merged_file_ledger() {
     let mut messages = memory.load(session_id).await.unwrap();
     messages.push(Message::tool_result_with_details(
         "new_read",
-        cersei_tools::tool_names::OPEN,
+        cersei_tools::tool_names::READ_FILE,
         cersei_types::ToolResultContent::Text("new source lines ".repeat(2_000)),
         false,
         file_read_details("crates/new.rs", 10, 20),

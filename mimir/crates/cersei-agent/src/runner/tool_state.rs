@@ -4,13 +4,13 @@ use std::{
     sync::Arc,
 };
 
-use cersei_tools::ToolContext;
-use cersei_types::{ContentBlock, Message};
+use cersei_tools::{ToolContext, ToolOutputProfile};
+use cersei_types::Message;
 use tokio_util::sync::CancellationToken;
 
 use crate::Agent;
 
-use super::tool_result_guards::tool_path_key;
+use super::tool_result_guards::{model_visible_read_matches_profile, tool_path_key};
 
 pub(super) struct ToolExecutionState {
     pub(super) tool_ctx: ToolContext,
@@ -63,43 +63,37 @@ fn has_prior_plan_submission(messages: &[Message]) -> bool {
 }
 
 fn files_read_from_history(messages: &[Message], working_dir: &Path) -> HashSet<String> {
-    let read_calls = read_tool_calls_by_id(messages);
     messages
         .iter()
         .filter_map(Message::as_tool_result)
         .filter(|result| !result.is_error)
-        .filter(|result| is_file_open_tool(&result.tool_name))
-        .filter_map(|result| read_calls.get(&result.tool_call_id))
-        .map(|path| tool_path_key(path, working_dir))
-        .collect()
-}
-
-fn read_tool_calls_by_id(messages: &[Message]) -> HashMap<String, String> {
-    let mut calls = HashMap::new();
-    for message in messages {
-        for block in message.get_tool_call_blocks() {
-            let ContentBlock::ToolCall {
-                id,
-                name,
-                arguments,
-                ..
-            } = block
-            else {
-                continue;
-            };
-            if is_file_open_tool(name)
-                && let Some(path) = arguments
-                    .get("file_path")
-                    .and_then(serde_json::Value::as_str)
-            {
-                calls.insert(id.clone(), path.to_owned());
+        .filter(|result| {
+            result
+                .tool_name
+                .eq_ignore_ascii_case(cersei_tools::tool_names::READ_FILE)
+        })
+        .flat_map(|result| {
+            let visible_text = result.display_content_text();
+            match ToolOutputProfile::from_details(&result.details) {
+                Some(ToolOutputProfile::FileRead(profile))
+                    if model_visible_read_matches_profile(&profile, &visible_text) =>
+                {
+                    profile
+                        .files
+                        .into_iter()
+                        .filter(|file| file.include_anchors)
+                        .map(|file| file.path)
+                        .collect::<Vec<_>>()
+                }
+                Some(
+                    ToolOutputProfile::Generic
+                    | ToolOutputProfile::FileRead(_)
+                    | ToolOutputProfile::FileChange(_)
+                    | ToolOutputProfile::Retrieval(_),
+                )
+                | None => Vec::new(),
             }
-        }
-    }
-    calls
-}
-
-fn is_file_open_tool(name: &str) -> bool {
-    name.eq_ignore_ascii_case(cersei_tools::tool_names::OPEN)
-        || name.eq_ignore_ascii_case(cersei_tools::tool_names::OPEN_ENTIRE_FILE)
+        })
+        .map(|path| tool_path_key(&path, working_dir))
+        .collect()
 }

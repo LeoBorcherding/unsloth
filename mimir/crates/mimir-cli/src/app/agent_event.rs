@@ -576,26 +576,30 @@ mod tests {
     #[test]
     fn tool_finished_event_uses_typed_output_profile() {
         let mut app = app();
-        let output_profile = ToolOutputProfile::FileRead {
-            path: "src/main.rs".to_string(),
-            anchors: None,
-            start_line: Some(1),
-            end_line: Some(2),
-            total_lines: Some(10),
-            lines_returned: Some(2),
-            requested_offset: None,
-            requested_limit: None,
-        };
+        let output_profile = ToolOutputProfile::FileRead(cersei_tools::FileReadProfile {
+            files: vec![cersei_tools::FileReadEntry {
+                path: "src/main.rs".to_string(),
+                include_anchors: false,
+                start_line: Some(1),
+                end_line: Some(2),
+                total_lines: 10,
+                lines_returned: 2,
+                requested_start_line: Some(1),
+                requested_end_line: Some(2),
+                content_fingerprint: "file-fingerprint".to_string(),
+            }],
+            content_fingerprint: "result-fingerprint".to_string(),
+        });
 
         app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
             id: "tool-1".to_string(),
-            name: "Read".to_string(),
-            input: serde_json::json!({ "file_path": "src/main.rs" }),
+            name: "read_file".to_string(),
+            input: serde_json::json!({ "paths": ["src/main.rs"] }),
             presentation: ToolPresentation::default(),
         })));
         app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Finished {
             id: "tool-1".to_string(),
-            name: "Read".to_string(),
+            name: "read_file".to_string(),
             result: "file body".to_string(),
             is_error: false,
             details: serde_json::Value::Null,

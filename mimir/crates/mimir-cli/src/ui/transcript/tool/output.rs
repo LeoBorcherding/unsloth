@@ -47,7 +47,7 @@ pub(super) fn display_text(
 }
 
 fn preview_bounds(kind: ToolDisplayKind) -> (usize, usize) {
-    if kind == ToolDisplayKind::FileOpen {
+    if kind == ToolDisplayKind::FileRead {
         return (READ_PREVIEW_MAX_CHARS, READ_PREVIEW_MAX_LINES);
     }
     let max_lines = if kind == ToolDisplayKind::Shell {

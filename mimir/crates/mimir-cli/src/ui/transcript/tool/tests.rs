@@ -1,7 +1,7 @@
 use cersei_agent::events::{ToolResultCompaction, ToolResultCompactionStage};
 use cersei_tools::{
-    FILE_SCROLL_WINDOW_LINES, FileChangeFile, FileChangeProfile, FileChangeStatus, RetrievalAnchor,
-    RetrievalProfile, ToolDisplayKind, ToolDisplayLabels, ToolOutputProfile,
+    FileChangeFile, FileChangeProfile, FileChangeStatus, FileReadEntry, FileReadProfile,
+    RetrievalAnchor, RetrievalProfile, ToolDisplayKind, ToolDisplayLabels, ToolOutputProfile,
     ToolPresentation as RuntimeToolPresentation, ToolPreviewPolicy,
 };
 use ratatui::{style::Modifier, text::Line};
@@ -12,8 +12,6 @@ use crate::state::{ToolCall, ToolStatus};
 use super::super::super::theme;
 use super::output::{FULL_MAX_CHARS, PREVIEW_MAX_CHARS};
 use super::{ToolOutputMode, tool_lines};
-
-const SCROLL_WINDOW_LINES_U64: u64 = FILE_SCROLL_WINDOW_LINES as u64;
 
 fn line_text(line: &Line<'_>) -> String {
     line.spans
@@ -101,6 +99,39 @@ fn edit_tool_with_file_change_profile(
         ),
     )));
     tool
+}
+
+fn file_read_profile(
+    path: &str,
+    start_line: u64,
+    end_line: u64,
+    total_lines: u64,
+) -> ToolOutputProfile {
+    ToolOutputProfile::FileRead(FileReadProfile {
+        files: vec![file_read_entry(path, start_line, end_line, total_lines)],
+        content_fingerprint: "result-fingerprint".to_string(),
+    })
+}
+
+fn multi_file_read_profile(files: Vec<FileReadEntry>) -> ToolOutputProfile {
+    ToolOutputProfile::FileRead(FileReadProfile {
+        files,
+        content_fingerprint: "result-fingerprint".to_string(),
+    })
+}
+
+fn file_read_entry(path: &str, start_line: u64, end_line: u64, total_lines: u64) -> FileReadEntry {
+    FileReadEntry {
+        path: path.to_string(),
+        include_anchors: false,
+        start_line: Some(start_line),
+        end_line: Some(end_line),
+        total_lines,
+        lines_returned: end_line.saturating_sub(start_line).saturating_add(1),
+        requested_start_line: Some(start_line),
+        requested_end_line: Some(end_line),
+        content_fingerprint: "file-fingerprint".to_string(),
+    }
 }
 
 fn labels(success: &'static str, no_matches: Option<&'static str>) -> ToolDisplayLabels {
@@ -262,40 +293,30 @@ fn successful_submit_plan_suppresses_tool_body() {
 }
 
 #[test]
-fn read_output_uses_muted_line_gutter_and_highlighted_code() {
+fn read_file_full_output_preserves_plain_model_text_and_highlighting() {
     let mut tool = tool_with_input_kind(
-        "Read",
-        ToolDisplayKind::FileOpen,
-        json!({ "file_path": "src/lib.rs" }),
-        Some("7  fn main() {}"),
+        "read_file",
+        ToolDisplayKind::FileRead,
+        json!({ "paths": ["src/lib.rs"] }),
+        Some("fn main() {}"),
     );
-    tool.output_profile = Some(ToolOutputProfile::FileRead {
-        path: "src/lib.rs".into(),
-        anchors: None,
-        start_line: Some(7),
-        end_line: Some(7),
-        total_lines: Some(7),
-        lines_returned: Some(1),
-        requested_offset: Some(6),
-        requested_limit: Some(1),
-    });
+    tool.output_profile = Some(file_read_profile("src/lib.rs", 7, 7, 7));
 
     let lines = tool_lines(&tool, 80, ToolOutputMode::Full);
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● Opened file");
+    assert_eq!(rendered[0], "● Read file");
     assert_eq!(rendered[1], "│ src/lib.rs [7 – 7 of 7]");
-    assert_eq!(rendered[2], "│ └ 7  fn main() {}");
+    assert_eq!(rendered[2], "│ └ fn main() {}");
     assert_eq!(lines[0].spans[0].style.fg, Some(theme::CYAN));
     assert_eq!(lines[0].spans[1].style.fg, Some(theme::TEXT));
     assert_eq!(lines[1].spans[0].style.fg, Some(theme::BRIGHT_BLACK));
     assert_eq!(lines[1].spans[1].style.fg, Some(theme::DIM_WHITE));
-    assert_eq!(lines[2].spans[1].style.fg, Some(theme::MUTED_TEXT));
     assert!(
         lines[2]
             .spans
             .iter()
-            .skip(2)
+            .skip(1)
             .any(|span| span.style.fg.is_some())
     );
 }
@@ -303,61 +324,41 @@ fn read_output_uses_muted_line_gutter_and_highlighted_code() {
 #[test]
 fn read_preview_shows_compact_event_and_total_range() {
     let mut tool = tool_with_input_kind(
-        "Read",
-        ToolDisplayKind::FileOpen,
-        json!({ "file_path": "big-file.ts", "offset": 0, "limit": 700 }),
-        Some("1  const x = 1;\n2  const y = 2;"),
+        "read_file",
+        ToolDisplayKind::FileRead,
+        json!({ "paths": ["big-file.ts"], "start_line": 1, "end_line": 700 }),
+        Some("const x = 1;\nconst y = 2;"),
     );
-    tool.output_profile = Some(ToolOutputProfile::FileRead {
-        path: "/abs/big-file.ts".to_string(),
-        anchors: None,
-        start_line: Some(1),
-        end_line: Some(700),
-        total_lines: Some(5_000),
-        lines_returned: Some(700),
-        requested_offset: Some(0),
-        requested_limit: Some(700),
-    });
+    tool.output_profile = Some(file_read_profile("/abs/big-file.ts", 1, 700, 5_000));
 
     let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● Opened file");
+    assert_eq!(rendered[0], "● Read file");
     assert_eq!(rendered[1], "│ big-file.ts [1 – 700 of 5,000]");
     assert!(!rendered.iter().any(|line| line.contains("const x")));
     assert!(!rendered.iter().any(|line| is_tool_body_row(line)));
 }
 
 #[test]
-fn scroll_read_lead_uses_profile_path_and_scroll_label() {
+fn multi_file_read_lead_uses_profile_path_and_read_files_label() {
     let mut tool = tool_with_input_presentation(
-        "scroll_down",
-        RuntimeToolPresentation::new(ToolDisplayKind::FileOpen).with_labels(
-            ToolDisplayLabels::new()
-                .running("Scrolling down")
-                .success("Scrolled down")
-                .error("Scroll down failed"),
-        ),
-        json!({}),
-        Some("31  [workspace]\n32  resolver = \"2\""),
+        "read_file",
+        RuntimeToolPresentation::new(ToolDisplayKind::FileRead),
+        json!({ "paths": ["/repo/Cargo.toml", "/repo/src/lib.rs"], "start_line": 31 }),
+        Some("[workspace]\nresolver = \"2\""),
     );
-    tool.output_profile = Some(ToolOutputProfile::FileRead {
-        path: "/repo/Cargo.toml".to_string(),
-        anchors: None,
-        start_line: Some(31),
-        end_line: Some(340),
-        total_lines: Some(340),
-        lines_returned: Some(SCROLL_WINDOW_LINES_U64),
-        requested_offset: Some(30),
-        requested_limit: Some(SCROLL_WINDOW_LINES_U64),
-    });
+    tool.output_profile = Some(multi_file_read_profile(vec![
+        file_read_entry("/repo/Cargo.toml", 31, 340, 340),
+        file_read_entry("/repo/src/lib.rs", 31, 50, 120),
+    ]));
 
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● Scrolled down");
+    assert_eq!(rendered[0], "● Read files");
     assert_eq!(rendered[1], "│ /repo/Cargo.toml [31 – 340 of 340]");
     assert!(!rendered.iter().any(|line| line.contains("[workspace]")));
     assert!(!rendered.iter().any(|line| line.contains("resolver")));
@@ -365,35 +366,21 @@ fn scroll_read_lead_uses_profile_path_and_scroll_label() {
 }
 
 #[test]
-fn scroll_up_preview_shows_compact_event_without_body() {
+fn read_file_preview_shows_compact_event_without_body() {
     let mut tool = tool_with_input_presentation(
-        "scroll_up",
-        RuntimeToolPresentation::new(ToolDisplayKind::FileOpen).with_labels(
-            ToolDisplayLabels::new()
-                .running("Scrolling up")
-                .success("Scrolled up")
-                .error("Scroll up failed"),
-        ),
-        json!({}),
-        Some("1  [package]\n2  name = \"cersei\""),
+        "read_file",
+        RuntimeToolPresentation::new(ToolDisplayKind::FileRead),
+        json!({ "paths": ["/repo/Cargo.toml"], "end_line": 310 }),
+        Some("[package]\nname = \"cersei\""),
     );
-    tool.output_profile = Some(ToolOutputProfile::FileRead {
-        path: "/repo/Cargo.toml".to_string(),
-        anchors: None,
-        start_line: Some(1),
-        end_line: Some(SCROLL_WINDOW_LINES_U64),
-        total_lines: Some(340),
-        lines_returned: Some(SCROLL_WINDOW_LINES_U64),
-        requested_offset: Some(0),
-        requested_limit: Some(SCROLL_WINDOW_LINES_U64),
-    });
+    tool.output_profile = Some(file_read_profile("/repo/Cargo.toml", 1, 310, 340));
 
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● Scrolled up");
+    assert_eq!(rendered[0], "● Read file");
     assert_eq!(rendered[1], "│ /repo/Cargo.toml [1 – 310 of 340]");
     assert!(!rendered.iter().any(|line| line.contains("[package]")));
     assert!(!rendered.iter().any(|line| is_tool_body_row(line)));
@@ -402,38 +389,29 @@ fn scroll_up_preview_shows_compact_event_without_body() {
 #[test]
 fn file_view_full_output_shows_model_visibility_notes() {
     let mut tool = tool_with_input_kind(
-        "Read",
-        ToolDisplayKind::FileOpen,
-        json!({ "file_path": "big-file.ts", "offset": 0, "limit": 700 }),
-        Some("1  const x = 1;"),
+        "read_file",
+        ToolDisplayKind::FileRead,
+        json!({ "paths": ["big-file.ts"], "start_line": 1, "end_line": 1000 }),
+        Some("const x = 1;"),
     );
-    tool.output_profile = Some(ToolOutputProfile::FileRead {
-        path: "/abs/big-file.ts".to_string(),
-        anchors: None,
-        start_line: Some(1),
-        end_line: Some(700),
-        total_lines: Some(5_000),
-        lines_returned: Some(700),
-        requested_offset: Some(0),
-        requested_limit: Some(700),
-    });
+    tool.output_profile = Some(file_read_profile("/abs/big-file.ts", 1, 1_000, 5_000));
 
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Full)
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert!(rendered.iter().any(|line| line == "│ └ 1  const x = 1;"));
+    assert!(rendered.iter().any(|line| line == "│ └ const x = 1;"));
     assert!(
         rendered
             .iter()
-            .any(|line| line.contains("file view: lines 1-700 of 5,000"))
+            .any(|line| line.contains("file view: lines 1-1,000 of 5,000"))
     );
-    assert!(
-        rendered
-            .iter()
-            .any(|line| line.contains("more below: call open with line_number=701 or scroll_down"))
-    );
+    assert!(rendered.iter().any(|line| {
+        line.contains(
+            "more below: call read_file with paths=[\"/abs/big-file.ts\"], start_line=1001",
+        )
+    }));
 }
 
 #[test]
@@ -497,34 +475,25 @@ fn full_output_keeps_artifact_compaction_note_compact() {
 #[test]
 fn read_preview_omits_returned_snippet_and_truncation_footer() {
     let output = (1..=20)
-        .map(|line| format!("{line}  const value{line} = {line};"))
+        .map(|line| format!("const value{line} = {line};"))
         .collect::<Vec<_>>()
         .join("\n");
     let tool = tool_with_input_kind(
-        "Read",
-        ToolDisplayKind::FileOpen,
-        json!({ "file_path": "src/lib.ts", "offset": 0, "limit": 20 }),
+        "read_file",
+        ToolDisplayKind::FileRead,
+        json!({ "paths": ["src/lib.ts"], "start_line": 1, "end_line": 20 }),
         Some(&output),
     );
     let mut tool = tool;
-    tool.output_profile = Some(ToolOutputProfile::FileRead {
-        path: "src/lib.ts".to_string(),
-        anchors: None,
-        start_line: Some(1),
-        end_line: Some(20),
-        total_lines: None,
-        lines_returned: Some(20),
-        requested_offset: Some(0),
-        requested_limit: Some(20),
-    });
+    tool.output_profile = Some(file_read_profile("src/lib.ts", 1, 20, 20));
 
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● Opened file");
-    assert_eq!(rendered[1], "│ src/lib.ts [1 – 20]");
+    assert_eq!(rendered[0], "● Read file");
+    assert_eq!(rendered[1], "│ src/lib.ts [1 – 20 of 20]");
     assert!(!rendered.iter().any(|line| line.contains("value")));
     assert!(!rendered.iter().any(|line| is_tool_body_row(line)));
     assert!(
@@ -537,9 +506,9 @@ fn read_preview_omits_returned_snippet_and_truncation_footer() {
 #[test]
 fn read_lead_keeps_path_only_without_range_data() {
     let tool = tool_with_input_kind(
-        "Read",
-        ToolDisplayKind::FileOpen,
-        json!({ "file_path": "src/lib.rs" }),
+        "read_file",
+        ToolDisplayKind::FileRead,
+        json!({ "paths": ["src/lib.rs"] }),
         None,
     );
 
@@ -552,12 +521,12 @@ fn read_lead_keeps_path_only_without_range_data() {
 }
 
 #[test]
-fn numbered_read_output_wraps_under_content_column() {
+fn read_output_wraps_under_content_column() {
     let tool = tool_with_input_kind(
-        "Read",
-        ToolDisplayKind::FileOpen,
-        json!({ "file_path": "src/lib.rs" }),
-        Some("7  a very long line that wraps cleanly"),
+        "read_file",
+        ToolDisplayKind::FileRead,
+        json!({ "paths": ["src/lib.rs"] }),
+        Some("a very long line that wraps cleanly"),
     );
 
     let rendered = tool_lines(&tool, 24, ToolOutputMode::Full)
@@ -565,9 +534,8 @@ fn numbered_read_output_wraps_under_content_column() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[2], "│ └ 7  a very long");
-    assert_eq!(rendered[3], "│      line that wraps");
-    assert_eq!(rendered[4], "│      cleanly");
+    assert_eq!(rendered[2], "│ └ a very long line");
+    assert_eq!(rendered[3], "│   that wraps cleanly");
 }
 
 #[test]

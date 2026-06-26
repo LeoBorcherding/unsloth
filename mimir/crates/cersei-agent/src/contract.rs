@@ -97,11 +97,11 @@ impl ContractNudge {
                     .to_string()
             }
             Self::InvestigationProgressBuild => {
-                "The last five successful tool calls were investigation-only. Consolidate findings now and either proceed to edit/answer, or record update_status before one more targeted open/search."
+                "The last five successful tool calls were investigation-only. Consolidate findings now and either proceed to edit/answer, or record update_status before one more targeted read_file/search."
                     .to_string()
             }
             Self::InvestigationProgressPlan => {
-                "The last five successful tool calls were investigation-only. Consolidate findings now and call submit_plan if enough context exists; otherwise run one targeted remaining open/search."
+                "The last five successful tool calls were investigation-only. Consolidate findings now and call submit_plan if enough context exists; otherwise run one targeted remaining read_file/search."
                     .to_string()
             }
             Self::PlanPartialRefresh => {
@@ -505,7 +505,7 @@ mod tests {
             working_directory: Some("/repo".to_string()),
             ..Default::default()
         };
-        let contract = render_agent_contract(&opts, vec![tool("open")]);
+        let contract = render_agent_contract(&opts, vec![tool("read_file")]);
 
         assert!(contract.system_prompt.contains("## Role"));
         assert!(contract.system_prompt.contains("## Mode Contract"));
@@ -524,13 +524,17 @@ mod tests {
                 .system_prompt
                 .contains("Selected request mode: code")
         );
-        assert!(contract.system_prompt.contains("### open"));
-        assert!(contract.system_prompt.contains("Signature: `open("));
+        assert!(contract.system_prompt.contains("### read_file"));
+        assert!(contract.system_prompt.contains("Signature: `read_file("));
         assert!(!contract.system_prompt.contains("Visible tools:"));
         assert!(!contract.system_prompt.contains("CORE_CAPABILITIES"));
-        assert_eq!(contract.tools[0].name, "open");
-        assert!(contract.tools[0].description.contains("open summary"));
-        assert!(!contract.tools[0].description.contains("Signature: `open("));
+        assert_eq!(contract.tools[0].name, "read_file");
+        assert!(contract.tools[0].description.contains("read_file summary"));
+        assert!(
+            !contract.tools[0]
+                .description
+                .contains("Signature: `read_file(")
+        );
     }
 
     #[test]

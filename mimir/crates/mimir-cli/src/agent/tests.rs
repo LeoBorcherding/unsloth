@@ -288,7 +288,7 @@ fn plan_mode_trace_available_tools_include_shell_tools() {
 
     let available_tools = model_visible_tool_names(cersei_agent::SessionMode::Plan, &toolset.tools);
 
-    assert!(available_tools.contains(&cersei_tools::tool_names::OPEN.to_string()));
+    assert!(available_tools.contains(&cersei_tools::tool_names::READ_FILE.to_string()));
     assert!(available_tools.contains(&cersei_tools::tool_names::SUBMIT_PLAN.to_string()));
     assert!(available_tools.contains(&cersei_tools::tool_names::BASH.to_string()));
     assert_eq!(

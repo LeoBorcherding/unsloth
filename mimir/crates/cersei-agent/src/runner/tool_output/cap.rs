@@ -1,6 +1,4 @@
-use cersei_tools::{
-    FILE_SCROLL_WINDOW_LINES, ToolOutputProfile, ToolResult, ToolRetryPolicy, tool_names,
-};
+use cersei_tools::{ToolOutputProfile, ToolResult, ToolRetryPolicy};
 
 use crate::{Agent, events::ToolResultCompactionStage};
 
@@ -42,7 +40,7 @@ fn cap_profiled_text(
     let total_lines = lines.len();
     let full_file_read = is_full_file_read(profile);
 
-    if total_lines > pre_context_line_cap(tool_name, profile, full_file_read) {
+    if total_lines > pre_context_line_cap(full_file_read) {
         match structured_cap_choice(tool_name, profile, content, full_file_read) {
             StructuredCapChoice::Compact(compacted) => {
                 return pre_context_compacted(
@@ -97,39 +95,16 @@ fn cap_profiled_text(
     CompactedToolText::unchanged(content)
 }
 
-fn pre_context_line_cap(
-    tool_name: &str,
-    profile: &ToolOutputProfile,
-    full_file_read: bool,
-) -> usize {
+fn pre_context_line_cap(full_file_read: bool) -> usize {
     if full_file_read {
         FULL_FILE_PRE_CONTEXT_CAP_LINES
-    } else if is_scroll_file_read(tool_name, profile) {
-        FILE_SCROLL_WINDOW_LINES
     } else {
         MAX_HEAD_LINES + MAX_TAIL_LINES + 5
     }
 }
 
-fn is_scroll_file_read(tool_name: &str, profile: &ToolOutputProfile) -> bool {
-    matches!(tool_name, tool_names::SCROLL_DOWN | tool_names::SCROLL_UP)
-        && matches!(
-            profile,
-            ToolOutputProfile::FileRead {
-                requested_limit: Some(limit),
-                ..
-            } if *limit <= u64::try_from(FILE_SCROLL_WINDOW_LINES).unwrap_or(u64::MAX)
-        )
-}
-
 fn is_full_file_read(profile: &ToolOutputProfile) -> bool {
-    matches!(
-        profile,
-        ToolOutputProfile::FileRead {
-            requested_limit: Some(0),
-            ..
-        }
-    )
+    matches!(profile, ToolOutputProfile::FileRead(profile) if profile.is_full_file_read())
 }
 
 enum StructuredCapChoice {
@@ -231,7 +206,7 @@ mod tests {
     use super::*;
     use async_trait::async_trait;
     use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
-    use cersei_tools::ToolOutputProfile;
+    use cersei_tools::{FileReadEntry, FileReadProfile, ToolOutputProfile};
 
     struct NoopProvider;
 
@@ -269,29 +244,41 @@ mod tests {
     }
 
     fn full_file_read_profile(line_count: u64) -> ToolOutputProfile {
-        ToolOutputProfile::FileRead {
-            path: "src/lib.rs".to_string(),
-            anchors: None,
-            start_line: Some(1),
-            end_line: Some(line_count),
-            total_lines: Some(line_count),
-            lines_returned: Some(line_count),
-            requested_offset: Some(0),
-            requested_limit: Some(0),
-        }
+        file_read_profile(1, line_count, line_count, None, None)
     }
 
-    fn scroll_file_read_profile(start_line: u64, line_count: u64) -> ToolOutputProfile {
-        ToolOutputProfile::FileRead {
-            path: "src/lib.rs".to_string(),
-            anchors: None,
-            start_line: Some(start_line),
-            end_line: Some(start_line + line_count - 1),
-            total_lines: Some(1_000),
-            lines_returned: Some(line_count),
-            requested_offset: Some(start_line - 1),
-            requested_limit: Some(line_count),
-        }
+    fn ranged_file_read_profile(start_line: u64, line_count: u64) -> ToolOutputProfile {
+        let end_line = start_line + line_count - 1;
+        file_read_profile(
+            start_line,
+            end_line,
+            1_000,
+            Some(start_line),
+            Some(end_line),
+        )
+    }
+
+    fn file_read_profile(
+        start_line: u64,
+        end_line: u64,
+        total_lines: u64,
+        requested_start_line: Option<u64>,
+        requested_end_line: Option<u64>,
+    ) -> ToolOutputProfile {
+        ToolOutputProfile::FileRead(FileReadProfile {
+            files: vec![FileReadEntry {
+                path: "src/lib.rs".to_string(),
+                include_anchors: false,
+                start_line: Some(start_line),
+                end_line: Some(end_line),
+                total_lines,
+                lines_returned: end_line - start_line + 1,
+                requested_start_line,
+                requested_end_line,
+                content_fingerprint: "file-fingerprint".to_string(),
+            }],
+            content_fingerprint: "result-fingerprint".to_string(),
+        })
     }
 
     #[test]
@@ -306,24 +293,14 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n");
-        let result = cersei_tools::ToolResult::success(content).with_output_profile(
-            ToolOutputProfile::FileRead {
-                path: "src/lib.rs".to_string(),
-                anchors: None,
-                start_line: Some(1),
-                end_line: Some(440),
-                total_lines: Some(440),
-                lines_returned: Some(440),
-                requested_offset: Some(0),
-                requested_limit: Some(440),
-            },
-        );
+        let result = cersei_tools::ToolResult::success(content)
+            .with_output_profile(ranged_file_read_profile(1, 440));
 
         let capped = cap_tool_result(
             &agent,
             "tool-1",
-            cersei_tools::tool_names::OPEN,
-            &serde_json::json!({ "file_path": "src/lib.rs" }),
+            cersei_tools::tool_names::READ_FILE,
+            &serde_json::json!({ "paths": ["src/lib.rs"] }),
             &result,
         );
 
@@ -346,24 +323,14 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n");
-        let result = cersei_tools::ToolResult::success(content).with_output_profile(
-            ToolOutputProfile::FileRead {
-                path: "src/lib.rs".to_string(),
-                anchors: None,
-                start_line: Some(1),
-                end_line: Some(1_040),
-                total_lines: Some(1_040),
-                lines_returned: Some(1_040),
-                requested_offset: Some(0),
-                requested_limit: Some(1_040),
-            },
-        );
+        let result = cersei_tools::ToolResult::success(content)
+            .with_output_profile(ranged_file_read_profile(1, 1_040));
 
         let capped = cap_tool_result(
             &agent,
             "tool-1",
-            cersei_tools::tool_names::OPEN,
-            &serde_json::json!({ "file_path": "src/lib.rs" }),
+            cersei_tools::tool_names::READ_FILE,
+            &serde_json::json!({ "paths": ["src/lib.rs"] }),
             &result,
         );
 
@@ -388,23 +355,27 @@ mod tests {
 6  pub use provider::EmbeddingProvider;
 ";
         let result = cersei_tools::ToolResult::success(content).with_output_profile(
-            ToolOutputProfile::FileRead {
-                path: "crates/cersei-embeddings/src/lib.rs".to_string(),
-                anchors: None,
-                start_line: Some(1),
-                end_line: Some(8),
-                total_lines: Some(8),
-                lines_returned: Some(8),
-                requested_offset: Some(0),
-                requested_limit: Some(100),
-            },
+            ToolOutputProfile::FileRead(FileReadProfile {
+                files: vec![FileReadEntry {
+                    path: "crates/cersei-embeddings/src/lib.rs".to_string(),
+                    include_anchors: false,
+                    start_line: Some(1),
+                    end_line: Some(8),
+                    total_lines: 8,
+                    lines_returned: 8,
+                    requested_start_line: Some(1),
+                    requested_end_line: Some(100),
+                    content_fingerprint: "file-fingerprint".to_string(),
+                }],
+                content_fingerprint: "result-fingerprint".to_string(),
+            }),
         );
 
         let capped = cap_tool_result(
             &agent,
             "tool-1",
-            cersei_tools::tool_names::OPEN,
-            &serde_json::json!({ "file_path": "crates/cersei-embeddings/src/lib.rs" }),
+            cersei_tools::tool_names::READ_FILE,
+            &serde_json::json!({ "paths": ["crates/cersei-embeddings/src/lib.rs"] }),
             &result,
         );
 
@@ -479,14 +450,14 @@ mod tests {
     }
 
     #[test]
-    fn scroll_read_at_window_size_is_not_pre_context_compacted() {
-        let scroll_window_lines = u64::try_from(FILE_SCROLL_WINDOW_LINES).unwrap_or(u64::MAX);
-        let content = numbered_lines(scroll_window_lines);
-        let profile = scroll_file_read_profile(91, scroll_window_lines);
+    fn ranged_read_at_normal_line_cap_is_not_pre_context_compacted() {
+        let line_count = u64::try_from(MAX_HEAD_LINES + MAX_TAIL_LINES + 5).unwrap_or(u64::MAX);
+        let content = numbered_lines(line_count);
+        let profile = ranged_file_read_profile(91, line_count);
 
         let capped = cap_profiled_text(
             "tool-1",
-            cersei_tools::tool_names::SCROLL_DOWN,
+            cersei_tools::tool_names::READ_FILE,
             &profile,
             &content,
         );
@@ -501,7 +472,7 @@ mod tests {
 
         let capped = cap_profiled_text(
             "tool-1",
-            cersei_tools::tool_names::OPEN,
+            cersei_tools::tool_names::READ_FILE,
             &ToolOutputProfile::Generic,
             &content,
         );
@@ -522,13 +493,13 @@ mod tests {
     }
 
     #[test]
-    fn open_entire_file_at_500_lines_is_not_pre_context_compacted() {
+    fn full_read_file_at_500_lines_is_not_pre_context_compacted() {
         let content = numbered_lines(500);
         let profile = full_file_read_profile(500);
 
         let capped = cap_profiled_text(
             "tool-1",
-            cersei_tools::tool_names::OPEN_ENTIRE_FILE,
+            cersei_tools::tool_names::READ_FILE,
             &profile,
             &content,
         );
@@ -538,13 +509,13 @@ mod tests {
     }
 
     #[test]
-    fn open_entire_file_above_500_lines_uses_structured_profile() {
+    fn full_read_file_above_500_lines_uses_structured_profile() {
         let content = numbered_lines(501);
         let profile = full_file_read_profile(501);
 
         let capped = cap_profiled_text(
             "tool-1",
-            cersei_tools::tool_names::OPEN_ENTIRE_FILE,
+            cersei_tools::tool_names::READ_FILE,
             &profile,
             &content,
         );

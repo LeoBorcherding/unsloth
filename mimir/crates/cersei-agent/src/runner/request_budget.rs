@@ -54,10 +54,6 @@ pub(super) async fn apply_request_tool_result_budget(
         analysis,
         request_bundle.request.max_tokens,
     );
-    if budget_chars >= agent.runtime.tool_result_budget {
-        return false;
-    }
-
     let compactions = tool_output::budget::apply_request_tool_result_budget(
         &mut request_bundle.request.messages,
         budget_chars,

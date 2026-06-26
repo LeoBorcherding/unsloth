@@ -7,7 +7,7 @@ use super::metadata::{file_read_view, format_count};
 
 pub(super) fn model_visibility_notes(tool: &ToolCall, kind: ToolDisplayKind) -> Vec<String> {
     let mut notes = Vec::new();
-    if kind == ToolDisplayKind::FileOpen && tool.status != ToolStatus::Error {
+    if kind == ToolDisplayKind::FileRead && tool.status != ToolStatus::Error {
         notes.extend(file_read_visibility_notes(tool));
     }
     notes.extend(tool.model_compactions.iter().map(compaction_note));
@@ -18,36 +18,29 @@ fn file_read_visibility_notes(tool: &ToolCall) -> Vec<String> {
     let Some(view) = file_read_view(tool) else {
         return Vec::new();
     };
-    let Some(start) = view.start_line else {
-        return Vec::new();
-    };
-    let Some(end) = view.end_line else {
-        return Vec::new();
-    };
-
-    let mut notes = vec![match view.total_lines {
-        Some(total) => format!(
-            "file view: lines {}-{} of {}",
+    let mut notes = Vec::new();
+    for file in view.files {
+        let (Some(start), Some(end)) = (file.start_line, file.end_line) else {
+            continue;
+        };
+        let prefix = if view.is_multi_file() {
+            format!("file view: {} lines", file.path)
+        } else {
+            "file view: lines".to_string()
+        };
+        notes.push(format!(
+            "{prefix} {}-{} of {}",
             format_count(start),
             format_count(end),
-            format_count(total)
-        ),
-        None => format!(
-            "file view: lines {}-{}",
-            format_count(start),
-            format_count(end)
-        ),
-    }];
-
-    if view.requested_limit != Some(0)
-        && let Some(total) = view.total_lines
-        && end < total
-    {
-        let next_line = end.saturating_add(1);
-        notes.push(format!(
-            "more below: call open with line_number={} or scroll_down",
-            format_count(next_line)
+            format_count(file.total_lines)
         ));
+        if end < file.total_lines {
+            let next_line = end.saturating_add(1);
+            notes.push(format!(
+                "more below: call read_file with paths=[\"{}\"], start_line={}",
+                file.path, next_line
+            ));
+        }
     }
     notes
 }

@@ -241,12 +241,13 @@ mod tests {
             "tool-1",
             "edit_file",
             cersei_types::ToolResultContent::Text(
-                "open src/lib.rs with include_anchors=true before using edit_file.".to_string(),
+                "read_file src/lib.rs with include_anchors=true before using edit_file."
+                    .to_string(),
             ),
             true,
             serde_json::json!({
                 cersei_types::TOOL_RESULT_MODEL_GUIDANCE_KEY:
-                    "Call open on `src/lib.rs` with include_anchors=true before retrying edit_file.",
+                    "Call read_file on `src/lib.rs` with include_anchors=true before retrying edit_file.",
             }),
         ));
 
@@ -254,15 +255,15 @@ mod tests {
 
         assert_eq!(
             body["messages"][0]["content"],
-            "open src/lib.rs with include_anchors=true before using edit_file.\n\nCall open on `src/lib.rs` with include_anchors=true before retrying edit_file."
+            "read_file src/lib.rs with include_anchors=true before using edit_file.\n\nCall read_file on `src/lib.rs` with include_anchors=true before retrying edit_file."
         );
         assert_eq!(
             request.messages[0].display_text(),
-            "open src/lib.rs with include_anchors=true before using edit_file."
+            "read_file src/lib.rs with include_anchors=true before using edit_file."
         );
         assert_eq!(
             request.messages[0].model_text(),
-            "open src/lib.rs with include_anchors=true before using edit_file.\n\nCall open on `src/lib.rs` with include_anchors=true before retrying edit_file."
+            "read_file src/lib.rs with include_anchors=true before using edit_file.\n\nCall read_file on `src/lib.rs` with include_anchors=true before retrying edit_file."
         );
     }
 

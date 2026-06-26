@@ -212,10 +212,10 @@ impl AutoDream {
             prune the memory directory at {}.\n\n\
             Follow these phases:\n\
             1. **Orient**: inspect the memory directory, read MEMORY.md, skim topic files\n\
-            2. **Gather**: use open for recent session logs and identify new facts\n\
+            2. **Gather**: use read_file for recent session logs and identify new facts\n\
             3. **Consolidate**: Merge new signal into existing files, convert relative dates to absolute\n\
             4. **Prune**: Keep MEMORY.md under 200 lines / 25KB, remove contradicted facts\n\n\
-            Use open and other read-only discovery tools for inspection.\n\
+            Use read_file and other read-only discovery tools for inspection.\n\
             Write changes to memory files using write_to_file, edit_file, or replace_symbol.",
             self.memory_dir.display()
         )

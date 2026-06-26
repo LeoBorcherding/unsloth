@@ -117,7 +117,7 @@ fn append_full_visibility_notes(
 }
 
 fn preview_omits_body(tool: &ToolCall, kind: cersei_tools::ToolDisplayKind) -> bool {
-    kind == cersei_tools::ToolDisplayKind::FileOpen
+    kind == cersei_tools::ToolDisplayKind::FileRead
         || kind == cersei_tools::ToolDisplayKind::Web
             && tool.name == cersei_tools::tool_names::WEB_FETCH
 }

@@ -1,6 +1,9 @@
 //! `synthetic_output` tool: return structured JSON data for headless coordinator sessions.
 
-use super::*;
+use async_trait::async_trait;
+use serde_json::Value;
+
+use crate::{PermissionLevel, Tool, ToolContext, ToolDisplayKind, ToolResult};
 
 pub struct SyntheticOutputTool;
 

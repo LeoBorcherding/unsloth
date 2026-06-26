@@ -47,7 +47,7 @@ impl CompactedToolText {
 }
 
 fn is_source_bearing_profile(profile: &ToolOutputProfile) -> bool {
-    matches!(profile, ToolOutputProfile::FileRead { .. })
+    matches!(profile, ToolOutputProfile::FileRead(_))
 }
 
 fn tool_output_profile(details: &serde_json::Value) -> ToolOutputProfile {

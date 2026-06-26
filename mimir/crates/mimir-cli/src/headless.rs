@@ -980,12 +980,12 @@ mod tests {
         let contract = cersei_agent::contract::AgentContract {
             system_prompt: "system prompt text".to_string(),
             tools: vec![cersei_types::ToolDefinition {
-                name: "open".to_string(),
-                description: "Open a file".to_string(),
+                name: "read_file".to_string(),
+                description: "Read a file".to_string(),
                 input_schema: serde_json::json!({
                     "type": "object",
                     "properties": {
-                        "file_path": { "type": "string" }
+                        "paths": { "type": "array", "items": { "type": "string" } }
                     },
                 }),
             }],
@@ -996,13 +996,13 @@ mod tests {
 
         assert_eq!(stats.system_prompt_bytes, "system prompt text".len());
         assert_eq!(stats.tool_count, 1);
-        assert_eq!(stats.tool_names, vec!["open"]);
-        assert_eq!(stats.per_tool[0].name, "open");
+        assert_eq!(stats.tool_names, vec!["read_file"]);
+        assert_eq!(stats.per_tool[0].name, "read_file");
         assert!(stats.per_tool[0].description_bytes > 0);
         assert!(stats.per_tool[0].schema_bytes > 0);
         assert!(stats.provider_tool_json_bytes > stats.per_tool[0].schema_bytes);
         let provider_json = provider_tools_json("openai", &contract.tools);
         assert_eq!(provider_json[0]["type"], "function");
-        assert_eq!(provider_json[0]["function"]["name"], "open");
+        assert_eq!(provider_json[0]["function"]["name"], "read_file");
     }
 }

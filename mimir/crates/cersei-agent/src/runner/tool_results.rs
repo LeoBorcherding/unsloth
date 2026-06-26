@@ -27,7 +27,6 @@ pub(super) async fn record_tool_results(
 ) {
     let mut result_blocks = Vec::new();
     for (tool_id, tool_name, tool_input, mut result, duration) in results {
-        record_read_before_edit_observation(state, &tool_name, &tool_input, &result);
         annotate_tool_error_counts(state, &tool_name, &tool_input, &mut result);
         let capped =
             tool_output::cap::cap_tool_result(agent, &tool_id, &tool_name, &tool_input, &result);
@@ -44,6 +43,7 @@ pub(super) async fn record_tool_results(
             .await;
         }
         let content = finalized.content;
+        record_read_before_edit_observation(state, &tool_name, &result, &content);
         let mut details = result.details();
         if let Some(artifact) = finalized.raw_output_artifact.as_ref() {
             artifact.write_to_details(&mut details);

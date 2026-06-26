@@ -118,7 +118,7 @@ impl Tool for ReplaceSymbolTool {
                 r#"{"replacements":[{"path":"src/lib.rs","symbol":"Config::load","type":"function","text":"pub fn load() -> Self {\n    Self::default()\n}"}]}"#,
                 r#"{"replacements":[{"path":"src/app.ts","symbol":"App.render","type":"method","text":"render() {\n  return null;\n}"}]}"#,
             ],
-            "If a symbol is missing or ambiguous, open the file or search_code for the exact containing symbol and retry with a suffix-qualified symbol plus type.",
+            "If a symbol is missing or ambiguous, read_file the file or search_code for the exact containing symbol and retry with a suffix-qualified symbol plus type.",
         )
     }
 

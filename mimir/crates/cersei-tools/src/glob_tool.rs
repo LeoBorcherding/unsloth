@@ -64,7 +64,7 @@ impl Tool for GlobTool {
         crate::explicit_contract(
             self,
             "Find files by glob pattern.",
-            "Use search_paths_by_glob when you need candidate paths by filename, extension, or directory pattern. Copy returned paths exactly into open or edit tools. Avoid broad `*` searches; scope by path, extension, or directory whenever possible.",
+            "Use search_paths_by_glob when you need candidate paths by filename, extension, or directory pattern. Copy returned paths exactly into read_file or edit tools. Avoid broad `*` searches; scope by path, extension, or directory whenever possible.",
             &[r#"{"pattern":"**/*.rs","path":"crates/mimir-cli/src","limit":100}"#],
             "If there are no matches, broaden the pattern or search from the workspace root. If there are too many matches, add a narrower path or more specific glob.",
         )

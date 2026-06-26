@@ -622,8 +622,8 @@ mod tests {
             extensions: Extensions::default(),
         };
 
-        let read_targets = crate::file_read::OpenTool
-            .permission_targets(&serde_json::json!({ "file_path": "src/lib.rs" }), &ctx);
+        let read_targets = crate::file_read::ReadFileTool
+            .permission_targets(&serde_json::json!({ "paths": ["src/lib.rs"] }), &ctx);
         assert!(matches!(
             read_targets.as_slice(),
             [PermissionTarget::Path {

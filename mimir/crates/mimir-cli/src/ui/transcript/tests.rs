@@ -6,7 +6,9 @@ use cersei_agent::{
     ContextCompactionStatus, ContextCompactionStrategy, ContextTokenBreakdown,
     events::ContextCompactionOutcome,
 };
-use cersei_tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
+use cersei_tools::{
+    FileReadEntry, FileReadProfile, ToolDisplayKind, ToolOutputProfile, ToolPresentation,
+};
 
 use crate::{
     app::App,
@@ -654,6 +656,74 @@ async fn latest_assistant_transcript_expands_tool_output_inline() {
             .any(|line| line.contains("Transcript for the latest response"))
     );
     assert!(expanded.iter().any(|line| line.contains("line-59")));
+}
+
+#[tokio::test]
+async fn ctrl_t_transcript_expands_read_file_model_output_and_visibility_notes() {
+    let mut app = App::new();
+    let mut cache = TranscriptRenderCache::default();
+    let output = "--- /abs/src/lib.rs ---\n[File Hash: abc123]\n[Lines: 10-12 of 30]\nfn main() {}";
+    let presentation = ToolPresentation::new(ToolDisplayKind::FileRead);
+    let profile = ToolOutputProfile::FileRead(FileReadProfile {
+        files: vec![FileReadEntry {
+            path: "/abs/src/lib.rs".to_string(),
+            include_anchors: false,
+            start_line: Some(10),
+            end_line: Some(12),
+            total_lines: 30,
+            lines_returned: 3,
+            requested_start_line: Some(10),
+            requested_end_line: Some(12),
+            content_fingerprint: "abc123".to_string(),
+        }],
+        content_fingerprint: "abc123".to_string(),
+    });
+
+    app.state.push_user("read it");
+    app.state.start_tool(started(
+        "tool-read",
+        "read_file",
+        &serde_json::json!({ "paths": ["/abs/src/lib.rs"], "start_line": 10, "end_line": 12 }),
+        presentation.clone(),
+    ));
+    app.state.finish_tool(&ToolFinishedUpdate::from_event(
+        "tool-read",
+        "read_file",
+        output,
+        false,
+        profile,
+        presentation,
+        None,
+    ));
+    app.state.commit_assistant();
+
+    let normal = transcript_lines(&app, 100, &mut cache)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    assert!(normal.iter().any(|line| line.contains("Read file")));
+    assert!(!normal.iter().any(|line| line.contains("fn main() {}")));
+
+    app.state.open_latest_assistant_transcript();
+    let expanded = transcript_lines(&app, 100, &mut cache)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert!(
+        expanded
+            .iter()
+            .any(|line| line.contains("Transcript for the latest response"))
+    );
+    assert!(expanded.iter().any(|line| line.contains("fn main() {}")));
+    assert!(
+        expanded
+            .iter()
+            .any(|line| line.contains("file view: lines 10-12 of 30"))
+    );
+    assert!(expanded.iter().any(|line| {
+        line.contains("more below: call read_file with paths=[\"/abs/src/lib.rs\"], start_line=13")
+    }));
 }
 
 #[tokio::test]

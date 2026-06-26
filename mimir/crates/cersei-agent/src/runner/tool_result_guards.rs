@@ -1,27 +1,29 @@
-use std::path::Path;
+use std::{collections::HashSet, fmt::Write as _, path::Path};
 
 use cersei_tools::{
     ToolContext, ToolDisplayKind, ToolDisplayLabels, ToolOutputProfile, ToolPresentation,
     ToolResult, ToolRetryPolicy,
 };
+use sha2::{Digest, Sha256};
 
 use super::tool_state::ToolExecutionState;
 
 const MAX_TOOL_ERRORS_PER_TOOL: u32 = 3;
 
 pub(super) fn read_before_edit_preflight(
-    _files_read: &std::collections::HashSet<String>,
+    files_read: &HashSet<String>,
     tool_ctx: &ToolContext,
     tool_name: &str,
     tool_input: &serde_json::Value,
 ) -> Option<ToolResult> {
     if tool_name.eq_ignore_ascii_case(cersei_tools::tool_names::EDIT_FILE) {
-        return anchored_read_before_edit_preflight(tool_ctx, tool_input);
+        return anchored_read_before_edit_preflight(files_read, tool_ctx, tool_input);
     }
     None
 }
 
 fn anchored_read_before_edit_preflight(
+    files_read: &HashSet<String>,
     tool_ctx: &ToolContext,
     tool_input: &serde_json::Value,
 ) -> Option<ToolResult> {
@@ -36,6 +38,26 @@ fn anchored_read_before_edit_preflight(
         if !resolved_path.exists() {
             continue;
         }
+        let resolved_key = tool_path_key(
+            resolved_path.to_string_lossy().as_ref(),
+            &tool_ctx.working_dir,
+        );
+        if !files_read.contains(&resolved_key) {
+            return Some(
+                ToolResult::error(format!(
+                    "read_file {path} with include_anchors=true before using edit_file."
+                ))
+                .with_retry_policy(ToolRetryPolicy::ContractRejected)
+                .with_model_guidance(format!(
+                    "Call read_file on `{path}` with include_anchors=true before retrying edit_file. Do not retry the same edit_file call unchanged; once anchors are current and visible, batch only independent non-overlapping edits you are confident about."
+                ))
+                .with_presentation(
+                    ToolPresentation::new(ToolDisplayKind::FileChange)
+                        .with_labels(ToolDisplayLabels::new().error("edit_file needs anchored read first"))
+                        .with_summary(path),
+                ),
+            );
+        }
         if tool_ctx
             .tool_runtime
             .has_line_anchor_state(&tool_ctx.session_id, &resolved_path)
@@ -44,11 +66,11 @@ fn anchored_read_before_edit_preflight(
         }
         return Some(
             ToolResult::error(format!(
-                "open {path} with include_anchors=true before using edit_file."
+                "read_file {path} with include_anchors=true before using edit_file."
             ))
             .with_retry_policy(ToolRetryPolicy::ContractRejected)
             .with_model_guidance(format!(
-                "Call open on `{path}` with include_anchors=true before retrying edit_file. Do not retry the same edit_file call unchanged; once anchors are current, batch only independent non-overlapping edits you are confident about."
+                "Call read_file on `{path}` with include_anchors=true before retrying edit_file. Do not retry the same edit_file call unchanged; once anchors are current, batch only independent non-overlapping edits you are confident about."
             ))
             .with_presentation(
                 ToolPresentation::new(ToolDisplayKind::FileChange)
@@ -63,25 +85,26 @@ fn anchored_read_before_edit_preflight(
 pub(super) fn record_read_before_edit_observation(
     state: &mut ToolExecutionState,
     tool_name: &str,
-    tool_input: &serde_json::Value,
     result: &ToolResult,
+    visible_content: &str,
 ) {
     if result.is_error {
         return;
     }
 
-    if is_file_open_tool(tool_name)
-        && tool_input
-            .get("include_anchors")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false)
-        && let ToolOutputProfile::FileRead {
-            path,
-            anchors: Some(true),
-            ..
-        } = &result.output_profile
-    {
-        let resolved = cersei_tools::permissions::resolve_path(path, &state.tool_ctx.working_dir);
+    if !tool_name.eq_ignore_ascii_case(cersei_tools::tool_names::READ_FILE) {
+        return;
+    }
+    let ToolOutputProfile::FileRead(profile) = &result.output_profile else {
+        return;
+    };
+    if !model_visible_read_matches_profile(profile, visible_content) {
+        return;
+    }
+
+    for file in profile.files.iter().filter(|file| file.include_anchors) {
+        let resolved =
+            cersei_tools::permissions::resolve_path(&file.path, &state.tool_ctx.working_dir);
         let resolved_key = resolved.to_string_lossy();
         state.files_read.insert(tool_path_key(
             resolved_key.as_ref(),
@@ -90,9 +113,16 @@ pub(super) fn record_read_before_edit_observation(
     }
 }
 
-fn is_file_open_tool(tool_name: &str) -> bool {
-    tool_name.eq_ignore_ascii_case(cersei_tools::tool_names::OPEN)
-        || tool_name.eq_ignore_ascii_case(cersei_tools::tool_names::OPEN_ENTIRE_FILE)
+pub(super) fn model_visible_read_matches_profile(
+    profile: &cersei_tools::FileReadProfile,
+    visible_content: &str,
+) -> bool {
+    profile.includes_anchors()
+        && profile.content_fingerprint == sha256_hex(visible_content.as_bytes())
+}
+
+fn is_file_read_tool(tool_name: &str) -> bool {
+    tool_name.eq_ignore_ascii_case(cersei_tools::tool_names::READ_FILE)
 }
 
 pub(super) fn annotate_tool_error_counts(
@@ -112,9 +142,9 @@ pub(super) fn annotate_tool_error_counts(
             let count = state.tool_error_counts.entry(key).or_insert(0);
             *count = count.saturating_add(1);
             let remaining = MAX_TOOL_ERRORS_PER_TOOL.saturating_sub(*count);
-            let guidance = if is_file_open_tool(tool_name) && *count >= 2 {
+            let guidance = if is_file_read_tool(tool_name) && *count >= 2 {
                 format!(
-                    "Tool '{tool_name}' failed {count} time(s) with the same file_path. {remaining} attempts remaining. Do not retry this exact file_path again; correct the path before calling '{tool_name}' again."
+                    "Tool '{tool_name}' failed {count} time(s) with the same paths/range. {remaining} attempts remaining. Do not retry this exact paths/range again; correct the path set or line range before calling '{tool_name}' again."
                 )
             } else {
                 format!(
@@ -187,11 +217,11 @@ fn edit_file_recovery_guidance(
     }
 
     if edit_file_anchor_state_is_missing(tool_input, result, tool_ctx) {
-        return "Repeated edit_file anchor failure. Reopen the affected file or exact range with open(..., include_anchors=true) before retrying edit_file so the model has the latest anchors."
+        return "Repeated edit_file anchor failure. Rerun read_file for the affected file or exact range with include_anchors=true before retrying edit_file so the model has the latest anchors."
             .to_string();
     }
 
-    "Repeated edit_file contract failure. Reopen the latest affected range with include_anchors=true, then retry with smaller non-overlapping edits or use write_to_file for a complete file rewrite."
+    "Repeated edit_file contract failure. Rerun read_file for the latest affected range with include_anchors=true, then retry with smaller non-overlapping edits or use write_to_file for a complete file rewrite."
         .to_string()
 }
 
@@ -311,4 +341,15 @@ pub(super) fn tool_path_key(path: &str, working_dir: &Path) -> String {
     let resolved = cersei_tools::permissions::resolve_path(path, working_dir);
     let canonical = resolved.canonicalize().unwrap_or(resolved);
     canonical.to_string_lossy().replace('\\', "/")
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    let digest = hasher.finalize();
+    let mut output = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        let _ = write!(output, "{byte:02x}");
+    }
+    output
 }

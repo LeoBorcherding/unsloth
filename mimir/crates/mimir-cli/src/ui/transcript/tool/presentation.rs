@@ -4,7 +4,7 @@ use cersei_tools::status_update::{StatusItem, StatusItemStatus};
 
 use crate::state::{ToolCall, ToolStatus};
 
-use super::metadata::{file_read_path, file_read_view, format_count, tool_path};
+use super::metadata::{FileReadView, file_read_path, file_read_view, format_count, tool_path};
 
 pub(super) struct ToolHeading {
     pub(super) title: String,
@@ -32,9 +32,9 @@ pub(super) fn tool_presentation(tool: &ToolCall, kind: ToolDisplayKind) -> ToolR
                 lead: None,
             }
         }
-        ToolDisplayKind::FileOpen => ToolRenderPresentation {
+        ToolDisplayKind::FileRead => ToolRenderPresentation {
             heading: ToolHeading {
-                title: lifecycle_title(tool, "Opened file"),
+                title: read_title(tool),
                 inline_summary: None,
             },
             lead: read_lead(tool),
@@ -195,14 +195,26 @@ fn lifecycle_label(tool: &ToolCall) -> Option<&str> {
     }
 }
 
+fn read_title(tool: &ToolCall) -> String {
+    if tool.status == ToolStatus::Done
+        && tool.presentation.result_state == ToolResultState::Normal
+        && file_read_view(tool).is_some_and(FileReadView::is_multi_file)
+    {
+        return "Read files".to_string();
+    }
+    lifecycle_title(tool, "Read file")
+}
+
 fn read_lead(tool: &ToolCall) -> Option<String> {
     let view = file_read_view(tool);
     let path = file_read_path(tool).map(ToOwned::to_owned)?;
     let mut lead = match read_line_range(tool) {
-        Some((start, end)) => match view.and_then(|view| view.total_lines) {
-            Some(total) => format!("{path} [{start} – {end} of {}]", format_count(total)),
-            None => format!("{path} [{start} – {end}]"),
-        },
+        Some((start, end)) => {
+            match view.and_then(|view| view.first_file().map(|file| file.total_lines)) {
+                Some(total) => format!("{path} [{start} – {end} of {}]", format_count(total)),
+                None => format!("{path} [{start} – {end}]"),
+            }
+        }
         None => path,
     };
     if !tool.model_compactions.is_empty() {
@@ -213,9 +225,10 @@ fn read_lead(tool: &ToolCall) -> Option<String> {
 
 fn read_line_range(tool: &ToolCall) -> Option<(usize, usize)> {
     let view = file_read_view(tool)?;
+    let file = view.first_file()?;
     Some((
-        usize::try_from(view.start_line?).ok()?,
-        usize::try_from(view.end_line?).ok()?,
+        usize::try_from(file.start_line?).ok()?,
+        usize::try_from(file.end_line?).ok()?,
     ))
 }
 

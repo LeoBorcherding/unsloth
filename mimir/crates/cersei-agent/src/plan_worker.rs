@@ -71,7 +71,7 @@ impl PlanWorker {
                 "properties": {}
             });
             contract.examples = vec!["{}".to_string()];
-            contract.recovery = "If finalization fails, reopen the saved plan file, make sure it has proposal sections and a Delivery Plan section with two to seven numbered stages, then call submit_plan again with no arguments.".to_string();
+            contract.recovery = "If finalization fails, read the saved plan file, make sure it has proposal sections and a Delivery Plan section with two to seven numbered stages, then call submit_plan again with no arguments.".to_string();
         }
         contract
     }
@@ -340,7 +340,7 @@ const BASE_PLAN_PROMPT: &str = r"## Objective
 ## Proposal requirements
 - proposal is a list of tabs; each tab has a short name and Markdown content.
 - Prefer compact tabs such as Requirements, Technical Design, and Testing when applicable.
-- If investigation shows requested functionality already exists, say so explicitly and make delivery_plan cover only the real remaining delta such as gaps, tests, docs, hardening, or no-op validation. Do not propose adding files, constants, functions, routes, or dependencies that opened source already proved exist.
+- If investigation shows requested functionality already exists, say so explicitly and make delivery_plan cover only the real remaining delta such as gaps, tests, docs, hardening, or no-op validation. Do not propose adding files, constants, functions, routes, or dependencies that read source already proved exist.
 - Requirements should cover goals, scope, user stories, functional requirements, and non-functional requirements when relevant.
 - Technical Design should cover current implementation, key decisions, proposed changes, data models/contracts, affected components, file structure, architecture diagrams when useful, and risks when relevant.
 - Testing should include only validation scenarios an AI agent can check.

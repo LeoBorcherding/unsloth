@@ -298,7 +298,7 @@ mod tests {
         let (id, name) = tool_call_with_provider_id(3, Some(String::new()));
         assert!(id.starts_with("generated-tool-"));
         assert!(id.ends_with("-3"));
-        assert_eq!(name, "open");
+        assert_eq!(name, "read_file");
 
         let (next_id, _) = tool_call_with_provider_id(3, None);
         assert_ne!(id, next_id);
@@ -349,7 +349,7 @@ mod tests {
             index,
             block_type: "tool_use".into(),
             id,
-            name: Some("open".into()),
+            name: Some("read_file".into()),
             provider_data: serde_json::Value::Null,
         });
         accumulator.process_event(StreamEvent::InputJsonDelta {

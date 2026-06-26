@@ -8,7 +8,7 @@ use super::{
     tool_invocation::{ToolBatchMetadata, run_tools_parallel},
     tool_plan_events::plan_event_after_tool_end,
     tool_policy::ToolInvocationOrigin,
-    tool_result_guards::{annotate_tool_error_counts, read_before_edit_preflight},
+    tool_result_guards::{annotate_tool_error_counts, read_before_edit_preflight, tool_path_key},
     tool_state::ToolExecutionState,
 };
 
@@ -226,24 +226,24 @@ mod tests {
         let mut first_path = ToolResult::error("File not found: src/missing.rs");
         annotate_tool_error_counts(
             &mut state,
-            cersei_tools::tool_names::OPEN,
-            &json!({ "file_path": "src/missing.rs" }),
+            cersei_tools::tool_names::READ_FILE,
+            &json!({ "paths": ["src/missing.rs"] }),
             &mut first_path,
         );
 
         let mut second_path = ToolResult::error("File not found: src/other.rs");
         annotate_tool_error_counts(
             &mut state,
-            cersei_tools::tool_names::OPEN,
-            &json!({ "file_path": "src/other.rs" }),
+            cersei_tools::tool_names::READ_FILE,
+            &json!({ "paths": ["src/other.rs"] }),
             &mut second_path,
         );
 
         let mut repeated_first_path = ToolResult::error("File not found: src/missing.rs");
         annotate_tool_error_counts(
             &mut state,
-            cersei_tools::tool_names::OPEN,
-            &json!({ "file_path": "src/missing.rs" }),
+            cersei_tools::tool_names::READ_FILE,
+            &json!({ "paths": ["src/missing.rs"] }),
             &mut repeated_first_path,
         );
 
@@ -275,7 +275,7 @@ mod tests {
             repeated_first_path
                 .model_guidance
                 .as_deref()
-                .is_some_and(|guidance| guidance.contains("Do not retry this exact file_path"))
+                .is_some_and(|guidance| guidance.contains("Do not retry this exact paths/range"))
         );
     }
 
@@ -429,7 +429,7 @@ mod tests {
     }
 
     #[test]
-    fn edit_file_guard_requires_anchored_runtime_state() {
+    fn edit_file_guard_requires_visible_anchored_read_and_runtime_state() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         let src = temp.path().join("src");
         std::fs::create_dir(&src).expect("src dir should be created");
@@ -442,7 +442,7 @@ mod tests {
             .auto_compact(false)
             .build_sync()
             .expect("agent should build");
-        let state = tool_state(&agent);
+        let mut state = tool_state(&agent);
         let input = json!({
             "files": [{
                 "path": "src/lib.rs",
@@ -466,7 +466,7 @@ mod tests {
         assert!(missing.is_error);
         assert_eq!(
             missing.content,
-            "open src/lib.rs with include_anchors=true before using edit_file."
+            "read_file src/lib.rs with include_anchors=true before using edit_file."
         );
         assert!(matches!(
             missing.retry_policy,
@@ -491,6 +491,19 @@ mod tests {
             .tool_runtime
             .reconcile_line_anchors(&state.tool_ctx.session_id, &file, &split.lines)
             .expect("anchors should reconcile");
+        let runtime_only = read_before_edit_preflight(
+            &state.files_read,
+            &state.tool_ctx,
+            cersei_tools::tool_names::EDIT_FILE,
+            &input,
+        );
+
+        assert!(runtime_only.is_some());
+
+        state.files_read.insert(tool_path_key(
+            file.to_string_lossy().as_ref(),
+            &state.tool_ctx.working_dir,
+        ));
         let present = read_before_edit_preflight(
             &state.files_read,
             &state.tool_ctx,

@@ -296,7 +296,7 @@ mod tests {
             &tx,
             &serde_json::json!({
                 "functionCall": {
-                    "name": "open",
+                    "name": "read_file",
                     "args": {}
                 }
             }),
@@ -325,7 +325,7 @@ mod tests {
             &serde_json::json!({
                 "functionCall": {
                     "id": "fc-123",
-                    "name": "open",
+                    "name": "read_file",
                     "args": {}
                 }
             }),

@@ -331,7 +331,7 @@ fn run_summary_uses_observed_metrics_when_run_errors_before_complete() {
             is_error: false,
             details: Value::Null,
             output_profile: ToolOutputProfile::default(),
-            presentation: ToolPresentation::new(ToolDisplayKind::FileOpen),
+            presentation: ToolPresentation::new(ToolDisplayKind::FileRead),
             duration: Duration::from_millis(1),
         }),
         SessionEvent::Run(RunEvent::Error(

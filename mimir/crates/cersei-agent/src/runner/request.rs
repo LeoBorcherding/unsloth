@@ -359,10 +359,7 @@ fn investigation_progress_nudge(agent: &Agent, turn_mode: TurnMode) -> Option<Co
 
 fn is_investigation_tool(name: &str) -> bool {
     [
-        cersei_tools::tool_names::OPEN,
-        cersei_tools::tool_names::OPEN_ENTIRE_FILE,
-        cersei_tools::tool_names::SCROLL_DOWN,
-        cersei_tools::tool_names::SCROLL_UP,
+        cersei_tools::tool_names::READ_FILE,
         cersei_tools::tool_names::CODE_SEARCH,
         cersei_tools::tool_names::GREP,
         cersei_tools::tool_names::GLOB,
@@ -744,8 +741,8 @@ mod tests {
         for index in 0..5 {
             push_successful_tool_result(
                 &agent,
-                &format!("open-{index}"),
-                cersei_tools::tool_names::OPEN,
+                &format!("read-{index}"),
+                cersei_tools::tool_names::READ_FILE,
             );
         }
 
@@ -764,8 +761,8 @@ mod tests {
         for index in 0..5 {
             push_successful_tool_result(
                 &agent,
-                &format!("open-{index}"),
-                cersei_tools::tool_names::OPEN,
+                &format!("read-{index}"),
+                cersei_tools::tool_names::READ_FILE,
             );
         }
 
@@ -781,8 +778,8 @@ mod tests {
         for index in 0..4 {
             push_successful_tool_result(
                 &agent,
-                &format!("open-{index}"),
-                cersei_tools::tool_names::OPEN,
+                &format!("read-{index}"),
+                cersei_tools::tool_names::READ_FILE,
             );
         }
         push_successful_tool_result(&agent, "status-1", cersei_tools::tool_names::UPDATE_STATUS);

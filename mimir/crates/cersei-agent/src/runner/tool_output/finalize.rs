@@ -158,11 +158,8 @@ fn should_summarize(tool_name: &str, profile: &ToolOutputProfile) -> bool {
             | "edit_notebook"
             | "escalate_to_code"
             | "intermediate_answer"
-            | "open"
-            | "open_entire_file"
+            | "read_file"
             | "replace_symbol"
-            | "scroll_down"
-            | "scroll_up"
             | "search_code"
             | "search_contents_by_grep"
             | "search_exa"
@@ -373,6 +370,7 @@ mod tests {
 
     use async_trait::async_trait;
     use cersei_provider::{CompletionStream, Provider, ProviderCapabilities};
+    use cersei_tools::{FileReadEntry, FileReadProfile};
     use cersei_types::{CerseiError, StopReason, StreamEvent, Usage};
 
     use super::*;
@@ -599,21 +597,31 @@ mod tests {
         let agent = agent_with_artifact_dir(provider, temp.path());
         let content = "source line\n".repeat(3_000);
         let capped = CompactedToolText::unchanged(&content);
-        let result =
-            ToolResult::success(content.clone()).with_output_profile(ToolOutputProfile::FileRead {
-                path: "src/lib.rs".to_string(),
-                anchors: None,
-                start_line: Some(1),
-                end_line: Some(3_000),
-                total_lines: Some(3_000),
-                lines_returned: Some(3_000),
-                requested_offset: Some(0),
-                requested_limit: Some(0),
-            });
+        let result = ToolResult::success(content.clone()).with_output_profile(
+            ToolOutputProfile::FileRead(FileReadProfile {
+                files: vec![FileReadEntry {
+                    path: "src/lib.rs".to_string(),
+                    include_anchors: false,
+                    start_line: Some(1),
+                    end_line: Some(3_000),
+                    total_lines: 3_000,
+                    lines_returned: 3_000,
+                    requested_start_line: None,
+                    requested_end_line: None,
+                    content_fingerprint: "file-fingerprint".to_string(),
+                }],
+                content_fingerprint: "result-fingerprint".to_string(),
+            }),
+        );
 
-        let finalized =
-            finalize_model_visible_tool_result(&agent, "tool-1", tool_names::OPEN, &result, capped)
-                .await;
+        let finalized = finalize_model_visible_tool_result(
+            &agent,
+            "tool-1",
+            tool_names::READ_FILE,
+            &result,
+            capped,
+        )
+        .await;
 
         assert_eq!(finalized.content, content);
         assert!(finalized.raw_output_artifact.is_none());

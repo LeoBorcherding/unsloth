@@ -10,12 +10,10 @@
     clippy::must_use_candidate,
     clippy::needless_pass_by_value,
     clippy::non_std_lazy_statics,
-    clippy::redundant_closure_for_method_calls,
     clippy::return_self_not_must_use,
     clippy::single_match_else,
     clippy::uninlined_format_args,
     clippy::unnecessary_literal_bound,
-    clippy::wildcard_imports,
     reason = "cersei-tools has existing internal tool modules not yet pedantic-clean"
 )]
 
@@ -71,15 +69,6 @@ use std::sync::Arc;
 pub use tool_presentation::{
     ToolDisplayKind, ToolDisplayLabels, ToolPresentation, ToolPreviewPolicy, ToolResultState,
 };
-
-/// Number of lines returned by the default file viewport.
-pub const FILE_VIEWPORT_LINES: usize = 100;
-/// Number of lines moved by viewport scroll tools.
-pub const FILE_SCROLL_LINES: usize = 300;
-/// Number of already-visible lines repeated across scroll windows.
-pub const FILE_SCROLL_OVERLAP_LINES: usize = 10;
-/// Number of lines requested by viewport scroll tools.
-pub const FILE_SCROLL_WINDOW_LINES: usize = FILE_SCROLL_LINES + FILE_SCROLL_OVERLAP_LINES;
 
 // ─── Model-facing tool contracts ────────────────────────────────────────────
 
@@ -424,13 +413,13 @@ impl RetrievalAnchor {
             parts.push(label.to_string());
         }
         if let Some(read_path) = self.read_hint() {
-            parts.push(format!("open: {read_path}"));
+            parts.push(format!("read_file: {read_path}"));
         }
 
         (!parts.is_empty()).then(|| parts.join("; "))
     }
 
-    /// Returns the file-open hint for this anchor.
+    /// Returns the file-read hint for this anchor.
     #[must_use]
     pub fn read_hint(&self) -> Option<String> {
         let path = self.read_path.as_deref().filter(|path| !path.is_empty())?;
@@ -588,25 +577,57 @@ pub enum FileChangeLineKind {
 pub enum ToolOutputProfile {
     #[default]
     Generic,
-    FileRead {
-        path: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        anchors: Option<bool>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        start_line: Option<u64>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        end_line: Option<u64>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        total_lines: Option<u64>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        lines_returned: Option<u64>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        requested_offset: Option<u64>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        requested_limit: Option<u64>,
-    },
+    FileRead(FileReadProfile),
     FileChange(FileChangeProfile),
     Retrieval(RetrievalProfile),
+}
+
+/// Structured metadata for one `read_file` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileReadProfile {
+    pub files: Vec<FileReadEntry>,
+    pub content_fingerprint: String,
+}
+
+/// Structured metadata for one file in a `read_file` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileReadEntry {
+    pub path: String,
+    pub include_anchors: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_line: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_line: Option<u64>,
+    pub total_lines: u64,
+    pub lines_returned: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requested_start_line: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requested_end_line: Option<u64>,
+    pub content_fingerprint: String,
+}
+
+impl FileReadProfile {
+    /// Returns the first file entry in this read, if any.
+    #[must_use]
+    pub fn first_file(&self) -> Option<&FileReadEntry> {
+        self.files.first()
+    }
+
+    /// Returns true when all file entries were full-file reads.
+    #[must_use]
+    pub fn is_full_file_read(&self) -> bool {
+        !self.files.is_empty()
+            && self.files.iter().all(|file| {
+                file.requested_start_line.is_none() && file.requested_end_line.is_none()
+            })
+    }
+
+    /// Returns true when at least one file entry used line anchors.
+    #[must_use]
+    pub fn includes_anchors(&self) -> bool {
+        self.files.iter().any(|file| file.include_anchors)
+    }
 }
 
 impl ToolOutputProfile {
@@ -644,13 +665,7 @@ impl ToolOutputProfile {
     pub fn compact_replacement(&self, tool_name: &str, max_anchors: usize) -> Option<String> {
         match self {
             Self::Generic => None,
-            Self::FileRead {
-                path,
-                anchors,
-                start_line,
-                end_line,
-                ..
-            } => Some(compact_file_read(path, *anchors, *start_line, *end_line)),
+            Self::FileRead(profile) => Some(compact_file_read(profile)),
             Self::FileChange(profile) => Some(compact_file_change(profile)),
             Self::Retrieval(profile) => Some(compact_retrieval(tool_name, profile, max_anchors)),
         }
@@ -661,34 +676,42 @@ impl ToolOutputProfile {
     pub const fn diagnostic_kind(&self) -> &'static str {
         match self {
             Self::Generic => "generic",
-            Self::FileRead { .. } => "file_read",
+            Self::FileRead(_) => "file_read",
             Self::FileChange(_) => "file_change",
             Self::Retrieval(_) => "retrieval",
         }
     }
 }
 
-fn compact_file_read(
-    path: &str,
-    anchors: Option<bool>,
-    start_line: Option<u64>,
-    end_line: Option<u64>,
-) -> String {
-    let anchor = RetrievalAnchor {
-        label: None,
-        read_path: Some(path.to_string()),
-        start_line,
-        end_line,
-    }
-    .read_hint()
-    .unwrap_or_else(|| path.to_string());
-    if anchors == Some(true) {
+fn compact_file_read(profile: &FileReadProfile) -> String {
+    let anchors = profile.files.iter().any(|file| file.include_anchors);
+    let hints = profile
+        .files
+        .iter()
+        .map(|file| {
+            RetrievalAnchor {
+                label: None,
+                read_path: Some(file.path.clone()),
+                start_line: file.start_line,
+                end_line: file.end_line,
+            }
+            .read_hint()
+            .unwrap_or_else(|| file.path.clone())
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let anchor = if hints.is_empty() {
+        "unknown read_file result".to_string()
+    } else {
+        hints
+    };
+    if anchors {
         format!(
-            "Anchored file content was compacted before model context: {anchor}.\nRecovery: call open with this file path and the needed line_number and include_anchors=true before using edit_file."
+            "Anchored file content was compacted before model context: {anchor}.\nRecovery: call read_file with the needed path/range and include_anchors=true before using edit_file."
         )
     } else {
         format!(
-            "File content was compacted before model context: {anchor}.\nRecovery: call open with this file path and the needed line_number, then scroll if needed; do not claim these contents were inspected until specific lines are opened."
+            "File content was compacted before model context: {anchor}.\nRecovery: call read_file with the needed path/range; do not claim these contents were inspected until the specific range is visible."
         )
     }
 }
@@ -752,7 +775,7 @@ fn compact_retrieval(tool_name: &str, profile: &RetrievalProfile, max_anchors: u
 
     let retry = format!("rerun {tool_name} with a narrower query");
     lines.push(format!(
-        "Recovery: narrow the request with the shown path/scope, open the referenced path/range, or {retry}."
+        "Recovery: narrow the request with the shown path/scope, read_file the referenced path/range, or {retry}."
     ));
     lines.join("\n")
 }
@@ -949,10 +972,7 @@ pub struct ToolContext {
 
 /// Built-in tool names used in policy and delegation filters.
 pub mod tool_names {
-    pub const OPEN: &str = "open";
-    pub const OPEN_ENTIRE_FILE: &str = "open_entire_file";
-    pub const SCROLL_DOWN: &str = "scroll_down";
-    pub const SCROLL_UP: &str = "scroll_up";
+    pub const READ_FILE: &str = "read_file";
     pub const WRITE: &str = "write_to_file";
     pub const EDIT_FILE: &str = "edit_file";
     pub const REPLACE_SYMBOL: &str = "replace_symbol";
@@ -1018,18 +1038,6 @@ pub struct ShellState {
     pub env_vars: HashMap<String, String>,
 }
 
-/// Current file viewport for a session.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FileViewport {
-    pub path: String,
-    pub start_line: usize,
-    pub total_lines: usize,
-    #[serde(default)]
-    pub lines_returned: usize,
-    #[serde(default)]
-    pub include_anchors: bool,
-}
-
 /// Owned state shared by tools in one agent runtime.
 #[derive(Clone, Default)]
 pub struct ToolRuntimeState {
@@ -1042,7 +1050,6 @@ pub struct ToolRuntimeState {
     snapshots:
         Arc<dashmap::DashMap<String, Arc<parking_lot::Mutex<file_snapshot::SnapshotManager>>>>,
     ask_user_requests: Arc<dashmap::DashMap<String, Arc<AskUserPending>>>,
-    file_viewports: Arc<dashmap::DashMap<String, FileViewport>>,
     line_anchor_state: line_anchors::LineAnchorStore,
 }
 
@@ -1200,19 +1207,6 @@ impl ToolRuntimeState {
     /// Clears the saved plan file for a planning session.
     pub fn clear_plan_file(&self, session_id: &str) {
         self.planning.plan_files.remove(session_id);
-    }
-
-    /// Replaces the current file viewport for a session.
-    pub fn set_file_viewport(&self, session_id: &str, viewport: FileViewport) {
-        self.file_viewports.insert(session_id.to_string(), viewport);
-    }
-
-    /// Returns the current file viewport for a session.
-    #[must_use]
-    pub fn file_viewport(&self, session_id: &str) -> Option<FileViewport> {
-        self.file_viewports
-            .get(session_id)
-            .map(|viewport| viewport.clone())
     }
 
     /// Reconciles model-visible line anchors for a file in this session.
@@ -1424,17 +1418,13 @@ pub fn coding() -> Vec<Box<dyn Tool>> {
         .collect()
 }
 
-/// File system tools: `open`, `open_entire_file`, `scroll_down`, `scroll_up`,
-/// `write_to_file`, `edit_file`, `replace_symbol`,
-/// `search_paths_by_glob`, `search_contents_by_grep`, `search_code`,
-/// `edit_notebook`.
+/// File system tools: `read_file`, `write_to_file`, `edit_file`,
+/// `replace_symbol`, `search_paths_by_glob`, `search_contents_by_grep`,
+/// `search_code`, `edit_notebook`.
 #[must_use]
 pub fn filesystem() -> Vec<Box<dyn Tool>> {
     vec![
-        Box::new(file_read::OpenTool),
-        Box::new(file_read::OpenEntireFileTool),
-        Box::new(file_read::ScrollDownTool),
-        Box::new(file_read::ScrollUpTool),
+        Box::new(file_read::ReadFileTool),
         Box::new(file_write::FileWriteTool),
         Box::new(anchor_edit::EditFileTool),
         Box::new(replace_symbol::ReplaceSymbolTool),

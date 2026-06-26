@@ -172,6 +172,14 @@ fn extract_topic_hint(messages: &[Message]) -> Option<String> {
                 if let Some(path) = arguments.get("file_path").and_then(Value::as_str) {
                     return Some(path.to_string());
                 }
+                if let Some(path) = arguments
+                    .get("paths")
+                    .and_then(Value::as_array)
+                    .and_then(|paths| paths.first())
+                    .and_then(Value::as_str)
+                {
+                    return Some(path.to_string());
+                }
                 return Some(name.clone());
             }
         }
@@ -319,7 +327,7 @@ fn push_structured_summary_contract(prompt: &mut String) {
         - Use `- None observed.` for any section with no relevant facts.\n\
         - Preserve verbatim file paths, symbols, line ranges, and latest-known file/code state. \
         Displayed code reflects the latest known version after all observed changes; do not tell \
-        the next agent to reopen displayed file parts unless verification or new edits require it.\n\
+        the next agent to rerun read_file for displayed file parts unless verification or new edits require it.\n\
         - For commands, always enclose exact command text in backticks and summarize only the \
         observed result. For failed tests, list failing tests and the visible failure reason. For \
         installs or scripts, state success or failure plus useful version or error details.\n\
@@ -478,13 +486,12 @@ impl FileOperationLedger {
                 continue;
             };
             match profile {
-                ToolOutputProfile::FileRead {
-                    path,
-                    start_line,
-                    end_line,
-                    ..
-                } => {
-                    ledger.reads.insert(read_hint(&path, start_line, end_line));
+                ToolOutputProfile::FileRead(profile) => {
+                    for file in profile.files {
+                        ledger
+                            .reads
+                            .insert(read_hint(&file.path, file.start_line, file.end_line));
+                    }
                 }
                 ToolOutputProfile::FileChange(profile) => {
                     for file in profile.files {
@@ -1051,7 +1058,7 @@ mod tests {
     fn summary_serializer_caps_tool_results() {
         let messages = vec![Message::tool_result(
             "call-1",
-            "open",
+            "read_file",
             "x".repeat(TOOL_RESULT_SUMMARY_CHAR_LIMIT * 3),
             false,
         )];
@@ -1086,16 +1093,20 @@ mod tests {
     #[test]
     fn file_operation_ledger_uses_structured_tool_profiles() {
         let mut read_details = serde_json::Value::Null;
-        ToolOutputProfile::FileRead {
-            path: "crates/read.rs".to_string(),
-            anchors: None,
-            start_line: Some(10),
-            end_line: Some(20),
-            total_lines: None,
-            lines_returned: None,
-            requested_offset: None,
-            requested_limit: None,
-        }
+        ToolOutputProfile::FileRead(cersei_tools::FileReadProfile {
+            files: vec![cersei_tools::FileReadEntry {
+                path: "crates/read.rs".to_string(),
+                include_anchors: false,
+                start_line: Some(10),
+                end_line: Some(20),
+                total_lines: 100,
+                lines_returned: 11,
+                requested_start_line: Some(10),
+                requested_end_line: Some(20),
+                content_fingerprint: "file-fingerprint".to_string(),
+            }],
+            content_fingerprint: "result-fingerprint".to_string(),
+        })
         .write_to_details(&mut read_details);
         let mut change_details = serde_json::Value::Null;
         ToolOutputProfile::FileChange(cersei_tools::FileChangeProfile::single(
@@ -1112,7 +1123,7 @@ mod tests {
         let messages = vec![
             Message::tool_result_with_details(
                 "read",
-                "open",
+                "read_file",
                 cersei_types::ToolResultContent::Text("body".to_string()),
                 false,
                 read_details,
@@ -1271,6 +1282,28 @@ mod tests {
 
         let groups = group_messages_for_compact(&messages);
         assert_eq!(groups.len(), 2);
+    }
+
+    #[test]
+    fn group_messages_uses_read_file_paths_topic_hint() {
+        let messages = vec![
+            Message::assistant_blocks(vec![ContentBlock::ToolCall {
+                id: "read-1".to_string(),
+                name: "read_file".to_string(),
+                arguments: serde_json::json!({
+                    "paths": ["src/lib.rs", "src/main.rs"],
+                    "start_line": 10
+                }),
+                provider_data: serde_json::Value::Null,
+            }]),
+            Message::tool_result("read-1", "read_file", "source", false),
+            Message::assistant("done"),
+        ];
+
+        let groups = group_messages_for_compact(&messages);
+
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].topic_hint.as_deref(), Some("src/lib.rs"));
     }
 
     #[test]

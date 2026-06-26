@@ -377,7 +377,7 @@ mod tests {
     #[test]
     fn plan_contract_nudges_submit_on_model_stop_without_submit_plan() {
         let agent = plan_agent();
-        let tool_calls = vec![tool_call(cersei_tools::tool_names::OPEN, false)];
+        let tool_calls = vec![tool_call(cersei_tools::tool_names::READ_FILE, false)];
 
         let action = PlanModeContract::stop_action(&agent, &tool_calls);
         assert_eq!(action, Some(PlanModeStopAction::Continue));
@@ -390,7 +390,7 @@ mod tests {
     fn plan_contract_continues_after_tool_activity() {
         let agent = plan_agent();
         let tool_calls = (0..30)
-            .map(|_| tool_call(cersei_tools::tool_names::OPEN, false))
+            .map(|_| tool_call(cersei_tools::tool_names::READ_FILE, false))
             .collect::<Vec<_>>();
 
         let action = PlanModeContract::after_tool_use_action(&agent, &tool_calls);
