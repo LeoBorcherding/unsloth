@@ -109,7 +109,7 @@ async fn prompt_marker_has_left_padding() {
     render_prompt_area(&app, area, &mut buffer);
 
     assert_eq!(buffer[(0, 1)].symbol(), PROMPT_BORDER_SYMBOL);
-    assert_eq!(buffer[(0, 1)].fg, super::super::theme::MUTED_TEXT);
+    assert_eq!(buffer[(0, 1)].fg, super::super::theme::BORDER);
     assert_eq!(buffer[(0, 1)].bg, super::super::theme::PROMPT_BG);
     assert_eq!(buffer[(1, 1)].symbol(), " ");
     assert_eq!(buffer[(2, 1)].symbol(), ">");
@@ -117,7 +117,7 @@ async fn prompt_marker_has_left_padding() {
 }
 
 #[tokio::test]
-async fn bash_prompt_marker_uses_orange() {
+async fn bash_prompt_marker_uses_warning() {
     let mut app = App::new();
     app.state.set_input_mode(InputMode::Bash);
     let area = Rect::new(0, 0, 40, 3);
@@ -126,7 +126,7 @@ async fn bash_prompt_marker_uses_orange() {
     render_prompt_area(&app, area, &mut buffer);
 
     assert_eq!(buffer[(2, 1)].symbol(), "B");
-    assert_eq!(buffer[(2, 1)].fg, super::super::theme::ORANGE);
+    assert_eq!(buffer[(2, 1)].fg, super::super::theme::WARNING);
 }
 
 #[tokio::test]
@@ -148,7 +148,7 @@ async fn prompt_border_uses_mode_color() {
     render_prompt_area(&bash_app, area, &mut bash_buffer);
 
     assert_eq!(bash_buffer[(0, 1)].symbol(), PROMPT_BORDER_SYMBOL);
-    assert_eq!(bash_buffer[(0, 1)].fg, super::super::theme::ORANGE);
+    assert_eq!(bash_buffer[(0, 1)].fg, super::super::theme::WARNING);
     assert_eq!(bash_buffer[(0, 1)].bg, super::super::theme::PROMPT_BG);
 }
 

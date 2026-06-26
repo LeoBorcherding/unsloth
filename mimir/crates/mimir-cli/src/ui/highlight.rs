@@ -27,7 +27,7 @@ const MAX_CACHED_CODE_BYTES: usize = MAX_HIGHLIGHT_BYTES;
 // A short chat history can contain several code blocks; this bounds memory use.
 const HIGHLIGHT_CACHE_LIMIT: usize = 64;
 const CODE_BODY_INDENT: &str = "  ";
-const DEFAULT_THEME: EmbeddedThemeName = EmbeddedThemeName::Dracula;
+const DEFAULT_THEME: EmbeddedThemeName = EmbeddedThemeName::CatppuccinMacchiato;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 struct HighlightCacheKey {

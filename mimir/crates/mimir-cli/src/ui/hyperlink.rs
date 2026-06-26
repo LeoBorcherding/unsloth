@@ -106,7 +106,7 @@ fn styled_link_runs(buf: &Buffer, area: Rect, y: u16) -> Vec<LinkRun> {
 }
 
 fn is_markdown_link_cell(cell: &Cell) -> bool {
-    cell.fg == theme::CYAN && cell.modifier.contains(Modifier::UNDERLINED)
+    cell.fg == theme::LINK && cell.modifier.contains(Modifier::UNDERLINED)
 }
 
 fn row_text(buf: &Buffer, area: Rect, y: u16) -> (String, Vec<(usize, u16)>) {

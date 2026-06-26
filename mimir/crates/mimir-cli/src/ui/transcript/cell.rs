@@ -102,7 +102,7 @@ fn plan_ready_lines(preview: &PlanReadyPreview, width: u16) -> Vec<Line<'static>
             Span::styled(ASSISTANT_CONTINUATION_MARKER, theme::block_border_style()),
             Line::from(Span::styled(
                 "─".repeat(content_width),
-                theme::muted_style(),
+                theme::block_border_style(),
             )),
         ),
         prefixed_line(
@@ -207,9 +207,7 @@ fn style_reference_mentions(mut line: Line<'static>) -> Line<'static> {
             }
             spans.push(Span::styled(
                 text[range.clone()].to_string(),
-                Style::default()
-                    .fg(theme::DIM_CYAN)
-                    .add_modifier(Modifier::ITALIC),
+                theme::reference_mention_style(),
             ));
             cursor = range.end;
         }
@@ -276,7 +274,7 @@ fn assistant_message_lines(content: &str, width: u16, show_marker: bool) -> Vec<
 }
 
 fn assistant_event_marker_style() -> Style {
-    theme::body_style().add_modifier(Modifier::BOLD)
+    theme::assistant_marker_style()
 }
 
 fn system_message_lines(content: &str, width: u16) -> Vec<Line<'static>> {
@@ -535,13 +533,13 @@ mod tests {
     }
 
     #[test]
-    fn user_message_uses_green_marker_without_background() {
+    fn user_message_uses_success_marker_without_background() {
         let lines = user_message_lines("hello", 40);
 
         assert_eq!(lines.len(), 1);
         assert_eq!(line_text(&lines[0]), "> hello");
         assert_eq!(lines[0].style.bg, None);
-        assert_eq!(lines[0].spans[0].style.fg, Some(theme::GREEN));
+        assert_eq!(lines[0].spans[0].style.fg, Some(theme::SUCCESS));
         assert_eq!(lines[0].spans[0].style.bg, None);
     }
 
@@ -557,7 +555,7 @@ mod tests {
             .iter()
             .find(|span| span.content.as_ref() == "@docs/content/docs/api-types.mdx")
             .expect("reference mention span");
-        assert_eq!(mention.style.fg, Some(theme::DIM_CYAN));
+        assert_eq!(mention.style.fg, Some(theme::LINK));
         assert!(
             mention
                 .style

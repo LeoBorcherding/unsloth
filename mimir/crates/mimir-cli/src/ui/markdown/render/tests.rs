@@ -25,7 +25,7 @@ fn renders_heading_as_styled_line() {
     let lines = render_markdown("# Hello", 80);
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0].spans[0].content.as_ref(), "Hello");
-    assert_eq!(lines[0].spans[0].style.fg, Some(theme::PINK));
+    assert_eq!(lines[0].spans[0].style.fg, theme::heading_style(1).fg);
     assert!(
         lines[0].spans[0]
             .style
@@ -223,8 +223,8 @@ fn table_uses_header_and_border_styles() {
         .find(|span| span.content.contains("Col"))
         .expect("header cell should render");
 
-    assert_eq!(lines[0].spans[0].style.fg, Some(theme::BRIGHT_BLACK));
-    assert_eq!(header.style.fg, Some(theme::FOREGROUND));
+    assert_eq!(lines[0].spans[0].style.fg, theme::table_border_style().fg);
+    assert_eq!(header.style.fg, theme::table_header_style().fg);
     assert!(header.style.add_modifier.contains(Modifier::BOLD));
 }
 
@@ -237,7 +237,7 @@ fn inline_code_inside_table_keeps_inline_code_color() {
         .find(|span| span.content.contains("cargo test"))
         .expect("inline code span should render inside table");
 
-    assert_eq!(code.style.fg, Some(theme::ORANGE));
+    assert_eq!(code.style.fg, theme::inline_code_style().fg);
 }
 
 #[test]
@@ -485,7 +485,7 @@ fn renders_markdown_links_with_visible_target() {
         .iter()
         .find(|span| span.content.contains("the docs"))
         .expect("link label should render");
-    assert_eq!(link.style.fg, Some(theme::CYAN));
+    assert_eq!(link.style.fg, theme::link_style().fg);
     assert!(link.style.add_modifier.contains(Modifier::UNDERLINED));
 }
 
@@ -506,7 +506,7 @@ fn reuses_cached_markdown_lines() {
 }
 
 #[test]
-fn styles_inline_code_with_dracula_tokens() {
+fn styles_inline_code_with_theme_roles() {
     let lines = render_markdown("Use `cargo test`.", 80);
     let code = lines[0]
         .spans
@@ -514,7 +514,7 @@ fn styles_inline_code_with_dracula_tokens() {
         .find(|span| span.content.contains("cargo test"))
         .expect("inline code span should render");
 
-    assert_eq!(code.style.fg, Some(theme::ORANGE));
+    assert_eq!(code.style.fg, theme::inline_code_style().fg);
     assert_eq!(code.style.bg, None);
 }
 
@@ -526,20 +526,23 @@ fn styles_list_markers_and_blockquotes() {
         .iter()
         .find(|span| span.content.as_ref() == "• ")
         .expect("list marker should render");
-    assert_eq!(marker.style.fg, Some(theme::CYAN));
+    assert_eq!(marker.style.fg, theme::list_marker_style().fg);
 
     let quote = render_markdown("> note", 80);
     assert_eq!(quote[0].spans[0].content.as_ref(), "│ ");
-    assert_eq!(quote[0].spans[0].style.fg, Some(theme::COMMENT));
+    assert_eq!(quote[0].spans[0].style.fg, theme::blockquote_style().fg);
 }
 
 #[test]
-fn styles_code_block_borders_with_dracula_comment() {
+fn styles_code_block_borders_with_theme_role() {
     let lines = render_markdown("```rust\nfn main() {}\n```", 80);
 
-    assert_eq!(lines[0].spans[0].style.fg, Some(theme::COMMENT));
+    assert_eq!(
+        lines[0].spans[0].style.fg,
+        theme::code_block_border_style().fg
+    );
     assert_eq!(
         lines.last().unwrap().spans[0].style.fg,
-        Some(theme::COMMENT)
+        theme::code_block_border_style().fg
     );
 }

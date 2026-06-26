@@ -11,7 +11,9 @@ use crate::state::TreeOverlay;
 use super::super::{
     layout::pad_to_width,
     text::width::truncate_to_width_with_ellipsis,
-    theme::{ACCENT, BLUE, CYAN, ERROR, GREEN, MAGENTA, MODAL_BG, SUBTLE_TEXT, TEXT, YELLOW},
+    theme::{
+        ACCENT, ERROR, INFO, INFO_HIGHLIGHT, LINK, MODAL_BG, SUBTLE_TEXT, SUCCESS, TEXT, WARNING,
+    },
 };
 use super::shell::{
     DialogLayout, SESSIONS_HEADER_RUNES, dialog_layout, empty_list_line, render_dialog_header,
@@ -199,11 +201,11 @@ fn row_label(tree: &TreeOverlay, row: &cersei_memory::SessionTreeRow) -> String 
 
 const fn kind_color(kind: cersei_memory::SessionTreeRowKind) -> Color {
     match kind {
-        cersei_memory::SessionTreeRowKind::User => GREEN,
-        cersei_memory::SessionTreeRowKind::Assistant => BLUE,
-        cersei_memory::SessionTreeRowKind::Tool => CYAN,
-        cersei_memory::SessionTreeRowKind::System => MAGENTA,
-        cersei_memory::SessionTreeRowKind::Compaction => YELLOW,
+        cersei_memory::SessionTreeRowKind::User => SUCCESS,
+        cersei_memory::SessionTreeRowKind::Assistant => INFO_HIGHLIGHT,
+        cersei_memory::SessionTreeRowKind::Tool => LINK,
+        cersei_memory::SessionTreeRowKind::System => WARNING,
+        cersei_memory::SessionTreeRowKind::Compaction => INFO,
         cersei_memory::SessionTreeRowKind::BranchSummary => ACCENT,
     }
 }

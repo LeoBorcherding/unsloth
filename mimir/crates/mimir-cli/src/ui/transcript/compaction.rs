@@ -301,7 +301,7 @@ mod tests {
         assert!(row_text(&buffer, area, 0).trim().is_empty());
         assert!(row_text(&buffer, area, 2).trim().is_empty());
         assert_eq!(buffer[(2, 1)].symbol(), "[");
-        assert_eq!(buffer[(2, 1)].fg, theme::ORANGE);
+        assert_eq!(buffer[(2, 1)].fg, theme::WARNING);
         assert_eq!(buffer[(2, 1)].bg, theme::PROMPT_BG);
     }
 

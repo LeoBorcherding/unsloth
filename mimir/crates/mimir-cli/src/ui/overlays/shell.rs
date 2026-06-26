@@ -14,8 +14,8 @@ use crate::state::TextEditor;
 use super::super::{
     layout::{centered_rect, pad_to_width},
     theme::{
-        ACCENT, CYAN, GREEN, HIGHLIGHT_BG, MODAL_BG, MUTED_TEXT, ORANGE, SUBTLE_TEXT, TEXT, YELLOW,
-        cursor_style,
+        self, ACCENT, HIGHLIGHT_BG, INFO_HIGHLIGHT, LINK, MODAL_BG, MUTED_TEXT, SUBTLE_TEXT, TEXT,
+        WARNING, cursor_style,
     },
 };
 
@@ -69,13 +69,7 @@ pub(super) fn render_dialog_header(
     area: Rect,
     buf: &mut Buffer,
 ) {
-    let mut spans = vec![Span::styled(
-        label,
-        Style::default()
-            .fg(ACCENT)
-            .bg(MODAL_BG)
-            .add_modifier(Modifier::BOLD),
-    )];
+    let mut spans = vec![Span::styled(label, theme::dialog_title_style())];
 
     let label_width = usize::from(label.cell_width());
     let remaining_width = usize::from(area.width).saturating_sub(label_width);
@@ -186,7 +180,7 @@ pub(super) fn modal_block() -> Block<'static> {
     Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Plain)
-        .border_style(Style::default().fg(ACCENT).bg(MODAL_BG))
+        .border_style(theme::modal_border_style())
         .style(Style::default().fg(TEXT).bg(MODAL_BG))
 }
 
@@ -218,7 +212,7 @@ pub(super) fn justify_between(left: &str, right: &str, row_width: u16) -> String
 }
 
 fn header_ornament_spans(width: usize, runes: &[char]) -> Vec<Span<'static>> {
-    const ORNAMENT_STOPS: [Color; 4] = [ORANGE, YELLOW, GREEN, CYAN];
+    const ORNAMENT_STOPS: [Color; 4] = [WARNING, ACCENT, LINK, INFO_HIGHLIGHT];
     let runes = if runes.is_empty() {
         COMMAND_HEADER_RUNES
     } else {

@@ -1,7 +1,7 @@
 use std::{env, path::Path};
 
 use ratatui::{
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span},
 };
 
@@ -16,7 +16,6 @@ const MODEL_PREFIX: &str = "model: ";
 const LEFT_INSET: &str = " ";
 const SEPARATOR: &str = "  ●  ";
 const LOGO_COLUMNS: usize = 21;
-const LOGO_COLOR: Color = theme::CYAN;
 const TOP_GAP_ROWS: usize = 1;
 const COMMAND_HINTS: [CommandHint; 4] = [
     CommandHint {
@@ -199,28 +198,28 @@ fn shorten_cwd(path: &Path) -> String {
 
 fn banner_style() -> Style {
     Style::default()
-        .fg(theme::PURPLE)
+        .fg(theme::INFO_HIGHLIGHT)
         .bg(theme::APP_BG)
         .add_modifier(Modifier::BOLD)
 }
 
 fn logo_style() -> Style {
     Style::default()
-        .fg(LOGO_COLOR)
+        .fg(theme::ACCENT)
         .bg(theme::APP_BG)
         .add_modifier(Modifier::BOLD)
 }
 
 fn product_name_style() -> Style {
     Style::default()
-        .fg(theme::PURPLE)
+        .fg(theme::INFO_HIGHLIGHT)
         .bg(theme::APP_BG)
         .add_modifier(Modifier::BOLD)
 }
 
 fn command_symbol_style() -> Style {
     Style::default()
-        .fg(theme::CYAN)
+        .fg(theme::LINK)
         .bg(theme::APP_BG)
         .add_modifier(Modifier::BOLD)
 }

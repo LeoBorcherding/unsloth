@@ -11,7 +11,7 @@ use crate::file_reference::{MentionKind, MentionMatch, MentionPicker, MentionSea
 use super::{
     inline_menu::inline_menu_block,
     layout::pad_to_width,
-    theme::{ACCENT, SUBTLE_TEXT, TEXT},
+    theme::{ACCENT, LINK, SUBTLE_TEXT, TEXT},
 };
 
 const MENTION_MENU_MAX_ROWS: u16 = 8;
@@ -325,7 +325,7 @@ fn kind_style(kind: MentionKind, selected: bool) -> Style {
     } else {
         match kind {
             MentionKind::Skill => Style::default().fg(SUBTLE_TEXT),
-            MentionKind::File => Style::default().fg(super::theme::CYAN),
+            MentionKind::File => Style::default().fg(LINK),
             MentionKind::Directory => Style::default().fg(TEXT),
         }
     }

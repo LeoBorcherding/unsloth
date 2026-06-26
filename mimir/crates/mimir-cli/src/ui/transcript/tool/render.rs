@@ -629,12 +629,12 @@ fn push_separator(spans: &mut Vec<Span<'static>>, style: Style) {
 fn push_change_stats(spans: &mut Vec<Span<'static>>, additions: u64, deletions: u64) {
     spans.push(Span::styled(
         format!("+{}", format_count(additions)),
-        Style::default().fg(theme::GREEN),
+        Style::default().fg(theme::SUCCESS),
     ));
     spans.push(Span::styled(" ", theme::body_style()));
     spans.push(Span::styled(
         format!("-{}", format_count(deletions)),
-        Style::default().fg(theme::RED),
+        Style::default().fg(theme::ERROR),
     ));
 }
 
@@ -921,11 +921,13 @@ fn highlighted_single_line(code: &str, lang: Option<&str>) -> Option<Vec<Span<'s
 fn diff_line_style(kind: DiffLineKind) -> Style {
     match kind {
         DiffLineKind::Header => theme::muted_style(),
-        DiffLineKind::Hunk => Style::default().fg(theme::CYAN),
+        DiffLineKind::Hunk => Style::default().fg(theme::INFO),
         DiffLineKind::Insert => Style::default()
-            .fg(theme::GREEN)
+            .fg(theme::DIFF_ADDITION_TEXT)
             .bg(theme::DIFF_ADDITION_BG),
-        DiffLineKind::Delete => Style::default().fg(theme::RED).bg(theme::DIFF_DELETION_BG),
+        DiffLineKind::Delete => Style::default()
+            .fg(theme::DIFF_DELETION_TEXT)
+            .bg(theme::DIFF_DELETION_BG),
         DiffLineKind::Context | DiffLineKind::Plain => theme::body_style(),
     }
 }
@@ -1163,7 +1165,7 @@ fn tool_title_style(status: ToolStatus) -> Style {
 }
 
 fn tool_lead_style() -> Style {
-    theme::body_style().fg(theme::DIM_WHITE)
+    theme::tool_lead_style()
 }
 
 fn diff_language(tool: &ToolCall, content: &str) -> Option<String> {

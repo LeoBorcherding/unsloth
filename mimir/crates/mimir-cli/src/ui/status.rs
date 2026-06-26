@@ -11,7 +11,9 @@ use tui_shimmer::shimmer_spans_with_style;
 
 use crate::app::App;
 
-use super::theme::{ACCENT, APP_BG, GREEN, MAGENTA, MUTED_TEXT, ORANGE, PURPLE, RED, TEXT, YELLOW};
+use super::theme::{
+    ACCENT, APP_BG, ERROR, INFO, INFO_HIGHLIGHT, MUTED_TEXT, SUCCESS, TEXT, WARNING,
+};
 
 const RUNE_FRAMES: [&str; 6] = ["ᚠ ᚱ ᛟ", "ᛉ ᚨ ᚢ", "ᚦ ᛜ ᚲ", "ᛏ ᚹ ᛇ", "ᚺ ᛒ ᛞ", "ᚾ ᛟ ᛋ"];
 const RUNE_FRAME_MS: u128 = 140;
@@ -85,14 +87,14 @@ fn footer_left_spans(app: &App) -> Vec<Span<'static>> {
     push_pipe_segment(
         &mut spans,
         vec![
-            Span::styled("↑", Style::default().fg(GREEN)),
+            Span::styled("↑", Style::default().fg(SUCCESS)),
             value_span(compact_tokens(stats.context_input_token_estimate)),
         ],
     );
     push_pipe_segment(
         &mut spans,
         vec![
-            Span::styled("↓", Style::default().fg(RED)),
+            Span::styled("↓", Style::default().fg(ERROR)),
             value_span(compact_tokens(stats.context_output_token_estimate)),
         ],
     );
@@ -100,7 +102,7 @@ fn footer_left_spans(app: &App) -> Vec<Span<'static>> {
         &mut spans,
         vec![Span::styled(
             format!("${}", format_cost_value(stats.cost_usd)),
-            Style::default().fg(ORANGE),
+            Style::default().fg(WARNING),
         )],
     );
     if let Some(meter) = active_context_meter(app) {
@@ -143,7 +145,7 @@ fn footer_right_spans(app: &App) -> Vec<Span<'static>> {
         push_dot_segment(
             &mut spans,
             format!("{GIT_BRANCH_ICON} {branch}"),
-            Style::default().fg(GREEN),
+            Style::default().fg(SUCCESS),
         );
     }
     spans
@@ -205,18 +207,18 @@ fn context_severity(tenths: u128) -> ContextSeverity {
 
 fn context_severity_color(severity: ContextSeverity) -> ratatui::style::Color {
     match severity {
-        ContextSeverity::Normal => GREEN,
-        ContextSeverity::Warning => YELLOW,
-        ContextSeverity::Critical => RED,
+        ContextSeverity::Normal => SUCCESS,
+        ContextSeverity::Warning => WARNING,
+        ContextSeverity::Critical => ERROR,
     }
 }
 
 fn thinking_effort_color(effort: &str) -> ratatui::style::Color {
     match effort {
         "low" => ACCENT,
-        "medium" => MAGENTA,
-        "high" => PURPLE,
-        "xhigh" => RED,
+        "medium" => INFO,
+        "high" => INFO_HIGHLIGHT,
+        "xhigh" => ERROR,
         _ => MUTED_TEXT,
     }
 }
@@ -364,20 +366,23 @@ mod tests {
             position += found + needle.len();
         }
 
-        assert_eq!(span_exact(&line, "↑").style.fg, Some(GREEN));
+        assert_eq!(span_exact(&line, "↑").style.fg, Some(SUCCESS));
         assert_eq!(span_exact(&line, "2.8k").style.fg, Some(TEXT));
-        assert_eq!(span_exact(&line, "↓").style.fg, Some(RED));
+        assert_eq!(span_exact(&line, "↓").style.fg, Some(ERROR));
         assert_eq!(span_exact(&line, "80").style.fg, Some(TEXT));
         assert!(!text.contains("3.2k"));
         assert!(!text.contains("137"));
         assert!(!text.contains("R97"));
-        assert_eq!(span_exact(&line, "$0.000").style.fg, Some(ORANGE));
-        assert_eq!(span_exact(&line, "9.0%").style.fg, Some(GREEN));
+        assert_eq!(span_exact(&line, "$0.000").style.fg, Some(WARNING));
+        assert_eq!(span_exact(&line, "9.0%").style.fg, Some(SUCCESS));
         assert_eq!(span_exact(&line, "/32.0k").style.fg, Some(MUTED_TEXT));
         assert_eq!(span_exact(&line, "26").style.fg, Some(TEXT));
         assert_eq!(span_exact(&line, " t/s").style.fg, Some(MUTED_TEXT));
-        assert_eq!(span_containing(&line, "● high").style.fg, Some(PURPLE));
-        assert_eq!(span_containing(&line, " main").style.fg, Some(GREEN));
+        assert_eq!(
+            span_containing(&line, "● high").style.fg,
+            Some(INFO_HIGHLIGHT)
+        );
+        assert_eq!(span_containing(&line, " main").style.fg, Some(SUCCESS));
     }
 
     #[tokio::test]
@@ -405,7 +410,7 @@ mod tests {
         let safe_line = footer_line(&safe_app, 120);
         let safe_span = span_exact(&safe_line, "50.0%");
         let safe_window_span = span_exact(&safe_line, "/1.0k");
-        assert_eq!(safe_span.style.fg, Some(GREEN));
+        assert_eq!(safe_span.style.fg, Some(SUCCESS));
         assert_eq!(safe_window_span.style.fg, Some(MUTED_TEXT));
 
         let mut warning_app = App::new();
@@ -414,7 +419,7 @@ mod tests {
 
         let warning_line = footer_line(&warning_app, 120);
         let warning_span = span_exact(&warning_line, "50.1%");
-        assert_eq!(warning_span.style.fg, Some(YELLOW));
+        assert_eq!(warning_span.style.fg, Some(WARNING));
 
         let mut critical_app = App::new();
         critical_app.state.stats.context_token_estimate = 801;
@@ -422,7 +427,7 @@ mod tests {
 
         let critical_line = footer_line(&critical_app, 120);
         let critical_span = span_exact(&critical_line, "80.1%");
-        assert_eq!(critical_span.style.fg, Some(RED));
+        assert_eq!(critical_span.style.fg, Some(ERROR));
     }
 
     #[tokio::test]

@@ -12,7 +12,7 @@ use crate::{app::App, plan::PlanSection, state::PlanState};
 use super::{
     layout::pad_to_width,
     markdown,
-    theme::{ACCENT, APP_BG, BLUE, MUTED_TEXT, SUBTLE_TEXT, TEXT},
+    theme::{ACCENT, APP_BG, MUTED_TEXT, PLAN_TAB_BG, SUBTLE_TEXT, TEXT},
     transcript::visible_transcript_lines,
 };
 
@@ -183,7 +183,7 @@ fn tab_line(app: &App, width: u16) -> Line<'static> {
         let style = if span.index == app.state.plan.selected_tab() {
             Style::default()
                 .fg(APP_BG)
-                .bg(BLUE)
+                .bg(PLAN_TAB_BG)
                 .add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(MUTED_TEXT).bg(APP_BG)
@@ -301,7 +301,7 @@ mod tests {
         assert!(text.contains("Requirements"));
         assert!(text.contains("Back to the chat Ctrl+P"));
         assert_eq!(buffer[(1, 1)].fg, APP_BG);
-        assert_eq!(buffer[(1, 1)].bg, BLUE);
+        assert_eq!(buffer[(1, 1)].bg, PLAN_TAB_BG);
         assert!(!row_text(&buffer, area, 10).contains("Back to the chat Ctrl+P"));
         assert!(row_text(&buffer, area, 11).contains("Back to the chat Ctrl+P"));
     }

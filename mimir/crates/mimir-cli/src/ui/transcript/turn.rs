@@ -232,7 +232,7 @@ fn work_duration_lines(duration: Duration, width: u16) -> Vec<Line<'static>> {
         spans.push(Span::styled(label, theme::body_style()));
         spans.push(Span::styled(
             "─".repeat(available - label_width),
-            theme::muted_style(),
+            theme::block_border_style(),
         ));
     }
 

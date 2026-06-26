@@ -163,14 +163,14 @@ fn tool_status_block_styles_marker_and_title_separately() {
     assert_eq!(rendered[1], "│ └ ok");
     assert!(!rendered[0].contains('✓'));
     assert!(!rendered[0].contains("12ms"));
-    assert_eq!(lines[0].spans[0].style.fg, Some(theme::CYAN));
+    assert_eq!(lines[0].spans[0].style.fg, theme::tool_name_style().fg);
     assert!(
         lines[0].spans[0]
             .style
             .add_modifier
             .contains(Modifier::BOLD)
     );
-    assert_eq!(lines[0].spans[1].style.fg, Some(theme::TEXT));
+    assert_eq!(lines[0].spans[1].style.fg, theme::body_style().fg);
     assert!(
         lines[0].spans[1]
             .style
@@ -205,9 +205,9 @@ fn update_status_output_uses_active_item_summary() {
 
     assert_eq!(rendered[0], "● Updated status: → Inspect Python package");
     assert_eq!(rendered[1], "│ └ ◐ in progress");
-    assert_eq!(lines[0].spans[0].style.fg, Some(theme::CYAN));
-    assert_eq!(lines[0].spans[1].style.fg, Some(theme::TEXT));
-    assert_eq!(lines[1].spans[1].style.fg, Some(theme::DIM_WHITE));
+    assert_eq!(lines[0].spans[0].style.fg, theme::tool_name_style().fg);
+    assert_eq!(lines[0].spans[1].style.fg, theme::body_style().fg);
+    assert_eq!(lines[1].spans[1].style.fg, theme::tool_lead_style().fg);
     assert!(!rendered.iter().any(|line| line.contains("Status updated")));
 }
 
@@ -308,10 +308,10 @@ fn read_file_full_output_preserves_plain_text_and_highlighting() {
     assert_eq!(rendered[0], "● Read file");
     assert_eq!(rendered[1], "│ src/lib.rs [7 – 7 of 7]");
     assert_eq!(rendered[2], "│ └ fn main() {}");
-    assert_eq!(lines[0].spans[0].style.fg, Some(theme::CYAN));
-    assert_eq!(lines[0].spans[1].style.fg, Some(theme::TEXT));
-    assert_eq!(lines[1].spans[0].style.fg, Some(theme::BRIGHT_BLACK));
-    assert_eq!(lines[1].spans[1].style.fg, Some(theme::DIM_WHITE));
+    assert_eq!(lines[0].spans[0].style.fg, theme::tool_name_style().fg);
+    assert_eq!(lines[0].spans[1].style.fg, theme::body_style().fg);
+    assert_eq!(lines[1].spans[0].style.fg, theme::block_border_style().fg);
+    assert_eq!(lines[1].spans[1].style.fg, theme::tool_lead_style().fg);
     assert!(
         lines[2]
             .spans
@@ -685,7 +685,7 @@ fn edit_profile_uses_semantic_diff_styles() {
             .expect("addition count should render")
             .style
             .fg,
-        Some(theme::GREEN)
+        Some(theme::SUCCESS)
     );
     assert_eq!(
         lines[1]
@@ -695,7 +695,7 @@ fn edit_profile_uses_semantic_diff_styles() {
             .expect("deletion count should render")
             .style
             .fg,
-        Some(theme::RED)
+        Some(theme::ERROR)
     );
     assert!(!rendered.iter().any(|line| line.contains("--- old")));
     assert!(!rendered.iter().any(|line| line.contains("+++ new")));
@@ -1060,7 +1060,7 @@ fn plain_bash_output_does_not_use_diff_kind_for_plus_text() {
 
     let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
 
-    assert_eq!(lines[1].spans[1].style.fg, Some(theme::TEXT));
+    assert_eq!(lines[1].spans[1].style.fg, theme::body_style().fg);
 }
 
 #[test]
@@ -1246,10 +1246,10 @@ fn grep_search_preview_groups_files_and_shows_more_count() {
 
     assert_eq!(rendered[0], "● Found \"def main\"");
     assert_eq!(rendered[1], "│ scripts/file_0.py [10]");
-    assert_eq!(lines[0].spans[0].style.fg, Some(theme::CYAN));
-    assert_eq!(lines[0].spans[1].style.fg, Some(theme::TEXT));
-    assert_eq!(lines[1].spans[0].style.fg, Some(theme::BRIGHT_BLACK));
-    assert_eq!(lines[1].spans[1].style.fg, Some(theme::DIM_WHITE));
+    assert_eq!(lines[0].spans[0].style.fg, theme::tool_name_style().fg);
+    assert_eq!(lines[0].spans[1].style.fg, theme::body_style().fg);
+    assert_eq!(lines[1].spans[0].style.fg, theme::block_border_style().fg);
+    assert_eq!(lines[1].spans[1].style.fg, theme::tool_lead_style().fg);
     assert!(rendered.iter().any(|line| line == "│ ..."));
     assert!(rendered.iter().any(|line| line == "│ 2 files more"));
     assert!(
@@ -1311,8 +1311,8 @@ fn glob_search_preview_shows_ellipsis_and_more_files() {
 
     assert_eq!(rendered[0], "● Found \"**/*.md\"");
     assert_eq!(rendered[1], "│ docs/page_0.md");
-    assert_eq!(lines[1].spans[0].style.fg, Some(theme::BRIGHT_BLACK));
-    assert_eq!(lines[1].spans[1].style.fg, Some(theme::DIM_WHITE));
+    assert_eq!(lines[1].spans[0].style.fg, theme::block_border_style().fg);
+    assert_eq!(lines[1].spans[1].style.fg, theme::tool_lead_style().fg);
     assert!(rendered.iter().any(|line| line == "│ ..."));
     assert!(rendered.iter().any(|line| line == "│ 4 files more"));
     assert!(

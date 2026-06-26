@@ -11,7 +11,7 @@ use crate::state::StatusState;
 
 use super::{
     layout::pad_to_width,
-    theme::{ACCENT, APP_BG, GREEN, MUTED_TEXT, SUBTLE_TEXT, TEXT, YELLOW},
+    theme::{ACCENT, APP_BG, MUTED_TEXT, SUBTLE_TEXT, SUCCESS, TEXT, WARNING},
 };
 
 pub(super) const MAX_STATUS_HEIGHT: u16 = 6;
@@ -83,11 +83,11 @@ fn render_row(connector: &str, row: &StatusRow<'_>, area: Rect, y: u16, buf: &mu
 
 fn status_line(connector: &str, index: usize, status: &StatusItem) -> Line<'static> {
     let (icon, style) = match status.status {
-        StatusItemStatus::Completed => ("✓", Style::default().fg(GREEN).bg(APP_BG)),
+        StatusItemStatus::Completed => ("✓", Style::default().fg(SUCCESS).bg(APP_BG)),
         StatusItemStatus::InProgress => (
             "◐",
             Style::default()
-                .fg(YELLOW)
+                .fg(WARNING)
                 .bg(APP_BG)
                 .add_modifier(Modifier::BOLD),
         ),

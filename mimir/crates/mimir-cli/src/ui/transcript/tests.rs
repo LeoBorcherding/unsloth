@@ -407,6 +407,25 @@ fn turn_lines_render_work_duration_as_final_rail_footer() {
     assert!(!rendered[2].starts_with("●"));
 }
 
+#[test]
+fn work_duration_footer_uses_matching_rule_styles() {
+    let turn = Turn {
+        role: TurnRole::Assistant,
+        parts: vec![TurnPart::WorkDuration(Duration::from_mins(2))],
+    };
+
+    let rendered = turn_lines(&turn, 80);
+    let footer = rendered
+        .iter()
+        .find(|line| line_text(line).contains("Worked for"))
+        .expect("work duration footer should render");
+
+    assert_eq!(footer.spans.len(), 3);
+    assert_eq!(footer.spans[0].content.as_ref(), "└─");
+    assert!(footer.spans[2].content.starts_with('─'));
+    assert_eq!(footer.spans[0].style, footer.spans[2].style);
+}
+
 #[tokio::test]
 async fn final_work_duration_footer_is_added_only_after_one_minute() {
     let mut short_app = App::new();
