@@ -8,7 +8,7 @@ use crate::{
     contract::ContractNudge,
     events::{AgentControl, RunEvent, SessionEvent},
     turn_mode::{
-        BuildSubmode, ModeFamily, ModeSelection, ModeSelectionOrigin, SWITCH_MODE_TOOL, TurnMode,
+        ModeSelection, ModeSelectionOrigin, SWITCH_MODE_TOOL, default_selection_for_session_mode,
         parse_switch_mode_input,
     },
 };
@@ -66,7 +66,6 @@ pub async fn run_agent_streaming(
     let requested_mode = agent.mode();
     load_context_for_run(agent, &event_tx, &input).await?;
     let selection = select_mode_for_run(agent, &event_tx, &input, requested_mode).await?;
-    agent.set_mode(selection.selected().session_mode());
     let mut state = StreamingRunState::new(agent, &input, tool_cancel, selection);
 
     loop {
@@ -210,7 +209,7 @@ async fn select_mode_for_run(
         return Ok(selection);
     }
 
-    let selection = default_mode_selection(requested_mode);
+    let selection = default_selection_for_session_mode(requested_mode);
     activate_mode_selection(
         agent,
         event_tx,
@@ -228,21 +227,16 @@ fn typed_mode_selection(input: &RunInput, requested_mode: SessionMode) -> Option
     }
 
     match input.plan_intent() {
-        Some(PlanRunIntent::Refine { .. }) => Some(ModeSelection::single(TurnMode::Plan)),
-        Some(PlanRunIntent::Implement { .. }) => Some(code_task_selection()),
-        None if requested_mode == SessionMode::Plan => Some(ModeSelection::single(TurnMode::Plan)),
+        Some(PlanRunIntent::Refine { .. }) => {
+            Some(default_selection_for_session_mode(SessionMode::Plan))
+        }
+        Some(PlanRunIntent::Implement { .. }) => {
+            Some(default_selection_for_session_mode(SessionMode::Build))
+        }
+        None if requested_mode == SessionMode::Plan => {
+            Some(default_selection_for_session_mode(SessionMode::Plan))
+        }
         None => None,
-    }
-}
-
-fn code_task_selection() -> ModeSelection {
-    ModeSelection::new(TurnMode::Build(BuildSubmode::Code), ModeFamily::CodeTask)
-}
-
-fn default_mode_selection(session_mode: SessionMode) -> ModeSelection {
-    match session_mode {
-        SessionMode::Build => code_task_selection(),
-        SessionMode::Plan => ModeSelection::single(TurnMode::Plan),
     }
 }
 

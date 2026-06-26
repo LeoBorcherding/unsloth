@@ -1,11 +1,11 @@
 use tokio::sync::mpsc;
 
 use crate::{
-    Agent, SessionMode,
+    Agent,
     context_analyzer::ContextAnalysis,
     contract::ContractNudge,
     events::{SessionEvent, ToolEvent},
-    turn_mode::{BuildSubmode, ModeFamily, ModeSelection, TurnMode},
+    turn_mode::{ModeSelection, default_selection_for_session_mode},
 };
 
 use super::{
@@ -31,12 +31,7 @@ pub(super) fn selection_for_current_session(agent: &Agent) -> ModeSelection {
         return selection;
     }
 
-    match session_mode {
-        SessionMode::Plan => ModeSelection::single(TurnMode::Plan),
-        SessionMode::Build => {
-            ModeSelection::new(TurnMode::Build(BuildSubmode::Code), ModeFamily::CodeTask)
-        }
-    }
+    default_selection_for_session_mode(session_mode)
 }
 
 pub(super) fn build_analyzed_request(

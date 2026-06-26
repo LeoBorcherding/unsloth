@@ -8,12 +8,24 @@ use async_trait::async_trait;
 use cersei_tools::{
     PermissionLevel, Tool, ToolContext, ToolContract, ToolDisplayKind, ToolResult, ToolRetryPolicy,
 };
+use cersei_types::SessionMode;
 use serde_json::Value;
 
 pub use types::{BuildSubmode, ModeFamily, ModeSelection, ModeSelectionOrigin, TurnMode};
 
 /// Model-visible tool name for switching the selected request mode.
 pub const SWITCH_MODE_TOOL: &str = "switch_mode";
+
+/// Returns Mimir's default request mode for a coarse session mode.
+#[must_use]
+pub fn default_selection_for_session_mode(mode: SessionMode) -> ModeSelection {
+    match mode {
+        SessionMode::Build => {
+            ModeSelection::new(TurnMode::Build(BuildSubmode::Code), ModeFamily::CodeTask)
+        }
+        SessionMode::Plan => ModeSelection::single(TurnMode::Plan),
+    }
+}
 
 /// Request-local mode switch tool.
 #[derive(Debug, Clone, Copy, Default)]
