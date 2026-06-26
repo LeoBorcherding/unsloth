@@ -53,6 +53,7 @@ pub enum ContractNudge {
     PlanIntent(String),
     PlanPartialRefresh,
     PlanFullRefresh,
+    FileContextChanged(Vec<String>),
     Custom(String),
 }
 
@@ -71,6 +72,7 @@ impl ContractNudge {
             Self::PlanIntent(_) => "plan_intent",
             Self::PlanPartialRefresh => "plan_partial_refresh",
             Self::PlanFullRefresh => "plan_full_refresh",
+            Self::FileContextChanged(_) => "file_context_changed",
             Self::Custom(_) => "custom",
         }
     }
@@ -112,9 +114,20 @@ impl ContractNudge {
                 "Fully consolidate the plan before the next response. Incorporate all discovered evidence and user feedback, update the saved plan file if one exists, and finalize with submit_plan. Do not continue exploratory work unless a concrete blocker remains."
                     .to_string()
             }
+            Self::FileContextChanged(paths) => file_context_changed_nudge(paths),
             Self::PlanIntent(text) | Self::Custom(text) => text.clone(),
         }
     }
+}
+
+fn file_context_changed_nudge(paths: &[String]) -> String {
+    let mut text = String::from(
+        "[FILE_STATE_ALERT]\nThe following file(s) changed outside Mimir since they were last read or edited by Mimir. Cached source context and anchors for these files may be stale. Before modifying any listed file, call read_file with include_anchors=true for the affected range and use anchors from the current output.",
+    );
+    for path in paths {
+        let _ = write!(text, "\n- {path}");
+    }
+    text
 }
 
 /// Runtime status exposed to the contract.

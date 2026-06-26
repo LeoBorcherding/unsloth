@@ -1,5 +1,6 @@
 use std::{
     fmt::Write as _,
+    path::Path,
     time::{Duration, SystemTime},
 };
 
@@ -362,6 +363,9 @@ pub(super) fn request_local_nudges(
     turn_mode: TurnMode,
     mut nudges: Vec<ContractNudge>,
 ) -> Vec<ContractNudge> {
+    if let Some(nudge) = file_context_changed_nudge(agent) {
+        nudges.push(nudge);
+    }
     if let Some(nudge) = stale_status_nudge(agent, turn, turn_mode) {
         nudges.push(nudge);
     }
@@ -369,6 +373,34 @@ pub(super) fn request_local_nudges(
         nudges.push(nudge);
     }
     nudges
+}
+
+fn file_context_changed_nudge(agent: &Agent) -> Option<ContractNudge> {
+    let session_id = agent
+        .conversation
+        .session_id
+        .as_deref()
+        .expect("agent session id is assigned during build");
+    let paths = agent
+        .runtime
+        .tool_runtime
+        .externally_changed_file_contexts(session_id);
+    if paths.is_empty() {
+        return None;
+    }
+    Some(ContractNudge::FileContextChanged(
+        paths
+            .into_iter()
+            .map(|path| display_context_path(&path, &agent.runtime.working_dir))
+            .collect(),
+    ))
+}
+
+fn display_context_path(path: &Path, working_dir: &Path) -> String {
+    path.strip_prefix(working_dir)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/")
 }
 
 fn subordinate_guidelines(agent: &Agent) -> Vec<ContractBlock> {
@@ -1059,6 +1091,33 @@ mod tests {
         let system = request.system.as_deref().unwrap_or_default();
 
         assert!(system.contains("call submit_plan if enough context exists"));
+    }
+
+    #[test]
+    fn request_warns_when_tracked_file_changed_outside_mimir() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let file = temp.path().join("sample.txt");
+        std::fs::write(&file, "old\n").expect("fixture should be written");
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool(cersei_tools::file_read::ReadFileTool)
+            .working_dir(temp.path())
+            .auto_compact(false)
+            .build_sync()
+            .expect("agent should build");
+        agent
+            .runtime
+            .tool_runtime
+            .record_file_context(agent.session_id(), &file, "old\n");
+        std::fs::write(&file, "changed\n").expect("external edit should be written");
+
+        let request = request_for(&agent);
+        let system = request.system.as_deref().unwrap_or_default();
+
+        assert!(system.contains("[FILE_STATE_ALERT]"));
+        assert!(system.contains("sample.txt"));
+        assert!(system.contains("read_file with include_anchors=true"));
+        assert!(system.contains("changed outside Mimir"));
     }
 
     #[test]

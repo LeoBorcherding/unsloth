@@ -1,142 +1,12 @@
-use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::Path;
 
-use cersei_tools::{
-    FileChangeProfile, ToolContext, ToolDisplayKind, ToolDisplayLabels, ToolOutputProfile,
-    ToolPresentation, ToolResult, ToolRetryPolicy,
-};
+use cersei_tools::{FileChangeProfile, ToolOutputProfile, ToolResult, ToolRetryPolicy};
 use sha2::{Digest, Sha256};
 
-use super::tool_state::{ToolExecutionState, VisibleAnchorWordsByPath};
+use super::tool_state::ToolExecutionState;
 
 const MAX_TOOL_ERRORS_PER_TOOL: u32 = 3;
-
-pub(super) fn read_before_edit_preflight(
-    visible_anchor_words: &VisibleAnchorWordsByPath,
-    runtime_anchor_paths: &HashSet<String>,
-    tool_ctx: &ToolContext,
-    tool_name: &str,
-    tool_input: &serde_json::Value,
-) -> Option<ToolResult> {
-    if tool_name == cersei_tools::tool_names::EDIT_FILE {
-        return anchored_read_before_edit_preflight(
-            visible_anchor_words,
-            runtime_anchor_paths,
-            tool_ctx,
-            tool_input,
-        );
-    }
-    None
-}
-
-fn anchored_read_before_edit_preflight(
-    visible_anchor_words: &VisibleAnchorWordsByPath,
-    runtime_anchor_paths: &HashSet<String>,
-    tool_ctx: &ToolContext,
-    tool_input: &serde_json::Value,
-) -> Option<ToolResult> {
-    let files = tool_input
-        .get("files")
-        .and_then(serde_json::Value::as_array)?;
-    for file in files {
-        let Some(path) = file.get("path").and_then(serde_json::Value::as_str) else {
-            continue;
-        };
-        let resolved_path = cersei_tools::permissions::resolve_path(path, &tool_ctx.working_dir);
-        if !resolved_path.exists() {
-            continue;
-        }
-        let resolved_key = tool_path_key(
-            resolved_path.to_string_lossy().as_ref(),
-            &tool_ctx.working_dir,
-        );
-        let Some(visible_words) = visible_anchor_words.get(&resolved_key) else {
-            return Some(read_required_error(path, true));
-        };
-        if let Some(error) = hidden_anchor_error(path, file, visible_words) {
-            return Some(error);
-        }
-        if runtime_anchor_paths.contains(&resolved_key) {
-            continue;
-        }
-        return Some(read_required_error(path, false));
-    }
-    None
-}
-
-fn read_required_error(path: &str, mention_visibility: bool) -> ToolResult {
-    let guidance = if mention_visibility {
-        format!(
-            "Call read_file on `{path}` with include_anchors=true before retrying edit_file. Do not retry the same edit_file call unchanged; once anchors are current and visible, batch only independent non-overlapping edits you are confident about."
-        )
-    } else {
-        format!(
-            "Call read_file on `{path}` with include_anchors=true before retrying edit_file. Do not retry the same edit_file call unchanged; once anchors are current, batch only independent non-overlapping edits you are confident about."
-        )
-    };
-    ToolResult::error(format!(
-        "read_file {path} with include_anchors=true before using edit_file."
-    ))
-    .with_retry_policy(ToolRetryPolicy::ContractRejected)
-    .with_model_guidance(guidance)
-    .with_presentation(
-        ToolPresentation::new(ToolDisplayKind::FileChange)
-            .with_labels(ToolDisplayLabels::new().error("edit_file needs anchored read first"))
-            .with_summary(path),
-    )
-}
-
-fn hidden_anchor_error(
-    path: &str,
-    file_input: &serde_json::Value,
-    visible_words: &std::collections::HashSet<String>,
-) -> Option<ToolResult> {
-    for anchor in file_anchor_values(file_input) {
-        let Ok(parsed) = cersei_tools::line_anchors::parse_raw_anchor(&anchor) else {
-            continue;
-        };
-        if visible_words.contains(&parsed.word) {
-            continue;
-        }
-        return Some(
-            ToolResult::error(format!(
-                "edit_file anchor {} for {path} was not visible in the current model context.",
-                parsed.word
-            ))
-            .with_retry_policy(ToolRetryPolicy::ContractRejected)
-            .with_model_guidance(format!(
-                "Rerun read_file on `{path}` with include_anchors=true for the exact affected range before retrying edit_file. Use only anchors from the latest visible read_file or edit_file output."
-            ))
-            .with_presentation(
-                ToolPresentation::new(ToolDisplayKind::FileChange)
-                    .with_labels(ToolDisplayLabels::new().error("edit_file needs visible anchors"))
-                    .with_summary(path),
-            ),
-        );
-    }
-    None
-}
-
-fn file_anchor_values(file_input: &serde_json::Value) -> impl Iterator<Item = String> + '_ {
-    file_input
-        .get("edits")
-        .and_then(serde_json::Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|edit| {
-            let anchor = edit.get("anchor").and_then(serde_json::Value::as_str)?;
-            Some(
-                std::iter::once(anchor).chain(
-                    (edit.get("edit_type").and_then(serde_json::Value::as_str) == Some("replace"))
-                        .then(|| edit.get("end_anchor").and_then(serde_json::Value::as_str))
-                        .flatten(),
-                ),
-            )
-        })
-        .flatten()
-        .map(ToString::to_string)
-}
 
 pub(super) fn record_visible_anchor_observation(
     state: &mut ToolExecutionState,
@@ -267,7 +137,7 @@ pub(super) fn annotate_tool_error_counts(
             if *count >= 2 {
                 append_model_guidance(
                     result,
-                    edit_file_recovery_guidance(tool_input, result, *count, &state.tool_ctx),
+                    edit_file_recovery_guidance(tool_input, result, *count),
                 );
             }
         }
@@ -303,7 +173,6 @@ fn edit_file_recovery_guidance(
     tool_input: &serde_json::Value,
     result: &ToolResult,
     count: u32,
-    tool_ctx: &ToolContext,
 ) -> String {
     if edit_file_shape_is_bad(tool_input) {
         return format!(
@@ -312,16 +181,16 @@ fn edit_file_recovery_guidance(
     }
 
     if edit_file_anchor_schema_is_bad(tool_input, result) {
-        return "Repeated edit_file anchor/schema failure. Anchors and end_anchor must each be exactly one full Anchor§line from the latest anchored read. For a full rewrite, use write_to_file with complete final content; otherwise split the work into smaller anchored edits."
+        return "Repeated edit_file anchor/schema failure. Anchors and end_anchor must each be exactly one full visible Anchor§line copied from anchored output. For a full rewrite, use write_to_file with complete final content; otherwise split the work into smaller anchored edits."
             .to_string();
     }
 
-    if edit_file_anchor_state_is_missing(tool_input, result, tool_ctx) {
-        return "Repeated edit_file anchor failure. Rerun read_file for the affected file or exact range with include_anchors=true before retrying edit_file so the model has the latest anchors."
+    if edit_file_anchor_resolution_failed(result) {
+        return "Repeated edit_file anchor failure. Rerun read_file for the affected file or exact range with include_anchors=true before retrying edit_file so the model can supply anchors whose word and line content match the current file."
             .to_string();
     }
 
-    "Repeated edit_file contract failure. Rerun read_file for the latest affected range with include_anchors=true, then retry with smaller non-overlapping edits or use write_to_file for a complete file rewrite."
+    "Repeated edit_file contract failure. Rerun read_file for the affected range with include_anchors=true, then retry with smaller non-overlapping edits or use write_to_file for a complete file rewrite."
         .to_string()
 }
 
@@ -343,26 +212,11 @@ fn edit_file_shape_is_bad(tool_input: &serde_json::Value) -> bool {
     })
 }
 
-fn edit_file_anchor_state_is_missing(
-    tool_input: &serde_json::Value,
-    result: &ToolResult,
-    tool_ctx: &ToolContext,
-) -> bool {
+fn edit_file_anchor_resolution_failed(result: &ToolResult) -> bool {
     let content = result.content.to_lowercase();
-    if content.contains("missing anchored read")
-        || content.contains("include_anchors=true")
+    content.contains("include_anchors=true")
         || content.contains("not found in the file")
         || content.contains("line content does not match")
-    {
-        return true;
-    }
-
-    edit_file_paths(tool_input).any(|path| {
-        let resolved = cersei_tools::permissions::resolve_path(&path, &tool_ctx.working_dir);
-        !tool_ctx
-            .tool_runtime
-            .has_line_anchor_state(&tool_ctx.session_id, &resolved)
-    })
 }
 
 fn edit_file_anchor_schema_is_bad(tool_input: &serde_json::Value, result: &ToolResult) -> bool {
@@ -372,16 +226,6 @@ fn edit_file_anchor_schema_is_bad(tool_input: &serde_json::Value, result: &ToolR
         || content.contains("contains a newline")
         || content.contains("invalid type")
         || edit_file_anchor_values(tool_input).any(|anchor| anchor.contains(['\n', '\r']))
-}
-
-fn edit_file_paths(tool_input: &serde_json::Value) -> impl Iterator<Item = String> + '_ {
-    tool_input
-        .get("files")
-        .and_then(serde_json::Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|file| file.get("path").and_then(serde_json::Value::as_str))
-        .map(ToString::to_string)
 }
 
 fn edit_file_anchor_values(tool_input: &serde_json::Value) -> impl Iterator<Item = String> + '_ {

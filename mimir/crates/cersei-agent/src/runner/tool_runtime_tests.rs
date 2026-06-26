@@ -9,8 +9,7 @@ use super::{
     tool_plan_events::plan_event_after_tool_end,
     tool_policy::ToolInvocationOrigin,
     tool_result_guards::{
-        annotate_tool_error_counts, read_before_edit_preflight, record_visible_anchor_observation,
-        tool_path_key,
+        annotate_tool_error_counts, record_visible_anchor_observation, tool_path_key,
     },
     tool_state::ToolExecutionState,
 };
@@ -25,7 +24,6 @@ mod tests {
     use serde_json::json;
     use std::{
         collections::HashSet,
-        path::Path,
         sync::{
             Arc,
             atomic::{AtomicUsize, Ordering},
@@ -61,7 +59,7 @@ mod tests {
     fn tool_batch_metadata(
         state: &ToolExecutionState,
         origin: ToolInvocationOrigin,
-    ) -> ToolBatchMetadata<'_> {
+    ) -> ToolBatchMetadata {
         let turn_mode = if state
             .tool_ctx
             .tool_runtime
@@ -75,23 +73,9 @@ mod tests {
             turn: 1,
             cumulative_cost_usd: 0.0,
             message_count: 1,
-            visible_anchor_words: &state.visible_anchor_words,
             origin,
             turn_mode,
         }
-    }
-
-    fn runtime_anchor_paths(state: &ToolExecutionState, paths: &[&Path]) -> HashSet<String> {
-        paths
-            .iter()
-            .filter(|path| {
-                state
-                    .tool_ctx
-                    .tool_runtime
-                    .has_line_anchor_state(&state.tool_ctx.session_id, path)
-            })
-            .map(|path| tool_path_key(path.to_string_lossy().as_ref(), &state.tool_ctx.working_dir))
-            .collect()
     }
 
     fn plan_mode_agent() -> Agent {
@@ -448,8 +432,8 @@ mod tests {
         assert!(guidance.contains("smaller anchored edits"));
     }
 
-    #[test]
-    fn edit_file_guard_requires_visible_anchored_read_and_runtime_state() {
+    #[tokio::test]
+    async fn edit_file_reconciles_without_current_request_visibility() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         let src = temp.path().join("src");
         std::fs::create_dir(&src).expect("src dir should be created");
@@ -458,103 +442,61 @@ mod tests {
 
         let agent = Agent::builder()
             .provider(NoopProvider)
+            .tool(cersei_tools::anchor_edit::EditFileTool)
             .working_dir(temp.path())
+            .session_id("fresh-reconcile")
             .auto_compact(false)
             .build_sync()
             .expect("agent should build");
-        let mut state = tool_state(&agent);
-        let input = json!({
-            "files": [{
-                "path": "src/lib.rs",
-                "edits": [{
-                    "edit_type": "replace",
-                    "anchor": "Apple§fn main() {}",
-                    "end_anchor": "Apple§fn main() {}",
-                    "text": "fn changed() {}"
-                }]
-            }]
-        });
+        let state = tool_state(&agent);
 
-        let missing = read_before_edit_preflight(
-            &state.visible_anchor_words,
-            &HashSet::new(),
-            &state.tool_ctx,
-            cersei_tools::tool_names::EDIT_FILE,
-            &input,
-        )
-        .expect("missing anchored state should reject");
-
-        assert!(missing.is_error);
-        assert_eq!(
-            missing.content,
-            "read_file src/lib.rs with include_anchors=true before using edit_file."
-        );
-        assert!(matches!(
-            missing.retry_policy,
-            ToolRetryPolicy::ContractRejected
-        ));
-        assert!(
-            missing
-                .model_guidance
-                .as_deref()
-                .is_some_and(|guidance| guidance.contains("include_anchors=true"))
-        );
-        assert!(
-            missing
-                .model_guidance
-                .as_deref()
-                .is_some_and(|guidance| guidance.contains("independent non-overlapping edits"))
-        );
-
+        let anchor_agent = Agent::builder()
+            .provider(NoopProvider)
+            .working_dir(temp.path())
+            .session_id("fresh-reconcile")
+            .auto_compact(false)
+            .build_sync()
+            .expect("anchor agent should build");
+        let anchor_state = tool_state(&anchor_agent);
         let split = cersei_tools::line_anchors::split_file_text("fn main() {}\n");
-        state
+        let anchors = anchor_state
             .tool_ctx
             .tool_runtime
-            .reconcile_line_anchors(&state.tool_ctx.session_id, &file, &split.lines)
+            .reconcile_line_anchors(&anchor_state.tool_ctx.session_id, &file, &split.lines)
             .expect("anchors should reconcile");
-        let runtime_only = read_before_edit_preflight(
-            &state.visible_anchor_words,
-            &runtime_anchor_paths(&state, &[&file]),
+
+        let mut results = run_tools_parallel(
+            &agent,
             &state.tool_ctx,
-            cersei_tools::tool_names::EDIT_FILE,
-            &input,
-        );
+            &[(
+                "edit-1".to_string(),
+                cersei_tools::tool_names::EDIT_FILE.to_string(),
+                json!({
+                    "files": [{
+                        "path": "src/lib.rs",
+                        "edits": [{
+                            "edit_type": "replace",
+                            "anchor": cersei_tools::line_anchors::format_line(&anchors[0], "fn main() {}"),
+                            "end_anchor": cersei_tools::line_anchors::format_line(&anchors[0], "fn main() {}"),
+                            "text": "fn changed() {}"
+                        }]
+                    }]
+                }),
+            )],
+            tool_batch_metadata(&state, ToolInvocationOrigin::Model),
+        )
+        .await;
+        let (_, _, _, result, _) = results.pop().expect("edit result");
 
-        assert!(runtime_only.is_some());
-
-        let anchors = state
-            .tool_ctx
-            .tool_runtime
-            .reconcile_line_anchors(&state.tool_ctx.session_id, &file, &split.lines)
-            .expect("anchors should reconcile");
-        let anchored_input = json!({
-            "files": [{
-                "path": "src/lib.rs",
-                "edits": [{
-                    "edit_type": "replace",
-                    "anchor": cersei_tools::line_anchors::format_line(&anchors[0], "fn main() {}"),
-                    "end_anchor": cersei_tools::line_anchors::format_line(&anchors[0], "fn main() {}"),
-                    "text": "fn changed() {}"
-                }]
-            }]
-        });
-        state.visible_anchor_words.insert(
-            tool_path_key(file.to_string_lossy().as_ref(), &state.tool_ctx.working_dir),
-            std::collections::HashSet::from([anchors[0].clone()]),
+        assert!(!result.is_error);
+        assert_eq!(
+            std::fs::read_to_string(&file).expect("file should be readable"),
+            "fn changed() {}\n"
         );
-        let present = read_before_edit_preflight(
-            &state.visible_anchor_words,
-            &runtime_anchor_paths(&state, &[&file]),
-            &state.tool_ctx,
-            cersei_tools::tool_names::EDIT_FILE,
-            &anchored_input,
-        );
-
-        assert!(present.is_none());
     }
 
-    #[test]
-    fn edit_file_guard_rejects_anchor_not_visible_in_current_request() {
+    #[tokio::test]
+    async fn edit_file_rejects_anchor_not_in_reconciled_file() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         let src = temp.path().join("src");
         std::fs::create_dir(&src).expect("src dir should be created");
@@ -563,52 +505,45 @@ mod tests {
 
         let agent = Agent::builder()
             .provider(NoopProvider)
+            .tool(cersei_tools::anchor_edit::EditFileTool)
             .working_dir(temp.path())
             .auto_compact(false)
             .build_sync()
             .expect("agent should build");
-        let mut state = tool_state(&agent);
-        let split = cersei_tools::line_anchors::split_file_text("one\ntwo\n");
-        let anchors = state
-            .tool_ctx
-            .tool_runtime
-            .reconcile_line_anchors(&state.tool_ctx.session_id, &file, &split.lines)
-            .expect("anchors should reconcile");
-        state.visible_anchor_words.insert(
-            tool_path_key(file.to_string_lossy().as_ref(), &state.tool_ctx.working_dir),
-            std::collections::HashSet::from([anchors[0].clone()]),
-        );
-        let input = json!({
-            "files": [{
-                "path": "src/lib.rs",
-                "edits": [{
-                    "edit_type": "replace",
-                    "anchor": cersei_tools::line_anchors::format_line(&anchors[1], "two"),
-                    "end_anchor": cersei_tools::line_anchors::format_line(&anchors[1], "two"),
-                    "text": "changed"
-                }]
-            }]
-        });
-
-        let result = read_before_edit_preflight(
-            &state.visible_anchor_words,
-            &runtime_anchor_paths(&state, &[&file]),
+        let state = tool_state(&agent);
+        let mut results = run_tools_parallel(
+            &agent,
             &state.tool_ctx,
-            cersei_tools::tool_names::EDIT_FILE,
-            &input,
+            &[(
+                "edit-1".to_string(),
+                cersei_tools::tool_names::EDIT_FILE.to_string(),
+                json!({
+                    "files": [{
+                        "path": "src/lib.rs",
+                        "edits": [{
+                            "edit_type": "replace",
+                            "anchor": "Apple§two",
+                            "end_anchor": "Apple§two",
+                            "text": "changed"
+                        }]
+                    }]
+                }),
+            )],
+            tool_batch_metadata(&state, ToolInvocationOrigin::Model),
         )
-        .expect("hidden anchor should reject");
+        .await;
+        let (_, _, _, result, _) = results.pop().expect("edit result");
 
         assert!(result.is_error);
-        assert!(result.content.contains("not visible"));
-        assert!(matches!(
-            result.retry_policy,
-            ToolRetryPolicy::ContractRejected
-        ));
+        assert!(result.content.contains("not found in the file"));
+        assert_eq!(
+            std::fs::read_to_string(&file).expect("file should remain readable"),
+            "one\ntwo\n"
+        );
     }
 
     #[tokio::test]
-    async fn same_batch_read_file_does_not_satisfy_edit_file_runtime_state() {
+    async fn same_batch_read_file_does_not_supply_edit_file_anchor_values() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         let src = temp.path().join("src");
         std::fs::create_dir(&src).expect("src dir should be created");
@@ -667,10 +602,7 @@ mod tests {
             .expect("edit result should exist");
 
         assert!(edit.3.is_error);
-        assert_eq!(
-            edit.3.content,
-            "read_file src/lib.rs with include_anchors=true before using edit_file."
-        );
+        assert!(edit.3.content.contains("not found in the file"));
         assert_eq!(
             std::fs::read_to_string(&file).expect("file should remain readable"),
             "old\n"

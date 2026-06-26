@@ -1,8 +1,4 @@
-use std::{
-    collections::HashSet,
-    path::PathBuf,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 use cersei_tools::{
     ToolContext, ToolDisplayKind, ToolPresentation, ToolResult, ToolRetryPolicy,
@@ -14,19 +10,16 @@ use crate::{Agent, turn_mode::TurnMode};
 use super::{
     tool_hooks::{run_post_tool_hooks, run_pre_tool_hooks},
     tool_policy::{self, ToolInvocationOrigin},
-    tool_result_guards::read_before_edit_preflight,
-    tool_state::VisibleAnchorWordsByPath,
 };
 
 pub(super) type ToolUseBlock = (String, String, serde_json::Value);
 pub(super) type ToolExecutionResult = (String, String, serde_json::Value, ToolResult, Duration);
 
 #[derive(Debug, Clone, Copy)]
-pub(super) struct ToolBatchMetadata<'a> {
+pub(super) struct ToolBatchMetadata {
     pub(super) turn: u32,
     pub(super) cumulative_cost_usd: f64,
     pub(super) message_count: usize,
-    pub(super) visible_anchor_words: &'a VisibleAnchorWordsByPath,
     pub(super) origin: ToolInvocationOrigin,
     pub(super) turn_mode: TurnMode,
 }
@@ -35,10 +28,8 @@ pub(super) async fn run_tools_parallel(
     agent: &Agent,
     tool_ctx: &ToolContext,
     tool_use_blocks: &[ToolUseBlock],
-    metadata: ToolBatchMetadata<'_>,
+    metadata: ToolBatchMetadata,
 ) -> Vec<ToolExecutionResult> {
-    let runtime_anchor_paths =
-        runtime_anchor_paths_at_batch_start(tool_ctx, metadata.visible_anchor_words);
     let futures = tool_use_blocks
         .iter()
         .map(|(tool_id, tool_name, tool_input)| {
@@ -51,8 +42,6 @@ pub(super) async fn run_tools_parallel(
                 turn: metadata.turn,
                 cumulative_cost_usd: metadata.cumulative_cost_usd,
                 message_count: metadata.message_count,
-                visible_anchor_words: metadata.visible_anchor_words.clone(),
-                runtime_anchor_paths: runtime_anchor_paths.clone(),
                 origin: metadata.origin,
                 turn_mode: metadata.turn_mode,
             };
@@ -64,21 +53,6 @@ pub(super) async fn run_tools_parallel(
     futures::future::join_all(futures).await
 }
 
-fn runtime_anchor_paths_at_batch_start(
-    tool_ctx: &ToolContext,
-    visible_anchor_words: &VisibleAnchorWordsByPath,
-) -> HashSet<String> {
-    visible_anchor_words
-        .keys()
-        .filter(|path| {
-            tool_ctx
-                .tool_runtime
-                .has_line_anchor_state(&tool_ctx.session_id, &PathBuf::from(path))
-        })
-        .cloned()
-        .collect()
-}
-
 pub(super) struct ToolRunRequest {
     pub(super) tool_id: String,
     pub(super) tool_name: String,
@@ -88,8 +62,6 @@ pub(super) struct ToolRunRequest {
     pub(super) turn: u32,
     pub(super) cumulative_cost_usd: f64,
     pub(super) message_count: usize,
-    visible_anchor_words: VisibleAnchorWordsByPath,
-    runtime_anchor_paths: HashSet<String>,
     pub(super) origin: ToolInvocationOrigin,
     pub(super) turn_mode: TurnMode,
 }
@@ -164,16 +136,6 @@ async fn run_single_tool(agent: &Agent, request: ToolRunRequest) -> ToolExecutio
         Err(result) => return finish_tool_execution(request, executed_input, result, start),
     };
     executed_input = final_input.clone();
-
-    if let Some(result) = read_before_edit_preflight(
-        &request.visible_anchor_words,
-        &request.runtime_anchor_paths,
-        &request.tool_ctx,
-        &request.tool_name,
-        &final_input,
-    ) {
-        return finish_tool_execution(request, executed_input, result, start);
-    }
 
     let result = invoke_permitted_tool(agent, &request, tool, final_input).await;
     run_post_tool_hooks(agent, &request, &executed_input, &result).await;

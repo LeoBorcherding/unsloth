@@ -280,13 +280,12 @@ mod tests {
             "tool-1",
             "edit_file",
             cersei_types::ToolResultContent::Text(
-                "read_file src/lib.rs with include_anchors=true before using edit_file."
-                    .to_string(),
+                "Anchor Beacon§old line no longer matches src/lib.rs.".to_string(),
             ),
             true,
             serde_json::json!({
                 cersei_types::TOOL_RESULT_MODEL_GUIDANCE_KEY:
-                    "Call read_file on `src/lib.rs` with include_anchors=true before retrying edit_file.",
+                    "Call read_file on `src/lib.rs` with include_anchors=true to get current full-line anchors.",
             }),
         ));
 
@@ -294,15 +293,15 @@ mod tests {
 
         assert_eq!(
             body["messages"][0]["content"],
-            "read_file src/lib.rs with include_anchors=true before using edit_file.\n\nCall read_file on `src/lib.rs` with include_anchors=true before retrying edit_file."
+            "Anchor Beacon§old line no longer matches src/lib.rs.\n\nCall read_file on `src/lib.rs` with include_anchors=true to get current full-line anchors."
         );
         assert_eq!(
             request.messages[0].display_text(),
-            "read_file src/lib.rs with include_anchors=true before using edit_file."
+            "Anchor Beacon§old line no longer matches src/lib.rs."
         );
         assert_eq!(
             request.messages[0].model_text(),
-            "read_file src/lib.rs with include_anchors=true before using edit_file.\n\nCall read_file on `src/lib.rs` with include_anchors=true before retrying edit_file."
+            "Anchor Beacon§old line no longer matches src/lib.rs.\n\nCall read_file on `src/lib.rs` with include_anchors=true to get current full-line anchors."
         );
     }
 

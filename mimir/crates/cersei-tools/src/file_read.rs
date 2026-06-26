@@ -77,7 +77,7 @@ impl Tool for ReadFileTool {
                 },
                 "include_anchors": {
                     "type": "boolean",
-                    "description": "When true, return Anchor§line output and record anchor state for edit_file.",
+                    "description": "When true, return model-visible Anchor§line output for edit_file.",
                     "default": false
                 }
             },
@@ -89,13 +89,13 @@ impl Tool for ReadFileTool {
         crate::explicit_contract(
             self,
             "Read one or more regular text files.",
-            "Use read_file when you already have concrete regular file paths. Directory paths are not valid. The same optional inclusive start_line/end_line range is applied to every path. Omit the range to read the full file; full-file reads above 50 KiB are rejected, so use a line range for large files. Set include_anchors=true when you intend to use edit_file; anchored output uses Anchor§line.",
+            "Use read_file when you already have concrete regular file paths. Directory paths are not valid. The same optional inclusive start_line/end_line range is applied to every path. Omit the range to read the full file; full-file reads above 50 KiB are rejected, so use a line range for large files. Set include_anchors=true when you need full-line anchors for edit_file; anchored output uses Anchor§line.",
             &[
                 r#"{"paths":["crates/mimir-cli/src/app/mod.rs"],"start_line":120,"end_line":180}"#,
                 r#"{"paths":["src/lib.rs"],"include_anchors":true}"#,
                 r#"{"paths":["Cargo.toml","crates/cersei-tools/Cargo.toml"]}"#,
             ],
-            "If a path is missing, copy an exact path from search results and retry. If output is compacted or capped, rerun read_file with a narrower start_line/end_line range. Before edit_file, read the affected range with include_anchors=true.",
+            "If a path is missing, copy an exact path from search results and retry. If output is compacted or capped, rerun read_file with a narrower start_line/end_line range. To edit, read the affected range with include_anchors=true so you have current full-line anchors.",
         )
     }
 
@@ -236,6 +236,8 @@ async fn read_one_file(
     } else {
         line_anchors::join_file_text(visible_lines, split.newline)
     };
+    ctx.tool_runtime
+        .record_file_context(&ctx.session_id, &path, &raw);
     let actual_start_line =
         (lines_returned > 0).then(|| usize_to_u64(start_index.saturating_add(1)));
     let actual_end_line = (lines_returned > 0).then(|| usize_to_u64(end_index));

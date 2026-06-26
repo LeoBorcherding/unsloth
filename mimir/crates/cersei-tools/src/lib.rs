@@ -61,6 +61,7 @@ use cersei_types::{PlanProposal, TOOL_RESULT_MODEL_GUIDANCE_KEY, ToolDefinition}
 use permissions::PermissionTarget;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -704,7 +705,7 @@ fn compact_file_read(profile: &FileReadProfile) -> String {
     };
     if anchors {
         format!(
-            "Anchored file content was compacted before model context: {anchor}.\nRecovery: do not repeat the same full read. Rerun read_file with start_line and end_line for the exact range needed, and keep include_anchors=true before using edit_file."
+            "Anchored file content was compacted before model context: {anchor}.\nRecovery: do not repeat the same full read. Rerun read_file with start_line and end_line for the exact range needed, and keep include_anchors=true when you need current full-line anchors for edit_file."
         )
     } else {
         format!(
@@ -1048,6 +1049,7 @@ pub struct ToolRuntimeState {
         Arc<dashmap::DashMap<String, Arc<parking_lot::Mutex<file_snapshot::SnapshotManager>>>>,
     ask_user_requests: Arc<dashmap::DashMap<String, Arc<AskUserPending>>>,
     line_anchor_state: line_anchors::LineAnchorStore,
+    file_context: Arc<dashmap::DashMap<String, TrackedFileContext>>,
 }
 
 /// Background process started by an agent shell tool.
@@ -1102,6 +1104,39 @@ impl PlanFileArtifact {
 struct AskUserPending {
     questions: Vec<ask_user::AskUserQuestion>,
     response_tx: parking_lot::Mutex<Option<tokio::sync::oneshot::Sender<String>>>,
+}
+
+#[derive(Debug, Clone)]
+struct TrackedFileContext {
+    path: PathBuf,
+    content_fingerprint: String,
+}
+
+fn canonical_runtime_path(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn file_context_session_prefix(session_id: &str) -> String {
+    format!("{session_id}\0")
+}
+
+fn file_context_key(session_id: &str, path: &Path) -> String {
+    format!(
+        "{}{}",
+        file_context_session_prefix(session_id),
+        path.to_string_lossy().replace('\\', "/")
+    )
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    let digest = hasher.finalize();
+    let mut text = String::with_capacity(64);
+    for byte in digest {
+        let _ = write!(text, "{byte:02x}");
+    }
+    text
 }
 
 impl ToolRuntimeState {
@@ -1224,6 +1259,40 @@ impl ToolRuntimeState {
     #[must_use]
     pub fn has_line_anchor_state(&self, session_id: &str, path: &std::path::Path) -> bool {
         self.line_anchor_state.has_document(session_id, path)
+    }
+
+    /// Records the latest file content that was visible to or written by tools.
+    pub fn record_file_context(&self, session_id: &str, path: &Path, content: &str) {
+        let canonical = canonical_runtime_path(path);
+        self.file_context.insert(
+            file_context_key(session_id, &canonical),
+            TrackedFileContext {
+                path: canonical,
+                content_fingerprint: sha256_hex(content.as_bytes()),
+            },
+        );
+    }
+
+    /// Returns tracked files whose on-disk content no longer matches tool context.
+    #[must_use]
+    pub fn externally_changed_file_contexts(&self, session_id: &str) -> Vec<PathBuf> {
+        let prefix = file_context_session_prefix(session_id);
+        let mut changed = self
+            .file_context
+            .iter()
+            .filter(|entry| entry.key().starts_with(&prefix))
+            .filter_map(|entry| {
+                let tracked = entry.value();
+                match std::fs::read(&tracked.path) {
+                    Ok(current) => (sha256_hex(&current) != tracked.content_fingerprint)
+                        .then(|| tracked.path.clone()),
+                    Err(_) => Some(tracked.path.clone()),
+                }
+            })
+            .collect::<Vec<_>>();
+        changed.sort();
+        changed.dedup();
+        changed
     }
 
     /// Adds an inbox message for a session.

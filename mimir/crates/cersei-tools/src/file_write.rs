@@ -117,7 +117,7 @@ impl Tool for FileWriteTool {
             "Create or completely overwrite a file with final content.",
             "Use write_to_file when you can provide the full final content for a file. It creates missing parent directories, creates the file when missing, and overwrites an existing regular file. Do not use anchors for addressing with write_to_file; provide raw final content. Use edit_file for anchored targeted edits and replace_symbol for whole-symbol source replacements.",
             &[r##"{"path":"docs/notes.md","content":"# Notes\n\nImplementation details.\n"}"##],
-            "If the target is a directory, choose a file path. If path validation fails, retry with a workspace-relative path. Use edit_file later only with anchors from the latest anchored read of the relevant lines.",
+            "If the target is a directory, choose a file path. If path validation fails, retry with a workspace-relative path. Use edit_file later only with visible anchors that match the current relevant lines, from an anchored read or updated edit_file context.",
         )
     }
 
@@ -157,6 +157,8 @@ impl Tool for FileWriteTool {
                 let _ =
                     ctx.tool_runtime
                         .reconcile_line_anchors(&ctx.session_id, &path, &split.lines);
+                ctx.tool_runtime
+                    .record_file_context(&ctx.session_id, &path, &content);
                 let action = if existed { "overwritten" } else { "created" };
                 let result = ToolResult::success(format!(
                     "File {action} successfully at: {}",
