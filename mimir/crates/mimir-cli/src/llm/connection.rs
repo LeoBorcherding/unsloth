@@ -338,6 +338,7 @@ mod tests {
             auth: AuthRequirement::None,
             env_keys: Vec::new(),
             headers: Vec::new(),
+            cache_hints: cersei_provider::ProviderCacheHintPolicy::disabled(),
             default_model: "custom-default".to_string(),
             models: vec![ModelSpec::new("custom-default")],
         }

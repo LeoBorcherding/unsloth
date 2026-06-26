@@ -8,7 +8,7 @@ use std::{
 use cersei_agent::{
     RunInput, SessionMode,
     events::{SessionEvent, StreamEvent},
-    turn_mode::{BuildSubmode, TurnMode},
+    turn_mode::{BuildSubmode, ModeFamily, ModeSelection, TurnMode},
 };
 use color_eyre::eyre::{Result, WrapErr, eyre};
 use serde::Serialize;
@@ -115,7 +115,6 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
         Some(trace_recorder.clone()),
         None,
         cersei_memory::SessionLeafTarget::Default,
-        &auth_keys,
     )
     .await?;
 
@@ -134,10 +133,11 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
         output.write_event(&event, &state)?;
     }
 
+    let final_mode = state.mode().unwrap_or(args.mode);
     let summary = summary_record(
         "run_complete",
         &session_config,
-        args.mode,
+        final_mode,
         &connection,
         &state,
     );
@@ -369,17 +369,16 @@ pub(crate) fn dump_contract(args: &ContractDumpArgs) -> Result<()> {
         crate::trust::ProjectTrustInteraction::Headless,
     );
     let tools = contract_dump_tools(&session_config, args.interactive);
-    let turn_mode = contract_dump_turn_mode(args);
+    let selection = contract_dump_selection(args);
     let skills = crate::skills::skill_summaries_for_session(&session_config);
     let tool_contracts = tools
         .iter()
-        .filter(|tool| contract_dump_tool_visible(turn_mode, tool.as_ref()))
+        .filter(|tool| contract_dump_tool_visible(selection.selected(), tool.as_ref()))
         .map(|tool| tool.contract())
         .collect::<Vec<_>>();
     let contract = cersei_agent::contract::render_agent_contract(
         &cersei_agent::contract::AgentContractOptions {
-            mode: args.mode,
-            turn_mode: Some(turn_mode),
+            mode_selection: selection,
             provider: Some(args.provider.clone()),
             working_directory: Some(session_config.cwd.display().to_string()),
             memory_content: Some(
@@ -419,6 +418,14 @@ pub(crate) fn dump_contract(args: &ContractDumpArgs) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn contract_dump_selection(args: &ContractDumpArgs) -> ModeSelection {
+    let selected = contract_dump_turn_mode(args);
+    match (args.mode, args.submode) {
+        (SessionMode::Build, None) => ModeSelection::new(selected, ModeFamily::CodeTask),
+        _ => ModeSelection::single(selected),
+    }
 }
 
 fn contract_dump_turn_mode(args: &ContractDumpArgs) -> TurnMode {
@@ -644,7 +651,7 @@ impl<'a> RunOutput<'a> {
         }
 
         let record = json!({
-            "schema": "mimir.run.v1",
+            "schema": "mimir.run.v2",
             "event": "run_start",
             "session_id": &self.session.id,
             "mode": mode_name(self.mode),
@@ -698,7 +705,8 @@ impl<'a> RunOutput<'a> {
         }
         writeln!(stdout, "Trace: {}", self.session.trace_path().display())?;
         writeln!(stdout, "Session: {}", self.session.id)?;
-        writeln!(stdout, "Mode: {}", mode_name(self.mode))?;
+        let mode = state.mode().unwrap_or(self.mode);
+        writeln!(stdout, "Mode: {}", mode_name(mode))?;
         Ok(())
     }
 
@@ -943,16 +951,15 @@ mod tests {
             };
             let session = SessionConfig::with_id(tempdir.path(), "contract-dump");
             let tools = contract_dump_tools(&session, false);
-            let turn_mode = contract_dump_turn_mode(&args);
+            let selection = contract_dump_selection(&args);
             let tool_contracts = tools
                 .iter()
-                .filter(|tool| contract_dump_tool_visible(turn_mode, tool.as_ref()))
+                .filter(|tool| contract_dump_tool_visible(selection.selected(), tool.as_ref()))
                 .map(|tool| tool.contract())
                 .collect::<Vec<_>>();
             let contract = cersei_agent::contract::render_agent_contract(
                 &cersei_agent::contract::AgentContractOptions {
-                    mode: SessionMode::Build,
-                    turn_mode: Some(turn_mode),
+                    mode_selection: selection,
                     provider: Some(args.provider.clone()),
                     working_directory: Some(tempdir.path().display().to_string()),
                     memory_content: None,
@@ -965,12 +972,11 @@ mod tests {
             );
 
             assert!(contract.system_prompt.contains(submode.mode_id()));
-            assert_eq!(
+            assert!(
                 contract
                     .tools
                     .iter()
-                    .any(|tool| tool.name == cersei_agent::turn_mode::ESCALATE_TO_CODE_TOOL),
-                submode.can_escalate_to_code()
+                    .any(|tool| tool.name == cersei_agent::turn_mode::SWITCH_MODE_TOOL)
             );
         }
     }
@@ -990,6 +996,10 @@ mod tests {
                 }),
             }],
             tool_contracts: Vec::new(),
+            cache_identity: cersei_agent::contract::ContractCacheIdentity {
+                stable_prompt_hash: "stable".to_string(),
+                tool_schema_hash: "tools".to_string(),
+            },
         };
 
         let stats = contract_dump_stats("openai", &contract).unwrap();

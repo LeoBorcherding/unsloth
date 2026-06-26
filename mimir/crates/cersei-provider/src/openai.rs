@@ -29,6 +29,7 @@ pub struct OpenAiChatCompletions {
     base_url: String,
     default_model: String,
     headers: Vec<HeaderSpec>,
+    cache_hints: ProviderCacheHintPolicy,
     reasoning_content_replay: bool,
     client: reqwest::Client,
 }
@@ -45,6 +46,7 @@ impl OpenAiChatCompletions {
             base_url,
             default_model: "gpt-4o".to_string(),
             headers: Vec::new(),
+            cache_hints: ProviderCacheHintPolicy::disabled(),
             client: reqwest::Client::new(),
         }
     }
@@ -156,17 +158,22 @@ impl Provider for OpenAiChatCompletions {
             vision: true,
             thinking: supports_reasoning_effort(model),
             system_prompt: true,
-            caching: false,
+            caching: self.cache_hints.enabled,
         }
     }
 
-    async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream> {
+    fn cache_hint_policy(&self) -> ProviderCacheHintPolicy {
+        self.cache_hints
+    }
+
+    async fn complete(&self, mut request: CompletionRequest) -> Result<CompletionStream> {
         let model = if request.model.is_empty() {
             self.default_model.clone()
         } else {
             request.model.clone()
         };
 
+        apply_cache_hint_policy(&mut request.options.cache_hints, self.cache_hints);
         let body = request::build_body(&request, &model, self.reasoning_content_replay);
 
         let url = format!("{}/chat/completions", self.base_url);
@@ -195,6 +202,22 @@ impl Provider for OpenAiChatCompletions {
     }
 }
 
+fn apply_cache_hint_policy(hints: &mut PromptCacheHints, policy: ProviderCacheHintPolicy) {
+    if !policy.enabled {
+        *hints = PromptCacheHints::default();
+        return;
+    }
+    if !policy.prompt_cache_key {
+        hints.cache_family = None;
+    }
+    if !policy.session_id {
+        hints.provider_session_id = None;
+    }
+    if !policy.local_cache_prompt {
+        hints.local_cache_prompt = None;
+    }
+}
+
 // ─── Builder ─────────────────────────────────────────────────────────────────
 
 #[derive(Default)]
@@ -203,6 +226,7 @@ pub struct OpenAiChatCompletionsBuilder {
     base_url: Option<String>,
     model: Option<String>,
     headers: Vec<HeaderSpec>,
+    cache_hints: ProviderCacheHintPolicy,
     reasoning_content_replay: Option<bool>,
 }
 
@@ -239,6 +263,12 @@ impl OpenAiChatCompletionsBuilder {
         self
     }
 
+    /// Configures which automatic prompt-cache hints this adapter may send.
+    pub fn cache_hint_policy(mut self, policy: ProviderCacheHintPolicy) -> Self {
+        self.cache_hints = policy;
+        self
+    }
+
     /// Configures OpenAI Chat Completions `reasoning_content` replay.
     pub fn reasoning_content_replay(mut self, enabled: bool) -> Self {
         self.reasoning_content_replay = Some(enabled);
@@ -264,6 +294,7 @@ impl OpenAiChatCompletionsBuilder {
             base_url,
             default_model: self.model.unwrap_or_else(|| "gpt-4o".to_string()),
             headers: self.headers,
+            cache_hints: self.cache_hints,
             reasoning_content_replay,
             client: reqwest::Client::new(),
         })

@@ -32,6 +32,24 @@ fn builtin_registry_resolves_current_providers() {
 }
 
 #[test]
+fn builtin_cache_hint_policies_are_conservative() {
+    let registry = ProviderRegistry::builtin();
+
+    assert_eq!(
+        registry.provider("openai").unwrap().cache_hints,
+        crate::ProviderCacheHintPolicy::openai_responses()
+    );
+    assert_eq!(
+        registry.provider("openrouter").unwrap().cache_hints,
+        crate::ProviderCacheHintPolicy::sticky_session()
+    );
+    assert_eq!(
+        registry.provider("ollama").unwrap().cache_hints,
+        crate::ProviderCacheHintPolicy::disabled()
+    );
+}
+
+#[test]
 fn custom_provider_specs_override_and_extend_models() {
     let custom = ProviderSpec {
         id: "openai".to_string(),
@@ -41,6 +59,7 @@ fn custom_provider_specs_override_and_extend_models() {
         auth: AuthRequirement::None,
         env_keys: Vec::new(),
         headers: Vec::new(),
+        cache_hints: crate::ProviderCacheHintPolicy::disabled(),
         default_model: "local-default".to_string(),
         models: vec![ModelSpec {
             id: "local-default".to_string(),

@@ -1,4 +1,4 @@
-use crate::ProviderCapabilities;
+use crate::{ProviderCacheHintPolicy, ProviderCapabilities};
 use std::{
     fmt::{self, Debug, Formatter},
     net::ToSocketAddrs,
@@ -255,6 +255,8 @@ pub struct ProviderSpec {
     pub env_keys: Vec<String>,
     /// Static headers sent with each request.
     pub headers: Vec<HeaderSpec>,
+    /// Safe automatic prompt-cache hints for this provider.
+    pub cache_hints: ProviderCacheHintPolicy,
     /// Default model ID.
     pub default_model: String,
     /// Known models.

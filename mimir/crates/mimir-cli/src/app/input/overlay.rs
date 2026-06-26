@@ -51,6 +51,10 @@ impl App {
                 self.start_context_compaction();
             }
             OverlayEffect::NewSession => self.start_new_session().await?,
+            OverlayEffect::Quit => {
+                self.state.view.overlay = Overlay::None;
+                self.state.quit();
+            }
             OverlayEffect::BeginTreeAction(target) => {
                 self.state.view.overlay = Overlay::None;
                 self.state.start_tree_action(target);

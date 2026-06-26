@@ -35,6 +35,7 @@ fn custom_provider(
         auth: AuthRequirement::None,
         env_keys: Vec::new(),
         headers: Vec::new(),
+        cache_hints: cersei_provider::ProviderCacheHintPolicy::disabled(),
         default_model: model_id.to_string(),
         models: vec![ModelSpec {
             id: model_id.to_string(),
@@ -196,7 +197,6 @@ async fn built_mimir_agent_traces_the_output_settings() {
         Some(trace_recorder),
         None,
         cersei_memory::SessionLeafTarget::Default,
-        &auth,
     )
     .await
     .expect("agent should build");

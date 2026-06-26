@@ -123,27 +123,31 @@ fn plan_event_payload(event: &PlanEvent) -> (&'static str, Value) {
 
 fn turn_event_payload(event: &TurnEvent) -> (&'static str, Value) {
     match event {
-        TurnEvent::ModeClassified {
-            mode,
-            source,
-            provider,
-            model,
-            fallback_reason,
+        TurnEvent::ModeSelected {
+            selected_mode,
+            mode_family,
+            allowed_modes,
+            origin,
         } => (
-            "mode_classified",
+            "mode_selected",
             json!({
-                "mode": mode.as_str(),
-                "source": source.as_str(),
-                "provider": provider,
-                "model": model,
-                "fallback_reason": fallback_reason,
+                "selected_mode": selected_mode.as_str(),
+                "mode_family": mode_family.as_str(),
+                "allowed_modes": allowed_modes.iter().map(|mode| mode.as_str()).collect::<Vec<_>>(),
+                "origin": origin.as_str(),
             }),
         ),
-        TurnEvent::ModeEscalated { from, to, reason } => (
-            "mode_escalated",
+        TurnEvent::ModeSwitched {
+            from,
+            to,
+            mode_family,
+            reason,
+        } => (
+            "mode_switched",
             json!({
                 "from": from.as_str(),
                 "to": to.as_str(),
+                "mode_family": mode_family.as_str(),
                 "reason": reason,
             }),
         ),
@@ -265,6 +269,9 @@ fn usage_event_payload(event: &UsageEvent) -> (&'static str, Value) {
             input_tokens,
             output_tokens,
             reasoning_tokens,
+            cache_read_tokens,
+            cache_write_tokens,
+            cache_prompt_tokens,
         } => (
             "cost_update",
             json!({
@@ -273,6 +280,9 @@ fn usage_event_payload(event: &UsageEvent) -> (&'static str, Value) {
                 "input_tokens": input_tokens,
                 "output_tokens": output_tokens,
                 "reasoning_tokens": reasoning_tokens,
+                "cache_read_tokens": cache_read_tokens,
+                "cache_write_tokens": cache_write_tokens,
+                "cache_prompt_tokens": cache_prompt_tokens,
             }),
         ),
     }

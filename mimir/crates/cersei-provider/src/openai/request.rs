@@ -97,6 +97,8 @@ pub(crate) fn build_body(
         body["reasoning_effort"] = serde_json::json!(effort);
     }
 
+    apply_cache_hints(&mut body, request);
+
     if !request.tools.is_empty() {
         let tools = request
             .tools
@@ -116,6 +118,32 @@ pub(crate) fn build_body(
     }
 
     body
+}
+
+fn apply_cache_hints(body: &mut serde_json::Value, request: &CompletionRequest) {
+    if let Some(cache_family) = request
+        .options
+        .cache_hints
+        .cache_family
+        .as_deref()
+        .filter(|family| !family.trim().is_empty())
+    {
+        body["prompt_cache_key"] = serde_json::json!(cache_family);
+    }
+
+    if let Some(session_id) = request
+        .options
+        .cache_hints
+        .provider_session_id
+        .as_deref()
+        .filter(|session_id| !session_id.trim().is_empty())
+    {
+        body["session_id"] = serde_json::json!(session_id);
+    }
+
+    if request.options.cache_hints.local_cache_prompt == Some(true) {
+        body["cache_prompt"] = serde_json::json!(true);
+    }
 }
 
 fn reasoning_effort(request: &CompletionRequest, model: &str) -> Option<&'static str> {
@@ -286,6 +314,20 @@ mod tests {
         let body = build_body(&request, "gpt-5.5", false);
 
         assert_eq!(body["reasoning_effort"], "high");
+    }
+
+    #[test]
+    fn cache_hints_emit_session_id_and_local_cache_prompt() {
+        let mut request = CompletionRequest::new("local");
+        request.options.cache_hints.cache_family = Some("mimir:v1:abc123".to_string());
+        request.options.cache_hints.provider_session_id = Some("mimir-session".to_string());
+        request.options.cache_hints.local_cache_prompt = Some(true);
+
+        let body = build_body(&request, "local", true);
+
+        assert_eq!(body["prompt_cache_key"], "mimir:v1:abc123");
+        assert_eq!(body["session_id"], "mimir-session");
+        assert_eq!(body["cache_prompt"], true);
     }
 
     #[test]

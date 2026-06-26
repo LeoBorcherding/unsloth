@@ -19,6 +19,7 @@ pub struct OpenAiResponses {
     base_url: String,
     default_model: String,
     headers: Vec<HeaderSpec>,
+    cache_hints: ProviderCacheHintPolicy,
     thinking_level_map: Option<ThinkingLevelMap>,
     client: reqwest::Client,
 }
@@ -32,6 +33,7 @@ impl OpenAiResponses {
             base_url: OPENAI_API_BASE.to_string(),
             default_model: "gpt-5.4-2026-03-05".to_string(),
             headers: Vec::new(),
+            cache_hints: ProviderCacheHintPolicy::openai_responses(),
             thinking_level_map: None,
             client: reqwest::Client::new(),
         }
@@ -76,16 +78,21 @@ impl Provider for OpenAiResponses {
             vision: true,
             thinking: supports_reasoning_effort(model),
             system_prompt: true,
-            caching: false,
+            caching: self.cache_hints.enabled,
         }
     }
 
-    async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream> {
+    fn cache_hint_policy(&self) -> ProviderCacheHintPolicy {
+        self.cache_hints
+    }
+
+    async fn complete(&self, mut request: CompletionRequest) -> Result<CompletionStream> {
         let model = if request.model.is_empty() {
             self.default_model.clone()
         } else {
             request.model.clone()
         };
+        apply_cache_hint_policy(&mut request.options.cache_hints, self.cache_hints);
         let body = build_body(&request, &model, self.thinking_level_map.as_ref());
         let url = format!("{}/responses", self.base_url.trim_end_matches('/'));
 
@@ -107,6 +114,22 @@ impl Provider for OpenAiResponses {
     }
 }
 
+fn apply_cache_hint_policy(hints: &mut PromptCacheHints, policy: ProviderCacheHintPolicy) {
+    if !policy.enabled {
+        *hints = PromptCacheHints::default();
+        return;
+    }
+    if !policy.prompt_cache_key {
+        hints.cache_family = None;
+    }
+    if !policy.session_id {
+        hints.provider_session_id = None;
+    }
+    if !policy.local_cache_prompt {
+        hints.local_cache_prompt = None;
+    }
+}
+
 /// Builder for [`OpenAiResponses`].
 #[derive(Default)]
 pub struct OpenAiResponsesBuilder {
@@ -114,6 +137,7 @@ pub struct OpenAiResponsesBuilder {
     base_url: Option<String>,
     model: Option<String>,
     headers: Vec<HeaderSpec>,
+    cache_hints: Option<ProviderCacheHintPolicy>,
     thinking_level_map: Option<ThinkingLevelMap>,
 }
 
@@ -153,6 +177,13 @@ impl OpenAiResponsesBuilder {
         self
     }
 
+    /// Configures which automatic prompt-cache hints this adapter may send.
+    #[must_use]
+    pub fn cache_hint_policy(mut self, policy: ProviderCacheHintPolicy) -> Self {
+        self.cache_hints = Some(policy);
+        self
+    }
+
     /// Sets the provider-specific thinking effort map.
     #[must_use]
     pub fn thinking_level_map(mut self, map: Option<ThinkingLevelMap>) -> Self {
@@ -175,6 +206,9 @@ impl OpenAiResponsesBuilder {
                 .model
                 .unwrap_or_else(|| "gpt-5.4-2026-03-05".to_string()),
             headers: self.headers,
+            cache_hints: self
+                .cache_hints
+                .unwrap_or_else(ProviderCacheHintPolicy::openai_responses),
             thinking_level_map: self.thinking_level_map,
             client: reqwest::Client::new(),
         })
@@ -238,6 +272,16 @@ fn build_body(
 
     if let Some(effort) = reasoning_effort(request, model, thinking_level_map) {
         body["reasoning"] = serde_json::json!({ "effort": effort });
+    }
+
+    if let Some(cache_family) = request
+        .options
+        .cache_hints
+        .cache_family
+        .as_deref()
+        .filter(|family| !family.trim().is_empty())
+    {
+        body["prompt_cache_key"] = serde_json::json!(cache_family);
     }
 
     if !request.tools.is_empty() {
@@ -630,6 +674,7 @@ async fn send_usage(tx: &mpsc::Sender<StreamEvent>, response: &serde_json::Value
     let reasoning_tokens = usage["output_tokens_details"]["reasoning_tokens"]
         .as_u64()
         .unwrap_or(0);
+    let provider_usage = responses_provider_usage(usage);
     let _ = tx
         .send(StreamEvent::MessageDelta {
             stop_reason: None,
@@ -638,10 +683,102 @@ async fn send_usage(tx: &mpsc::Sender<StreamEvent>, response: &serde_json::Value
                 output_tokens,
                 reasoning_tokens,
                 total_tokens,
+                provider_usage,
                 ..Default::default()
             }),
         })
         .await;
+}
+
+fn responses_provider_usage(usage: &serde_json::Value) -> serde_json::Value {
+    let mut provider_usage = serde_json::Map::new();
+    if let Some(prompt_tokens) = positive_usage_token(usage.get("input_tokens")) {
+        provider_usage.insert("cache_prompt_tokens".to_string(), prompt_tokens.into());
+    }
+    let cache_tokens = response_cache_tokens(usage);
+    if cache_tokens.read > 0 {
+        provider_usage.insert("cache_read_tokens".to_string(), cache_tokens.read.into());
+    }
+    if cache_tokens.write > 0 {
+        provider_usage.insert("cache_write_tokens".to_string(), cache_tokens.write.into());
+    }
+    provider_usage.insert("openai".to_string(), usage.clone());
+    serde_json::Value::Object(provider_usage)
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct ResponseCacheTokens {
+    read: u64,
+    write: u64,
+}
+
+fn response_cache_tokens(usage: &serde_json::Value) -> ResponseCacheTokens {
+    ResponseCacheTokens {
+        read: response_nested_token(
+            usage,
+            RESPONSE_CACHE_DETAIL_KEYS,
+            RESPONSE_CACHE_READ_FIELDS,
+        )
+        .or_else(|| response_top_level_token(usage, RESPONSE_CACHE_READ_TOP_LEVEL_FIELDS))
+        .unwrap_or(0),
+        write: response_nested_token(
+            usage,
+            RESPONSE_CACHE_DETAIL_KEYS,
+            RESPONSE_CACHE_WRITE_FIELDS,
+        )
+        .or_else(|| response_top_level_token(usage, RESPONSE_CACHE_WRITE_TOP_LEVEL_FIELDS))
+        .unwrap_or(0),
+    }
+}
+
+const RESPONSE_CACHE_DETAIL_KEYS: &[&str] = &[
+    "input_tokens_details",
+    "prompt_tokens_details",
+    "inputTokensDetails",
+    "promptTokensDetails",
+    "prompt_token_details",
+    "promptTokenDetails",
+];
+const RESPONSE_CACHE_READ_FIELDS: &[&str] = &["cached_tokens", "cachedTokens"];
+const RESPONSE_CACHE_WRITE_FIELDS: &[&str] = &["cache_write_tokens", "cacheWriteTokens"];
+const RESPONSE_CACHE_READ_TOP_LEVEL_FIELDS: &[&str] = &[
+    "prompt_cache_hit_tokens",
+    "promptCacheHitTokens",
+    "cached_tokens",
+    "cachedTokens",
+    "num_cached_tokens",
+    "numCachedTokens",
+];
+const RESPONSE_CACHE_WRITE_TOP_LEVEL_FIELDS: &[&str] = &[
+    "cache_write_tokens",
+    "cacheWriteTokens",
+    "prompt_cache_write_tokens",
+    "promptCacheWriteTokens",
+];
+
+fn response_nested_token(
+    usage: &serde_json::Value,
+    detail_keys: &[&str],
+    token_keys: &[&str],
+) -> Option<u64> {
+    detail_keys.iter().find_map(|details_key| {
+        let details = usage.get(*details_key)?;
+        token_keys
+            .iter()
+            .find_map(|token_key| positive_usage_token(details.get(*token_key)))
+    })
+}
+
+fn response_top_level_token(usage: &serde_json::Value, token_keys: &[&str]) -> Option<u64> {
+    token_keys
+        .iter()
+        .find_map(|token_key| positive_usage_token(usage.get(*token_key)))
+}
+
+fn positive_usage_token(value: Option<&serde_json::Value>) -> Option<u64> {
+    value
+        .and_then(serde_json::Value::as_u64)
+        .filter(|tokens| *tokens > 0)
 }
 
 async fn finish_stream(
@@ -759,6 +896,16 @@ mod tests {
     }
 
     #[test]
+    fn responses_request_includes_prompt_cache_key_hint() {
+        let mut request = CompletionRequest::new("gpt-5.4");
+        request.options.cache_hints.cache_family = Some("mimir:v1:abc123".to_string());
+
+        let body = build_body(&request, "gpt-5.4", None);
+
+        assert_eq!(body["prompt_cache_key"], "mimir:v1:abc123");
+    }
+
+    #[test]
     fn glm52_responses_reasoning_budget_uses_high_and_max_efforts() {
         let mut request = CompletionRequest::new("glm-5.2");
         request.options.thinking_budget = Some(8_192);
@@ -810,6 +957,10 @@ mod tests {
                         "input_tokens": 10,
                         "output_tokens": 20,
                         "total_tokens": 30,
+                        "input_tokens_details": {
+                            "cached_tokens": 8,
+                            "cache_write_tokens": 2
+                        },
                         "output_tokens_details": { "reasoning_tokens": 4 }
                     }
                 }
@@ -846,7 +997,27 @@ mod tests {
         assert_eq!(response.usage.input_tokens, 10);
         assert_eq!(response.usage.output_tokens, 20);
         assert_eq!(response.usage.reasoning_tokens, 4);
+        assert_eq!(response.usage.provider_usage["cache_prompt_tokens"], 10);
+        assert_eq!(response.usage.cache_read_tokens(), 8);
+        assert_eq!(response.usage.cache_write_tokens(), 2);
         assert_eq!(response.stop_reason, StopReason::ToolUse);
+    }
+
+    #[test]
+    fn responses_provider_usage_accepts_openai_compatible_cache_aliases() {
+        let provider_usage = responses_provider_usage(&serde_json::json!({
+            "input_tokens": 20,
+            "output_tokens": 1,
+            "promptCacheHitTokens": 5,
+            "promptTokensDetails": {
+                "cacheWriteTokens": 3
+            }
+        }));
+
+        assert_eq!(provider_usage["cache_prompt_tokens"], 20);
+        assert_eq!(provider_usage["cache_read_tokens"], 5);
+        assert_eq!(provider_usage["cache_write_tokens"], 3);
+        assert_eq!(provider_usage["openai"]["input_tokens"], 20);
     }
 
     #[tokio::test]

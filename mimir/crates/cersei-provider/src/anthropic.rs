@@ -228,10 +228,15 @@ async fn parse_byte_stream_with_idle_timeout<S, B, E>(
             SseRead::End | SseRead::Failed => return,
         };
 
-        if let Some(event) = parse_sse_event(&event_str)
-            && tx.send(event).await.is_err()
-        {
-            return;
+        if let Some(event) = parse_sse_event(&event_str) {
+            if tx.send(event).await.is_err() {
+                return;
+            }
+            if let Some(usage_event) = parse_message_start_usage_event(&event_str)
+                && tx.send(usage_event).await.is_err()
+            {
+                return;
+            }
         }
     }
 }
@@ -410,8 +415,15 @@ fn parse_sse_event(raw: &str) -> Option<StreamEvent> {
                 _ => None,
             });
             let usage = json["usage"].as_object().map(|u| Usage {
-                input_tokens: u.get("input_tokens").and_then(|v| v.as_u64()).unwrap_or(0),
-                output_tokens: u.get("output_tokens").and_then(|v| v.as_u64()).unwrap_or(0),
+                input_tokens: u
+                    .get("input_tokens")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0),
+                output_tokens: u
+                    .get("output_tokens")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0),
+                provider_usage: anthropic_provider_usage(u),
                 ..Default::default()
             });
             Some(StreamEvent::MessageDelta { stop_reason, usage })
@@ -428,6 +440,78 @@ fn parse_sse_event(raw: &str) -> Option<StreamEvent> {
         }),
         _ => None,
     }
+}
+
+fn parse_message_start_usage_event(raw: &str) -> Option<StreamEvent> {
+    let mut event_type = String::new();
+    let mut data = String::new();
+
+    for line in raw.lines() {
+        if let Some(rest) = line.strip_prefix("event: ") {
+            event_type = rest.trim().to_string();
+        } else if let Some(rest) = line.strip_prefix("data: ") {
+            data = rest.trim().to_string();
+        }
+    }
+    if event_type != "message_start" {
+        return None;
+    }
+
+    let json: serde_json::Value = serde_json::from_str(&data).ok()?;
+    let usage = json["message"]["usage"].as_object()?;
+    Some(StreamEvent::MessageDelta {
+        stop_reason: None,
+        usage: Some(Usage {
+            input_tokens: usage
+                .get("input_tokens")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0),
+            output_tokens: usage
+                .get("output_tokens")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0),
+            provider_usage: anthropic_provider_usage(usage),
+            ..Default::default()
+        }),
+    })
+}
+
+fn anthropic_provider_usage(
+    usage: &serde_json::Map<String, serde_json::Value>,
+) -> serde_json::Value {
+    let mut provider_usage = serde_json::Map::new();
+    let input_tokens = usage
+        .get("input_tokens")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    let mut cache_prompt_tokens = input_tokens;
+    if let Some(read_tokens) = usage
+        .get("cache_read_input_tokens")
+        .and_then(serde_json::Value::as_u64)
+        .filter(|tokens| *tokens > 0)
+    {
+        cache_prompt_tokens = cache_prompt_tokens.saturating_add(read_tokens);
+        provider_usage.insert("cache_read_tokens".to_string(), read_tokens.into());
+    }
+    if let Some(write_tokens) = usage
+        .get("cache_creation_input_tokens")
+        .and_then(serde_json::Value::as_u64)
+        .filter(|tokens| *tokens > 0)
+    {
+        cache_prompt_tokens = cache_prompt_tokens.saturating_add(write_tokens);
+        provider_usage.insert("cache_write_tokens".to_string(), write_tokens.into());
+    }
+    if cache_prompt_tokens > 0 {
+        provider_usage.insert(
+            "cache_prompt_tokens".to_string(),
+            cache_prompt_tokens.into(),
+        );
+    }
+    provider_usage.insert(
+        "anthropic".to_string(),
+        serde_json::Value::Object(usage.clone()),
+    );
+    serde_json::Value::Object(provider_usage)
 }
 
 // ─── Builder ─────────────────────────────────────────────────────────────────
@@ -604,5 +688,30 @@ data: {"index":0,"content_block":{"type":"redacted_thinking","data":"encrypted-p
             panic!("expected content block start");
         };
         assert_eq!(name.as_deref(), Some("Search-Files.v2"));
+    }
+
+    #[test]
+    fn message_start_usage_extracts_anthropic_cache_tokens() {
+        let event = parse_message_start_usage_event(
+            r#"event: message_start
+data: {"message":{"id":"msg-1","model":"claude","usage":{"input_tokens":10,"output_tokens":1,"cache_read_input_tokens":7,"cache_creation_input_tokens":3}}}"#,
+        )
+        .expect("usage event should parse");
+
+        let StreamEvent::MessageDelta {
+            usage: Some(usage), ..
+        } = event
+        else {
+            panic!("expected usage delta");
+        };
+        assert_eq!(usage.input_tokens, 10);
+        assert_eq!(usage.output_tokens, 1);
+        assert_eq!(usage.cache_read_tokens(), 7);
+        assert_eq!(usage.cache_write_tokens(), 3);
+        assert_eq!(usage.provider_usage["cache_prompt_tokens"], 20);
+        assert_eq!(
+            usage.provider_usage["anthropic"]["cache_read_input_tokens"],
+            7
+        );
     }
 }

@@ -114,6 +114,22 @@ fn footer_left_spans(app: &App) -> Vec<Span<'static>> {
             ],
         );
     }
+    let cache_tokens = stats
+        .cache_read_tokens
+        .saturating_add(stats.cache_write_tokens);
+    if cache_tokens > 0 {
+        let mut cache_segment = vec![
+            Span::styled("cache ", Style::default().fg(MUTED_TEXT)),
+            value_span(compact_tokens(cache_tokens)),
+        ];
+        if let Some(hit_rate) = stats.cache_hit_rate_percent_rounded() {
+            cache_segment.push(Span::styled(
+                format!(" {hit_rate}%"),
+                Style::default().fg(MUTED_TEXT),
+            ));
+        }
+        push_pipe_segment(&mut spans, cache_segment);
+    }
     if let Some(tokens_per_second) = stats.last_tokens_per_second {
         push_pipe_segment(
             &mut spans,
@@ -399,6 +415,29 @@ mod tests {
         assert!(!text.contains('R'));
         assert!(!text.contains("t/s"));
         assert!(!text.contains(GIT_BRANCH_ICON));
+    }
+
+    #[tokio::test]
+    async fn footer_shows_cache_segment_only_for_nonzero_cache_activity() {
+        let mut app = App::new();
+
+        let empty = line_text(&footer_line(&app, 120));
+        assert!(!empty.contains("cache"));
+        assert!(!empty.contains("cache 0"));
+
+        app.state.stats.cache_read_tokens = 40;
+        app.state.stats.cache_write_tokens = 42;
+        app.state.stats.cache_prompt_tokens = 100;
+
+        let line = footer_line(&app, 120);
+        let text = line_text(&line);
+
+        assert!(text.contains("cache 82"));
+        assert!(text.contains("40%"));
+        assert!(!text.contains("↔"));
+        assert_eq!(span_exact(&line, "cache ").style.fg, Some(MUTED_TEXT));
+        assert_eq!(span_exact(&line, "82").style.fg, Some(TEXT));
+        assert_eq!(span_exact(&line, " 40%").style.fg, Some(MUTED_TEXT));
     }
 
     #[tokio::test]

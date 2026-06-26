@@ -9,6 +9,7 @@ pub enum CommandId {
     Init,
     Plan,
     Compact,
+    Quit,
     Help,
 }
 
@@ -54,6 +55,11 @@ const COMMANDS: &[CommandItem] = &[
         id: CommandId::Compact,
         name: "/compact",
         description: "Compact context",
+    },
+    CommandItem {
+        id: CommandId::Quit,
+        name: "/quit",
+        description: "Quit Mimir",
     },
     CommandItem {
         id: CommandId::Help,
@@ -211,6 +217,14 @@ mod tests {
 
         assert_eq!(commands.len(), 1);
         assert_eq!(commands[0].id, CommandId::Compact);
+    }
+
+    #[test]
+    fn includes_quit_command() {
+        let commands = filtered_commands("quit");
+
+        assert_eq!(commands.len(), 1);
+        assert_eq!(commands[0].id, CommandId::Quit);
     }
 
     #[test]

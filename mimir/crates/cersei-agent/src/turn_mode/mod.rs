@@ -1,29 +1,28 @@
 //! Request-local interaction modes for build runs.
 
-pub mod classifier;
-pub mod heuristics;
 pub mod prompts;
 pub mod tool_policy;
 pub mod types;
 
 use async_trait::async_trait;
-use cersei_tools::{PermissionLevel, Tool, ToolContext, ToolContract, ToolDisplayKind, ToolResult};
+use cersei_tools::{
+    PermissionLevel, Tool, ToolContext, ToolContract, ToolDisplayKind, ToolResult, ToolRetryPolicy,
+};
 use serde_json::Value;
 
-pub use classifier::{TurnClassifierRuntime, classify_turn};
-pub use types::{BuildSubmode, ClassificationSource, ModeClassification, ModeEscalation, TurnMode};
+pub use types::{BuildSubmode, ModeFamily, ModeSelection, ModeSelectionOrigin, TurnMode};
 
-/// Model-visible tool name for escalating a narrow build submode to Code.
-pub const ESCALATE_TO_CODE_TOOL: &str = "escalate_to_code";
+/// Model-visible tool name for switching the selected request mode.
+pub const SWITCH_MODE_TOOL: &str = "switch_mode";
 
-/// Request-local mode escalation tool.
+/// Request-local mode switch tool.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct EscalateToCodeTool;
+pub struct SwitchModeTool;
 
 #[async_trait]
-impl Tool for EscalateToCodeTool {
+impl Tool for SwitchModeTool {
     fn name(&self) -> &str {
-        ESCALATE_TO_CODE_TOOL
+        SWITCH_MODE_TOOL
     }
 
     fn display_kind(&self) -> ToolDisplayKind {
@@ -31,7 +30,7 @@ impl Tool for EscalateToCodeTool {
     }
 
     fn description(&self) -> &'static str {
-        "Switch this request from a restricted build submode to full Code mode when implementation, source edits, broader investigation, or user interaction becomes necessary."
+        "Switch the selected build mode when the active request cannot be completed under the current build mode."
     }
 
     fn permission_level(&self) -> PermissionLevel {
@@ -43,40 +42,81 @@ impl Tool for EscalateToCodeTool {
             "type": "object",
             "additionalProperties": false,
             "properties": {
+                "selected": {
+                    "type": "string",
+                    "enum": ["CHAT", "ANALYZE", "FAST_CODE", "CODE", "RUN_VERIFY", "SETUP", "NICHE"],
+                    "description": "Build mode that should handle the next model request."
+                },
                 "reason": {
                     "type": "string",
-                    "description": "Brief reason Code mode is now required."
+                    "description": "Brief reason the active request cannot be completed under the current mode."
                 }
             },
-            "required": ["reason"]
+            "required": ["selected", "reason"]
         })
     }
 
     fn contract(&self) -> ToolContract {
         ToolContract {
             name: self.name().to_string(),
-            summary: "Escalate a restricted build submode to full Code mode.".to_string(),
-            usage: "Use this when FastCode, RunVerify, Setup, or Niche mode can no longer complete the request under its restricted tool policy. Provide the concrete reason Code mode is required so the next request can be rebuilt with Code tools and contract text.".to_string(),
+            summary: "Switch the persisted build mode.".to_string(),
+            usage: "Use this only when the active request cannot be completed under the current selected build mode's constraints, such as a workflow limit or evidence that a different build mode's tools are required. Provide selected and a concrete reason so the next model request can be rebuilt with the new build-mode tools and contract text.".to_string(),
             schema: self.input_schema(),
             permission_level: self.permission_level(),
             mode_scope: self.use_scope(),
-            examples: vec![r#"{"reason":"The verification failure requires source edits."}"#.to_string()],
-            recovery: "Call this only once a restricted submode can no longer satisfy the request. Provide a brief reason; the next model request will be rebuilt with Code mode tools and contract text.".to_string(),
+            examples: vec![
+                r#"{"selected":"CODE","reason":"The verification failure requires source edits."}"#.to_string(),
+                r#"{"selected":"RUN_VERIFY","reason":"The edit is complete and now needs evidence."}"#.to_string(),
+            ],
+            recovery: "Call this only when the current build mode cannot complete the active request. If the call fails, correct selected and reason.".to_string(),
         }
     }
 
     async fn execute(&self, input: Value, _ctx: &ToolContext) -> ToolResult {
-        let reason = input
-            .get("reason")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|reason| !reason.is_empty())
-            .unwrap_or("Code mode is required.");
-        ToolResult::success(format!("Escalating to Code mode: {reason}")).with_metadata(
-            serde_json::json!({
-                "escalated_to": BuildSubmode::Code.as_str(),
+        match parse_switch_mode_input(&input) {
+            Ok((selected, family, reason)) => ToolResult::success(format!(
+                "Switching mode to {} with family {}: {reason}",
+                selected.mode_id(),
+                family.as_str()
+            ))
+            .with_metadata(serde_json::json!({
+                "selected": selected.mode_id(),
+                "family": family.as_str(),
                 "reason": reason,
-            }),
-        )
+            })),
+            Err(error) => {
+                ToolResult::error(error).with_retry_policy(ToolRetryPolicy::ContractRejected)
+            }
+        }
     }
+}
+
+pub(crate) fn parse_switch_mode_input(
+    input: &Value,
+) -> std::result::Result<(TurnMode, ModeFamily, String), String> {
+    let selected = input
+        .get("selected")
+        .and_then(Value::as_str)
+        .and_then(TurnMode::parse)
+        .ok_or_else(|| {
+            "switch_mode requires selected to be one of CHAT, ANALYZE, FAST_CODE, CODE, \
+             RUN_VERIFY, SETUP, or NICHE"
+                .to_string()
+        })?;
+    if matches!(selected, TurnMode::Plan) {
+        return Err(
+            "switch_mode can only switch between build modes; Plan mode is a typed user action"
+                .to_string(),
+        );
+    }
+    let family = ModeFamily::default_for_selected(selected);
+    let reason = input
+        .get("reason")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|reason| !reason.is_empty())
+        .ok_or_else(|| "switch_mode requires a non-empty reason".to_string())?
+        .to_string();
+
+    Ok((selected, family, reason))
 }

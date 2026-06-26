@@ -185,12 +185,7 @@ impl AppState {
         self.transcript.replace_history(messages);
         self.status = StatusState::from_messages(messages);
         let usage = cersei_agent::persisted_usage_from_messages(messages);
-        self.stats.update_cumulative_usage(
-            usage.input_tokens,
-            usage.output_tokens,
-            usage.reasoning_tokens,
-            usage.cost_usd.unwrap_or(0.0),
-        );
+        self.stats.update_cumulative_usage_from_usage(&usage);
         self.stats.replace_transcript_counts(
             self.transcript.assistant_turn_count(),
             self.transcript.tool_count(),
@@ -227,12 +222,7 @@ impl AppState {
             .replace_history_transcript_target(transcript, target)?;
         self.status = StatusState::from_messages(&messages);
         let usage = cersei_agent::persisted_usage_from_messages(&messages);
-        self.stats.update_cumulative_usage(
-            usage.input_tokens,
-            usage.output_tokens,
-            usage.reasoning_tokens,
-            usage.cost_usd.unwrap_or(0.0),
-        );
+        self.stats.update_cumulative_usage_from_usage(&usage);
         self.stats.replace_transcript_counts(
             self.transcript.assistant_turn_count(),
             self.transcript.tool_count(),

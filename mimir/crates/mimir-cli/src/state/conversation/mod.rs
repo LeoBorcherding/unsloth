@@ -355,7 +355,7 @@ fn display_transcript_items(
     let start_index = latest_compaction_display_start(&path);
     Ok(path[start_index..]
         .iter()
-        .map(|entry| transcript_item_from_entry(entry))
+        .filter_map(|entry| transcript_item_from_entry(entry))
         .collect())
 }
 
@@ -380,11 +380,11 @@ fn latest_compaction_display_start(path: &[&SessionEntry]) -> usize {
         .unwrap_or(0)
 }
 
-fn transcript_item_from_entry(entry: &SessionEntry) -> TranscriptItem {
+fn transcript_item_from_entry(entry: &SessionEntry) -> Option<TranscriptItem> {
     match entry {
-        SessionEntry::Message { message, .. } => TranscriptItem::Message(message.clone()),
+        SessionEntry::Message { message, .. } => Some(TranscriptItem::Message(message.clone())),
         SessionEntry::BranchSummary { summary, .. } => {
-            TranscriptItem::BranchSummary(summary.clone())
+            Some(TranscriptItem::BranchSummary(summary.clone()))
         }
         SessionEntry::Compaction {
             summary,
@@ -392,12 +392,15 @@ fn transcript_item_from_entry(entry: &SessionEntry) -> TranscriptItem {
             tokens_before,
             details,
             ..
-        } => TranscriptItem::Compaction(compaction_outcome(&SessionCompaction {
-            summary: summary.clone(),
-            first_kept_entry_id: first_kept_entry_id.clone(),
-            tokens_before: *tokens_before,
-            details: details.as_deref().cloned(),
-        })),
+        } => Some(TranscriptItem::Compaction(compaction_outcome(
+            &SessionCompaction {
+                summary: summary.clone(),
+                first_kept_entry_id: first_kept_entry_id.clone(),
+                tokens_before: *tokens_before,
+                details: details.as_deref().cloned(),
+            },
+        ))),
+        SessionEntry::ModeSelection { .. } => None,
     }
 }
 

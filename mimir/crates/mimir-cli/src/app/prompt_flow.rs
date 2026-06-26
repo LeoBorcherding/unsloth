@@ -48,9 +48,6 @@ impl App {
         if self.handle_inline_command(prompt.text()) {
             return;
         }
-        if self.handle_plan_review_approval(prompt.text()) {
-            return;
-        }
 
         self.start_agent_prompt(prompt);
     }
@@ -245,6 +242,10 @@ impl App {
             self.start_context_compaction();
             return true;
         }
+        if trimmed == "/quit" {
+            self.state.quit();
+            return true;
+        }
 
         if let Some(focus) = slash_command_tail(trimmed, "/init") {
             self.submit_init_prompt(focus);
@@ -274,23 +275,7 @@ impl App {
         } else if self.state.is_bash_mode() {
             self.set_input_mode(InputMode::Chat);
         }
-        self.start_agent_prompt(SubmittedPrompt::new(
-            init_prompt_text(focus),
-            Vec::new(),
-            Vec::new(),
-        ));
-    }
-
-    fn handle_plan_review_approval(&mut self, prompt: &str) -> bool {
-        if !self.state.is_plan_mode() || !self.state.plan.has_document() {
-            return false;
-        }
-        if !is_plan_approval_prompt(prompt) {
-            return false;
-        }
-
-        self.implement_current_plan();
-        true
+        self.start_agent_input(init_run_input(focus));
     }
 
     pub(super) fn toggle_plan_mode(&mut self) {
@@ -341,6 +326,10 @@ fn init_prompt_text(focus: &str) -> String {
     format!("{}\n\n## User Focus\n{focus}", INIT_PROMPT.trim_end())
 }
 
+fn init_run_input(focus: &str) -> cersei_agent::RunInput {
+    cersei_agent::RunInput::new(init_prompt_text(focus)).with_code_task_mode()
+}
+
 const fn plan_action_label(action: PlanAction) -> &'static str {
     match action {
         PlanAction::Implement => "Implement",
@@ -349,98 +338,9 @@ const fn plan_action_label(action: PlanAction) -> &'static str {
     }
 }
 
-fn is_plan_approval_prompt(prompt: &str) -> bool {
-    if prompt.contains('?') {
-        return false;
-    }
-
-    let normalized = normalize_plan_review_prompt(prompt);
-    if contains_plan_refinement_marker(&normalized) {
-        return false;
-    }
-
-    matches!(
-        normalized.as_str(),
-        "approve"
-            | "approved"
-            | "yes"
-            | "yes please"
-            | "ok"
-            | "okay"
-            | "sure"
-            | "sure go ahead"
-            | "go ahead"
-            | "go for it"
-            | "do it"
-            | "do that"
-            | "implement"
-            | "implement it"
-            | "proceed"
-            | "looks good"
-            | "looks good proceed"
-            | "sounds good"
-            | "lgtm"
-            | "that works"
-            | "works for me"
-            | "ship it"
-            | "👍"
-            | "✅"
-    )
-}
-
-fn normalize_plan_review_prompt(prompt: &str) -> String {
-    prompt
-        .trim()
-        .to_ascii_lowercase()
-        .chars()
-        .map(|ch| if ch.is_ascii_punctuation() { ' ' } else { ch })
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-fn contains_plan_refinement_marker(normalized: &str) -> bool {
-    normalized.contains("can you")
-        || normalized.contains("what about")
-        || normalized.split_whitespace().any(|word| {
-            matches!(
-                word,
-                "but" | "except" | "however" | "change" | "add" | "remove"
-            )
-        })
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{init_prompt_text, is_plan_approval_prompt};
-
-    #[test]
-    fn approval_prompt_requires_explicit_approval() {
-        assert!(is_plan_approval_prompt("go ahead"));
-        assert!(is_plan_approval_prompt("Looks good."));
-        assert!(is_plan_approval_prompt("implement it"));
-        assert!(is_plan_approval_prompt("sure"));
-        assert!(is_plan_approval_prompt("sure, go ahead"));
-        assert!(is_plan_approval_prompt("yes please"));
-        assert!(is_plan_approval_prompt("sounds good"));
-        assert!(is_plan_approval_prompt("LGTM"));
-        assert!(is_plan_approval_prompt("go for it"));
-        assert!(is_plan_approval_prompt("do that"));
-        assert!(is_plan_approval_prompt("that works"));
-        assert!(is_plan_approval_prompt("works for me"));
-        assert!(is_plan_approval_prompt("👍"));
-        assert!(is_plan_approval_prompt("✅"));
-
-        assert!(!is_plan_approval_prompt("looks good, but add tests"));
-        assert!(!is_plan_approval_prompt("yes except skip docs"));
-        assert!(!is_plan_approval_prompt("sounds good however change tests"));
-        assert!(!is_plan_approval_prompt("can you explain the plan?"));
-        assert!(!is_plan_approval_prompt("what about the API?"));
-        assert!(!is_plan_approval_prompt("go ahead?"));
-        assert!(!is_plan_approval_prompt("remove the migration step"));
-        assert!(!is_plan_approval_prompt("not yet"));
-    }
+    use super::init_prompt_text;
 
     #[test]
     fn init_prompt_adds_focus_without_sidecar_terms() {
@@ -452,22 +352,5 @@ mod tests {
         assert!(!prompt.contains("playbook"));
         assert!(!prompt.contains("@include"));
         assert!(!prompt.to_ascii_lowercase().contains("global"));
-    }
-
-    #[test]
-    fn init_prompt_classifies_as_code() {
-        let result = cersei_agent::turn_mode::heuristics::classify(
-            cersei_agent::SessionMode::Build,
-            &init_prompt_text(""),
-        );
-
-        assert_eq!(
-            result.classification.mode,
-            cersei_agent::turn_mode::TurnMode::Build(cersei_agent::turn_mode::BuildSubmode::Code)
-        );
-        assert_eq!(
-            result.confidence,
-            cersei_agent::turn_mode::heuristics::HeuristicConfidence::Deterministic
-        );
     }
 }

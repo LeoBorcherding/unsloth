@@ -221,7 +221,6 @@ impl App {
             trace_recorder,
             Some(self.events.sender()),
             self.session_active_leaf.clone(),
-            &self.provider_api_keys,
         )
         .await
     }

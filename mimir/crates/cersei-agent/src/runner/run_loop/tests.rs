@@ -9,6 +9,7 @@ use std::{
 };
 
 use async_trait::async_trait;
+use cersei_memory::Memory as _;
 use cersei_provider::{
     CompletionRequest, CompletionStream, Provider, ProviderCapabilities, StreamAccumulator,
 };
@@ -31,11 +32,6 @@ struct CapturingProvider {
 
 #[derive(Clone, Default)]
 struct PendingProvider {
-    calls: Arc<AtomicUsize>,
-}
-
-#[derive(Clone, Default)]
-struct CountingClassifierProvider {
     calls: Arc<AtomicUsize>,
 }
 
@@ -80,7 +76,7 @@ struct FastToolThenEndProvider {
 }
 
 #[derive(Clone, Default)]
-struct EscalateThenEndProvider {
+struct SwitchThenEndProvider {
     requests: Arc<Mutex<Vec<CompletionRequest>>>,
     calls: Arc<AtomicUsize>,
 }
@@ -118,12 +114,6 @@ impl PendingProvider {
     }
 }
 
-impl CountingClassifierProvider {
-    fn calls(&self) -> usize {
-        self.calls.load(Ordering::SeqCst)
-    }
-}
-
 impl SubmitPlanOnceProvider {
     fn after_end_turns(end_turns: usize) -> Self {
         Self {
@@ -152,7 +142,7 @@ impl FastToolThenEndProvider {
     }
 }
 
-impl EscalateThenEndProvider {
+impl SwitchThenEndProvider {
     fn requests(&self) -> Vec<CompletionRequest> {
         self.requests
             .lock()
@@ -326,39 +316,6 @@ impl Provider for PendingProvider {
 }
 
 #[async_trait]
-impl Provider for CountingClassifierProvider {
-    fn name(&self) -> &'static str {
-        "classifier"
-    }
-
-    fn context_window(&self, _: &str) -> u64 {
-        TEST_CONTEXT_WINDOW
-    }
-
-    fn capabilities(&self, _: &str) -> ProviderCapabilities {
-        ProviderCapabilities::default()
-    }
-
-    async fn complete(&self, _request: CompletionRequest) -> Result<CompletionStream> {
-        Err(CerseiError::Provider(
-            "streaming should not be used by classifier".to_string(),
-        ))
-    }
-
-    async fn complete_blocking(
-        &self,
-        _request: CompletionRequest,
-    ) -> Result<cersei_provider::CompletionResponse> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        Ok(cersei_provider::CompletionResponse {
-            message: Message::assistant("CODE"),
-            usage: Usage::default(),
-            stop_reason: StopReason::EndTurn,
-        })
-    }
-}
-
-#[async_trait]
 impl Provider for SlowToolOnceProvider {
     fn name(&self) -> &'static str {
         "slow-tool-once"
@@ -452,9 +409,9 @@ impl Provider for FastToolThenEndProvider {
 }
 
 #[async_trait]
-impl Provider for EscalateThenEndProvider {
+impl Provider for SwitchThenEndProvider {
     fn name(&self) -> &'static str {
-        "escalate-then-end"
+        "switch-then-end"
     }
 
     fn context_window(&self, _: &str) -> u64 {
@@ -477,8 +434,11 @@ impl Provider for EscalateThenEndProvider {
         let call_index = self.calls.fetch_add(1, Ordering::SeqCst);
         if call_index == 0 {
             Ok(streaming_tool_call_response(
-                crate::turn_mode::ESCALATE_TO_CODE_TOOL,
-                serde_json::json!({"reason": "verification showed source edits are needed"}),
+                crate::turn_mode::SWITCH_MODE_TOOL,
+                serde_json::json!({
+                    "selected": "CODE",
+                    "reason": "verification showed source edits are needed"
+                }),
             ))
         } else {
             Ok(streaming_text_response(StopReason::EndTurn))
@@ -811,7 +771,11 @@ fn expected_plan_proposal() -> PlanProposal {
 }
 
 async fn collect_stream_events(agent: Arc<Agent>, input: &str) -> Vec<SessionEvent> {
-    let mut stream = agent.run_stream(RunInput::new(input));
+    collect_stream_events_input(agent, RunInput::new(input)).await
+}
+
+async fn collect_stream_events_input(agent: Arc<Agent>, input: RunInput) -> Vec<SessionEvent> {
+    let mut stream = agent.run_stream(input);
     let mut events = Vec::new();
     while let Some(event) = stream.next().await {
         let done = matches!(
@@ -847,6 +811,7 @@ async fn usage_events_include_provider_registry_cost_estimate() {
                 input_tokens,
                 output_tokens,
                 reasoning_tokens,
+                ..
             }) = event
             {
                 Some((
@@ -913,6 +878,115 @@ async fn accepted_plan_intent_is_request_local_system_text() {
 }
 
 #[tokio::test]
+async fn mode_selection_restores_from_active_branch_transcript() {
+    let selection = crate::turn_mode::ModeSelection::new(
+        crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::Code),
+        crate::turn_mode::ModeFamily::CodeTask,
+    );
+    let transcript = cersei_memory::SessionTranscript {
+        header: None,
+        entries: vec![
+            cersei_memory::SessionEntry::new_message(
+                "01".to_string(),
+                None,
+                "2026-06-24T12:00:01.000Z".to_string(),
+                Message::user("hello"),
+            ),
+            cersei_memory::SessionEntry::new_mode_selection(
+                "selection-1".to_string(),
+                Some("01".to_string()),
+                "2026-06-24T12:00:02.000Z".to_string(),
+                selection,
+            ),
+        ],
+        path: None,
+    };
+    let agent = Agent::builder()
+        .provider(CapturingProvider::new([StopReason::EndTurn]))
+        .auto_compact(false)
+        .build_sync()
+        .expect("agent should build");
+
+    super::super::history::restore_mode_selection_from_transcript(
+        &agent,
+        &transcript,
+        &cersei_memory::SessionLeafTarget::Default,
+    )
+    .expect("selection should restore");
+
+    let restored = agent
+        .mode_selection()
+        .expect("selection should be remembered");
+    assert_eq!(
+        restored.selected(),
+        crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::Code)
+    );
+    assert_eq!(restored.family(), crate::turn_mode::ModeFamily::CodeTask);
+    assert_eq!(agent.mode(), SessionMode::Build);
+}
+
+#[tokio::test]
+async fn mode_selection_only_session_history_restore_remembers_mode_selection() {
+    let memory = cersei_memory::InMemory::new();
+    let selection = crate::turn_mode::ModeSelection::new(
+        crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::Code),
+        crate::turn_mode::ModeFamily::CodeTask,
+    );
+    memory
+        .append_mode_selection("selection-only-session", selection.clone())
+        .await
+        .expect("selection should persist");
+    let agent = Agent::builder()
+        .provider(CapturingProvider::new([StopReason::EndTurn]))
+        .memory(memory)
+        .session_id("selection-only-session")
+        .auto_compact(false)
+        .build()
+        .await
+        .expect("agent should build");
+
+    super::super::history::load_session_history_silent(&agent)
+        .await
+        .expect("history should load");
+
+    assert_eq!(agent.mode_selection(), Some(selection));
+    assert_eq!(agent.mode(), SessionMode::Build);
+}
+
+#[tokio::test]
+async fn requested_build_mode_overrides_incompatible_persisted_plan_selection() {
+    let memory = cersei_memory::InMemory::new();
+    memory
+        .append_mode_selection(
+            "persisted-plan-session",
+            crate::turn_mode::ModeSelection::single(crate::turn_mode::TurnMode::Plan),
+        )
+        .await
+        .expect("selection should persist");
+    let agent = Agent::builder()
+        .provider(CapturingProvider::new([StopReason::EndTurn]))
+        .memory(memory)
+        .session_id("persisted-plan-session")
+        .auto_compact(false)
+        .build()
+        .await
+        .expect("agent should build");
+
+    run_agent(&agent, RunInput::new("continue in build mode"))
+        .await
+        .expect("agent should complete");
+
+    assert_eq!(agent.mode(), SessionMode::Build);
+    assert_eq!(
+        agent.mode_selection(),
+        Some(crate::turn_mode::ModeSelection::new(
+            crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::Code),
+            crate::turn_mode::ModeFamily::CodeTask,
+        ))
+    );
+}
+
+#[tokio::test]
 async fn end_turn_after_tool_use_does_not_force_depth_retry() {
     let provider = CapturingProvider::new([StopReason::ToolUse, StopReason::EndTurn]);
     let captured = provider.clone();
@@ -933,17 +1007,11 @@ async fn end_turn_after_tool_use_does_not_force_depth_retry() {
 }
 
 #[tokio::test]
-async fn classifier_runs_once_across_tool_loop() {
+async fn default_code_selection_is_reused_for_tool_loop_and_compatible_followup() {
     let provider = FastToolThenEndProvider::default();
-    let classifier = CountingClassifierProvider::default();
     let agent = Agent::builder()
         .provider(provider.clone())
         .tool(FastTool)
-        .turn_classifier(crate::turn_mode::TurnClassifierRuntime::provider(
-            Box::new(classifier.clone()),
-            "classifier",
-            "router",
-        ))
         .auto_compact(false)
         .build_sync()
         .expect("agent should build");
@@ -952,26 +1020,49 @@ async fn classifier_runs_once_across_tool_loop() {
         .await
         .expect("agent should complete");
 
-    assert_eq!(classifier.calls(), 1);
     assert_eq!(provider.calls(), 2);
     assert_eq!(output.tool_calls.len(), 1);
+    assert_eq!(
+        agent
+            .mode_selection()
+            .expect("selection should be remembered"),
+        crate::turn_mode::ModeSelection::new(
+            crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::Code),
+            crate::turn_mode::ModeFamily::CodeTask,
+        )
+    );
+
+    let followup = run_agent(&agent, RunInput::new("continue"))
+        .await
+        .expect("agent should complete");
+
+    assert_eq!(provider.calls(), 3);
+    assert!(followup.tool_calls.is_empty());
 }
 
 #[tokio::test]
-async fn escalate_to_code_rebuilds_next_request_with_code_tools() {
-    let provider = EscalateThenEndProvider::default();
+async fn switch_mode_rebuilds_next_request_with_code_tools() {
+    let provider = SwitchThenEndProvider::default();
     let captured = provider.clone();
     let agent = Arc::new(
         Agent::builder()
             .provider(provider)
-            .tool(crate::turn_mode::EscalateToCodeTool)
+            .tool(crate::turn_mode::SwitchModeTool)
             .tool(cersei_tools::status_update::StatusUpdateTool)
             .auto_compact(false)
             .build_sync()
             .expect("agent should build"),
     );
 
-    let events = collect_stream_events(Arc::clone(&agent), "run the tests").await;
+    let events = collect_stream_events_input(
+        Arc::clone(&agent),
+        RunInput::new("run the tests").with_test_mode_selection(
+            crate::turn_mode::ModeSelection::single(crate::turn_mode::TurnMode::Build(
+                crate::turn_mode::BuildSubmode::RunVerify,
+            )),
+        ),
+    )
+    .await;
     let requests = captured.requests();
 
     assert_eq!(requests.len(), 2);
@@ -985,22 +1076,31 @@ async fn escalate_to_code_rebuilds_next_request_with_code_tools() {
         .iter()
         .map(|tool| tool.name.as_str())
         .collect::<Vec<_>>();
-    assert!(first_tools.contains(&crate::turn_mode::ESCALATE_TO_CODE_TOOL));
+    assert!(first_tools.contains(&crate::turn_mode::SWITCH_MODE_TOOL));
     assert!(!first_tools.contains(&cersei_tools::tool_names::UPDATE_STATUS));
-    assert!(!second_tools.contains(&crate::turn_mode::ESCALATE_TO_CODE_TOOL));
+    assert!(second_tools.contains(&crate::turn_mode::SWITCH_MODE_TOOL));
     assert!(second_tools.contains(&cersei_tools::tool_names::UPDATE_STATUS));
+    assert!(
+        requests[0]
+            .system
+            .as_deref()
+            .is_some_and(|system| system.contains("You are operating in [RUN_VERIFY] mode."))
+    );
     assert!(
         requests[1]
             .system
             .as_deref()
-            .is_some_and(|system| { system.contains("CODE") && !system.contains("RUN_VERIFY") })
+            .is_some_and(|system| system.contains("Selected mode: [CODE]"))
     );
     assert!(events.iter().any(|event| {
         matches!(
             event,
-            SessionEvent::Turn(TurnEvent::ModeEscalated {
-                from: crate::turn_mode::BuildSubmode::RunVerify,
-                to: crate::turn_mode::BuildSubmode::Code,
+            SessionEvent::Turn(TurnEvent::ModeSwitched {
+                from: crate::turn_mode::TurnMode::Build(
+                    crate::turn_mode::BuildSubmode::RunVerify
+                ),
+                to: crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::Code),
+                mode_family: crate::turn_mode::ModeFamily::CodeTask,
                 reason
             }) if reason.contains("source edits")
         )
@@ -1265,6 +1365,9 @@ async fn request_pressure_compacts_active_turn_tool_prefix_before_model_call() {
     let (_control_tx, mut control_rx) = mpsc::channel(1);
     let run_cancel = CancellationToken::new();
     let mut guidance = GuidanceQueue::new();
+    let selection = crate::turn_mode::ModeSelection::single(crate::turn_mode::TurnMode::Build(
+        crate::turn_mode::BuildSubmode::Code,
+    ));
 
     stream_model_turn(
         &agent,
@@ -1273,7 +1376,7 @@ async fn request_pressure_compacts_active_turn_tool_prefix_before_model_call() {
         &run_cancel,
         1,
         &mut guidance,
-        crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::Code),
+        &selection,
     )
     .await
     .expect("model turn should complete");
@@ -1644,9 +1747,6 @@ async fn plan_mode_request_exposes_planning_read_and_execute_tools() {
     );
     assert!(default_tools.contains(&cersei_tools::tool_names::UPDATE_STATUS));
     assert!(!default_tools.contains(&cersei_tools::tool_names::SUBMIT_PLAN));
-    for legacy in ["open", "open_entire_file", "scroll_down", "scroll_up"] {
-        assert!(!default_tools.contains(&legacy));
-    }
 
     let plan_tools: Vec<_> = requests[1]
         .tools
@@ -1667,9 +1767,6 @@ async fn plan_mode_request_exposes_planning_read_and_execute_tools() {
     assert!(!plan_tools.contains(&cersei_tools::tool_names::WRITE));
     assert!(!plan_tools.contains(&cersei_tools::tool_names::EDIT_FILE));
     assert!(!plan_tools.contains(&cersei_tools::tool_names::REPLACE_SYMBOL));
-    for legacy in ["open", "open_entire_file", "scroll_down", "scroll_up"] {
-        assert!(!plan_tools.contains(&legacy));
-    }
 
     let plan_read = requests[1]
         .tools

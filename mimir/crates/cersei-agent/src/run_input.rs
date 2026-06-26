@@ -2,6 +2,8 @@
 
 use std::{fmt, fmt::Write as _, path::PathBuf, str::FromStr};
 
+use cersei_types::{BuildSubmode, ModeFamily, ModeSelection, TurnMode};
+
 /// Input for one agent run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunInput {
@@ -9,6 +11,7 @@ pub struct RunInput {
     references: Vec<RunReference>,
     skills: Vec<RunSkill>,
     plan_intent: Option<PlanRunIntent>,
+    mode_selection_override: Option<ModeSelection>,
 }
 
 /// A selected prompt reference resolved as model-only context.
@@ -103,6 +106,7 @@ impl RunInput {
             references: Vec::new(),
             skills: Vec::new(),
             plan_intent: None,
+            mode_selection_override: None,
         }
     }
 
@@ -138,6 +142,22 @@ impl RunInput {
     #[must_use]
     pub fn with_plan_intent(mut self, intent: PlanRunIntent) -> Self {
         self.plan_intent = Some(intent);
+        self
+    }
+
+    /// Forces this run to use Mimir's `CodeTask` mode family.
+    #[must_use]
+    pub fn with_code_task_mode(mut self) -> Self {
+        self.mode_selection_override = Some(ModeSelection::new(
+            TurnMode::Build(BuildSubmode::Code),
+            ModeFamily::CodeTask,
+        ));
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_test_mode_selection(mut self, selection: ModeSelection) -> Self {
+        self.mode_selection_override = Some(selection);
         self
     }
 
@@ -179,6 +199,12 @@ impl RunInput {
     #[must_use]
     pub fn plan_intent(&self) -> Option<&PlanRunIntent> {
         self.plan_intent.as_ref()
+    }
+
+    /// Returns the typed mode selection override attached to this run.
+    #[must_use]
+    pub(crate) fn mode_selection_override(&self) -> Option<&ModeSelection> {
+        self.mode_selection_override.as_ref()
     }
 }
 

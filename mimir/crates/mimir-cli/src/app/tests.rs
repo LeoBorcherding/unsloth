@@ -305,6 +305,30 @@ async fn ctrl_c_twice_quits_even_when_overlay_is_open() {
     }
 }
 
+#[test]
+fn slash_quit_exits_immediately() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.submit_prompt(prompt_submission("/quit"));
+
+    assert!(app.state.view.should_quit);
+}
+
+#[tokio::test]
+async fn inline_quit_command_exits_immediately() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let mut commands = crate::commands::CommandPalette::inline();
+    commands.filter.insert_str("quit");
+    app.state.view.overlay = Overlay::CommandMenu(Box::new(commands));
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert!(matches!(app.state.view.overlay, Overlay::None));
+    assert!(app.state.view.should_quit);
+}
+
 #[tokio::test]
 async fn q_inserts_text_instead_of_quitting() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
@@ -2506,7 +2530,6 @@ async fn inline_sessions_command_opens_sessions_overlay() {
         default_model: None,
         hidden_models: std::collections::HashMap::new(),
         custom_providers: std::collections::HashMap::new(),
-        classifier: crate::config::ClassifierSettings::default(),
         default_project_trust: crate::trust::DefaultProjectTrust::Ask,
         project_trusted: true,
         trace: crate::observability::AgentTraceSettings::disabled(),
@@ -2741,7 +2764,6 @@ async fn enter_on_session_resumes_full_transcript() {
         default_model: None,
         hidden_models: std::collections::HashMap::new(),
         custom_providers: std::collections::HashMap::new(),
-        classifier: crate::config::ClassifierSettings::default(),
         default_project_trust: crate::trust::DefaultProjectTrust::Ask,
         project_trusted: true,
         trace: crate::observability::AgentTraceSettings::disabled(),
@@ -2867,7 +2889,6 @@ async fn context_compaction_reload_rebuilds_visible_projection() {
         default_model: None,
         hidden_models: std::collections::HashMap::new(),
         custom_providers: std::collections::HashMap::new(),
-        classifier: crate::config::ClassifierSettings::default(),
         default_project_trust: crate::trust::DefaultProjectTrust::Ask,
         project_trusted: true,
         trace: crate::observability::AgentTraceSettings::disabled(),

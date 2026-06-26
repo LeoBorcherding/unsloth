@@ -81,6 +81,17 @@ pub trait Memory: Send + Sync {
         ))
     }
 
+    /// Append a typed mode selection entry for a session.
+    async fn append_mode_selection(
+        &self,
+        _session_id: &str,
+        _selection: cersei_types::ModeSelection,
+    ) -> Result<String> {
+        Err(cersei_types::CerseiError::Config(
+            "Memory backend does not support ordered mode selections".to_string(),
+        ))
+    }
+
     /// Return the active session leaf target.
     async fn active_leaf_target(&self, _session_id: &str) -> Result<SessionLeafTarget> {
         Err(cersei_types::CerseiError::Config(

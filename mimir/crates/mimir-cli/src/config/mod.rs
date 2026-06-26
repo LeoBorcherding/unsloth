@@ -31,25 +31,7 @@ pub struct MimirSettings {
     pub default_model: Option<String>,
     pub hidden_models: HashMap<String, Vec<String>>,
     pub custom_providers: HashMap<String, ProviderSpec>,
-    pub classifier: ClassifierSettings,
     pub default_project_trust: DefaultProjectTrust,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ClassifierSettings {
-    pub enabled: bool,
-    pub provider: Option<String>,
-    pub model: Option<String>,
-}
-
-impl Default for ClassifierSettings {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            provider: Some("openrouter".to_string()),
-            model: Some("openai/gpt-4.1-mini".to_string()),
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

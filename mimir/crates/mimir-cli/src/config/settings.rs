@@ -53,17 +53,6 @@ fn apply_settings_json(settings: &mut MimirSettings, value: &Value) {
     if let Some(hidden_models) = value.get("hiddenModels").and_then(Value::as_object) {
         settings.hidden_models = parse_hidden_models(hidden_models);
     }
-    if let Some(classifier) = value.get("classifier").and_then(Value::as_object) {
-        if let Some(enabled) = classifier.get("enabled").and_then(Value::as_bool) {
-            settings.classifier.enabled = enabled;
-        }
-        if let Some(provider) = classifier.get("provider") {
-            settings.classifier.provider = non_empty_string(provider);
-        }
-        if let Some(model) = classifier.get("model") {
-            settings.classifier.model = non_empty_string(model);
-        }
-    }
 }
 
 fn non_empty_string(value: &Value) -> Option<String> {

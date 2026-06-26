@@ -266,6 +266,7 @@ async fn handle_chunk(
             .and_then(serde_json::Value::as_u64)
             .unwrap_or(0);
         let reasoning_tokens = openai_reasoning_tokens(usage);
+        let provider_usage = openai_provider_usage(usage);
         let _ = tx
             .send(StreamEvent::MessageDelta {
                 stop_reason: finish_reason.clone(),
@@ -273,6 +274,7 @@ async fn handle_chunk(
                     input_tokens,
                     output_tokens,
                     reasoning_tokens,
+                    provider_usage,
                     ..Default::default()
                 }),
             })
@@ -311,6 +313,96 @@ fn openai_reasoning_tokens(usage: &serde_json::Map<String, serde_json::Value>) -
     reasoning_tokens_from_details(usage, "completion_tokens_details")
         .or_else(|| reasoning_tokens_from_details(usage, "output_tokens_details"))
         .unwrap_or(0)
+}
+
+fn openai_provider_usage(usage: &serde_json::Map<String, serde_json::Value>) -> serde_json::Value {
+    let mut provider_usage = serde_json::Map::new();
+    if let Some(prompt_tokens) = positive_token(usage.get("prompt_tokens")) {
+        provider_usage.insert("cache_prompt_tokens".to_string(), prompt_tokens.into());
+    }
+    let cache_tokens = cache_tokens_from_usage(usage);
+    if cache_tokens.read > 0 {
+        provider_usage.insert("cache_read_tokens".to_string(), cache_tokens.read.into());
+    }
+    if cache_tokens.write > 0 {
+        provider_usage.insert("cache_write_tokens".to_string(), cache_tokens.write.into());
+    }
+    provider_usage.insert(
+        "openai".to_string(),
+        serde_json::Value::Object(usage.clone()),
+    );
+    serde_json::Value::Object(provider_usage)
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct CacheTokens {
+    read: u64,
+    write: u64,
+}
+
+fn cache_tokens_from_usage(usage: &serde_json::Map<String, serde_json::Value>) -> CacheTokens {
+    CacheTokens {
+        read: nested_token(usage, CACHE_DETAIL_KEYS, CACHE_READ_FIELDS)
+            .or_else(|| top_level_token(usage, CACHE_READ_TOP_LEVEL_FIELDS))
+            .unwrap_or(0),
+        write: nested_token(usage, CACHE_DETAIL_KEYS, CACHE_WRITE_FIELDS)
+            .or_else(|| top_level_token(usage, CACHE_WRITE_TOP_LEVEL_FIELDS))
+            .unwrap_or(0),
+    }
+}
+
+const CACHE_DETAIL_KEYS: &[&str] = &[
+    "prompt_tokens_details",
+    "input_tokens_details",
+    "promptTokensDetails",
+    "inputTokensDetails",
+    "prompt_token_details",
+    "promptTokenDetails",
+];
+
+const CACHE_READ_FIELDS: &[&str] = &["cached_tokens", "cachedTokens"];
+const CACHE_WRITE_FIELDS: &[&str] = &["cache_write_tokens", "cacheWriteTokens"];
+const CACHE_READ_TOP_LEVEL_FIELDS: &[&str] = &[
+    "prompt_cache_hit_tokens",
+    "promptCacheHitTokens",
+    "cached_tokens",
+    "cachedTokens",
+    "num_cached_tokens",
+    "numCachedTokens",
+];
+const CACHE_WRITE_TOP_LEVEL_FIELDS: &[&str] = &[
+    "cache_write_tokens",
+    "cacheWriteTokens",
+    "prompt_cache_write_tokens",
+    "promptCacheWriteTokens",
+];
+
+fn nested_token(
+    usage: &serde_json::Map<String, serde_json::Value>,
+    detail_keys: &[&str],
+    token_keys: &[&str],
+) -> Option<u64> {
+    detail_keys.iter().find_map(|details_key| {
+        let details = usage.get(*details_key)?;
+        token_keys
+            .iter()
+            .find_map(|token_key| positive_token(details.get(*token_key)))
+    })
+}
+
+fn top_level_token(
+    usage: &serde_json::Map<String, serde_json::Value>,
+    token_keys: &[&str],
+) -> Option<u64> {
+    token_keys
+        .iter()
+        .find_map(|token_key| positive_token(usage.get(*token_key)))
+}
+
+fn positive_token(value: Option<&serde_json::Value>) -> Option<u64> {
+    value
+        .and_then(serde_json::Value::as_u64)
+        .filter(|tokens| *tokens > 0)
 }
 
 fn reasoning_tokens_from_details(
@@ -387,6 +479,10 @@ mod tests {
                 "usage": {
                     "prompt_tokens": 10,
                     "completion_tokens": 15,
+                    "prompt_tokens_details": {
+                        "cached_tokens": 7,
+                        "cache_write_tokens": 2
+                    },
                     "completion_tokens_details": {
                         "reasoning_tokens": 6
                     }
@@ -405,6 +501,46 @@ mod tests {
         assert_eq!(usage.input_tokens, 10);
         assert_eq!(usage.output_tokens, 15);
         assert_eq!(usage.reasoning_tokens, 6);
+        assert_eq!(usage.provider_usage["cache_prompt_tokens"], 10);
+        assert_eq!(usage.cache_read_tokens(), 7);
+        assert_eq!(usage.cache_write_tokens(), 2);
+        assert_eq!(usage.provider_usage["openai"]["prompt_tokens"], 10);
+    }
+
+    #[tokio::test]
+    async fn usage_chunk_extracts_openai_compatible_cache_aliases() {
+        let (tx, mut rx) = mpsc::channel(4);
+        let mut state = OpenAiStreamState::default();
+
+        handle_chunk(
+            &tx,
+            &serde_json::json!({
+                "choices": [{
+                    "delta": {},
+                    "finish_reason": null
+                }],
+                "usage": {
+                    "prompt_tokens": 20,
+                    "completion_tokens": 1,
+                    "promptCacheHitTokens": 5,
+                    "promptTokensDetails": {
+                        "cacheWriteTokens": 3
+                    }
+                }
+            }),
+            &mut state,
+        )
+        .await;
+
+        let Some(StreamEvent::MessageDelta {
+            usage: Some(usage), ..
+        }) = rx.recv().await
+        else {
+            panic!("usage delta should be emitted");
+        };
+        assert_eq!(usage.provider_usage["cache_prompt_tokens"], 20);
+        assert_eq!(usage.cache_read_tokens(), 5);
+        assert_eq!(usage.cache_write_tokens(), 3);
     }
 
     #[tokio::test]

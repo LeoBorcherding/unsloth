@@ -204,6 +204,7 @@ fn merge_provider(existing: &mut ProviderSpec, incoming: ProviderSpec) {
     existing.auth = incoming.auth;
     existing.env_keys = incoming.env_keys;
     existing.headers = incoming.headers;
+    existing.cache_hints = incoming.cache_hints;
     existing.default_model = incoming.default_model;
 
     for model in incoming.models {

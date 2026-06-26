@@ -1,4 +1,6 @@
-use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
+use cersei_provider::{
+    CompletionRequest, CompletionStream, Provider, ProviderCacheHintPolicy, ProviderCapabilities,
+};
 
 use crate::{llm::connection::Connection, session::SessionConfig};
 
@@ -33,6 +35,10 @@ impl Provider for ContextWindowOverrideProvider {
 
     fn capabilities(&self, model: &str) -> ProviderCapabilities {
         self.inner.capabilities(model)
+    }
+
+    fn cache_hint_policy(&self) -> ProviderCacheHintPolicy {
+        self.inner.cache_hint_policy()
     }
 
     async fn complete(&self, request: CompletionRequest) -> cersei_types::Result<CompletionStream> {

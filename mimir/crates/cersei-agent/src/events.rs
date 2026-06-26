@@ -10,7 +10,7 @@ use tokio::sync::mpsc;
 
 use crate::{
     AgentOutput,
-    turn_mode::{BuildSubmode, ClassificationSource, TurnMode},
+    turn_mode::{ModeFamily, ModeSelectionOrigin, TurnMode},
 };
 
 // ─── Session events ──────────────────────────────────────────────────────────
@@ -133,16 +133,16 @@ impl PlanEvent {
 
 #[derive(Debug, Clone)]
 pub enum TurnEvent {
-    ModeClassified {
-        mode: TurnMode,
-        source: ClassificationSource,
-        provider: Option<String>,
-        model: Option<String>,
-        fallback_reason: Option<String>,
+    ModeSelected {
+        selected_mode: TurnMode,
+        mode_family: ModeFamily,
+        allowed_modes: Vec<TurnMode>,
+        origin: ModeSelectionOrigin,
     },
-    ModeEscalated {
-        from: BuildSubmode,
-        to: BuildSubmode,
+    ModeSwitched {
+        from: TurnMode,
+        to: TurnMode,
+        mode_family: ModeFamily,
         reason: String,
     },
     Started {
@@ -174,8 +174,8 @@ impl TurnEvent {
     #[must_use]
     pub fn kind(&self) -> &'static str {
         match self {
-            Self::ModeClassified { .. } => "mode_classified",
-            Self::ModeEscalated { .. } => "mode_escalated",
+            Self::ModeSelected { .. } => "mode_selected",
+            Self::ModeSwitched { .. } => "mode_switched",
             Self::Started { .. } => "turn_started",
             Self::Completed { .. } => "turn_completed",
             Self::ModelRequestStarted { .. } => "model_request_started",
@@ -233,6 +233,9 @@ pub enum UsageEvent {
         input_tokens: u64,
         output_tokens: u64,
         reasoning_tokens: u64,
+        cache_read_tokens: u64,
+        cache_write_tokens: u64,
+        cache_prompt_tokens: u64,
     },
 }
 

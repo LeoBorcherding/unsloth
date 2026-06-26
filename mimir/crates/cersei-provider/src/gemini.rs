@@ -76,7 +76,7 @@ impl Provider for GoogleGenerativeAi {
             vision: true,
             thinking: false,
             system_prompt: true,
-            caching: false,
+            caching: true,
         }
     }
 

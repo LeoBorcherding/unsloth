@@ -1,4 +1,5 @@
 use cersei_agent::events::{ContextCompactionOutcome, ContextSnapshot};
+use cersei_types::Usage;
 
 #[derive(Debug, Clone)]
 pub struct StatsState {
@@ -8,6 +9,9 @@ pub struct StatsState {
     pub last_input_tokens: u64,
     pub last_output_tokens: u64,
     pub last_tokens_per_second: Option<u64>,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub cache_prompt_tokens: u64,
     pub cost_usd: f64,
     pub context_token_estimate: u64,
     pub context_input_token_estimate: u64,
@@ -21,6 +25,17 @@ pub struct StatsState {
     pub tool_count: u32,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CumulativeUsage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub reasoning_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub cache_prompt_tokens: u64,
+    pub cost_usd: f64,
+}
+
 impl StatsState {
     pub const fn record_tool(&mut self) {
         self.tool_count = self.tool_count.saturating_add(1);
@@ -30,17 +45,26 @@ impl StatsState {
         self.turn_count = self.turn_count.saturating_add(1);
     }
 
-    pub const fn update_cumulative_usage(
-        &mut self,
-        input_tokens: u64,
-        output_tokens: u64,
-        reasoning_tokens: u64,
-        cost_usd: f64,
-    ) {
-        self.cumulative_input_tokens = input_tokens;
-        self.cumulative_output_tokens = output_tokens;
-        self.cumulative_reasoning_tokens = reasoning_tokens;
-        self.cost_usd = cost_usd;
+    pub const fn update_cumulative_usage(&mut self, usage: CumulativeUsage) {
+        self.cumulative_input_tokens = usage.input_tokens;
+        self.cumulative_output_tokens = usage.output_tokens;
+        self.cumulative_reasoning_tokens = usage.reasoning_tokens;
+        self.cache_read_tokens = usage.cache_read_tokens;
+        self.cache_write_tokens = usage.cache_write_tokens;
+        self.cache_prompt_tokens = usage.cache_prompt_tokens;
+        self.cost_usd = usage.cost_usd;
+    }
+
+    pub fn update_cumulative_usage_from_usage(&mut self, usage: &Usage) {
+        self.update_cumulative_usage(CumulativeUsage {
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+            reasoning_tokens: usage.reasoning_tokens,
+            cache_read_tokens: usage.cache_read_tokens(),
+            cache_write_tokens: usage.cache_write_tokens(),
+            cache_prompt_tokens: usage.cache_prompt_tokens(),
+            cost_usd: usage.cost_usd.unwrap_or(0.0),
+        });
     }
 
     pub const fn update_last_turn_usage(&mut self, input_tokens: u64, output_tokens: u64) {
@@ -76,6 +100,18 @@ impl StatsState {
         self.turn_count = bounded_count(assistant_turn_count);
         self.tool_count = bounded_count(tool_count);
     }
+
+    pub const fn cache_hit_rate_percent_rounded(&self) -> Option<u64> {
+        if self.cache_read_tokens == 0 || self.cache_prompt_tokens == 0 {
+            return None;
+        }
+        Some(
+            self.cache_read_tokens
+                .saturating_mul(100)
+                .saturating_add(self.cache_prompt_tokens / 2)
+                / self.cache_prompt_tokens,
+        )
+    }
 }
 
 impl Default for StatsState {
@@ -87,6 +123,9 @@ impl Default for StatsState {
             last_input_tokens: 0,
             last_output_tokens: 0,
             last_tokens_per_second: None,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            cache_prompt_tokens: 0,
             cost_usd: 0.0,
             context_token_estimate: 0,
             context_input_token_estimate: 0,

@@ -1,65 +1,4 @@
-use std::fmt::Write as _;
-
-use cersei_types::text::{prefix_bytes_on_char_boundary, suffix_bytes_on_char_boundary};
-
-use super::types::BuildSubmode;
-
-// Large enough to preserve natural user requests, small enough to keep the
-// router request independent from transcript-sized pasted context.
-const CLASSIFIER_REQUEST_HEAD_BYTES: usize = 6_000;
-const CLASSIFIER_REQUEST_TAIL_BYTES: usize = 2_000;
-const CLASSIFIER_REQUEST_MAX_BYTES: usize =
-    CLASSIFIER_REQUEST_HEAD_BYTES + CLASSIFIER_REQUEST_TAIL_BYTES;
-const CLASSIFIER_TRUNCATION_MARKER: &str =
-    "\n\n[... middle of latest request omitted for classifier ...]\n\n";
-
-/// System prompt used by the bounded turn classifier.
-pub const CLASSIFIER_SYSTEM_PROMPT: &str = r"You classify one Mimir user request into exactly one mode.
-
-Modes:
-- PLAN: explicit request to create, update, or review a plan/spec/design document before implementation, or a large ambiguous planning request.
-- CHAT: greeting, small talk, quick general factual question, or clarification that does not depend on project files.
-- ANALYZE: explain something, tell how it works, analyze, find relevant information/code, or propose options without modifying the project.
-- FAST_CODE: truly trivial edit or micro-refactor, normally one file, 1-3 steps, and no additional context gathering.
-- CODE: default for implementation, fixes, source edits, multi-step coding, or ambiguous planning-vs-implementation requests.
-- RUN_VERIFY: run app/tests/build/lint/benchmark/short commands without editing source.
-- SETUP: build/install/configure infrastructure or environment without significant application code changes.
-- NICHE: only when no other mode fits; specialized forensics, reverse engineering, data recovery, cryptanalysis, binary/protocol/security research.
-
-Tie-breakers:
-- If unsure between PLAN and CODE, choose CODE unless the user explicitly asks for a plan/spec/design first.
-- If unsure between CHAT and ANALYZE, choose CHAT.
-- If unsure between FAST_CODE and CODE, choose FAST_CODE only when the change is clearly tiny.
-- If unsure between RUN_VERIFY/SETUP/NICHE and CODE, choose CODE, except SETUP may win for clear install/configuration work.
-
-Respond with EXACTLY one token: PLAN, CHAT, ANALYZE, FAST_CODE, CODE, RUN_VERIFY, SETUP, or NICHE.";
-
-/// Builds the classifier's bounded user prompt.
-#[must_use]
-pub fn classifier_user_prompt(request: &str, session_mode: crate::SessionMode) -> String {
-    let mut prompt = String::new();
-    let _ = writeln!(prompt, "Persisted session mode: {session_mode:?}");
-    prompt.push_str("Latest effective user request:\n");
-    push_bounded_classifier_request(&mut prompt, request.trim());
-    prompt
-}
-
-fn push_bounded_classifier_request(prompt: &mut String, request: &str) {
-    if request.len() <= CLASSIFIER_REQUEST_MAX_BYTES {
-        prompt.push_str(request);
-        return;
-    }
-
-    prompt.push_str(prefix_bytes_on_char_boundary(
-        request,
-        CLASSIFIER_REQUEST_HEAD_BYTES,
-    ));
-    prompt.push_str(CLASSIFIER_TRUNCATION_MARKER);
-    prompt.push_str(suffix_bytes_on_char_boundary(
-        request,
-        CLASSIFIER_REQUEST_TAIL_BYTES,
-    ));
-}
+use super::types::{BuildSubmode, ModeSelection, TurnMode};
 
 /// Returns the selected Build submode contract.
 #[must_use]
@@ -72,6 +11,104 @@ pub fn build_mode_contract(submode: BuildSubmode) -> &'static str {
         BuildSubmode::RunVerify => RUN_VERIFY_CONTRACT,
         BuildSubmode::Setup => SETUP_CONTRACT,
         BuildSubmode::Niche => NICHE_CONTRACT,
+    }
+}
+
+/// Renders build-mode guidance for a selected mode.
+#[must_use]
+pub fn build_selection_contract(selection: &ModeSelection) -> String {
+    let Some(selected) = selection.selected().build_submode() else {
+        return String::new();
+    };
+    let preamble = selection_contract(selection);
+    if selection.family().allowed_modes().len() == 1 {
+        return format!("{}\n\n{}", preamble, build_mode_contract(selected));
+    }
+
+    let mut text = format!(
+        "{}\n\n\
+         Use the selected mode contract for this request. Switch targets record the compatible task shape; they do not broaden the visible tool set.\n\n\
+         Selected mode contract:\n\n{}",
+        preamble,
+        build_mode_contract(selected)
+    );
+
+    let related = selection
+        .family()
+        .allowed_modes()
+        .iter()
+        .filter_map(|mode| match mode {
+            TurnMode::Build(submode) if *submode != selected => Some(format!(
+                "- [{}]: {}",
+                submode.mode_id(),
+                mode_summary(*submode)
+            )),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    if !related.is_empty() {
+        text.push_str("\n\nOther switch targets in this family:\n");
+        text.push_str(&related.join("\n"));
+    }
+    text
+}
+
+/// Renders mode-selection guidance for any selected mode.
+#[must_use]
+pub fn selection_contract(selection: &ModeSelection) -> String {
+    let contract = format!(
+        "{}\n{}",
+        MODE_SELECTION_BASE_CONTRACT,
+        mode_selection_contract_text(selection)
+    );
+    let allowed = selection.family().allowed_modes();
+    if allowed.len() == 1 {
+        return format!(
+            "{}\n\nYou are operating in [{}] mode.",
+            contract,
+            selection.selected().mode_id()
+        );
+    }
+
+    format!(
+        "{}\n\nSelected mode: [{}]\nPersisted mode family: `{}`\nSwitch targets for this family: {}",
+        contract,
+        selection.selected().mode_id(),
+        selection.family().as_str(),
+        allowed_mode_list(allowed),
+    )
+}
+
+const MODE_SELECTION_BASE_CONTRACT: &str =
+    "Mode is selected once for this request and persisted across compatible follow-ups.";
+const MODE_SELECTION_BUILD_SWITCH_CONTRACT: &str = "Do not re-evaluate the mode at every step. Call `switch_mode` only when the active request cannot be completed under the current selected build mode's constraints.";
+const MODE_SELECTION_LOCKED_CONTRACT: &str =
+    "Do not re-evaluate the mode at every step. Continue under the selected mode contract.";
+
+fn mode_selection_contract_text(selection: &ModeSelection) -> &'static str {
+    match selection.selected() {
+        TurnMode::Build(_) => MODE_SELECTION_BUILD_SWITCH_CONTRACT,
+        TurnMode::Plan => MODE_SELECTION_LOCKED_CONTRACT,
+    }
+}
+
+fn allowed_mode_list(modes: &[TurnMode]) -> String {
+    modes
+        .iter()
+        .map(|mode| mode.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn mode_summary(submode: BuildSubmode) -> &'static str {
+    match submode {
+        BuildSubmode::Chat => "direct chat or quick general answer",
+        BuildSubmode::Analyze => "read-only project analysis",
+        BuildSubmode::FastCode => "tiny focused edit",
+        BuildSubmode::Code => "full implementation workflow",
+        BuildSubmode::RunVerify => "run commands and report evidence",
+        BuildSubmode::Setup => "environment or configuration work",
+        BuildSubmode::Niche => "specialized evidence-heavy analysis",
     }
 }
 
@@ -92,7 +129,7 @@ pub fn build_response_format(submode: BuildSubmode) -> &'static str {
             "Final responses should be concise. Include what changed and what verification ran. If verification was not run, say so."
         }
         BuildSubmode::RunVerify => {
-            "Report the command/check results with exit status and key output. If changes are needed, escalate to Code instead of editing directly."
+            "Report the command/check results with exit status and key output. If changes are needed, call switch_mode and continue in Code mode before editing."
         }
         BuildSubmode::Setup => {
             "Report the setup/configuration outcome and verification evidence such as versions, successful checks, or reachable services."
@@ -104,14 +141,14 @@ pub fn build_response_format(submode: BuildSubmode) -> &'static str {
 }
 
 const CHAT_CONTRACT: &str = r"## [CHAT] Chat Mode (quick/general queries)
-- Trigger: greeting, small talk, simple factual question, quick calculation.
+- Scope: greeting, small talk, simple factual question, quick calculation.
 - Actions (Workflow):
   1. Immediately answer directly.
   2. Use web lookup only when the answer depends on current public information or the user supplied a URL.
 - Constraints: do not inspect or modify the project, do not start any project workflow, no plan, no status updates.";
 
 const ANALYZE_CONTRACT: &str = r"## [ANALYZE] Analyze Mode (project advice/explanations; read-only project analysis)
-- Trigger: the user asks to explain something, tell how it works, do an analysis, find relevant code or information, or propose options, and does not explicitly ask for project modifications.
+- Scope: explain something, describe how it works, analyze, find relevant code or information, or propose options without project modifications.
 - Actions (Workflow):
   1. Identify what information is needed to answer the user's question.
   2. Gather context read-only:
@@ -124,17 +161,17 @@ const ANALYZE_CONTRACT: &str = r"## [ANALYZE] Analyze Mode (project advice/expla
 - Constraints: no project modifications; do not run tests/app unless explicitly requested; no plan, no status updates.";
 
 const FAST_CODE_CONTRACT: &str = r"## [FAST_CODE] Fast Code Mode (fast simple changes; act immediately)
-- Trigger: a straightforward request requiring a trivial project change or tiny refactor that can be truly completed in 1-3 steps without gathering extra information.
+- Scope: a straightforward request requiring a trivial project change or tiny refactor that can be truly completed in 1-3 steps without gathering extra information.
 - Scope: simple edits in code, tests, settings, or documentation/KDoc/CHANGELOG only if truly trivial. Do not create tests unless explicitly requested by the user.
 - Actions (Workflow):
   1. Apply the minimal, focused change that can be completed within 1-3 steps.
   2. Only if explicitly requested by the user, run one quick check such as compile or a single targeted test.
   3. Submit results in the final response.
-  4. If not finished after 3 steps, call `escalate_to_code` and continue in Code mode.
+  4. If not finished after 3 steps, call `switch_mode` and continue in Code mode.
 - Constraints: no broad refactors or sweeps, no multi-file changes beyond what is strictly necessary; no plan, no status updates.";
 
 const CODE_CONTRACT: &str = r"## [CODE] Code Mode (default for multi-step tasks requiring project changes)
-- Trigger: the request requires project changes that cannot be trivially solved in 1-3 steps, or the request is ambiguous between planning and implementation.
+- Scope: project changes that cannot be trivially solved in 1-3 steps, or requests ambiguous between planning and implementation.
 - Scope: any modifications including refactorings, writing/fixing tests, changing settings, and documentation/KDoc/CHANGELOG updates.
 - Actions (Workflow):
   1. Review the request and any user-provided requirements.
@@ -172,19 +209,19 @@ const CODE_CONTRACT: &str = r"## [CODE] Code Mode (default for multi-step tasks 
   - Do NOT finish with failed build or tests without user approval.";
 
 const RUN_VERIFY_CONTRACT: &str = r"## [RUN_VERIFY] Run & Verify Mode (execute app/tests to collect evidence and validate behavior)
-- Trigger: need to run app/tests or short, safe commands to check current behavior, reproduce an error, collect logs, confirm hypotheses, or provide evidence.
+- Scope: run app/tests or short, safe commands to check current behavior, reproduce an error, collect logs, confirm hypotheses, or provide evidence.
 - Actions (Workflow):
   1. Define the run(s) needed: app start, specific tests, or short commands.
   2. Execute and capture stdout/stderr/exit codes, and any key logs.
   3. Analyze outputs:
     - If the request is to run a simple, self-contained command such as pwd, ls, or date, or to execute a simple action without clear next steps, no further analysis is needed; proceed directly to the final response.
-    - Otherwise, identify whether code changes are necessary. If changes are needed, call `escalate_to_code` and continue in Code mode.
+    - Otherwise, identify whether code changes are necessary. If changes are needed, call `switch_mode` and continue in Code mode.
     - When in doubt, proceed directly to the final response.
   4. Report results in the final response.
 - Constraints: no project modifications, no destructive operations; no plan, no status updates. Build/test artifacts are allowed side effects. If the command executed successfully and no further instructions exist, finish immediately.";
 
 const SETUP_CONTRACT: &str = r"## [SETUP] Setup & Configuration Mode (build, install, fix env, configure)
-- Trigger: the request requires building, installing, configuring infrastructure, fixing broken environment, or checking system state without writing significant application code.
+- Scope: build, install, configure infrastructure, fix broken environment, or check system state without writing significant application code.
 - Scope: compilation, installation, configuration, environment troubleshooting, system state verification, VM/service management.
 - Actions (Workflow):
   1. Analyze the task: before starting, identify potential pitfalls, edge cases, and corner cases. Formulate a clear definition of `Done`, explicitly including all required conditions from the request.
@@ -196,11 +233,11 @@ const SETUP_CONTRACT: &str = r"## [SETUP] Setup & Configuration Mode (build, ins
   - No significant application code changes; focus on installation and configuration.
   - DO NOT GUESS: always verify the current state before taking action.
   - All commands must be non-interactive with no prompts.
-  - If application logic needs to be modified after setup, call `escalate_to_code` and continue in Code mode.";
+  - If application logic needs to be modified after setup, call `switch_mode` and continue in Code mode.";
 
 const NICHE_CONTRACT: &str = r"## [NICHE] Niche Tasks Mode (specialized non-coding tasks: forensics, reverse engineering, data recovery)
-- Trigger: the request is a specialized task that clearly does NOT fit any other mode: forensic analysis, binary/protocol reverse engineering, data recovery, cryptanalysis, or security vulnerability research.
-- IMPORTANT: choose this mode only as a last resort when the task genuinely does not match other modes. When in doubt, prefer `[CODE]` or `[ANALYZE]`.
+- Scope: specialized tasks that clearly do not fit other selected-mode contracts: forensic analysis, binary/protocol reverse engineering, data recovery, cryptanalysis, or security vulnerability research.
+- IMPORTANT: use this contract only when the active request genuinely does not match other mode contracts. When in doubt, call `switch_mode` to continue in `[CODE]` or `[ANALYZE]`.
 - Scope: root cause analysis, behavior analysis, data flow tracing, race condition investigation, binary/protocol analysis, data recovery, cryptanalysis, vulnerability research.
 - Approach:
   - First, analyze the request to identify potential pitfalls, edge cases, and corner cases. Formulate a clear definition of `Done` that includes all required conditions, using numeric success metrics when possible.
@@ -208,35 +245,14 @@ const NICHE_CONTRACT: &str = r"## [NICHE] Niche Tasks Mode (specialized non-codi
 - Outcome: submit findings in the final response with the required artifact such as PoC, reproduction script, recovered data, or documentation. Ensure all identified edge cases and corner cases are addressed and verified.
 - Constraints:
   - Read-only on original artifacts unless recovery/fix requires modification.
-  - If significant application code implementation is needed, call `escalate_to_code` and continue in Code mode.";
+  - If significant application code implementation is needed, call `switch_mode` and continue in Code mode.";
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn classifier_user_prompt_bounds_large_requests() {
-        let request = format!("{}CODE", "x".repeat(CLASSIFIER_REQUEST_MAX_BYTES + 5_000));
-
-        let prompt = classifier_user_prompt(&request, crate::SessionMode::Build);
-
-        assert!(prompt.len() < request.len());
-        assert!(prompt.contains(CLASSIFIER_TRUNCATION_MARKER));
-        assert!(prompt.ends_with("CODE"));
-    }
-
-    #[test]
-    fn classifier_user_prompt_truncates_on_char_boundaries() {
-        let request = "ä".repeat(CLASSIFIER_REQUEST_MAX_BYTES);
-
-        let prompt = classifier_user_prompt(&request, crate::SessionMode::Build);
-
-        assert!(prompt.is_char_boundary(prompt.len()));
-        assert!(prompt.contains(CLASSIFIER_TRUNCATION_MARKER));
-    }
-
-    #[test]
-    fn build_mode_contracts_keep_mimir_derived_markers() {
+    fn build_mode_contracts_keep_expected_markers() {
         let chat = build_mode_contract(BuildSubmode::Chat);
         assert!(chat.contains("Actions (Workflow)"));
         assert!(chat.contains("Immediately answer"));
@@ -266,7 +282,37 @@ mod tests {
         assert!(setup.contains("All commands must be non-interactive"));
 
         let niche = build_mode_contract(BuildSubmode::Niche);
-        assert!(niche.contains("last resort"));
+        assert!(niche.contains("use this contract only"));
         assert!(niche.contains("numeric success metrics"));
+    }
+
+    #[test]
+    fn single_mode_selection_contract_is_compact() {
+        let selection = ModeSelection::single(TurnMode::Build(BuildSubmode::Analyze));
+
+        let rendered = build_selection_contract(&selection);
+
+        assert!(rendered.starts_with(MODE_SELECTION_BASE_CONTRACT));
+        assert!(rendered.contains("You are operating in [ANALYZE] mode."));
+        assert!(!rendered.contains("Persisted mode family"));
+    }
+
+    #[test]
+    fn multi_mode_selection_contract_renders_selected_and_switch_targets() {
+        let selection = ModeSelection::new(
+            TurnMode::Build(BuildSubmode::Code),
+            super::super::types::ModeFamily::CodeTask,
+        );
+
+        let rendered = build_selection_contract(&selection);
+
+        assert!(rendered.contains("Selected mode: [CODE]"));
+        assert!(rendered.contains("Persisted mode family: `code_task`"));
+        assert!(
+            rendered.contains(
+                "Switch targets for this family: fast_code, code, run_verify, setup, niche"
+            )
+        );
+        assert!(rendered.contains("- [RUN_VERIFY]: run commands and report evidence"));
     }
 }

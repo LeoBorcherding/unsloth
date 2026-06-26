@@ -27,6 +27,7 @@ fn test_connection(provider_id: &str, model: &str) -> Connection {
         auth: AuthRequirement::None,
         env_keys: Vec::new(),
         headers: Vec::new(),
+        cache_hints: cersei_provider::ProviderCacheHintPolicy::disabled(),
         default_model: model.to_string(),
         models: Vec::new(),
     };
@@ -147,6 +148,7 @@ fn run_summary_exposes_behavior_metrics_from_events() {
         &state,
     );
 
+    assert_eq!(summary["schema"], "mimir.run.v2");
     assert_eq!(summary["event"], "run_complete");
     assert_eq!(summary["mode"], "plan");
     assert_eq!(summary["provider"], "test/model-a");
@@ -224,37 +226,44 @@ fn event_records_include_context_breakdown_fields() {
 }
 
 #[test]
-fn event_records_include_mode_classification_and_escalation() {
+fn event_records_include_mode_selection_and_switch() {
     let state = RunState::new();
-    let classified = event_record(
-        &SessionEvent::Turn(TurnEvent::ModeClassified {
-            mode: cersei_agent::turn_mode::TurnMode::Build(
+    let selected = event_record(
+        &SessionEvent::Turn(TurnEvent::ModeSelected {
+            selected_mode: cersei_agent::turn_mode::TurnMode::Build(
                 cersei_agent::turn_mode::BuildSubmode::RunVerify,
             ),
-            source: cersei_agent::turn_mode::ClassificationSource::Classifier,
-            provider: Some("openrouter".to_string()),
-            model: Some("openai/gpt-4.1-mini".to_string()),
-            fallback_reason: None,
+            mode_family: cersei_agent::turn_mode::ModeFamily::RunVerify,
+            allowed_modes: vec![cersei_agent::turn_mode::TurnMode::Build(
+                cersei_agent::turn_mode::BuildSubmode::RunVerify,
+            )],
+            origin: cersei_agent::turn_mode::ModeSelectionOrigin::Override,
         }),
         &state,
     );
-    let escalated = event_record(
-        &SessionEvent::Turn(TurnEvent::ModeEscalated {
-            from: cersei_agent::turn_mode::BuildSubmode::RunVerify,
-            to: cersei_agent::turn_mode::BuildSubmode::Code,
+    let switched = event_record(
+        &SessionEvent::Turn(TurnEvent::ModeSwitched {
+            from: cersei_agent::turn_mode::TurnMode::Build(
+                cersei_agent::turn_mode::BuildSubmode::RunVerify,
+            ),
+            to: cersei_agent::turn_mode::TurnMode::Build(
+                cersei_agent::turn_mode::BuildSubmode::Code,
+            ),
+            mode_family: cersei_agent::turn_mode::ModeFamily::CodeTask,
             reason: "source edits are required".to_string(),
         }),
         &state,
     );
 
-    assert_eq!(classified["event"], "mode_classified");
-    assert_eq!(classified["mode"], "run_verify");
-    assert_eq!(classified["source"], "classifier");
-    assert_eq!(classified["provider"], "openrouter");
-    assert_eq!(classified["model"], "openai/gpt-4.1-mini");
-    assert_eq!(escalated["event"], "mode_escalated");
-    assert_eq!(escalated["from"], "run_verify");
-    assert_eq!(escalated["to"], "code");
+    assert_eq!(selected["event"], "mode_selected");
+    assert_eq!(selected["selected_mode"], "run_verify");
+    assert_eq!(selected["mode_family"], "run_verify");
+    assert_eq!(selected["allowed_modes"], serde_json::json!(["run_verify"]));
+    assert_eq!(selected["origin"], "override");
+    assert_eq!(switched["event"], "mode_switched");
+    assert_eq!(switched["from"], "run_verify");
+    assert_eq!(switched["to"], "code");
+    assert_eq!(switched["mode_family"], "code_task");
 }
 
 #[test]
@@ -323,6 +332,9 @@ fn run_summary_uses_observed_metrics_when_run_errors_before_complete() {
             input_tokens: 104_000,
             output_tokens: 3_300,
             reasoning_tokens: 900,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            cache_prompt_tokens: 0,
         }),
         SessionEvent::Tool(ToolEvent::Finished {
             name: "Read".to_string(),

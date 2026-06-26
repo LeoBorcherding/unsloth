@@ -1,7 +1,11 @@
-use std::time::{Duration, SystemTime};
+use std::{
+    fmt::Write as _,
+    time::{Duration, SystemTime},
+};
 
-use cersei_provider::{CompletionRequest, CompletionResponse, StreamAccumulator};
+use cersei_provider::{CompletionRequest, CompletionResponse, PromptCacheHints, StreamAccumulator};
 use cersei_types::{CerseiError, Message, Result, StreamEvent};
+use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -13,7 +17,7 @@ use crate::{
     },
     events::{AgentControl, SessionEvent},
     plan_worker::{PlanPromptContext, PlanWorker},
-    turn_mode::{BuildSubmode, TurnMode, tool_policy as turn_tool_policy},
+    turn_mode::{BuildSubmode, ModeSelection, TurnMode, tool_policy as turn_tool_policy},
 };
 
 use super::context_events::emit_agent_event;
@@ -22,6 +26,7 @@ use super::guidance::GuidanceQueue;
 
 const PROVIDER_MAX_RETRIES: u32 = 5;
 const PROVIDER_MAX_RETRY_AFTER: Duration = Duration::from_mins(1);
+const CACHE_FAMILY_VERSION: u32 = 1;
 
 pub(super) struct CompletionRequestBundle {
     pub(super) request: CompletionRequest,
@@ -41,17 +46,17 @@ pub(super) fn build_completion_request(
     turn: u32,
     messages: Vec<Message>,
     guidance: &mut GuidanceQueue,
-    turn_mode: TurnMode,
+    selection: &ModeSelection,
 ) -> CompletionRequestBundle {
-    let nudges = request_local_nudges(agent, turn, turn_mode, guidance.drain_nudges());
-    build_completion_request_with_nudges(agent, messages, nudges, turn_mode)
+    let nudges = request_local_nudges(agent, turn, selection.selected(), guidance.drain_nudges());
+    build_completion_request_with_nudges(agent, messages, nudges, selection)
 }
 
 pub(super) fn build_completion_request_with_nudges(
     agent: &Agent,
     messages: Vec<Message>,
     nudges: Vec<ContractNudge>,
-    turn_mode: TurnMode,
+    selection: &ModeSelection,
 ) -> CompletionRequestBundle {
     let model = agent
         .model
@@ -68,16 +73,17 @@ pub(super) fn build_completion_request_with_nudges(
     let visible_tools = agent
         .tools
         .iter()
-        .filter(|tool| model_visible_tool(turn_mode, tool.as_ref(), has_existing_plan))
+        .filter(|tool| model_visible_tool(selection.selected(), tool.as_ref(), has_existing_plan))
         .collect::<Vec<_>>();
     let tool_contracts = visible_tools
         .iter()
         .map(|tool| PlanWorker::tool_contract(tool.contract(), has_existing_plan))
         .collect::<Vec<_>>();
     let contract = render_agent_contract(
-        &contract_options_for_turn(agent, nudges, turn_mode),
+        &contract_options_for_turn(agent, nudges, selection),
         tool_contracts,
     );
+    let cache_hints = prompt_cache_hints(agent, &model, selection, &contract);
     let message_count = messages.len();
 
     CompletionRequestBundle {
@@ -91,11 +97,78 @@ pub(super) fn build_completion_request_with_nudges(
             stop_sequences: Vec::new(),
             options: cersei_provider::ProviderOptions {
                 thinking_budget: agent.model.thinking_budget,
+                cache_hints,
             },
         },
         model,
         message_count,
     }
+}
+
+fn prompt_cache_hints(
+    agent: &Agent,
+    model: &str,
+    selection: &ModeSelection,
+    contract: &crate::contract::AgentContract,
+) -> PromptCacheHints {
+    let policy = agent.provider.cache_hint_policy();
+    if !policy.enabled {
+        return PromptCacheHints::default();
+    }
+
+    let cache_family = cache_family(agent, model, selection, contract);
+    PromptCacheHints {
+        cache_family: Some(cache_family.clone()),
+        provider_session_id: policy
+            .session_id
+            .then(|| provider_session_id(agent.session_id(), &cache_family)),
+        retention: None,
+        local_cache_prompt: policy.local_cache_prompt.then_some(true),
+    }
+}
+
+fn cache_family(
+    agent: &Agent,
+    model: &str,
+    selection: &ModeSelection,
+    contract: &crate::contract::AgentContract,
+) -> String {
+    let mut environment = agent.runtime.cache_environment.clone();
+    environment.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let identity = serde_json::json!({
+        "version": CACHE_FAMILY_VERSION,
+        "provider": agent.provider.name(),
+        "model": model,
+        "turn_mode": selection.selected().as_str(),
+        "mode_family": selection.family().as_str(),
+        "allowed_modes": selection.allowed_mode_labels(),
+        "stable_prompt": contract.cache_identity.stable_prompt_hash,
+        "tools": contract.cache_identity.tool_schema_hash,
+        "cwd": agent.runtime.working_dir.display().to_string(),
+        "auto_compact": agent.runtime.auto_compact,
+        "environment": environment,
+    });
+    let encoded =
+        serde_json::to_string(&identity).expect("cache family identity should serialize to JSON");
+    format!("mimir:v{CACHE_FAMILY_VERSION}:{}", short_hash(&encoded))
+}
+
+fn provider_session_id(session_id: &str, cache_family: &str) -> String {
+    format!(
+        "mimir-{}",
+        short_hash(&format!("{session_id}:{cache_family}"))
+    )
+}
+
+fn short_hash(input: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(input.as_bytes());
+    let digest = hasher.finalize();
+    let mut text = String::with_capacity(32);
+    for byte in digest.iter().take(16) {
+        let _ = write!(text, "{byte:02x}");
+    }
+    text
 }
 
 fn model_visible_tool(
@@ -250,7 +323,7 @@ fn stream_event_has_model_progress(event: &StreamEvent) -> bool {
 fn contract_options_for_turn(
     agent: &Agent,
     nudges: Vec<ContractNudge>,
-    turn_mode: TurnMode,
+    selection: &ModeSelection,
 ) -> AgentContractOptions {
     let session_id = agent
         .conversation
@@ -259,8 +332,7 @@ fn contract_options_for_turn(
         .expect("agent session id is assigned during build");
 
     AgentContractOptions {
-        mode: agent.mode(),
-        turn_mode: Some(turn_mode),
+        mode_selection: selection.clone(),
         provider: Some(agent.provider.name().to_string()),
         model: agent.model.model.clone(),
         working_directory: Some(agent.runtime.working_dir.display().to_string()),
@@ -487,9 +559,12 @@ fn rand_jitter() -> u64 {
 mod tests {
     use super::*;
     use async_trait::async_trait;
-    use cersei_provider::{CompletionStream, Provider, ProviderCapabilities};
+    use cersei_provider::{
+        CompletionStream, Provider, ProviderCacheHintPolicy, ProviderCapabilities,
+    };
 
     struct NoopProvider;
+    struct CacheProvider(&'static str);
 
     #[async_trait]
     impl Provider for NoopProvider {
@@ -512,6 +587,31 @@ mod tests {
         }
     }
 
+    #[async_trait]
+    impl Provider for CacheProvider {
+        fn name(&self) -> &str {
+            self.0
+        }
+
+        fn context_window(&self, _: &str) -> u64 {
+            4096
+        }
+
+        fn capabilities(&self, _: &str) -> ProviderCapabilities {
+            ProviderCapabilities::default()
+        }
+
+        fn cache_hint_policy(&self) -> ProviderCacheHintPolicy {
+            ProviderCacheHintPolicy::openai_responses()
+        }
+
+        async fn complete(&self, _: CompletionRequest) -> cersei_types::Result<CompletionStream> {
+            Err(cersei_types::CerseiError::Provider(
+                "cache provider should not run".to_string(),
+            ))
+        }
+    }
+
     fn planning_agent() -> Agent {
         Agent::builder()
             .provider(NoopProvider)
@@ -524,7 +624,7 @@ mod tests {
     fn coding_planning_agent() -> Agent {
         let mut tools = cersei_tools::coding();
         tools.extend(cersei_tools::planning());
-        tools.push(Box::new(crate::turn_mode::EscalateToCodeTool));
+        tools.push(Box::new(crate::turn_mode::SwitchModeTool));
         Agent::builder()
             .provider(NoopProvider)
             .tools(tools)
@@ -533,13 +633,44 @@ mod tests {
             .expect("coding planning agent should build")
     }
 
+    fn cache_agent(
+        provider_name: &'static str,
+        model: &str,
+        system_prompt: Option<&str>,
+        tools: Vec<Box<dyn cersei_tools::Tool>>,
+    ) -> Agent {
+        let mut builder = Agent::builder()
+            .provider(CacheProvider(provider_name))
+            .model(model)
+            .tools(tools)
+            .working_dir("/repo")
+            .auto_compact(false)
+            .cache_environment_bit("project_trusted", "true");
+        if let Some(system_prompt) = system_prompt {
+            builder = builder.system_prompt(system_prompt);
+        }
+        builder.build_sync().expect("cache agent should build")
+    }
+
     fn request_for(agent: &Agent) -> CompletionRequest {
         let mut guidance = GuidanceQueue::new();
         let turn_mode = match agent.mode() {
             crate::SessionMode::Build => TurnMode::Build(BuildSubmode::Code),
             crate::SessionMode::Plan => TurnMode::Plan,
         };
-        build_completion_request(agent, 0, Vec::new(), &mut guidance, turn_mode).request
+        let selection = selection_for(turn_mode);
+        build_completion_request(agent, 0, Vec::new(), &mut guidance, &selection).request
+    }
+
+    fn selection_for(turn_mode: TurnMode) -> ModeSelection {
+        ModeSelection::single(turn_mode)
+    }
+
+    fn selection_for_family(
+        turn_mode: TurnMode,
+        family: crate::turn_mode::ModeFamily,
+    ) -> ModeSelection {
+        ModeSelection::new(turn_mode, family)
     }
 
     fn has_tool(request: &CompletionRequest, name: &str) -> bool {
@@ -552,6 +683,116 @@ mod tests {
             .messages
             .lock()
             .push(Message::tool_result(id, tool_name, "ok", false));
+    }
+
+    fn cache_family_for(agent: &Agent, turn_mode: TurnMode) -> String {
+        let mut guidance = GuidanceQueue::new();
+        let selection = selection_for(turn_mode);
+        build_completion_request(agent, 0, Vec::new(), &mut guidance, &selection)
+            .request
+            .options
+            .cache_hints
+            .cache_family
+            .expect("cache family should be set")
+    }
+
+    fn cache_family_for_selection(agent: &Agent, selection: &ModeSelection) -> String {
+        let mut guidance = GuidanceQueue::new();
+        build_completion_request(agent, 0, Vec::new(), &mut guidance, selection)
+            .request
+            .options
+            .cache_hints
+            .cache_family
+            .expect("cache family should be set")
+    }
+
+    #[test]
+    fn cache_family_is_stable_for_repeated_same_mode_turns() {
+        let agent = cache_agent(
+            "cache-a",
+            "model-a",
+            Some("project rules"),
+            cersei_tools::coding(),
+        );
+        let mode = TurnMode::Build(BuildSubmode::Code);
+
+        let first = cache_family_for(&agent, mode);
+        let second = cache_family_for(&agent, mode);
+
+        assert_eq!(first, second);
+    }
+
+    #[test]
+    fn cache_family_changes_for_mode_tools_prompt_model_or_provider() {
+        let base = cache_agent(
+            "cache-a",
+            "model-a",
+            Some("project rules"),
+            cersei_tools::coding(),
+        );
+        let base_family = cache_family_for(&base, TurnMode::Build(BuildSubmode::Code));
+
+        let mode_family = cache_family_for(&base, TurnMode::Build(BuildSubmode::Chat));
+        let tools_family = cache_family_for(
+            &cache_agent(
+                "cache-a",
+                "model-a",
+                Some("project rules"),
+                cersei_tools::planning(),
+            ),
+            TurnMode::Build(BuildSubmode::Code),
+        );
+        let prompt_family = cache_family_for(
+            &cache_agent(
+                "cache-a",
+                "model-a",
+                Some("different project rules"),
+                cersei_tools::coding(),
+            ),
+            TurnMode::Build(BuildSubmode::Code),
+        );
+        let model_family = cache_family_for(
+            &cache_agent(
+                "cache-a",
+                "model-b",
+                Some("project rules"),
+                cersei_tools::coding(),
+            ),
+            TurnMode::Build(BuildSubmode::Code),
+        );
+        let provider_family = cache_family_for(
+            &cache_agent(
+                "cache-b",
+                "model-a",
+                Some("project rules"),
+                cersei_tools::coding(),
+            ),
+            TurnMode::Build(BuildSubmode::Code),
+        );
+
+        assert_ne!(base_family, mode_family);
+        assert_ne!(base_family, tools_family);
+        assert_ne!(base_family, prompt_family);
+        assert_ne!(base_family, model_family);
+        assert_ne!(base_family, provider_family);
+    }
+
+    #[test]
+    fn cache_family_changes_for_mode_family() {
+        let agent = cache_agent(
+            "cache-a",
+            "model-a",
+            Some("project rules"),
+            cersei_tools::coding(),
+        );
+        let selected = TurnMode::Build(BuildSubmode::Code);
+        let single = selection_for(selected);
+        let code_task = selection_for_family(selected, crate::turn_mode::ModeFamily::CodeTask);
+
+        assert_ne!(
+            cache_family_for_selection(&agent, &single),
+            cache_family_for_selection(&agent, &code_task)
+        );
     }
 
     #[test]
@@ -591,7 +832,7 @@ mod tests {
             0,
             Vec::new(),
             &mut guidance,
-            TurnMode::Build(BuildSubmode::Chat),
+            &selection_for(TurnMode::Build(BuildSubmode::Chat)),
         )
         .request;
         let system = request.system.as_deref().unwrap_or_default();
@@ -616,14 +857,14 @@ mod tests {
             0,
             Vec::new(),
             &mut guidance,
-            TurnMode::Build(BuildSubmode::RunVerify),
+            &selection_for(TurnMode::Build(BuildSubmode::RunVerify)),
         )
         .request;
 
         assert!(has_tool(&request, cersei_tools::tool_names::BASH));
         assert!(!has_tool(&request, cersei_tools::tool_names::EDIT_FILE));
         assert!(!has_tool(&request, cersei_tools::tool_names::UPDATE_STATUS));
-        assert!(has_tool(&request, crate::turn_mode::ESCALATE_TO_CODE_TOOL));
+        assert!(has_tool(&request, crate::turn_mode::SWITCH_MODE_TOOL));
     }
 
     #[test]
@@ -636,7 +877,7 @@ mod tests {
             0,
             Vec::new(),
             &mut guidance,
-            TurnMode::Build(BuildSubmode::FastCode),
+            &selection_for(TurnMode::Build(BuildSubmode::FastCode)),
         )
         .request;
         let system = request.system.as_deref().unwrap_or_default();
@@ -644,9 +885,9 @@ mod tests {
         assert!(has_tool(&request, cersei_tools::tool_names::EDIT_FILE));
         assert!(has_tool(&request, cersei_tools::tool_names::REPLACE_SYMBOL));
         assert!(!has_tool(&request, cersei_tools::tool_names::UPDATE_STATUS));
-        assert!(has_tool(&request, crate::turn_mode::ESCALATE_TO_CODE_TOOL));
+        assert!(has_tool(&request, crate::turn_mode::SWITCH_MODE_TOOL));
         assert!(system.contains("[FAST_CODE]"));
-        assert!(system.contains("escalate_to_code"));
+        assert!(system.contains("switch_mode"));
     }
 
     #[test]
@@ -666,6 +907,7 @@ mod tests {
             cersei_tools::tool_names::INTERMEDIATE_ANSWER
         ));
         assert!(has_tool(&request, cersei_tools::tool_names::UPDATE_STATUS));
+        assert!(!has_tool(&request, crate::turn_mode::SWITCH_MODE_TOOL));
         assert!(system.contains("## Mode Contract"));
         assert!(!system.contains("<mode_contract>"));
         assert!(system.contains("Planning only"));

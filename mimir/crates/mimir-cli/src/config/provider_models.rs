@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use cersei_provider::{
-    ProviderCapabilities,
+    ProviderCacheHintPolicy, ProviderCapabilities,
     registry::{
         ApiFormat, AuthRequirement, HeaderSpec, ModelSpec, ProviderSpec, ThinkingLevelMap,
         TokenPricing,
@@ -53,6 +53,7 @@ fn parse_provider_spec(provider_id: &str, value: &Value) -> Result<ProviderSpec,
             "auth",
             "envKeys",
             "headers",
+            "cacheHints",
             "defaultModel",
             "models",
         ],
@@ -105,6 +106,7 @@ fn parse_provider_spec(provider_id: &str, value: &Value) -> Result<ProviderSpec,
         auth,
         env_keys: parse_string_array(provider.get("envKeys"))?,
         headers: parse_headers(provider.get("headers"))?,
+        cache_hints: parse_cache_hints(provider.get("cacheHints"))?,
         default_model,
         models,
     })
@@ -157,7 +159,7 @@ fn parse_model_spec(value: &Value, provider_api: ApiFormat) -> Result<ModelSpec,
     };
     if matches!(
         api_format.unwrap_or(provider_api),
-        ApiFormat::AnthropicMessages
+        ApiFormat::AnthropicMessages | ApiFormat::GoogleGenerativeAi
     ) {
         capabilities.caching = true;
     }
@@ -259,6 +261,42 @@ fn parse_headers(value: Option<&Value>) -> Result<Vec<HeaderSpec>, String> {
             })
         })
         .collect()
+}
+
+fn parse_cache_hints(value: Option<&Value>) -> Result<ProviderCacheHintPolicy, String> {
+    let Some(value) = value else {
+        return Ok(ProviderCacheHintPolicy::disabled());
+    };
+    let hints = value
+        .as_object()
+        .ok_or_else(|| "cacheHints must be an object".to_string())?;
+    reject_unknown_fields(
+        hints,
+        &["enabled", "promptCacheKey", "sessionId", "localCachePrompt"],
+        "cacheHints",
+    )?;
+    let enabled = hints
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    Ok(ProviderCacheHintPolicy {
+        enabled,
+        prompt_cache_key: enabled
+            && hints
+                .get("promptCacheKey")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        session_id: enabled
+            && hints
+                .get("sessionId")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        local_cache_prompt: enabled
+            && hints
+                .get("localCachePrompt")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+    })
 }
 
 fn parse_thinking_level_map(value: Option<&Value>) -> Result<Option<ThinkingLevelMap>, String> {

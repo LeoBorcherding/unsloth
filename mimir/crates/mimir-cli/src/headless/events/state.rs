@@ -6,7 +6,6 @@ use cersei_agent::{
 };
 use cersei_types::{PlanProposal, Usage};
 use color_eyre::eyre::Result;
-use serde_json::Value;
 
 use crate::{plan::PlanStore, session::SessionConfig};
 
@@ -22,6 +21,7 @@ pub(in crate::headless) struct RunState {
     pub(super) plan_path: Option<PathBuf>,
     pub(super) tools: Vec<ToolSummary>,
     pub(super) stats: RunStats,
+    mode: Option<SessionMode>,
 }
 
 impl RunState {
@@ -35,6 +35,7 @@ impl RunState {
             plan_path: None,
             tools: Vec::new(),
             stats: RunStats::default(),
+            mode: None,
         }
     }
 
@@ -45,6 +46,9 @@ impl RunState {
         plan_store: &PlanStore,
         mode: SessionMode,
     ) -> Result<()> {
+        if self.mode.is_none() {
+            self.mode = Some(mode);
+        }
         self.stats.record_event(event);
         match event {
             SessionEvent::Stream(StreamEvent::TextDelta(text)) => self.text.push_str(text),
@@ -67,10 +71,16 @@ impl RunState {
                 | PlanEvent::Updated {
                     session_id, plan, ..
                 },
-            ) if mode == SessionMode::Plan && session_id == &session.id => {
+            ) if self.mode == Some(SessionMode::Plan) && session_id == &session.id => {
                 let document = plan_store.save_submitted(&session.id, plan)?;
                 self.plan = Some(plan.clone());
                 self.plan_path = Some(document.path);
+            }
+            SessionEvent::Turn(TurnEvent::ModeSelected { selected_mode, .. }) => {
+                self.mode = Some(selected_mode.session_mode());
+            }
+            SessionEvent::Turn(TurnEvent::ModeSwitched { to, .. }) => {
+                self.mode = Some(to.session_mode());
             }
             SessionEvent::Turn(TurnEvent::Completed { usage, .. }) => {
                 self.usage.get_or_insert_with(|| usage.clone());
@@ -80,6 +90,9 @@ impl RunState {
                 input_tokens,
                 output_tokens,
                 reasoning_tokens,
+                cache_read_tokens,
+                cache_write_tokens,
+                cache_prompt_tokens,
                 ..
             }) => {
                 self.usage = Some(Usage {
@@ -88,7 +101,11 @@ impl RunState {
                     reasoning_tokens: *reasoning_tokens,
                     total_tokens: input_tokens.saturating_add(*output_tokens),
                     cost_usd: Some(*cumulative_cost),
-                    provider_usage: Value::Null,
+                    provider_usage: serde_json::json!({
+                        "cache_read_tokens": cache_read_tokens,
+                        "cache_write_tokens": cache_write_tokens,
+                        "cache_prompt_tokens": cache_prompt_tokens,
+                    }),
                 });
             }
             SessionEvent::Run(RunEvent::Error(message)) => self.error = Some(message.clone()),
@@ -109,6 +126,10 @@ impl RunState {
 
     pub(in crate::headless) fn streamed_text(&self) -> &str {
         self.text.as_str()
+    }
+
+    pub(in crate::headless) fn mode(&self) -> Option<SessionMode> {
+        self.mode
     }
 
     pub(in crate::headless) fn plan_path(&self) -> Option<&PathBuf> {

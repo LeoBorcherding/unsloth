@@ -104,35 +104,6 @@ fn project_settings_override_global_settings() {
 }
 
 #[test]
-fn project_settings_override_classifier_settings() {
-    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
-    let tempdir = tempfile::tempdir().expect("tempdir should be created");
-    let cwd = tempdir.path().join("repo");
-    fs::create_dir_all(cwd.join(".mimir")).expect("project config dir should be created");
-    let agent_dir = tempdir.path().join("agent");
-    fs::create_dir_all(&agent_dir).expect("agent config dir should be created");
-    let _env = EnvGuard::set(AGENT_DIR_ENV, &agent_dir);
-
-    fs::write(
-        ConfigStore::from_env().settings_path(),
-        r#"{"classifier":{"enabled":true,"provider":"openrouter","model":"openai/gpt-4.1-mini"}}"#,
-    )
-    .expect("global settings should be written");
-    fs::write(
-        project_settings_path(&cwd),
-        r#"{"classifier":{"enabled":false,"provider":"local","model":"router"}}"#,
-    )
-    .expect("project settings should be written");
-
-    let (settings, warnings) = load_trusted_settings_for_test(&cwd);
-
-    assert!(warnings.is_empty());
-    assert!(!settings.classifier.enabled);
-    assert_eq!(settings.classifier.provider.as_deref(), Some("local"));
-    assert_eq!(settings.classifier.model.as_deref(), Some("router"));
-}
-
-#[test]
 fn saved_default_and_models_json_provider_reload() {
     let _lock = ENV_LOCK.lock().expect("env lock should not poison");
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
@@ -162,6 +133,41 @@ fn saved_default_and_models_json_provider_reload() {
     assert_eq!(provider.models[0].id, "qwen2.5-coder:7b");
     assert_eq!(provider.models[0].name.as_deref(), Some("Qwen"));
     assert_eq!(provider.models[0].context_window, Some(128_000));
+    assert_eq!(
+        provider.cache_hints,
+        cersei_provider::ProviderCacheHintPolicy::disabled()
+    );
+}
+
+#[test]
+fn models_json_provider_cache_hints_are_explicit_opt_in() {
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let cwd = tempdir.path().join("repo");
+    fs::create_dir_all(&cwd).expect("repo should be created");
+    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+
+    fs::write(
+        ConfigStore::from_env().models_path(),
+        r#"{"providers":{"llama":{"name":"llama.cpp","baseUrl":"http://localhost:8080/v1","api":"openai-chat-completions","auth":"none","cacheHints":{"sessionId":true,"localCachePrompt":true},"models":[{"id":"qwen"}]}}}"#,
+    )
+    .expect("models should be written");
+    let (settings, warnings) = load_trusted_settings_for_test(&cwd);
+
+    assert!(warnings.is_empty());
+    let provider = settings
+        .custom_providers
+        .get("llama")
+        .expect("provider should load");
+    assert_eq!(
+        provider.cache_hints,
+        cersei_provider::ProviderCacheHintPolicy {
+            enabled: true,
+            prompt_cache_key: false,
+            session_id: true,
+            local_cache_prompt: true,
+        }
+    );
 }
 
 #[test]

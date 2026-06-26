@@ -14,7 +14,7 @@ use tokio::sync::broadcast;
 use crate::{
     Agent, AgentIntegrations, AgentOutput, ConversationState, ModelSettings, PromptSettings,
     RunInput, RuntimeSettings, SessionEvent, SessionEventFilter, SessionEventHandler,
-    contract::SkillSummary, turn_mode::TurnClassifierRuntime,
+    contract::SkillSummary,
 };
 
 pub struct AgentBuilder {
@@ -39,8 +39,8 @@ struct BuilderRuntimeSettings {
     auto_compact: bool,
     compact_threshold: f64,
     tool_result_budget: usize,
-    turn_classifier: Option<TurnClassifierRuntime>,
     available_skills: Vec<SkillSummary>,
+    cache_environment: Vec<(String, String)>,
 }
 
 struct BuilderIntegrations {
@@ -84,8 +84,8 @@ impl Default for AgentBuilder {
                 auto_compact: true,
                 compact_threshold: 0.9,
                 tool_result_budget: 50_000,
-                turn_classifier: None,
                 available_skills: Vec::new(),
+                cache_environment: Vec::new(),
             },
             integrations: BuilderIntegrations {
                 memory: None,
@@ -303,17 +303,23 @@ impl AgentBuilder {
         self
     }
 
-    /// Attach a request-local turn classifier resolved by the embedding app.
-    #[must_use]
-    pub fn turn_classifier(mut self, classifier: TurnClassifierRuntime) -> Self {
-        self.runtime.turn_classifier = Some(classifier);
-        self
-    }
-
     /// Attach active Agent Skill summaries for the model contract.
     #[must_use]
     pub fn available_skills(mut self, skills: Vec<SkillSummary>) -> Self {
         self.runtime.available_skills = skills;
+        self
+    }
+
+    /// Adds a stable cache-family environment bit.
+    #[must_use]
+    pub fn cache_environment_bit(
+        mut self,
+        key: impl Into<String>,
+        value: impl Into<String>,
+    ) -> Self {
+        self.runtime
+            .cache_environment
+            .push((key.into(), value.into()));
         self
     }
 
@@ -411,8 +417,9 @@ impl AgentBuilder {
                 tool_result_budget: self.runtime.tool_result_budget,
                 cancel_token: self.runtime.cancel_token.unwrap_or_default(),
                 active_run_cancel: Arc::new(parking_lot::Mutex::new(None)),
-                turn_classifier: self.runtime.turn_classifier,
+                mode_selection: parking_lot::Mutex::new(None),
                 available_skills: self.runtime.available_skills,
+                cache_environment: self.runtime.cache_environment,
             },
             integrations: AgentIntegrations {
                 memory: self.integrations.memory,

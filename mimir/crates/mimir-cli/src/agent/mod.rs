@@ -4,10 +4,10 @@ pub(crate) mod tools;
 #[cfg(test)]
 mod tests;
 
-use std::{collections::HashMap, hash::BuildHasher, sync::Arc};
+use std::sync::Arc;
 
 use crate::app::events::Event;
-use crate::llm::connection::{self, Connection};
+use crate::llm::connection::Connection;
 use crate::observability::AgentTraceRecorder;
 use crate::session::SessionConfig;
 use cersei_agent::SessionMode;
@@ -21,14 +21,13 @@ use self::tools::{mimir_toolset, model_visible_tool_names};
 
 const AGENT_BUILDER_DEFAULT_TOOL_RESULT_BUDGET: usize = 50_000;
 
-pub async fn build_agent<S: BuildHasher>(
+pub async fn build_agent(
     connection: &Connection,
     session: &SessionConfig,
     mode: SessionMode,
     trace_recorder: Option<AgentTraceRecorder>,
     permission_events: Option<mpsc::UnboundedSender<Event>>,
     active_leaf: SessionLeafTarget,
-    auth_keys: &HashMap<String, String, S>,
 ) -> color_eyre::Result<cersei_agent::Agent> {
     let provider = provider_for_session(connection, session)?;
     let model = connection.model();
@@ -57,16 +56,15 @@ pub async fn build_agent<S: BuildHasher>(
         .inherited_tool_runtime(tool_runtime)
         .available_skills(available_skills)
         .tool_output_artifact_dir(session.dir.clone())
-        .session_id(session.id.clone());
+        .session_id(session.id.clone())
+        .cache_environment_bit("provider_id", connection.provider_id().to_string())
+        .cache_environment_bit("project_trusted", session.project_trusted.to_string())
+        .cache_environment_bit("yolo", session.yolo.to_string());
 
     if let Some(tokens) =
         thinking_budget_for_capabilities(session.model.thinking_effort, capabilities)
     {
         builder = builder.thinking_budget(tokens);
-    }
-
-    if let Some(classifier) = turn_classifier_for_session(session, auth_keys) {
-        builder = builder.turn_classifier(classifier);
     }
 
     if let Some(trace) = &trace_recorder {
@@ -84,53 +82,6 @@ pub async fn build_agent<S: BuildHasher>(
     }
 
     Ok(builder.build().await?)
-}
-
-fn turn_classifier_for_session<S: BuildHasher>(
-    session: &SessionConfig,
-    auth_keys: &HashMap<String, String, S>,
-) -> Option<cersei_agent::turn_mode::TurnClassifierRuntime> {
-    if !session.classifier.enabled {
-        return None;
-    }
-    let provider_id = session
-        .classifier
-        .provider
-        .as_deref()
-        .unwrap_or("openrouter");
-    let model = session
-        .classifier
-        .model
-        .as_deref()
-        .unwrap_or("openai/gpt-4.1-mini");
-
-    let connection = match connection::connection_for_saved_model(
-        provider_id,
-        model,
-        &session.custom_providers,
-        auth_keys,
-    ) {
-        Ok(connection) => connection,
-        Err(error) => {
-            return Some(cersei_agent::turn_mode::TurnClassifierRuntime::unavailable(
-                provider_id,
-                model,
-                error,
-            ));
-        }
-    };
-    match connection.build_provider() {
-        Ok(provider) => Some(cersei_agent::turn_mode::TurnClassifierRuntime::provider(
-            provider,
-            provider_id,
-            model,
-        )),
-        Err(error) => Some(cersei_agent::turn_mode::TurnClassifierRuntime::unavailable(
-            provider_id,
-            model,
-            error.to_string(),
-        )),
-    }
 }
 
 fn thinking_budget_for_capabilities(

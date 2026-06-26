@@ -155,7 +155,6 @@ fn should_summarize(tool_name: &str, profile: &ToolOutputProfile) -> bool {
         "ask_user"
             | "edit_file"
             | "edit_notebook"
-            | "escalate_to_code"
             | "intermediate_answer"
             | "read_file"
             | "read_skill"
@@ -166,6 +165,7 @@ fn should_summarize(tool_name: &str, profile: &ToolOutputProfile) -> bool {
             | "search_paths_by_glob"
             | "search_web"
             | "submit_plan"
+            | "switch_mode"
             | "update_status"
             | "write_to_file"
     )

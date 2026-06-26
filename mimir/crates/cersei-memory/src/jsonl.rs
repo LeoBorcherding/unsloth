@@ -6,7 +6,7 @@ use crate::session_tree::{
 };
 use crate::{Memory, is_valid_session_id};
 use async_trait::async_trait;
-use cersei_types::{CerseiError, MemoryEntry, Message, Result, Role, SessionInfo};
+use cersei_types::{CerseiError, MemoryEntry, Message, ModeSelection, Result, Role, SessionInfo};
 use parking_lot::Mutex;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -284,6 +284,18 @@ impl JsonlMemory {
         Ok(id)
     }
 
+    async fn append_stored_mode_selection(
+        &self,
+        session_id: &str,
+        selection: ModeSelection,
+        parent_id: Option<String>,
+    ) -> Result<String> {
+        let id = uuid::Uuid::new_v4().to_string();
+        let entry = SessionEntry::new_mode_selection(id.clone(), parent_id, timestamp(), selection);
+        self.append_entry(session_id, &entry).await?;
+        Ok(id)
+    }
+
     /// Append one message to a session transcript and return its entry id.
     ///
     /// # Errors
@@ -410,6 +422,46 @@ impl JsonlMemory {
 
         Ok(id)
     }
+
+    /// Append one mode selection entry to a session transcript and return its entry id.
+    ///
+    /// # Errors
+    /// Returns an error if the transcript cannot be read, validated, or written.
+    pub async fn append_mode_selection(
+        &self,
+        session_id: &str,
+        selection: ModeSelection,
+    ) -> Result<String> {
+        selection
+            .validate()
+            .map_err(|message| CerseiError::Config(format!("invalid mode selection: {message}")))?;
+        let state = self.load_append_state(session_id).await?;
+        let active_leaf = self
+            .persisted
+            .lock()
+            .get(session_id)
+            .map(|session| session.active_leaf.clone())
+            .unwrap_or_default();
+        let parent_id = active_leaf.entry_id_or_else(|| state.leaf_id.clone());
+
+        if let Some(parent_id) = parent_id.as_deref() {
+            self.load_tree(session_id)
+                .await?
+                .active_path_entries(&SessionLeafTarget::entry(parent_id))?;
+        }
+        self.ensure_header(session_id, state.header_present).await?;
+        let id = self
+            .append_stored_mode_selection(session_id, selection, parent_id)
+            .await?;
+        self.persisted.lock().insert(
+            session_id.to_string(),
+            PersistedSession {
+                active_leaf: SessionLeafTarget::Entry(id.clone()),
+            },
+        );
+
+        Ok(id)
+    }
 }
 
 #[async_trait]
@@ -499,6 +551,14 @@ impl Memory for JsonlMemory {
         parent: SessionLeafTarget,
     ) -> Result<String> {
         JsonlMemory::append_branch_summary(self, session_id, summary, parent).await
+    }
+
+    async fn append_mode_selection(
+        &self,
+        session_id: &str,
+        selection: ModeSelection,
+    ) -> Result<String> {
+        JsonlMemory::append_mode_selection(self, session_id, selection).await
     }
 
     async fn active_leaf_target(&self, session_id: &str) -> Result<SessionLeafTarget> {
@@ -808,6 +868,61 @@ mod tests {
         assert_eq!(content.lines().count(), 3);
         assert_eq!(content.matches("\"type\":\"session\"").count(), 1);
         assert_eq!(content.matches("\"type\":\"message\"").count(), 2);
+    }
+
+    #[tokio::test]
+    async fn mode_selection_persists_on_active_branch_without_model_message() {
+        let temp = tempfile::tempdir().unwrap();
+        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let selection = ModeSelection::new(
+            cersei_types::TurnMode::Build(cersei_types::BuildSubmode::Code),
+            cersei_types::ModeFamily::CodeTask,
+        );
+
+        memory
+            .store("session-a", &[Message::user("hello")])
+            .await
+            .unwrap();
+        let selection_id = memory
+            .append_mode_selection("session-a", selection.clone())
+            .await
+            .unwrap();
+
+        let after_selection = memory.load("session-a").await.unwrap();
+        assert_eq!(after_selection.len(), 1);
+        assert_eq!(after_selection[0].display_text(), "hello");
+        let transcript = memory.load_transcript("session-a").await.unwrap();
+        assert_eq!(
+            transcript
+                .active_mode_selection(&SessionLeafTarget::Default)
+                .unwrap(),
+            Some(selection.clone())
+        );
+        assert_eq!(
+            transcript.default_leaf_id().as_deref(),
+            Some(selection_id.as_str())
+        );
+
+        memory
+            .append_message("session-a", Message::assistant("hi"), None)
+            .await
+            .unwrap();
+
+        let messages = memory.load("session-a").await.unwrap();
+        assert_eq!(
+            messages
+                .iter()
+                .map(Message::display_text)
+                .collect::<Vec<_>>(),
+            ["hello", "hi"]
+        );
+        let transcript = memory.load_transcript("session-a").await.unwrap();
+        assert_eq!(
+            transcript
+                .active_mode_selection(&SessionLeafTarget::Default)
+                .unwrap(),
+            Some(selection)
+        );
     }
 
     #[tokio::test]

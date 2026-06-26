@@ -5,11 +5,11 @@ use std::fmt::Write as _;
 use cersei_tools::ToolContract;
 use cersei_types::ToolDefinition;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::{
-    SessionMode,
     plan_worker::PlanPromptContext,
-    turn_mode::{BuildSubmode, TurnMode, prompts as turn_mode_prompts},
+    turn_mode::{BuildSubmode, ModeSelection, TurnMode, prompts as turn_mode_prompts},
 };
 
 /// Pre-computed git repository information for the contract.
@@ -143,10 +143,9 @@ pub enum StatusItemState {
 }
 
 /// Options for rendering the complete agent contract.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentContractOptions {
-    pub mode: SessionMode,
-    pub turn_mode: Option<TurnMode>,
+    pub mode_selection: ModeSelection,
     pub provider: Option<String>,
     pub model: Option<String>,
     pub working_directory: Option<String>,
@@ -163,6 +162,31 @@ pub struct AgentContractOptions {
     pub available_skills: Vec<SkillSummary>,
 }
 
+impl Default for AgentContractOptions {
+    fn default() -> Self {
+        Self {
+            mode_selection: ModeSelection::new(
+                TurnMode::Build(BuildSubmode::Code),
+                crate::turn_mode::ModeFamily::CodeTask,
+            ),
+            provider: None,
+            model: None,
+            working_directory: None,
+            effective_request: None,
+            subordinate_guidelines: Vec::new(),
+            dynamic_context: Vec::new(),
+            memory_content: None,
+            git_status: None,
+            mcp_instructions: Vec::new(),
+            status_update: None,
+            plan_context: PlanPromptContext::default(),
+            nudges: Vec::new(),
+            has_auto_compact: false,
+            available_skills: Vec::new(),
+        }
+    }
+}
+
 /// Skill metadata rendered in the skills block.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkillSummary {
@@ -177,72 +201,124 @@ pub struct AgentContract {
     pub system_prompt: String,
     pub tools: Vec<ToolDefinition>,
     pub tool_contracts: Vec<ToolContract>,
+    pub cache_identity: ContractCacheIdentity,
+}
+
+/// Stable prompt fingerprints used for automatic prompt-cache family selection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContractCacheIdentity {
+    pub stable_prompt_hash: String,
+    pub tool_schema_hash: String,
+}
+
+struct RenderedSystemPrompt {
+    full_prompt: String,
+    stable_prefix: String,
 }
 
 /// Renders the exact model-facing contract.
 #[must_use]
 pub fn render_agent_contract(
     opts: &AgentContractOptions,
-    tool_contracts: Vec<ToolContract>,
+    mut tool_contracts: Vec<ToolContract>,
 ) -> AgentContract {
-    let system_prompt = render_system_prompt(opts, &tool_contracts);
+    tool_contracts.sort_by(|a, b| a.name.cmp(&b.name));
+    let rendered = render_system_prompt(opts, &tool_contracts);
     let tools = tool_contracts
         .iter()
         .map(ToolContract::to_definition)
-        .collect();
+        .collect::<Vec<_>>();
+    let tool_json = serde_json::to_string(&tools).unwrap_or_default();
     AgentContract {
-        system_prompt,
+        system_prompt: rendered.full_prompt,
         tools,
         tool_contracts,
+        cache_identity: ContractCacheIdentity {
+            stable_prompt_hash: stable_hash(&rendered.stable_prefix),
+            tool_schema_hash: stable_hash(&tool_json),
+        },
     }
 }
 
-fn render_system_prompt(opts: &AgentContractOptions, tools: &[ToolContract]) -> String {
-    let mut blocks = Vec::new();
-    let turn_mode = selected_turn_mode(opts);
-    push_markdown_section(&mut blocks, "Role", &role_block(turn_mode));
-    push_xml_block(
-        &mut blocks,
-        "effective_request",
-        &effective_request_block(opts.effective_request.as_deref()),
-    );
-    push_markdown_section(&mut blocks, "Environment", &environment_block(opts));
+fn render_system_prompt(
+    opts: &AgentContractOptions,
+    tools: &[ToolContract],
+) -> RenderedSystemPrompt {
+    let mut stable_blocks = Vec::new();
+    let mut dynamic_blocks = Vec::new();
+    let selection = opts.mode_selection.clone();
+    let turn_mode = selection.selected();
+    push_markdown_section(&mut stable_blocks, "Role", &role_block(turn_mode));
     push_markdown_section(
-        &mut blocks,
+        &mut stable_blocks,
+        "Environment",
+        &environment_block(opts, &selection),
+    );
+    push_markdown_section(
+        &mut stable_blocks,
+        "Guidelines",
+        &static_guidelines_block(opts),
+    );
+    push_markdown_section(
+        &mut stable_blocks,
         "Mode Contract",
-        &mode_contract(opts, turn_mode),
+        &mode_contract(opts, &selection),
     );
     if !tools.is_empty() {
-        push_markdown_section(&mut blocks, "Tool Docs", &tool_contract_block(tools));
+        push_markdown_section(&mut stable_blocks, "Tool Docs", &tool_contract_block(tools));
     }
     if tools
         .iter()
         .any(|tool| tool.name == cersei_tools::tool_names::SKILL)
     {
-        push_markdown_section(&mut blocks, "Skills", &skills_block(opts));
+        push_markdown_section(&mut stable_blocks, "Skills", &skills_block(opts));
     }
-    push_markdown_section(&mut blocks, "Git Cleanup", &git_cleanup_block(opts));
+    push_markdown_section(&mut stable_blocks, "Git Cleanup", &git_cleanup_block());
     if turn_mode.allows_status_updates() {
-        push_markdown_section(&mut blocks, "Status Updates", &status_updates_block());
-        push_xml_block(&mut blocks, "current_status", &current_status_block(opts));
+        push_markdown_section(
+            &mut stable_blocks,
+            "Status Updates",
+            &status_updates_block(),
+        );
     }
     push_markdown_section(
-        &mut blocks,
+        &mut stable_blocks,
         "Response Format",
         &response_format_block(opts, turn_mode),
     );
-    push_xml_block(&mut blocks, "dynamic_context", &dynamic_context_block(opts));
-    if !opts.nudges.is_empty() {
-        push_xml_block(&mut blocks, "request_local_guidance", &nudges_block(opts));
+    if turn_mode.allows_status_updates() {
+        push_xml_block(
+            &mut dynamic_blocks,
+            "current_status",
+            &current_status_block(opts),
+        );
     }
-    blocks.join("\n\n")
-}
+    push_markdown_section(&mut dynamic_blocks, "Git Status", &git_status_block(opts));
+    if !opts.nudges.is_empty() {
+        push_xml_block(
+            &mut dynamic_blocks,
+            "request_local_guidance",
+            &nudges_block(opts),
+        );
+    }
+    push_xml_block(
+        &mut dynamic_blocks,
+        "dynamic_context",
+        &dynamic_context_block(opts),
+    );
+    push_xml_block(
+        &mut dynamic_blocks,
+        "effective_request",
+        &effective_request_block(opts.effective_request.as_deref()),
+    );
 
-fn selected_turn_mode(opts: &AgentContractOptions) -> TurnMode {
-    opts.turn_mode.unwrap_or(match opts.mode {
-        SessionMode::Build => TurnMode::Build(BuildSubmode::Code),
-        SessionMode::Plan => TurnMode::Plan,
-    })
+    let stable_prefix = stable_blocks.join("\n\n");
+    let mut blocks = stable_blocks;
+    blocks.extend(dynamic_blocks);
+    RenderedSystemPrompt {
+        full_prompt: blocks.join("\n\n"),
+        stable_prefix,
+    }
 }
 
 fn push_xml_block(blocks: &mut Vec<String>, name: &str, content: &str) {
@@ -290,7 +366,7 @@ fn effective_request_block(request: Option<&str>) -> String {
     text
 }
 
-fn environment_block(opts: &AgentContractOptions) -> String {
+fn environment_block(opts: &AgentContractOptions, selection: &ModeSelection) -> String {
     let mut text = String::new();
     if let Some(provider) = &opts.provider {
         let _ = writeln!(text, "- Provider: {provider}");
@@ -301,11 +377,17 @@ fn environment_block(opts: &AgentContractOptions) -> String {
     if let Some(cwd) = &opts.working_directory {
         let _ = writeln!(text, "- Working directory: {cwd}");
     }
-    let _ = writeln!(text, "- Mode: {:?}", opts.mode);
+    let _ = writeln!(text, "- Mode: {:?}", selection.selected().session_mode());
     let _ = writeln!(
         text,
         "- Selected request mode: {}",
-        selected_turn_mode(opts).as_str()
+        selection.selected().as_str()
+    );
+    let _ = writeln!(text, "- Mode family: {}", selection.family().as_str());
+    let _ = writeln!(
+        text,
+        "- Switch targets for selected family: {}",
+        selection.allowed_mode_labels().join(", ")
     );
     if opts.has_auto_compact {
         text.push_str("- Context compaction may summarize old tool output; preserve important facts in concise text.\n");
@@ -313,17 +395,20 @@ fn environment_block(opts: &AgentContractOptions) -> String {
     text
 }
 
-fn mode_contract(opts: &AgentContractOptions, turn_mode: TurnMode) -> String {
-    match turn_mode {
-        TurnMode::Build(submode) => turn_mode_prompts::build_mode_contract(submode).to_string(),
-        TurnMode::Plan => crate::plan_worker::PlanWorker::system_instructions(&opts.plan_context),
+fn mode_contract(opts: &AgentContractOptions, selection: &ModeSelection) -> String {
+    match selection.selected() {
+        TurnMode::Build(_) => turn_mode_prompts::build_selection_contract(selection),
+        TurnMode::Plan => format!(
+            "{}\n\n{}",
+            turn_mode_prompts::selection_contract(selection),
+            crate::plan_worker::PlanWorker::system_instructions(&opts.plan_context)
+        ),
     }
 }
 
 fn tool_contract_block(tools: &[ToolContract]) -> String {
     let mut text = String::from(
         "- Use the available tools according to their schemas and contracts.\n\
-         - Built-in tools use lower_snake_case names only; do not call legacy PascalCase names.\n\
          - Use specialized tools instead of general ones whenever possible.\n\
          - Use the narrowest tool that matches the operation.\n\
          - Do not create new files outside the project directory unless the user request explicitly requires it.",
@@ -374,14 +459,26 @@ fn skills_block(opts: &AgentContractOptions) -> String {
     text
 }
 
-fn git_cleanup_block(opts: &AgentContractOptions) -> String {
-    let mut text = String::from(
+fn static_guidelines_block(opts: &AgentContractOptions) -> String {
+    let mut text = String::new();
+    for block in &opts.subordinate_guidelines {
+        push_markdown_block(&mut text, &block.name, &block.content);
+    }
+    text
+}
+
+fn git_cleanup_block() -> String {
+    String::from(
         "- Preserve user changes. Never revert edits you did not make unless explicitly asked.\n\
          - Never delete files not created directly by you or your scripts unless explicitly requested by the user or required for task execution.\n\
          - Never run broad cleanup commands. Always target specific files/directories you know you created.\n\
          - Never use git commands such as checkout, restore, revert, reset, stash, or clean to undo, discard, or roll back changes unless you made those changes in the current session and need to roll them back, or the task explicitly requires it.\n\
          - Do not commit unless the user explicitly asks.",
-    );
+    )
+}
+
+fn git_status_block(opts: &AgentContractOptions) -> String {
+    let mut text = String::new();
     if let Some(git) = &opts.git_status {
         let _ = write!(text, "\n\nGit branch: {}", git.branch);
         if let Some(user) = &git.user {
@@ -442,9 +539,6 @@ fn response_format_block(_opts: &AgentContractOptions, turn_mode: TurnMode) -> S
 
 fn dynamic_context_block(opts: &AgentContractOptions) -> String {
     let mut text = String::new();
-    for block in &opts.subordinate_guidelines {
-        push_markdown_block(&mut text, &block.name, &block.content);
-    }
     if let Some(memory) = opts
         .memory_content
         .as_deref()
@@ -480,6 +574,17 @@ fn nudges_block(opts: &AgentContractOptions) -> String {
         .join("\n\n")
 }
 
+fn stable_hash(input: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(input.as_bytes());
+    let digest = hasher.finalize();
+    let mut text = String::with_capacity(32);
+    for byte in digest.iter().take(16) {
+        let _ = write!(text, "{byte:02x}");
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -500,8 +605,7 @@ mod tests {
     #[test]
     fn build_contract_uses_markdown_sections_and_tool_definitions() {
         let opts = AgentContractOptions {
-            mode: SessionMode::Build,
-            turn_mode: Some(TurnMode::Build(BuildSubmode::Code)),
+            mode_selection: ModeSelection::single(TurnMode::Build(BuildSubmode::Code)),
             working_directory: Some("/repo".to_string()),
             ..Default::default()
         };
@@ -524,6 +628,7 @@ mod tests {
                 .system_prompt
                 .contains("Selected request mode: code")
         );
+        assert!(contract.system_prompt.contains("Mode family: code"));
         assert!(contract.system_prompt.contains("### read_file"));
         assert!(contract.system_prompt.contains("Signature: `read_file("));
         assert!(!contract.system_prompt.contains("Visible tools:"));
@@ -540,8 +645,7 @@ mod tests {
     #[test]
     fn chat_contract_omits_tool_docs_and_status_updates_when_no_tools() {
         let opts = AgentContractOptions {
-            mode: SessionMode::Build,
-            turn_mode: Some(TurnMode::Build(BuildSubmode::Chat)),
+            mode_selection: ModeSelection::single(TurnMode::Build(BuildSubmode::Chat)),
             ..Default::default()
         };
 
@@ -557,5 +661,91 @@ mod tests {
         );
         assert!(!contract.system_prompt.contains("## Status Updates"));
         assert!(contract.tools.is_empty());
+    }
+
+    #[test]
+    fn plan_contract_includes_mode_selection_preamble() {
+        let opts = AgentContractOptions {
+            mode_selection: ModeSelection::single(TurnMode::Plan),
+            ..Default::default()
+        };
+
+        let contract = render_agent_contract(&opts, Vec::new());
+
+        assert!(
+            contract
+                .system_prompt
+                .contains("Mode is selected once for this request")
+        );
+        assert!(
+            contract
+                .system_prompt
+                .contains("You are operating in [PLAN] mode.")
+        );
+        assert!(contract.system_prompt.contains("## Objective"));
+        assert!(!contract.system_prompt.contains("switch_mode"));
+    }
+
+    #[test]
+    fn contract_sorts_tools_for_deterministic_prompt_and_request_order() {
+        let opts = AgentContractOptions {
+            mode_selection: ModeSelection::single(TurnMode::Build(BuildSubmode::Code)),
+            ..Default::default()
+        };
+
+        let contract = render_agent_contract(&opts, vec![tool("z_tool"), tool("a_tool")]);
+
+        assert_eq!(contract.tool_contracts[0].name, "a_tool");
+        assert_eq!(contract.tool_contracts[1].name, "z_tool");
+        assert_eq!(contract.tools[0].name, "a_tool");
+        assert_eq!(contract.tools[1].name, "z_tool");
+        assert!(
+            contract
+                .system_prompt
+                .find("### a_tool")
+                .expect("a_tool docs should render")
+                < contract
+                    .system_prompt
+                    .find("### z_tool")
+                    .expect("z_tool docs should render")
+        );
+    }
+
+    #[test]
+    fn dynamic_blocks_render_after_stable_prefix() {
+        let opts = AgentContractOptions {
+            mode_selection: ModeSelection::single(TurnMode::Build(BuildSubmode::Code)),
+            effective_request: Some("Implement cache support".to_string()),
+            dynamic_context: vec![ContractBlock::new("runtime", "latest runtime fact")],
+            status_update: Some(StatusUpdate {
+                analysis: Some("working".to_string()),
+                ..Default::default()
+            }),
+            nudges: vec![ContractNudge::Custom("local nudge".to_string())],
+            ..Default::default()
+        };
+
+        let contract = render_agent_contract(&opts, vec![tool("read_file")]);
+        let prompt = &contract.system_prompt;
+        let response = prompt
+            .find("## Response Format")
+            .expect("stable response format should render");
+        let status = prompt
+            .find("<current_status>")
+            .expect("status should render dynamically");
+        let nudge = prompt
+            .find("<request_local_guidance>")
+            .expect("nudge should render dynamically");
+        let dynamic = prompt
+            .find("<dynamic_context>")
+            .expect("dynamic context should render dynamically");
+        let effective = prompt
+            .find("<effective_request>")
+            .expect("effective request should render dynamically");
+
+        assert!(response < status);
+        assert!(status < nudge);
+        assert!(nudge < dynamic);
+        assert!(dynamic < effective);
     }
 }

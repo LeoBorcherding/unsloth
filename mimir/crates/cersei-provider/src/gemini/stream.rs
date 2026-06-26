@@ -98,6 +98,8 @@ struct GeminiStreamState {
     block_index: usize,
     total_input_tokens: u64,
     total_output_tokens: u64,
+    cache_read_tokens: u64,
+    usage_metadata: serde_json::Value,
     saw_function_calls: bool,
 }
 
@@ -107,6 +109,7 @@ async fn handle_chunk(
     state: &mut GeminiStreamState,
 ) {
     if let Some(metadata) = json.get("usageMetadata") {
+        state.usage_metadata = metadata.clone();
         state.total_input_tokens = metadata
             .get("promptTokenCount")
             .and_then(serde_json::Value::as_u64)
@@ -115,6 +118,10 @@ async fn handle_chunk(
             .get("candidatesTokenCount")
             .and_then(serde_json::Value::as_u64)
             .unwrap_or(state.total_output_tokens);
+        state.cache_read_tokens = metadata
+            .get("cachedContentTokenCount")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(state.cache_read_tokens);
     }
 
     if let Some(candidates) = json.get("candidates").and_then(|value| value.as_array()) {
@@ -147,6 +154,7 @@ async fn handle_chunk(
                         usage: Some(Usage {
                             input_tokens: state.total_input_tokens,
                             output_tokens: state.total_output_tokens,
+                            provider_usage: gemini_usage_metadata(state),
                             ..Default::default()
                         }),
                     })
@@ -154,6 +162,26 @@ async fn handle_chunk(
             }
         }
     }
+}
+
+fn gemini_usage_metadata(state: &GeminiStreamState) -> serde_json::Value {
+    let mut provider_usage = serde_json::Map::new();
+    if state.total_input_tokens > 0 {
+        provider_usage.insert(
+            "cache_prompt_tokens".to_string(),
+            state.total_input_tokens.into(),
+        );
+    }
+    if state.cache_read_tokens > 0 {
+        provider_usage.insert(
+            "cache_read_tokens".to_string(),
+            state.cache_read_tokens.into(),
+        );
+    }
+    if !state.usage_metadata.is_null() {
+        provider_usage.insert("gemini".to_string(), state.usage_metadata.clone());
+    }
+    serde_json::Value::Object(provider_usage)
 }
 
 async fn handle_part(
@@ -342,6 +370,41 @@ mod tests {
             panic!("expected content block start");
         };
         assert_eq!(id.as_deref(), Some("fc-123"));
+    }
+
+    #[tokio::test]
+    async fn usage_metadata_extracts_cached_content_tokens() {
+        let (tx, mut rx) = mpsc::channel(8);
+        let mut state = GeminiStreamState::default();
+
+        handle_chunk(
+            &tx,
+            &serde_json::json!({
+                "usageMetadata": {
+                    "promptTokenCount": 10,
+                    "candidatesTokenCount": 4,
+                    "cachedContentTokenCount": 6
+                },
+                "candidates": [{
+                    "finishReason": "STOP"
+                }]
+            }),
+            &mut state,
+        )
+        .await;
+        drop(tx);
+
+        let Some(StreamEvent::MessageDelta {
+            usage: Some(usage), ..
+        }) = rx.recv().await
+        else {
+            panic!("usage delta should be emitted");
+        };
+        assert_eq!(usage.input_tokens, 10);
+        assert_eq!(usage.output_tokens, 4);
+        assert_eq!(usage.cache_read_tokens(), 6);
+        assert_eq!(usage.provider_usage["cache_prompt_tokens"], 10);
+        assert_eq!(usage.provider_usage["gemini"]["cachedContentTokenCount"], 6);
     }
 
     #[tokio::test]

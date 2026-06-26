@@ -2,7 +2,7 @@
 
 use cersei_types::{
     CerseiError, ContextCompactionReason, ContextCompactionStatus, ContextCompactionStrategy,
-    ContextTokenBreakdown, Message, Result, Role, text::truncate_end_with_marker,
+    ContextTokenBreakdown, Message, ModeSelection, Result, Role, text::truncate_end_with_marker,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -181,29 +181,38 @@ impl SessionTranscript {
     /// Returns an error if the selected active path is invalid.
     pub fn tree_rows(&self, target: &SessionLeafTarget) -> Result<Vec<SessionTreeRow>> {
         let active_path = self.active_path_entries(target)?;
-        let active_leaf_id = active_path.last().map(|entry| entry.id());
+        let active_leaf_id = active_path
+            .iter()
+            .rev()
+            .find(|entry| SessionTreeRowKind::from_entry(entry).is_some())
+            .map(|entry| entry.id());
         let active_ids = active_path
             .iter()
             .map(|entry| entry.id().to_string())
             .collect::<HashSet<_>>();
-        let child_counts = child_counts(&self.entries);
-        let mut depths = HashMap::new();
+        let visible_links = visible_tree_links(&self.entries);
         let mut rows = Vec::new();
 
         for entry in self.entries.iter().filter(|entry| entry.is_branch_entry()) {
-            let parent_depth = entry
-                .parent_id()
-                .and_then(|parent_id| depths.get(parent_id).copied());
-            let depth = parent_depth.map_or(0, |depth| depth + 1);
-            depths.insert(entry.id().to_string(), depth);
+            let Some(kind) = SessionTreeRowKind::from_entry(entry) else {
+                continue;
+            };
             rows.push(SessionTreeRow {
                 entry_id: entry.id().to_string(),
-                parent_id: entry.parent_id().map(ToString::to_string),
-                depth,
-                kind: SessionTreeRowKind::from_entry(entry),
+                parent_id: visible_links.parent_ids.get(entry.id()).cloned().flatten(),
+                depth: visible_links
+                    .depths
+                    .get(entry.id())
+                    .copied()
+                    .unwrap_or_default(),
+                kind,
                 on_active_path: active_ids.contains(entry.id()),
                 is_active_leaf: active_leaf_id == Some(entry.id()),
-                child_count: child_counts.get(entry.id()).copied().unwrap_or_default(),
+                child_count: visible_links
+                    .child_counts
+                    .get(entry.id())
+                    .copied()
+                    .unwrap_or_default(),
                 timestamp: entry.timestamp().to_string(),
                 snippet: entry.snippet(),
                 prompt_text: entry.user_prompt_text(),
@@ -238,6 +247,22 @@ impl SessionTranscript {
             .iter()
             .map(|entry| entry.message.clone())
             .collect())
+    }
+
+    /// Returns the latest mode selection on the active branch.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the active path is invalid.
+    pub fn active_mode_selection(
+        &self,
+        target: &SessionLeafTarget,
+    ) -> Result<Option<ModeSelection>> {
+        Ok(self
+            .active_path_entries(target)?
+            .iter()
+            .rev()
+            .find_map(|entry| entry.mode_selection().cloned()))
     }
 }
 
@@ -294,6 +319,14 @@ pub enum SessionEntry {
         message_count: usize,
         #[serde(rename = "customPrompt", skip_serializing_if = "Option::is_none")]
         custom_prompt: Option<String>,
+    },
+    #[serde(rename = "mode_selection")]
+    ModeSelection {
+        id: String,
+        #[serde(rename = "parentId")]
+        parent_id: Option<String>,
+        timestamp: String,
+        selection: ModeSelection,
     },
 }
 
@@ -353,13 +386,30 @@ impl SessionEntry {
         }
     }
 
+    /// Creates a mode selection entry.
+    #[must_use]
+    pub fn new_mode_selection(
+        id: String,
+        parent_id: Option<String>,
+        timestamp: String,
+        selection: ModeSelection,
+    ) -> Self {
+        Self::ModeSelection {
+            id,
+            parent_id,
+            timestamp,
+            selection,
+        }
+    }
+
     /// Returns this entry's stable id.
     #[must_use]
     pub fn id(&self) -> &str {
         match self {
             Self::Message { id, .. }
             | Self::Compaction { id, .. }
-            | Self::BranchSummary { id, .. } => id,
+            | Self::BranchSummary { id, .. }
+            | Self::ModeSelection { id, .. } => id,
         }
     }
 
@@ -369,7 +419,8 @@ impl SessionEntry {
         match self {
             Self::Message { parent_id, .. }
             | Self::Compaction { parent_id, .. }
-            | Self::BranchSummary { parent_id, .. } => parent_id.as_deref(),
+            | Self::BranchSummary { parent_id, .. }
+            | Self::ModeSelection { parent_id, .. } => parent_id.as_deref(),
         }
     }
 
@@ -379,7 +430,8 @@ impl SessionEntry {
         match self {
             Self::Message { timestamp, .. }
             | Self::Compaction { timestamp, .. }
-            | Self::BranchSummary { timestamp, .. } => timestamp,
+            | Self::BranchSummary { timestamp, .. }
+            | Self::ModeSelection { timestamp, .. } => timestamp,
         }
     }
 
@@ -388,7 +440,9 @@ impl SessionEntry {
     pub fn message(&self) -> Option<&Message> {
         match self {
             Self::Message { message, .. } => Some(message),
-            Self::Compaction { .. } | Self::BranchSummary { .. } => None,
+            Self::Compaction { .. } | Self::BranchSummary { .. } | Self::ModeSelection { .. } => {
+                None
+            }
         }
     }
 
@@ -396,7 +450,7 @@ impl SessionEntry {
     #[must_use]
     pub fn compaction(&self) -> Option<SessionCompactionRef<'_>> {
         match self {
-            Self::Message { .. } | Self::BranchSummary { .. } => None,
+            Self::Message { .. } | Self::BranchSummary { .. } | Self::ModeSelection { .. } => None,
             Self::Compaction {
                 summary,
                 first_kept_entry_id,
@@ -430,14 +484,26 @@ impl SessionEntry {
                 message_count: *message_count,
                 custom_prompt: custom_prompt.as_deref(),
             }),
-            Self::Message { .. } | Self::Compaction { .. } => None,
+            Self::Message { .. } | Self::Compaction { .. } | Self::ModeSelection { .. } => None,
+        }
+    }
+
+    /// Returns this entry's mode selection when present.
+    #[must_use]
+    pub fn mode_selection(&self) -> Option<&ModeSelection> {
+        match self {
+            Self::ModeSelection { selection, .. } => Some(selection),
+            Self::Message { .. } | Self::Compaction { .. } | Self::BranchSummary { .. } => None,
         }
     }
 
     fn is_branch_entry(&self) -> bool {
         matches!(
             self,
-            Self::Message { .. } | Self::Compaction { .. } | Self::BranchSummary { .. }
+            Self::Message { .. }
+                | Self::Compaction { .. }
+                | Self::BranchSummary { .. }
+                | Self::ModeSelection { .. }
         )
     }
 
@@ -447,6 +513,13 @@ impl SessionEntry {
             Self::Message { message, .. } => message.display_text(),
             Self::Compaction { summary, .. } | Self::BranchSummary { summary, .. } => {
                 summary.clone()
+            }
+            Self::ModeSelection { selection, .. } => {
+                format!(
+                    "mode selection: {} / {}",
+                    selection.selected().as_str(),
+                    selection.family().as_str()
+                )
             }
         };
         let single_line = raw.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -458,7 +531,10 @@ impl SessionEntry {
             Self::Message { message, .. } if message.role() == Role::User => {
                 Some(message.display_text())
             }
-            Self::Message { .. } | Self::Compaction { .. } | Self::BranchSummary { .. } => None,
+            Self::Message { .. }
+            | Self::Compaction { .. }
+            | Self::BranchSummary { .. }
+            | Self::ModeSelection { .. } => None,
         }
     }
 
@@ -618,16 +694,17 @@ pub enum SessionTreeRowKind {
 }
 
 impl SessionTreeRowKind {
-    fn from_entry(entry: &SessionEntry) -> Self {
+    fn from_entry(entry: &SessionEntry) -> Option<Self> {
         match entry {
-            SessionEntry::Message { message, .. } => match message.role() {
+            SessionEntry::Message { message, .. } => Some(match message.role() {
                 Role::User => Self::User,
                 Role::Assistant => Self::Assistant,
                 Role::ToolResult => Self::Tool,
                 Role::System => Self::System,
-            },
-            SessionEntry::Compaction { .. } => Self::Compaction,
-            SessionEntry::BranchSummary { .. } => Self::BranchSummary,
+            }),
+            SessionEntry::Compaction { .. } => Some(Self::Compaction),
+            SessionEntry::BranchSummary { .. } => Some(Self::BranchSummary),
+            SessionEntry::ModeSelection { .. } => None,
         }
     }
 
@@ -673,7 +750,7 @@ pub(crate) fn parse_tree(content: &str) -> Result<SessionTranscript> {
                 }
                 header = Some(serde_json::from_value(value)?);
             }
-            Some("message" | "compaction" | "branch_summary") => {
+            Some("message" | "compaction" | "branch_summary" | "mode_selection") => {
                 if header.is_none() {
                     return Err(CerseiError::Config(format!(
                         "Session transcript line {} has an entry before the session header",
@@ -753,6 +830,13 @@ fn validate_canonical_transcript(transcript: &SessionTranscript) -> Result<()> {
         }
         if let Some(compaction) = entry.compaction() {
             validate_compaction(id, compaction, &seen, &seen_compaction_boundaries)?;
+        }
+        if let Some(selection) = entry.mode_selection()
+            && let Err(message) = selection.validate()
+        {
+            return Err(CerseiError::Config(format!(
+                "Mode selection entry '{id}' is invalid: {message}"
+            )));
         }
         if entry.is_branch_entry() {
             transcript.active_projected_entries(&SessionLeafTarget::Entry(id.to_string()))?;
@@ -958,18 +1042,48 @@ fn push_projected_message(projected: &mut Vec<ProjectedSessionEntry>, entry: &Se
                 message: Message::user(summary.clone()),
             }));
         }
-        SessionEntry::Compaction { .. } => {}
+        SessionEntry::Compaction { .. } | SessionEntry::ModeSelection { .. } => {}
     }
 }
 
-fn child_counts(entries: &[SessionEntry]) -> HashMap<String, usize> {
-    let mut counts = HashMap::new();
+struct VisibleTreeLinks {
+    parent_ids: HashMap<String, Option<String>>,
+    depths: HashMap<String, usize>,
+    child_counts: HashMap<String, usize>,
+}
+
+fn visible_tree_links(entries: &[SessionEntry]) -> VisibleTreeLinks {
+    let mut parent_ids = HashMap::new();
+    let mut depths = HashMap::new();
+    let mut child_counts = HashMap::new();
+    let mut visible_self_or_ancestor: HashMap<String, Option<String>> = HashMap::new();
+
     for entry in entries.iter().filter(|entry| entry.is_branch_entry()) {
-        if let Some(parent_id) = entry.parent_id() {
-            *counts.entry(parent_id.to_string()).or_default() += 1;
+        let parent_id = entry
+            .parent_id()
+            .and_then(|id| visible_self_or_ancestor.get(id).cloned().flatten());
+
+        if SessionTreeRowKind::from_entry(entry).is_some() {
+            let depth = parent_id
+                .as_deref()
+                .and_then(|id| depths.get(id).copied())
+                .map_or(0, |depth| depth + 1);
+            if let Some(parent_id) = &parent_id {
+                *child_counts.entry(parent_id.clone()).or_default() += 1;
+            }
+            parent_ids.insert(entry.id().to_string(), parent_id);
+            depths.insert(entry.id().to_string(), depth);
+            visible_self_or_ancestor.insert(entry.id().to_string(), Some(entry.id().to_string()));
+        } else {
+            visible_self_or_ancestor.insert(entry.id().to_string(), parent_id);
         }
     }
-    counts
+
+    VisibleTreeLinks {
+        parent_ids,
+        depths,
+        child_counts,
+    }
 }
 
 fn truncate_chars(text: &str, max_chars: usize) -> String {
@@ -1030,6 +1144,36 @@ mod tests {
     }
 
     #[test]
+    fn tree_rows_collapse_hidden_mode_selection_parent() {
+        let transcript = transcript(vec![
+            message_entry("01", None, Message::user("root prompt")),
+            SessionEntry::new_mode_selection(
+                "selection-1".to_string(),
+                Some("01".to_string()),
+                "2026-06-24T12:00:02.000Z".to_string(),
+                ModeSelection::single(cersei_types::TurnMode::Plan),
+            ),
+            message_entry(
+                "03",
+                Some("selection-1"),
+                Message::assistant("plan response"),
+            ),
+        ]);
+
+        let rows = transcript
+            .tree_rows(&SessionLeafTarget::Entry("03".to_string()))
+            .unwrap();
+
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].entry_id, "01");
+        assert_eq!(rows[0].child_count, 1);
+        assert_eq!(rows[1].entry_id, "03");
+        assert_eq!(rows[1].parent_id.as_deref(), Some("01"));
+        assert_eq!(rows[1].depth, 1);
+        assert!(rows[1].is_active_leaf);
+    }
+
+    #[test]
     fn branch_summary_projects_as_user_message_without_compaction_entry() {
         let transcript = transcript(vec![
             message_entry("01", None, Message::user("original prompt")),
@@ -1063,6 +1207,49 @@ mod tests {
             .unwrap();
         assert_eq!(messages[1].role(), Role::User);
         assert_eq!(messages[1].display_text(), "summary of abandoned answer");
+    }
+
+    #[test]
+    fn mode_selection_is_branch_state_without_model_projection() {
+        let selection = cersei_types::ModeSelection::new(
+            cersei_types::TurnMode::Build(cersei_types::BuildSubmode::Code),
+            cersei_types::ModeFamily::CodeTask,
+        );
+        let transcript = transcript(vec![
+            message_entry("01", None, Message::user("root prompt")),
+            SessionEntry::new_mode_selection(
+                "selection-1".to_string(),
+                Some("01".to_string()),
+                "2026-06-24T12:01:00.000Z".to_string(),
+                selection.clone(),
+            ),
+            message_entry("02", Some("selection-1"), Message::assistant("root answer")),
+        ]);
+
+        let projected = transcript
+            .active_projected_entries(&SessionLeafTarget::Entry("02".to_string()))
+            .unwrap();
+        assert_eq!(projected.len(), 2);
+        assert!(matches!(projected[0], ProjectedSessionEntry::Message(_)));
+        assert!(matches!(projected[1], ProjectedSessionEntry::Message(_)));
+        assert_eq!(
+            transcript
+                .active_mode_selection(&SessionLeafTarget::Entry("02".to_string()))
+                .unwrap(),
+            Some(selection)
+        );
+
+        let rows = transcript
+            .tree_rows(&SessionLeafTarget::Entry("02".to_string()))
+            .unwrap();
+        assert_eq!(
+            rows.iter()
+                .map(|row| row.entry_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["01", "02"]
+        );
+        assert_eq!(rows[1].depth, 1);
+        assert!(rows[1].is_active_leaf);
     }
 
     #[test]

@@ -112,6 +112,7 @@ impl LoginOverlay {
                 auth,
                 env_keys: Vec::new(),
                 headers: Vec::new(),
+                cache_hints: cersei_provider::ProviderCacheHintPolicy::disabled(),
                 default_model: String::new(),
                 models: Vec::new(),
             },

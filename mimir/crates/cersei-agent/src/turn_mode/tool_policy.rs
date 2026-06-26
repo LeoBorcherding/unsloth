@@ -3,7 +3,7 @@ use cersei_tools::{PermissionLevel, Tool, tool_names};
 use crate::{SessionMode, plan_worker::PlanWorker};
 
 use super::{
-    ESCALATE_TO_CODE_TOOL,
+    SWITCH_MODE_TOOL,
     types::{BuildSubmode, TurnMode},
 };
 
@@ -16,8 +16,8 @@ pub fn model_visible_tool(mode: TurnMode, tool: &dyn Tool, has_existing_plan: bo
     if tool.name() == tool_names::NOTEBOOK_EDIT {
         return false;
     }
-    if tool.name() == ESCALATE_TO_CODE_TOOL && mode == TurnMode::Plan {
-        return false;
+    if tool.name() == SWITCH_MODE_TOOL {
+        return matches!(mode, TurnMode::Build(_));
     }
 
     match mode {
@@ -27,9 +27,6 @@ pub fn model_visible_tool(mode: TurnMode, tool: &dyn Tool, has_existing_plan: bo
 }
 
 fn build_tool_visible(submode: BuildSubmode, tool: &dyn Tool) -> bool {
-    if tool.name() == ESCALATE_TO_CODE_TOOL {
-        return submode.can_escalate_to_code();
-    }
     if !tool.use_scope().visible_in_build_mode() {
         return false;
     }
@@ -151,6 +148,26 @@ mod tests {
             BuildSubmode::Niche,
         ] {
             assert!(!model_visible_tool(TurnMode::Build(submode), &tool, true));
+        }
+    }
+
+    #[test]
+    fn switch_mode_is_visible_only_in_build_modes() {
+        let tool = NamedTool {
+            name: SWITCH_MODE_TOOL,
+        };
+
+        assert!(!model_visible_tool(TurnMode::Plan, &tool, true));
+        for submode in [
+            BuildSubmode::Chat,
+            BuildSubmode::Analyze,
+            BuildSubmode::FastCode,
+            BuildSubmode::Code,
+            BuildSubmode::RunVerify,
+            BuildSubmode::Setup,
+            BuildSubmode::Niche,
+        ] {
+            assert!(model_visible_tool(TurnMode::Build(submode), &tool, true));
         }
     }
 

@@ -11,8 +11,8 @@ use cersei_types::{
 
 use super::AppState;
 use crate::state::{
-    InputSurface, SubmittedPrompt, ToolCall, ToolFinishedUpdate, ToolStartedUpdate, ToolStatus,
-    TranscriptExpansion, TreeActionTarget, TurnPart, TurnRole,
+    CumulativeUsage, InputSurface, SubmittedPrompt, ToolCall, ToolFinishedUpdate,
+    ToolStartedUpdate, ToolStatus, TranscriptExpansion, TreeActionTarget, TurnPart, TurnRole,
 };
 
 fn tool_part(part: &TurnPart) -> &ToolCall {
@@ -566,7 +566,13 @@ fn replace_history_transcript_projects_structured_submit_plan_to_preview() {
 #[test]
 fn replace_history_rebuilds_cumulative_usage_from_assistant_metadata() {
     let mut state = AppState::new();
-    state.stats.update_cumulative_usage(999, 888, 777, 1.0);
+    state.stats.update_cumulative_usage(CumulativeUsage {
+        input_tokens: 999,
+        output_tokens: 888,
+        reasoning_tokens: 777,
+        cost_usd: 1.0,
+        ..CumulativeUsage::default()
+    });
 
     state.replace_history(&[
         Message::assistant_with_metadata(

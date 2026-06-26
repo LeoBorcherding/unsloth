@@ -27,9 +27,9 @@ pub(crate) async fn compact_context_streaming(
     }
 
     history::load_session_history_silent(agent).await?;
-    let turn_mode = request_budget::turn_mode_for_current_session(agent);
+    let selection = request_budget::selection_for_current_session(agent);
     let (mut request_bundle, mut analysis) =
-        request_budget::build_analyzed_request(agent, &[], turn_mode);
+        request_budget::build_analyzed_request(agent, &[], &selection);
     if request_budget::apply_request_tool_result_budget(
         agent,
         &event_tx,
@@ -53,7 +53,7 @@ pub(crate) async fn compact_context_streaming(
     )
     .await?
     {
-        (request_bundle, analysis) = request_budget::build_analyzed_request(agent, &[], turn_mode);
+        (request_bundle, analysis) = request_budget::build_analyzed_request(agent, &[], &selection);
         if request_budget::apply_request_tool_result_budget(
             agent,
             &event_tx,
@@ -74,7 +74,7 @@ pub(crate) async fn compact_context_streaming(
         .await?
         {
             (request_bundle, analysis) =
-                request_budget::build_analyzed_request(agent, &[], turn_mode);
+                request_budget::build_analyzed_request(agent, &[], &selection);
             if request_budget::apply_request_tool_result_budget(
                 agent,
                 &event_tx,
@@ -88,7 +88,7 @@ pub(crate) async fn compact_context_streaming(
             }
         }
     } else {
-        (request_bundle, analysis) = request_budget::build_analyzed_request(agent, &[], turn_mode);
+        (request_bundle, analysis) = request_budget::build_analyzed_request(agent, &[], &selection);
         if request_budget::apply_request_tool_result_budget(
             agent,
             &event_tx,

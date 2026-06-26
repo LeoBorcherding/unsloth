@@ -33,6 +33,7 @@ pub(crate) enum OverlayEffect {
     TogglePlanMode,
     CompactContext,
     NewSession,
+    Quit,
     BeginTreeAction(TreeActionTarget),
     ShowHelp,
     SubmitLogin,
@@ -124,6 +125,7 @@ const fn dispatch_command(command: Option<CommandId>) -> OverlayEffect {
         Some(CommandId::Init) => OverlayEffect::SubmitInitPrompt(String::new()),
         Some(CommandId::Plan) => OverlayEffect::TogglePlanMode,
         Some(CommandId::Compact) => OverlayEffect::CompactContext,
+        Some(CommandId::Quit) => OverlayEffect::Quit,
         Some(CommandId::Help) => OverlayEffect::ShowHelp,
         None => OverlayEffect::None,
     }
@@ -384,6 +386,17 @@ mod tests {
         let effect = overlay.handle_input(OverlayInputAction::Activate);
 
         assert_eq!(effect, OverlayEffect::CompactContext);
+    }
+
+    #[test]
+    fn command_palette_dispatches_quit_command_as_effect() {
+        let mut commands = CommandPalette::dialog();
+        commands.filter.insert_str("quit");
+        let mut overlay = Overlay::Commands(Box::new(commands));
+
+        let effect = overlay.handle_input(OverlayInputAction::Activate);
+
+        assert_eq!(effect, OverlayEffect::Quit);
     }
 
     #[test]

@@ -12,7 +12,6 @@
     clippy::missing_errors_doc,
     clippy::must_use_candidate,
     clippy::needless_pass_by_value,
-    clippy::redundant_closure_for_method_calls,
     clippy::return_self_not_must_use,
     clippy::struct_excessive_bools,
     clippy::unnecessary_literal_bound,
@@ -82,6 +81,11 @@ pub trait Provider: Send + Sync {
     /// Capabilities supported by the given model.
     fn capabilities(&self, model: &str) -> ProviderCapabilities;
 
+    /// Provider policy for automatic prompt-cache request hints.
+    fn cache_hint_policy(&self) -> ProviderCacheHintPolicy {
+        ProviderCacheHintPolicy::disabled()
+    }
+
     /// Send a streaming completion request.
     async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream>;
 
@@ -117,6 +121,9 @@ impl Provider for Box<dyn Provider> {
     }
     fn capabilities(&self, model: &str) -> ProviderCapabilities {
         (**self).capabilities(model)
+    }
+    fn cache_hint_policy(&self) -> ProviderCacheHintPolicy {
+        (**self).cache_hint_policy()
     }
     async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream> {
         (**self).complete(request).await
@@ -179,6 +186,94 @@ impl CompletionRequest {
 pub struct ProviderOptions {
     /// Token budget for provider reasoning or thinking features.
     pub thinking_budget: Option<u32>,
+    /// Safe prompt-cache hints computed by Mimir for this request.
+    pub cache_hints: PromptCacheHints,
+}
+
+/// Automatic prompt-cache hints for provider adapters.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PromptCacheHints {
+    /// Stable cache family for the selected model, mode, prompt prefix, tools, and environment.
+    pub cache_family: Option<String>,
+    /// Stable provider session ID used by routers that support sticky prompt-cache routing.
+    pub provider_session_id: Option<String>,
+    /// Optional retention request for providers with explicit cache lifetimes.
+    pub retention: Option<PromptCacheRetention>,
+    /// Enables llama.cpp-compatible local prompt caching when a provider profile opts in.
+    pub local_cache_prompt: Option<bool>,
+}
+
+impl PromptCacheHints {
+    /// Returns true when no request hints should be emitted.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.cache_family.is_none()
+            && self.provider_session_id.is_none()
+            && self.retention.is_none()
+            && self.local_cache_prompt.is_none()
+    }
+}
+
+/// Provider cache retention classes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptCacheRetention {
+    /// Provider default ephemeral retention.
+    Ephemeral,
+}
+
+/// Provider policy controlling which automatic cache hints are safe to send.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ProviderCacheHintPolicy {
+    pub enabled: bool,
+    pub prompt_cache_key: bool,
+    pub session_id: bool,
+    pub local_cache_prompt: bool,
+}
+
+impl ProviderCacheHintPolicy {
+    /// Disables all automatic cache hints.
+    #[must_use]
+    pub const fn disabled() -> Self {
+        Self {
+            enabled: false,
+            prompt_cache_key: false,
+            session_id: false,
+            local_cache_prompt: false,
+        }
+    }
+
+    /// Enables the OpenAI Responses `prompt_cache_key` hint.
+    #[must_use]
+    pub const fn openai_responses() -> Self {
+        Self {
+            enabled: true,
+            prompt_cache_key: true,
+            session_id: false,
+            local_cache_prompt: false,
+        }
+    }
+
+    /// Enables OpenAI-compatible sticky routing via `session_id`.
+    #[must_use]
+    pub const fn sticky_session() -> Self {
+        Self {
+            enabled: true,
+            prompt_cache_key: false,
+            session_id: true,
+            local_cache_prompt: false,
+        }
+    }
+
+    /// Enables llama.cpp-compatible local prompt caching.
+    #[must_use]
+    pub const fn local_prompt_cache() -> Self {
+        Self {
+            enabled: true,
+            prompt_cache_key: false,
+            session_id: false,
+            local_cache_prompt: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

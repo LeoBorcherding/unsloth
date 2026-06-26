@@ -154,6 +154,9 @@ async fn emit_cost_update(
         input_tokens: cumulative.input_tokens,
         output_tokens: cumulative.output_tokens,
         reasoning_tokens: cumulative.reasoning_tokens,
+        cache_read_tokens: cumulative.cache_read_tokens(),
+        cache_write_tokens: cumulative.cache_write_tokens(),
+        cache_prompt_tokens: cumulative.cache_prompt_tokens(),
     });
     emit_agent_event(agent, event_tx, event).await;
 }

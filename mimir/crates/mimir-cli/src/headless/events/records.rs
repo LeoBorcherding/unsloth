@@ -80,24 +80,28 @@ pub(in crate::headless) fn event_record(event: &SessionEvent, state: &RunState) 
             "count": nudge.count,
             "max": nudge.max,
         }),
-        SessionEvent::Turn(TurnEvent::ModeClassified {
-            mode,
-            source,
-            provider,
-            model,
-            fallback_reason,
+        SessionEvent::Turn(TurnEvent::ModeSelected {
+            selected_mode,
+            mode_family,
+            allowed_modes,
+            origin,
         }) => json!({
-            "event": "mode_classified",
-            "mode": mode.as_str(),
-            "source": source.as_str(),
-            "provider": provider,
-            "model": model,
-            "fallback_reason": fallback_reason,
+            "event": "mode_selected",
+            "selected_mode": selected_mode.as_str(),
+            "mode_family": mode_family.as_str(),
+            "allowed_modes": allowed_modes.iter().map(|mode| mode.as_str()).collect::<Vec<_>>(),
+            "origin": origin.as_str(),
         }),
-        SessionEvent::Turn(TurnEvent::ModeEscalated { from, to, reason }) => json!({
-            "event": "mode_escalated",
+        SessionEvent::Turn(TurnEvent::ModeSwitched {
+            from,
+            to,
+            mode_family,
+            reason,
+        }) => json!({
+            "event": "mode_switched",
             "from": from.as_str(),
             "to": to.as_str(),
+            "mode_family": mode_family.as_str(),
             "reason": reason,
         }),
         SessionEvent::Turn(TurnEvent::Started { turn }) => json!({
@@ -230,7 +234,7 @@ pub(in crate::headless) fn summary_record(
         output.tool_calls.len().max(state.tools.len())
     });
     json!({
-        "schema": "mimir.run.v1",
+        "schema": "mimir.run.v2",
         "event": event,
         "session_id": &session.id,
         "mode": mode_name(mode),

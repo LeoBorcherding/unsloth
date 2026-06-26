@@ -2,7 +2,7 @@ use std::{collections::HashMap, path::PathBuf};
 
 use cersei_provider::registry::ProviderSpec;
 
-use crate::config::{ClassifierSettings, ConfigStore};
+use crate::config::ConfigStore;
 use crate::observability::AgentTraceSettings;
 use crate::trust::{DefaultProjectTrust, ProjectTrustInteraction, ProjectTrustStore};
 
@@ -108,7 +108,6 @@ pub struct SessionConfig {
     pub default_model: Option<String>,
     pub hidden_models: HashMap<String, Vec<String>>,
     pub custom_providers: HashMap<String, ProviderSpec>,
-    pub classifier: ClassifierSettings,
     pub default_project_trust: DefaultProjectTrust,
     pub project_trusted: bool,
     pub trace: AgentTraceSettings,
@@ -192,7 +191,6 @@ impl SessionConfig {
             default_model: None,
             hidden_models: HashMap::new(),
             custom_providers: HashMap::new(),
-            classifier: ClassifierSettings::default(),
             default_project_trust: DefaultProjectTrust::default(),
             project_trusted: true,
             trace: AgentTraceSettings::from_env(),
@@ -221,7 +219,6 @@ impl SessionConfig {
         self.default_model = settings.default_model;
         self.hidden_models = settings.hidden_models;
         self.custom_providers = settings.custom_providers;
-        self.classifier = settings.classifier;
         self.default_project_trust = settings.default_project_trust;
         if let Some(session_dir) = settings.session_dir {
             self.dir = session_dir;

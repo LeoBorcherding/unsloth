@@ -7,7 +7,7 @@ use cersei_tools::ToolDisplayKind;
 
 use super::App;
 use crate::session::ActiveStreamKind;
-use crate::state::{InputMode, ToolFinishedUpdate, ToolStartedUpdate};
+use crate::state::{CumulativeUsage, InputMode, ToolFinishedUpdate, ToolStartedUpdate};
 
 impl App {
     #[cfg(test)]
@@ -123,13 +123,10 @@ impl App {
 
     fn handle_turn_event(&mut self, event: TurnEvent) {
         match event {
-            TurnEvent::ModeClassified { mode, .. } => {
-                if mode == TurnMode::Plan && !self.state.is_plan_mode() {
-                    self.set_input_mode(InputMode::Plan);
-                    self.state.plan.begin_planning();
-                    self.state.request_redraw();
-                }
+            TurnEvent::ModeSelected { selected_mode, .. } => {
+                self.sync_input_mode_to_turn_mode(selected_mode);
             }
+            TurnEvent::ModeSwitched { to, .. } => self.sync_input_mode_to_turn_mode(to),
             TurnEvent::Completed { usage, .. } => {
                 let tokens_per_second =
                     tokens_per_second(usage.output_tokens, self.state.stream_elapsed());
@@ -141,10 +138,25 @@ impl App {
                     .update_last_tokens_per_second(tokens_per_second);
                 self.state.request_redraw();
             }
-            TurnEvent::ModeEscalated { .. }
-            | TurnEvent::Started { .. }
+            TurnEvent::Started { .. }
             | TurnEvent::ModelRequestStarted { .. }
             | TurnEvent::ModelResponseStarted { .. } => {}
+        }
+    }
+
+    fn sync_input_mode_to_turn_mode(&mut self, selected_mode: TurnMode) {
+        match selected_mode {
+            TurnMode::Plan if !self.state.is_plan_mode() => {
+                self.set_input_mode(InputMode::Plan);
+                self.state.plan.begin_planning();
+                self.state.request_redraw();
+            }
+            TurnMode::Build(_) if self.state.is_plan_mode() => {
+                self.set_input_mode(InputMode::Chat);
+                self.state.plan.finish_planning();
+                self.state.request_redraw();
+            }
+            TurnMode::Plan | TurnMode::Build(_) => {}
         }
     }
 
@@ -169,14 +181,20 @@ impl App {
                 input_tokens,
                 output_tokens,
                 reasoning_tokens,
+                cache_read_tokens,
+                cache_write_tokens,
+                cache_prompt_tokens,
                 ..
             } => {
-                self.state.stats.update_cumulative_usage(
-                    *input_tokens,
-                    *output_tokens,
-                    *reasoning_tokens,
-                    *cumulative_cost,
-                );
+                self.state.stats.update_cumulative_usage(CumulativeUsage {
+                    input_tokens: *input_tokens,
+                    output_tokens: *output_tokens,
+                    reasoning_tokens: *reasoning_tokens,
+                    cache_read_tokens: *cache_read_tokens,
+                    cache_write_tokens: *cache_write_tokens,
+                    cache_prompt_tokens: *cache_prompt_tokens,
+                    cost_usd: *cumulative_cost,
+                });
                 self.state.request_redraw();
             }
         }
@@ -314,6 +332,9 @@ mod tests {
             input_tokens: 104_000,
             output_tokens: 3_300,
             reasoning_tokens: 1_100,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            cache_prompt_tokens: 0,
         })));
         app.handle_agent_event(Some(SessionEvent::Turn(TurnEvent::Completed {
             turn: 3,

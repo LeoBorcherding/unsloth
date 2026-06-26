@@ -21,7 +21,7 @@ pub mod turn_mode;
 
 // Re-export runner utilities
 pub use effort::EffortLevel;
-pub use output::{AgentOutput, SessionMode, ToolCallRecord};
+pub use output::{AgentOutput, ToolCallRecord};
 pub use run_input::{
     AcceptedPlanContext, LineRange, ParseLineRangeError, PlanRunIntent, RunInput, RunReference,
     RunReferenceKind, RunSkill,
@@ -34,7 +34,7 @@ use cersei_provider::Provider;
 use cersei_tools::Tool;
 use cersei_tools::permissions::{PermissionGrantStore, PermissionPolicy};
 use cersei_tools::status_update::StatusItem;
-use cersei_types::{CerseiError, Message, Usage};
+use cersei_types::{CerseiError, Message, ModeSelection, Usage};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::{broadcast, mpsc};
@@ -43,7 +43,7 @@ use tokio::sync::{broadcast, mpsc};
 pub use builder::AgentBuilder;
 pub use cersei_types::{
     ContextCompactionReason, ContextCompactionStatus, ContextCompactionStrategy,
-    ContextTokenBreakdown,
+    ContextTokenBreakdown, SessionMode,
 };
 pub use conversation::persisted_usage_from_messages;
 pub use events::{
@@ -108,8 +108,9 @@ struct RuntimeSettings {
     tool_result_budget: usize,
     cancel_token: tokio_util::sync::CancellationToken,
     active_run_cancel: Arc<parking_lot::Mutex<Option<tokio_util::sync::CancellationToken>>>,
-    turn_classifier: Option<turn_mode::TurnClassifierRuntime>,
+    mode_selection: parking_lot::Mutex<Option<ModeSelection>>,
     available_skills: Vec<contract::SkillSummary>,
+    cache_environment: Vec<(String, String)>,
 }
 
 struct AgentIntegrations {
@@ -155,6 +156,18 @@ impl Agent {
         self.runtime
             .tool_runtime
             .set_plan_mode(self.session_id(), matches!(mode, SessionMode::Plan));
+    }
+
+    fn mode_selection(&self) -> Option<ModeSelection> {
+        self.runtime.mode_selection.lock().clone()
+    }
+
+    fn remember_mode_selection(&self, selection: ModeSelection) {
+        *self.runtime.mode_selection.lock() = Some(selection);
+    }
+
+    fn clear_mode_selection(&self) {
+        *self.runtime.mode_selection.lock() = None;
     }
 
     /// Return the current `update_status` snapshot for this session.

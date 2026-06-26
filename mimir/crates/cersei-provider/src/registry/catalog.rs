@@ -1,4 +1,4 @@
-use crate::ProviderCapabilities;
+use crate::{ProviderCacheHintPolicy, ProviderCapabilities};
 
 use super::spec::{ApiFormat, AuthRequirement, ModelSpec, ProviderSpec, TokenPricing};
 
@@ -18,6 +18,15 @@ const FULL: ProviderCapabilities = ProviderCapabilities {
     thinking: false,
     system_prompt: true,
     caching: false,
+};
+
+const FULL_CACHING: ProviderCapabilities = ProviderCapabilities {
+    streaming: true,
+    tool_use: true,
+    vision: true,
+    thinking: false,
+    system_prompt: true,
+    caching: true,
 };
 
 const FULL_THINKING: ProviderCapabilities = ProviderCapabilities {
@@ -45,7 +54,8 @@ fn default_capabilities(api_format: ApiFormat) -> ProviderCapabilities {
     match api_format {
         ApiFormat::AnthropicMessages => FULL_THINKING,
         ApiFormat::OpenAiResponses => FULL_THINKING,
-        ApiFormat::OpenAiChatCompletions | ApiFormat::GoogleGenerativeAi => FULL,
+        ApiFormat::GoogleGenerativeAi => FULL_CACHING,
+        ApiFormat::OpenAiChatCompletions => FULL,
     }
 }
 
@@ -104,9 +114,18 @@ fn provider(
         },
         env_keys: env_keys.iter().map(|key| (*key).to_string()).collect(),
         headers: Vec::new(),
+        cache_hints: ProviderCacheHintPolicy::disabled(),
         default_model: default_model.to_string(),
         models,
     }
+}
+
+fn with_cache_hints(
+    mut provider: ProviderSpec,
+    cache_hints: ProviderCacheHintPolicy,
+) -> ProviderSpec {
+    provider.cache_hints = cache_hints;
+    provider
 }
 
 #[expect(
@@ -128,25 +147,28 @@ pub(super) fn builtin_provider_specs() -> Vec<ProviderSpec> {
                 priced_model("claude-haiku-4-5", 200_000, FULL, 0.25, 1.25),
             ],
         ),
-        provider(
-            "openai",
-            "OpenAI",
-            "https://api.openai.com/v1",
-            &["OPENAI_API_KEY"],
-            ApiFormat::OpenAiResponses,
-            "gpt-5.4-2026-03-05",
-            vec![
-                model("gpt-5.4-2026-03-05", 1_000_000, FULL_THINKING),
-                priced_model("gpt-5.3-chat-latest", 1_000_000, FULL_THINKING, 2.0, 10.0),
-                priced_model("gpt-5.3-chat", 1_000_000, FULL_THINKING, 2.0, 10.0),
-                model("gpt-5.3-chatgpt", 1_000_000, FULL_THINKING),
-                priced_model("gpt-5-chat", 1_000_000, FULL_THINKING, 2.0, 10.0),
-                priced_model("gpt-4o", 128_000, FULL, 2.50, 10.0),
-                priced_model("gpt-4-turbo", 128_000, FULL, 10.0, 30.0),
-                priced_model("o1", 200_000, FULL_THINKING, 15.0, 60.0),
-                priced_model("o3", 200_000, FULL_THINKING, 10.0, 40.0),
-                priced_model("o3-pro", 200_000, FULL_THINKING, 10.0, 40.0),
-            ],
+        with_cache_hints(
+            provider(
+                "openai",
+                "OpenAI",
+                "https://api.openai.com/v1",
+                &["OPENAI_API_KEY"],
+                ApiFormat::OpenAiResponses,
+                "gpt-5.4-2026-03-05",
+                vec![
+                    model("gpt-5.4-2026-03-05", 1_000_000, FULL_THINKING),
+                    priced_model("gpt-5.3-chat-latest", 1_000_000, FULL_THINKING, 2.0, 10.0),
+                    priced_model("gpt-5.3-chat", 1_000_000, FULL_THINKING, 2.0, 10.0),
+                    model("gpt-5.3-chatgpt", 1_000_000, FULL_THINKING),
+                    priced_model("gpt-5-chat", 1_000_000, FULL_THINKING, 2.0, 10.0),
+                    priced_model("gpt-4o", 128_000, FULL, 2.50, 10.0),
+                    priced_model("gpt-4-turbo", 128_000, FULL, 10.0, 30.0),
+                    priced_model("o1", 200_000, FULL_THINKING, 15.0, 60.0),
+                    priced_model("o3", 200_000, FULL_THINKING, 10.0, 40.0),
+                    priced_model("o3-pro", 200_000, FULL_THINKING, 10.0, 40.0),
+                ],
+            ),
+            ProviderCacheHintPolicy::openai_responses(),
         ),
         provider(
             "google",
@@ -156,12 +178,12 @@ pub(super) fn builtin_provider_specs() -> Vec<ProviderSpec> {
             ApiFormat::GoogleGenerativeAi,
             "gemini-3.1-pro-preview",
             vec![
-                priced_model("gemini-3.1-pro-preview", 2_000_000, FULL, 1.25, 5.0),
-                priced_model("gemini-3.0-flash", 1_000_000, FULL, 0.075, 0.30),
-                priced_model("gemini-2.0-flash", 1_000_000, FULL, 0.075, 0.30),
-                priced_model("gemini-2.0-pro", 1_000_000, FULL, 1.25, 5.0),
-                priced_model("gemini-1.5-pro", 2_000_000, FULL, 1.25, 5.0),
-                priced_model("gemini-1.5-flash", 1_000_000, FULL, 0.075, 0.30),
+                priced_model("gemini-3.1-pro-preview", 2_000_000, FULL_CACHING, 1.25, 5.0),
+                priced_model("gemini-3.0-flash", 1_000_000, FULL_CACHING, 0.075, 0.30),
+                priced_model("gemini-2.0-flash", 1_000_000, FULL_CACHING, 0.075, 0.30),
+                priced_model("gemini-2.0-pro", 1_000_000, FULL_CACHING, 1.25, 5.0),
+                priced_model("gemini-1.5-pro", 2_000_000, FULL_CACHING, 1.25, 5.0),
+                priced_model("gemini-1.5-flash", 1_000_000, FULL_CACHING, 0.075, 0.30),
             ],
         ),
         provider(
@@ -263,14 +285,17 @@ pub(super) fn builtin_provider_specs() -> Vec<ProviderSpec> {
             "llama3.1",
             Vec::new(),
         ),
-        provider(
-            "openrouter",
-            "OpenRouter",
-            "https://openrouter.ai/api/v1",
-            &["OPENROUTER_API_KEY"],
-            ApiFormat::OpenAiChatCompletions,
-            "openrouter/auto",
-            Vec::new(),
+        with_cache_hints(
+            provider(
+                "openrouter",
+                "OpenRouter",
+                "https://openrouter.ai/api/v1",
+                &["OPENROUTER_API_KEY"],
+                ApiFormat::OpenAiChatCompletions,
+                "openrouter/auto",
+                Vec::new(),
+            ),
+            ProviderCacheHintPolicy::sticky_session(),
         ),
         provider(
             "cohere",

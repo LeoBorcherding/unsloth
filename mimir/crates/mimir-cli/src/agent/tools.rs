@@ -14,7 +14,7 @@ pub(crate) fn mimir_toolset(session: &SessionConfig, interactive: bool) -> Mimir
     if interactive {
         tools.push(Box::new(cersei_tools::ask_user::AskUserQuestionTool));
     }
-    tools.push(Box::new(cersei_agent::turn_mode::EscalateToCodeTool));
+    tools.push(Box::new(cersei_agent::turn_mode::SwitchModeTool));
     let skill_tool = cersei_tools::skill_tool::SkillTool::new();
     let skill_tool = if session.project_trusted {
         skill_tool.with_project_root(session.cwd.clone())

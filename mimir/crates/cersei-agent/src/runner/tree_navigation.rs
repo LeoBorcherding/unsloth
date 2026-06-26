@@ -7,7 +7,10 @@ use crate::{
     events::{AgentControl, RunEvent, SessionEvent},
 };
 
-use super::cancel::{self, ActiveRunGuard};
+use super::{
+    cancel::{self, ActiveRunGuard},
+    history,
+};
 
 // Large enough to preserve useful abandoned branch detail without sending an
 // unbounded transcript to the summary model.
@@ -58,6 +61,7 @@ pub(crate) async fn navigate_tree_streaming(
                 .await?;
             let messages = transcript.active_model_messages(&request.target)?;
             replace_agent_messages(agent, &messages);
+            history::restore_mode_selection_from_transcript(agent, &transcript, &request.target)?;
         }
         TreeSummaryMode::Summarize {
             custom_instructions,
@@ -152,6 +156,7 @@ async fn navigate_with_summary(input: SummaryNavigation<'_>) -> Result<()> {
         .await?;
     let messages = memory.load(session_id).await?;
     replace_agent_messages(agent, &messages);
+    history::restore_persisted_mode_selection(agent).await?;
     emit_status(event_tx, "Tree branch selected").await;
     Ok(())
 }
@@ -169,6 +174,7 @@ async fn set_projection_without_summary(
         .await?;
     let messages = memory.load(session_id).await?;
     replace_agent_messages(agent, &messages);
+    history::restore_persisted_mode_selection(agent).await?;
     Ok(())
 }
 

@@ -7,7 +7,10 @@ use crate::{
     Agent, AgentOutput, PlanRunIntent, RunInput, SessionMode, ToolCallRecord,
     contract::ContractNudge,
     events::{AgentControl, RunEvent, SessionEvent},
-    turn_mode::{BuildSubmode, ESCALATE_TO_CODE_TOOL, ModeClassification, TurnMode, classify_turn},
+    turn_mode::{
+        BuildSubmode, ModeFamily, ModeSelection, ModeSelectionOrigin, SWITCH_MODE_TOOL, TurnMode,
+        parse_switch_mode_input,
+    },
 };
 
 use super::{
@@ -60,10 +63,11 @@ pub async fn run_agent_streaming(
     let tool_cancel =
         cancel::combined_cancellation(agent.runtime.cancel_token.clone(), run_cancel.clone());
     let _active_run = ActiveRunGuard::new(agent);
+    let requested_mode = agent.mode();
     load_context_for_run(agent, &event_tx, &input).await?;
-    let classification = classify_mode_for_run(agent, &event_tx, &input, &run_cancel).await?;
-    agent.set_mode(classification.mode.session_mode());
-    let mut state = StreamingRunState::new(agent, &input, tool_cancel, classification.mode);
+    let selection = select_mode_for_run(agent, &event_tx, &input, requested_mode).await?;
+    agent.set_mode(selection.selected().session_mode());
+    let mut state = StreamingRunState::new(agent, &input, tool_cancel, selection);
 
     loop {
         let Some(turn) =
@@ -79,7 +83,7 @@ pub async fn run_agent_streaming(
             &run_cancel,
             turn,
             &mut state.guidance,
-            state.turn_mode,
+            &state.selection,
         )
         .await?;
         let cumulative = record_completed_model_turn(agent, &event_tx, turn, &response).await?;
@@ -107,7 +111,7 @@ struct StreamingRunState {
     tool_calls: Vec<ToolCallRecord>,
     last_stop_reason: StopReason,
     turn: u32,
-    turn_mode: TurnMode,
+    selection: ModeSelection,
 }
 
 impl StreamingRunState {
@@ -115,7 +119,7 @@ impl StreamingRunState {
         agent: &Agent,
         input: &RunInput,
         tool_cancel: CancellationToken,
-        turn_mode: TurnMode,
+        selection: ModeSelection,
     ) -> Self {
         configure_plan_artifact_for_run(agent, input);
         let mut guidance = GuidanceQueue::new();
@@ -130,7 +134,7 @@ impl StreamingRunState {
             tool_calls: Vec::new(),
             last_stop_reason: StopReason::EndTurn,
             turn: 0,
-            turn_mode,
+            selection,
         }
     }
 
@@ -173,38 +177,127 @@ enum TurnAction {
     Break,
 }
 
-async fn classify_mode_for_run(
+async fn select_mode_for_run(
     agent: &Agent,
     event_tx: &mpsc::Sender<SessionEvent>,
     input: &RunInput,
-    run_cancel: &CancellationToken,
-) -> Result<ModeClassification> {
-    let session_mode = if matches!(input.plan_intent(), Some(PlanRunIntent::Implement { .. })) {
-        SessionMode::Build
-    } else {
-        agent.mode()
-    };
-    let classification = classify_turn(
-        agent.runtime.turn_classifier.as_ref(),
-        session_mode,
-        input.visible_text(),
-        &agent.runtime.cancel_token,
-        run_cancel,
+    requested_mode: SessionMode,
+) -> Result<ModeSelection> {
+    if let Some(selection) = typed_mode_selection(input, requested_mode) {
+        activate_mode_selection(
+            agent,
+            event_tx,
+            selection.clone(),
+            ModeSelectionOrigin::Override,
+            PersistSelection::Yes,
+        )
+        .await?;
+        return Ok(selection);
+    }
+
+    if let Some(selection) = agent
+        .mode_selection()
+        .filter(|selection| selection.compatible_with_session_mode(requested_mode))
+    {
+        activate_mode_selection(
+            agent,
+            event_tx,
+            selection.clone(),
+            ModeSelectionOrigin::Persisted,
+            PersistSelection::No,
+        )
+        .await?;
+        return Ok(selection);
+    }
+
+    let selection = default_mode_selection(requested_mode);
+    activate_mode_selection(
+        agent,
+        event_tx,
+        selection.clone(),
+        ModeSelectionOrigin::Default,
+        PersistSelection::Yes,
     )
     .await?;
+    Ok(selection)
+}
+
+fn typed_mode_selection(input: &RunInput, requested_mode: SessionMode) -> Option<ModeSelection> {
+    if let Some(selection) = input.mode_selection_override() {
+        return Some(selection.clone());
+    }
+
+    match input.plan_intent() {
+        Some(PlanRunIntent::Refine { .. }) => Some(ModeSelection::single(TurnMode::Plan)),
+        Some(PlanRunIntent::Implement { .. }) => Some(code_task_selection()),
+        None if requested_mode == SessionMode::Plan => Some(ModeSelection::single(TurnMode::Plan)),
+        None => None,
+    }
+}
+
+fn code_task_selection() -> ModeSelection {
+    ModeSelection::new(TurnMode::Build(BuildSubmode::Code), ModeFamily::CodeTask)
+}
+
+fn default_mode_selection(session_mode: SessionMode) -> ModeSelection {
+    match session_mode {
+        SessionMode::Build => code_task_selection(),
+        SessionMode::Plan => ModeSelection::single(TurnMode::Plan),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PersistSelection {
+    Yes,
+    No,
+}
+
+async fn activate_mode_selection(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    selection: ModeSelection,
+    origin: ModeSelectionOrigin,
+    persist: PersistSelection,
+) -> Result<()> {
+    agent.remember_mode_selection(selection.clone());
+    agent.set_mode(selection.selected().session_mode());
+    if persist == PersistSelection::Yes {
+        persist_mode_selection(agent, selection.clone()).await?;
+    }
+    emit_mode_selected_event(agent, event_tx, &selection, origin).await;
+    Ok(())
+}
+
+async fn emit_mode_selected_event(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    selection: &ModeSelection,
+    origin: ModeSelectionOrigin,
+) {
     emit_agent_event(
         agent,
         event_tx,
-        SessionEvent::Turn(crate::events::TurnEvent::ModeClassified {
-            mode: classification.mode,
-            source: classification.source,
-            provider: classification.provider.clone(),
-            model: classification.model.clone(),
-            fallback_reason: classification.fallback_reason.clone(),
+        SessionEvent::Turn(crate::events::TurnEvent::ModeSelected {
+            selected_mode: selection.selected(),
+            mode_family: selection.family(),
+            allowed_modes: selection.family().allowed_modes().to_vec(),
+            origin,
         }),
     )
     .await;
-    Ok(classification)
+}
+
+async fn persist_mode_selection(agent: &Agent, selection: ModeSelection) -> Result<()> {
+    let (Some(memory), Some(session_id)) =
+        (&agent.integrations.memory, &agent.conversation.session_id)
+    else {
+        return Ok(());
+    };
+    if !memory.supports_ordered_transcripts() {
+        return Ok(());
+    }
+    memory.append_mode_selection(session_id, selection).await?;
+    Ok(())
 }
 
 async fn load_context_for_run(
@@ -253,12 +346,13 @@ async fn stream_model_turn(
     run_cancel: &CancellationToken,
     turn: u32,
     guidance: &mut GuidanceQueue,
-    turn_mode: TurnMode,
+    selection: &ModeSelection,
 ) -> Result<CompletionResponse> {
-    let nudges = request::request_local_nudges(agent, turn, turn_mode, guidance.drain_nudges());
+    let nudges =
+        request::request_local_nudges(agent, turn, selection.selected(), guidance.drain_nudges());
     let nudge_names = nudge_trace_names(&nudges);
     let (mut request_bundle, mut analysis) =
-        request_budget::build_analyzed_request(agent, &nudges, turn_mode);
+        request_budget::build_analyzed_request(agent, &nudges, selection);
     if request_budget::apply_request_tool_result_budget(
         agent,
         event_tx,
@@ -282,7 +376,7 @@ async fn stream_model_turn(
     .await?
     {
         (request_bundle, analysis) =
-            request_budget::build_analyzed_request(agent, &nudges, turn_mode);
+            request_budget::build_analyzed_request(agent, &nudges, selection);
         if request_budget::apply_request_tool_result_budget(
             agent,
             event_tx,
@@ -303,7 +397,7 @@ async fn stream_model_turn(
         .await?
         {
             (request_bundle, analysis) =
-                request_budget::build_analyzed_request(agent, &nudges, turn_mode);
+                request_budget::build_analyzed_request(agent, &nudges, selection);
             if request_budget::apply_request_tool_result_budget(
                 agent,
                 event_tx,
@@ -455,11 +549,11 @@ async fn handle_stop_reason(
                 tool_pipeline::ToolExecutionRunContext {
                     turn,
                     cumulative_cost_usd: cumulative.cost_usd.unwrap_or(0.0),
-                    turn_mode: state.turn_mode,
+                    turn_mode: state.selection.selected(),
                 },
             )
             .await;
-            handle_mode_escalation(agent, event_tx, state, previous_tool_count).await;
+            handle_mode_switch(agent, event_tx, state, previous_tool_count).await?;
             history::checkpoint_session_history(agent).await?;
             if state.stop_policy.handle_after_tool_use(
                 agent,
@@ -487,50 +581,45 @@ async fn handle_stop_reason(
     }
 }
 
-async fn handle_mode_escalation(
+async fn handle_mode_switch(
     agent: &Agent,
     event_tx: &mpsc::Sender<SessionEvent>,
     state: &mut StreamingRunState,
     previous_tool_count: usize,
-) {
-    let Some(from) = state.turn_mode.build_submode() else {
-        return;
-    };
-    if !from.can_escalate_to_code() {
-        return;
-    }
-
-    let Some(reason) = state.tool_calls[previous_tool_count..]
+) -> Result<()> {
+    let Some((selected, family, reason)) = state.tool_calls[previous_tool_count..]
         .iter()
-        .find(|record| record.name == ESCALATE_TO_CODE_TOOL && !record.is_error)
-        .map(escalation_reason)
+        .rev()
+        .filter(|record| record.name == SWITCH_MODE_TOOL && !record.is_error)
+        .find_map(|record| parse_switch_mode_input(&record.input).ok())
     else {
-        return;
+        return Ok(());
     };
 
-    state.turn_mode = TurnMode::Build(BuildSubmode::Code);
-    agent.set_mode(SessionMode::Build);
+    let from = state.selection.selected();
+    let selection = ModeSelection::new(selected, family);
+    history::checkpoint_session_history(agent).await?;
+    activate_mode_selection(
+        agent,
+        event_tx,
+        selection.clone(),
+        ModeSelectionOrigin::Switch,
+        PersistSelection::Yes,
+    )
+    .await?;
+    state.selection = selection;
     emit_agent_event(
         agent,
         event_tx,
-        SessionEvent::Turn(crate::events::TurnEvent::ModeEscalated {
+        SessionEvent::Turn(crate::events::TurnEvent::ModeSwitched {
             from,
-            to: BuildSubmode::Code,
+            to: selected,
+            mode_family: family,
             reason,
         }),
     )
     .await;
-}
-
-fn escalation_reason(record: &ToolCallRecord) -> String {
-    record
-        .input
-        .get("reason")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|reason| !reason.is_empty())
-        .unwrap_or("Code mode requested")
-        .to_string()
+    Ok(())
 }
 
 async fn handle_terminal_stop(

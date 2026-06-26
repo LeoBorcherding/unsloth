@@ -5,7 +5,7 @@ use crate::{
     context_analyzer::ContextAnalysis,
     contract::ContractNudge,
     events::{SessionEvent, ToolEvent},
-    turn_mode::{BuildSubmode, TurnMode},
+    turn_mode::{BuildSubmode, ModeFamily, ModeSelection, TurnMode},
 };
 
 use super::{
@@ -22,21 +22,31 @@ pub(super) enum ToolBudgetEvents {
     Suppress,
 }
 
-pub(super) fn turn_mode_for_current_session(agent: &Agent) -> TurnMode {
-    match agent.mode() {
-        SessionMode::Plan => TurnMode::Plan,
-        SessionMode::Build => TurnMode::Build(BuildSubmode::Chat),
+pub(super) fn selection_for_current_session(agent: &Agent) -> ModeSelection {
+    let session_mode = agent.mode();
+    if let Some(selection) = agent
+        .mode_selection()
+        .filter(|selection| selection.compatible_with_session_mode(session_mode))
+    {
+        return selection;
+    }
+
+    match session_mode {
+        SessionMode::Plan => ModeSelection::single(TurnMode::Plan),
+        SessionMode::Build => {
+            ModeSelection::new(TurnMode::Build(BuildSubmode::Code), ModeFamily::CodeTask)
+        }
     }
 }
 
 pub(super) fn build_analyzed_request(
     agent: &Agent,
     nudges: &[ContractNudge],
-    turn_mode: TurnMode,
+    selection: &ModeSelection,
 ) -> (request::CompletionRequestBundle, ContextAnalysis) {
     let messages = agent.conversation.messages.lock().clone();
     let request_bundle =
-        request::build_completion_request_with_nudges(agent, messages, nudges.to_vec(), turn_mode);
+        request::build_completion_request_with_nudges(agent, messages, nudges.to_vec(), selection);
     let analysis = request_context_analysis(&request_bundle.request);
     (request_bundle, analysis)
 }
