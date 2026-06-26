@@ -5,7 +5,7 @@ use cersei_tools::{
     permissions::{PermissionDecision, PermissionGrantStore, PermissionPolicy, PermissionRequest},
 };
 
-use crate::plan_mode::PlanModeContract;
+use crate::plan_worker::PlanWorker;
 use crate::turn_mode::{TurnMode, tool_policy as turn_tool_policy};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,7 +110,7 @@ pub(super) async fn permission_decision(
 }
 
 fn plan_mode_denial(ctx: &ToolContext, request: &PermissionRequest) -> Option<String> {
-    PlanModeContract::new().model_tool_denial(ctx, request)
+    PlanWorker::model_tool_denial(ctx, request)
 }
 
 #[cfg(test)]

@@ -1,4 +1,4 @@
-use crate::{PlanRunIntent, contract::ContractNudge, plan_mode::PlanModeNudge};
+use crate::{PlanRunIntent, contract::ContractNudge, plan_worker::PlanModeNudge};
 
 #[derive(Debug, Default)]
 pub(super) struct GuidanceQueue {

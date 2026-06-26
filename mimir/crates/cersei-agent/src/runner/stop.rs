@@ -3,8 +3,9 @@ use tokio::sync::mpsc;
 use crate::{
     Agent, ToolCallRecord,
     events::{PlanModeNudgeEvent, PlanModeNudgeKind, SessionEvent},
-    plan_mode::{PlanModeContract, PlanModeNudge, PlanModeStopAction},
-    plan_worker::{PlanNudgeOutcome, PlanNudgePolicy},
+    plan_worker::{
+        PlanModeNudge, PlanModeStopAction, PlanNudgeOutcome, PlanNudgePolicy, PlanWorker,
+    },
 };
 
 use super::guidance::GuidanceQueue;
@@ -90,7 +91,7 @@ impl StopPolicy {
         tool_calls: &[ToolCallRecord],
         guidance: &mut GuidanceQueue,
     ) -> StopDecision {
-        match PlanModeContract::after_tool_use_action(agent, tool_calls) {
+        match PlanWorker::after_tool_use_action(agent, tool_calls) {
             Some(PlanModeStopAction::Break) => StopDecision::Break,
             Some(PlanModeStopAction::Continue) => {
                 if let Some(nudge) = self.plan_nudges.tool_progress_without_submit() {
@@ -149,7 +150,7 @@ impl StopPolicy {
         event_tx: &mpsc::Sender<SessionEvent>,
         guidance: &mut GuidanceQueue,
     ) -> Option<StopDecision> {
-        match PlanModeContract::stop_action(agent, tool_calls)? {
+        match PlanWorker::stop_action(agent, tool_calls)? {
             PlanModeStopAction::Break => Some(StopDecision::Break),
             PlanModeStopAction::Continue => match self.plan_nudges.model_stop_without_submit() {
                 PlanNudgeOutcome::Continue { nudge, count, max } => {

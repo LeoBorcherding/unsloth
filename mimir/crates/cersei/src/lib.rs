@@ -32,7 +32,7 @@ pub use cersei_agent::{
     SessionMode, ToolCallRecord, TreeNavigationRequest, TreeSummaryMode,
     persisted_usage_from_messages,
 };
-pub use cersei_agent::{contract, plan_mode, turn_mode};
+pub use cersei_agent::{contract, turn_mode};
 pub use cersei_mcp as mcp;
 pub use cersei_memory as memory;
 pub use cersei_memory::SessionLeafTarget;

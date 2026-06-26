@@ -5,88 +5,22 @@
 //! invoking `submit_plan`, except for side questions answered with
 //! `intermediate_answer`.
 
-use cersei_tools::permissions::PermissionRequest;
-use cersei_tools::{Tool, ToolContext};
-
-use crate::plan_worker::PlanWorker;
-pub(crate) use crate::plan_worker::{PlanModeNudge, PlanModeStopAction};
-use crate::{Agent, SessionMode, ToolCallRecord};
-
-/// Enforces the Mimir runtime plan-mode rules.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct PlanModeContract;
-
-impl PlanModeContract {
-    /// Creates the fixed plan-mode contract.
-    #[must_use]
-    pub const fn new() -> Self {
-        Self
-    }
-
-    /// Returns the built-in system instructions for plan mode.
-    #[must_use]
-    pub fn system_instructions(self) -> String {
-        PlanWorker::system_instructions(&crate::plan_worker::PlanPromptContext::default())
-    }
-
-    /// Returns whether `tool` should be visible for `mode`.
-    #[must_use]
-    pub fn tool_visible(self, mode: SessionMode, tool: &dyn Tool) -> bool {
-        PlanWorker::tool_visible(mode, tool, false)
-    }
-
-    /// Returns whether `tool` should be visible with the given plan artifact state.
-    #[must_use]
-    pub fn tool_visible_with_plan_file(
-        self,
-        mode: SessionMode,
-        tool: &dyn Tool,
-        has_existing_plan: bool,
-    ) -> bool {
-        PlanWorker::tool_visible(mode, tool, has_existing_plan)
-    }
-
-    /// Returns the plan-mode denial reason for a model-origin tool request.
-    #[must_use]
-    pub fn model_tool_denial(
-        self,
-        ctx: &ToolContext,
-        request: &PermissionRequest,
-    ) -> Option<String> {
-        PlanWorker::model_tool_denial(ctx, request)
-    }
-
-    /// Returns the next stop action required by the plan-mode contract.
-    #[must_use]
-    pub(crate) fn stop_action(
-        agent: &Agent,
-        tool_calls: &[ToolCallRecord],
-    ) -> Option<PlanModeStopAction> {
-        PlanWorker::stop_action(agent, tool_calls)
-    }
-
-    /// Returns the action required after a model-origin tool batch.
-    #[must_use]
-    pub(crate) fn after_tool_use_action(
-        agent: &Agent,
-        tool_calls: &[ToolCallRecord],
-    ) -> Option<PlanModeStopAction> {
-        PlanWorker::after_tool_use_action(agent, tool_calls)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unnecessary_literal_bound)]
 
-    use super::*;
     use async_trait::async_trait;
     use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
-    use cersei_tools::permissions::{AllowAll, PermissionGrantStore, PermissionTarget};
-    use cersei_tools::{Extensions, PermissionLevel, ToolCategory, ToolResult};
+    use cersei_tools::permissions::{
+        AllowAll, PermissionGrantStore, PermissionRequest, PermissionTarget,
+    };
+    use cersei_tools::{Extensions, PermissionLevel, Tool, ToolCategory, ToolContext, ToolResult};
     use serde_json::json;
     use std::sync::Arc;
     use std::time::Duration;
+
+    use crate::plan_worker::{PlanModeStopAction, PlanWorker};
+    use crate::{Agent, SessionMode, ToolCallRecord};
 
     struct NoopProvider;
     struct TestReadTool;
@@ -299,78 +233,104 @@ mod tests {
 
     #[test]
     fn plan_contract_filters_visible_tools_by_mode() {
-        let contract = PlanModeContract::new();
         let bash = cersei_tools::bash::BashTool;
         let intermediate_answer = cersei_tools::intermediate_answer::IntermediateAnswerTool;
 
-        assert!(contract.tool_visible(SessionMode::Build, &TestReadTool));
-        assert!(contract.tool_visible(SessionMode::Build, &TestDefaultOnlyTool));
-        assert!(!contract.tool_visible(SessionMode::Build, &TestPlanOnlyTool));
-        assert!(!contract.tool_visible(SessionMode::Build, &intermediate_answer));
-        assert!(contract.tool_visible(SessionMode::Plan, &TestReadTool));
-        assert!(contract.tool_visible(SessionMode::Plan, &TestPlanOnlyTool));
-        assert!(contract.tool_visible(SessionMode::Plan, &intermediate_answer));
-        assert!(!contract.tool_visible(SessionMode::Plan, &TestDefaultOnlyTool));
-        assert!(contract.tool_visible(SessionMode::Plan, &bash));
-        assert!(!contract.tool_visible(SessionMode::Plan, &TestWriteTool));
+        assert!(PlanWorker::tool_visible(
+            SessionMode::Build,
+            &TestReadTool,
+            false
+        ));
+        assert!(PlanWorker::tool_visible(
+            SessionMode::Build,
+            &TestDefaultOnlyTool,
+            false
+        ));
+        assert!(!PlanWorker::tool_visible(
+            SessionMode::Build,
+            &TestPlanOnlyTool,
+            false
+        ));
+        assert!(!PlanWorker::tool_visible(
+            SessionMode::Build,
+            &intermediate_answer,
+            false
+        ));
+        assert!(PlanWorker::tool_visible(
+            SessionMode::Plan,
+            &TestReadTool,
+            false
+        ));
+        assert!(PlanWorker::tool_visible(
+            SessionMode::Plan,
+            &TestPlanOnlyTool,
+            false
+        ));
+        assert!(PlanWorker::tool_visible(
+            SessionMode::Plan,
+            &intermediate_answer,
+            false
+        ));
+        assert!(!PlanWorker::tool_visible(
+            SessionMode::Plan,
+            &TestDefaultOnlyTool,
+            false
+        ));
+        assert!(PlanWorker::tool_visible(SessionMode::Plan, &bash, false));
+        assert!(!PlanWorker::tool_visible(
+            SessionMode::Plan,
+            &TestWriteTool,
+            false
+        ));
 
         let edit = cersei_tools::anchor_edit::EditFileTool;
-        assert!(!contract.tool_visible(SessionMode::Plan, &edit));
-        assert!(contract.tool_visible_with_plan_file(SessionMode::Plan, &edit, true));
+        assert!(!PlanWorker::tool_visible(SessionMode::Plan, &edit, false));
+        assert!(PlanWorker::tool_visible(SessionMode::Plan, &edit, true));
     }
 
     #[test]
     fn plan_contract_denies_model_write_but_allows_internal_state_tools() {
         let ctx = plan_mode_ctx();
-        let contract = PlanModeContract::new();
 
         assert!(
-            contract
-                .model_tool_denial(
-                    &ctx,
-                    &permission_request_for(
-                        cersei_tools::tool_names::SUBMIT_PLAN,
-                        PermissionLevel::None,
-                    ),
-                )
-                .is_none()
+            PlanWorker::model_tool_denial(
+                &ctx,
+                &permission_request_for(
+                    cersei_tools::tool_names::SUBMIT_PLAN,
+                    PermissionLevel::None,
+                ),
+            )
+            .is_none()
         );
         assert!(
-            contract
-                .model_tool_denial(
-                    &ctx,
-                    &permission_request_for(
-                        cersei_tools::tool_names::UPDATE_STATUS,
-                        PermissionLevel::None,
-                    ),
-                )
-                .is_none()
+            PlanWorker::model_tool_denial(
+                &ctx,
+                &permission_request_for(
+                    cersei_tools::tool_names::UPDATE_STATUS,
+                    PermissionLevel::None,
+                ),
+            )
+            .is_none()
         );
         assert!(
-            contract
-                .model_tool_denial(
-                    &ctx,
-                    &permission_request_for("TestWrite", PermissionLevel::Write),
-                )
-                .is_some()
+            PlanWorker::model_tool_denial(
+                &ctx,
+                &permission_request_for("TestWrite", PermissionLevel::Write),
+            )
+            .is_some()
         );
     }
 
     #[test]
     fn plan_contract_allows_execute_permissions() {
         let ctx = plan_mode_ctx();
-        let contract = PlanModeContract::new();
 
         assert!(
-            contract
-                .model_tool_denial(
-                    &ctx,
-                    &permission_request_for(
-                        cersei_tools::tool_names::BASH,
-                        PermissionLevel::Execute
-                    ),
-                )
-                .is_none()
+            PlanWorker::model_tool_denial(
+                &ctx,
+                &permission_request_for(cersei_tools::tool_names::BASH, PermissionLevel::Execute),
+            )
+            .is_none()
         );
     }
 
@@ -379,10 +339,10 @@ mod tests {
         let agent = plan_agent();
         let tool_calls = vec![tool_call(cersei_tools::tool_names::READ_FILE, false)];
 
-        let action = PlanModeContract::stop_action(&agent, &tool_calls);
+        let action = PlanWorker::stop_action(&agent, &tool_calls);
         assert_eq!(action, Some(PlanModeStopAction::Continue));
 
-        let action = PlanModeContract::stop_action(&agent, &tool_calls);
+        let action = PlanWorker::stop_action(&agent, &tool_calls);
         assert_eq!(action, Some(PlanModeStopAction::Continue));
     }
 
@@ -393,7 +353,7 @@ mod tests {
             .map(|_| tool_call(cersei_tools::tool_names::READ_FILE, false))
             .collect::<Vec<_>>();
 
-        let action = PlanModeContract::after_tool_use_action(&agent, &tool_calls);
+        let action = PlanWorker::after_tool_use_action(&agent, &tool_calls);
         assert_eq!(action, Some(PlanModeStopAction::Continue));
     }
 
@@ -402,7 +362,7 @@ mod tests {
         let agent = plan_agent();
         let tool_calls = vec![tool_call(cersei_tools::tool_names::SUBMIT_PLAN, false)];
 
-        let action = PlanModeContract::stop_action(&agent, &tool_calls);
+        let action = PlanWorker::stop_action(&agent, &tool_calls);
 
         assert_eq!(action, Some(PlanModeStopAction::Break));
     }
@@ -412,7 +372,7 @@ mod tests {
         let agent = plan_agent();
         let tool_calls = vec![tool_call(cersei_tools::tool_names::SUBMIT_PLAN, false)];
 
-        let action = PlanModeContract::after_tool_use_action(&agent, &tool_calls);
+        let action = PlanWorker::after_tool_use_action(&agent, &tool_calls);
 
         assert_eq!(action, Some(PlanModeStopAction::Break));
     }
@@ -425,7 +385,7 @@ mod tests {
             false,
         )];
 
-        let action = PlanModeContract::after_tool_use_action(&agent, &tool_calls);
+        let action = PlanWorker::after_tool_use_action(&agent, &tool_calls);
 
         assert_eq!(action, Some(PlanModeStopAction::Break));
     }
