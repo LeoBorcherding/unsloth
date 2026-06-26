@@ -39,7 +39,7 @@ impl ProviderRegistry {
         registry
     }
 
-    /// Inserts or merges a provider spec.
+    /// Inserts or replaces a provider spec.
     pub fn insert(&mut self, provider: ProviderSpec) {
         if let Some(existing) = self
             .providers
@@ -207,15 +207,5 @@ fn merge_provider(existing: &mut ProviderSpec, incoming: ProviderSpec) {
     existing.cache_hints = incoming.cache_hints;
     existing.default_model = incoming.default_model;
 
-    for model in incoming.models {
-        if let Some(existing_model) = existing
-            .models
-            .iter_mut()
-            .find(|existing_model| existing_model.id == model.id)
-        {
-            *existing_model = model;
-        } else {
-            existing.models.push(model);
-        }
-    }
+    existing.models = incoming.models;
 }

@@ -608,6 +608,35 @@ fn text_between_exploration_tools_breaks_groups() {
 }
 
 #[test]
+fn hidden_thinking_between_exploration_tools_breaks_groups() {
+    let turn = Turn {
+        role: TurnRole::Assistant,
+        parts: vec![
+            TurnPart::Tool(file_read_tool("read-1", "src/a.rs", 1, 1, "a")),
+            TurnPart::Thinking(String::new()),
+            TurnPart::Tool(search_tool("search-1", "needle", "src")),
+        ],
+    };
+
+    let rendered = turn_lines(&turn, 100)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        rendered.iter().filter(|line| line == &"● Explored").count(),
+        2
+    );
+    assert!(rendered.iter().any(|line| line == "│ └ Read src/a.rs:1"));
+    assert!(
+        rendered
+            .iter()
+            .any(|line| line == "│ └ Search needle in src")
+    );
+    assert!(!rendered.iter().any(|line| line.contains("Thought")));
+}
+
+#[test]
 fn standalone_tools_break_exploration_groups() {
     let turn = Turn {
         role: TurnRole::Assistant,

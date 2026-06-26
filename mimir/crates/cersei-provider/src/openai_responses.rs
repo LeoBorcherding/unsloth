@@ -114,22 +114,6 @@ impl Provider for OpenAiResponses {
     }
 }
 
-fn apply_cache_hint_policy(hints: &mut PromptCacheHints, policy: ProviderCacheHintPolicy) {
-    if !policy.enabled {
-        *hints = PromptCacheHints::default();
-        return;
-    }
-    if !policy.prompt_cache_key {
-        hints.cache_family = None;
-    }
-    if !policy.session_id {
-        hints.provider_session_id = None;
-    }
-    if !policy.local_cache_prompt {
-        hints.local_cache_prompt = None;
-    }
-}
-
 /// Builder for [`OpenAiResponses`].
 #[derive(Default)]
 pub struct OpenAiResponsesBuilder {
@@ -242,11 +226,7 @@ fn build_body(
                 input.push(message_item("system", "input_text", &message.model_text()));
             }
             Message::Assistant(assistant) => {
-                let text = message.model_text();
-                if !text.is_empty() {
-                    input.push(message_item("assistant", "output_text", &text));
-                }
-                input.extend(assistant_tool_calls(&assistant.content));
+                input.extend(assistant_items(&assistant.content));
             }
             Message::ToolResult(tool_result) => {
                 input.push(serde_json::json!({
@@ -271,7 +251,11 @@ fn build_body(
     }
 
     if let Some(effort) = reasoning_effort(request, model, thinking_level_map) {
-        body["reasoning"] = serde_json::json!({ "effort": effort });
+        body["reasoning"] = serde_json::json!({
+            "effort": effort,
+            "summary": "auto",
+        });
+        body["include"] = serde_json::json!(["reasoning.encrypted_content"]);
     }
 
     if let Some(cache_family) = request
@@ -313,31 +297,62 @@ fn message_item(role: &str, content_type: &str, text: &str) -> serde_json::Value
     })
 }
 
-fn assistant_tool_calls(content: &MessageContent) -> Vec<serde_json::Value> {
-    let MessageContent::Blocks(blocks) = content else {
-        return Vec::new();
-    };
-    blocks
-        .iter()
-        .filter_map(|block| {
-            if let ContentBlock::ToolCall {
-                id,
-                name,
-                arguments,
-                ..
-            } = block
-            {
-                Some(serde_json::json!({
-                    "type": "function_call",
-                    "call_id": id,
-                    "name": ProviderToolNameMapper::to_provider_name(name),
-                    "arguments": tool_arguments_json(arguments),
-                }))
-            } else {
-                None
-            }
-        })
-        .collect()
+fn assistant_items(content: &MessageContent) -> Vec<serde_json::Value> {
+    match content {
+        MessageContent::Text(text) if text.is_empty() => Vec::new(),
+        MessageContent::Text(text) => vec![message_item("assistant", "output_text", text)],
+        MessageContent::Blocks(blocks) => blocks
+            .iter()
+            .filter_map(assistant_block_item)
+            .collect::<Vec<_>>(),
+    }
+}
+
+fn assistant_block_item(block: &ContentBlock) -> Option<serde_json::Value> {
+    match block {
+        ContentBlock::Text { text } if text.is_empty() => None,
+        ContentBlock::Text { text } => Some(message_item("assistant", "output_text", text)),
+        ContentBlock::Thinking { signature, .. } => {
+            serde_json::from_str::<serde_json::Value>(signature).ok()
+        }
+        ContentBlock::ToolCall {
+            id,
+            name,
+            arguments,
+            provider_data,
+        } => Some(tool_call_item(id, name, arguments, provider_data)),
+        ContentBlock::ModelContext { .. }
+        | ContentBlock::Image { .. }
+        | ContentBlock::RedactedThinking { .. }
+        | ContentBlock::Document { .. }
+        | ContentBlock::Unknown { .. } => None,
+    }
+}
+
+fn tool_call_item(
+    id: &str,
+    name: &str,
+    arguments: &serde_json::Value,
+    provider_data: &serde_json::Value,
+) -> serde_json::Value {
+    let mut item = serde_json::json!({
+        "type": "function_call",
+        "call_id": id,
+        "name": ProviderToolNameMapper::to_provider_name(name),
+        "arguments": tool_arguments_json(arguments),
+    });
+    if let Some(item_id) = openai_responses_item_id(provider_data) {
+        item["id"] = serde_json::Value::String(item_id.to_string());
+    }
+    item
+}
+
+fn openai_responses_item_id(provider_data: &serde_json::Value) -> Option<&str> {
+    provider_data
+        .get("openaiResponses")
+        .and_then(|data| data.get("itemId"))
+        .and_then(serde_json::Value::as_str)
+        .filter(|id| !id.is_empty())
 }
 
 fn reasoning_effort(
@@ -443,7 +458,7 @@ async fn parse_byte_stream_with_idle_timeout<S, B, E>(
         };
 
         if data == "[DONE]" {
-            finish_stream(&tx, &state, StopReason::EndTurn).await;
+            finish_stream(&tx, &mut state, StopReason::EndTurn).await;
             return;
         }
         if let Ok(json) = serde_json::from_str::<serde_json::Value>(&data)
@@ -457,15 +472,27 @@ async fn parse_byte_stream_with_idle_timeout<S, B, E>(
 #[derive(Default)]
 struct ResponsesStreamState {
     next_index: usize,
-    text_index: Option<usize>,
-    thinking_index: Option<usize>,
-    tool_calls: HashMap<String, ResponsesToolCall>,
+    slots: HashMap<String, ResponsesOutputSlot>,
+    aliases: HashMap<String, String>,
+    order: Vec<String>,
 }
 
-struct ResponsesToolCall {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ResponsesSlotKind {
+    Text,
+    Thinking,
+    ToolCall,
+}
+
+struct ResponsesOutputSlot {
     block_index: usize,
+    kind: ResponsesSlotKind,
+    started: bool,
+    stopped: bool,
     id: String,
     name: String,
+    item_id: String,
+    text: String,
     args: String,
 }
 
@@ -476,37 +503,62 @@ impl ResponsesStreamState {
         index
     }
 
-    fn tool_call_key(json: &serde_json::Value) -> String {
-        non_empty_str(&json["item_id"])
-            .or_else(|| non_empty_str(&json["id"]))
-            .map(str::to_string)
-            .or_else(|| {
-                json["output_index"]
-                    .as_u64()
-                    .map(|index| format!("index:{index}"))
-            })
-            .unwrap_or_else(|| "index:0".to_string())
+    fn slot_key(&self, keys: &[String]) -> Option<String> {
+        keys.iter().find_map(|key| {
+            self.aliases
+                .get(key)
+                .cloned()
+                .or_else(|| self.slots.contains_key(key).then(|| key.clone()))
+        })
     }
 
-    fn tool_call_mut(&mut self, key: String) -> &mut ResponsesToolCall {
-        if !self.tool_calls.contains_key(&key) {
-            let block_index = self.next_block_index();
-            self.tool_calls.insert(
-                key.clone(),
-                ResponsesToolCall {
-                    block_index,
-                    id: String::new(),
-                    name: String::new(),
-                    args: String::new(),
-                },
-            );
+    fn ensure_slot(&mut self, kind: ResponsesSlotKind, keys: &[String]) -> String {
+        if let Some(key) = self.slot_key(keys) {
+            self.add_aliases(&key, keys);
+            return key;
         }
-        self.tool_calls
-            .get_mut(&key)
-            .expect("tool call should exist after insertion")
+
+        let key = keys
+            .first()
+            .cloned()
+            .unwrap_or_else(|| fallback_slot_key(kind));
+        let block_index = self.next_block_index();
+        self.slots.insert(
+            key.clone(),
+            ResponsesOutputSlot {
+                block_index,
+                kind,
+                started: false,
+                stopped: false,
+                id: String::new(),
+                name: String::new(),
+                item_id: String::new(),
+                text: String::new(),
+                args: String::new(),
+            },
+        );
+        self.order.push(key.clone());
+        self.add_aliases(&key, keys);
+        key
+    }
+
+    fn add_aliases(&mut self, key: &str, aliases: &[String]) {
+        for alias in aliases {
+            self.aliases.insert(alias.clone(), key.to_string());
+        }
+    }
+
+    fn slot_mut(&mut self, key: &str) -> &mut ResponsesOutputSlot {
+        self.slots
+            .get_mut(key)
+            .expect("response output slot should exist after insertion")
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Responses streaming is a flat SSE event contract; one match keeps the event mapping auditable."
+)]
 async fn handle_event(
     tx: &mpsc::Sender<StreamEvent>,
     json: &serde_json::Value,
@@ -523,35 +575,74 @@ async fn handle_event(
                 .await;
             false
         }
-        "response.output_text.delta" => {
+        "response.output_text.delta" | "response.refusal.delta" => {
             if let Some(delta) = non_empty_str(&json["delta"]) {
-                send_text_delta(tx, state, delta).await;
+                send_text_delta(tx, state, json, delta).await;
+            }
+            false
+        }
+        "response.output_text.done" | "response.refusal.done" => {
+            if let Some(text) = final_text_from_event(json) {
+                send_text_done(tx, state, json, text).await;
             }
             false
         }
         "response.reasoning_text.delta" | "response.reasoning_summary_text.delta" => {
             if let Some(delta) = non_empty_str(&json["delta"]) {
-                send_thinking_delta(tx, state, delta).await;
+                send_thinking_delta(tx, state, json, delta).await;
+            }
+            false
+        }
+        "response.reasoning_text.done" | "response.reasoning_summary_text.done" => {
+            if let Some(text) = final_text_from_event(json) {
+                send_thinking_done(tx, state, json, text).await;
+            }
+            false
+        }
+        "response.reasoning_summary_part.added" => {
+            let keys = event_slot_keys(json);
+            let key = state.ensure_slot(ResponsesSlotKind::Thinking, &keys);
+            start_slot(tx, state, &key).await;
+            false
+        }
+        "response.reasoning_summary_part.done" => {
+            if let Some(text) = json["part"]["text"].as_str() {
+                send_thinking_done(tx, state, json, text).await;
+            } else {
+                send_thinking_delta(tx, state, json, "\n\n").await;
             }
             false
         }
         "response.output_item.added" | "response.output_item.done" => {
-            merge_tool_call_item(state, json);
+            handle_output_item(tx, state, json).await;
             false
         }
         "response.function_call_arguments.delta" => {
-            let key = ResponsesStreamState::tool_call_key(json);
+            let keys = event_slot_keys(json);
+            let key = state.ensure_slot(ResponsesSlotKind::ToolCall, &keys);
             if let Some(delta) = json["delta"].as_str() {
-                state.tool_call_mut(key).args.push_str(delta);
+                state.slot_mut(&key).args.push_str(delta);
+            }
+            false
+        }
+        "response.function_call_arguments.done" => {
+            let keys = event_slot_keys(json);
+            let key = state.ensure_slot(ResponsesSlotKind::ToolCall, &keys);
+            if let Some(arguments) = json["arguments"].as_str() {
+                state.slot_mut(&key).args = arguments.to_string();
             }
             false
         }
         "response.completed" => {
             send_usage(tx, &json["response"]).await;
-            let stop = if state.tool_calls.is_empty() {
-                StopReason::EndTurn
-            } else {
+            let stop = if state
+                .slots
+                .values()
+                .any(|slot| slot.kind == ResponsesSlotKind::ToolCall && !slot.name.is_empty())
+            {
                 StopReason::ToolUse
+            } else {
+                StopReason::EndTurn
             };
             finish_stream(tx, state, stop).await;
             true
@@ -588,23 +679,16 @@ async fn handle_event(
 async fn send_text_delta(
     tx: &mpsc::Sender<StreamEvent>,
     state: &mut ResponsesStreamState,
+    json: &serde_json::Value,
     text: &str,
 ) {
-    let index = if let Some(index) = state.text_index {
-        index
-    } else {
-        let index = state.next_block_index();
-        state.text_index = Some(index);
-        let _ = tx
-            .send(StreamEvent::ContentBlockStart {
-                index,
-                block_type: "text".into(),
-                id: None,
-                name: None,
-                provider_data: serde_json::Value::Null,
-            })
-            .await;
-        index
+    let keys = event_slot_keys(json);
+    let key = state.ensure_slot(ResponsesSlotKind::Text, &keys);
+    start_slot(tx, state, &key).await;
+    let index = {
+        let slot = state.slot_mut(&key);
+        slot.text.push_str(text);
+        slot.block_index
     };
     let _ = tx
         .send(StreamEvent::TextDelta {
@@ -614,26 +698,31 @@ async fn send_text_delta(
         .await;
 }
 
+async fn send_text_done(
+    tx: &mpsc::Sender<StreamEvent>,
+    state: &mut ResponsesStreamState,
+    json: &serde_json::Value,
+    text: &str,
+) {
+    let keys = event_slot_keys(json);
+    let key = state.ensure_slot(ResponsesSlotKind::Text, &keys);
+    start_slot(tx, state, &key).await;
+    send_final_text_delta(tx, state, &key, text).await;
+}
+
 async fn send_thinking_delta(
     tx: &mpsc::Sender<StreamEvent>,
     state: &mut ResponsesStreamState,
+    json: &serde_json::Value,
     thinking: &str,
 ) {
-    let index = if let Some(index) = state.thinking_index {
-        index
-    } else {
-        let index = state.next_block_index();
-        state.thinking_index = Some(index);
-        let _ = tx
-            .send(StreamEvent::ContentBlockStart {
-                index,
-                block_type: "thinking".into(),
-                id: None,
-                name: None,
-                provider_data: serde_json::Value::Null,
-            })
-            .await;
-        index
+    let keys = event_slot_keys(json);
+    let key = state.ensure_slot(ResponsesSlotKind::Thinking, &keys);
+    start_slot(tx, state, &key).await;
+    let index = {
+        let slot = state.slot_mut(&key);
+        slot.text.push_str(thinking);
+        slot.block_index
     };
     let _ = tx
         .send(StreamEvent::ThinkingDelta {
@@ -643,13 +732,96 @@ async fn send_thinking_delta(
         .await;
 }
 
-fn merge_tool_call_item(state: &mut ResponsesStreamState, json: &serde_json::Value) {
+async fn send_thinking_done(
+    tx: &mpsc::Sender<StreamEvent>,
+    state: &mut ResponsesStreamState,
+    json: &serde_json::Value,
+    thinking: &str,
+) {
+    let keys = event_slot_keys(json);
+    let key = state.ensure_slot(ResponsesSlotKind::Thinking, &keys);
+    start_slot(tx, state, &key).await;
+    send_final_thinking_delta(tx, state, &key, thinking).await;
+}
+
+async fn handle_output_item(
+    tx: &mpsc::Sender<StreamEvent>,
+    state: &mut ResponsesStreamState,
+    json: &serde_json::Value,
+) {
     let item = &json["item"];
-    if item["type"].as_str() != Some("function_call") {
-        return;
+    match item["type"].as_str() {
+        Some("message") => handle_message_item(tx, state, json, item).await,
+        Some("reasoning") => handle_reasoning_item(tx, state, json, item).await,
+        Some("function_call") => handle_tool_call_item(tx, state, json, item).await,
+        _ => {}
     }
-    let key = ResponsesStreamState::tool_call_key(json);
-    let call = state.tool_call_mut(key);
+}
+
+async fn handle_message_item(
+    tx: &mpsc::Sender<StreamEvent>,
+    state: &mut ResponsesStreamState,
+    json: &serde_json::Value,
+    item: &serde_json::Value,
+) {
+    let keys = event_slot_keys(json);
+    let key = state.ensure_slot(ResponsesSlotKind::Text, &keys);
+    start_slot(tx, state, &key).await;
+    if json["type"].as_str() == Some("response.output_item.done") {
+        let final_text = message_item_text(item);
+        send_final_text_delta(tx, state, &key, &final_text).await;
+        finish_slot(tx, state, &key).await;
+    }
+}
+
+async fn handle_reasoning_item(
+    tx: &mpsc::Sender<StreamEvent>,
+    state: &mut ResponsesStreamState,
+    json: &serde_json::Value,
+    item: &serde_json::Value,
+) {
+    let keys = event_slot_keys(json);
+    let key = state.ensure_slot(ResponsesSlotKind::Thinking, &keys);
+    start_slot(tx, state, &key).await;
+    if json["type"].as_str() == Some("response.output_item.done") {
+        let final_text = reasoning_item_text(item);
+        send_final_thinking_delta(tx, state, &key, &final_text).await;
+        let index = state.slot_mut(&key).block_index;
+        let _ = tx
+            .send(StreamEvent::ThinkingSignatureDelta {
+                index,
+                signature: item.to_string(),
+            })
+            .await;
+        finish_slot(tx, state, &key).await;
+    }
+}
+
+async fn handle_tool_call_item(
+    tx: &mpsc::Sender<StreamEvent>,
+    state: &mut ResponsesStreamState,
+    json: &serde_json::Value,
+    item: &serde_json::Value,
+) {
+    let keys = event_slot_keys(json);
+    let key = state.ensure_slot(ResponsesSlotKind::ToolCall, &keys);
+    {
+        let call = state.slot_mut(&key);
+        merge_tool_call_item(call, item);
+    }
+    if json["type"].as_str() == Some("response.output_item.done") {
+        finish_slot(tx, state, &key).await;
+    } else if state.slot_mut(&key).name.is_empty() {
+        // Wait until the final item carries the function name.
+    } else {
+        start_slot(tx, state, &key).await;
+    }
+}
+
+fn merge_tool_call_item(call: &mut ResponsesOutputSlot, item: &serde_json::Value) {
+    if let Some(item_id) = non_empty_str(&item["id"]) {
+        call.item_id = item_id.to_string();
+    }
     if let Some(id) = non_empty_str(&item["call_id"]).or_else(|| non_empty_str(&item["id"])) {
         call.id = id.to_string();
     }
@@ -659,6 +831,199 @@ fn merge_tool_call_item(state: &mut ResponsesStreamState, json: &serde_json::Val
     if let Some(args) = item["arguments"].as_str().filter(|args| !args.is_empty()) {
         call.args = args.to_string();
     }
+}
+
+async fn start_slot(tx: &mpsc::Sender<StreamEvent>, state: &mut ResponsesStreamState, key: &str) {
+    let Some(slot) = state.slots.get_mut(key) else {
+        return;
+    };
+    if slot.started {
+        return;
+    }
+    let (block_type, id, name, provider_data) = match slot.kind {
+        ResponsesSlotKind::Text => ("text", None, None, serde_json::Value::Null),
+        ResponsesSlotKind::Thinking => ("thinking", None, None, serde_json::Value::Null),
+        ResponsesSlotKind::ToolCall => {
+            let provider_data = tool_call_provider_data(&slot.item_id);
+            (
+                "tool_use",
+                Some(slot.id.clone()),
+                Some(slot.name.clone()),
+                provider_data,
+            )
+        }
+    };
+    slot.started = true;
+    let _ = tx
+        .send(StreamEvent::ContentBlockStart {
+            index: slot.block_index,
+            block_type: block_type.into(),
+            id,
+            name,
+            provider_data,
+        })
+        .await;
+}
+
+async fn finish_slot(tx: &mpsc::Sender<StreamEvent>, state: &mut ResponsesStreamState, key: &str) {
+    if state
+        .slots
+        .get(key)
+        .is_some_and(|slot| slot.kind == ResponsesSlotKind::ToolCall && slot.name.is_empty())
+    {
+        return;
+    }
+    start_slot(tx, state, key).await;
+    let Some(slot) = state.slots.get_mut(key) else {
+        return;
+    };
+    if slot.stopped {
+        return;
+    }
+    if slot.kind == ResponsesSlotKind::ToolCall && !slot.args.is_empty() {
+        let _ = tx
+            .send(StreamEvent::InputJsonDelta {
+                index: slot.block_index,
+                partial_json: slot.args.clone(),
+            })
+            .await;
+    }
+    slot.stopped = true;
+    let _ = tx
+        .send(StreamEvent::ContentBlockStop {
+            index: slot.block_index,
+        })
+        .await;
+}
+
+fn event_slot_keys(json: &serde_json::Value) -> Vec<String> {
+    let mut keys = Vec::new();
+    if let Some(output_index) = json["output_index"].as_u64() {
+        keys.push(format!("output:{output_index}"));
+    }
+    if let Some(item_id) = non_empty_str(&json["item_id"]) {
+        keys.push(format!("item:{item_id}"));
+    }
+    if let Some(id) = non_empty_str(&json["id"]) {
+        keys.push(format!("item:{id}"));
+    }
+    if let Some(id) = non_empty_str(&json["item"]["id"]) {
+        keys.push(format!("item:{id}"));
+    }
+    if keys.is_empty() {
+        keys.push(fallback_slot_key(event_fallback_kind(json)));
+    }
+    keys
+}
+
+fn event_fallback_kind(json: &serde_json::Value) -> ResponsesSlotKind {
+    match json["type"].as_str().unwrap_or_default() {
+        "response.output_text.delta" | "response.refusal.delta" => ResponsesSlotKind::Text,
+        "response.output_text.done" | "response.refusal.done" => ResponsesSlotKind::Text,
+        "response.reasoning_text.delta"
+        | "response.reasoning_summary_text.delta"
+        | "response.reasoning_text.done"
+        | "response.reasoning_summary_text.done"
+        | "response.reasoning_summary_part.added"
+        | "response.reasoning_summary_part.done" => ResponsesSlotKind::Thinking,
+        _ => ResponsesSlotKind::ToolCall,
+    }
+}
+
+fn fallback_slot_key(kind: ResponsesSlotKind) -> String {
+    match kind {
+        ResponsesSlotKind::Text => "fallback:text".to_string(),
+        ResponsesSlotKind::Thinking => "fallback:thinking".to_string(),
+        ResponsesSlotKind::ToolCall => "fallback:tool".to_string(),
+    }
+}
+
+fn final_text_delta(slot: &mut ResponsesOutputSlot, final_text: &str) -> Option<String> {
+    if slot.stopped || final_text.is_empty() || slot.text == final_text {
+        return None;
+    }
+    let delta = final_text
+        .strip_prefix(&slot.text)
+        .unwrap_or(final_text)
+        .to_string();
+    slot.text = final_text.to_string();
+    (!delta.is_empty()).then_some(delta)
+}
+
+async fn send_final_text_delta(
+    tx: &mpsc::Sender<StreamEvent>,
+    state: &mut ResponsesStreamState,
+    key: &str,
+    final_text: &str,
+) {
+    if let Some(delta) = final_text_delta(state.slot_mut(key), final_text) {
+        let index = state.slot_mut(key).block_index;
+        let _ = tx.send(StreamEvent::TextDelta { index, text: delta }).await;
+    }
+}
+
+async fn send_final_thinking_delta(
+    tx: &mpsc::Sender<StreamEvent>,
+    state: &mut ResponsesStreamState,
+    key: &str,
+    final_text: &str,
+) {
+    if let Some(delta) = final_text_delta(state.slot_mut(key), final_text) {
+        let index = state.slot_mut(key).block_index;
+        let _ = tx
+            .send(StreamEvent::ThinkingDelta {
+                index,
+                thinking: delta,
+            })
+            .await;
+    }
+}
+
+fn final_text_from_event(json: &serde_json::Value) -> Option<&str> {
+    non_empty_str(&json["text"]).or_else(|| non_empty_str(&json["refusal"]))
+}
+
+fn message_item_text(item: &serde_json::Value) -> String {
+    item["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|content| {
+            content["text"]
+                .as_str()
+                .or_else(|| content["refusal"].as_str())
+        })
+        .collect()
+}
+
+fn reasoning_item_text(item: &serde_json::Value) -> String {
+    let summary = text_array_field(item, "summary");
+    if summary.is_empty() {
+        text_array_field(item, "content")
+    } else {
+        summary
+    }
+}
+
+fn text_array_field(item: &serde_json::Value, field: &str) -> String {
+    item[field]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+fn tool_call_provider_data(item_id: &str) -> serde_json::Value {
+    if item_id.is_empty() {
+        return serde_json::Value::Null;
+    }
+    serde_json::json!({
+        "openaiResponses": {
+            "itemId": item_id,
+        }
+    })
 }
 
 async fn send_usage(tx: &mpsc::Sender<StreamEvent>, response: &serde_json::Value) {
@@ -783,38 +1148,18 @@ fn positive_usage_token(value: Option<&serde_json::Value>) -> Option<u64> {
 
 async fn finish_stream(
     tx: &mpsc::Sender<StreamEvent>,
-    state: &ResponsesStreamState,
+    state: &mut ResponsesStreamState,
     stop_reason: StopReason,
 ) {
-    let mut tool_calls = state.tool_calls.values().collect::<Vec<_>>();
-    tool_calls.sort_by_key(|call| call.block_index);
-    for tool_call in tool_calls {
-        let index = tool_call.block_index;
-        let _ = tx
-            .send(StreamEvent::ContentBlockStart {
-                index,
-                block_type: "tool_use".into(),
-                id: Some(tool_call.id.clone()),
-                name: Some(tool_call.name.clone()),
-                provider_data: serde_json::Value::Null,
-            })
-            .await;
-        let _ = tx
-            .send(StreamEvent::InputJsonDelta {
-                index,
-                partial_json: tool_call.args.clone(),
-            })
-            .await;
-        let _ = tx.send(StreamEvent::ContentBlockStop { index }).await;
-    }
-
-    let mut open_blocks = [state.thinking_index, state.text_index]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>();
-    open_blocks.sort_unstable();
-    for index in open_blocks {
-        let _ = tx.send(StreamEvent::ContentBlockStop { index }).await;
+    let mut keys = state.order.clone();
+    keys.sort_by_key(|key| {
+        state
+            .slots
+            .get(key)
+            .map_or(usize::MAX, |slot| slot.block_index)
+    });
+    for key in keys {
+        finish_slot(tx, state, &key).await;
     }
 
     let _ = tx
@@ -849,6 +1194,18 @@ mod tests {
             .expect("stream should accumulate into a response")
     }
 
+    fn event_stream(
+        events: Vec<serde_json::Value>,
+    ) -> impl futures::Stream<Item = std::result::Result<Vec<u8>, String>> {
+        let mut body = String::new();
+        for event in events {
+            body.push_str("data: ");
+            body.push_str(&event.to_string());
+            body.push('\n');
+        }
+        futures::stream::iter([Ok(body.into_bytes())])
+    }
+
     #[test]
     fn builds_responses_request_body() {
         let mut request = CompletionRequest::new("gpt-5.4");
@@ -871,6 +1228,8 @@ mod tests {
         assert_eq!(body["store"], false);
         assert!((body["temperature"].as_f64().unwrap_or_default() - 0.2).abs() < 0.000_001);
         assert_eq!(body["reasoning"]["effort"], "high");
+        assert_eq!(body["reasoning"]["summary"], "auto");
+        assert_eq!(body["include"][0], "reasoning.encrypted_content");
         assert_eq!(body["input"][0]["role"], "system");
         assert_eq!(body["input"][1]["content"][0]["text"], "Hello");
         assert_eq!(
@@ -903,6 +1262,51 @@ mod tests {
         let body = build_body(&request, "gpt-5.4", None);
 
         assert_eq!(body["prompt_cache_key"], "mimir:v1:abc123");
+    }
+
+    #[test]
+    fn assistant_replay_preserves_responses_items_in_block_order() {
+        let reasoning_item = serde_json::json!({
+            "type": "reasoning",
+            "id": "rs_1",
+            "summary": [{ "type": "summary_text", "text": "Need another lookup." }],
+            "encrypted_content": "encrypted"
+        });
+        let mut request = CompletionRequest::new("gpt-5.5");
+        request.messages.push(Message::assistant_blocks(vec![
+            ContentBlock::ToolCall {
+                id: "call-1".to_string(),
+                name: "read_file".to_string(),
+                arguments: serde_json::json!({ "file_path": "a.rs" }),
+                provider_data: serde_json::json!({
+                    "openaiResponses": { "itemId": "fc_1" }
+                }),
+            },
+            ContentBlock::Thinking {
+                thinking: "Need another lookup.".to_string(),
+                signature: reasoning_item.to_string(),
+            },
+            ContentBlock::ToolCall {
+                id: "call-2".to_string(),
+                name: "read_file".to_string(),
+                arguments: serde_json::json!({ "file_path": "b.rs" }),
+                provider_data: serde_json::json!({
+                    "openaiResponses": { "itemId": "fc_2" }
+                }),
+            },
+        ]));
+
+        let body = build_body(&request, "gpt-5.5", None);
+        let input = body["input"].as_array().expect("input should be an array");
+
+        assert_eq!(input[0]["type"], "function_call");
+        assert_eq!(input[0]["call_id"], "call-1");
+        assert_eq!(input[0]["id"], "fc_1");
+        assert_eq!(input[1]["type"], "reasoning");
+        assert_eq!(input[1]["id"], "rs_1");
+        assert_eq!(input[2]["type"], "function_call");
+        assert_eq!(input[2]["call_id"], "call-2");
+        assert_eq!(input[2]["id"], "fc_2");
     }
 
     #[test]
@@ -966,13 +1370,7 @@ mod tests {
                 }
             }),
         ];
-        let mut body = String::new();
-        for event in events {
-            body.push_str("data: ");
-            body.push_str(&event.to_string());
-            body.push('\n');
-        }
-        let stream = futures::stream::iter([Ok::<_, String>(body.into_bytes())]);
+        let stream = event_stream(events);
         let (tx, rx) = mpsc::channel(32);
 
         parse_byte_stream_with_idle_timeout(stream, tx, Duration::from_secs(1)).await;
@@ -1001,6 +1399,190 @@ mod tests {
         assert_eq!(response.usage.cache_read_tokens(), 8);
         assert_eq!(response.usage.cache_write_tokens(), 2);
         assert_eq!(response.stop_reason, StopReason::ToolUse);
+    }
+
+    #[tokio::test]
+    async fn reasoning_between_tool_calls_preserves_group_break_order() {
+        let provider_name = ProviderToolNameMapper::to_provider_name("read_file");
+        let events = vec![
+            serde_json::json!({
+                "type": "response.created",
+                "response": { "id": "resp-1", "model": "gpt-5.5" }
+            }),
+            serde_json::json!({
+                "type": "response.output_item.added",
+                "output_index": 0,
+                "item": {
+                    "type": "function_call",
+                    "id": "fc_1",
+                    "call_id": "call-1",
+                    "name": provider_name,
+                    "arguments": ""
+                }
+            }),
+            serde_json::json!({
+                "type": "response.function_call_arguments.delta",
+                "output_index": 0,
+                "item_id": "fc_1",
+                "delta": "{\"file_path\":\"a.rs\"}"
+            }),
+            serde_json::json!({
+                "type": "response.output_item.done",
+                "output_index": 0,
+                "item": {
+                    "type": "function_call",
+                    "id": "fc_1",
+                    "call_id": "call-1",
+                    "name": provider_name,
+                    "arguments": "{\"file_path\":\"a.rs\"}"
+                }
+            }),
+            serde_json::json!({
+                "type": "response.output_item.added",
+                "output_index": 1,
+                "item": {
+                    "type": "reasoning",
+                    "id": "rs_1",
+                    "summary": []
+                }
+            }),
+            serde_json::json!({
+                "type": "response.reasoning_summary_text.delta",
+                "output_index": 1,
+                "delta": "Need the second file."
+            }),
+            serde_json::json!({
+                "type": "response.output_item.done",
+                "output_index": 1,
+                "item": {
+                    "type": "reasoning",
+                    "id": "rs_1",
+                    "summary": [
+                        { "type": "summary_text", "text": "Need the second file." }
+                    ],
+                    "encrypted_content": "encrypted"
+                }
+            }),
+            serde_json::json!({
+                "type": "response.output_item.added",
+                "output_index": 2,
+                "item": {
+                    "type": "function_call",
+                    "id": "fc_2",
+                    "call_id": "call-2",
+                    "name": provider_name,
+                    "arguments": "{\"file_path\":\"b.rs\"}"
+                }
+            }),
+            serde_json::json!({
+                "type": "response.output_item.done",
+                "output_index": 2,
+                "item": {
+                    "type": "function_call",
+                    "id": "fc_2",
+                    "call_id": "call-2",
+                    "name": provider_name,
+                    "arguments": "{\"file_path\":\"b.rs\"}"
+                }
+            }),
+            serde_json::json!({
+                "type": "response.completed",
+                "response": { "usage": { "input_tokens": 1, "output_tokens": 1 } }
+            }),
+        ];
+        let stream = event_stream(events);
+        let (tx, rx) = mpsc::channel(64);
+
+        parse_byte_stream_with_idle_timeout(stream, tx, Duration::from_secs(1)).await;
+
+        let response = collect_response(rx).await;
+        let MessageContent::Blocks(blocks) = response.message.content().unwrap() else {
+            panic!("response should contain content blocks");
+        };
+        assert!(matches!(
+            &blocks[0],
+            ContentBlock::ToolCall { id, provider_data, .. }
+                if id == "call-1"
+                    && provider_data["openaiResponses"]["itemId"] == "fc_1"
+        ));
+        assert!(matches!(
+            &blocks[1],
+            ContentBlock::Thinking { thinking, signature }
+                if thinking == "Need the second file."
+                    && signature.contains("\"encrypted_content\":\"encrypted\"")
+        ));
+        assert!(matches!(
+            &blocks[2],
+            ContentBlock::ToolCall { id, provider_data, .. }
+                if id == "call-2"
+                    && provider_data["openaiResponses"]["itemId"] == "fc_2"
+        ));
+    }
+
+    #[tokio::test]
+    async fn tool_call_waits_for_final_item_name() {
+        let provider_name = ProviderToolNameMapper::to_provider_name("read_file");
+        let events = vec![
+            serde_json::json!({
+                "type": "response.created",
+                "response": { "id": "resp-1", "model": "gpt-5.5" }
+            }),
+            serde_json::json!({
+                "type": "response.output_item.added",
+                "output_index": 0,
+                "item": {
+                    "type": "function_call",
+                    "id": "fc_1",
+                    "call_id": "call-1",
+                    "arguments": ""
+                }
+            }),
+            serde_json::json!({
+                "type": "response.function_call_arguments.delta",
+                "output_index": 0,
+                "item_id": "fc_1",
+                "delta": "{\"file_path\":\"a.rs\"}"
+            }),
+            serde_json::json!({
+                "type": "response.function_call_arguments.done",
+                "output_index": 0,
+                "item_id": "fc_1",
+                "arguments": "{\"file_path\":\"a.rs\"}"
+            }),
+            serde_json::json!({
+                "type": "response.output_item.done",
+                "output_index": 0,
+                "item": {
+                    "type": "function_call",
+                    "id": "fc_1",
+                    "call_id": "call-1",
+                    "name": provider_name,
+                    "arguments": "{\"file_path\":\"a.rs\"}"
+                }
+            }),
+            serde_json::json!({
+                "type": "response.completed",
+                "response": { "usage": { "input_tokens": 1, "output_tokens": 1 } }
+            }),
+        ];
+        let stream = event_stream(events);
+        let (tx, rx) = mpsc::channel(64);
+
+        parse_byte_stream_with_idle_timeout(stream, tx, Duration::from_secs(1)).await;
+
+        let response = collect_response(rx).await;
+        let MessageContent::Blocks(blocks) = response.message.content().unwrap() else {
+            panic!("response should contain content blocks");
+        };
+        assert_eq!(response.stop_reason, StopReason::ToolUse);
+        assert!(matches!(
+            &blocks[0],
+            ContentBlock::ToolCall { id, name, arguments, provider_data }
+                if id == "call-1"
+                    && name == "read_file"
+                    && arguments["file_path"] == "a.rs"
+                    && provider_data["openaiResponses"]["itemId"] == "fc_1"
+        ));
     }
 
     #[test]

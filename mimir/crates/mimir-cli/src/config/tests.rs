@@ -165,6 +165,7 @@ fn models_json_provider_cache_hints_are_explicit_opt_in() {
             enabled: true,
             prompt_cache_key: false,
             session_id: true,
+            system_cache_control: false,
             local_cache_prompt: true,
         }
     );

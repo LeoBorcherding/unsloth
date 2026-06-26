@@ -368,7 +368,7 @@ mod tests {
     }
 
     #[test]
-    fn configured_rows_use_merged_registry_for_builtin_provider_ids() {
+    fn configured_rows_replace_builtin_provider_ids() {
         let mut providers = HashMap::new();
         providers.insert("openai".to_string(), openai_proxy_provider());
 
@@ -379,7 +379,7 @@ mod tests {
             .map(|row| row.model_id.as_str())
             .collect::<Vec<_>>();
 
-        assert!(openai_models.contains(&"gpt-4o"));
+        assert!(!openai_models.contains(&"gpt-4o"));
         assert!(openai_models.contains(&"custom-default"));
         assert!(rows.iter().any(|row| row.provider_id == "openai"
             && row.model_id == "custom-default"

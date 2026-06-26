@@ -1,6 +1,8 @@
 use crate::{ProviderCacheHintPolicy, ProviderCapabilities};
 
-use super::spec::{ApiFormat, AuthRequirement, ModelSpec, ProviderSpec, TokenPricing};
+use super::spec::{
+    ApiFormat, AuthRequirement, ModelSpec, ProviderSpec, ThinkingLevelMap, TokenPricing,
+};
 
 const BASIC: ProviderCapabilities = ProviderCapabilities {
     streaming: true,
@@ -93,6 +95,29 @@ fn priced_model(
     }
 }
 
+fn gpt55_model(
+    id: &str,
+    context_window: u64,
+    input_per_million: f64,
+    output_per_million: f64,
+) -> ModelSpec {
+    let mut model = priced_model(
+        id,
+        context_window,
+        FULL_THINKING,
+        input_per_million,
+        output_per_million,
+    );
+    model.max_output_tokens = Some(128_000);
+    model.thinking_level_map = Some(ThinkingLevelMap {
+        low: "low".to_string(),
+        medium: "medium".to_string(),
+        high: "high".to_string(),
+        xhigh: "xhigh".to_string(),
+    });
+    model
+}
+
 fn provider(
     id: &str,
     name: &str,
@@ -134,18 +159,21 @@ fn with_cache_hints(
 )]
 pub(super) fn builtin_provider_specs() -> Vec<ProviderSpec> {
     vec![
-        provider(
-            "anthropic",
-            "Anthropic",
-            "https://api.anthropic.com",
-            &["ANTHROPIC_API_KEY", "ANTHROPIC_KEY"],
-            ApiFormat::AnthropicMessages,
-            "claude-sonnet-4-6",
-            vec![
-                priced_model("claude-opus-4-6", 200_000, FULL_THINKING, 15.0, 75.0),
-                priced_model("claude-sonnet-4-6", 200_000, FULL_THINKING, 3.0, 15.0),
-                priced_model("claude-haiku-4-5", 200_000, FULL, 0.25, 1.25),
-            ],
+        with_cache_hints(
+            provider(
+                "anthropic",
+                "Anthropic",
+                "https://api.anthropic.com",
+                &["ANTHROPIC_API_KEY", "ANTHROPIC_KEY"],
+                ApiFormat::AnthropicMessages,
+                "claude-sonnet-4-6",
+                vec![
+                    priced_model("claude-opus-4-6", 200_000, FULL_THINKING, 15.0, 75.0),
+                    priced_model("claude-sonnet-4-6", 200_000, FULL_THINKING, 3.0, 15.0),
+                    priced_model("claude-haiku-4-5", 200_000, FULL, 0.25, 1.25),
+                ],
+            ),
+            ProviderCacheHintPolicy::anthropic_messages(),
         ),
         with_cache_hints(
             provider(
@@ -157,6 +185,8 @@ pub(super) fn builtin_provider_specs() -> Vec<ProviderSpec> {
                 "gpt-5.4-2026-03-05",
                 vec![
                     model("gpt-5.4-2026-03-05", 1_000_000, FULL_THINKING),
+                    gpt55_model("gpt-5.5", 272_000, 5.0, 30.0),
+                    gpt55_model("gpt-5.5-pro", 1_050_000, 30.0, 180.0),
                     priced_model("gpt-5.3-chat-latest", 1_000_000, FULL_THINKING, 2.0, 10.0),
                     priced_model("gpt-5.3-chat", 1_000_000, FULL_THINKING, 2.0, 10.0),
                     model("gpt-5.3-chatgpt", 1_000_000, FULL_THINKING),

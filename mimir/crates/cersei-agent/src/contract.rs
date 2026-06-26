@@ -212,6 +212,7 @@ pub struct SkillSummary {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentContract {
     pub system_prompt: String,
+    pub stable_system_prompt: String,
     pub tools: Vec<ToolDefinition>,
     pub tool_contracts: Vec<ToolContract>,
     pub cache_identity: ContractCacheIdentity,
@@ -244,6 +245,7 @@ pub fn render_agent_contract(
     let tool_json = serde_json::to_string(&tools).unwrap_or_default();
     AgentContract {
         system_prompt: rendered.full_prompt,
+        stable_system_prompt: rendered.stable_prefix.clone(),
         tools,
         tool_contracts,
         cache_identity: ContractCacheIdentity {
@@ -740,6 +742,11 @@ mod tests {
 
         let contract = render_agent_contract(&opts, vec![tool("read_file")]);
         let prompt = &contract.system_prompt;
+        assert!(prompt.starts_with(&contract.stable_system_prompt));
+        assert!(contract.stable_system_prompt.contains("## Response Format"));
+        assert!(!contract.stable_system_prompt.contains("<current_status>"));
+        assert!(!contract.stable_system_prompt.contains("<dynamic_context>"));
+
         let response = prompt
             .find("## Response Format")
             .expect("stable response format should render");

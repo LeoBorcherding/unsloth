@@ -79,6 +79,39 @@ fn turns_from_messages_pairs_tool_result_to_original_tool_call() {
 }
 
 #[test]
+fn turns_from_messages_keeps_signed_hidden_thinking_as_group_boundary() {
+    let turns = turns_from_messages(&[Message::assistant_blocks(vec![
+        ContentBlock::ToolCall {
+            id: "read-1".to_string(),
+            name: cersei_tools::tool_names::READ_FILE.to_string(),
+            arguments: serde_json::json!({ "paths": ["src/a.rs"] }),
+            provider_data: serde_json::Value::Null,
+        },
+        ContentBlock::Thinking {
+            thinking: String::new(),
+            signature: serde_json::json!({
+                "type": "reasoning",
+                "id": "rs_1",
+                "encrypted_content": "encrypted"
+            })
+            .to_string(),
+        },
+        ContentBlock::ToolCall {
+            id: "read-2".to_string(),
+            name: cersei_tools::tool_names::READ_FILE.to_string(),
+            arguments: serde_json::json!({ "paths": ["src/b.rs"] }),
+            provider_data: serde_json::Value::Null,
+        },
+    ])]);
+
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].parts.len(), 3);
+    assert!(matches!(turns[0].parts[0], TurnPart::Tool(_)));
+    assert!(matches!(turns[0].parts[1], TurnPart::Thinking(ref text) if text.is_empty()));
+    assert!(matches!(turns[0].parts[2], TurnPart::Tool(_)));
+}
+
+#[test]
 fn turns_from_messages_uses_compact_tool_content_when_artifact_is_missing() {
     let turns = turns_from_messages(&[
         Message::assistant_blocks(vec![ContentBlock::ToolCall {

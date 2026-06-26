@@ -11,7 +11,6 @@
     clippy::match_wildcard_for_single_variants,
     clippy::missing_errors_doc,
     clippy::must_use_candidate,
-    clippy::needless_pass_by_value,
     clippy::return_self_not_must_use,
     clippy::struct_excessive_bools,
     clippy::unnecessary_literal_bound,
@@ -197,6 +196,8 @@ pub struct PromptCacheHints {
     pub cache_family: Option<String>,
     /// Stable provider session ID used by routers that support sticky prompt-cache routing.
     pub provider_session_id: Option<String>,
+    /// Stable system prompt prefix that providers may mark as a cache breakpoint.
+    pub system_cache_prefix: Option<String>,
     /// Optional retention request for providers with explicit cache lifetimes.
     pub retention: Option<PromptCacheRetention>,
     /// Enables llama.cpp-compatible local prompt caching when a provider profile opts in.
@@ -209,6 +210,7 @@ impl PromptCacheHints {
     pub const fn is_empty(&self) -> bool {
         self.cache_family.is_none()
             && self.provider_session_id.is_none()
+            && self.system_cache_prefix.is_none()
             && self.retention.is_none()
             && self.local_cache_prompt.is_none()
     }
@@ -227,6 +229,7 @@ pub struct ProviderCacheHintPolicy {
     pub enabled: bool,
     pub prompt_cache_key: bool,
     pub session_id: bool,
+    pub system_cache_control: bool,
     pub local_cache_prompt: bool,
 }
 
@@ -238,6 +241,7 @@ impl ProviderCacheHintPolicy {
             enabled: false,
             prompt_cache_key: false,
             session_id: false,
+            system_cache_control: false,
             local_cache_prompt: false,
         }
     }
@@ -249,6 +253,19 @@ impl ProviderCacheHintPolicy {
             enabled: true,
             prompt_cache_key: true,
             session_id: false,
+            system_cache_control: false,
+            local_cache_prompt: false,
+        }
+    }
+
+    /// Enables Anthropic block-level cache control for Mimir's stable system prefix.
+    #[must_use]
+    pub const fn anthropic_messages() -> Self {
+        Self {
+            enabled: true,
+            prompt_cache_key: false,
+            session_id: false,
+            system_cache_control: true,
             local_cache_prompt: false,
         }
     }
@@ -260,6 +277,7 @@ impl ProviderCacheHintPolicy {
             enabled: true,
             prompt_cache_key: false,
             session_id: true,
+            system_cache_control: false,
             local_cache_prompt: false,
         }
     }
@@ -271,8 +289,31 @@ impl ProviderCacheHintPolicy {
             enabled: true,
             prompt_cache_key: false,
             session_id: false,
+            system_cache_control: false,
             local_cache_prompt: true,
         }
+    }
+}
+
+pub(crate) fn apply_cache_hint_policy(
+    hints: &mut PromptCacheHints,
+    policy: ProviderCacheHintPolicy,
+) {
+    if !policy.enabled {
+        *hints = PromptCacheHints::default();
+        return;
+    }
+    if !policy.prompt_cache_key {
+        hints.cache_family = None;
+    }
+    if !policy.session_id {
+        hints.provider_session_id = None;
+    }
+    if !policy.system_cache_control {
+        hints.system_cache_prefix = None;
+    }
+    if !policy.local_cache_prompt {
+        hints.local_cache_prompt = None;
     }
 }
 

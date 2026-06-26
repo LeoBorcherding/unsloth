@@ -36,6 +36,10 @@ fn builtin_cache_hint_policies_are_conservative() {
     let registry = ProviderRegistry::builtin();
 
     assert_eq!(
+        registry.provider("anthropic").unwrap().cache_hints,
+        crate::ProviderCacheHintPolicy::anthropic_messages()
+    );
+    assert_eq!(
         registry.provider("openai").unwrap().cache_hints,
         crate::ProviderCacheHintPolicy::openai_responses()
     );
@@ -50,7 +54,7 @@ fn builtin_cache_hint_policies_are_conservative() {
 }
 
 #[test]
-fn custom_provider_specs_override_and_extend_models() {
+fn custom_provider_specs_replace_builtin_models() {
     let custom = ProviderSpec {
         id: "openai".to_string(),
         name: "OpenAI Proxy".to_string(),
@@ -73,7 +77,7 @@ fn custom_provider_specs_override_and_extend_models() {
     let provider = registry.provider("openai").unwrap();
 
     assert_eq!(provider.name, "OpenAI Proxy");
-    assert!(provider.model("gpt-4o").is_some());
+    assert!(provider.model("gpt-4o").is_none());
     assert!(provider.model("local-default").is_some());
 }
 

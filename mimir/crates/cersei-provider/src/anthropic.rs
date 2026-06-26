@@ -21,6 +21,7 @@ pub struct AnthropicMessages {
     base_url: String,
     default_model: String,
     headers: Vec<HeaderSpec>,
+    cache_hints: ProviderCacheHintPolicy,
     thinking_budget: Option<u32>,
     client: reqwest::Client,
 }
@@ -36,6 +37,7 @@ impl AnthropicMessages {
             base_url,
             default_model: "claude-sonnet-4-6".to_string(),
             headers: Vec::new(),
+            cache_hints: ProviderCacheHintPolicy::anthropic_messages(),
             thinking_budget: None,
             client: reqwest::Client::new(),
         }
@@ -85,16 +87,21 @@ impl Provider for AnthropicMessages {
             vision: true,
             thinking: true,
             system_prompt: true,
-            caching: true,
+            caching: self.cache_hints.enabled,
         }
     }
 
-    async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream> {
+    fn cache_hint_policy(&self) -> ProviderCacheHintPolicy {
+        self.cache_hints
+    }
+
+    async fn complete(&self, mut request: CompletionRequest) -> Result<CompletionStream> {
         let model = if request.model.is_empty() {
             self.default_model.clone()
         } else {
             request.model.clone()
         };
+        apply_cache_hint_policy(&mut request.options.cache_hints, self.cache_hints);
 
         let api_messages = anthropic_messages(&request.messages);
 
@@ -107,7 +114,10 @@ impl Provider for AnthropicMessages {
         });
 
         if let Some(system) = &request.system {
-            body["system"] = serde_json::Value::String(system.clone());
+            body["system"] = anthropic_system_value(
+                system,
+                request.options.cache_hints.system_cache_prefix.as_deref(),
+            );
         }
 
         if !request.tools.is_empty() {
@@ -235,6 +245,28 @@ async fn parse_byte_stream_with_idle_timeout<S, B, E>(
             }
         }
     }
+}
+
+fn anthropic_system_value(system: &str, cache_prefix: Option<&str>) -> serde_json::Value {
+    let Some(prefix) = cache_prefix.filter(|prefix| !prefix.trim().is_empty()) else {
+        return serde_json::Value::String(system.to_string());
+    };
+    let Some(suffix) = system.strip_prefix(prefix) else {
+        return serde_json::Value::String(system.to_string());
+    };
+
+    let mut blocks = vec![serde_json::json!({
+        "type": "text",
+        "text": prefix,
+        "cache_control": { "type": "ephemeral" },
+    })];
+    if !suffix.is_empty() {
+        blocks.push(serde_json::json!({
+            "type": "text",
+            "text": suffix,
+        }));
+    }
+    serde_json::Value::Array(blocks)
 }
 
 fn anthropic_messages(messages: &[Message]) -> Vec<serde_json::Value> {
@@ -543,6 +575,7 @@ pub struct AnthropicMessagesBuilder {
     base_url: Option<String>,
     model: Option<String>,
     headers: Vec<HeaderSpec>,
+    cache_hints: Option<ProviderCacheHintPolicy>,
     thinking_budget: Option<u32>,
 }
 
@@ -572,6 +605,11 @@ impl AnthropicMessagesBuilder {
         self
     }
 
+    pub fn cache_hint_policy(mut self, policy: ProviderCacheHintPolicy) -> Self {
+        self.cache_hints = Some(policy);
+        self
+    }
+
     pub const fn thinking(mut self, budget_tokens: u32) -> Self {
         self.thinking_budget = Some(budget_tokens);
         self
@@ -591,6 +629,9 @@ impl AnthropicMessagesBuilder {
                 .model
                 .unwrap_or_else(|| "claude-sonnet-4-6".to_string()),
             headers: self.headers,
+            cache_hints: self
+                .cache_hints
+                .unwrap_or_else(ProviderCacheHintPolicy::anthropic_messages),
             thinking_budget: self.thinking_budget,
             client: reqwest::Client::new(),
         })
@@ -634,6 +675,22 @@ mod tests {
         assert_eq!(value[1]["source"]["media_type"], "text/plain");
         assert_eq!(value[1]["title"], "note.txt");
         assert_eq!(value[1]["citations"]["enabled"], true);
+    }
+
+    #[test]
+    fn system_cache_control_marks_stable_prefix_only() {
+        let system = "stable contract\n\n<dynamic_context>latest</dynamic_context>";
+
+        let value = anthropic_system_value(system, Some("stable contract"));
+
+        assert_eq!(value[0]["type"], "text");
+        assert_eq!(value[0]["text"], "stable contract");
+        assert_eq!(value[0]["cache_control"]["type"], "ephemeral");
+        assert_eq!(value[1]["type"], "text");
+        assert_eq!(
+            value[1]["text"],
+            "\n\n<dynamic_context>latest</dynamic_context>"
+        );
     }
 
     #[test]

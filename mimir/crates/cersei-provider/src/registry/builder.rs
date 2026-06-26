@@ -18,6 +18,7 @@ pub(super) fn build_provider(resolved: &ResolvedModel) -> Result<Box<dyn Provide
                 .base_url(&resolved.base_url)
                 .auth(auth)
                 .headers(headers)
+                .cache_hint_policy(resolved.provider.cache_hints)
                 .model(resolved.model_id())
                 .build()?,
         ),

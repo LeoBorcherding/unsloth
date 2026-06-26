@@ -272,7 +272,13 @@ fn parse_cache_hints(value: Option<&Value>) -> Result<ProviderCacheHintPolicy, S
         .ok_or_else(|| "cacheHints must be an object".to_string())?;
     reject_unknown_fields(
         hints,
-        &["enabled", "promptCacheKey", "sessionId", "localCachePrompt"],
+        &[
+            "enabled",
+            "promptCacheKey",
+            "sessionId",
+            "systemCacheControl",
+            "localCachePrompt",
+        ],
         "cacheHints",
     )?;
     let enabled = hints
@@ -291,6 +297,11 @@ fn parse_cache_hints(value: Option<&Value>) -> Result<ProviderCacheHintPolicy, S
                 .get("sessionId")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+        system_cache_control: enabled
+            && hints
+                .get("systemCacheControl")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
         local_cache_prompt: enabled
             && hints
                 .get("localCachePrompt")
@@ -307,10 +318,10 @@ fn parse_thinking_level_map(value: Option<&Value>) -> Result<Option<ThinkingLeve
         .as_object()
         .ok_or_else(|| "thinkingLevelMap must be an object".to_string())?;
     Ok(Some(ThinkingLevelMap {
-        low: required_string(map, "low")?,
-        medium: required_string(map, "medium")?,
-        high: required_string(map, "high")?,
-        xhigh: required_string(map, "xhigh")?,
+        low: required_string(map, "thinkingLevelMap.low")?,
+        medium: required_string(map, "thinkingLevelMap.medium")?,
+        high: required_string(map, "thinkingLevelMap.high")?,
+        xhigh: required_string(map, "thinkingLevelMap.xhigh")?,
     }))
 }
 

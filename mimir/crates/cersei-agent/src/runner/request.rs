@@ -123,6 +123,10 @@ fn prompt_cache_hints(
         provider_session_id: policy
             .session_id
             .then(|| provider_session_id(agent.session_id(), &cache_family)),
+        system_cache_prefix: policy
+            .system_cache_control
+            .then(|| contract.stable_system_prompt.clone())
+            .filter(|prefix| !prefix.trim().is_empty()),
         retention: None,
         local_cache_prompt: policy.local_cache_prompt.then_some(true),
     }

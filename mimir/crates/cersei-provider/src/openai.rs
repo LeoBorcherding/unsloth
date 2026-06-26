@@ -202,22 +202,6 @@ impl Provider for OpenAiChatCompletions {
     }
 }
 
-fn apply_cache_hint_policy(hints: &mut PromptCacheHints, policy: ProviderCacheHintPolicy) {
-    if !policy.enabled {
-        *hints = PromptCacheHints::default();
-        return;
-    }
-    if !policy.prompt_cache_key {
-        hints.cache_family = None;
-    }
-    if !policy.session_id {
-        hints.provider_session_id = None;
-    }
-    if !policy.local_cache_prompt {
-        hints.local_cache_prompt = None;
-    }
-}
-
 // ─── Builder ─────────────────────────────────────────────────────────────────
 
 #[derive(Default)]

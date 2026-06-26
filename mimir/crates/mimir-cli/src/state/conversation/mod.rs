@@ -657,7 +657,16 @@ fn assistant_parts_from_message(message: &Message) -> Vec<TurnPart> {
     for block in message.content_blocks() {
         match block {
             ContentBlock::Text { text } => push_text_part(&mut parts, &text),
-            ContentBlock::Thinking { thinking, .. } => push_thinking_part(&mut parts, &thinking),
+            ContentBlock::Thinking {
+                thinking,
+                signature,
+            } => {
+                if thinking.is_empty() && !signature.is_empty() {
+                    parts.push(TurnPart::Thinking(String::new()));
+                } else {
+                    push_thinking_part(&mut parts, &thinking);
+                }
+            }
             ContentBlock::ToolCall {
                 id,
                 name,
