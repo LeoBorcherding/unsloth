@@ -116,7 +116,7 @@ pub(in crate::runner) async fn finalize_model_visible_tool_result(
         };
 
     let compaction = crate::events::ToolResultCompaction::new(
-        ToolResultCompactionStage::PreContextCap,
+        ToolResultCompactionStage::OutputCap,
         tool_name,
         output.content.len(),
         finalized_content.len(),
@@ -314,7 +314,7 @@ fn limit_summary_output(summary: &str) -> String {
 
 fn model_visible_summary(summary: &str, artifact: &RawOutputArtifact) -> String {
     format!(
-        "{summary}\n\nFull raw tool output artifact: `{}` (sha256 `{}`, {} bytes). Use `rg` or `grep` on the artifact for exact details instead of loading the whole file.",
+        "{summary}\n\nFull raw tool output artifact: `{}` (sha256 `{}`, {} bytes). Recovery: use `rg` or `grep` on the artifact for exact details instead of loading the whole file.",
         artifact.path, artifact.sha256, artifact.bytes
     )
 }
@@ -331,7 +331,7 @@ fn deterministic_fallback(
     let tail_start = char_boundary_at_or_after(content, content.len().saturating_sub(tail_chars));
     let omitted = tail_start.saturating_sub(head_end);
     format!(
-        "{}\n\n[... {omitted} chars omitted after summary failed; exact raw output saved at `{}` ...]\n\n{}\n\nFull raw tool output artifact: `{}` (sha256 `{}`, {} bytes). Use `rg` or `grep` on the artifact for exact details instead of loading the whole file.",
+        "{}\n\n[... {omitted} chars omitted after summary failed; exact raw output saved at `{}` ...]\n\n{}\n\nFull raw tool output artifact: `{}` (sha256 `{}`, {} bytes). Recovery: use `rg` or `grep` on the artifact for exact details instead of loading the whole file.",
         &content[..head_end],
         artifact.path,
         &content[tail_start..],

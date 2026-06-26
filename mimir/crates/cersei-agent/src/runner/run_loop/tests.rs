@@ -1288,6 +1288,14 @@ async fn investigation_nudge_does_not_deadlock_request_build() {
     {
         let mut messages = agent.conversation.messages.lock();
         for index in 0..5 {
+            messages.push(cersei_types::Message::assistant_blocks(vec![
+                cersei_types::ContentBlock::ToolCall {
+                    id: format!("read-{index}"),
+                    name: cersei_tools::tool_names::READ_FILE.to_string(),
+                    arguments: serde_json::json!({}),
+                    provider_data: serde_json::Value::Null,
+                },
+            ]));
             messages.push(cersei_types::Message::tool_result(
                 format!("read-{index}"),
                 cersei_tools::tool_names::READ_FILE,
@@ -1318,7 +1326,7 @@ async fn investigation_nudge_does_not_deadlock_request_build() {
 }
 
 #[tokio::test]
-async fn request_pressure_compacts_active_turn_tool_prefix_before_model_call() {
+async fn request_pressure_compacts_unprotected_old_tool_round_before_model_call() {
     let provider = CapturingProvider::with_context_window([StopReason::EndTurn], 20_000);
     let captured = provider.clone();
     let agent = Agent::builder()
@@ -1343,6 +1351,20 @@ async fn request_pressure_compacts_active_turn_tool_prefix_before_model_call() {
                 false,
             ),
             cersei_types::Message::assistant_blocks(vec![cersei_types::ContentBlock::ToolCall {
+                id: "middle_shell".to_string(),
+                name: cersei_tools::tool_names::BASH.to_string(),
+                arguments: serde_json::json!({
+                    "command": "echo middle"
+                }),
+                provider_data: serde_json::Value::Null,
+            }]),
+            cersei_types::Message::tool_result(
+                "middle_shell",
+                cersei_tools::tool_names::BASH,
+                "middle output",
+                false,
+            ),
+            cersei_types::Message::assistant_blocks(vec![cersei_types::ContentBlock::ToolCall {
                 id: "latest_read".to_string(),
                 name: cersei_tools::tool_names::READ_FILE.to_string(),
                 arguments: serde_json::json!({
@@ -1354,7 +1376,7 @@ async fn request_pressure_compacts_active_turn_tool_prefix_before_model_call() {
             cersei_types::Message::tool_result(
                 "latest_read",
                 cersei_tools::tool_names::READ_FILE,
-                "latest source lines ".repeat(2_500),
+                "latest source lines ".repeat(100),
                 false,
             ),
         ])
@@ -1365,6 +1387,7 @@ async fn request_pressure_compacts_active_turn_tool_prefix_before_model_call() {
     let (_control_tx, mut control_rx) = mpsc::channel(1);
     let run_cancel = CancellationToken::new();
     let mut guidance = GuidanceQueue::new();
+    let mut tool_state = ToolExecutionState::new(&agent, run_cancel.clone());
     let selection = crate::turn_mode::ModeSelection::single(crate::turn_mode::TurnMode::Build(
         crate::turn_mode::BuildSubmode::Code,
     ));
@@ -1376,6 +1399,7 @@ async fn request_pressure_compacts_active_turn_tool_prefix_before_model_call() {
         &run_cancel,
         1,
         &mut guidance,
+        &mut tool_state,
         &selection,
     )
     .await
@@ -1399,7 +1423,7 @@ async fn request_pressure_compacts_active_turn_tool_prefix_before_model_call() {
         .find(|result| result.tool_call_id == "latest_read")
         .expect("latest tool result should be present");
 
-    assert!(old_result.model_content_text().contains("truncated"));
+    assert!(old_result.model_content_text().contains("chars omitted"));
     assert!(
         latest_result
             .model_content_text()
@@ -1417,12 +1441,12 @@ async fn request_pressure_compacts_active_turn_tool_prefix_before_model_call() {
 }
 
 #[tokio::test]
-async fn request_tool_result_budget_does_not_rewrite_persisted_history() {
+async fn context_frame_compaction_does_not_rewrite_persisted_history() {
     let provider = CapturingProvider::with_context_window([StopReason::EndTurn], 20_000);
     let captured = provider.clone();
     let memory = cersei_memory::InMemory::new();
     let old_source = "old source lines ".repeat(2_500);
-    let latest_source = "latest source lines ".repeat(2_500);
+    let latest_source = "latest source lines ".repeat(100);
     let persisted = vec![
         cersei_types::Message::user("inspect auto_dream.rs"),
         cersei_types::Message::assistant_blocks(vec![cersei_types::ContentBlock::ToolCall {
@@ -1438,6 +1462,20 @@ async fn request_tool_result_budget_does_not_rewrite_persisted_history() {
             "old_read",
             cersei_tools::tool_names::READ_FILE,
             old_source.clone(),
+            false,
+        ),
+        cersei_types::Message::assistant_blocks(vec![cersei_types::ContentBlock::ToolCall {
+            id: "middle_shell".to_string(),
+            name: cersei_tools::tool_names::BASH.to_string(),
+            arguments: serde_json::json!({
+                "command": "echo middle"
+            }),
+            provider_data: serde_json::Value::Null,
+        }]),
+        cersei_types::Message::tool_result(
+            "middle_shell",
+            cersei_tools::tool_names::BASH,
+            "middle output",
             false,
         ),
         cersei_types::Message::assistant_blocks(vec![cersei_types::ContentBlock::ToolCall {
@@ -1491,7 +1529,7 @@ async fn request_tool_result_budget_does_not_rewrite_persisted_history() {
     assert!(
         old_request_result
             .model_content_text()
-            .contains("truncated")
+            .contains("chars omitted")
     );
 
     let stored = cersei_memory::Memory::load(&memory, "session-a")

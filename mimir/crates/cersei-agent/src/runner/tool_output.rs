@@ -1,8 +1,5 @@
-pub(in crate::runner) mod budget;
 pub(in crate::runner) mod cap;
 pub(in crate::runner) mod finalize;
-
-use cersei_tools::ToolOutputProfile;
 
 use crate::events::{ToolResultCompaction, ToolResultCompactionStage};
 
@@ -46,15 +43,7 @@ impl CompactedToolText {
     }
 }
 
-fn is_source_bearing_profile(profile: &ToolOutputProfile) -> bool {
-    matches!(profile, ToolOutputProfile::FileRead(_))
-}
-
-fn tool_output_profile(details: &serde_json::Value) -> ToolOutputProfile {
-    ToolOutputProfile::from_details(details).unwrap_or_default()
-}
-
-fn log_tool_result_compaction(
+pub(in crate::runner) fn log_tool_result_compaction(
     tool_name: &str,
     original_len: usize,
     compacted_len: usize,

@@ -324,16 +324,16 @@ impl ToolResultCompaction {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolResultCompactionStage {
-    PreContextCap,
-    Budget,
+    OutputCap,
+    ContextFrame,
 }
 
 impl ToolResultCompactionStage {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::PreContextCap => "pre_context_cap",
-            Self::Budget => "budget",
+            Self::OutputCap => "output_cap",
+            Self::ContextFrame => "context_frame",
         }
     }
 }

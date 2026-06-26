@@ -10,11 +10,12 @@ use crate::{
 };
 
 use super::{
+    context::{write_canonical_tool_metadata, write_context_visibility_for_result},
     context_events::emit_agent_event,
     tool_invocation::ToolExecutionResult,
     tool_output,
     tool_plan_events::plan_event_after_tool_end,
-    tool_result_guards::{annotate_tool_error_counts, record_read_before_edit_observation},
+    tool_result_guards::{annotate_tool_error_counts, record_visible_anchor_observation},
     tool_state::ToolExecutionState,
 };
 
@@ -26,6 +27,7 @@ pub(super) async fn record_tool_results(
     results: Vec<ToolExecutionResult>,
 ) {
     let mut result_blocks = Vec::new();
+    let transcript_group_id = transcript_group_id(agent);
     for (tool_id, tool_name, tool_input, mut result, duration) in results {
         annotate_tool_error_counts(state, &tool_name, &tool_input, &mut result);
         let capped =
@@ -43,11 +45,17 @@ pub(super) async fn record_tool_results(
             .await;
         }
         let content = finalized.content;
-        record_read_before_edit_observation(state, &tool_name, &result, &content);
+        record_visible_anchor_observation(state, &tool_name, &result, &content);
         let mut details = result.details();
         if let Some(artifact) = finalized.raw_output_artifact.as_ref() {
             artifact.write_to_details(&mut details);
         }
+        write_context_visibility_for_result(&mut details, &content);
+        write_canonical_tool_metadata(
+            &mut details,
+            duration_millis(duration),
+            &transcript_group_id,
+        );
         emit_tool_end(
             agent, event_tx, state, &tool_name, &tool_id, &content, &details, &result, duration,
         )
@@ -74,6 +82,15 @@ pub(super) async fn record_tool_results(
     }
 
     agent.conversation.messages.lock().extend(result_blocks);
+}
+
+fn transcript_group_id(agent: &Agent) -> String {
+    let messages_len = agent.conversation.messages.lock().len();
+    format!("tool-round-{messages_len}")
+}
+
+fn duration_millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
 #[expect(

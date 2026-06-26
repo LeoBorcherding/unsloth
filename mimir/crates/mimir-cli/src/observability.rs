@@ -227,7 +227,7 @@ mod tests {
         record_grep_tool_fixture(recorder);
         recorder.record(&SessionEvent::Tool(
             cersei_agent::events::ToolEvent::ResultCompacted(ToolResultCompaction::new(
-                ToolResultCompactionStage::PreContextCap,
+                ToolResultCompactionStage::OutputCap,
                 cersei_tools::tool_names::GREP,
                 12_000,
                 1_200,
@@ -419,7 +419,7 @@ mod tests {
         assert_eq!(records[5]["event"], "tool_end");
         assert_eq!(records[5]["payload"]["details"]["matches"], 1);
         assert_eq!(records[6]["event"], "tool_result_compacted");
-        assert_eq!(records[6]["payload"]["stage"], "pre_context_cap");
+        assert_eq!(records[6]["payload"]["stage"], "output_cap");
         assert_eq!(
             records[6]["payload"]["tool_name"],
             cersei_tools::tool_names::GREP

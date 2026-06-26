@@ -54,11 +54,11 @@ impl RunStats {
                     .original_bytes
                     .saturating_sub(compaction.compacted_bytes);
                 match compaction.stage {
-                    ToolResultCompactionStage::PreContextCap => {
+                    ToolResultCompactionStage::OutputCap => {
                         self.original_tool_result_bytes =
                             self.original_tool_result_bytes.saturating_add(saved);
                     }
-                    ToolResultCompactionStage::Budget => {
+                    ToolResultCompactionStage::ContextFrame => {
                         self.compacted_tool_result_bytes =
                             self.compacted_tool_result_bytes.saturating_sub(saved);
                     }

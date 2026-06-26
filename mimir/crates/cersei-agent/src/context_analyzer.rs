@@ -1,4 +1,4 @@
-//! Context analyzer: token breakdown by category with compaction recommendations.
+//! Context analyzer: token breakdown by category.
 
 use cersei_types::{ContentBlock, Message, MessageContent, Role, ToolResultContent};
 
@@ -30,24 +30,6 @@ impl ContextCategory {
             Self::Unknown => "Other",
         }
     }
-}
-
-// ─── Compaction strategy ─────────────────────────────────────────────────────
-
-/// Recommendation for what to compact.
-#[derive(Debug, Clone)]
-pub enum CompactionStrategy {
-    /// Compact all messages.
-    FullCompact { expected_reduction_pct: f64 },
-    /// Compact only the oldest N messages.
-    PartialCompact {
-        messages_to_compact: usize,
-        expected_reduction_pct: f64,
-    },
-    /// Collapse repeated file reads to save space.
-    CollapseReads { expected_reduction_pct: f64 },
-    /// No compaction needed.
-    None,
 }
 
 // ─── Context analysis ────────────────────────────────────────────────────────
@@ -173,40 +155,6 @@ fn estimate_content_block_tokens(block: &ContentBlock) -> u64 {
         }
         ContentBlock::Thinking { thinking, .. } => estimate_tokens(thinking),
         _ => 10,
-    }
-}
-
-/// Suggest a compaction strategy based on the analysis.
-#[must_use]
-pub fn suggest_compaction(analysis: &ContextAnalysis, context_limit: u64) -> CompactionStrategy {
-    if context_limit == 0 || analysis.total_tokens == 0 {
-        return CompactionStrategy::None;
-    }
-
-    let usage_pct = tokens_as_f64(analysis.total_tokens) / tokens_as_f64(context_limit);
-
-    if usage_pct < 0.75 {
-        return CompactionStrategy::None;
-    }
-
-    // If tool results dominate (>40%) and we're not critical, collapse reads first
-    if analysis.category_pct(ContextCategory::ToolResults) > 0.4 && usage_pct < 0.90 {
-        return CompactionStrategy::CollapseReads {
-            expected_reduction_pct: analysis.category_pct(ContextCategory::ToolResults) * 0.5,
-        };
-    }
-
-    // Critical: full compact
-    if usage_pct >= 0.90 {
-        return CompactionStrategy::FullCompact {
-            expected_reduction_pct: analysis.compressibility * 0.7,
-        };
-    }
-
-    // Moderate: partial compact (oldest half)
-    CompactionStrategy::PartialCompact {
-        messages_to_compact: 0, // caller determines based on message count
-        expected_reduction_pct: analysis.compressibility * 0.5,
     }
 }
 
@@ -341,48 +289,6 @@ mod tests {
 
         assert!((analysis.category_pct(ContextCategory::SystemPrompt) - 0.1).abs() < 0.01);
         assert!((analysis.category_pct(ContextCategory::ToolResults) - 0.4).abs() < 0.01);
-    }
-
-    #[test]
-    fn test_suggest_none_under_75() {
-        let analysis = ContextAnalysis {
-            total_tokens: 50_000,
-            ..Default::default()
-        };
-        assert!(matches!(
-            suggest_compaction(&analysis, 200_000),
-            CompactionStrategy::None
-        ));
-    }
-
-    #[test]
-    fn test_suggest_full_over_90() {
-        let analysis = ContextAnalysis {
-            total_tokens: 185_000,
-            conversation_history_tokens: 100_000,
-            tool_results_tokens: 80_000,
-            compressibility: 0.7,
-            ..Default::default()
-        };
-        assert!(matches!(
-            suggest_compaction(&analysis, 200_000),
-            CompactionStrategy::FullCompact { .. }
-        ));
-    }
-
-    #[test]
-    fn test_suggest_collapse_reads() {
-        let analysis = ContextAnalysis {
-            total_tokens: 170_000,       // 85%
-            tool_results_tokens: 90_000, // >40% of total
-            conversation_history_tokens: 70_000,
-            compressibility: 0.6,
-            ..Default::default()
-        };
-        assert!(matches!(
-            suggest_compaction(&analysis, 200_000),
-            CompactionStrategy::CollapseReads { .. }
-        ));
     }
 
     #[test]

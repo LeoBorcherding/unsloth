@@ -647,9 +647,6 @@ impl ToolOutputProfile {
 
     /// Writes this profile into a details object.
     pub fn write_to_details(&self, details: &mut Value) {
-        if self.is_generic() {
-            return;
-        }
         if !details.is_object() {
             *details = serde_json::json!({});
         }
@@ -707,11 +704,11 @@ fn compact_file_read(profile: &FileReadProfile) -> String {
     };
     if anchors {
         format!(
-            "Anchored file content was compacted before model context: {anchor}.\nRecovery: call read_file with the needed path/range and include_anchors=true before using edit_file."
+            "Anchored file content was compacted before model context: {anchor}.\nRecovery: do not repeat the same full read. Rerun read_file with start_line and end_line for the exact range needed, and keep include_anchors=true before using edit_file."
         )
     } else {
         format!(
-            "File content was compacted before model context: {anchor}.\nRecovery: call read_file with the needed path/range; do not claim these contents were inspected until the specific range is visible."
+            "File content was compacted before model context: {anchor}.\nRecovery: do not repeat the same full read. Rerun read_file with start_line and end_line for the exact range needed; use search first if you need line numbers. Do not claim these contents were inspected until that specific range is visible."
         )
     }
 }

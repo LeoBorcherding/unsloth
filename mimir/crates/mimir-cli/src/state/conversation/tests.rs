@@ -113,6 +113,89 @@ fn turns_from_messages_uses_compact_tool_content_when_artifact_is_missing() {
 }
 
 #[test]
+fn turns_from_messages_restores_persisted_tool_metadata() {
+    let presentation = ToolPresentation::new(ToolDisplayKind::FilePathSearch)
+        .with_summary("Listed Rust source files");
+    let profile = ToolOutputProfile::Retrieval(cersei_tools::RetrievalProfile {
+        subject: "glob=\"*.rs\"; path=\"src\"".to_string(),
+        total: Some(2),
+        shown: Some(1),
+        anchors: vec![cersei_tools::RetrievalAnchor {
+            label: Some("src/lib.rs".to_string()),
+            read_path: Some("src/lib.rs".to_string()),
+            start_line: None,
+            end_line: None,
+        }],
+    });
+    let mut details = serde_json::json!({
+        "duration_ms": 37,
+        "transcript_group_id": "tool-round-12",
+        "context_visibility": {
+            "state": "hidden",
+            "source_spans": [],
+            "anchors_available": false
+        }
+    });
+    presentation.write_to_details(&mut details);
+    profile.write_to_details(&mut details);
+
+    let turns = turns_from_messages(&[
+        Message::assistant_blocks(vec![ContentBlock::ToolCall {
+            id: "glob-1".to_string(),
+            name: cersei_tools::tool_names::GLOB.to_string(),
+            arguments: serde_json::json!({ "path": "src", "pattern": "*.rs" }),
+            provider_data: serde_json::Value::Null,
+        }]),
+        Message::tool_result_with_details(
+            "glob-1",
+            cersei_tools::tool_names::GLOB,
+            ToolResultContent::Text("src/lib.rs".to_string()),
+            false,
+            details,
+        ),
+    ]);
+
+    let tool = tool_part(&turns[0].parts[0]);
+    assert_eq!(tool.status, ToolStatus::Done);
+    assert_eq!(tool.output_full(), Some("src/lib.rs"));
+    assert_eq!(tool.presentation, presentation);
+    assert_eq!(tool.output_profile.as_ref(), Some(&profile));
+    assert_eq!(tool.duration_ms, Some(37));
+    assert_eq!(tool.transcript_group_id.as_deref(), Some("tool-round-12"));
+    assert_eq!(
+        tool.context_visibility
+            .as_ref()
+            .map(|visibility| visibility.state),
+        Some(ToolContextVisibilityState::Hidden)
+    );
+}
+
+#[test]
+fn turns_from_messages_restores_generic_output_profile() {
+    let mut details = serde_json::Value::Null;
+    ToolOutputProfile::Generic.write_to_details(&mut details);
+
+    let turns = turns_from_messages(&[
+        Message::assistant_blocks(vec![ContentBlock::ToolCall {
+            id: "shell-1".to_string(),
+            name: cersei_tools::tool_names::BASH.to_string(),
+            arguments: serde_json::json!({ "command": "echo ok" }),
+            provider_data: serde_json::Value::Null,
+        }]),
+        Message::tool_result_with_details(
+            "shell-1",
+            cersei_tools::tool_names::BASH,
+            ToolResultContent::Text("ok".to_string()),
+            false,
+            details,
+        ),
+    ]);
+
+    let tool = tool_part(&turns[0].parts[0]);
+    assert_eq!(tool.output_profile, Some(ToolOutputProfile::Generic));
+}
+
+#[test]
 fn turns_from_messages_projects_structured_submit_plan_to_preview() {
     let turns = turns_from_messages(&[
         Message::assistant_blocks(vec![ContentBlock::ToolCall {

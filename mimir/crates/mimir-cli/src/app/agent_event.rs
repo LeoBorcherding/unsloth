@@ -80,13 +80,13 @@ impl App {
                 id,
                 result,
                 is_error,
-                details: _,
+                details,
                 output_profile,
                 presentation,
                 duration,
             } => {
                 let refresh_status = presentation.display_kind == ToolDisplayKind::Status;
-                self.state.finish_tool(&ToolFinishedUpdate::from_event(
+                let update = ToolFinishedUpdate::from_event(
                     id,
                     name,
                     result,
@@ -94,7 +94,9 @@ impl App {
                     output_profile,
                     presentation,
                     Some(duration),
-                ));
+                )
+                .with_persisted_details(&details);
+                self.state.finish_tool(&update);
                 if refresh_status {
                     self.refresh_status_from_session();
                 }
@@ -509,11 +511,11 @@ mod tests {
 
         app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::ResultCompacted(
             ToolResultCompaction::new(
-                cersei_agent::events::ToolResultCompactionStage::PreContextCap,
+                cersei_agent::events::ToolResultCompactionStage::OutputCap,
                 "Read",
                 12_000,
                 1_200,
-                "generic-line-cap",
+                "generic-char-cap",
                 "file_read",
             )
             .with_tool_call_id("tool-1"),
@@ -548,7 +550,7 @@ mod tests {
 
         app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::ResultCompacted(
             ToolResultCompaction::new(
-                cersei_agent::events::ToolResultCompactionStage::Budget,
+                cersei_agent::events::ToolResultCompactionStage::ContextFrame,
                 "Read",
                 12_000,
                 1_200,
@@ -562,7 +564,7 @@ mod tests {
         assert_eq!(tool.model_compactions.len(), 1);
         assert_eq!(
             tool.model_compactions[0].stage,
-            cersei_agent::events::ToolResultCompactionStage::Budget
+            cersei_agent::events::ToolResultCompactionStage::ContextFrame
         );
     }
 

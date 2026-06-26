@@ -17,7 +17,16 @@ use cersei_tools::permissions::{AllowAll, AllowReadOnly, PermissionPolicy};
 use self::provider::provider_for_session;
 use self::tools::{mimir_toolset, model_visible_tool_names};
 
-const AGENT_BUILDER_DEFAULT_TOOL_RESULT_BUDGET: usize = 50_000;
+// Unknown or tiny context windows keep the historical conservative cap.
+const MIMIR_MIN_TOOL_RESULT_BUDGET_CHARS: usize = 50_000;
+// Tool output can be dense source text; use the same rough estimate used for
+// context-frame sizing to turn context tokens into characters.
+const MIMIR_TOOL_RESULT_CHARS_PER_TOKEN: u64 = 4;
+// Keep tool output bounded to a quarter of the effective context window.
+const MIMIR_TOOL_RESULT_CONTEXT_PERCENT: u64 = 25;
+const PERCENT_SCALE: u64 = 100;
+// Large-context models should not let tool history dominate the prompt.
+const MIMIR_MAX_TOOL_RESULT_BUDGET_CHARS: usize = 1_000_000;
 
 pub async fn build_agent(
     connection: &Connection,
@@ -30,6 +39,7 @@ pub async fn build_agent(
     let provider = provider_for_session(connection, session)?;
     let model = connection.model();
     let capabilities = provider.capabilities(model);
+    let tool_result_budget = mimir_tool_result_budget_chars(provider.context_window(model));
     let memory = cersei_memory::JsonlMemory::with_cwd(session.dir.clone(), &session.cwd);
     if !matches!(active_leaf, SessionLeafTarget::Default) {
         memory
@@ -52,6 +62,7 @@ pub async fn build_agent(
         .memory(memory)
         .inherited_tool_runtime(tool_runtime)
         .available_skills(available_skills)
+        .tool_result_budget(tool_result_budget)
         .tool_output_artifact_dir(session.dir.clone())
         .session_id(session.id.clone())
         .cache_environment_bit("provider_id", connection.provider_id().to_string())
@@ -67,7 +78,7 @@ pub async fn build_agent(
     if let Some(trace) = &trace_recorder {
         let compression_level = "off".to_string();
         trace.record_agent_rebuilt(
-            AGENT_BUILDER_DEFAULT_TOOL_RESULT_BUDGET,
+            tool_result_budget,
             &compression_level,
             &toolset.installed_tool_names,
             &available_tools,
@@ -79,6 +90,23 @@ pub async fn build_agent(
     }
 
     Ok(builder.build().await?)
+}
+
+#[must_use]
+fn mimir_tool_result_budget_chars(context_window_tokens: u64) -> usize {
+    if context_window_tokens == 0 {
+        return MIMIR_MIN_TOOL_RESULT_BUDGET_CHARS;
+    }
+
+    let budget_chars = context_window_tokens
+        .saturating_mul(MIMIR_TOOL_RESULT_CHARS_PER_TOKEN)
+        .saturating_mul(MIMIR_TOOL_RESULT_CONTEXT_PERCENT)
+        / PERCENT_SCALE;
+
+    usize::try_from(budget_chars).unwrap_or(usize::MAX).clamp(
+        MIMIR_MIN_TOOL_RESULT_BUDGET_CHARS,
+        MIMIR_MAX_TOOL_RESULT_BUDGET_CHARS,
+    )
 }
 
 fn thinking_budget_for_capabilities(

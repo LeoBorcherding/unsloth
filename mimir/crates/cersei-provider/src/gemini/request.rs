@@ -2,39 +2,12 @@
 
 use crate::CompletionRequest;
 use crate::tool_names::ProviderToolNameMapper;
-use cersei_types::{ContentBlock, Message, MessageContent};
+use cersei_types::{ContentBlock, Message, MessageContent, ToolResultMessage};
 use std::collections::HashMap;
 
 pub(crate) fn build_body(request: &CompletionRequest) -> serde_json::Value {
     let tool_name_map = tool_name_map(&request.messages);
-    let mut contents = Vec::new();
-
-    for msg in &request.messages {
-        match msg {
-            Message::User(_) => push_user(msg, &mut contents),
-            Message::Assistant(_) => push_assistant(msg, &mut contents),
-            Message::System(_) => {}
-            Message::ToolResult(tool_result) => {
-                let func_name = tool_name_map
-                    .get(&tool_result.tool_call_id)
-                    .cloned()
-                    .unwrap_or_else(|| {
-                        ProviderToolNameMapper::to_provider_name(&tool_result.tool_name)
-                    });
-                contents.push(serde_json::json!({
-                    "role": "user",
-                    "parts": [{
-                        "functionResponse": {
-                            "name": func_name,
-                            "response": {
-                                "content": tool_result.model_content_text(),
-                            },
-                        },
-                    }],
-                }));
-            }
-        }
-    }
+    let contents = gemini_contents(&request.messages, &tool_name_map);
 
     let mut body = serde_json::json!({
         "contents": contents,
@@ -82,6 +55,54 @@ pub(crate) fn build_body(request: &CompletionRequest) -> serde_json::Value {
     ]);
 
     body
+}
+
+fn gemini_contents(
+    messages: &[Message],
+    tool_name_map: &HashMap<String, String>,
+) -> Vec<serde_json::Value> {
+    let mut contents = Vec::new();
+    let mut index = 0usize;
+    while let Some(message) = messages.get(index) {
+        if matches!(message, Message::ToolResult(_)) {
+            let mut parts = Vec::new();
+            while let Some(Message::ToolResult(tool_result)) = messages.get(index) {
+                parts.push(function_response_part(tool_result, tool_name_map));
+                index = index.saturating_add(1);
+            }
+            contents.push(serde_json::json!({
+                "role": "user",
+                "parts": parts,
+            }));
+            continue;
+        }
+
+        match message {
+            Message::User(_) => push_user(message, &mut contents),
+            Message::Assistant(_) => push_assistant(message, &mut contents),
+            Message::System(_) | Message::ToolResult(_) => {}
+        }
+        index = index.saturating_add(1);
+    }
+    contents
+}
+
+fn function_response_part(
+    tool_result: &ToolResultMessage,
+    tool_name_map: &HashMap<String, String>,
+) -> serde_json::Value {
+    let func_name = tool_name_map
+        .get(&tool_result.tool_call_id)
+        .cloned()
+        .unwrap_or_else(|| ProviderToolNameMapper::to_provider_name(&tool_result.tool_name));
+    serde_json::json!({
+        "functionResponse": {
+            "name": func_name,
+            "response": {
+                "content": tool_result.model_content_text(),
+            },
+        },
+    })
 }
 
 fn tool_name_map(messages: &[Message]) -> HashMap<String, String> {
@@ -229,5 +250,48 @@ mod tests {
             ProviderToolNameMapper::to_original_name(declaration),
             "Search-Files.v2"
         );
+    }
+
+    #[test]
+    fn parallel_tool_results_share_one_function_response_turn() {
+        let mut request = CompletionRequest::new("gemini");
+        request.messages.push(Message::assistant_blocks(vec![
+            ContentBlock::ToolCall {
+                id: "call-1".to_string(),
+                name: "read_file".to_string(),
+                arguments: serde_json::json!({"path": "a.rs"}),
+                provider_data: serde_json::Value::Null,
+            },
+            ContentBlock::ToolCall {
+                id: "call-2".to_string(),
+                name: "grep".to_string(),
+                arguments: serde_json::json!({"pattern": "needle"}),
+                provider_data: serde_json::Value::Null,
+            },
+        ]));
+        request.messages.push(Message::tool_result(
+            "call-1",
+            "read_file",
+            "file output",
+            false,
+        ));
+        request
+            .messages
+            .push(Message::tool_result("call-2", "grep", "grep output", false));
+
+        let body = build_body(&request);
+        let contents = body["contents"]
+            .as_array()
+            .expect("contents should be an array");
+
+        assert_eq!(contents.len(), 2);
+        assert_eq!(contents[0]["role"], "model");
+        assert_eq!(contents[1]["role"], "user");
+        let parts = contents[1]["parts"]
+            .as_array()
+            .expect("tool results should share one user turn");
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0]["functionResponse"]["name"], "read_file");
+        assert_eq!(parts[1]["functionResponse"]["name"], "grep");
     }
 }

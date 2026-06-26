@@ -78,7 +78,7 @@ fn run_summary_exposes_behavior_metrics_from_events() {
             tool_results_by_tool: Vec::new(),
         })),
         SessionEvent::Tool(ToolEvent::ResultCompacted(ToolResultCompaction::new(
-            ToolResultCompactionStage::PreContextCap,
+            ToolResultCompactionStage::OutputCap,
             "search_contents_by_grep",
             1_000,
             100,
@@ -106,7 +106,7 @@ fn run_summary_exposes_behavior_metrics_from_events() {
             duration: Duration::from_millis(2),
         }),
         SessionEvent::Tool(ToolEvent::ResultCompacted(ToolResultCompaction::new(
-            ToolResultCompactionStage::Budget,
+            ToolResultCompactionStage::ContextFrame,
             "search_contents_by_grep",
             100,
             30,

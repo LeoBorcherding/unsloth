@@ -2,9 +2,9 @@ use cersei_agent::events::ToolResultCompaction;
 use cersei_agent::events::ToolResultCompactionStage;
 use cersei_tools::ToolDisplayKind;
 
-use crate::state::{ToolCall, ToolStatus};
+use crate::state::{ToolCall, ToolContextVisibility, ToolContextVisibilityState, ToolStatus};
 
-use super::metadata::{file_read_range, file_read_view};
+use super::metadata::{file_read_range, file_read_view, format_count};
 
 pub(super) fn model_visibility_notes(tool: &ToolCall, kind: ToolDisplayKind) -> Vec<String> {
     let mut notes = Vec::new();
@@ -16,6 +16,9 @@ pub(super) fn model_visibility_notes(tool: &ToolCall, kind: ToolDisplayKind) -> 
 }
 
 fn file_read_visibility_notes(tool: &ToolCall) -> Vec<String> {
+    if let Some(visibility) = &tool.context_visibility {
+        return file_read_context_visibility_notes(tool, visibility);
+    }
     let Some(view) = file_read_view(tool) else {
         return Vec::new();
     };
@@ -52,6 +55,80 @@ fn file_read_visibility_notes(tool: &ToolCall) -> Vec<String> {
     notes
 }
 
+fn file_read_context_visibility_notes(
+    tool: &ToolCall,
+    visibility: &ToolContextVisibility,
+) -> Vec<String> {
+    if visibility.state == ToolContextVisibilityState::Hidden {
+        return Vec::new();
+    }
+    let Some(view) = file_read_view(tool) else {
+        return Vec::new();
+    };
+    let mut notes = Vec::new();
+    let multi_file = view.is_multi_file();
+    for span in &visibility.source_spans {
+        let Some(range) =
+            context_span_range(tool, span.path.as_str(), span.start_line, span.end_line)
+        else {
+            continue;
+        };
+        let base = if visibility.state == ToolContextVisibilityState::Preview {
+            "file preview"
+        } else {
+            "file view"
+        };
+        let prefix = if multi_file {
+            format!("{base}: {}", span.path)
+        } else {
+            base.to_string()
+        };
+        notes.push(format!("{prefix}: {range}"));
+        if span.anchors_available {
+            let anchor_note = if visibility.state == ToolContextVisibilityState::Preview {
+                "anchored preview"
+            } else {
+                "anchored read"
+            };
+            if multi_file {
+                notes.push(format!("{anchor_note}: {}", span.path));
+            } else {
+                notes.push(anchor_note.to_string());
+            }
+        }
+    }
+    notes
+}
+
+fn context_span_range(
+    tool: &ToolCall,
+    path: &str,
+    start_line: Option<u64>,
+    end_line: Option<u64>,
+) -> Option<String> {
+    let total_lines = file_read_view(tool)?
+        .files
+        .iter()
+        .find(|file| file.path == path)
+        .map(|file| file.total_lines);
+    match (start_line, end_line, total_lines) {
+        (Some(start), Some(end), Some(total)) => Some(format!(
+            "{} – {} of {}",
+            format_count(start),
+            format_count(end),
+            format_count(total)
+        )),
+        (Some(line), None, Some(total)) | (None, Some(line), Some(total)) => {
+            Some(format!("{} of {}", format_count(line), format_count(total)))
+        }
+        (Some(start), Some(end), None) => {
+            Some(format!("{} – {}", format_count(start), format_count(end)))
+        }
+        (Some(line), None, None) | (None, Some(line), None) => Some(format_count(line)),
+        (None, None, _) => None,
+    }
+}
+
 fn compaction_note(compaction: &ToolResultCompaction) -> String {
     let base = format!(
         "{}: {} -> {} before model",
@@ -66,18 +143,19 @@ fn compaction_note(compaction: &ToolResultCompaction) -> String {
 }
 
 fn compaction_label(compaction: &ToolResultCompaction) -> &'static str {
-    match compaction.stage {
-        ToolResultCompactionStage::PreContextCap if compaction.profile_kind == "file_read" => {
-            "file read capped"
+    match compaction.strategy.as_str() {
+        "source-preview-cap" => "source preview capped",
+        "source-visible-budget" => "context frame hid file content",
+        "tool-round-budget" => "context frame compacted result",
+        "tool-round-repaired" => "tool result pair repaired",
+        "condense-summary" => "condense summary compacted context",
+        "structured-cap-profile" | "generic-char-cap" | "deterministic-fallback" => {
+            "tool output capped"
         }
-        ToolResultCompactionStage::PreContextCap => "tool result capped",
-        ToolResultCompactionStage::Budget if compaction.strategy == "read-file-duplicate" => {
-            "unchanged read collapsed"
-        }
-        ToolResultCompactionStage::Budget if compaction.profile_kind == "file_read" => {
-            "request budget hid file content"
-        }
-        ToolResultCompactionStage::Budget => "request budget compacted result",
+        _ => match compaction.stage {
+            ToolResultCompactionStage::OutputCap => "tool output capped",
+            ToolResultCompactionStage::ContextFrame => "context frame compacted result",
+        },
     }
 }
 

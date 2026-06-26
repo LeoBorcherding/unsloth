@@ -6,9 +6,10 @@ use crate::{Agent, AgentOutput, events::AgentControl};
 use super::{
     cancel::{self, ActiveRunGuard},
     compaction,
-    context_events::{emit_context_snapshot, request_context_analysis},
-    history, request_budget,
-    request_budget::ToolBudgetEvents,
+    context_events::emit_context_snapshot,
+    context_frame,
+    context_frame::ContextFrameEvents,
+    history,
 };
 
 const MANUAL_COMPACTION_TURN: u32 = 0;
@@ -27,44 +28,40 @@ pub(crate) async fn compact_context_streaming(
     }
 
     history::load_session_history_silent(agent).await?;
-    let selection = request_budget::selection_for_current_session(agent);
-    let (mut request_bundle, mut analysis) =
-        request_budget::build_analyzed_request(agent, &[], &selection);
-    if request_budget::apply_request_tool_result_budget(
+    let selection = context_frame::selection_for_current_session(agent);
+    let (mut request_bundle, mut analysis, mut outcome) =
+        context_frame::build_analyzed_request(agent, &[], &selection);
+    let _ = context_frame::emit_context_frame_compactions(
         agent,
         &event_tx,
-        &mut request_bundle,
-        &analysis,
-        ToolBudgetEvents::Suppress,
+        &outcome,
+        ContextFrameEvents::Suppress,
     )
-    .await
-    {
-        analysis = request_context_analysis(&request_bundle.request);
-    }
+    .await;
 
     if let Some(pending_compaction) = compaction::compact_context_for_request(
         agent,
         &event_tx,
         MANUAL_COMPACTION_TURN,
-        &request_bundle.model,
-        &analysis,
-        request_bundle.message_count,
         custom_instructions.as_deref(),
+        compaction::ContextCompactionRequest::new(
+            &request_bundle.model,
+            &analysis,
+            request_bundle.message_count,
+            &request_bundle.request.messages,
+        ),
     )
     .await?
     {
-        (request_bundle, analysis) = request_budget::build_analyzed_request(agent, &[], &selection);
-        if request_budget::apply_request_tool_result_budget(
+        (request_bundle, analysis, outcome) =
+            context_frame::build_analyzed_request(agent, &[], &selection);
+        let _ = context_frame::emit_context_frame_compactions(
             agent,
             &event_tx,
-            &mut request_bundle,
-            &analysis,
-            ToolBudgetEvents::Suppress,
+            &outcome,
+            ContextFrameEvents::Suppress,
         )
-        .await
-        {
-            analysis = request_context_analysis(&request_bundle.request);
-        }
+        .await;
         if !compaction::complete_preflight_compaction(
             agent,
             &event_tx,
@@ -73,33 +70,26 @@ pub(crate) async fn compact_context_streaming(
         )
         .await?
         {
-            (request_bundle, analysis) =
-                request_budget::build_analyzed_request(agent, &[], &selection);
-            if request_budget::apply_request_tool_result_budget(
+            (request_bundle, analysis, outcome) =
+                context_frame::build_analyzed_request(agent, &[], &selection);
+            let _ = context_frame::emit_context_frame_compactions(
                 agent,
                 &event_tx,
-                &mut request_bundle,
-                &analysis,
-                ToolBudgetEvents::Suppress,
+                &outcome,
+                ContextFrameEvents::Suppress,
             )
-            .await
-            {
-                analysis = request_context_analysis(&request_bundle.request);
-            }
+            .await;
         }
     } else {
-        (request_bundle, analysis) = request_budget::build_analyzed_request(agent, &[], &selection);
-        if request_budget::apply_request_tool_result_budget(
+        (request_bundle, analysis, outcome) =
+            context_frame::build_analyzed_request(agent, &[], &selection);
+        let _ = context_frame::emit_context_frame_compactions(
             agent,
             &event_tx,
-            &mut request_bundle,
-            &analysis,
-            ToolBudgetEvents::Suppress,
+            &outcome,
+            ContextFrameEvents::Suppress,
         )
-        .await
-        {
-            analysis = request_context_analysis(&request_bundle.request);
-        }
+        .await;
     }
 
     emit_context_snapshot(

@@ -495,8 +495,7 @@ fn read_file_heading(file: &FileReadEntry, empty_file: bool) -> String {
 
 fn is_read_recovery_text(content: &str) -> bool {
     let trimmed = content.trim_start();
-    trimmed.starts_with("read_file result collapsed:")
-        || trimmed.starts_with("File content was compacted before model context:")
+    trimmed.starts_with("File content was compacted before model context:")
         || trimmed.starts_with("Anchored file content was compacted before model context:")
 }
 

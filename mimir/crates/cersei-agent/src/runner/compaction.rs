@@ -44,20 +44,47 @@ pub(super) struct PendingContextCompaction {
     before_breakdown: ContextTokenBreakdown,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct ContextCompactionRequest<'a> {
+    model: &'a str,
+    analysis: &'a ContextAnalysis,
+    message_count: usize,
+    framed_messages: &'a [Message],
+}
+
+impl<'a> ContextCompactionRequest<'a> {
+    pub(super) const fn new(
+        model: &'a str,
+        analysis: &'a ContextAnalysis,
+        message_count: usize,
+        framed_messages: &'a [Message],
+    ) -> Self {
+        Self {
+            model,
+            analysis,
+            message_count,
+            framed_messages,
+        }
+    }
+}
+
 pub(super) async fn preflight_compact_if_needed(
     agent: &Agent,
     event_tx: &mpsc::Sender<SessionEvent>,
     turn: u32,
-    model: &str,
-    analysis: &ContextAnalysis,
-    message_count: usize,
     max_tokens: u32,
+    request: ContextCompactionRequest<'_>,
 ) -> Result<Option<PendingContextCompaction>> {
     if !agent.runtime.auto_compact {
         return Ok(None);
     }
 
-    let pressure = context_pressure(agent, model, analysis, message_count);
+    let pressure = context_pressure(
+        agent,
+        request.model,
+        request.analysis,
+        request.message_count,
+    );
     emit_token_warning_if_needed(agent, event_tx, pressure.pct_used).await;
 
     let trigger_tokens = compaction_trigger_tokens(
@@ -69,20 +96,39 @@ pub(super) async fn preflight_compact_if_needed(
         return Ok(None);
     }
 
-    compact_for_pressure(agent, event_tx, turn, pressure, None).await
+    compact_for_pressure(
+        agent,
+        event_tx,
+        turn,
+        pressure,
+        None,
+        request.framed_messages,
+    )
+    .await
 }
 
 pub(super) async fn compact_context_for_request(
     agent: &Agent,
     event_tx: &mpsc::Sender<SessionEvent>,
     turn: u32,
-    model: &str,
-    analysis: &ContextAnalysis,
-    message_count: usize,
     custom_instructions: Option<&str>,
+    request: ContextCompactionRequest<'_>,
 ) -> Result<Option<PendingContextCompaction>> {
-    let pressure = context_pressure(agent, model, analysis, message_count);
-    compact_for_pressure(agent, event_tx, turn, pressure, custom_instructions).await
+    let pressure = context_pressure(
+        agent,
+        request.model,
+        request.analysis,
+        request.message_count,
+    );
+    compact_for_pressure(
+        agent,
+        event_tx,
+        turn,
+        pressure,
+        custom_instructions,
+        request.framed_messages,
+    )
+    .await
 }
 
 fn context_pressure(
@@ -110,6 +156,7 @@ async fn compact_for_pressure(
     turn: u32,
     pressure: ContextPressure,
     custom_instructions: Option<&str>,
+    framed_messages: &[Message],
 ) -> Result<Option<PendingContextCompaction>> {
     if static_overhead_from_breakdown(&pressure.before_breakdown) >= pressure.context_window {
         emit_compaction_started(agent, event_tx, turn, &pressure).await;
@@ -126,7 +173,9 @@ async fn compact_for_pressure(
         return Ok(None);
     }
     emit_compaction_started(agent, event_tx, turn, &pressure).await;
-    let applied = compact_conversation_for_pressure(agent, &pressure, custom_instructions).await?;
+    let applied =
+        compact_conversation_for_pressure(agent, &pressure, custom_instructions, framed_messages)
+            .await?;
     if !applied.applied {
         let reason = applied
             .reason
@@ -406,13 +455,16 @@ async fn compact_conversation_for_pressure(
     agent: &Agent,
     pressure: &ContextPressure,
     custom_instructions: Option<&str>,
+    framed_messages: &[Message],
 ) -> Result<AppliedCompaction> {
     let msgs_snapshot = agent.conversation.messages.lock().clone();
+    let framed_snapshot = framed_messages.to_vec();
     let compact_context = compact_context_for_agent(agent).await?;
     let budget = compact_budget(agent, pressure);
-    match compact::compact_conversation(
+    match compact::compact_conversation_with_summary_messages(
         agent.provider.as_ref(),
         &msgs_snapshot,
+        &framed_snapshot,
         &pressure.model_name,
         budget,
         compact_context,

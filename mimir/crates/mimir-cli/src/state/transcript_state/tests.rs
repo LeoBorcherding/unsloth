@@ -108,7 +108,7 @@ fn tool_compaction_updates_progressing_then_ready_tool_by_id() {
         ToolPresentation::default(),
     ));
     let compaction = ToolResultCompaction::new(
-        ToolResultCompactionStage::Budget,
+        ToolResultCompactionStage::ContextFrame,
         "Read",
         100,
         20,

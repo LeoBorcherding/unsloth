@@ -4,7 +4,7 @@ use ratatui::text::{Line, Span};
 
 use crate::{
     app::App,
-    state::{Turn, TurnPart, TurnRole},
+    state::{ToolStatus, Turn, TurnPart, TurnRole},
 };
 
 use super::{
@@ -225,9 +225,24 @@ fn exploration_group_at(
 ) -> Option<(Vec<&crate::state::ToolCall>, usize)> {
     let mut tools = Vec::new();
     let mut index = start;
+    let group_id = match parts.get(start) {
+        Some(TurnPart::Tool(tool)) => tool.transcript_group_id.as_deref(),
+        _ => None,
+    };
     while let Some(TurnPart::Tool(tool)) = parts.get(index) {
         if !tool_is_groupable_exploration(tool) {
             break;
+        }
+        match group_id {
+            Some(group_id)
+                if tool.transcript_group_id.as_deref() != Some(group_id)
+                    && !(tool.transcript_group_id.is_none()
+                        && tool.status == ToolStatus::Running) =>
+            {
+                break;
+            }
+            None if tool.transcript_group_id.is_some() => break,
+            Some(_) | None => {}
         }
         tools.push(tool);
         index = index.saturating_add(1);

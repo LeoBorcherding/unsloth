@@ -4,7 +4,7 @@ use std::{
 };
 
 use cersei_provider::{CompletionRequest, CompletionResponse, PromptCacheHints, StreamAccumulator};
-use cersei_types::{CerseiError, Message, Result, StreamEvent};
+use cersei_types::{CerseiError, ContentBlock, Message, MessageContent, Result, StreamEvent};
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -405,14 +405,7 @@ fn investigation_progress_nudge(agent: &Agent, turn_mode: TurnMode) -> Option<Co
     const INVESTIGATION_WINDOW: usize = 5;
 
     let messages = agent.conversation.messages.lock();
-    let tool_names = messages
-        .iter()
-        .rev()
-        .filter_map(Message::as_tool_result)
-        .filter(|result| !result.is_error)
-        .map(|result| result.tool_name.as_str())
-        .take(INVESTIGATION_WINDOW)
-        .collect::<Vec<_>>();
+    let tool_names = recent_completed_tool_result_names(&messages, INVESTIGATION_WINDOW);
 
     if tool_names.len() < INVESTIGATION_WINDOW
         || !tool_names.iter().all(|name| is_investigation_tool(name))
@@ -427,6 +420,45 @@ fn investigation_progress_nudge(agent: &Agent, turn_mode: TurnMode) -> Option<Co
         TurnMode::Build(_) => None,
         TurnMode::Plan => Some(ContractNudge::InvestigationProgressPlan),
     }
+}
+
+fn recent_completed_tool_result_names(messages: &[Message], limit: usize) -> Vec<&str> {
+    let mut names = Vec::new();
+    for (index, message) in messages.iter().enumerate().rev() {
+        let Message::ToolResult(result) = message else {
+            continue;
+        };
+        if result.is_error || !tool_result_has_tool_use(messages, index, &result.tool_call_id) {
+            continue;
+        }
+        names.push(result.tool_name.as_str());
+        if names.len() >= limit {
+            break;
+        }
+    }
+    names
+}
+
+fn tool_result_has_tool_use(messages: &[Message], result_index: usize, tool_call_id: &str) -> bool {
+    let mut assistant_index = result_index;
+    while assistant_index > 0
+        && matches!(
+            messages.get(assistant_index - 1),
+            Some(Message::ToolResult(_))
+        )
+    {
+        assistant_index -= 1;
+    }
+    assistant_index
+        .checked_sub(1)
+        .and_then(|index| messages.get(index))
+        .and_then(Message::content)
+        .is_some_and(|content| match content {
+            MessageContent::Blocks(blocks) => blocks.iter().any(
+                |block| matches!(block, ContentBlock::ToolCall { id, .. } if id == tool_call_id),
+            ),
+            MessageContent::Text(_) => false,
+        })
 }
 
 fn is_investigation_tool(name: &str) -> bool {
@@ -682,6 +714,17 @@ mod tests {
             .messages
             .lock()
             .push(Message::tool_result(id, tool_name, "ok", false));
+    }
+
+    fn push_successful_tool_pair(agent: &Agent, id: &str, tool_name: &str) {
+        let mut messages = agent.conversation.messages.lock();
+        messages.push(Message::assistant_blocks(vec![ContentBlock::ToolCall {
+            id: id.to_string(),
+            name: tool_name.to_string(),
+            arguments: serde_json::json!({}),
+            provider_data: serde_json::Value::Null,
+        }]));
+        messages.push(Message::tool_result(id, tool_name, "ok", false));
     }
 
     fn cache_family_for(agent: &Agent, turn_mode: TurnMode) -> String {
@@ -985,7 +1028,7 @@ mod tests {
     fn build_request_nudges_after_five_investigation_tools() {
         let agent = planning_agent();
         for index in 0..5 {
-            push_successful_tool_result(
+            push_successful_tool_pair(
                 &agent,
                 &format!("read-{index}"),
                 cersei_tools::tool_names::READ_FILE,
@@ -1005,7 +1048,7 @@ mod tests {
         let agent = planning_agent();
         agent.set_mode(crate::SessionMode::Plan);
         for index in 0..5 {
-            push_successful_tool_result(
+            push_successful_tool_pair(
                 &agent,
                 &format!("read-{index}"),
                 cersei_tools::tool_names::READ_FILE,
@@ -1022,13 +1065,30 @@ mod tests {
     fn request_does_not_nudge_when_status_update_interrupts_investigation_run() {
         let agent = planning_agent();
         for index in 0..4 {
+            push_successful_tool_pair(
+                &agent,
+                &format!("read-{index}"),
+                cersei_tools::tool_names::READ_FILE,
+            );
+        }
+        push_successful_tool_pair(&agent, "status-1", cersei_tools::tool_names::UPDATE_STATUS);
+
+        let request = request_for(&agent);
+        let system = request.system.as_deref().unwrap_or_default();
+
+        assert!(!system.contains("last five successful tool calls"));
+    }
+
+    #[test]
+    fn request_does_not_nudge_from_orphan_investigation_results() {
+        let agent = planning_agent();
+        for index in 0..5 {
             push_successful_tool_result(
                 &agent,
                 &format!("read-{index}"),
                 cersei_tools::tool_names::READ_FILE,
             );
         }
-        push_successful_tool_result(&agent, "status-1", cersei_tools::tool_names::UPDATE_STATUS);
 
         let request = request_for(&agent);
         let system = request.system.as_deref().unwrap_or_default();

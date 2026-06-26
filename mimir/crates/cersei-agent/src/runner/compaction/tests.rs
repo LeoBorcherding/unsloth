@@ -281,14 +281,18 @@ async fn compact_events_for_analysis(
     message_count: usize,
 ) -> Vec<SessionEvent> {
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(16);
+    let framed_messages = agent.conversation.messages.lock().clone();
     if let Some(pending) = preflight_compact_if_needed(
         agent,
         &event_tx,
         2,
-        agent.model.model.as_deref().unwrap_or("claude-sonnet-4-6"),
-        &analysis,
-        message_count,
         agent.model.max_tokens,
+        ContextCompactionRequest::new(
+            agent.model.model.as_deref().unwrap_or("claude-sonnet-4-6"),
+            &analysis,
+            message_count,
+            &framed_messages,
+        ),
     )
     .await
     .unwrap()
@@ -964,15 +968,19 @@ async fn repeated_compaction_rejects_malformed_prior_file_ledger() {
         )
     };
     let (event_tx, _event_rx) = tokio::sync::mpsc::channel(16);
+    let framed_messages = agent.conversation.messages.lock().clone();
 
     let error = preflight_compact_if_needed(
         &agent,
         &event_tx,
         2,
-        "custom/tiny-context",
-        &analysis,
-        message_count,
         agent.model.max_tokens,
+        ContextCompactionRequest::new(
+            "custom/tiny-context",
+            &analysis,
+            message_count,
+            &framed_messages,
+        ),
     )
     .await
     .expect_err("malformed prior ledger should fail as configuration");

@@ -13,7 +13,7 @@ use crate::observability::AgentTraceRecorder;
 use crate::session::{SessionConfig, ThinkingEffort};
 
 use super::{
-    build_agent, permission_policy_for_session,
+    build_agent, mimir_tool_result_budget_chars, permission_policy_for_session,
     provider::{MimirContextWindowProvider, provider_for_session},
     thinking_budget_for_capabilities,
     tools::{mimir_tool_visible, mimir_toolset, model_visible_tool_names},
@@ -241,7 +241,16 @@ async fn built_mimir_agent_traces_the_output_settings() {
         .find(|record| record["event"] == "agent_rebuilt")
         .expect("agent_rebuilt trace should be recorded");
     assert_eq!(rebuilt["payload"]["compression_level"], "off");
-    assert_eq!(rebuilt["payload"]["tool_result_budget"], 50_000);
+    assert_eq!(rebuilt["payload"]["tool_result_budget"], 128_000);
+}
+
+#[test]
+fn mimir_tool_result_budget_scales_with_context_window() {
+    assert_eq!(mimir_tool_result_budget_chars(0), 50_000);
+    assert_eq!(mimir_tool_result_budget_chars(32_000), 50_000);
+    assert_eq!(mimir_tool_result_budget_chars(128_000), 128_000);
+    assert_eq!(mimir_tool_result_budget_chars(1_000_000), 1_000_000);
+    assert_eq!(mimir_tool_result_budget_chars(2_000_000), 1_000_000);
 }
 
 #[test]

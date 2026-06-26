@@ -96,11 +96,7 @@ impl Provider for AnthropicMessages {
             request.model.clone()
         };
 
-        let api_messages = request
-            .messages
-            .iter()
-            .filter_map(anthropic_message)
-            .collect::<Vec<_>>();
+        let api_messages = anthropic_messages(&request.messages);
 
         // Build request body
         let mut body = serde_json::json!({
@@ -241,6 +237,30 @@ async fn parse_byte_stream_with_idle_timeout<S, B, E>(
     }
 }
 
+fn anthropic_messages(messages: &[Message]) -> Vec<serde_json::Value> {
+    let mut api_messages = Vec::new();
+    let mut index = 0usize;
+    while let Some(message) = messages.get(index) {
+        if matches!(message, Message::ToolResult(_)) {
+            let mut content = Vec::new();
+            while let Some(Message::ToolResult(tool_result)) = messages.get(index) {
+                content.push(anthropic_tool_result_block(tool_result));
+                index = index.saturating_add(1);
+            }
+            api_messages.push(serde_json::json!({
+                "role": "user",
+                "content": content,
+            }));
+            continue;
+        }
+        if let Some(message) = anthropic_message(message) {
+            api_messages.push(message);
+        }
+        index = index.saturating_add(1);
+    }
+    api_messages
+}
+
 fn anthropic_message(message: &Message) -> Option<serde_json::Value> {
     match message {
         Message::User(_) => Some(serde_json::json!({
@@ -252,16 +272,17 @@ fn anthropic_message(message: &Message) -> Option<serde_json::Value> {
             "content": anthropic_content(message.content()?),
         })),
         Message::System(_) => None,
-        Message::ToolResult(tool_result) => Some(serde_json::json!({
-            "role": "user",
-            "content": [{
-                "type": "tool_result",
-                "tool_use_id": tool_result.tool_call_id,
-                "content": tool_result.model_content_text(),
-                "is_error": tool_result.is_error,
-            }],
-        })),
+        Message::ToolResult(_) => None,
     }
+}
+
+fn anthropic_tool_result_block(tool_result: &ToolResultMessage) -> serde_json::Value {
+    serde_json::json!({
+        "type": "tool_result",
+        "tool_use_id": tool_result.tool_call_id,
+        "content": tool_result.model_content_text(),
+        "is_error": tool_result.is_error,
+    })
 }
 
 fn anthropic_content(content: &MessageContent) -> serde_json::Value {
@@ -613,6 +634,41 @@ mod tests {
         assert_eq!(value[1]["source"]["media_type"], "text/plain");
         assert_eq!(value[1]["title"], "note.txt");
         assert_eq!(value[1]["citations"]["enabled"], true);
+    }
+
+    #[test]
+    fn anthropic_messages_coalesce_parallel_tool_results() {
+        let messages = vec![
+            Message::assistant_blocks(vec![
+                ContentBlock::ToolCall {
+                    id: "tool-1".to_string(),
+                    name: "read_file".to_string(),
+                    arguments: serde_json::json!({"path": "a.rs"}),
+                    provider_data: serde_json::Value::Null,
+                },
+                ContentBlock::ToolCall {
+                    id: "tool-2".to_string(),
+                    name: "search".to_string(),
+                    arguments: serde_json::json!({"query": "needle"}),
+                    provider_data: serde_json::Value::Null,
+                },
+            ]),
+            Message::tool_result("tool-1", "read_file", "file output", false),
+            Message::tool_result("tool-2", "search", "search output", false),
+        ];
+
+        let api_messages = anthropic_messages(&messages);
+
+        assert_eq!(api_messages.len(), 2);
+        assert_eq!(api_messages[0]["role"], "assistant");
+        assert_eq!(api_messages[1]["role"], "user");
+        let content = api_messages[1]["content"]
+            .as_array()
+            .expect("tool results should be content blocks");
+        assert_eq!(content.len(), 2);
+        assert_eq!(content[0]["type"], "tool_result");
+        assert_eq!(content[0]["tool_use_id"], "tool-1");
+        assert_eq!(content[1]["tool_use_id"], "tool-2");
     }
 
     #[test]

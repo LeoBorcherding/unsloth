@@ -8,15 +8,12 @@ use std::collections::BTreeSet;
 use cersei_provider::Provider;
 use cersei_tools::{FileChangeStatus, ToolOutputProfile};
 use cersei_types::{
-    ContentBlock, ContextCompactionReason, ContextCompactionStrategy, Message, Result, Role,
+    ContextCompactionReason, ContextCompactionStrategy, Message, Result, Role,
     text::truncate_middle_with_marker,
 };
-use serde_json::Value;
 
 // ─── Constants ───────────────────────────────────────────────────────────────
 
-/// Fraction of context window that triggers auto-compact.
-pub const AUTOCOMPACT_TRIGGER_FRACTION: f64 = 0.90;
 /// Characters from a single tool result to include in summary input.
 pub const TOOL_RESULT_SUMMARY_CHAR_LIMIT: usize = 2_000;
 /// Warning threshold (80% of context window).
@@ -25,25 +22,6 @@ pub const WARNING_PCT: f64 = 0.80;
 pub const CRITICAL_PCT: f64 = 0.95;
 
 // ─── Types ───────────────────────────────────────────────────────────────────
-
-/// Context window fullness level.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TokenWarningState {
-    /// Below 80% — no action needed.
-    Ok,
-    /// 80-95% — warn user, consider compacting.
-    Warning,
-    /// Above 95% — critical, must compact or will fail.
-    Critical,
-}
-
-/// A semantically coherent group of messages for summarization.
-#[derive(Debug, Clone)]
-pub struct MessageGroup {
-    pub messages: Vec<Message>,
-    pub topic_hint: Option<String>,
-    pub token_estimate: usize,
-}
 
 /// Result of a compaction operation.
 #[derive(Debug, Clone)]
@@ -86,14 +64,6 @@ pub struct CompactBudget {
     pub summary_max_tokens: u32,
 }
 
-/// What triggered the compaction.
-#[derive(Debug, Clone, Copy)]
-pub enum CompactTrigger {
-    AutoThreshold,
-    Manual,
-    ContextOverflow,
-}
-
 struct PreparedCompaction<'a> {
     kept_start: usize,
     compactable_messages: &'a [Message],
@@ -117,122 +87,10 @@ pub fn estimate_messages_tokens(messages: &[Message]) -> u64 {
         .sum()
 }
 
-fn tokens_as_f64(tokens: u64) -> f64 {
-    u32::try_from(tokens).map_or(f64::from(u32::MAX), f64::from)
-}
-
-// ─── Warning state ───────────────────────────────────────────────────────────
-
-/// Calculate the token warning state given current usage.
-#[must_use]
-pub fn calculate_token_warning_state(tokens_used: u64, context_limit: u64) -> TokenWarningState {
-    if context_limit == 0 {
-        return TokenWarningState::Ok;
-    }
-    let pct = tokens_as_f64(tokens_used) / tokens_as_f64(context_limit);
-    if pct >= CRITICAL_PCT {
-        TokenWarningState::Critical
-    } else if pct >= WARNING_PCT {
-        TokenWarningState::Warning
-    } else {
-        TokenWarningState::Ok
-    }
-}
-
-// ─── Should compact ──────────────────────────────────────────────────────────
-
-/// Check if compaction should trigger.
-#[must_use]
-pub fn should_compact(tokens_used: u64, context_limit: u64) -> bool {
-    if context_limit == 0 {
-        return false;
-    }
-    tokens_as_f64(tokens_used) / tokens_as_f64(context_limit) >= AUTOCOMPACT_TRIGGER_FRACTION
-}
-
-/// Check if context collapse is needed (emergency, >98%).
-#[must_use]
-pub fn should_context_collapse(tokens_used: u64, context_limit: u64) -> bool {
-    if context_limit == 0 {
-        return false;
-    }
-    tokens_as_f64(tokens_used) / tokens_as_f64(context_limit) >= 0.98
-}
-
-// ─── Message grouping ────────────────────────────────────────────────────────
-
-/// Extract a topic hint from messages (first file path or tool name).
-fn extract_topic_hint(messages: &[Message]) -> Option<String> {
-    for msg in messages {
-        for block in msg.content_blocks() {
-            if let ContentBlock::ToolCall {
-                name, arguments, ..
-            } = &block
-            {
-                if let Some(path) = arguments.get("file_path").and_then(Value::as_str) {
-                    return Some(path.to_string());
-                }
-                if let Some(path) = arguments
-                    .get("paths")
-                    .and_then(Value::as_array)
-                    .and_then(|paths| paths.first())
-                    .and_then(Value::as_str)
-                {
-                    return Some(path.to_string());
-                }
-                return Some(name.clone());
-            }
-        }
-    }
-    None
-}
-
-/// Group messages into semantically coherent chunks at API-round boundaries.
-/// Each group = one assistant response + its tool results.
-#[must_use]
-pub fn group_messages_for_compact(messages: &[Message]) -> Vec<MessageGroup> {
-    let mut groups: Vec<MessageGroup> = Vec::new();
-    let mut current: Vec<Message> = Vec::new();
-
-    for msg in messages {
-        current.push(msg.clone());
-        // End group at assistant messages that don't have tool use (end of a "round")
-        if msg.role() == Role::Assistant && !msg.has_tool_call() {
-            let token_est = current.iter().map(|m| m.model_text().len() / 4).sum();
-            let hint = extract_topic_hint(&current);
-            groups.push(MessageGroup {
-                messages: std::mem::take(&mut current),
-                topic_hint: hint,
-                token_estimate: token_est,
-            });
-        }
-    }
-    // Leftover messages
-    if !current.is_empty() {
-        let token_est = current.iter().map(|m| m.model_text().len() / 4).sum();
-        let hint = extract_topic_hint(&current);
-        groups.push(MessageGroup {
-            messages: current,
-            topic_hint: hint,
-            token_estimate: token_est,
-        });
-    }
-    groups
-}
-
 /// Returns why an empty compaction result could not compact.
 #[must_use]
 pub const fn empty_compaction_reason() -> ContextCompactionReason {
     ContextCompactionReason::NoCompactableHistory
-}
-
-// ─── Collapse strategies ─────────────────────────────────────────────────────
-
-/// Compact older source reads covered by later same-file reads.
-#[must_use]
-pub fn collapse_read_tool_results(mut messages: Vec<Message>) -> Vec<Message> {
-    crate::runner::apply_tool_result_budget(&mut messages, usize::MAX);
-    messages
 }
 
 // ─── Compact prompt ──────────────────────────────────────────────────────────
@@ -325,9 +183,11 @@ fn push_structured_summary_contract(prompt: &mut String) {
         "\nRules:\n\
         - Preserve operational facts needed to continue the work, not a narrative transcript.\n\
         - Use `- None observed.` for any section with no relevant facts.\n\
-        - Preserve verbatim file paths, symbols, line ranges, and latest-known file/code state. \
-        Displayed code reflects the latest known version after all observed changes; do not tell \
-        the next agent to rerun read_file for displayed file parts unless verification or new edits require it.\n\
+        - Preserve verbatim file paths, symbols, line ranges, and latest-known file/code state \
+        only for source spans visible in the supplied history segment. If tool output says source \
+        was previewed, hidden, or omitted, summarize only the visible spans and explicit reread \
+        instructions; do not claim omitted ranges were inspected. Fully displayed code spans \
+        reflect the latest known version after all observed changes.\n\
         - For commands, always enclose exact command text in backticks and summarize only the \
         observed result. For failed tests, list failing tests and the visible failure reason. For \
         installs or scripts, state success or failure plus useful version or error details.\n\
@@ -649,38 +509,70 @@ pub async fn compact_conversation(
     context: CompactContext,
     custom_instructions: Option<&str>,
 ) -> Result<CompactResult> {
-    if context.compact_start > messages.len() {
+    compact_conversation_with_summary_messages(
+        provider,
+        messages,
+        messages,
+        model,
+        budget,
+        context,
+        custom_instructions,
+    )
+    .await
+}
+
+/// Compact the conversation, summarizing context-framed messages.
+///
+/// The persisted messages remain the mutation target; `summary_messages` are
+/// only the provider-visible view used as summary input.
+pub(crate) async fn compact_conversation_with_summary_messages(
+    provider: &dyn Provider,
+    persisted_messages: &[Message],
+    summary_messages: &[Message],
+    model: &str,
+    budget: CompactBudget,
+    context: CompactContext,
+    custom_instructions: Option<&str>,
+) -> Result<CompactResult> {
+    if context.compact_start > persisted_messages.len()
+        || context.compact_start > summary_messages.len()
+    {
         return Err(cersei_types::CerseiError::Config(format!(
-            "Compaction start {} exceeds message count {}",
+            "Compaction start {} exceeds message count {}/{}",
             context.compact_start,
-            messages.len()
+            persisted_messages.len(),
+            summary_messages.len()
         )));
     }
     if let Some(previous_file_ledger) = context.previous_file_ledger.as_deref() {
         FileOperationLedger::from_rendered(previous_file_ledger)?;
     }
 
-    let messages_before = messages.len();
-    let tokens_before = estimate_messages_tokens(messages);
+    let messages_before = persisted_messages.len();
+    let tokens_before = estimate_messages_tokens(summary_messages);
 
-    if messages.is_empty()
-        || context.compact_start >= messages.len()
+    if persisted_messages.is_empty()
+        || summary_messages.is_empty()
+        || context.compact_start >= persisted_messages.len()
+        || context.compact_start >= summary_messages.len()
         || (context.previous_summary.is_none()
-            && messages.len().saturating_sub(context.compact_start) <= 1)
+            && summary_messages.len().saturating_sub(context.compact_start) <= 1)
     {
         return Ok(empty_compaction_result(messages_before, tokens_before));
     }
 
-    let Some(prepared) = prepare_compaction(messages, &context, &budget) else {
+    let Some(prepared_summary) = prepare_compaction(summary_messages, &context, &budget) else {
         return Ok(empty_compaction_result(messages_before, tokens_before));
     };
+    let kept_start = prepared_summary.kept_start.min(persisted_messages.len());
+    let compact_start = context.compact_start.min(kept_start);
 
     let ledger = merged_file_operation_ledger(
         context.previous_file_ledger.as_deref(),
-        prepared.compactable_messages,
+        &persisted_messages[compact_start..kept_start],
     )?;
     let old_text = serialize_messages_for_summary(
-        prepared.compactable_messages,
+        prepared_summary.compactable_messages,
         budget.summary_input_char_budget,
     );
     let compact_prompt = get_compact_prompt(custom_instructions);
@@ -699,21 +591,23 @@ pub async fn compact_conversation(
     }
 
     let formatted_summary = format_compact_summary_with_ledger(&summary_text, &ledger);
-    let kept_token_estimate = estimate_messages_tokens(prepared.kept_suffix);
-    let kept_message_count = prepared.kept_suffix.len();
-    let replacement_messages = replacement_messages(&formatted_summary, prepared.kept_suffix);
-    let tokens_after = estimate_messages_tokens(&replacement_messages);
+    let kept_token_estimate = estimate_messages_tokens(prepared_summary.kept_suffix);
+    let kept_message_count = persisted_messages.len().saturating_sub(kept_start);
+    let replacement = replacement_messages(&formatted_summary, &persisted_messages[kept_start..]);
+    let framed_replacement_messages =
+        replacement_messages(&formatted_summary, prepared_summary.kept_suffix);
+    let tokens_after = estimate_messages_tokens(&framed_replacement_messages);
     let file_ledger = (!ledger.trim().is_empty()).then_some(ledger);
 
     Ok(CompactResult {
         messages_before,
-        messages_after: replacement_messages.len(),
+        messages_after: replacement.len(),
         tokens_before,
         tokens_after,
         strategy: ContextCompactionStrategy::LlmSummary,
         summary: formatted_summary,
-        replacement_messages,
-        kept_start: prepared.kept_start,
+        replacement_messages: replacement,
+        kept_start,
         kept_message_count,
         kept_token_estimate,
         file_ledger,
@@ -957,38 +851,6 @@ mod tests {
     }
 
     #[test]
-    fn test_token_warning_ok() {
-        assert_eq!(
-            calculate_token_warning_state(50_000, 200_000),
-            TokenWarningState::Ok
-        );
-    }
-
-    #[test]
-    fn test_token_warning_warning() {
-        assert_eq!(
-            calculate_token_warning_state(170_000, 200_000),
-            TokenWarningState::Warning
-        );
-    }
-
-    #[test]
-    fn test_token_warning_critical() {
-        assert_eq!(
-            calculate_token_warning_state(196_000, 200_000),
-            TokenWarningState::Critical
-        );
-    }
-
-    #[test]
-    fn test_should_compact() {
-        assert!(!should_compact(100_000, 200_000)); // 50%
-        assert!(!should_compact(170_000, 200_000)); // 85%
-        assert!(should_compact(185_000, 200_000)); // 92.5%
-        assert!(should_compact(195_000, 200_000)); // 97.5%
-    }
-
-    #[test]
     fn kept_suffix_start_selects_earliest_safe_boundary_within_budget() {
         let messages = vec![
             Message::user("old request ".repeat(200)),
@@ -1201,6 +1063,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn compaction_summary_uses_framed_messages_not_raw_history() {
+        let provider = CapturingProvider::default();
+        let raw_messages = vec![
+            Message::user("please inspect the file"),
+            Message::tool_result(
+                "read-1",
+                cersei_tools::tool_names::READ_FILE,
+                "VISIBLE PREVIEW\nHIDDEN_SENTINEL_FULL_SOURCE",
+                false,
+            ),
+            Message::user("recent request"),
+        ];
+        let framed_messages = vec![
+            raw_messages[0].clone(),
+            Message::tool_result(
+                "read-1",
+                cersei_tools::tool_names::READ_FILE,
+                "VISIBLE PREVIEW\n[... source omitted for context ...]",
+                false,
+            ),
+            raw_messages[2].clone(),
+        ];
+
+        compact_conversation_with_summary_messages(
+            &provider,
+            &raw_messages,
+            &framed_messages,
+            "model",
+            CompactBudget {
+                kept_suffix_token_budget: 1,
+                summary_input_char_budget: usize::MAX,
+                summary_max_tokens: 512,
+            },
+            CompactContext::default(),
+            None,
+        )
+        .await
+        .expect("compaction should summarize framed messages");
+
+        let requests = provider.requests();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].contains("VISIBLE PREVIEW"));
+        assert!(requests[0].contains("source omitted for context"));
+        assert!(!requests[0].contains("HIDDEN_SENTINEL_FULL_SOURCE"));
+    }
+
+    #[tokio::test]
     async fn malformed_previous_file_ledger_fails_strictly() {
         let provider = CapturingProvider::default();
         let messages = vec![
@@ -1269,41 +1178,6 @@ mod tests {
                 .contains("Malformed prior file operation ledger")
         );
         assert!(provider.requests().is_empty());
-    }
-
-    #[test]
-    fn test_group_messages() {
-        let messages = vec![
-            Message::user("Read file A"),
-            Message::assistant("Contents of A"),
-            Message::user("Now edit B"),
-            Message::assistant("Edited B"),
-        ];
-
-        let groups = group_messages_for_compact(&messages);
-        assert_eq!(groups.len(), 2);
-    }
-
-    #[test]
-    fn group_messages_uses_read_file_paths_topic_hint() {
-        let messages = vec![
-            Message::assistant_blocks(vec![ContentBlock::ToolCall {
-                id: "read-1".to_string(),
-                name: "read_file".to_string(),
-                arguments: serde_json::json!({
-                    "paths": ["src/lib.rs", "src/main.rs"],
-                    "start_line": 10
-                }),
-                provider_data: serde_json::Value::Null,
-            }]),
-            Message::tool_result("read-1", "read_file", "source", false),
-            Message::assistant("done"),
-        ];
-
-        let groups = group_messages_for_compact(&messages);
-
-        assert_eq!(groups.len(), 1);
-        assert_eq!(groups[0].topic_hint.as_deref(), Some("src/lib.rs"));
     }
 
     #[test]

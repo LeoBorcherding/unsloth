@@ -70,6 +70,30 @@ pub struct ToolCall {
     pub presentation: ToolPresentation,
     pub model_compactions: Vec<ToolResultCompaction>,
     pub duration_ms: Option<u64>,
+    pub transcript_group_id: Option<String>,
+    pub context_visibility: Option<ToolContextVisibility>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolContextVisibility {
+    pub state: ToolContextVisibilityState,
+    pub source_spans: Vec<ToolContextSourceSpan>,
+    pub anchors_available: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolContextVisibilityState {
+    Full,
+    Preview,
+    Hidden,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolContextSourceSpan {
+    pub path: String,
+    pub start_line: Option<u64>,
+    pub end_line: Option<u64>,
+    pub anchors_available: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -109,6 +133,8 @@ pub(crate) struct ToolFinishedUpdate {
     pub(crate) output_profile: Option<ToolOutputProfile>,
     pub(crate) presentation: ToolPresentation,
     pub(crate) duration_ms: Option<u64>,
+    pub(crate) transcript_group_id: Option<String>,
+    pub(crate) context_visibility: Option<ToolContextVisibility>,
 }
 
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
@@ -214,6 +240,8 @@ impl ToolCall {
             presentation: update.presentation,
             model_compactions: Vec::new(),
             duration_ms: None,
+            transcript_group_id: None,
+            context_visibility: None,
         }
     }
 
@@ -223,6 +251,10 @@ impl ToolCall {
         self.output_profile.clone_from(&update.output_profile);
         self.presentation.clone_from(&update.presentation);
         self.duration_ms = update.duration_ms;
+        self.transcript_group_id
+            .clone_from(&update.transcript_group_id);
+        self.context_visibility
+            .clone_from(&update.context_visibility);
     }
 
     pub(crate) fn add_model_compaction(&mut self, compaction: ToolResultCompaction) {
@@ -278,7 +310,15 @@ impl ToolFinishedUpdate {
             output_profile: Some(output_profile),
             presentation,
             duration_ms: duration.map(duration_millis),
+            transcript_group_id: None,
+            context_visibility: None,
         }
+    }
+
+    pub(crate) fn with_persisted_details(mut self, details: &Value) -> Self {
+        self.transcript_group_id = transcript_group_id_from_details(details);
+        self.context_visibility = context_visibility_from_details(details);
+        self
     }
 
     pub(crate) const fn display_kind(&self) -> ToolDisplayKind {
@@ -694,6 +734,8 @@ fn apply_tool_result_message(
         output_profile: ToolOutputProfile::from_details(&tool_result.details),
         presentation: ToolPresentation::from_details(&tool_result.details).unwrap_or_default(),
         duration_ms: duration_ms_from_details(&tool_result.details),
+        transcript_group_id: transcript_group_id_from_details(&tool_result.details),
+        context_visibility: context_visibility_from_details(&tool_result.details),
     });
 }
 
@@ -704,6 +746,51 @@ fn plan_ready_preview_from_details(details: &Value) -> Option<PlanReadyPreview> 
 
 fn duration_ms_from_details(details: &Value) -> Option<u64> {
     details.get("duration_ms").and_then(Value::as_u64)
+}
+
+fn transcript_group_id_from_details(details: &Value) -> Option<String> {
+    details
+        .get("transcript_group_id")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .map(ToString::to_string)
+}
+
+fn context_visibility_from_details(details: &Value) -> Option<ToolContextVisibility> {
+    let visibility = details.get("context_visibility")?;
+    let state = match visibility.get("state")?.as_str()? {
+        "full" => ToolContextVisibilityState::Full,
+        "preview" => ToolContextVisibilityState::Preview,
+        "hidden" => ToolContextVisibilityState::Hidden,
+        _ => return None,
+    };
+    let source_spans = visibility
+        .get("source_spans")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(context_source_span_from_value)
+        .collect();
+    Some(ToolContextVisibility {
+        state,
+        source_spans,
+        anchors_available: visibility
+            .get("anchors_available")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    })
+}
+
+fn context_source_span_from_value(value: &Value) -> Option<ToolContextSourceSpan> {
+    Some(ToolContextSourceSpan {
+        path: value.get("path")?.as_str()?.to_string(),
+        start_line: value.get("start_line").and_then(Value::as_u64),
+        end_line: value.get("end_line").and_then(Value::as_u64),
+        anchors_available: value
+            .get("anchors_available")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    })
 }
 
 fn duration_millis(duration: Duration) -> u64 {

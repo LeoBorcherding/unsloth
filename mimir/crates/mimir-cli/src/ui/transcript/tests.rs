@@ -121,6 +121,11 @@ fn search_tool(id: &str, query: &str, path: &str) -> ToolCall {
     )
 }
 
+fn with_transcript_group_id(mut tool: ToolCall, group_id: &str) -> ToolCall {
+    tool.transcript_group_id = Some(group_id.to_string());
+    tool
+}
+
 fn plan_tool(id: &str) -> ToolCall {
     finished_presented_tool(
         id,
@@ -494,6 +499,69 @@ fn adjacent_exploration_tools_group_into_one_cell() {
         1
     );
     assert!(!rendered.iter().any(|line| line.contains("fn render")));
+}
+
+#[test]
+fn reloaded_exploration_tools_with_same_group_id_group_into_one_cell() {
+    let turn = Turn {
+        role: TurnRole::Assistant,
+        parts: vec![
+            TurnPart::Tool(with_transcript_group_id(
+                file_read_tool("read-1", "src/render.rs", 979, 1011, "fn render() {}"),
+                "tool-round-4",
+            )),
+            TurnPart::Tool(with_transcript_group_id(
+                search_tool("search-1", "tool_header_lines", "src"),
+                "tool-round-4",
+            )),
+        ],
+    };
+
+    let rendered = turn_lines(&turn, 100)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(rendered[0], "● Explored");
+    assert_eq!(rendered[1], "│ └ Read src/render.rs:979-1011");
+    assert_eq!(rendered[2], "│   Search tool_header_lines in src");
+    assert_eq!(
+        rendered.iter().filter(|line| line.starts_with('●')).count(),
+        1
+    );
+}
+
+#[test]
+fn reloaded_exploration_tools_with_different_group_ids_render_separately() {
+    let turn = Turn {
+        role: TurnRole::Assistant,
+        parts: vec![
+            TurnPart::Tool(with_transcript_group_id(
+                file_read_tool("read-1", "src/a.rs", 1, 2, "a"),
+                "tool-round-4",
+            )),
+            TurnPart::Tool(with_transcript_group_id(
+                search_tool("search-1", "needle", "src"),
+                "tool-round-5",
+            )),
+        ],
+    };
+
+    let rendered = turn_lines(&turn, 100)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        rendered.iter().filter(|line| line == &"● Explored").count(),
+        2
+    );
+    assert!(rendered.iter().any(|line| line == "│ └ Read src/a.rs:1-2"));
+    assert!(
+        rendered
+            .iter()
+            .any(|line| line == "│ └ Search needle in src")
+    );
 }
 
 #[test]

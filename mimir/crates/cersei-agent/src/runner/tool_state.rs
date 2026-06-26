@@ -4,17 +4,22 @@ use std::{
     sync::Arc,
 };
 
-use cersei_tools::{ToolContext, ToolOutputProfile};
+use cersei_tools::ToolContext;
 use cersei_types::Message;
 use tokio_util::sync::CancellationToken;
 
 use crate::Agent;
 
-use super::tool_result_guards::{model_visible_read_matches_profile, tool_path_key};
+use super::{
+    context::{ContextVisibilityState, VisibleAnchoredRead, context_visibility_from_details},
+    tool_result_guards::tool_path_key,
+};
+
+pub(super) type VisibleAnchorWordsByPath = HashMap<String, HashSet<String>>;
 
 pub(super) struct ToolExecutionState {
     pub(super) tool_ctx: ToolContext,
-    pub(super) files_read: HashSet<String>,
+    pub(super) visible_anchor_words: VisibleAnchorWordsByPath,
     pub(super) tool_error_counts: HashMap<String, u32>,
     pub(super) plan_submitted: bool,
 }
@@ -24,7 +29,7 @@ impl ToolExecutionState {
         let working_dir = agent.runtime.working_dir.clone();
         let messages = agent.conversation.messages.lock();
         let plan_submitted = has_prior_plan_submission(&messages);
-        let files_read = files_read_from_history(&messages, &working_dir);
+        let visible_anchor_words = visible_anchor_words_from_history(&messages, &working_dir);
         drop(messages);
 
         Self {
@@ -44,9 +49,19 @@ impl ToolExecutionState {
                 mcp_manager: agent.integrations.mcp_manager.clone(),
                 extensions: cersei_tools::Extensions::default(),
             },
-            files_read,
+            visible_anchor_words,
             tool_error_counts: HashMap::new(),
             plan_submitted,
+        }
+    }
+
+    pub(super) fn set_visible_anchored_reads(&mut self, reads: &[VisibleAnchoredRead]) {
+        self.visible_anchor_words.clear();
+        for read in reads {
+            let key = tool_path_key(&read.path, &self.tool_ctx.working_dir);
+            self.visible_anchor_words
+                .entry(key)
+                .or_insert_with(|| read.anchor_words.clone());
         }
     }
 }
@@ -62,34 +77,108 @@ fn has_prior_plan_submission(messages: &[Message]) -> bool {
         })
 }
 
-fn files_read_from_history(messages: &[Message], working_dir: &Path) -> HashSet<String> {
-    messages
-        .iter()
-        .filter_map(Message::as_tool_result)
-        .filter(|result| !result.is_error)
-        .filter(|result| result.tool_name == cersei_tools::tool_names::READ_FILE)
-        .flat_map(|result| {
-            let visible_text = result.display_content_text();
-            match ToolOutputProfile::from_details(&result.details) {
-                Some(ToolOutputProfile::FileRead(profile))
-                    if model_visible_read_matches_profile(&profile, &visible_text) =>
-                {
-                    profile
-                        .files
-                        .into_iter()
-                        .filter(|file| file.include_anchors)
-                        .map(|file| file.path)
-                        .collect::<Vec<_>>()
-                }
-                Some(
-                    ToolOutputProfile::Generic
-                    | ToolOutputProfile::FileRead(_)
-                    | ToolOutputProfile::FileChange(_)
-                    | ToolOutputProfile::Retrieval(_),
-                )
-                | None => Vec::new(),
+fn visible_anchor_words_from_history(
+    messages: &[Message],
+    working_dir: &Path,
+) -> VisibleAnchorWordsByPath {
+    let mut visible = VisibleAnchorWordsByPath::new();
+    let mut seen_paths = HashSet::new();
+    for result in messages.iter().filter_map(Message::as_tool_result).rev() {
+        if result.is_error || result.tool_name != cersei_tools::tool_names::READ_FILE {
+            continue;
+        }
+        let Some(visibility) = context_visibility_from_details(&result.details) else {
+            continue;
+        };
+        if visibility.state != ContextVisibilityState::Full || !visibility.anchors_available {
+            continue;
+        }
+        let anchor_words_by_path =
+            super::context::visible_anchor_words_by_path(&result.display_content_text());
+        for span in visibility
+            .source_spans
+            .into_iter()
+            .filter(|span| span.anchors_available)
+        {
+            let key = tool_path_key(&span.path, working_dir);
+            if seen_paths.contains(&key) {
+                continue;
             }
-        })
-        .map(|path| tool_path_key(&path, working_dir))
-        .collect()
+            let Some(anchor_words) = anchor_words_by_path.get(&span.path) else {
+                continue;
+            };
+            if !anchor_words.is_empty() {
+                seen_paths.insert(key.clone());
+                visible.insert(key, anchor_words.clone());
+            }
+        }
+    }
+    visible
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_trait::async_trait;
+    use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
+
+    struct NoopProvider;
+
+    #[async_trait]
+    impl Provider for NoopProvider {
+        fn name(&self) -> &'static str {
+            "noop"
+        }
+
+        fn context_window(&self, _: &str) -> u64 {
+            128_000
+        }
+
+        fn capabilities(&self, _: &str) -> ProviderCapabilities {
+            ProviderCapabilities::default()
+        }
+
+        async fn complete(&self, _: CompletionRequest) -> cersei_types::Result<CompletionStream> {
+            unreachable!("tool-state tests never call the provider")
+        }
+    }
+
+    #[test]
+    fn set_visible_anchored_reads_keeps_newest_normalized_path() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let src = temp.path().join("src");
+        std::fs::create_dir(&src).expect("src dir should be created");
+        let file = src.join("lib.rs");
+        std::fs::write(&file, "new\n").expect("fixture should be written");
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .working_dir(temp.path())
+            .auto_compact(false)
+            .build_sync()
+            .expect("agent should build");
+        let mut state = ToolExecutionState::new(&agent, CancellationToken::new());
+
+        state.set_visible_anchored_reads(&[
+            VisibleAnchoredRead {
+                path: "src/lib.rs".to_string(),
+                tool_call_id: "edit-new".to_string(),
+                content_fingerprint: "new".to_string(),
+                visible_fingerprint: "new".to_string(),
+                anchor_words: HashSet::from(["New".to_string()]),
+            },
+            VisibleAnchoredRead {
+                path: file.to_string_lossy().into_owned(),
+                tool_call_id: "read-old".to_string(),
+                content_fingerprint: "old".to_string(),
+                visible_fingerprint: "old".to_string(),
+                anchor_words: HashSet::from(["Old".to_string()]),
+            },
+        ]);
+
+        let key = tool_path_key(file.to_string_lossy().as_ref(), &state.tool_ctx.working_dir);
+        assert_eq!(
+            state.visible_anchor_words.get(&key),
+            Some(&HashSet::from(["New".to_string()]))
+        );
+    }
 }
