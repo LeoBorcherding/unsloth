@@ -10,8 +10,8 @@
 use crate::instructions;
 use crate::memdir::{self, MemoryFile, MemoryFileMeta};
 use crate::{
-    JsonlMemory, Memory, SessionBranchSummary, SessionCompaction, SessionLeafTarget,
-    SessionTranscript, session_dir_for_cwd,
+    JsonlMemory, Memory, SessionBranchSummary, SessionCompaction, SessionFileContextRecord,
+    SessionLeafTarget, SessionTranscript, session_dir_for_cwd,
 };
 use cersei_types::{Message, Result, SessionInfo};
 use std::path::{Path, PathBuf};
@@ -175,6 +175,20 @@ impl MemoryStack {
     ) -> Result<String> {
         self.session_memory
             .append_compaction(session_id, compaction, parent_uuid)
+            .await
+    }
+
+    /// Write a file-context entry to the session transcript.
+    ///
+    /// # Errors
+    /// Returns an error if the session transcript cannot be written.
+    pub async fn write_file_context(
+        &self,
+        session_id: &str,
+        context: SessionFileContextRecord,
+    ) -> Result<String> {
+        self.session_memory
+            .append_file_context(session_id, context)
             .await
     }
 

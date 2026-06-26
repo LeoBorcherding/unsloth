@@ -2,8 +2,9 @@
 
 use crate::line_anchors;
 use crate::{
-    FileReadEntry, FileReadProfile, PermissionLevel, Tool, ToolCategory, ToolContext,
-    ToolDisplayLabels, ToolOutputProfile, ToolPresentation, ToolResult, ToolRetryPolicy,
+    FileContextSource, FileReadEntry, FileReadProfile, PermissionLevel, Tool, ToolCategory,
+    ToolContext, ToolDisplayLabels, ToolOutputProfile, ToolPresentation, ToolResult,
+    ToolRetryPolicy,
 };
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -237,7 +238,7 @@ async fn read_one_file(
         line_anchors::join_file_text(visible_lines, split.newline)
     };
     ctx.tool_runtime
-        .record_file_context(&ctx.session_id, &path, &raw);
+        .record_file_context(&ctx.session_id, &path, &raw, FileContextSource::ReadTool);
     let actual_start_line =
         (lines_returned > 0).then(|| usize_to_u64(start_index.saturating_add(1)));
     let actual_end_line = (lines_returned > 0).then(|| usize_to_u64(end_index));
@@ -462,6 +463,11 @@ mod tests {
             profile.content_fingerprint,
             sha256_hex(result.content.as_bytes())
         );
+        let records = ctx.tool_runtime.drain_file_context_records(&ctx.session_id);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].source, FileContextSource::ReadTool);
+        assert!(!records[0].requires_reread);
+        assert_eq!(records[0].path, temp.path().join("sample.txt"));
     }
 
     #[tokio::test]

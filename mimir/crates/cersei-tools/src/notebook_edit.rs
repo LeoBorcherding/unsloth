@@ -156,11 +156,22 @@ impl Tool for NotebookEditTool {
         }
 
         let output = serde_json::to_string_pretty(&notebook).unwrap_or_default();
-        match tokio::fs::write(&path, output).await {
-            Ok(()) => ToolResult::success(format!(
-                "Updated cell {} in {}",
-                input.cell_index, input.file_path
-            )),
+        let _mimir_write = ctx
+            .tool_runtime
+            .begin_mimir_file_write(&ctx.session_id, &path);
+        match tokio::fs::write(&path, &output).await {
+            Ok(()) => {
+                ctx.tool_runtime.record_file_context(
+                    &ctx.session_id,
+                    &path,
+                    &output,
+                    crate::FileContextSource::MimirEdited,
+                );
+                ToolResult::success(format!(
+                    "Updated cell {} in {}",
+                    input.cell_index, input.file_path
+                ))
+            }
             Err(e) => ToolResult::error(crate::path_guidance::path_io_error(
                 "Failed to write notebook",
                 &e,
@@ -193,6 +204,7 @@ mod tests {
         std::fs::write(&nb_path, serde_json::to_string(&notebook).unwrap()).unwrap();
 
         let tool = NotebookEditTool;
+        let ctx = crate::test_support::tool_context(tmp.path().to_path_buf());
         let result = tool
             .execute(
                 serde_json::json!({
@@ -200,7 +212,7 @@ mod tests {
                     "cell_index": 0,
                     "new_source": "print('updated')"
                 }),
-                &crate::test_support::tool_context(tmp.path().to_path_buf()),
+                &ctx,
             )
             .await;
 
@@ -212,6 +224,11 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(&nb_path).unwrap()).unwrap();
         let source = content["cells"][0]["source"][0].as_str().unwrap();
         assert!(source.contains("updated"));
+        let records = ctx.tool_runtime.drain_file_context_records(&ctx.session_id);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].path, nb_path);
+        assert_eq!(records[0].source, crate::FileContextSource::MimirEdited);
+        assert!(!records[0].requires_reread);
     }
 
     #[tokio::test]

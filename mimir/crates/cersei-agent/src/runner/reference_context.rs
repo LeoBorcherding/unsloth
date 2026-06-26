@@ -46,7 +46,7 @@ pub(super) fn user_message_for_input(agent: &crate::Agent, input: &RunInput) -> 
 fn resolve_model_context(agent: &crate::Agent, input: &RunInput) -> Result<String> {
     let mut blocks = Vec::new();
     if !input.references().is_empty() {
-        let references = resolve_references(&agent.runtime.working_dir, input.references())?;
+        let references = resolve_references_for_agent(agent, input.references())?;
         if !references.is_empty() {
             blocks.push(references);
         }
@@ -60,7 +60,25 @@ fn resolve_model_context(agent: &crate::Agent, input: &RunInput) -> Result<Strin
     Ok(blocks.join("\n"))
 }
 
+#[cfg(test)]
 fn resolve_references(root: &Path, references: &[RunReference]) -> Result<String> {
+    resolve_references_with_observer(root, references, |_| {})
+}
+
+fn resolve_references_for_agent(
+    agent: &crate::Agent,
+    references: &[RunReference],
+) -> Result<String> {
+    resolve_references_with_observer(&agent.runtime.working_dir, references, |path| {
+        record_file_reference_context(agent, path);
+    })
+}
+
+fn resolve_references_with_observer(
+    root: &Path,
+    references: &[RunReference],
+    mut observe_file: impl FnMut(&Path),
+) -> Result<String> {
     let canonical_root = fs::canonicalize(root).map_err(|error| {
         CerseiError::Io(io_error(
             error.kind(),
@@ -86,7 +104,7 @@ fn resolve_references(root: &Path, references: &[RunReference]) -> Result<String
         }
 
         let remaining = MAX_TOTAL_REFERENCE_CHARS.saturating_sub(rendered.len());
-        let resolved = resolve_reference(&canonical_root, reference, remaining)?;
+        let resolved = resolve_reference(&canonical_root, reference, remaining, &mut observe_file)?;
         if resolved.is_empty() {
             continue;
         }
@@ -200,7 +218,12 @@ fn reference_key(reference: &RunReference) -> (PathBuf, RunReferenceKind, Option
     )
 }
 
-fn resolve_reference(root: &Path, reference: &RunReference, char_budget: usize) -> Result<String> {
+fn resolve_reference(
+    root: &Path,
+    reference: &RunReference,
+    char_budget: usize,
+    observe_file: &mut impl FnMut(&Path),
+) -> Result<String> {
     let path = root.join(reference.path());
     let Ok(canonical_path) = fs::canonicalize(&path) else {
         return Ok(reference_error(reference, "path does not exist"));
@@ -213,9 +236,25 @@ fn resolve_reference(root: &Path, reference: &RunReference, char_budget: usize) 
     }
 
     match reference.kind() {
-        RunReferenceKind::File => render_file_reference(reference, &canonical_path, char_budget),
+        RunReferenceKind::File => {
+            let rendered = render_file_reference(reference, &canonical_path, char_budget)?;
+            observe_file(&canonical_path);
+            Ok(rendered)
+        }
         RunReferenceKind::Directory => render_directory_reference(reference, &canonical_path),
     }
+}
+
+fn record_file_reference_context(agent: &crate::Agent, path: &Path) {
+    let Ok(content) = fs::read(path) else {
+        return;
+    };
+    agent.runtime.tool_runtime.record_file_context_fingerprint(
+        agent.session_id(),
+        path,
+        cersei_tools::file_context::sha256_hex(&content),
+        cersei_tools::FileContextSource::FileMentioned,
+    );
 }
 
 fn reference_error(reference: &RunReference, message: &str) -> String {
@@ -510,6 +549,26 @@ mod tests {
         assert!(context.contains(" 100 │ line 100"));
         assert!(!context.contains(" 101 │ line 101"));
         assert!(context.contains("[truncated:"));
+    }
+
+    #[test]
+    fn file_reference_observer_records_mentions() {
+        let temp = tempdir().expect("temp dir");
+        let path = temp.path().join("sample.txt");
+        fs::write(&path, "hello\n").expect("write sample");
+        let reference = RunReference::new("@sample.txt", "sample.txt", RunReferenceKind::File);
+        let mut observed = Vec::new();
+
+        let context = resolve_references_with_observer(temp.path(), &[reference], |path| {
+            observed.push(path.to_path_buf());
+        })
+        .expect("context");
+
+        assert!(context.contains("hello"));
+        assert_eq!(
+            observed,
+            vec![fs::canonicalize(path).expect("path should canonicalize")]
+        );
     }
 
     #[test]

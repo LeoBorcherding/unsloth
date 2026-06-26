@@ -122,7 +122,7 @@ impl ContractNudge {
 
 fn file_context_changed_nudge(paths: &[String]) -> String {
     let mut text = String::from(
-        "[FILE_STATE_ALERT]\nThe following file(s) changed outside Mimir since they were last read or edited by Mimir. Cached source context and anchors for these files may be stale. Before modifying any listed file, call read_file with include_anchors=true for the affected range and use anchors from the current output.",
+        "[FILE_STATE_ALERT]\nCached file context for the following file(s) is stale because the files changed outside Mimir or became unreadable after Mimir last observed them. Before modifying any listed file, call read_file with include_anchors=true for the affected range, then use anchors from the current output.",
     );
     for path in paths {
         let _ = write!(text, "\n- {path}");

@@ -92,6 +92,16 @@ impl SessionTranscript {
             .map(ToString::to_string)
     }
 
+    /// Returns the last explicitly selected active leaf, or the default branch leaf.
+    #[must_use]
+    pub fn active_leaf_target(&self) -> SessionLeafTarget {
+        self.entries
+            .iter()
+            .rev()
+            .find_map(SessionEntry::active_leaf_target)
+            .unwrap_or_else(|| SessionLeafTarget::from_owned(self.default_leaf_id()))
+    }
+
     /// Returns entries on the root-to-leaf path.
     ///
     /// # Errors
@@ -304,6 +314,14 @@ pub enum SessionEntry {
         #[serde(skip_serializing_if = "Option::is_none")]
         details: Option<Box<SessionCompactionDetails>>,
     },
+    #[serde(rename = "file_context")]
+    FileContext {
+        id: String,
+        #[serde(rename = "parentId")]
+        parent_id: Option<String>,
+        timestamp: String,
+        context: SessionFileContextRecord,
+    },
     #[serde(rename = "branch_summary")]
     BranchSummary {
         id: String,
@@ -327,6 +345,13 @@ pub enum SessionEntry {
         parent_id: Option<String>,
         timestamp: String,
         selection: ModeSelection,
+    },
+    #[serde(rename = "active_leaf")]
+    ActiveLeaf {
+        id: String,
+        timestamp: String,
+        #[serde(rename = "targetLeafId")]
+        target_leaf_id: Option<String>,
     },
 }
 
@@ -366,6 +391,22 @@ impl SessionEntry {
         }
     }
 
+    /// Creates a file-context entry.
+    #[must_use]
+    pub fn new_file_context(
+        id: String,
+        parent_id: Option<String>,
+        timestamp: String,
+        context: SessionFileContextRecord,
+    ) -> Self {
+        Self::FileContext {
+            id,
+            parent_id,
+            timestamp,
+            context,
+        }
+    }
+
     /// Creates a branch summary entry.
     #[must_use]
     pub fn new_branch_summary(
@@ -402,14 +443,26 @@ impl SessionEntry {
         }
     }
 
+    /// Creates an active leaf selection entry.
+    #[must_use]
+    pub fn new_active_leaf(id: String, timestamp: String, target_leaf_id: Option<String>) -> Self {
+        Self::ActiveLeaf {
+            id,
+            timestamp,
+            target_leaf_id,
+        }
+    }
+
     /// Returns this entry's stable id.
     #[must_use]
     pub fn id(&self) -> &str {
         match self {
             Self::Message { id, .. }
             | Self::Compaction { id, .. }
+            | Self::FileContext { id, .. }
             | Self::BranchSummary { id, .. }
-            | Self::ModeSelection { id, .. } => id,
+            | Self::ModeSelection { id, .. }
+            | Self::ActiveLeaf { id, .. } => id,
         }
     }
 
@@ -419,8 +472,10 @@ impl SessionEntry {
         match self {
             Self::Message { parent_id, .. }
             | Self::Compaction { parent_id, .. }
+            | Self::FileContext { parent_id, .. }
             | Self::BranchSummary { parent_id, .. }
             | Self::ModeSelection { parent_id, .. } => parent_id.as_deref(),
+            Self::ActiveLeaf { .. } => None,
         }
     }
 
@@ -430,8 +485,10 @@ impl SessionEntry {
         match self {
             Self::Message { timestamp, .. }
             | Self::Compaction { timestamp, .. }
+            | Self::FileContext { timestamp, .. }
             | Self::BranchSummary { timestamp, .. }
-            | Self::ModeSelection { timestamp, .. } => timestamp,
+            | Self::ModeSelection { timestamp, .. }
+            | Self::ActiveLeaf { timestamp, .. } => timestamp,
         }
     }
 
@@ -440,9 +497,11 @@ impl SessionEntry {
     pub fn message(&self) -> Option<&Message> {
         match self {
             Self::Message { message, .. } => Some(message),
-            Self::Compaction { .. } | Self::BranchSummary { .. } | Self::ModeSelection { .. } => {
-                None
-            }
+            Self::Compaction { .. }
+            | Self::FileContext { .. }
+            | Self::BranchSummary { .. }
+            | Self::ModeSelection { .. }
+            | Self::ActiveLeaf { .. } => None,
         }
     }
 
@@ -450,7 +509,11 @@ impl SessionEntry {
     #[must_use]
     pub fn compaction(&self) -> Option<SessionCompactionRef<'_>> {
         match self {
-            Self::Message { .. } | Self::BranchSummary { .. } | Self::ModeSelection { .. } => None,
+            Self::Message { .. }
+            | Self::FileContext { .. }
+            | Self::BranchSummary { .. }
+            | Self::ModeSelection { .. }
+            | Self::ActiveLeaf { .. } => None,
             Self::Compaction {
                 summary,
                 first_kept_entry_id,
@@ -463,6 +526,19 @@ impl SessionEntry {
                 tokens_before: *tokens_before,
                 details: details.as_deref(),
             }),
+        }
+    }
+
+    /// Returns this entry's file context when present.
+    #[must_use]
+    pub fn file_context(&self) -> Option<&SessionFileContextRecord> {
+        match self {
+            Self::FileContext { context, .. } => Some(context),
+            Self::Message { .. }
+            | Self::Compaction { .. }
+            | Self::BranchSummary { .. }
+            | Self::ModeSelection { .. }
+            | Self::ActiveLeaf { .. } => None,
         }
     }
 
@@ -484,7 +560,11 @@ impl SessionEntry {
                 message_count: *message_count,
                 custom_prompt: custom_prompt.as_deref(),
             }),
-            Self::Message { .. } | Self::Compaction { .. } | Self::ModeSelection { .. } => None,
+            Self::Message { .. }
+            | Self::Compaction { .. }
+            | Self::FileContext { .. }
+            | Self::ModeSelection { .. }
+            | Self::ActiveLeaf { .. } => None,
         }
     }
 
@@ -493,7 +573,26 @@ impl SessionEntry {
     pub fn mode_selection(&self) -> Option<&ModeSelection> {
         match self {
             Self::ModeSelection { selection, .. } => Some(selection),
-            Self::Message { .. } | Self::Compaction { .. } | Self::BranchSummary { .. } => None,
+            Self::Message { .. }
+            | Self::Compaction { .. }
+            | Self::FileContext { .. }
+            | Self::BranchSummary { .. }
+            | Self::ActiveLeaf { .. } => None,
+        }
+    }
+
+    /// Returns this entry's explicit active leaf selection when present.
+    #[must_use]
+    pub fn active_leaf_target(&self) -> Option<SessionLeafTarget> {
+        match self {
+            Self::ActiveLeaf { target_leaf_id, .. } => {
+                Some(SessionLeafTarget::from_owned(target_leaf_id.clone()))
+            }
+            Self::Message { .. }
+            | Self::Compaction { .. }
+            | Self::FileContext { .. }
+            | Self::BranchSummary { .. }
+            | Self::ModeSelection { .. } => None,
         }
     }
 
@@ -502,6 +601,7 @@ impl SessionEntry {
             self,
             Self::Message { .. }
                 | Self::Compaction { .. }
+                | Self::FileContext { .. }
                 | Self::BranchSummary { .. }
                 | Self::ModeSelection { .. }
         )
@@ -514,6 +614,7 @@ impl SessionEntry {
             Self::Compaction { summary, .. } | Self::BranchSummary { summary, .. } => {
                 summary.clone()
             }
+            Self::FileContext { context, .. } => format!("file context: {}", context.path),
             Self::ModeSelection { selection, .. } => {
                 format!(
                     "mode selection: {} / {}",
@@ -521,6 +622,10 @@ impl SessionEntry {
                     selection.family().as_str()
                 )
             }
+            Self::ActiveLeaf { target_leaf_id, .. } => target_leaf_id.as_ref().map_or_else(
+                || "active leaf: root".to_string(),
+                |id| format!("active leaf: {id}"),
+            ),
         };
         let single_line = raw.split_whitespace().collect::<Vec<_>>().join(" ");
         truncate_chars(&single_line, SNIPPET_CHARS)
@@ -533,8 +638,10 @@ impl SessionEntry {
             }
             Self::Message { .. }
             | Self::Compaction { .. }
+            | Self::FileContext { .. }
             | Self::BranchSummary { .. }
-            | Self::ModeSelection { .. } => None,
+            | Self::ModeSelection { .. }
+            | Self::ActiveLeaf { .. } => None,
         }
     }
 
@@ -550,6 +657,28 @@ pub struct SessionCompaction {
     pub first_kept_entry_id: String,
     pub tokens_before: u64,
     pub details: Option<SessionCompactionDetails>,
+}
+
+/// A persisted observation about one file in session context.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionFileContextRecord {
+    pub path: String,
+    pub content_fingerprint: String,
+    pub source: SessionFileContextSource,
+    pub observed_at: String,
+    pub requires_reread: bool,
+}
+
+/// Source of a persisted file-context observation.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionFileContextSource {
+    ReadTool,
+    MimirEdited,
+    UserEdited,
+    FileMentioned,
 }
 
 /// A branch summary entry without generated tree metadata.
@@ -616,6 +745,8 @@ pub struct SessionCompactionDetails {
     pub after_breakdown: Option<ContextTokenBreakdown>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file_ledger: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub file_context: Vec<SessionFileContextRecord>,
 }
 
 /// A projected model message and the entry that produced it.
@@ -704,7 +835,9 @@ impl SessionTreeRowKind {
             }),
             SessionEntry::Compaction { .. } => Some(Self::Compaction),
             SessionEntry::BranchSummary { .. } => Some(Self::BranchSummary),
-            SessionEntry::ModeSelection { .. } => None,
+            SessionEntry::FileContext { .. }
+            | SessionEntry::ModeSelection { .. }
+            | SessionEntry::ActiveLeaf { .. } => None,
         }
     }
 
@@ -750,7 +883,10 @@ pub(crate) fn parse_tree(content: &str) -> Result<SessionTranscript> {
                 }
                 header = Some(serde_json::from_value(value)?);
             }
-            Some("message" | "compaction" | "branch_summary" | "mode_selection") => {
+            Some(
+                "message" | "compaction" | "file_context" | "branch_summary" | "mode_selection"
+                | "active_leaf",
+            ) => {
                 if header.is_none() {
                     return Err(CerseiError::Config(format!(
                         "Session transcript line {} has an entry before the session header",
@@ -831,12 +967,18 @@ fn validate_canonical_transcript(transcript: &SessionTranscript) -> Result<()> {
         if let Some(compaction) = entry.compaction() {
             validate_compaction(id, compaction, &seen, &seen_compaction_boundaries)?;
         }
+        if let Some(context) = entry.file_context() {
+            validate_file_context(id, context)?;
+        }
         if let Some(selection) = entry.mode_selection()
             && let Err(message) = selection.validate()
         {
             return Err(CerseiError::Config(format!(
                 "Mode selection entry '{id}' is invalid: {message}"
             )));
+        }
+        if let Some(active_leaf) = entry.active_leaf_target() {
+            validate_active_leaf(id, &active_leaf, &seen_branch_entries)?;
         }
         if entry.is_branch_entry() {
             transcript.active_projected_entries(&SessionLeafTarget::Entry(id.to_string()))?;
@@ -922,6 +1064,48 @@ fn validate_branch_summary_target(id: &str, target_leaf_id: &str) -> Result<()> 
     if target_leaf_id.is_empty() {
         return Err(CerseiError::Config(format!(
             "Branch summary entry '{id}' has an empty targetLeafId"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_file_context(id: &str, context: &SessionFileContextRecord) -> Result<()> {
+    if context.path.trim().is_empty() {
+        return Err(CerseiError::Config(format!(
+            "File context entry '{id}' has an empty path"
+        )));
+    }
+    if context.content_fingerprint.trim().is_empty() {
+        return Err(CerseiError::Config(format!(
+            "File context entry '{id}' has an empty contentFingerprint"
+        )));
+    }
+    if context.observed_at.trim().is_empty() {
+        return Err(CerseiError::Config(format!(
+            "File context entry '{id}' has an empty observedAt"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_active_leaf(
+    id: &str,
+    target: &SessionLeafTarget,
+    seen_branch_entries: &HashSet<String>,
+) -> Result<()> {
+    let SessionLeafTarget::Entry(target_leaf_id) = target else {
+        return Ok(());
+    };
+    let target_leaf_id = target_leaf_id.trim();
+    if target_leaf_id.is_empty() {
+        return Err(CerseiError::Config(format!(
+            "Active leaf entry '{id}' has an empty targetLeafId"
+        )));
+    }
+    if !seen_branch_entries.contains(target_leaf_id) {
+        return Err(CerseiError::Config(format!(
+            "Active leaf entry '{id}' references unknown or later targetLeafId \
+             '{target_leaf_id}'"
         )));
     }
     Ok(())
@@ -1042,7 +1226,10 @@ fn push_projected_message(projected: &mut Vec<ProjectedSessionEntry>, entry: &Se
                 message: Message::user(summary.clone()),
             }));
         }
-        SessionEntry::Compaction { .. } | SessionEntry::ModeSelection { .. } => {}
+        SessionEntry::Compaction { .. }
+        | SessionEntry::FileContext { .. }
+        | SessionEntry::ModeSelection { .. }
+        | SessionEntry::ActiveLeaf { .. } => {}
     }
 }
 
@@ -1250,6 +1437,49 @@ mod tests {
         );
         assert_eq!(rows[1].depth, 1);
         assert!(rows[1].is_active_leaf);
+    }
+
+    #[test]
+    fn file_context_is_branch_state_without_model_projection() {
+        let transcript = transcript(vec![
+            message_entry("01", None, Message::user("root prompt")),
+            SessionEntry::new_file_context(
+                "context-1".to_string(),
+                Some("01".to_string()),
+                "2026-06-24T12:01:00.000Z".to_string(),
+                SessionFileContextRecord {
+                    path: "src/lib.rs".to_string(),
+                    content_fingerprint: "hash-a".to_string(),
+                    source: SessionFileContextSource::ReadTool,
+                    observed_at: "2026-06-24T12:01:00.000Z".to_string(),
+                    requires_reread: false,
+                },
+            ),
+            message_entry("02", Some("context-1"), Message::assistant("root answer")),
+        ]);
+
+        let path = transcript
+            .active_path_entries(&SessionLeafTarget::Entry("02".to_string()))
+            .unwrap();
+        assert_eq!(path.len(), 3);
+        let projected = transcript
+            .active_projected_entries(&SessionLeafTarget::Entry("02".to_string()))
+            .unwrap();
+        assert_eq!(projected.len(), 2);
+        assert!(matches!(projected[0], ProjectedSessionEntry::Message(_)));
+        assert!(matches!(projected[1], ProjectedSessionEntry::Message(_)));
+
+        let rows = transcript
+            .tree_rows(&SessionLeafTarget::Entry("02".to_string()))
+            .unwrap();
+        assert_eq!(
+            rows.iter()
+                .map(|row| row.entry_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["01", "02"]
+        );
+        assert_eq!(rows[1].parent_id.as_deref(), Some("01"));
+        assert_eq!(rows[1].depth, 1);
     }
 
     #[test]

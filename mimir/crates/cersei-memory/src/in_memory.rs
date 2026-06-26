@@ -1,8 +1,8 @@
 //! In-memory memory backend.
 
 use crate::{
-    Memory, SessionBranchSummary, SessionCompaction, SessionEntry, SessionLeafTarget,
-    SessionTranscript,
+    Memory, SessionBranchSummary, SessionCompaction, SessionEntry, SessionFileContextRecord,
+    SessionLeafTarget, SessionTranscript,
 };
 use async_trait::async_trait;
 use cersei_types::{CerseiError, MemoryEntry, Message, ModeSelection, Result, Role, SessionInfo};
@@ -131,6 +131,53 @@ impl Memory for InMemory {
             leaf_id,
             timestamp(),
             compaction,
+        ));
+        self.active
+            .lock()
+            .insert(session_id.to_string(), SessionLeafTarget::Entry(id.clone()));
+        Ok(id)
+    }
+
+    async fn append_file_context(
+        &self,
+        session_id: &str,
+        context: SessionFileContextRecord,
+    ) -> Result<String> {
+        if context.path.trim().is_empty() {
+            return Err(CerseiError::Config(
+                "File context path cannot be empty".to_string(),
+            ));
+        }
+        if context.content_fingerprint.trim().is_empty() {
+            return Err(CerseiError::Config(
+                "File context content fingerprint cannot be empty".to_string(),
+            ));
+        }
+        if context.observed_at.trim().is_empty() {
+            return Err(CerseiError::Config(
+                "File context observed timestamp cannot be empty".to_string(),
+            ));
+        }
+
+        let mut store = self.store.lock();
+        let transcript = store.entry(session_id.to_string()).or_default();
+        let active_leaf = self
+            .active
+            .lock()
+            .get(session_id)
+            .cloned()
+            .unwrap_or_default();
+        let parent_id = active_leaf.entry_id_or_else(|| transcript.default_leaf_id());
+        if let Some(parent_id) = parent_id.as_deref() {
+            transcript.active_path_entries(&SessionLeafTarget::entry(parent_id))?;
+        }
+
+        let id = in_memory_entry_id(transcript.entries.len());
+        transcript.entries.push(SessionEntry::new_file_context(
+            id.clone(),
+            parent_id,
+            timestamp(),
+            context,
         ));
         self.active
             .lock()

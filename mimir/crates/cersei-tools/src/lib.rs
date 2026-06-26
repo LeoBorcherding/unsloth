@@ -24,6 +24,7 @@ pub mod code_search;
 pub mod config_tool;
 pub mod cron;
 pub mod exa_search;
+pub mod file_context;
 pub mod file_history;
 pub mod file_read;
 pub mod file_snapshot;
@@ -61,12 +62,12 @@ use cersei_types::{PlanProposal, TOOL_RESULT_MODEL_GUIDANCE_KEY, ToolDefinition}
 use permissions::PermissionTarget;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+pub use file_context::{FileContextRecord, FileContextSource};
 pub use tool_presentation::{
     ToolDisplayKind, ToolDisplayLabels, ToolPresentation, ToolPreviewPolicy, ToolResultState,
 };
@@ -1049,7 +1050,7 @@ pub struct ToolRuntimeState {
         Arc<dashmap::DashMap<String, Arc<parking_lot::Mutex<file_snapshot::SnapshotManager>>>>,
     ask_user_requests: Arc<dashmap::DashMap<String, Arc<AskUserPending>>>,
     line_anchor_state: line_anchors::LineAnchorStore,
-    file_context: Arc<dashmap::DashMap<String, TrackedFileContext>>,
+    file_context: file_context::FileContextStore,
 }
 
 /// Background process started by an agent shell tool.
@@ -1104,39 +1105,6 @@ impl PlanFileArtifact {
 struct AskUserPending {
     questions: Vec<ask_user::AskUserQuestion>,
     response_tx: parking_lot::Mutex<Option<tokio::sync::oneshot::Sender<String>>>,
-}
-
-#[derive(Debug, Clone)]
-struct TrackedFileContext {
-    path: PathBuf,
-    content_fingerprint: String,
-}
-
-fn canonical_runtime_path(path: &Path) -> PathBuf {
-    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
-}
-
-fn file_context_session_prefix(session_id: &str) -> String {
-    format!("{session_id}\0")
-}
-
-fn file_context_key(session_id: &str, path: &Path) -> String {
-    format!(
-        "{}{}",
-        file_context_session_prefix(session_id),
-        path.to_string_lossy().replace('\\', "/")
-    )
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    let digest = hasher.finalize();
-    let mut text = String::with_capacity(64);
-    for byte in digest {
-        let _ = write!(text, "{byte:02x}");
-    }
-    text
 }
 
 impl ToolRuntimeState {
@@ -1262,37 +1230,74 @@ impl ToolRuntimeState {
     }
 
     /// Records the latest file content that was visible to or written by tools.
-    pub fn record_file_context(&self, session_id: &str, path: &Path, content: &str) {
-        let canonical = canonical_runtime_path(path);
-        self.file_context.insert(
-            file_context_key(session_id, &canonical),
-            TrackedFileContext {
-                path: canonical,
-                content_fingerprint: sha256_hex(content.as_bytes()),
-            },
-        );
+    pub fn record_file_context(
+        &self,
+        session_id: &str,
+        path: &Path,
+        content: &str,
+        source: FileContextSource,
+    ) {
+        self.file_context
+            .record_content(session_id, path, content, source);
+    }
+
+    /// Marks an in-flight file write as Mimir-owned for watcher reconciliation.
+    #[must_use]
+    pub fn begin_mimir_file_write(
+        &self,
+        session_id: &str,
+        path: &Path,
+    ) -> file_context::MimirFileWriteGuard {
+        self.file_context.begin_mimir_write(session_id, path)
+    }
+
+    /// Records the latest file context from a precomputed fingerprint.
+    pub fn record_file_context_fingerprint(
+        &self,
+        session_id: &str,
+        path: &Path,
+        content_fingerprint: String,
+        source: FileContextSource,
+    ) {
+        self.file_context
+            .record_fingerprint(session_id, path, content_fingerprint, source, false);
+    }
+
+    /// Rebuilds tracked file context for a session from persisted records.
+    pub fn restore_file_contexts(
+        &self,
+        session_id: &str,
+        records: impl IntoIterator<Item = FileContextRecord>,
+    ) {
+        self.file_context.restore_session(session_id, records);
+    }
+
+    /// Detects tracked files whose on-disk content changed since last observation.
+    pub fn refresh_file_context_staleness(&self, session_id: &str) {
+        self.file_context.refresh_stale_files(session_id);
+    }
+
+    /// Returns latest tracked file context records for snapshotting.
+    #[must_use]
+    pub fn file_context_snapshot(&self, session_id: &str) -> Vec<FileContextRecord> {
+        self.file_context.snapshot(session_id)
+    }
+
+    /// Drains newly observed file context records for persistence.
+    #[must_use]
+    pub fn drain_file_context_records(&self, session_id: &str) -> Vec<FileContextRecord> {
+        self.file_context.drain_pending(session_id)
+    }
+
+    /// Requeues file context records that could not be persisted.
+    pub fn requeue_file_context_records(&self, session_id: &str, records: Vec<FileContextRecord>) {
+        self.file_context.requeue_pending_front(session_id, records);
     }
 
     /// Returns tracked files whose on-disk content no longer matches tool context.
     #[must_use]
-    pub fn externally_changed_file_contexts(&self, session_id: &str) -> Vec<PathBuf> {
-        let prefix = file_context_session_prefix(session_id);
-        let mut changed = self
-            .file_context
-            .iter()
-            .filter(|entry| entry.key().starts_with(&prefix))
-            .filter_map(|entry| {
-                let tracked = entry.value();
-                match std::fs::read(&tracked.path) {
-                    Ok(current) => (sha256_hex(&current) != tracked.content_fingerprint)
-                        .then(|| tracked.path.clone()),
-                    Err(_) => Some(tracked.path.clone()),
-                }
-            })
-            .collect::<Vec<_>>();
-        changed.sort();
-        changed.dedup();
-        changed
+    pub fn stale_file_context_paths(&self, session_id: &str) -> Vec<PathBuf> {
+        self.file_context.stale_paths(session_id)
     }
 
     /// Adds an inbox message for a session.

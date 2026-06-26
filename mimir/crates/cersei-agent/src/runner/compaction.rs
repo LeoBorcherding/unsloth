@@ -13,7 +13,7 @@ use crate::{
     },
 };
 
-use super::context_events::emit_agent_event;
+use super::{context_events::emit_agent_event, history};
 
 #[derive(Debug)]
 struct ContextPressure {
@@ -644,6 +644,7 @@ async fn append_persisted_compaction(
         return Ok(());
     }
     memory.store(session_id, &pending.original_messages).await?;
+    history::append_pending_file_contexts(agent).await?;
 
     let details = SessionCompactionDetails {
         turn: Some(outcome.turn),
@@ -661,6 +662,13 @@ async fn append_persisted_compaction(
         before_breakdown: Some(outcome.before_breakdown),
         after_breakdown: Some(outcome.after_breakdown),
         file_ledger: pending.file_ledger.clone(),
+        file_context: agent
+            .runtime
+            .tool_runtime
+            .file_context_snapshot(session_id)
+            .into_iter()
+            .map(history::session_file_context_record)
+            .collect(),
     };
     let transcript = memory.load_transcript(session_id).await?;
     let target = memory.active_leaf_target(session_id).await?;

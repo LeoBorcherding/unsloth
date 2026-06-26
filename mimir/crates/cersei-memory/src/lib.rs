@@ -26,8 +26,8 @@ pub use paths::{
 pub use session_tree::{
     ProjectedCompaction, ProjectedMessage, ProjectedSessionEntry, SessionBranchSummary,
     SessionBranchSummaryRef, SessionCompaction, SessionCompactionDetails, SessionCompactionRef,
-    SessionEntry, SessionHeader, SessionLeafTarget, SessionTranscript, SessionTreeRow,
-    SessionTreeRowKind,
+    SessionEntry, SessionFileContextRecord, SessionFileContextSource, SessionHeader,
+    SessionLeafTarget, SessionTranscript, SessionTreeRow, SessionTreeRowKind,
 };
 #[doc(inline)]
 pub use stack::MemoryStack;
@@ -68,6 +68,17 @@ pub trait Memory: Send + Sync {
         session_id: &str,
         compaction: SessionCompaction,
     ) -> Result<String>;
+
+    /// Append a typed file-context entry for a session.
+    async fn append_file_context(
+        &self,
+        _session_id: &str,
+        _context: SessionFileContextRecord,
+    ) -> Result<String> {
+        Err(cersei_types::CerseiError::Config(
+            "Memory backend does not support ordered file context".to_string(),
+        ))
+    }
 
     /// Append a typed branch summary entry for a session.
     async fn append_branch_summary(

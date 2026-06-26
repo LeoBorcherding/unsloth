@@ -3,9 +3,9 @@
 use crate::permissions::{PathAccess, PermissionTarget};
 use crate::tool_primitives::code_intel::{self, SymbolLookupError};
 use crate::{
-    FileChangeFile, FileChangeProfile, FileChangeStatus, PermissionLevel, PermissionPreview, Tool,
-    ToolCategory, ToolContext, ToolDisplayKind, ToolDisplayLabels, ToolOutputProfile,
-    ToolPresentation, ToolResult, ToolRetryPolicy,
+    FileChangeFile, FileChangeProfile, FileChangeStatus, FileContextSource, PermissionLevel,
+    PermissionPreview, Tool, ToolCategory, ToolContext, ToolDisplayKind, ToolDisplayLabels,
+    ToolOutputProfile, ToolPresentation, ToolResult, ToolRetryPolicy,
 };
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -142,6 +142,9 @@ impl Tool for ReplaceSymbolTool {
         };
 
         for file in &batch.files {
+            let _mimir_write = ctx
+                .tool_runtime
+                .begin_mimir_file_write(&ctx.session_id, &file.path);
             if let Err(error) = write_file_atomically(&file.path, &file.after).await {
                 return ToolResult::error(crate::path_guidance::path_io_error(
                     "Failed to write symbol replacement",
@@ -153,6 +156,12 @@ impl Tool for ReplaceSymbolTool {
                 ))
                 .with_presentation(replace_symbol_presentation());
             }
+            ctx.tool_runtime.record_file_context(
+                &ctx.session_id,
+                &file.path,
+                &file.after,
+                FileContextSource::MimirEdited,
+            );
         }
 
         let profile = batch.file_change_profile();
@@ -457,6 +466,11 @@ mod tests {
             result.output_profile,
             ToolOutputProfile::FileChange(_)
         ));
+        let records = ctx.tool_runtime.drain_file_context_records(&ctx.session_id);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].path, path);
+        assert_eq!(records[0].source, FileContextSource::MimirEdited);
+        assert!(!records[0].requires_reread);
     }
 
     #[tokio::test]

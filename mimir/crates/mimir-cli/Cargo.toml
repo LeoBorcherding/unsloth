@@ -20,7 +20,7 @@ cersei-types = { workspace = true }
 chrono = { workspace = true }
 crossbeam-channel = { workspace = true }
 ignore = { workspace = true }
-notify = "8"
+notify = { workspace = true }
 nucleo = { workspace = true }
 pulldown-cmark = "0.13"
 ratatui = { version = "0.30.2", default-features = false, features = [

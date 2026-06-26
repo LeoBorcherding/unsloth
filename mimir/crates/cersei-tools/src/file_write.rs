@@ -1,10 +1,10 @@
 //! Full-file write tool.
 
 use crate::{
-    FileChangeFile, FileChangeProfile, FileChangeStatus, PermissionLevel, PermissionPreview, Tool,
-    ToolCategory, ToolContext, ToolDisplayKind, ToolDisplayLabels, ToolOutputProfile,
-    ToolPresentation, ToolPreviewPolicy, ToolResult, ToolRetryPolicy, line_anchors,
-    tool_primitives::fs as pfs,
+    FileChangeFile, FileChangeProfile, FileChangeStatus, FileContextSource, PermissionLevel,
+    PermissionPreview, Tool, ToolCategory, ToolContext, ToolDisplayKind, ToolDisplayLabels,
+    ToolOutputProfile, ToolPresentation, ToolPreviewPolicy, ToolResult, ToolRetryPolicy,
+    line_anchors, tool_primitives::fs as pfs,
 };
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -151,14 +151,21 @@ impl Tool for FileWriteTool {
         } else {
             Some(String::new())
         };
+        let _mimir_write = ctx
+            .tool_runtime
+            .begin_mimir_file_write(&ctx.session_id, &path);
         match pfs::write_file(&path, &content).await {
             Ok(()) => {
                 let split = line_anchors::split_file_text(&content);
                 let _ =
                     ctx.tool_runtime
                         .reconcile_line_anchors(&ctx.session_id, &path, &split.lines);
-                ctx.tool_runtime
-                    .record_file_context(&ctx.session_id, &path, &content);
+                ctx.tool_runtime.record_file_context(
+                    &ctx.session_id,
+                    &path,
+                    &content,
+                    FileContextSource::MimirEdited,
+                );
                 let action = if existed { "overwritten" } else { "created" };
                 let result = ToolResult::success(format!(
                     "File {action} successfully at: {}",
@@ -330,6 +337,11 @@ mod tests {
                 .expect("file should be readable"),
             "created\n"
         );
+        let records = ctx.tool_runtime.drain_file_context_records(&ctx.session_id);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].source, FileContextSource::MimirEdited);
+        assert!(!records[0].requires_reread);
+        assert_eq!(records[0].path, path);
         let ToolOutputProfile::FileChange(profile) = &result.output_profile else {
             panic!("file write should return a file change profile");
         };

@@ -384,7 +384,7 @@ fn file_context_changed_nudge(agent: &Agent) -> Option<ContractNudge> {
     let paths = agent
         .runtime
         .tool_runtime
-        .externally_changed_file_contexts(session_id);
+        .stale_file_context_paths(session_id);
     if paths.is_empty() {
         return None;
     }
@@ -622,6 +622,7 @@ fn rand_jitter() -> u64 {
 mod tests {
     use super::*;
     use async_trait::async_trait;
+    use cersei_memory::Memory as _;
     use cersei_provider::{
         CompletionStream, Provider, ProviderCacheHintPolicy, ProviderCapabilities,
     };
@@ -1105,10 +1106,12 @@ mod tests {
             .auto_compact(false)
             .build_sync()
             .expect("agent should build");
-        agent
-            .runtime
-            .tool_runtime
-            .record_file_context(agent.session_id(), &file, "old\n");
+        agent.runtime.tool_runtime.record_file_context(
+            agent.session_id(),
+            &file,
+            "old\n",
+            cersei_tools::FileContextSource::ReadTool,
+        );
         std::fs::write(&file, "changed\n").expect("external edit should be written");
 
         let request = request_for(&agent);
@@ -1117,7 +1120,64 @@ mod tests {
         assert!(system.contains("[FILE_STATE_ALERT]"));
         assert!(system.contains("sample.txt"));
         assert!(system.contains("read_file with include_anchors=true"));
-        assert!(system.contains("changed outside Mimir"));
+        assert!(system.contains("Cached file context"));
+    }
+
+    #[tokio::test]
+    async fn request_warns_after_reload_when_persisted_file_context_changed() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let sessions = temp.path().join("sessions");
+        let file = temp.path().join("sample.txt");
+        std::fs::write(&file, "old\n").expect("fixture should be written");
+        let memory = cersei_memory::JsonlMemory::with_cwd(&sessions, temp.path());
+        memory
+            .store("session-a", &[Message::user("hello")])
+            .await
+            .expect("session message should be stored");
+        memory
+            .append_file_context(
+                "session-a",
+                cersei_memory::SessionFileContextRecord {
+                    path: file.to_string_lossy().into_owned(),
+                    content_fingerprint: cersei_tools::file_context::sha256_hex(b"old\n"),
+                    source: cersei_memory::SessionFileContextSource::ReadTool,
+                    observed_at: "2026-06-24T12:01:00.000Z".to_string(),
+                    requires_reread: false,
+                },
+            )
+            .await
+            .expect("file context should be stored");
+        std::fs::write(&file, "changed\n").expect("external edit should be written");
+
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool(cersei_tools::file_read::ReadFileTool)
+            .memory(cersei_memory::JsonlMemory::with_cwd(&sessions, temp.path()))
+            .session_id("session-a")
+            .working_dir(temp.path())
+            .auto_compact(false)
+            .build_sync()
+            .expect("agent should build");
+
+        super::super::history::load_session_history_silent(&agent)
+            .await
+            .expect("history should load");
+
+        let request = request_for(&agent);
+        let system = request.system.as_deref().unwrap_or_default();
+        let reloaded = cersei_memory::JsonlMemory::with_cwd(&sessions, temp.path())
+            .load_transcript("session-a")
+            .await
+            .expect("transcript should load");
+
+        assert!(system.contains("[FILE_STATE_ALERT]"));
+        assert!(system.contains("sample.txt"));
+        assert!(reloaded.entries.iter().any(|entry| {
+            entry.file_context().is_some_and(|context| {
+                context.source == cersei_memory::SessionFileContextSource::UserEdited
+                    && context.requires_reread
+            })
+        }));
     }
 
     #[test]

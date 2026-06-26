@@ -56,12 +56,7 @@ pub(crate) async fn navigate_tree_streaming(
 
     match request.summary {
         TreeSummaryMode::None => {
-            memory
-                .set_active_leaf_target(session_id, request.target.clone())
-                .await?;
-            let messages = transcript.active_model_messages(&request.target)?;
-            replace_agent_messages(agent, &messages);
-            history::restore_mode_selection_from_transcript(agent, &transcript, &request.target)?;
+            set_projection_without_summary(agent, session_id, &request.target).await?;
         }
         TreeSummaryMode::Summarize {
             custom_instructions,
@@ -391,6 +386,16 @@ mod tests {
         let memory = InMemory::new();
         let (root_id, source_leaf_id) = store_linear_session(&memory).await;
         let agent = build_agent(memory.clone(), SummaryProvider::new("unused"));
+        agent.runtime.tool_runtime.restore_file_contexts(
+            "tree-session",
+            [cersei_tools::FileContextRecord {
+                path: "abandoned.rs".into(),
+                content_fingerprint: "old-hash".to_string(),
+                source: cersei_tools::FileContextSource::ReadTool,
+                observed_at: "2026-06-26T00:00:00.000Z".to_string(),
+                requires_reread: false,
+            }],
+        );
 
         let events = collect_stream(agent.navigate_tree_stream(TreeNavigationRequest {
             target: SessionLeafTarget::Entry(root_id.clone()),
@@ -408,6 +413,13 @@ mod tests {
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].display_text(), "root prompt");
         assert_eq!(agent.messages(), loaded);
+        assert!(
+            agent
+                .runtime
+                .tool_runtime
+                .file_context_snapshot("tree-session")
+                .is_empty()
+        );
     }
 
     #[tokio::test]

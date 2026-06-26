@@ -4,8 +4,12 @@ use crate::{
     Agent,
     events::{LifecycleEvent, SessionEvent},
 };
-use cersei_memory::SessionLeafTarget;
+use cersei_memory::{
+    SessionFileContextRecord, SessionFileContextSource, SessionLeafTarget, SessionTranscript,
+};
+use cersei_tools::{FileContextRecord, FileContextSource};
 use cersei_types::Result;
+use std::path::PathBuf;
 
 pub(super) async fn load_session_history(
     agent: &Agent,
@@ -80,6 +84,7 @@ pub(super) async fn checkpoint_session_history(agent: &Agent) -> Result<()> {
 
     let messages = agent.conversation.messages.lock().clone();
     memory.store(session_id, &messages).await?;
+    append_pending_file_contexts(agent).await?;
     Ok(())
 }
 
@@ -96,6 +101,12 @@ pub(super) async fn restore_persisted_mode_selection(agent: &Agent) -> Result<()
     let target = memory.active_leaf_target(session_id).await?;
     let transcript = memory.load_transcript(session_id).await?;
     restore_mode_selection_from_transcript(agent, &transcript, &target)?;
+    restore_file_context_from_transcript(agent, &transcript, &target)?;
+    agent
+        .runtime
+        .tool_runtime
+        .refresh_file_context_staleness(session_id);
+    append_pending_file_contexts(agent).await?;
     Ok(())
 }
 
@@ -112,4 +123,199 @@ pub(super) fn restore_mode_selection_from_transcript(
         None => agent.clear_mode_selection(),
     }
     Ok(())
+}
+
+pub(super) fn restore_file_context_from_transcript(
+    agent: &Agent,
+    transcript: &SessionTranscript,
+    target: &SessionLeafTarget,
+) -> Result<()> {
+    let records = active_file_context_records(transcript, target)?
+        .into_iter()
+        .map(runtime_file_context_record);
+    agent
+        .runtime
+        .tool_runtime
+        .restore_file_contexts(agent.session_id(), records);
+    Ok(())
+}
+
+pub(super) async fn append_pending_file_contexts(agent: &Agent) -> Result<()> {
+    let (Some(memory), Some(session_id)) =
+        (&agent.integrations.memory, &agent.conversation.session_id)
+    else {
+        return Ok(());
+    };
+    if !memory.supports_ordered_transcripts() {
+        return Ok(());
+    }
+
+    let records = agent
+        .runtime
+        .tool_runtime
+        .drain_file_context_records(session_id);
+    for (index, record) in records.iter().cloned().enumerate() {
+        if let Err(error) = memory
+            .append_file_context(session_id, session_file_context_record(record))
+            .await
+        {
+            agent
+                .runtime
+                .tool_runtime
+                .requeue_file_context_records(session_id, records[index..].to_vec());
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn session_file_context_record(record: FileContextRecord) -> SessionFileContextRecord {
+    SessionFileContextRecord {
+        path: record.path.to_string_lossy().replace('\\', "/"),
+        content_fingerprint: record.content_fingerprint,
+        source: session_file_context_source(record.source),
+        observed_at: record.observed_at,
+        requires_reread: record.requires_reread,
+    }
+}
+
+pub(super) fn runtime_file_context_record(record: SessionFileContextRecord) -> FileContextRecord {
+    FileContextRecord {
+        path: PathBuf::from(record.path),
+        content_fingerprint: record.content_fingerprint,
+        source: runtime_file_context_source(record.source),
+        observed_at: record.observed_at,
+        requires_reread: record.requires_reread,
+    }
+}
+
+fn active_file_context_records(
+    transcript: &SessionTranscript,
+    target: &SessionLeafTarget,
+) -> Result<Vec<SessionFileContextRecord>> {
+    let path = transcript.active_path_entries(target)?;
+    let mut records = Vec::new();
+    let mut replay_start = 0usize;
+    if let Some((index, compaction)) = path
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(index, entry)| entry.compaction().map(|compaction| (index, compaction)))
+        && let Some(details) = compaction.details
+    {
+        records.extend(details.file_context.iter().cloned());
+        replay_start = index.saturating_add(1);
+    }
+
+    for entry in &path[replay_start..] {
+        if let Some(context) = entry.file_context() {
+            records.push(context.clone());
+        }
+    }
+    Ok(records)
+}
+
+fn session_file_context_source(source: FileContextSource) -> SessionFileContextSource {
+    match source {
+        FileContextSource::ReadTool => SessionFileContextSource::ReadTool,
+        FileContextSource::MimirEdited => SessionFileContextSource::MimirEdited,
+        FileContextSource::UserEdited => SessionFileContextSource::UserEdited,
+        FileContextSource::FileMentioned => SessionFileContextSource::FileMentioned,
+    }
+}
+
+fn runtime_file_context_source(source: SessionFileContextSource) -> FileContextSource {
+    match source {
+        SessionFileContextSource::ReadTool => FileContextSource::ReadTool,
+        SessionFileContextSource::MimirEdited => FileContextSource::MimirEdited,
+        SessionFileContextSource::UserEdited => FileContextSource::UserEdited,
+        SessionFileContextSource::FileMentioned => FileContextSource::FileMentioned,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cersei_memory::{
+        SessionCompaction, SessionCompactionDetails, SessionEntry, SessionTranscript,
+    };
+    use cersei_types::Message;
+
+    fn file_context(path: &str, source: SessionFileContextSource) -> SessionFileContextRecord {
+        SessionFileContextRecord {
+            path: path.to_string(),
+            content_fingerprint: format!("hash-{path}"),
+            source,
+            observed_at: "2026-06-24T12:01:00.000Z".to_string(),
+            requires_reread: false,
+        }
+    }
+
+    #[test]
+    fn compacted_rebuild_uses_snapshot_plus_later_file_context_entries() {
+        let transcript = SessionTranscript {
+            header: None,
+            entries: vec![
+                SessionEntry::new_message(
+                    "root".to_string(),
+                    None,
+                    "2026-06-24T12:00:00.000Z".to_string(),
+                    Message::user("root"),
+                ),
+                SessionEntry::new_file_context(
+                    "old-context".to_string(),
+                    Some("root".to_string()),
+                    "2026-06-24T12:00:01.000Z".to_string(),
+                    file_context("old.rs", SessionFileContextSource::ReadTool),
+                ),
+                SessionEntry::new_message(
+                    "kept".to_string(),
+                    Some("old-context".to_string()),
+                    "2026-06-24T12:00:02.000Z".to_string(),
+                    Message::assistant("kept"),
+                ),
+                SessionEntry::new_compaction(
+                    "compact".to_string(),
+                    Some("kept".to_string()),
+                    "2026-06-24T12:00:03.000Z".to_string(),
+                    SessionCompaction {
+                        summary: "summary".to_string(),
+                        first_kept_entry_id: "kept".to_string(),
+                        tokens_before: 100,
+                        details: Some(SessionCompactionDetails {
+                            file_context: vec![file_context(
+                                "snapshot.rs",
+                                SessionFileContextSource::MimirEdited,
+                            )],
+                            ..Default::default()
+                        }),
+                    },
+                ),
+                SessionEntry::new_file_context(
+                    "later-context".to_string(),
+                    Some("compact".to_string()),
+                    "2026-06-24T12:00:04.000Z".to_string(),
+                    file_context("later.rs", SessionFileContextSource::UserEdited),
+                ),
+            ],
+            path: None,
+        };
+
+        let records = active_file_context_records(
+            &transcript,
+            &SessionLeafTarget::Entry("later-context".to_string()),
+        )
+        .expect("file context should rebuild");
+
+        assert_eq!(
+            records
+                .iter()
+                .map(|record| (record.path.as_str(), record.source))
+                .collect::<Vec<_>>(),
+            vec![
+                ("snapshot.rs", SessionFileContextSource::MimirEdited),
+                ("later.rs", SessionFileContextSource::UserEdited),
+            ]
+        );
+    }
 }

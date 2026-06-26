@@ -440,7 +440,9 @@ fn transcript_item_from_entry(entry: &SessionEntry) -> Option<TranscriptItem> {
                 details: details.as_deref().cloned(),
             },
         ))),
-        SessionEntry::ModeSelection { .. } => None,
+        SessionEntry::FileContext { .. }
+        | SessionEntry::ModeSelection { .. }
+        | SessionEntry::ActiveLeaf { .. } => None,
     }
 }
 
