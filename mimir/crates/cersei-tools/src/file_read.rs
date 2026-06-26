@@ -222,7 +222,11 @@ async fn read_one_file(
         ))
     })?;
     let split = line_anchors::split_file_text(&raw);
-    let total_lines = split.lines.len();
+    let total_lines = if raw.is_empty() && !input.include_anchors {
+        0
+    } else {
+        split.lines.len()
+    };
     let (start_index, end_index) = selected_bounds(total_lines, input.start_line, input.end_line);
     let visible_lines = &split.lines[start_index..end_index];
     let lines_returned = visible_lines.len();
@@ -366,7 +370,7 @@ fn render_file_section(
 ) -> String {
     let mut section = String::new();
     let _ = writeln!(section, "--- {path} ---");
-    let _ = writeln!(section, "[File Hash: {}]", sha256_hex(content.as_bytes()));
+    let _ = writeln!(section, "[Read Hash: {}]", sha256_hex(content.as_bytes()));
     match (start_line, end_line) {
         (Some(start), Some(end)) => {
             let _ = writeln!(section, "[Lines: {start}-{end} of {total_lines}]");
@@ -453,7 +457,7 @@ mod tests {
 
         assert!(!result.is_error);
         assert!(result.content.contains("--- "));
-        assert!(result.content.contains("[File Hash:"));
+        assert!(result.content.contains("[Read Hash:"));
         assert!(result.content.contains("alpha\nbeta\n"));
         assert!(!result.content.contains("1  alpha"));
         let ToolOutputProfile::FileRead(profile) = result.output_profile else {
@@ -488,6 +492,27 @@ mod tests {
             panic!("read_file should produce a file-read profile");
         };
         assert_eq!(profile.files.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn plain_empty_file_read_reports_zero_lines() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        std::fs::write(temp.path().join("empty.txt"), "").expect("fixture file should be written");
+        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
+
+        let result = ReadFileTool
+            .execute(serde_json::json!({ "paths": ["empty.txt"] }), &ctx)
+            .await;
+
+        assert!(!result.is_error);
+        assert!(result.content.contains("[Lines: none of 0]"));
+        let ToolOutputProfile::FileRead(profile) = result.output_profile else {
+            panic!("read_file should produce a file-read profile");
+        };
+        assert_eq!(profile.files[0].start_line, None);
+        assert_eq!(profile.files[0].end_line, None);
+        assert_eq!(profile.files[0].total_lines, 0);
+        assert_eq!(profile.files[0].lines_returned, 0);
     }
 
     #[tokio::test]

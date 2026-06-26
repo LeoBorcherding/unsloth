@@ -282,7 +282,7 @@ mod tests {
     }
 
     #[test]
-    fn cap_tool_result_runs_compression_before_pre_context_cap() {
+    fn cap_tool_result_preserves_read_source_before_pre_context_cap() {
         let agent = agent_for_output_tests();
         let content = (1..=220)
             .flat_map(|line| {
@@ -304,7 +304,8 @@ mod tests {
             &result,
         );
 
-        assert!(!capped.content.contains("// comment"));
+        assert!(capped.content.contains("// comment 1"));
+        assert!(capped.content.contains("let value_1 = 1;"));
         assert!(capped.content.contains("lines omitted"));
         assert_eq!(
             capped.compaction.as_ref().map(|event| event.stage),
@@ -313,7 +314,7 @@ mod tests {
     }
 
     #[test]
-    fn cap_tool_result_runs_aggressive_compression_before_pre_context_cap() {
+    fn cap_tool_result_preserves_read_bodies_before_pre_context_cap() {
         let agent = agent_for_output_tests();
         let content = (1..=260)
             .map(|line| {
@@ -335,7 +336,7 @@ mod tests {
         );
 
         assert!(capped.content.contains("fn demo_1"));
-        assert!(!capped.content.contains("hidden_value_"));
+        assert!(capped.content.contains("hidden_value_"));
         assert!(capped.content.contains("lines omitted"));
         assert_eq!(
             capped.compaction.as_ref().map(|event| event.stage),

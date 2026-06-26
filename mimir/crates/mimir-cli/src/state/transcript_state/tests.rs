@@ -131,7 +131,7 @@ fn tool_compaction_updates_progressing_then_ready_tool_by_id() {
         tool_part(&transcript.turns[0].parts[0])
             .model_compactions
             .len(),
-        2
+        1
     );
 }
 

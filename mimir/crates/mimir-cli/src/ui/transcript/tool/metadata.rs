@@ -8,12 +8,38 @@ pub(super) struct FileReadView<'a> {
 }
 
 impl FileReadView<'_> {
-    pub(super) fn first_file(&self) -> Option<&FileReadEntry> {
-        self.files.first()
-    }
-
     pub(super) fn is_multi_file(self) -> bool {
         self.files.len() > 1
+    }
+}
+
+pub(super) fn file_read_summary(file: &FileReadEntry) -> String {
+    let mut summary = file.path.clone();
+    if let Some(range) = file_read_range(file) {
+        summary.push_str(" [");
+        summary.push_str(&range);
+        summary.push(']');
+    }
+    summary
+}
+
+pub(super) fn file_read_range(file: &FileReadEntry) -> Option<String> {
+    match (file.start_line, file.end_line) {
+        (Some(start), Some(end)) => Some(format!(
+            "{} – {} of {}",
+            format_count(start),
+            format_count(end),
+            format_count(file.total_lines)
+        )),
+        (None, None) if file.lines_returned == 0 => {
+            Some(format!("none of {}", format_count(file.total_lines)))
+        }
+        (Some(line), _) | (_, Some(line)) => Some(format!(
+            "{} of {}",
+            format_count(line),
+            format_count(file.total_lines)
+        )),
+        (None, None) => None,
     }
 }
 

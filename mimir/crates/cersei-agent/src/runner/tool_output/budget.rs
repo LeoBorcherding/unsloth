@@ -521,25 +521,25 @@ mod tests {
     fn request_tool_result_budget_compacts_active_turn_prefix() {
         let mut messages = vec![Message::user("inspect auto_dream.rs")];
         messages.push(Message::assistant_blocks(vec![ContentBlock::ToolCall {
-            id: "old_open".to_string(),
+            id: "old_read".to_string(),
             name: cersei_tools::tool_names::READ_FILE.to_string(),
             arguments: json!({ "paths": ["src/auto_dream.rs"], "start_line": 1 }),
             provider_data: serde_json::Value::Null,
         }]));
         messages.push(Message::tool_result(
-            "old_open",
+            "old_read",
             cersei_tools::tool_names::READ_FILE,
             "old source lines ".repeat(1_000),
             false,
         ));
         messages.push(Message::assistant_blocks(vec![ContentBlock::ToolCall {
-            id: "latest_open".to_string(),
+            id: "latest_read".to_string(),
             name: cersei_tools::tool_names::READ_FILE.to_string(),
             arguments: json!({ "paths": ["src/auto_dream.rs"], "start_line": 225 }),
             provider_data: serde_json::Value::Null,
         }]));
         messages.push(Message::tool_result(
-            "latest_open",
+            "latest_read",
             cersei_tools::tool_names::READ_FILE,
             "latest source lines ".repeat(1_000),
             false,
@@ -547,8 +547,8 @@ mod tests {
 
         apply_request_tool_result_budget(&mut messages, 20_000);
 
-        let old = find_tool_result(&messages, "old_open");
-        let latest = find_tool_result(&messages, "latest_open");
+        let old = find_tool_result(&messages, "old_read");
+        let latest = find_tool_result(&messages, "latest_read");
 
         assert_eq!(
             old.content,

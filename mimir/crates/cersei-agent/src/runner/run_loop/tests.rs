@@ -1228,7 +1228,7 @@ async fn request_pressure_compacts_active_turn_tool_prefix_before_model_call() {
         .with_messages(vec![
             cersei_types::Message::user("inspect auto_dream.rs"),
             cersei_types::Message::assistant_blocks(vec![cersei_types::ContentBlock::ToolCall {
-                id: "old_open".to_string(),
+                id: "old_read".to_string(),
                 name: cersei_tools::tool_names::READ_FILE.to_string(),
                 arguments: serde_json::json!({
                     "paths": ["src/auto_dream.rs"],
@@ -1237,13 +1237,13 @@ async fn request_pressure_compacts_active_turn_tool_prefix_before_model_call() {
                 provider_data: serde_json::Value::Null,
             }]),
             cersei_types::Message::tool_result(
-                "old_open",
+                "old_read",
                 cersei_tools::tool_names::READ_FILE,
                 "old source lines ".repeat(2_500),
                 false,
             ),
             cersei_types::Message::assistant_blocks(vec![cersei_types::ContentBlock::ToolCall {
-                id: "latest_open".to_string(),
+                id: "latest_read".to_string(),
                 name: cersei_tools::tool_names::READ_FILE.to_string(),
                 arguments: serde_json::json!({
                     "paths": ["src/auto_dream.rs"],
@@ -1252,7 +1252,7 @@ async fn request_pressure_compacts_active_turn_tool_prefix_before_model_call() {
                 provider_data: serde_json::Value::Null,
             }]),
             cersei_types::Message::tool_result(
-                "latest_open",
+                "latest_read",
                 cersei_tools::tool_names::READ_FILE,
                 "latest source lines ".repeat(2_500),
                 false,
@@ -1287,13 +1287,13 @@ async fn request_pressure_compacts_active_turn_tool_prefix_before_model_call() {
         .messages
         .iter()
         .filter_map(cersei_types::Message::as_tool_result)
-        .find(|result| result.tool_call_id == "old_open")
+        .find(|result| result.tool_call_id == "old_read")
         .expect("old tool result should be present");
     let latest_result = request
         .messages
         .iter()
         .filter_map(cersei_types::Message::as_tool_result)
-        .find(|result| result.tool_call_id == "latest_open")
+        .find(|result| result.tool_call_id == "latest_read")
         .expect("latest tool result should be present");
 
     assert!(old_result.model_content_text().contains("truncated"));
@@ -1307,7 +1307,7 @@ async fn request_pressure_compacts_active_turn_tool_prefix_before_model_call() {
             matches!(
                 event,
                 SessionEvent::Tool(ToolEvent::ResultCompacted(compaction))
-                    if compaction.tool_call_id.as_deref() == Some("old_open")
+                    if compaction.tool_call_id.as_deref() == Some("old_read")
             )
         })
     );
@@ -1323,7 +1323,7 @@ async fn request_tool_result_budget_does_not_rewrite_persisted_history() {
     let persisted = vec![
         cersei_types::Message::user("inspect auto_dream.rs"),
         cersei_types::Message::assistant_blocks(vec![cersei_types::ContentBlock::ToolCall {
-            id: "old_open".to_string(),
+            id: "old_read".to_string(),
             name: cersei_tools::tool_names::READ_FILE.to_string(),
             arguments: serde_json::json!({
                 "paths": ["src/auto_dream.rs"],
@@ -1332,13 +1332,13 @@ async fn request_tool_result_budget_does_not_rewrite_persisted_history() {
             provider_data: serde_json::Value::Null,
         }]),
         cersei_types::Message::tool_result(
-            "old_open",
+            "old_read",
             cersei_tools::tool_names::READ_FILE,
             old_source.clone(),
             false,
         ),
         cersei_types::Message::assistant_blocks(vec![cersei_types::ContentBlock::ToolCall {
-            id: "latest_open".to_string(),
+            id: "latest_read".to_string(),
             name: cersei_tools::tool_names::READ_FILE.to_string(),
             arguments: serde_json::json!({
                 "paths": ["src/auto_dream.rs"],
@@ -1347,7 +1347,7 @@ async fn request_tool_result_budget_does_not_rewrite_persisted_history() {
             provider_data: serde_json::Value::Null,
         }]),
         cersei_types::Message::tool_result(
-            "latest_open",
+            "latest_read",
             cersei_tools::tool_names::READ_FILE,
             latest_source,
             false,
@@ -1383,7 +1383,7 @@ async fn request_tool_result_budget_does_not_rewrite_persisted_history() {
         .messages
         .iter()
         .filter_map(cersei_types::Message::as_tool_result)
-        .find(|result| result.tool_call_id == "old_open")
+        .find(|result| result.tool_call_id == "old_read")
         .expect("old request tool result should be present");
     assert!(
         old_request_result
@@ -1397,7 +1397,7 @@ async fn request_tool_result_budget_does_not_rewrite_persisted_history() {
     let old_stored_result = stored
         .iter()
         .filter_map(cersei_types::Message::as_tool_result)
-        .find(|result| result.tool_call_id == "old_open")
+        .find(|result| result.tool_call_id == "old_read")
         .expect("old stored tool result should be present");
     assert_eq!(old_stored_result.model_content_text(), old_source);
 }

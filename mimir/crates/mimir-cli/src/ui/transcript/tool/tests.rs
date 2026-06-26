@@ -293,7 +293,7 @@ fn successful_submit_plan_suppresses_tool_body() {
 }
 
 #[test]
-fn read_file_full_output_preserves_plain_model_text_and_highlighting() {
+fn read_file_full_output_preserves_plain_text_and_highlighting() {
     let mut tool = tool_with_input_kind(
         "read_file",
         ToolDisplayKind::FileRead,
@@ -335,7 +335,7 @@ fn read_preview_shows_compact_event_and_total_range() {
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
     assert_eq!(rendered[0], "● Read file");
-    assert_eq!(rendered[1], "│ big-file.ts [1 – 700 of 5,000]");
+    assert_eq!(rendered[1], "│ /abs/big-file.ts [1 – 700 of 5,000]");
     assert!(!rendered.iter().any(|line| line.contains("const x")));
     assert!(!rendered.iter().any(|line| is_tool_body_row(line)));
 }
@@ -360,6 +360,7 @@ fn multi_file_read_lead_uses_profile_path_and_read_files_label() {
 
     assert_eq!(rendered[0], "● Read files");
     assert_eq!(rendered[1], "│ /repo/Cargo.toml [31 – 340 of 340]");
+    assert_eq!(rendered[2], "│ /repo/src/lib.rs [31 – 50 of 120]");
     assert!(!rendered.iter().any(|line| line.contains("[workspace]")));
     assert!(!rendered.iter().any(|line| line.contains("resolver")));
     assert!(!rendered.iter().any(|line| line.contains("{}")));
@@ -405,13 +406,104 @@ fn file_view_full_output_shows_model_visibility_notes() {
     assert!(
         rendered
             .iter()
-            .any(|line| line.contains("file view: lines 1-1,000 of 5,000"))
+            .any(|line| line.contains("file view: 1 – 1,000 of 5,000"))
     );
     assert!(rendered.iter().any(|line| {
         line.contains(
             "more below: call read_file with paths=[\"/abs/big-file.ts\"], start_line=1001",
         )
     }));
+}
+
+#[test]
+fn read_file_full_output_hides_headers_hashes_and_visual_anchors() {
+    let output = "\
+--- /abs/src/lib.rs ---
+[Read Hash: abc123]
+[Lines: 1-2 of 2]
+AnchorOne§fn main() {}
+AnchorTwo§";
+    let mut tool = tool_with_input_kind(
+        "read_file",
+        ToolDisplayKind::FileRead,
+        json!({ "paths": ["/abs/src/lib.rs"], "include_anchors": true }),
+        Some(output),
+    );
+    let mut entry = file_read_entry("/abs/src/lib.rs", 1, 2, 2);
+    entry.include_anchors = true;
+    tool.output_profile = Some(multi_file_read_profile(vec![entry]));
+
+    let rendered = tool_lines(&tool, 80, ToolOutputMode::Full)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert!(rendered.iter().any(|line| line == "│ └ fn main() {}"));
+    assert!(!rendered.iter().any(|line| line.contains("[Read Hash:")));
+    assert!(!rendered.iter().any(|line| line.contains("[File Hash:")));
+    assert!(!rendered.iter().any(|line| line.contains("[Lines:")));
+    assert!(!rendered.iter().any(|line| line.contains("AnchorOne§")));
+    assert!(rendered.iter().any(|line| line.contains("anchored read")));
+}
+
+#[test]
+fn read_file_full_output_renders_empty_files_as_empty_file() {
+    let output = "\
+--- /tmp/empty.txt ---
+[Read Hash: e3b0]
+[Lines: none of 0]
+";
+    let mut tool = tool_with_input_kind(
+        "read_file",
+        ToolDisplayKind::FileRead,
+        json!({ "paths": ["/tmp/empty.txt"] }),
+        Some(output),
+    );
+    tool.output_profile = Some(multi_file_read_profile(vec![FileReadEntry {
+        path: "/tmp/empty.txt".to_string(),
+        include_anchors: false,
+        start_line: None,
+        end_line: None,
+        total_lines: 0,
+        lines_returned: 0,
+        requested_start_line: None,
+        requested_end_line: None,
+        content_fingerprint: "empty".to_string(),
+    }]));
+
+    let rendered = tool_lines(&tool, 80, ToolOutputMode::Full)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert!(rendered.iter().any(|line| line == "│ └ empty file"));
+}
+
+#[test]
+fn duplicate_model_compaction_notes_are_deduped() {
+    let mut tool = tool_with_kind("Bash", ToolDisplayKind::Shell, "run", Some("short"));
+    let compaction = ToolResultCompaction::new(
+        ToolResultCompactionStage::PreContextCap,
+        "Bash",
+        12_000,
+        1_200,
+        "generic-line-cap",
+        "generic",
+    )
+    .with_tool_call_id("tool-1");
+    tool.add_model_compaction(compaction.clone());
+    tool.add_model_compaction(compaction);
+
+    let rendered = tool_lines(&tool, 80, ToolOutputMode::Full)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    let note_count = rendered
+        .iter()
+        .filter(|line| line.contains("tool result capped: 12KB -> 1.2KB before model"))
+        .count();
+
+    assert_eq!(note_count, 1);
 }
 
 #[test]
@@ -437,8 +529,39 @@ fn full_output_shows_model_compaction_note() {
     assert!(
         rendered
             .iter()
-            .any(|line| line.contains("sent compacted: 12KB -> 1.2KB before model"))
+            .any(|line| line.contains("tool result capped: 12KB -> 1.2KB before model"))
     );
+}
+
+#[test]
+fn read_file_budget_compaction_note_explains_request_budget() {
+    let mut tool = tool_with_input_kind(
+        "read_file",
+        ToolDisplayKind::FileRead,
+        json!({ "paths": ["/abs/src/lib.rs"], "start_line": 20, "end_line": 35 }),
+        Some("fn main() {}"),
+    );
+    tool.output_profile = Some(file_read_profile("/abs/src/lib.rs", 20, 35, 104));
+    tool.add_model_compaction(
+        ToolResultCompaction::new(
+            ToolResultCompactionStage::Budget,
+            "read_file",
+            963,
+            295,
+            "structured-budget-profile",
+            "file_read",
+        )
+        .with_tool_call_id("tool-1"),
+    );
+
+    let rendered = tool_lines(&tool, 100, ToolOutputMode::Full)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert!(rendered.iter().any(|line| {
+        line.contains("request budget hid file content: 963B -> 295B before model")
+    }));
 }
 
 #[test]

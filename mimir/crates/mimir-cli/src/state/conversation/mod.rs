@@ -227,7 +227,9 @@ impl ToolCall {
     }
 
     pub(crate) fn add_model_compaction(&mut self, compaction: ToolResultCompaction) {
-        self.model_compactions.push(compaction);
+        if !self.model_compactions.contains(&compaction) {
+            self.model_compactions.push(compaction);
+        }
     }
 
     pub fn output_full(&self) -> Option<&str> {

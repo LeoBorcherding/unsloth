@@ -659,10 +659,10 @@ async fn latest_assistant_transcript_expands_tool_output_inline() {
 }
 
 #[tokio::test]
-async fn ctrl_t_transcript_expands_read_file_model_output_and_visibility_notes() {
+async fn ctrl_t_transcript_expands_read_file_human_output_and_visibility_notes() {
     let mut app = App::new();
     let mut cache = TranscriptRenderCache::default();
-    let output = "--- /abs/src/lib.rs ---\n[File Hash: abc123]\n[Lines: 10-12 of 30]\nfn main() {}";
+    let output = "--- /abs/src/lib.rs ---\n[Read Hash: abc123]\n[Lines: 10-12 of 30]\nfn main() {}";
     let presentation = ToolPresentation::new(ToolDisplayKind::FileRead);
     let profile = ToolOutputProfile::FileRead(FileReadProfile {
         files: vec![FileReadEntry {
@@ -716,10 +716,12 @@ async fn ctrl_t_transcript_expands_read_file_model_output_and_visibility_notes()
             .any(|line| line.contains("Transcript for the latest response"))
     );
     assert!(expanded.iter().any(|line| line.contains("fn main() {}")));
+    assert!(!expanded.iter().any(|line| line.contains("[Read Hash:")));
+    assert!(!expanded.iter().any(|line| line.contains("[File Hash:")));
     assert!(
         expanded
             .iter()
-            .any(|line| line.contains("file view: lines 10-12 of 30"))
+            .any(|line| line.contains("file view: 10 – 12 of 30"))
     );
     assert!(expanded.iter().any(|line| {
         line.contains("more below: call read_file with paths=[\"/abs/src/lib.rs\"], start_line=13")

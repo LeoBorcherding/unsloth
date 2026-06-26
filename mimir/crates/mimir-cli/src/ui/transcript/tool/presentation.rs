@@ -4,7 +4,9 @@ use cersei_tools::status_update::{StatusItem, StatusItemStatus};
 
 use crate::state::{ToolCall, ToolStatus};
 
-use super::metadata::{FileReadView, file_read_path, file_read_view, format_count, tool_path};
+use super::metadata::{FileReadView, file_read_path, file_read_summary, file_read_view, tool_path};
+
+const READ_LEAD_MAX_FILES: usize = 5;
 
 pub(super) struct ToolHeading {
     pub(super) title: String,
@@ -206,30 +208,39 @@ fn read_title(tool: &ToolCall) -> String {
 }
 
 fn read_lead(tool: &ToolCall) -> Option<String> {
-    let view = file_read_view(tool);
-    let path = file_read_path(tool).map(ToOwned::to_owned)?;
-    let mut lead = match read_line_range(tool) {
-        Some((start, end)) => {
-            match view.and_then(|view| view.first_file().map(|file| file.total_lines)) {
-                Some(total) => format!("{path} [{start} – {end} of {}]", format_count(total)),
-                None => format!("{path} [{start} – {end}]"),
-            }
-        }
-        None => path,
-    };
+    if let Some(view) = file_read_view(tool)
+        && let Some(lead) = read_profile_lead(view, !tool.model_compactions.is_empty())
+    {
+        return Some(lead);
+    }
+
+    let mut lead = file_read_path(tool).map(ToOwned::to_owned)?;
     if !tool.model_compactions.is_empty() {
         lead.push_str(" · compacted");
     }
     Some(lead)
 }
 
-fn read_line_range(tool: &ToolCall) -> Option<(usize, usize)> {
-    let view = file_read_view(tool)?;
-    let file = view.first_file()?;
-    Some((
-        usize::try_from(file.start_line?).ok()?,
-        usize::try_from(file.end_line?).ok()?,
-    ))
+fn read_profile_lead(view: FileReadView<'_>, compacted: bool) -> Option<String> {
+    let mut lines = view
+        .files
+        .iter()
+        .take(READ_LEAD_MAX_FILES)
+        .map(file_read_summary)
+        .collect::<Vec<_>>();
+    if lines.is_empty() {
+        return None;
+    }
+    if let Some(first) = lines.first_mut()
+        && compacted
+    {
+        first.push_str(" · compacted");
+    }
+    let hidden = view.files.len().saturating_sub(READ_LEAD_MAX_FILES);
+    if hidden > 0 {
+        lines.push(format!("+{hidden} files"));
+    }
+    Some(lines.join("\n"))
 }
 
 fn file_change_lead(tool: &ToolCall) -> Option<String> {
