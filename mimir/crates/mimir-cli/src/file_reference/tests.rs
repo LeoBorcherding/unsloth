@@ -21,7 +21,7 @@ fn picker_ignores_stale_snapshots() {
 }
 
 #[test]
-fn picker_accepts_prefix_snapshots_like_chatgpt() {
+fn picker_accepts_prefix_snapshots() {
     let mut picker = MentionPicker::default();
     picker.open_or_update(ReferenceToken::new(0, 4, "samp".to_string()));
     picker.update_snapshot(FileReferenceSnapshot {
@@ -290,7 +290,7 @@ fn nucleo_session_empty_query_returns_initial_files() {
 }
 
 #[test]
-fn nucleo_session_includes_hidden_paths_like_chatgpt() {
+fn nucleo_session_includes_hidden_paths() {
     let temp = tempdir().expect("temp dir");
     fs::write(temp.path().join(".hidden-sample"), "hello").expect("write hidden sample");
     let session = FileReferenceSearchSession::new(checked_search_root(temp.path()).expect("root"));
@@ -330,7 +330,7 @@ fn nucleo_session_skips_hidden_directories() {
 }
 
 #[test]
-fn nucleo_session_respects_repo_gitignore_like_chatgpt() {
+fn nucleo_session_respects_repo_gitignore() {
     let temp = tempdir().expect("temp dir");
     fs::create_dir(temp.path().join(".git")).expect("create git dir");
     fs::write(temp.path().join(".gitignore"), "ignored.txt\n").expect("write gitignore");

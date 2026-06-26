@@ -1013,7 +1013,7 @@ mod tests {
     }
 
     #[test]
-    fn shell_activity_reads_chatgpt_read_variants() {
+    fn shell_activity_reads_common_read_variants() {
         assert_eq!(
             summaries("cat -n Cargo.toml && batcat --theme TwoDark README.md"),
             Some(vec!["Read Cargo.toml, README.md".to_string()])
@@ -1021,7 +1021,7 @@ mod tests {
     }
 
     #[test]
-    fn shell_activity_accepts_chatgpt_search_aliases() {
+    fn shell_activity_accepts_common_search_commands() {
         assert_eq!(
             summaries(
                 "egrep -R TODO src && fgrep -l FIXME crates && pt needle app && rga pdf docs"

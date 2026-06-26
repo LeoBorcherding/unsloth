@@ -17,7 +17,7 @@ use references::{
 mod references;
 pub(crate) use references::ReferenceToken;
 
-/// Mirrors ChatGPT's threshold for hiding large pasted text behind a placeholder.
+/// Threshold for hiding large pasted text behind a placeholder.
 pub(crate) const LARGE_PASTE_CHAR_THRESHOLD: usize = 1000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
