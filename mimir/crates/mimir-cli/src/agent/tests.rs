@@ -14,7 +14,7 @@ use crate::session::{SessionConfig, ThinkingEffort};
 
 use super::{
     build_agent, permission_policy_for_session,
-    provider::{ContextWindowOverrideProvider, provider_for_session},
+    provider::{MimirContextWindowProvider, provider_for_session},
     thinking_budget_for_capabilities,
     tools::{mimir_tool_visible, mimir_toolset, model_visible_tool_names},
 };
@@ -90,8 +90,8 @@ impl Provider for TestProvider {
 }
 
 #[test]
-fn context_window_override_provider_returns_configured_window() {
-    let provider = ContextWindowOverrideProvider {
+fn mimir_context_window_provider_returns_mimir_window() {
+    let provider = MimirContextWindowProvider {
         inner: Box::new(TestProvider),
         context_window: 200_000,
     };
@@ -102,7 +102,7 @@ fn context_window_override_provider_returns_configured_window() {
 }
 
 #[test]
-fn configured_custom_model_context_window_reaches_provider_construction() {
+fn configured_custom_model_context_window_comes_from_connection() {
     let mut session = SessionConfig::with_id(".", "qwen-session");
     session.custom_providers.insert(
         "custom-qwen".to_string(),
@@ -123,13 +123,39 @@ fn configured_custom_model_context_window_reaches_provider_construction() {
     )
     .expect("configured model should resolve");
 
-    session
-        .model
-        .apply_configured_context_window(connection.configured_context_window_tokens());
     let provider = provider_for_session(&connection, &session).expect("provider should build");
 
-    assert_eq!(session.model.context_window_tokens, Some(1_000_000));
+    assert_eq!(session.model.context_window_tokens, None);
     assert_eq!(provider.context_window("qwen3.7-max"), 1_000_000);
+}
+
+#[test]
+fn manual_context_window_overrides_configured_connection_window() {
+    let mut session = SessionConfig::with_id(".", "qwen-session");
+    session.model.context_window_tokens = Some(200_000);
+    session.model.context_window_tokens_manual = true;
+    session.custom_providers.insert(
+        "custom-qwen".to_string(),
+        custom_provider(
+            "custom-qwen",
+            "Qwen",
+            "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+            "qwen3.7-max",
+            1_000_000,
+        ),
+    );
+    let auth = HashMap::<String, String>::new();
+    let connection = connection_for_saved_model(
+        "custom-qwen",
+        "qwen3.7-max",
+        &session.custom_providers,
+        &auth,
+    )
+    .expect("configured model should resolve");
+
+    let provider = provider_for_session(&connection, &session).expect("provider should build");
+
+    assert_eq!(provider.context_window("qwen3.7-max"), 200_000);
 }
 
 #[test]

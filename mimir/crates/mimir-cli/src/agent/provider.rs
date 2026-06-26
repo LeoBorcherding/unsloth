@@ -9,8 +9,13 @@ pub(super) fn provider_for_session(
     session: &SessionConfig,
 ) -> cersei_types::Result<Box<dyn Provider>> {
     let provider = connection.build_provider()?;
-    Ok(match session.model.context_window_tokens {
-        Some(context_window) => Box::new(ContextWindowOverrideProvider {
+    let context_window = if session.model.context_window_tokens_manual {
+        session.model.context_window_tokens
+    } else {
+        connection.configured_context_window_tokens()
+    };
+    Ok(match context_window {
+        Some(context_window) => Box::new(MimirContextWindowProvider {
             inner: provider,
             context_window,
         }),
@@ -18,13 +23,13 @@ pub(super) fn provider_for_session(
     })
 }
 
-pub(super) struct ContextWindowOverrideProvider {
+pub(super) struct MimirContextWindowProvider {
     pub(super) inner: Box<dyn Provider>,
     pub(super) context_window: u64,
 }
 
 #[async_trait::async_trait]
-impl Provider for ContextWindowOverrideProvider {
+impl Provider for MimirContextWindowProvider {
     fn name(&self) -> &str {
         self.inner.name()
     }
