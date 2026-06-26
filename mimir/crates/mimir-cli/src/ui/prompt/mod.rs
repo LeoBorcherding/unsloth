@@ -1,8 +1,4 @@
-use ratatui::{
-    buffer::Buffer,
-    layout::{Position, Rect},
-    style::Style,
-};
+use ratatui::{buffer::Buffer, layout::Rect, style::Style};
 
 use crate::app::App;
 
@@ -14,7 +10,7 @@ mod transcript_controls;
 mod tree_actions;
 mod user_request;
 
-use input::{prompt_input_cursor_position, render_prompt_input};
+use input::render_prompt_input;
 use layout::{prompt_composer_line_count, prompt_height_for_text_rows};
 use plan_controls::{
     plan_action_chooser_is_visible, plan_review_area_height, plan_view_control_area_height,
@@ -119,22 +115,6 @@ pub(super) fn render_prompt_area(app: &App, area: Rect, buf: &mut Buffer) {
     }
 
     render_prompt_input(app, area, buf);
-}
-
-pub(super) fn prompt_cursor_position(app: &App, area: Rect) -> Option<Position> {
-    if !app.state.view.cursor_visible
-        || app.state.view.overlay.is_open()
-        || app.state.view.is_streaming
-        || app.state.transcript.transcript_expansion_is_open()
-        || app.state.transcript.active_user_request().is_some()
-        || app.state.pending_tree_action().is_some()
-        || app.state.plan.review_action().is_some()
-        || plan_view_control_is_visible(app)
-    {
-        return None;
-    }
-
-    prompt_input_cursor_position(app, area)
 }
 
 #[cfg(test)]

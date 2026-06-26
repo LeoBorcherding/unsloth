@@ -19,7 +19,7 @@ mod transcript;
 
 use ratatui::{
     buffer::Buffer,
-    layout::{Constraint, Layout, Position, Rect},
+    layout::{Constraint, Layout, Rect},
     style::Style,
     text::Line,
     widgets::{Paragraph, Widget},
@@ -35,8 +35,7 @@ use self::plan_view::{
     PreparedPlanView, prepare_plan_view, prepare_plan_view_readonly, render_plan_view,
 };
 use self::prompt::{
-    prompt_area_height, prompt_area_uses_full_width, prompt_area_width, prompt_cursor_position,
-    render_prompt_area,
+    prompt_area_height, prompt_area_uses_full_width, prompt_area_width, render_prompt_area,
 };
 use self::status::{render_status_area, render_working_status_area};
 use self::status_band::{MAX_STATUS_HEIGHT, render_status_band};
@@ -137,10 +136,6 @@ pub(crate) fn prepare_app_view(
     };
 
     PreparedAppFrame { areas, content }
-}
-
-pub(crate) fn cursor_position(app: &App, prepared: &PreparedAppFrame) -> Option<Position> {
-    prompt_cursor_position(app, prepared.areas.input)
 }
 
 pub(crate) fn update_selection_snapshot(app: &mut App, area: Rect, buffer: &mut Buffer) {

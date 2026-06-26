@@ -149,9 +149,11 @@ pub(super) fn render_editor(
 
 pub(super) fn render_modal_frame(modal: Rect, buf: &mut Buffer) -> Rect {
     Clear.render(modal, buf);
+    buf.set_style(modal, Style::default().fg(TEXT).bg(MODAL_BG));
     let block = modal_block();
     let inner = block.inner(modal);
     block.render(modal, buf);
+    buf.set_style(inner, Style::default().fg(TEXT).bg(MODAL_BG));
     inner
 }
 
@@ -273,5 +275,36 @@ pub(in crate::ui::overlays) mod test_support {
             .iter()
             .map(ratatui::buffer::Cell::symbol)
             .collect::<String>()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::{buffer::Buffer, layout::Rect};
+
+    use super::*;
+
+    #[test]
+    fn modal_frame_paints_border_and_inner_without_terminal_reset() {
+        let area = Rect::new(0, 0, 16, 8);
+        let modal = Rect::new(3, 2, 10, 4);
+        let mut buffer = Buffer::empty(area);
+
+        let inner = render_modal_frame(modal, &mut buffer);
+
+        assert_eq!(inner, Rect::new(4, 3, 8, 2));
+        for x in modal.x..modal.right() {
+            assert_eq!(buffer[(x, modal.y)].bg, MODAL_BG);
+            assert_eq!(buffer[(x, modal.bottom().saturating_sub(1))].bg, MODAL_BG);
+        }
+        for y in modal.y..modal.bottom() {
+            assert_eq!(buffer[(modal.x, y)].bg, MODAL_BG);
+            assert_eq!(buffer[(modal.right().saturating_sub(1), y)].bg, MODAL_BG);
+        }
+        for y in inner.y..inner.bottom() {
+            for x in inner.x..inner.right() {
+                assert_eq!(buffer[(x, y)].bg, MODAL_BG);
+            }
+        }
     }
 }

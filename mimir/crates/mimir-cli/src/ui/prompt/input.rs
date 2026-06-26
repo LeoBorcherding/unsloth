@@ -1,6 +1,6 @@
 use ratatui::{
     buffer::Buffer,
-    layout::{Position, Rect},
+    layout::Rect,
     text::Span,
     widgets::{Paragraph, Widget},
 };
@@ -9,10 +9,10 @@ use crate::{app::App, state::Overlay};
 
 use super::{
     editor::{
-        inline_prompt_cursor_position, prompt_composer_cursor_position, prompt_inline_line_count,
-        prompt_marker, prompt_marker_style_for, prompt_placeholder, prompt_uses_inline_marker,
-        render_empty_prompt, render_prompt_border, render_prompt_composer,
-        render_prompt_composer_with_inline_marker, render_prompt_marker, render_text_editor,
+        prompt_inline_line_count, prompt_marker, prompt_marker_style_for, prompt_placeholder,
+        prompt_uses_inline_marker, render_empty_prompt, render_prompt_border,
+        render_prompt_composer, render_prompt_composer_with_inline_marker, render_prompt_marker,
+        render_text_editor,
     },
     layout::{prompt_content_gutter_width, prompt_gutter_width},
     prompt_layout_with_gutter,
@@ -90,42 +90,5 @@ pub(super) fn render_prompt_input_with_cursor(
         );
     } else {
         render_prompt_composer(&app.state.prompt, editor_area, cursor_visible, buf);
-    }
-}
-
-pub(super) fn prompt_input_cursor_position(app: &App, area: Rect) -> Option<Position> {
-    if area.is_empty() {
-        return None;
-    }
-
-    let input_mode = app.state.input_mode();
-    let inline_prompt = prompt_uses_inline_marker(input_mode)
-        && !app.state.prompt.is_empty()
-        && !app.state.view.is_streaming
-        && !matches!(app.state.view.overlay, Overlay::CommandMenu(_));
-    let gutter_width = if inline_prompt {
-        prompt_content_gutter_width()
-    } else {
-        prompt_gutter_width(input_mode)
-    };
-    let editor_width = area.width.saturating_sub(gutter_width).max(1);
-    let line_count = if inline_prompt {
-        prompt_inline_line_count(&app.state.prompt, editor_width, input_mode)
-    } else {
-        app.state.prompt.visual_line_count(editor_width)
-    };
-    let (_marker_y, editor_area) = prompt_layout_with_gutter(area, line_count, gutter_width);
-
-    if app.state.prompt.is_empty() {
-        return Some(Position {
-            x: editor_area.x,
-            y: editor_area.y,
-        });
-    }
-
-    if inline_prompt {
-        inline_prompt_cursor_position(&app.state.prompt, editor_area, input_mode)
-    } else {
-        prompt_composer_cursor_position(&app.state.prompt, editor_area)
     }
 }

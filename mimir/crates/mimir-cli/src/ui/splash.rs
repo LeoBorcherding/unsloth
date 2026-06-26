@@ -148,15 +148,15 @@ fn metadata_line(cwd: &Path, model: Option<&str>) -> Line<'static> {
         Span::styled(PRODUCT_NAME, product_name_style()),
         Span::styled(PRODUCT_SUFFIX, body_style()),
         Span::styled(SEPARATOR, muted_style()),
-        Span::styled(VERSION_PREFIX, muted_style()),
+        Span::styled(VERSION_PREFIX, metadata_label_style()),
         Span::styled(version_value(), body_style()),
         Span::styled(SEPARATOR, muted_style()),
-        Span::styled(DIR_PREFIX, muted_style()),
+        Span::styled(DIR_PREFIX, metadata_label_style()),
         Span::styled(shorten_cwd(cwd), body_style()),
     ];
     if let Some(model) = model {
         spans.push(Span::styled(SEPARATOR, muted_style()));
-        spans.push(Span::styled(MODEL_PREFIX, muted_style()));
+        spans.push(Span::styled(MODEL_PREFIX, metadata_label_style()));
         spans.push(Span::styled(model.to_string(), body_style()));
     }
     Line::from(spans)
@@ -217,6 +217,10 @@ fn product_name_style() -> Style {
         .add_modifier(Modifier::BOLD)
 }
 
+fn metadata_label_style() -> Style {
+    product_name_style()
+}
+
 fn command_symbol_style() -> Style {
     Style::default()
         .fg(theme::LINK)
@@ -230,4 +234,25 @@ fn body_style() -> Style {
 
 fn muted_style() -> Style {
     theme::muted_style().bg(theme::APP_BG)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+
+    #[test]
+    fn metadata_labels_use_product_label_style() {
+        let line = metadata_line(Path::new("/workspace/project"), Some("glm-5.2-urg"));
+
+        for label in [VERSION_PREFIX, DIR_PREFIX, MODEL_PREFIX] {
+            let span = line
+                .spans
+                .iter()
+                .find(|span| span.content.as_ref() == label)
+                .unwrap_or_else(|| panic!("expected metadata label {label:?}"));
+            assert_eq!(span.style, metadata_label_style());
+        }
+    }
 }

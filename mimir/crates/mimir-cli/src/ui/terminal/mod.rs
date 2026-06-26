@@ -13,8 +13,7 @@ use ratatui::{
 use crate::{
     app::App,
     ui::{
-        app_view, cursor_position, prepare_app_view, transcript::TranscriptRenderCache,
-        update_selection_snapshot,
+        app_view, prepare_app_view, transcript::TranscriptRenderCache, update_selection_snapshot,
     },
 };
 
@@ -110,12 +109,8 @@ fn render_frame(
 ) {
     let area = frame.area();
     let prepared = prepare_app_view(app, area, transcript_cache);
-    let cursor = cursor_position(app, &prepared);
     frame.render_widget(app_view(app, prepared), area);
     update_selection_snapshot(app, area, frame.buffer_mut());
-    if let Some(cursor) = cursor {
-        frame.set_cursor_position(cursor);
-    }
 }
 
 fn enable_terminal_modes(writer: &mut impl io::Write, mouse_capture: bool) -> io::Result<()> {
@@ -123,7 +118,7 @@ fn enable_terminal_modes(writer: &mut impl io::Write, mouse_capture: bool) -> io
         writer,
         csi::DecPrivateModeCode::ClearAndEnableAlternateScreen,
     )?;
-    write_dec_set(writer, csi::DecPrivateModeCode::ShowCursor)?;
+    write_dec_reset(writer, csi::DecPrivateModeCode::ShowCursor)?;
     write_dec_set(writer, csi::DecPrivateModeCode::BracketedPaste)?;
     if mouse_capture {
         write_dec_set(writer, csi::DecPrivateModeCode::MouseTracking)?;
@@ -133,10 +128,6 @@ fn enable_terminal_modes(writer: &mut impl io::Write, mouse_capture: bool) -> io
         write_dec_set(writer, csi::DecPrivateModeCode::SGRMouse)?;
         write_dec_set_unspecified(writer, ALTERNATE_SCROLL_MODE)?;
     }
-    write_csi(
-        writer,
-        &Csi::Cursor(csi::Cursor::CursorStyle(CursorStyle::SteadyBar)),
-    )?;
     writer.flush()
 }
 
@@ -229,6 +220,7 @@ mod tests {
 
         let output = String::from_utf8(output).expect("termina commands should be UTF-8");
         assert!(output.contains("\x1b[?1049h"));
+        assert!(output.contains("\x1b[?25l"));
         assert!(output.contains("\x1b[?2004h"));
         assert!(output.contains("\x1b[?1000h"));
         assert!(output.contains("\x1b[?1002h"));
@@ -236,7 +228,7 @@ mod tests {
         assert!(output.contains("\x1b[?1015h"));
         assert!(output.contains("\x1b[?1006h"));
         assert!(output.contains("\x1b[?1007h"));
-        assert!(output.contains("\x1b[6 q"));
+        assert!(!output.contains("\x1b[?25h"));
     }
 
     #[test]
@@ -247,7 +239,8 @@ mod tests {
 
         let output = String::from_utf8(output).expect("termina commands should be UTF-8");
         assert!(output.contains("\x1b[?2004h"));
-        assert!(output.contains("\x1b[6 q"));
+        assert!(output.contains("\x1b[?25l"));
+        assert!(!output.contains("\x1b[?25h"));
         assert!(!output.contains("\x1b[?1000h"));
         assert!(!output.contains("\x1b[?1002h"));
         assert!(!output.contains("\x1b[?1003h"));

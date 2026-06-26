@@ -1,8 +1,8 @@
 use std::borrow::Cow;
 
 use ratatui::{
-    buffer::{Buffer, CellWidth},
-    layout::{Position, Rect},
+    buffer::Buffer,
+    layout::Rect,
     style::Style,
     text::{Line, Span},
     widgets::{Paragraph, Widget},
@@ -103,7 +103,9 @@ fn render_textarea(
 ) {
     let mut prompt = editor.clone();
     prompt.set_style(prompt_style().fg(TEXT));
-    if !cursor_visible {
+    if cursor_visible {
+        prompt.set_cursor_style(cursor_style());
+    } else {
         prompt.set_cursor_style(Style::default());
     }
     (&prompt).render(area, buf);
@@ -161,106 +163,6 @@ fn prompt_inline_lines(
             adaptive_wrap_line(&line, &options)
         })
         .collect()
-}
-
-pub(super) fn inline_prompt_cursor_position(
-    composer: &PromptComposer,
-    area: Rect,
-    input_mode: InputMode,
-) -> Option<Position> {
-    let DataCursor(cursor_row, cursor_col) = composer.textarea().cursor();
-    let width = usize::from(area.width.max(1));
-    let mut visual_row = 0usize;
-    let marker_width = marker_width(prompt_marker(input_mode));
-    for (row, text) in composer.textarea().lines().iter().enumerate() {
-        let prefix_width = if row == 0 {
-            usize::from(marker_width)
-        } else {
-            0
-        };
-        if row == cursor_row {
-            let before_cursor = chars_prefix(text, cursor_col);
-            let cursor_offset =
-                prefix_width.saturating_add(usize::from(before_cursor.cell_width()));
-            visual_row = visual_row.saturating_add(cursor_offset / width);
-            let column = cursor_offset % width;
-            return visible_cursor_position(
-                area,
-                visual_row,
-                column,
-                prompt_inline_line_count(composer, area.width, input_mode),
-            );
-        }
-        visual_row = visual_row.saturating_add(prompt_line_visual_rows(
-            text,
-            width.saturating_sub(prefix_width).max(1),
-        ));
-    }
-    None
-}
-
-pub(super) fn prompt_composer_cursor_position(
-    composer: &PromptComposer,
-    area: Rect,
-) -> Option<Position> {
-    let DataCursor(cursor_row, cursor_col) = composer.textarea().cursor();
-    let width = usize::from(area.width.max(1));
-    let mut visual_row = 0usize;
-    for (row, text) in composer.textarea().lines().iter().enumerate() {
-        if row == cursor_row {
-            let before_cursor = chars_prefix(text, cursor_col);
-            let cursor_offset = usize::from(before_cursor.cell_width());
-            visual_row = visual_row.saturating_add(cursor_offset / width);
-            let column = cursor_offset % width;
-            return visible_cursor_position(
-                area,
-                visual_row,
-                column,
-                composer.visual_line_count(area.width),
-            );
-        }
-        visual_row = visual_row.saturating_add(prompt_line_visual_rows(text, width));
-    }
-    None
-}
-
-fn visible_cursor_position(
-    area: Rect,
-    visual_row: usize,
-    column: usize,
-    total_visual_rows: usize,
-) -> Option<Position> {
-    let first_visible = total_visual_rows.saturating_sub(usize::from(area.height));
-    if visual_row < first_visible {
-        return None;
-    }
-    let visible_row = visual_row - first_visible;
-    if visible_row >= usize::from(area.height) {
-        return None;
-    }
-    Some(Position {
-        x: area
-            .x
-            .saturating_add(u16::try_from(column).unwrap_or(u16::MAX)),
-        y: area
-            .y
-            .saturating_add(u16::try_from(visible_row).unwrap_or(u16::MAX)),
-    })
-}
-
-fn chars_prefix(text: &str, char_count: usize) -> &str {
-    let end = byte_index_for_char(text, char_count);
-    &text[..end]
-}
-
-fn prompt_line_visual_rows(text: &str, width: usize) -> usize {
-    let width = width.max(1);
-    let cell_width = usize::from(text.cell_width());
-    if text.is_empty() || cell_width <= width {
-        1
-    } else {
-        cell_width.div_ceil(width)
-    }
 }
 
 fn prompt_inline_source_line(

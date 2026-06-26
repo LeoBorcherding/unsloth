@@ -71,6 +71,24 @@ async fn prompt_area_uses_prompt_background() {
 }
 
 #[tokio::test]
+async fn prompt_textarea_cursor_uses_accent_background() {
+    let mut app = App::new();
+    app.state.prompt.replace_text("draft");
+    let area = Rect::new(0, 0, 40, 3);
+    let mut buffer = Buffer::empty(area);
+
+    render_prompt_area(&app, area, &mut buffer);
+
+    assert!(prompt_or_cursor_background_fills(&buffer));
+    assert!(
+        buffer
+            .content
+            .iter()
+            .any(|cell| cell.bg == super::super::theme::ACCENT)
+    );
+}
+
+#[tokio::test]
 async fn prompt_area_height_tracks_visible_prompt_rows() {
     let mut app = App::new();
     let width = prompt_area_width(80, false);

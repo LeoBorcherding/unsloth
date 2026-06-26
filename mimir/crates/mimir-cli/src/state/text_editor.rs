@@ -7,7 +7,9 @@ use ratatui::{
 use ratatui_textarea::{CursorMove, DataCursor, Input, Key, TextArea, WrapMode};
 use textwrap::Options;
 
-const CURSOR_GOLD: Color = Color::Rgb(201, 162, 77);
+// Keep this in sync with ui::theme::ACCENT without making state depend on UI.
+const CURSOR_ACCENT: Color = Color::Rgb(0x27, 0xE8, 0xA7);
+const CURSOR_TEXT: Color = Color::Rgb(0x24, 0x29, 0x38);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TextEdit {
@@ -231,8 +233,8 @@ fn configured_textarea(lines: Vec<String>, mask: Option<char>) -> TextArea<'stat
     textarea.set_cursor_line_style(Style::default());
     textarea.set_cursor_style(
         Style::default()
-            .fg(Color::Black)
-            .bg(CURSOR_GOLD)
+            .fg(CURSOR_TEXT)
+            .bg(CURSOR_ACCENT)
             .add_modifier(Modifier::BOLD),
     );
     textarea
