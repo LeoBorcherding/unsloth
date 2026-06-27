@@ -3,6 +3,7 @@ use crate::state::{TextEditor, clamp_choice_index, next_choice_index, previous_c
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandId {
     Model,
+    Settings,
     Sessions,
     New,
     Tree,
@@ -30,6 +31,11 @@ const COMMANDS: &[CommandItem] = &[
         id: CommandId::Sessions,
         name: "/sessions",
         description: "Switch session",
+    },
+    CommandItem {
+        id: CommandId::Settings,
+        name: "/settings",
+        description: "Adjust model settings",
     },
     CommandItem {
         id: CommandId::New,
@@ -67,6 +73,7 @@ const COMMANDS: &[CommandItem] = &[
         description: "Show keyboard shortcuts",
     },
 ];
+const DESCRIPTION_MATCH_RANK: u8 = 3;
 
 #[derive(Debug, Clone)]
 pub struct CommandPalette {
@@ -144,6 +151,12 @@ pub fn filtered_commands(filter: &str) -> Vec<CommandItem> {
         .copied()
         .filter_map(|command| command_match_rank(command, &needle).map(|rank| (rank, command)))
         .collect::<Vec<_>>();
+    if matches
+        .iter()
+        .any(|(rank, _)| *rank < DESCRIPTION_MATCH_RANK)
+    {
+        matches.retain(|(rank, _)| *rank < DESCRIPTION_MATCH_RANK);
+    }
     matches.sort_by_key(|(rank, _)| *rank);
     matches.into_iter().map(|(_, command)| command).collect()
 }
@@ -167,10 +180,8 @@ fn command_match_rank(command: CommandItem, needle: &str) -> Option<u8> {
         Some(0)
     } else if name.starts_with(needle) {
         Some(1)
-    } else if name.contains(needle) {
-        Some(2)
     } else if description.contains(needle) {
-        Some(3)
+        Some(DESCRIPTION_MATCH_RANK)
     } else {
         None
     }
@@ -209,6 +220,14 @@ mod tests {
 
         assert_eq!(commands.len(), 1);
         assert_eq!(commands[0].id, CommandId::Model);
+    }
+
+    #[test]
+    fn includes_settings_command() {
+        let commands = filtered_commands("settings");
+
+        assert_eq!(commands.len(), 1);
+        assert_eq!(commands[0].id, CommandId::Settings);
     }
 
     #[test]

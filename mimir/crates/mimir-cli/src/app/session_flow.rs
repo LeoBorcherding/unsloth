@@ -4,9 +4,10 @@ use cersei_agent::TreeNavigationRequest;
 use cersei_memory::{JsonlMemory, SessionLeafTarget};
 
 use crate::llm::connection::Connection;
-use crate::session::{SessionListItem, load_transcript};
+use crate::session::{ModelSettings, SessionListItem, load_transcript};
 use crate::state::{
-    Overlay, SessionsOverlay, TreeForkSelection, TreeNavigationSelection, TreeOverlay,
+    Overlay, SessionsOverlay, SettingsOverlay, TreeForkSelection, TreeNavigationSelection,
+    TreeOverlay,
 };
 
 use super::{App, QUIT_CONFIRM_STATUS, events::AppEvent};
@@ -31,6 +32,41 @@ impl App {
         self.state.view.overlay = Overlay::None;
         self.state.push_system("Shortcuts: / command menu · /init project guidelines · /plan plan mode · /quit quit · Shift-Tab toggle Chat/Plan · ! bash mode · Ctrl-P plan view · Ctrl-T full transcript · Enter submit · Alt/Shift+Enter newline · Ctrl-U clear prompt · Esc/Ctrl-C cancel stream · Ctrl-C twice quit.");
         self.state.set_status("Help");
+    }
+
+    pub(super) fn open_settings(&mut self) {
+        self.state.view.overlay = Overlay::Settings(Box::new(SettingsOverlay::new(
+            self.session_config.model.clone(),
+        )));
+        self.state.set_status("Settings");
+    }
+
+    pub(super) async fn set_model_settings(
+        &mut self,
+        model: ModelSettings,
+    ) -> color_eyre::Result<()> {
+        self.session_config.model = model;
+        let save_result = self
+            .config_store
+            .save_global_model_settings(&self.session_config.model);
+        if let Some(provider) = self.connected_provider.clone() {
+            let agent = self.build_agent_for_connection(&provider).await?;
+            self.session.attach_agent(Arc::new(agent));
+            self.sync_agent_mode();
+            self.sync_runtime_plan_artifact();
+        }
+        if let Err(error) = save_result {
+            self.state
+                .set_status(format!("Settings · save error: {error}"));
+        } else {
+            let model = &self.session_config.model;
+            self.state.set_status(format!(
+                "Settings · effort {} · context {}",
+                model.thinking_effort.as_str(),
+                model.context_window_label()
+            ));
+        }
+        Ok(())
     }
 
     pub(super) async fn start_new_session(&mut self) -> color_eyre::Result<()> {

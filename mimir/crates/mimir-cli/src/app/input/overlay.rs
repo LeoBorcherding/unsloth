@@ -25,11 +25,15 @@ impl App {
             }
             OverlayEffect::OpenTree => self.open_tree().await?,
             OverlayEffect::OpenModel => self.open_model_settings(),
+            OverlayEffect::OpenSettings => self.open_settings(),
             OverlayEffect::OpenProviderConnector => self.open_provider_connector(),
             OverlayEffect::ConnectModelChoice(choice) => {
                 self.connect_model_choice(choice).await?;
             }
             OverlayEffect::ToggleModelVisibility(choice) => self.toggle_model_visibility(&choice),
+            OverlayEffect::SetModelSettings(model) => {
+                self.set_model_settings(model).await?;
+            }
             OverlayEffect::SubmitInitPrompt(focus) => {
                 self.state.view.overlay = Overlay::None;
                 self.submit_init_prompt(&focus);

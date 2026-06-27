@@ -2,6 +2,7 @@ mod commands;
 mod login;
 mod model;
 mod sessions;
+mod settings;
 mod shell;
 mod tree;
 
@@ -26,6 +27,7 @@ pub(super) fn render_overlay(
         }
         Overlay::Login(login) => login::render_login_overlay(login, area, cursor_visible, buf),
         Overlay::Model(model) => model::render_model_overlay(model, area, cursor_visible, buf),
+        Overlay::Settings(settings) => settings::render_settings_overlay(settings, area, buf),
         Overlay::Sessions(sessions) => {
             sessions::render_sessions_overlay(sessions, area, cursor_visible, buf);
         }

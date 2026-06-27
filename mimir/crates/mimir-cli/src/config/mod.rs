@@ -104,7 +104,6 @@ impl ConfigStore {
         apply_settings_file(&project_settings_path(cwd), settings, warnings);
     }
 
-    #[cfg(test)]
     pub fn save_global_model_settings(&self, model: &ModelSettings) -> io::Result<()> {
         self.update_global_settings(|root| {
             let model_json = object_field(root, "model");

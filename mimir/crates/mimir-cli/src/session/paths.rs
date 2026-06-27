@@ -25,6 +25,8 @@ pub enum ThinkingEffort {
 }
 
 impl ThinkingEffort {
+    const VALUES: [Self; 5] = [Self::Off, Self::Low, Self::Medium, Self::High, Self::Max];
+
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Off => "off",
@@ -33,6 +35,23 @@ impl ThinkingEffort {
             Self::High => "high",
             Self::Max => "xhigh",
         }
+    }
+
+    pub fn previous(self) -> Self {
+        let index = Self::VALUES
+            .iter()
+            .position(|effort| *effort == self)
+            .unwrap_or_default();
+        let previous = index.checked_sub(1).unwrap_or(Self::VALUES.len() - 1);
+        Self::VALUES[previous]
+    }
+
+    pub fn next(self) -> Self {
+        let index = Self::VALUES
+            .iter()
+            .position(|effort| *effort == self)
+            .unwrap_or_default();
+        Self::VALUES[(index + 1) % Self::VALUES.len()]
     }
 
     pub fn parse(value: &str) -> Option<Self> {
@@ -58,35 +77,26 @@ impl ThinkingEffort {
     }
 }
 
-#[cfg(test)]
-const CONTEXT_WINDOW_TOKEN_OPTIONS: &[u64] = &[
-    32_000, 64_000, 128_000, 200_000, 256_000, 512_000, 1_000_000, 2_000_000,
-];
+// Keyboard adjustment should be fine-grained, while the cap preserves the old preset ceiling.
+const CONTEXT_WINDOW_STEP_TOKENS: u64 = 1_000;
+const CONTEXT_WINDOW_MAX_TOKENS: u64 = 2_000_000;
 
 impl ModelSettings {
-    #[cfg(test)]
     pub fn increase_context_window(&mut self) {
-        self.context_window_tokens = match self.context_window_tokens {
-            None => CONTEXT_WINDOW_TOKEN_OPTIONS.first().copied(),
-            Some(current) => CONTEXT_WINDOW_TOKEN_OPTIONS
-                .iter()
-                .copied()
-                .find(|candidate| *candidate > current)
-                .or(Some(current)),
-        };
+        let current = self.context_window_tokens.unwrap_or_default();
+        self.context_window_tokens = Some(
+            current
+                .saturating_add(CONTEXT_WINDOW_STEP_TOKENS)
+                .min(CONTEXT_WINDOW_MAX_TOKENS),
+        );
         self.context_window_tokens_manual = true;
     }
 
-    #[cfg(test)]
     pub fn decrease_context_window(&mut self) {
-        self.context_window_tokens = match self.context_window_tokens {
-            None => None,
-            Some(current) => CONTEXT_WINDOW_TOKEN_OPTIONS
-                .iter()
-                .rev()
-                .copied()
-                .find(|candidate| *candidate < current),
-        };
+        self.context_window_tokens = self
+            .context_window_tokens
+            .and_then(|current| current.checked_sub(CONTEXT_WINDOW_STEP_TOKENS))
+            .filter(|tokens| *tokens > 0);
         self.context_window_tokens_manual = self.context_window_tokens.is_some();
     }
 
@@ -95,6 +105,28 @@ impl ModelSettings {
             self.context_window_tokens = context_window_tokens;
         }
     }
+
+    pub fn context_window_label(&self) -> String {
+        let Some(tokens) = self.context_window_tokens else {
+            return "auto".to_string();
+        };
+        let tokens = format_context_window_tokens(tokens);
+        if self.context_window_tokens_manual {
+            tokens
+        } else {
+            format!("auto ({tokens})")
+        }
+    }
+}
+
+fn format_context_window_tokens(tokens: u64) -> String {
+    if tokens >= 1_000_000 && tokens.is_multiple_of(1_000_000) {
+        return format!("{}m", tokens / 1_000_000);
+    }
+    if tokens >= 1_000 && tokens.is_multiple_of(1_000) {
+        return format!("{}k", tokens / 1_000);
+    }
+    tokens.to_string()
 }
 
 /// Session storage settings for a Mimir launch.
@@ -267,19 +299,19 @@ mod tests {
     }
 
     #[test]
-    fn model_settings_step_context_window_between_auto_and_presets() {
+    fn model_settings_step_context_window_by_one_thousand_tokens() {
         let mut settings = ModelSettings::default();
 
         settings.increase_context_window();
-        assert_eq!(settings.context_window_tokens, Some(32_000));
+        assert_eq!(settings.context_window_tokens, Some(1_000));
         assert!(settings.context_window_tokens_manual);
 
         settings.increase_context_window();
-        assert_eq!(settings.context_window_tokens, Some(64_000));
+        assert_eq!(settings.context_window_tokens, Some(2_000));
         assert!(settings.context_window_tokens_manual);
 
         settings.decrease_context_window();
-        assert_eq!(settings.context_window_tokens, Some(32_000));
+        assert_eq!(settings.context_window_tokens, Some(1_000));
         assert!(settings.context_window_tokens_manual);
 
         settings.decrease_context_window();
@@ -295,9 +327,9 @@ mod tests {
         assert_eq!(settings.context_window_tokens, Some(1_000_000));
 
         settings.increase_context_window();
-        assert_eq!(settings.context_window_tokens, Some(2_000_000));
+        assert_eq!(settings.context_window_tokens, Some(1_001_000));
         settings.apply_configured_context_window(Some(128_000));
-        assert_eq!(settings.context_window_tokens, Some(2_000_000));
+        assert_eq!(settings.context_window_tokens, Some(1_001_000));
     }
 
     #[test]

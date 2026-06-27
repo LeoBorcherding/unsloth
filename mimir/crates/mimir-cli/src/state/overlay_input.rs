@@ -1,8 +1,8 @@
 use crate::commands::{CommandId, CommandPalette, slash_command_tail};
-use crate::session::SessionListItem;
+use crate::session::{ModelSettings, SessionListItem};
 use crate::state::{
     LoginOverlay, LoginStage, ModelChoice, ModelOverlay, ModelOverlayAction, ModelOverlayMode,
-    Overlay, SessionsOverlay, TextEdit, TreeActionTarget, TreeOverlay,
+    Overlay, SessionsOverlay, SettingsOverlay, TextEdit, TreeActionTarget, TreeOverlay,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,6 +23,7 @@ pub(crate) enum OverlayEffect {
     Close,
     OpenCommands,
     OpenSessions,
+    OpenSettings,
     OpenTree,
     OpenModel,
     OpenProviderConnector,
@@ -31,6 +32,7 @@ pub(crate) enum OverlayEffect {
     SubmitInitPrompt(String),
     SubmitPlanPrompt(String),
     TogglePlanMode,
+    SetModelSettings(ModelSettings),
     CompactContext,
     NewSession,
     Quit,
@@ -49,6 +51,7 @@ impl Overlay {
             Self::Commands(commands) => handle_command_key(commands, action),
             Self::Login(login) => handle_login_key(login, action),
             Self::Model(model) => handle_model_key(model, action),
+            Self::Settings(settings) => handle_settings_key(settings, action),
             Self::Sessions(sessions) => handle_sessions_key(sessions, action),
             Self::Tree(tree) => handle_tree_key(tree, action),
         }
@@ -119,6 +122,7 @@ fn prompt_effect_from_filter(commands: &CommandPalette) -> Option<OverlayEffect>
 const fn dispatch_command(command: Option<CommandId>) -> OverlayEffect {
     match command {
         Some(CommandId::Model) => OverlayEffect::OpenModel,
+        Some(CommandId::Settings) => OverlayEffect::OpenSettings,
         Some(CommandId::Sessions) => OverlayEffect::OpenSessions,
         Some(CommandId::New) => OverlayEffect::NewSession,
         Some(CommandId::Tree) => OverlayEffect::OpenTree,
@@ -154,6 +158,32 @@ fn handle_tree_key(tree: &mut TreeOverlay, action: OverlayInputAction) -> Overla
             tree.unfold_selected();
             OverlayEffect::None
         }
+    }
+}
+
+fn handle_settings_key(
+    settings: &mut SettingsOverlay,
+    action: OverlayInputAction,
+) -> OverlayEffect {
+    match action {
+        OverlayInputAction::Back => OverlayEffect::OpenCommands,
+        OverlayInputAction::Previous | OverlayInputAction::BackTab => {
+            settings.select_previous();
+            OverlayEffect::None
+        }
+        OverlayInputAction::Next => {
+            settings.select_next();
+            OverlayEffect::None
+        }
+        OverlayInputAction::MoveLeft => {
+            settings.decrease_selected();
+            OverlayEffect::SetModelSettings(settings.model.clone())
+        }
+        OverlayInputAction::MoveRight | OverlayInputAction::Activate => {
+            settings.increase_selected();
+            OverlayEffect::SetModelSettings(settings.model.clone())
+        }
+        OverlayInputAction::EditText(_) => OverlayEffect::None,
     }
 }
 
@@ -397,6 +427,52 @@ mod tests {
         let effect = overlay.handle_input(OverlayInputAction::Activate);
 
         assert_eq!(effect, OverlayEffect::Quit);
+    }
+
+    #[test]
+    fn settings_adjusts_thinking_effort_with_arrows() {
+        let mut overlay = Overlay::Settings(Box::new(SettingsOverlay::new(ModelSettings {
+            thinking_effort: crate::session::ThinkingEffort::High,
+            ..ModelSettings::default()
+        })));
+
+        let effect = overlay.handle_input(OverlayInputAction::MoveRight);
+        assert_eq!(
+            effect,
+            OverlayEffect::SetModelSettings(ModelSettings {
+                thinking_effort: crate::session::ThinkingEffort::Max,
+                ..ModelSettings::default()
+            })
+        );
+
+        let effect = overlay.handle_input(OverlayInputAction::MoveLeft);
+        assert_eq!(
+            effect,
+            OverlayEffect::SetModelSettings(ModelSettings {
+                thinking_effort: crate::session::ThinkingEffort::High,
+                ..ModelSettings::default()
+            })
+        );
+    }
+
+    #[test]
+    fn settings_adjusts_context_window_on_selected_row() {
+        let mut overlay =
+            Overlay::Settings(Box::new(SettingsOverlay::new(ModelSettings::default())));
+
+        assert_eq!(
+            overlay.handle_input(OverlayInputAction::Next),
+            OverlayEffect::None
+        );
+        let effect = overlay.handle_input(OverlayInputAction::MoveRight);
+        assert_eq!(
+            effect,
+            OverlayEffect::SetModelSettings(ModelSettings {
+                context_window_tokens: Some(1_000),
+                context_window_tokens_manual: true,
+                ..ModelSettings::default()
+            })
+        );
     }
 
     #[test]
