@@ -280,7 +280,7 @@ mod tests {
                     "2026-06-24T12:00:03.000Z".to_string(),
                     SessionCompaction {
                         summary: "summary".to_string(),
-                        first_kept_entry_id: "kept".to_string(),
+                        first_kept_entry_id: Some("kept".to_string()),
                         tokens_before: 100,
                         details: Some(SessionCompactionDetails {
                             file_context: vec![file_context(

@@ -353,7 +353,7 @@ fn turns_from_transcript_renders_projected_compaction_entry() {
                 "2026-06-02T08:23:51.000Z".to_string(),
                 SessionCompaction {
                     summary: "latest summary".to_string(),
-                    first_kept_entry_id: "kept".to_string(),
+                    first_kept_entry_id: Some("kept".to_string()),
                     tokens_before: 120,
                     details: Some(cersei_memory::SessionCompactionDetails {
                         status: Some(ContextCompactionStatus::Succeeded),

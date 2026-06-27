@@ -2924,7 +2924,7 @@ async fn context_compaction_reload_rebuilds_visible_projection() {
             &session_config.id,
             cersei_memory::SessionCompaction {
                 summary: "latest summary".to_string(),
-                first_kept_entry_id,
+                first_kept_entry_id: Some(first_kept_entry_id),
                 tokens_before: 400,
                 details: Some(cersei_memory::SessionCompactionDetails {
                     status: Some(cersei_agent::ContextCompactionStatus::Succeeded),

@@ -386,12 +386,18 @@ impl JsonlMemory {
         let loaded = self.load_tree(session_id).await?;
         let active_path =
             loaded.active_path_entries(&SessionLeafTarget::from_owned(parent_id.clone()))?;
-        if !active_path.iter().any(|entry| {
-            entry.id() == compaction.first_kept_entry_id && entry.can_start_compaction_suffix()
-        }) {
+        let has_kept_boundary = compaction.first_kept_entry_id.as_deref().is_none_or(|id| {
+            active_path
+                .iter()
+                .any(|entry| entry.id() == id && entry.can_start_compaction_suffix())
+        });
+        if !has_kept_boundary {
             return Err(CerseiError::Config(format!(
                 "Compaction firstKeptEntryId '{}' does not reference a message or branch summary on the active path",
-                compaction.first_kept_entry_id
+                compaction
+                    .first_kept_entry_id
+                    .as_deref()
+                    .unwrap_or_default()
             )));
         }
 
@@ -1338,7 +1344,7 @@ mod tests {
                 "source",
                 SessionCompaction {
                     summary: "summary of old request".to_string(),
-                    first_kept_entry_id: kept,
+                    first_kept_entry_id: Some(kept),
                     tokens_before: 456,
                     details: Some(SessionCompactionDetails {
                         status: Some(cersei_types::ContextCompactionStatus::Succeeded),
@@ -1724,7 +1730,7 @@ mod tests {
                 "session-a",
                 SessionCompaction {
                     summary: "summary of old request".to_string(),
-                    first_kept_entry_id: kept.clone(),
+                    first_kept_entry_id: Some(kept.clone()),
                     tokens_before: 123,
                     details: Some(SessionCompactionDetails {
                         strategy: Some(cersei_types::ContextCompactionStrategy::LlmSummary),
@@ -1748,7 +1754,7 @@ mod tests {
         let persisted = transcript.entries[3]
             .compaction()
             .expect("compaction entry should be typed");
-        assert_eq!(persisted.first_kept_entry_id, kept);
+        assert_eq!(persisted.first_kept_entry_id, Some(kept.as_str()));
         assert_eq!(
             persisted
                 .details
@@ -1784,7 +1790,7 @@ mod tests {
                 "session-a",
                 SessionCompaction {
                     summary: "summary".to_string(),
-                    first_kept_entry_id: kept,
+                    first_kept_entry_id: Some(kept),
                     tokens_before: 50,
                     details: None,
                 },
@@ -1818,6 +1824,106 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn summary_only_compaction_projects_summary_then_later_messages() {
+        let temp = tempfile::tempdir().unwrap();
+        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+
+        memory
+            .append_message("session-a", Message::user("old request"), None)
+            .await
+            .unwrap();
+        memory
+            .append_message("session-a", Message::assistant("old answer"), None)
+            .await
+            .unwrap();
+        let compaction = memory
+            .append_compaction(
+                "session-a",
+                SessionCompaction {
+                    summary: "checkpoint summary".to_string(),
+                    first_kept_entry_id: None,
+                    tokens_before: 50,
+                    details: None,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        memory
+            .append_message("session-a", Message::user("next request"), None)
+            .await
+            .unwrap();
+
+        let restored = memory.load("session-a").await.unwrap();
+        let transcript = memory.load_transcript("session-a").await.unwrap();
+        let rows = transcript
+            .tree_rows(&SessionLeafTarget::Default)
+            .expect("tree rows should load");
+
+        assert_eq!(
+            restored
+                .iter()
+                .map(Message::display_text)
+                .collect::<Vec<_>>(),
+            ["checkpoint summary", "next request"]
+        );
+        assert!(matches!(
+            rows.iter()
+                .find(|row| row.entry_id == compaction)
+                .map(|row| row.kind),
+            Some(crate::session_tree::SessionTreeRowKind::Compaction)
+        ));
+        assert!(rows.iter().any(|row| row.snippet == "old request"));
+    }
+
+    #[tokio::test]
+    async fn store_after_summary_only_compaction_attaches_to_compaction_leaf() {
+        let temp = tempfile::tempdir().unwrap();
+        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+
+        memory
+            .append_message("session-a", Message::user("old request"), None)
+            .await
+            .unwrap();
+        let compaction = memory
+            .append_compaction(
+                "session-a",
+                SessionCompaction {
+                    summary: "summary".to_string(),
+                    first_kept_entry_id: None,
+                    tokens_before: 50,
+                    details: None,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        let mut projected = memory.load("session-a").await.unwrap();
+        projected.push(Message::user("next request"));
+
+        memory.store("session-a", &projected).await.unwrap();
+
+        let content = tokio::fs::read_to_string(temp.path().join("session-a.jsonl"))
+            .await
+            .unwrap();
+        let lines = content
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(lines.last().unwrap()["type"], "message");
+        assert_eq!(lines.last().unwrap()["parentId"], compaction);
+
+        let restored = memory.load("session-a").await.unwrap();
+        assert_eq!(
+            restored
+                .iter()
+                .map(Message::display_text)
+                .collect::<Vec<_>>(),
+            ["summary", "next request"]
+        );
+    }
+
+    #[tokio::test]
     async fn repeated_compaction_replaces_previous_checkpoint_projection() {
         let temp = tempfile::tempdir().unwrap();
         let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
@@ -1835,7 +1941,7 @@ mod tests {
                 "session-a",
                 SessionCompaction {
                     summary: "first summary".to_string(),
-                    first_kept_entry_id: first_kept,
+                    first_kept_entry_id: Some(first_kept),
                     tokens_before: 50,
                     details: None,
                 },
@@ -1852,7 +1958,7 @@ mod tests {
                 "session-a",
                 SessionCompaction {
                     summary: "second summary".to_string(),
-                    first_kept_entry_id: second_kept,
+                    first_kept_entry_id: Some(second_kept),
                     tokens_before: 80,
                     details: None,
                 },
@@ -1891,7 +1997,7 @@ mod tests {
                 "session-a",
                 SessionCompaction {
                     summary: "summary".to_string(),
-                    first_kept_entry_id: kept,
+                    first_kept_entry_id: Some(kept),
                     tokens_before: 50,
                     details: None,
                 },
@@ -1948,7 +2054,7 @@ mod tests {
                 "session-a",
                 SessionCompaction {
                     summary: "compacted root".to_string(),
-                    first_kept_entry_id: summary,
+                    first_kept_entry_id: Some(summary),
                     tokens_before: 50,
                     details: None,
                 },
@@ -1982,7 +2088,7 @@ mod tests {
                 "session-a",
                 SessionCompaction {
                     summary: "first summary".to_string(),
-                    first_kept_entry_id: kept,
+                    first_kept_entry_id: Some(kept),
                     tokens_before: 50,
                     details: None,
                 },
@@ -1996,7 +2102,7 @@ mod tests {
                 "session-a",
                 SessionCompaction {
                     summary: "second summary".to_string(),
-                    first_kept_entry_id: previous_compaction,
+                    first_kept_entry_id: Some(previous_compaction),
                     tokens_before: 80,
                     details: None,
                 },
@@ -2034,7 +2140,7 @@ mod tests {
                 "session-a",
                 SessionCompaction {
                     summary: "summary".to_string(),
-                    first_kept_entry_id: later_kept,
+                    first_kept_entry_id: Some(later_kept),
                     tokens_before: 50,
                     details: None,
                 },
@@ -2059,7 +2165,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn missing_first_kept_entry_id_returns_error() {
+    async fn null_first_kept_entry_id_loads_as_summary_only_compaction() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("session-a.jsonl");
         let content = [
@@ -2083,6 +2189,7 @@ mod tests {
                 "parentId": "root",
                 "timestamp": "2026-06-02T08:23:50.000Z",
                 "summary": "summary",
+                "firstKeptEntryId": null,
                 "tokensBefore": 10
             }),
         ]
@@ -2095,12 +2202,15 @@ mod tests {
             .unwrap();
 
         let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
-        let error = memory
-            .load("session-a")
-            .await
-            .expect_err("missing firstKeptEntryId should be rejected");
+        let messages = memory.load("session-a").await.unwrap();
 
-        assert!(error.to_string().contains("firstKeptEntryId"));
+        assert_eq!(
+            messages
+                .iter()
+                .map(Message::display_text)
+                .collect::<Vec<_>>(),
+            ["summary"]
+        );
     }
 
     #[tokio::test]

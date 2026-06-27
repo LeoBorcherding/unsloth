@@ -1038,9 +1038,11 @@ impl ContextCompactionStatus {
 #[serde(rename_all = "snake_case")]
 pub enum ContextCompactionReason {
     StaticOverheadExceedsContextWindow,
-    NoCompactableHistory,
-    NoReduction,
-    SummaryFailed,
+    NothingNew,
+    ActiveTurnOnly,
+    NoSafeCompletedHistory,
+    NoTokenSavings,
+    SummaryModelFailed,
 }
 
 impl ContextCompactionReason {
@@ -1049,9 +1051,11 @@ impl ContextCompactionReason {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::StaticOverheadExceedsContextWindow => "static_overhead_exceeds_context_window",
-            Self::NoCompactableHistory => "no_compactable_history",
-            Self::NoReduction => "no_reduction",
-            Self::SummaryFailed => "summary_failed",
+            Self::NothingNew => "nothing_new",
+            Self::ActiveTurnOnly => "active_turn_only",
+            Self::NoSafeCompletedHistory => "no_safe_completed_history",
+            Self::NoTokenSavings => "no_token_savings",
+            Self::SummaryModelFailed => "summary_model_failed",
         }
     }
 }

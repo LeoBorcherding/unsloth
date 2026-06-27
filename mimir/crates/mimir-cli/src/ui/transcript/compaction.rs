@@ -143,7 +143,7 @@ fn preview_detail(outcome: &ContextCompactionOutcome) -> String {
         ),
         ContextCompactionStatus::Failed => {
             let reason = outcome.reason.map_or("failed", reason_label);
-            format!("Compaction skipped: {reason}")
+            reason.to_string()
         }
     }
 }
@@ -179,9 +179,13 @@ fn reason_label(reason: ContextCompactionReason) -> &'static str {
         ContextCompactionReason::StaticOverheadExceedsContextWindow => {
             "static prompt/tools exceed context window"
         }
-        ContextCompactionReason::NoCompactableHistory => "no compactable history",
-        ContextCompactionReason::NoReduction => "no reduction",
-        ContextCompactionReason::SummaryFailed => "summary failed",
+        ContextCompactionReason::NothingNew => "nothing new to compact",
+        ContextCompactionReason::ActiveTurnOnly => "only active/pending turn is present",
+        ContextCompactionReason::NoSafeCompletedHistory => {
+            "no safe completed history to checkpoint"
+        }
+        ContextCompactionReason::NoTokenSavings => "summary produced no token savings",
+        ContextCompactionReason::SummaryModelFailed => "summary model failed",
     }
 }
 
@@ -290,13 +294,27 @@ mod tests {
         let mut outcome = compaction_outcome();
         outcome.tokens_after = outcome.tokens_before;
         outcome.status = ContextCompactionStatus::Ineffective;
-        outcome.reason = Some(ContextCompactionReason::NoReduction);
+        outcome.reason = Some(ContextCompactionReason::NoTokenSavings);
 
         let lines = compaction_lines(&outcome, 100, ToolOutputMode::Preview);
 
         assert!(
             line_text(&lines[0])
                 .contains("Compaction ineffective: 233,509 -> 233,509 / 200,000 tokens")
+        );
+    }
+
+    #[test]
+    fn skipped_preview_renders_reason_once() {
+        let mut outcome = compaction_outcome();
+        outcome.status = ContextCompactionStatus::Failed;
+        outcome.reason = Some(ContextCompactionReason::NothingNew);
+
+        let lines = compaction_lines(&outcome, 100, ToolOutputMode::Preview);
+
+        assert_eq!(
+            line_text(&lines[0]),
+            "● Compaction skipped: nothing new to compact"
         );
     }
 }

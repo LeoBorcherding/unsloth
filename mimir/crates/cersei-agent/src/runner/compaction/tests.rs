@@ -579,9 +579,134 @@ async fn manual_compaction_no_safe_boundary_fails_without_mutation() {
     assert_eq!(completed.status, ContextCompactionStatus::Failed);
     assert_eq!(
         completed.reason,
-        Some(ContextCompactionReason::NoCompactableHistory)
+        Some(ContextCompactionReason::ActiveTurnOnly)
     );
     assert_eq!(agent.messages(), original);
+}
+
+#[tokio::test]
+async fn manual_compaction_persists_summary_only_checkpoint_without_suffix() {
+    let session_id = "manual-summary-only";
+    let memory = InMemory::new();
+    let memory_handle = memory.clone();
+    memory
+        .store(
+            session_id,
+            &[
+                Message::user("old request"),
+                Message::assistant("old answer"),
+            ],
+        )
+        .await
+        .expect("history should store");
+    memory
+        .append_compaction(
+            session_id,
+            SessionCompaction {
+                summary: compact::format_compact_summary("previous summary"),
+                first_kept_entry_id: None,
+                tokens_before: 100,
+                details: Some(SessionCompactionDetails {
+                    status: Some(ContextCompactionStatus::Succeeded),
+                    ..Default::default()
+                }),
+            },
+        )
+        .await
+        .expect("previous checkpoint should store");
+    let mut messages = memory.load(session_id).await.unwrap();
+    messages.push(Message::assistant("completed answer ".repeat(2_000)));
+    memory
+        .store(session_id, &messages)
+        .await
+        .expect("completed segment should store after checkpoint");
+    let provider = CompactingProvider::summary(10_000);
+    let captured = provider.clone();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider)
+            .model("custom/tiny-context")
+            .auto_compact(false)
+            .memory(memory)
+            .session_id(session_id)
+            .build_sync()
+            .expect("agent should build"),
+    );
+
+    let events = collect_agent_stream(agent.compact_stream()).await;
+    let completed = completed_compaction(&events);
+    let transcript = memory_handle
+        .load_transcript(session_id)
+        .await
+        .expect("transcript should load");
+    let latest = transcript
+        .entries
+        .iter()
+        .filter_map(cersei_memory::SessionEntry::compaction)
+        .next_back()
+        .expect("new compaction should persist");
+
+    assert_eq!(captured.summary_calls(), 1);
+    assert_eq!(completed.status, ContextCompactionStatus::Succeeded);
+    assert_eq!(completed.kept_message_count, 0);
+    assert_eq!(latest.first_kept_entry_id, None);
+    let restored = memory_handle.load(session_id).await.unwrap();
+    assert_eq!(restored.len(), 1);
+    assert!(
+        restored[0]
+            .display_text()
+            .contains("[CONVERSATION_CHECKPOINT]")
+    );
+}
+
+#[tokio::test]
+async fn repeated_manual_compaction_skips_when_nothing_changed() {
+    let session_id = "manual-nothing-new";
+    let memory = InMemory::new();
+    memory
+        .store(
+            session_id,
+            &[
+                Message::user("old request"),
+                Message::assistant("old answer"),
+            ],
+        )
+        .await
+        .expect("history should store");
+    memory
+        .append_compaction(
+            session_id,
+            SessionCompaction {
+                summary: compact::format_compact_summary("previous summary"),
+                first_kept_entry_id: None,
+                tokens_before: 100,
+                details: Some(SessionCompactionDetails {
+                    status: Some(ContextCompactionStatus::Succeeded),
+                    ..Default::default()
+                }),
+            },
+        )
+        .await
+        .expect("previous checkpoint should store");
+    let provider = CompactingProvider::summary(10_000);
+    let captured = provider.clone();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider)
+            .model("custom/tiny-context")
+            .auto_compact(false)
+            .memory(memory)
+            .session_id(session_id)
+            .build_sync()
+            .expect("agent should build"),
+    );
+
+    let events = collect_agent_stream(agent.compact_stream()).await;
+    let completed = completed_compaction(&events);
+
+    assert_eq!(captured.summary_calls(), 0);
+    assert_eq!(completed.status, ContextCompactionStatus::Failed);
+    assert_eq!(completed.reason, Some(ContextCompactionReason::NothingNew));
 }
 
 #[tokio::test]
@@ -677,7 +802,7 @@ async fn preflight_compaction_appends_persisted_compaction_entry() {
         .expect("typed transcript should project");
 
     assert_eq!(persisted.summary, completed.summary);
-    assert!(!persisted.first_kept_entry_id.is_empty());
+    assert!(persisted.first_kept_entry_id.is_some());
     assert_eq!(projected.len(), 2);
     assert_eq!(persisted.tokens_before, completed.tokens_before);
     assert_eq!(
@@ -715,7 +840,7 @@ async fn repeated_compaction_persists_merged_file_ledger() {
             session_id,
             SessionCompaction {
                 summary: "previous summary".to_string(),
-                first_kept_entry_id: kept_id,
+                first_kept_entry_id: Some(kept_id),
                 tokens_before: 100,
                 details: Some(SessionCompactionDetails {
                     file_ledger: Some("- Read: crates/old.rs:1-2".to_string()),
@@ -812,11 +937,11 @@ async fn preflight_compaction_reports_summary_failure_without_mutation() {
     assert_eq!(completed.status, ContextCompactionStatus::Failed);
     assert_eq!(
         completed.reason,
-        Some(ContextCompactionReason::SummaryFailed)
+        Some(ContextCompactionReason::SummaryModelFailed)
     );
     assert_eq!(completed.strategy, None);
     assert_eq!(completed.messages_after, 20);
-    assert!(completed.summary.contains("Summary compaction failed"));
+    assert!(completed.summary.contains("summary model failed"));
     assert_eq!(agent.conversation.messages.lock().len(), 20);
 }
 
@@ -869,7 +994,7 @@ async fn preflight_compaction_reports_no_safe_boundary_for_single_active_turn() 
     assert_eq!(completed.status, ContextCompactionStatus::Failed);
     assert_eq!(
         completed.reason,
-        Some(ContextCompactionReason::NoCompactableHistory)
+        Some(ContextCompactionReason::ActiveTurnOnly)
     );
     assert_eq!(agent.messages().len(), 1);
 }
@@ -932,7 +1057,7 @@ async fn repeated_compaction_rejects_malformed_prior_file_ledger() {
             session_id,
             SessionCompaction {
                 summary: "previous summary".to_string(),
-                first_kept_entry_id: kept_id,
+                first_kept_entry_id: Some(kept_id),
                 tokens_before: 100,
                 details: Some(SessionCompactionDetails {
                     file_ledger: Some("Read: missing bullet".to_string()),
@@ -1004,7 +1129,7 @@ fn compaction_status_reports_any_reduction_as_success() {
         context_window: 500,
         strategy: Some(ContextCompactionStrategy::LlmSummary),
         summary: String::new(),
-        kept_start: 0,
+        kept_start: Some(0),
         kept_message_count: 0,
         kept_token_estimate: 0,
         file_ledger: None,
@@ -1028,7 +1153,7 @@ fn compaction_status_allows_large_kept_suffix_when_tokens_decrease() {
         context_window: 500,
         strategy: Some(ContextCompactionStrategy::LlmSummary),
         summary: String::new(),
-        kept_start: 0,
+        kept_start: Some(0),
         kept_message_count: 3,
         kept_token_estimate: 450,
         file_ledger: None,
@@ -1052,7 +1177,7 @@ fn compaction_status_reports_no_reduction_as_ineffective() {
         context_window: 500,
         strategy: Some(ContextCompactionStrategy::LlmSummary),
         summary: String::new(),
-        kept_start: 0,
+        kept_start: Some(0),
         kept_message_count: 3,
         kept_token_estimate: 450,
         file_ledger: None,
@@ -1063,7 +1188,7 @@ fn compaction_status_reports_no_reduction_as_ineffective() {
     let (status, reason) = compaction_status_and_reason(&pending, 1_000);
 
     assert_eq!(status, ContextCompactionStatus::Ineffective);
-    assert_eq!(reason, Some(ContextCompactionReason::NoReduction));
+    assert_eq!(reason, Some(ContextCompactionReason::NoTokenSavings));
 }
 
 #[tokio::test]
@@ -1094,7 +1219,7 @@ async fn no_reduction_restores_messages_and_does_not_persist_compaction() {
         context_window: 10_000,
         strategy: Some(ContextCompactionStrategy::LlmSummary),
         summary: "summary".to_string(),
-        kept_start: 1,
+        kept_start: Some(1),
         kept_message_count: 1,
         kept_token_estimate: 10,
         file_ledger: None,
@@ -1136,7 +1261,10 @@ async fn no_reduction_restores_messages_and_does_not_persist_compaction() {
 
     assert!(!succeeded);
     assert_eq!(outcome.status, ContextCompactionStatus::Ineffective);
-    assert_eq!(outcome.reason, Some(ContextCompactionReason::NoReduction));
+    assert_eq!(
+        outcome.reason,
+        Some(ContextCompactionReason::NoTokenSavings)
+    );
     assert_eq!(agent.messages(), original_messages);
     assert_eq!(compaction_count, 0);
 }

@@ -401,7 +401,7 @@ fn display_transcript_items(
 
 fn latest_compaction_display_start(path: &[&SessionEntry]) -> usize {
     let Some((
-        _,
+        compaction_index,
         SessionEntry::Compaction {
             first_kept_entry_id,
             ..
@@ -414,9 +414,12 @@ fn latest_compaction_display_start(path: &[&SessionEntry]) -> usize {
     else {
         return 0;
     };
+    let Some(first_kept_entry_id) = first_kept_entry_id else {
+        return compaction_index;
+    };
 
     path.iter()
-        .position(|entry| entry.id() == first_kept_entry_id)
+        .position(|entry| entry.id() == first_kept_entry_id.as_str())
         .unwrap_or(0)
 }
 

@@ -36,7 +36,7 @@ pub(super) struct PendingContextCompaction {
     context_window: u64,
     strategy: Option<ContextCompactionStrategy>,
     summary: String,
-    kept_start: usize,
+    kept_start: Option<usize>,
     kept_message_count: usize,
     kept_token_estimate: u64,
     file_ledger: Option<String>,
@@ -103,6 +103,7 @@ pub(super) async fn preflight_compact_if_needed(
         pressure,
         None,
         request.framed_messages,
+        compact::CompactPolicy::AutoStrict,
     )
     .await
 }
@@ -127,6 +128,7 @@ pub(super) async fn compact_context_for_request(
         pressure,
         custom_instructions,
         request.framed_messages,
+        compact::CompactPolicy::ManualCheckpoint,
     )
     .await
 }
@@ -157,6 +159,7 @@ async fn compact_for_pressure(
     pressure: ContextPressure,
     custom_instructions: Option<&str>,
     framed_messages: &[Message],
+    policy: compact::CompactPolicy,
 ) -> Result<Option<PendingContextCompaction>> {
     if static_overhead_from_breakdown(&pressure.before_breakdown) >= pressure.context_window {
         emit_compaction_started(agent, event_tx, turn, &pressure).await;
@@ -173,13 +176,18 @@ async fn compact_for_pressure(
         return Ok(None);
     }
     emit_compaction_started(agent, event_tx, turn, &pressure).await;
-    let applied =
-        compact_conversation_for_pressure(agent, &pressure, custom_instructions, framed_messages)
-            .await?;
+    let applied = compact_conversation_for_pressure(
+        agent,
+        &pressure,
+        custom_instructions,
+        framed_messages,
+        policy,
+    )
+    .await?;
     if !applied.applied {
         let reason = applied
             .reason
-            .unwrap_or(ContextCompactionReason::NoCompactableHistory);
+            .unwrap_or(ContextCompactionReason::NoSafeCompletedHistory);
         emit_completed_without_mutation(
             agent,
             event_tx,
@@ -301,7 +309,7 @@ fn compaction_status_and_reason(
     }
     (
         ContextCompactionStatus::Ineffective,
-        Some(ContextCompactionReason::NoReduction),
+        Some(ContextCompactionReason::NoTokenSavings),
     )
 }
 
@@ -443,7 +451,7 @@ struct AppliedCompaction {
     messages_after: usize,
     strategy: Option<ContextCompactionStrategy>,
     summary: String,
-    kept_start: usize,
+    kept_start: Option<usize>,
     kept_message_count: usize,
     kept_token_estimate: u64,
     file_ledger: Option<String>,
@@ -456,10 +464,12 @@ async fn compact_conversation_for_pressure(
     pressure: &ContextPressure,
     custom_instructions: Option<&str>,
     framed_messages: &[Message],
+    policy: compact::CompactPolicy,
 ) -> Result<AppliedCompaction> {
     let msgs_snapshot = agent.conversation.messages.lock().clone();
     let framed_snapshot = framed_messages.to_vec();
-    let compact_context = compact_context_for_agent(agent).await?;
+    let mut compact_context = compact_context_for_agent(agent).await?;
+    compact_context.policy = policy;
     let budget = compact_budget(agent, pressure);
     match compact::compact_conversation_with_summary_messages(
         agent.provider.as_ref(),
@@ -480,24 +490,26 @@ async fn compact_conversation_for_pressure(
             messages_after: pressure.messages_before,
             strategy: None,
             summary: String::new(),
-            kept_start: msgs_snapshot.len(),
+            kept_start: None,
             kept_message_count: 0,
             kept_token_estimate: 0,
             file_ledger: None,
             original_messages: msgs_snapshot,
-            reason: Some(ContextCompactionReason::NoReduction),
+            reason: Some(ContextCompactionReason::NoTokenSavings),
         }),
-        Ok(_) => Ok(AppliedCompaction {
+        Ok(result) => Ok(AppliedCompaction {
             applied: false,
             messages_after: pressure.messages_before,
             strategy: None,
             summary: String::new(),
-            kept_start: msgs_snapshot.len(),
+            kept_start: None,
             kept_message_count: 0,
             kept_token_estimate: 0,
             file_ledger: None,
             original_messages: msgs_snapshot,
-            reason: Some(compact::empty_compaction_reason()),
+            reason: result
+                .reason
+                .or_else(|| Some(compact::empty_compaction_reason())),
         }),
         Err(error @ CerseiError::Config(_)) => Err(error),
         Err(error) => {
@@ -510,12 +522,12 @@ async fn compact_conversation_for_pressure(
                 messages_after: pressure.messages_before,
                 strategy: None,
                 summary: String::new(),
-                kept_start: msgs_snapshot.len(),
+                kept_start: None,
                 kept_message_count: 0,
                 kept_token_estimate: 0,
                 file_ledger: None,
                 original_messages: msgs_snapshot,
-                reason: Some(ContextCompactionReason::SummaryFailed),
+                reason: Some(ContextCompactionReason::SummaryModelFailed),
             })
         }
     }
@@ -557,6 +569,7 @@ async fn compact_context_for_agent(agent: &Agent) -> Result<compact::CompactCont
             .details
             .as_ref()
             .and_then(|details| details.file_ledger.clone()),
+        policy: compact::CompactPolicy::AutoStrict,
     })
 }
 
@@ -572,6 +585,7 @@ fn compact_context_from_active_messages(agent: &Agent) -> compact::CompactContex
         compact_start: index + 1,
         previous_summary: Some(messages[index].model_text()),
         previous_file_ledger: None,
+        policy: compact::CompactPolicy::AutoStrict,
     }
 }
 
@@ -673,23 +687,26 @@ async fn append_persisted_compaction(
     let transcript = memory.load_transcript(session_id).await?;
     let target = memory.active_leaf_target(session_id).await?;
     let projected = transcript.active_projected_entries(&target)?;
-    let first_kept_entry_id = match projected.get(pending.kept_start) {
-        Some(
-            ProjectedSessionEntry::Message(message) | ProjectedSessionEntry::BranchSummary(message),
-        ) => message.entry_id.clone(),
-        Some(ProjectedSessionEntry::Compaction(compaction)) => {
-            return Err(CerseiError::Config(format!(
-                "Compaction kept suffix cannot start at compaction entry '{}'",
-                compaction.entry_id
-            )));
-        }
-        None => {
-            return Err(CerseiError::Config(format!(
-                "Compaction kept suffix start {} exceeds projected transcript length {}",
-                pending.kept_start,
-                projected.len()
-            )));
-        }
+    let first_kept_entry_id = match pending.kept_start {
+        Some(kept_start) => match projected.get(kept_start) {
+            Some(
+                ProjectedSessionEntry::Message(message)
+                | ProjectedSessionEntry::BranchSummary(message),
+            ) => Some(message.entry_id.clone()),
+            Some(ProjectedSessionEntry::Compaction(compaction)) => {
+                return Err(CerseiError::Config(format!(
+                    "Compaction kept suffix cannot start at compaction entry '{}'",
+                    compaction.entry_id
+                )));
+            }
+            None => {
+                return Err(CerseiError::Config(format!(
+                    "Compaction kept suffix start {kept_start} exceeds projected transcript length {}",
+                    projected.len()
+                )));
+            }
+        },
+        None => None,
     };
     let compaction = SessionCompaction {
         summary: outcome.summary.clone(),
@@ -703,14 +720,16 @@ async fn append_persisted_compaction(
 
 fn compaction_failure_summary(reason: ContextCompactionReason) -> &'static str {
     match reason {
-        ContextCompactionReason::SummaryFailed => {
-            "Summary compaction failed; conversation history was left unchanged."
+        ContextCompactionReason::StaticOverheadExceedsContextWindow => {
+            "static prompt/tools exceed context window"
         }
-        ContextCompactionReason::NoCompactableHistory
-        | ContextCompactionReason::StaticOverheadExceedsContextWindow
-        | ContextCompactionReason::NoReduction => {
-            "No older conversation history was available to summarize."
+        ContextCompactionReason::NothingNew => "nothing new to compact",
+        ContextCompactionReason::ActiveTurnOnly => "only active/pending turn is present",
+        ContextCompactionReason::NoSafeCompletedHistory => {
+            "no safe completed history to checkpoint"
         }
+        ContextCompactionReason::NoTokenSavings => "summary produced no token savings",
+        ContextCompactionReason::SummaryModelFailed => "summary model failed",
     }
 }
 

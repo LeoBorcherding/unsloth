@@ -417,7 +417,7 @@ fn replace_history_transcript_restores_compaction_entries() {
                 "2026-06-02T08:23:51.000Z".to_string(),
                 SessionCompaction {
                     summary: "summary".to_string(),
-                    first_kept_entry_id: "kept".to_string(),
+                    first_kept_entry_id: Some("kept".to_string()),
                     tokens_before: 120,
                     details: Some(SessionCompactionDetails {
                         turn: Some(7),
@@ -485,7 +485,7 @@ fn replace_history_transcript_restores_compaction_without_details() {
                 "2026-06-02T08:23:51.000Z".to_string(),
                 SessionCompaction {
                     summary: "summary".to_string(),
-                    first_kept_entry_id: "kept".to_string(),
+                    first_kept_entry_id: Some("kept".to_string()),
                     tokens_before: 120,
                     details: None,
                 },

@@ -116,12 +116,18 @@ impl Memory for InMemory {
         let leaf_id = active_leaf.entry_id_or_else(|| transcript.default_leaf_id());
         let active_path =
             transcript.active_path_entries(&SessionLeafTarget::from_owned(leaf_id.clone()))?;
-        if !active_path.iter().any(|entry| {
-            entry.id() == compaction.first_kept_entry_id && entry.can_start_compaction_suffix()
-        }) {
+        let has_kept_boundary = compaction.first_kept_entry_id.as_deref().is_none_or(|id| {
+            active_path
+                .iter()
+                .any(|entry| entry.id() == id && entry.can_start_compaction_suffix())
+        });
+        if !has_kept_boundary {
             return Err(CerseiError::Config(format!(
                 "Compaction firstKeptEntryId '{}' does not reference a message or branch summary on the active path",
-                compaction.first_kept_entry_id
+                compaction
+                    .first_kept_entry_id
+                    .as_deref()
+                    .unwrap_or_default()
             )));
         }
 
@@ -369,7 +375,7 @@ mod tests {
                 "session-a",
                 SessionCompaction {
                     summary: "first summary".to_string(),
-                    first_kept_entry_id: "entry-2".to_string(),
+                    first_kept_entry_id: Some("entry-2".to_string()),
                     tokens_before: 50,
                     details: None,
                 },

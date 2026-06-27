@@ -327,7 +327,7 @@ fn event_records_include_compaction_outcome_fields() {
                 kept_message_count: 1,
                 kept_token_estimate: 128,
                 status: ContextCompactionStatus::Ineffective,
-                reason: Some(ContextCompactionReason::NoReduction),
+                reason: Some(ContextCompactionReason::NoTokenSavings),
                 strategy: Some(ContextCompactionStrategy::LlmSummary),
                 before_breakdown: breakdown,
                 after_breakdown: ContextTokenBreakdown {
@@ -343,7 +343,7 @@ fn event_records_include_compaction_outcome_fields() {
 
     assert_eq!(record["event"], "context_compaction_completed");
     assert_eq!(record["status"], "ineffective");
-    assert_eq!(record["reason"], "no_reduction");
+    assert_eq!(record["reason"], "no_token_savings");
     assert_eq!(record["strategy"], "llm_summary");
     assert_eq!(record["input_token_estimate"], 9_800);
     assert_eq!(record["output_token_estimate"], 1_150);

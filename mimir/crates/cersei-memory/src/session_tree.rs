@@ -308,7 +308,7 @@ pub enum SessionEntry {
         timestamp: String,
         summary: String,
         #[serde(rename = "firstKeptEntryId")]
-        first_kept_entry_id: String,
+        first_kept_entry_id: Option<String>,
         #[serde(rename = "tokensBefore")]
         tokens_before: u64,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -522,7 +522,7 @@ impl SessionEntry {
                 ..
             } => Some(SessionCompactionRef {
                 summary,
-                first_kept_entry_id,
+                first_kept_entry_id: first_kept_entry_id.as_deref(),
                 tokens_before: *tokens_before,
                 details: details.as_deref(),
             }),
@@ -654,7 +654,7 @@ impl SessionEntry {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SessionCompaction {
     pub summary: String,
-    pub first_kept_entry_id: String,
+    pub first_kept_entry_id: Option<String>,
     pub tokens_before: u64,
     pub details: Option<SessionCompactionDetails>,
 }
@@ -705,7 +705,7 @@ pub struct SessionBranchSummaryRef<'a> {
 #[derive(Debug, Clone, Copy)]
 pub struct SessionCompactionRef<'a> {
     pub summary: &'a str,
-    pub first_kept_entry_id: &'a str,
+    pub first_kept_entry_id: Option<&'a str>,
     pub tokens_before: u64,
     pub details: Option<&'a SessionCompactionDetails>,
 }
@@ -1122,7 +1122,9 @@ fn validate_compaction(
             "Compaction entry '{id}' has an empty summary"
         )));
     }
-    let first_kept_entry_id = compaction.first_kept_entry_id.trim();
+    let Some(first_kept_entry_id) = compaction.first_kept_entry_id.map(str::trim) else {
+        return Ok(());
+    };
     if first_kept_entry_id.is_empty() {
         return Err(CerseiError::Config(format!(
             "Compaction entry '{id}' has an empty firstKeptEntryId"
@@ -1179,9 +1181,16 @@ fn project_entries(path: &[&SessionEntry]) -> Result<Vec<ProjectedSessionEntry>>
         },
     }));
 
+    let Some(first_kept_entry_id) = first_kept_entry_id else {
+        for entry in &path[compaction_index + 1..] {
+            push_projected_message(&mut projected, entry);
+        }
+        return Ok(projected);
+    };
+
     let first_kept_index = path
         .iter()
-        .position(|entry| entry.id() == first_kept_entry_id)
+        .position(|entry| entry.id() == first_kept_entry_id.as_str())
         .ok_or_else(|| {
             CerseiError::Config(format!(
                 "Compaction entry '{id}' references missing firstKeptEntryId \
@@ -1539,7 +1548,7 @@ mod tests {
                 "2026-06-24T12:02:00.000Z".to_string(),
                 SessionCompaction {
                     summary: "older context".to_string(),
-                    first_kept_entry_id: "summary-1".to_string(),
+                    first_kept_entry_id: Some("summary-1".to_string()),
                     tokens_before: 42,
                     details: None,
                 },

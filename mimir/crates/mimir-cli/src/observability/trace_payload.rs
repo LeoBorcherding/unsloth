@@ -620,7 +620,7 @@ mod tests {
                 kept_message_count: 1,
                 kept_token_estimate: 128,
                 status: cersei_agent::ContextCompactionStatus::Ineffective,
-                reason: Some(cersei_agent::ContextCompactionReason::NoReduction),
+                reason: Some(cersei_agent::ContextCompactionReason::NoTokenSavings),
                 strategy: Some(cersei_agent::ContextCompactionStrategy::LlmSummary),
                 before_breakdown: breakdown,
                 after_breakdown: ContextTokenBreakdown {
@@ -636,7 +636,7 @@ mod tests {
 
         assert_eq!(name, "context_compaction_completed");
         assert_eq!(payload["status"], "ineffective");
-        assert_eq!(payload["reason"], "no_reduction");
+        assert_eq!(payload["reason"], "no_token_savings");
         assert_eq!(payload["strategy"], "llm_summary");
         assert_eq!(payload["input_token_estimate"], 9_800);
         assert_eq!(payload["output_token_estimate"], 1_150);
