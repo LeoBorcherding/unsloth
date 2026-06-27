@@ -15,17 +15,68 @@ const READ_LEAD_MAX_FILES: usize = 5;
 
 pub(super) struct ToolHeading {
     pub(super) title: String,
-    pub(super) inline_summary: Option<ToolInlineSummary>,
+    pub(super) title_style: ToolHeadingTitleStyle,
+    pub(super) summary: Option<ToolHeadingSummary>,
 }
 
-pub(super) enum ToolInlineSummary {
-    Text(String),
-    BashCommand(String),
+impl ToolHeading {
+    pub(super) fn plain(title: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            title_style: ToolHeadingTitleStyle::Plain,
+            summary: None,
+        }
+    }
+
+    fn activity(title: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            title_style: ToolHeadingTitleStyle::Activity,
+            summary: None,
+        }
+    }
+
+    fn with_summary(mut self, summary: Option<ToolHeadingSummary>) -> Self {
+        self.summary = summary;
+        self
+    }
+
+    fn with_colon_summary(self, summary: Option<String>) -> Self {
+        self.with_summary(ToolHeadingSummary::colon(summary))
+    }
+
+    fn with_inline_text_summary(self, summary: Option<String>) -> Self {
+        self.with_summary(ToolHeadingSummary::inline(summary))
+    }
+
+    fn with_quoted_summary(self, summary: Option<&str>) -> Self {
+        self.with_summary(summary.map(ToolHeadingSummary::quoted))
+    }
 }
 
-impl ToolInlineSummary {
-    fn text(summary: Option<String>) -> Option<Self> {
-        summary.map(Self::Text)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ToolHeadingTitleStyle {
+    Plain,
+    Activity,
+}
+
+pub(super) enum ToolHeadingSummary {
+    Colon(String),
+    Inline(String),
+    Quoted(String),
+}
+
+impl ToolHeadingSummary {
+    fn colon(summary: Option<String>) -> Option<Self> {
+        summary.map(Self::Colon)
+    }
+
+    fn inline(summary: Option<String>) -> Option<Self> {
+        summary.map(Self::Inline)
+    }
+
+    fn quoted(summary: &str) -> Self {
+        Self::Quoted(summary.to_string())
     }
 }
 
@@ -60,53 +111,37 @@ pub(super) fn tool_transcript_view(
     let detail_policy = detail_policy(tool, kind, output_mode);
 
     let heading = match kind {
-        ToolDisplayKind::Shell if grouping == ToolGrouping::Explore => ToolHeading {
-            title: exploration_title(tool.status).to_string(),
-            inline_summary: None,
-        },
-        ToolDisplayKind::Shell if is_bash_tool_name(&tool.name) => ToolHeading {
-            title: bash_command_title(tool).to_string(),
-            inline_summary: bash_command_summary(tool).map(ToolInlineSummary::BashCommand),
-        },
-        ToolDisplayKind::Shell | ToolDisplayKind::Generic => ToolHeading {
-            title: lifecycle_label(tool).unwrap_or(&tool.name).to_string(),
-            inline_summary: ToolInlineSummary::text(non_empty_summary(tool)),
-        },
+        ToolDisplayKind::Shell if grouping == ToolGrouping::Explore => {
+            ToolHeading::plain(exploration_title(tool.status))
+        }
+        ToolDisplayKind::Shell if is_bash_tool_name(&tool.name) => {
+            ToolHeading::plain(bash_command_title(tool))
+        }
+        ToolDisplayKind::Shell | ToolDisplayKind::Generic => {
+            ToolHeading::plain(lifecycle_label(tool).unwrap_or(&tool.name))
+                .with_colon_summary(non_empty_summary(tool))
+        }
         ToolDisplayKind::Web => web_heading(tool),
-        ToolDisplayKind::FileRead => ToolHeading {
-            title: read_title(tool),
-            inline_summary: None,
-        },
-        ToolDisplayKind::FileChange => ToolHeading {
-            title: lifecycle_title(tool, "Edited files"),
-            inline_summary: None,
-        },
+        ToolDisplayKind::FileRead => ToolHeading::plain(read_title(tool)),
+        ToolDisplayKind::FileChange => ToolHeading::plain(lifecycle_title(tool, "Edited files")),
         ToolDisplayKind::FileContentSearch => search_heading(tool, SearchPresentationKind::Content),
         ToolDisplayKind::FilePathSearch => search_heading(tool, SearchPresentationKind::Path),
-        ToolDisplayKind::Status => ToolHeading {
-            title: lifecycle_label(tool).unwrap_or(&tool.name).to_string(),
-            inline_summary: ToolInlineSummary::text(
-                status_inline_summary(tool).or_else(|| non_empty_summary(tool)),
-            ),
-        },
-        ToolDisplayKind::Plan => ToolHeading {
-            title: lifecycle_title(tool, "Submitted plan"),
-            inline_summary: ToolInlineSummary::text(
+        ToolDisplayKind::Status => ToolHeading::plain(lifecycle_label(tool).unwrap_or(&tool.name))
+            .with_colon_summary(status_inline_summary(tool).or_else(|| non_empty_summary(tool))),
+        ToolDisplayKind::Plan => ToolHeading::plain(lifecycle_title(tool, "Submitted plan"))
+            .with_colon_summary(
                 tool.input
                     .plan_name
                     .clone()
                     .or_else(|| non_empty_summary(tool)),
             ),
-        },
-        ToolDisplayKind::UserRequest => ToolHeading {
-            title: lifecycle_title(tool, "Asked user"),
-            inline_summary: ToolInlineSummary::text(
+        ToolDisplayKind::UserRequest => ToolHeading::plain(lifecycle_title(tool, "Asked user"))
+            .with_colon_summary(
                 tool.input
                     .question
                     .clone()
                     .or_else(|| non_empty_summary(tool)),
             ),
-        },
     };
 
     ToolTranscriptView {
@@ -243,16 +278,11 @@ fn search_heading(tool: &ToolCall, kind: SearchPresentationKind) -> ToolHeading 
         && tool.presentation.result_state == ToolResultState::Normal
         && let Some(summary) = inline_summary
     {
-        return ToolHeading {
-            title: format!("{} {summary}", search_lifecycle_title(tool, kind)),
-            inline_summary: None,
-        };
+        return ToolHeading::plain(search_lifecycle_title(tool, kind))
+            .with_inline_text_summary(Some(summary));
     }
 
-    ToolHeading {
-        title: search_lifecycle_title(tool, kind),
-        inline_summary: ToolInlineSummary::text(inline_summary),
-    }
+    ToolHeading::plain(search_lifecycle_title(tool, kind)).with_colon_summary(inline_summary)
 }
 
 fn non_empty_summary(tool: &ToolCall) -> Option<String> {
@@ -261,16 +291,9 @@ fn non_empty_summary(tool: &ToolCall) -> Option<String> {
 
 fn bash_command_title(tool: &ToolCall) -> &'static str {
     match tool.status {
-        ToolStatus::Running => "Running",
-        ToolStatus::Done | ToolStatus::Error => "Ran",
+        ToolStatus::Running => "Running:",
+        ToolStatus::Done | ToolStatus::Error => "Ran:",
     }
-}
-
-fn bash_command_summary(tool: &ToolCall) -> Option<String> {
-    tool.input
-        .command
-        .clone()
-        .or_else(|| non_empty_summary(tool))
 }
 
 fn summary_text(tool: &ToolCall) -> Option<&str> {
@@ -283,18 +306,12 @@ fn summary_text(tool: &ToolCall) -> Option<&str> {
 
 fn web_heading(tool: &ToolCall) -> ToolHeading {
     if let Some(query) = tool.input.query.as_deref() {
-        return ToolHeading {
-            title: quoted_summary_title(tool, "Searched web for", Some(query)),
-            inline_summary: None,
-        };
+        return ToolHeading::activity(lifecycle_title(tool, "Searched web for"))
+            .with_quoted_summary(Some(query));
     }
 
-    ToolHeading {
-        title: lifecycle_title(tool, "Web tool"),
-        inline_summary: ToolInlineSummary::text(
-            tool.input.url.clone().or_else(|| non_empty_summary(tool)),
-        ),
-    }
+    ToolHeading::plain(lifecycle_title(tool, "Web tool"))
+        .with_colon_summary(tool.input.url.clone().or_else(|| non_empty_summary(tool)))
 }
 
 fn content_search_summary(tool: &ToolCall) -> Option<&str> {
@@ -307,11 +324,6 @@ fn content_search_summary(tool: &ToolCall) -> Option<&str> {
 
 fn path_search_summary(tool: &ToolCall) -> Option<&str> {
     tool.input.pattern.as_deref().or_else(|| summary_text(tool))
-}
-
-fn quoted_summary_title(tool: &ToolCall, fallback: &str, summary: Option<&str>) -> String {
-    let label = lifecycle_title(tool, fallback);
-    summary.map_or(label.clone(), |summary| format!("{label} \"{summary}\""))
 }
 
 #[derive(Debug, Clone, Copy)]

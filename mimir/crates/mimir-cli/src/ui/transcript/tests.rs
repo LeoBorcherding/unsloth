@@ -40,6 +40,13 @@ fn line_text(line: &Line<'_>) -> String {
         .collect()
 }
 
+fn span_fg(line: &Line<'_>, text: &str) -> Option<ratatui::style::Color> {
+    line.spans
+        .iter()
+        .find(|span| span.content.as_ref() == text)
+        .and_then(|span| span.style.fg)
+}
+
 fn finished_tool(id: &str, name: &str, input: &serde_json::Value, output: &str) -> ToolCall {
     let presentation = ToolPresentation::new(ToolDisplayKind::Generic);
     let mut tool = ToolCall::running(id, name, input, presentation.clone());
@@ -729,12 +736,14 @@ fn failed_exploration_item_does_not_fail_group_title() {
         ],
     };
 
-    let rendered = turn_lines(&turn, 100)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let lines = turn_lines(&turn, 100);
+    let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
     assert_eq!(rendered[0], "● Explored");
+    assert_eq!(
+        span_fg(&lines[0], "Explored"),
+        crate::ui::theme::body_style().fg
+    );
     assert!(
         rendered
             .iter()
@@ -744,6 +753,14 @@ fn failed_exploration_item_does_not_fail_group_title() {
         rendered
             .iter()
             .any(|line| line == "│   Search missing in src")
+    );
+    let failed_row = lines
+        .iter()
+        .find(|line| line_text(line) == "│   Search missing in src")
+        .expect("failed search row should render");
+    assert_eq!(
+        span_fg(failed_row, "Search"),
+        crate::ui::theme::error_style().fg
     );
     assert!(!rendered.iter().any(|line| line.contains("command failed")));
 }

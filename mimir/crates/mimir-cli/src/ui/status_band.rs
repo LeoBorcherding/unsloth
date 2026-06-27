@@ -1,6 +1,6 @@
 use cersei_tools::status_update::{StatusItem, StatusItemStatus};
 use ratatui::{
-    buffer::Buffer,
+    buffer::{Buffer, CellWidth},
     layout::Rect,
     style::{Modifier, Style},
     text::{Line, Span},
@@ -9,10 +9,7 @@ use ratatui::{
 
 use crate::state::StatusState;
 
-use super::{
-    layout::pad_to_width,
-    theme::{ACCENT, APP_BG, MUTED_TEXT, SUBTLE_TEXT, SUCCESS, TEXT, WARNING},
-};
+use super::theme::{ACCENT, APP_BG, MUTED_TEXT, SUBTLE_TEXT, SUCCESS, TEXT, WARNING};
 
 pub(super) const MAX_STATUS_HEIGHT: u16 = 6;
 
@@ -49,18 +46,30 @@ pub(super) fn render_status_band(state: &StatusState, area: Rect, buf: &mut Buff
 }
 
 fn render_header(state: &StatusState, area: Rect, buf: &mut Buffer) {
-    let header = format!(
-        "● Work Status ({}/{})",
+    let title = format!(
+        " Work Status ({}/{})",
         state.completed_count(),
         state.total_count()
     );
-    Paragraph::new(Span::styled(
-        pad_to_width(header, area.width),
-        Style::default()
-            .fg(ACCENT)
-            .bg(APP_BG)
-            .add_modifier(Modifier::BOLD),
-    ))
+    let padding =
+        usize::from(area.width).saturating_sub(usize::from("●".cell_width() + title.cell_width()));
+    Paragraph::new(Line::from(vec![
+        Span::styled(
+            "●",
+            Style::default()
+                .fg(ACCENT)
+                .bg(APP_BG)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            title,
+            Style::default()
+                .fg(TEXT)
+                .bg(APP_BG)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(" ".repeat(padding), Style::default().fg(TEXT).bg(APP_BG)),
+    ]))
     .render(Rect::new(area.x, area.y, area.width, 1), buf);
 }
 
@@ -234,6 +243,8 @@ mod tests {
         assert!(text.contains("✓ #1 Map repository"));
         assert!(text.contains("◐ #2 Inspect package"));
         assert!(text.contains("○ #3 Summarize findings"));
+        assert_eq!(buffer[(0, 0)].fg, ACCENT);
+        assert_eq!(buffer[(2, 0)].fg, TEXT);
     }
 
     #[test]

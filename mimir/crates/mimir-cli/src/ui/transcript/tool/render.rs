@@ -29,7 +29,7 @@ use super::metadata::{
     FileReadView, file_change_profile, file_read_path, file_read_summary, file_read_view,
     format_count, tool_path,
 };
-use super::presentation::{ToolHeading, ToolInlineSummary};
+use super::presentation::{ToolHeading, ToolHeadingSummary, ToolHeadingTitleStyle};
 
 const ASSISTANT_CONTINUATION_MARKER: &str = "│ ";
 const TOOL_HEADER_PREFIX: &str = "● ";
@@ -994,10 +994,10 @@ pub(super) fn tool_header_lines_for_status(
     let mut spans = vec![Span::styled(TOOL_HEADER_PREFIX, tool_status_style(status))];
     spans.push(Span::styled(
         heading.title.clone(),
-        tool_title_style(status),
+        tool_title_style(status, heading.title_style),
     ));
 
-    if let Some(summary) = &heading.inline_summary {
+    if let Some(summary) = &heading.summary {
         append_heading_summary(&mut spans, summary);
     }
 
@@ -1052,12 +1052,39 @@ pub(super) fn tool_activity_lines(
 }
 
 pub(super) fn shell_command_detail_lines(command: &str, width: u16) -> Vec<Line<'static>> {
-    let mut spans = vec![
-        Span::styled("Ran", theme::tool_name_style()),
-        Span::styled(" ", tool_lead_style()),
-    ];
-    spans.extend(highlighted_bash_spans(command));
-    let mut lines = styled_body_lines(&Line::from(spans), width, Some(4));
+    shell_command_display_lines(command, width, Some("Ran:"))
+}
+
+pub(super) fn shell_command_lines(command: &str, width: u16) -> Vec<Line<'static>> {
+    shell_command_display_lines(command, width, None)
+}
+
+fn shell_command_display_lines(
+    command: &str,
+    width: u16,
+    label: Option<&'static str>,
+) -> Vec<Line<'static>> {
+    let mut source_lines = highlighted_bash_lines(command).into_iter();
+    let Some(mut first) = source_lines.next() else {
+        return Vec::new();
+    };
+
+    let first_indent = if let Some(label) = label {
+        let mut spans = vec![
+            Span::styled(label, theme::tool_name_style()),
+            Span::styled(" ", tool_lead_style()),
+        ];
+        spans.extend(first.spans);
+        first.spans = spans;
+        label.len().saturating_add(1)
+    } else {
+        0
+    };
+
+    let mut lines = styled_body_lines(&first, width, Some(first_indent));
+    for line in source_lines {
+        lines.extend(styled_body_lines(&line, width, Some(0)));
+    }
     mark_first_tool_body_line(&mut lines);
     lines
 }
@@ -1128,29 +1155,49 @@ fn style_leading_prefix(line: &mut Line<'static>, prefix: &str, style: Style) {
     }
 }
 
-fn append_heading_summary(spans: &mut Vec<Span<'static>>, summary: &ToolInlineSummary) {
+fn append_heading_summary(spans: &mut Vec<Span<'static>>, summary: &ToolHeadingSummary) {
     match summary {
-        ToolInlineSummary::Text(summary) => {
+        ToolHeadingSummary::Colon(summary) => {
             spans.push(Span::styled(": ", theme::muted_style()));
             spans.push(Span::styled(
                 summary.clone(),
                 theme::tool_activity_detail_style(),
             ));
         }
-        ToolInlineSummary::BashCommand(command) => {
+        ToolHeadingSummary::Inline(summary) => {
             spans.push(Span::styled(" ", theme::muted_style()));
-            spans.extend(highlighted_bash_spans(command));
+            spans.push(Span::styled(
+                summary.clone(),
+                theme::tool_activity_detail_style(),
+            ));
+        }
+        ToolHeadingSummary::Quoted(summary) => {
+            spans.push(Span::styled(" ", theme::muted_style()));
+            spans.push(Span::styled(
+                format!("\"{summary}\""),
+                theme::tool_activity_detail_style(),
+            ));
         }
     }
 }
 
-fn highlighted_bash_spans(command: &str) -> Vec<Span<'static>> {
-    highlighted_single_line(command, Some("bash")).unwrap_or_else(|| {
-        vec![Span::styled(
-            command.to_string(),
+fn highlighted_bash_lines(command: &str) -> Vec<Line<'static>> {
+    let lines = highlight::highlight_code_to_styled_spans(command, "bash").map_or_else(
+        || {
+            command
+                .lines()
+                .map(|line| Line::from(Span::styled(line.to_string(), theme::inline_code_style())))
+                .collect()
+        },
+        |lines| lines.into_iter().map(Line::from).collect::<Vec<_>>(),
+    );
+    if lines.is_empty() {
+        return vec![Line::from(Span::styled(
+            String::new(),
             theme::inline_code_style(),
-        )]
-    })
+        ))];
+    }
+    lines
 }
 
 fn activity_summary_line(summary: &str, status: ToolStatus) -> Line<'static> {
@@ -1273,10 +1320,13 @@ fn tool_status_style(status: ToolStatus) -> Style {
     }
 }
 
-fn tool_title_style(status: ToolStatus) -> Style {
-    match status {
-        ToolStatus::Error => theme::error_style(),
-        ToolStatus::Running | ToolStatus::Done => theme::tool_name_style(),
+fn tool_title_style(status: ToolStatus, style: ToolHeadingTitleStyle) -> Style {
+    match style {
+        ToolHeadingTitleStyle::Activity => activity_verb_style(status),
+        ToolHeadingTitleStyle::Plain => match status {
+            ToolStatus::Error => theme::error_style(),
+            ToolStatus::Running | ToolStatus::Done => theme::body_style(),
+        },
     }
 }
 

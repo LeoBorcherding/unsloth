@@ -19,9 +19,11 @@ use presentation::{
 };
 use render::{
     ActivitySummary, file_change_lead_lines, search_result_output_lines,
-    shell_command_detail_lines, tool_activity_lines, tool_clipped_line, tool_footer_line,
-    tool_header_lines_for_status, tool_lead_lines, tool_output_lines, tool_truncation_line,
+    shell_command_detail_lines, shell_command_lines, tool_activity_lines, tool_clipped_line,
+    tool_footer_line, tool_header_lines_for_status, tool_lead_lines, tool_output_lines,
+    tool_truncation_line,
 };
+use shell_activity::is_bash_tool_name;
 use visibility::model_visibility_notes;
 
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
@@ -55,6 +57,8 @@ pub(super) fn tool_lines(
     } else {
         append_standalone_lead(&mut lines, tool, standalone_lead(tool, kind), width);
     }
+
+    append_standalone_shell_command(&mut lines, tool, kind, view.grouping, width);
 
     if output_mode == ToolOutputMode::Full && view.grouping == ToolGrouping::Explore {
         append_grouped_shell_command_detail(&mut lines, tool, kind, output_mode, width);
@@ -93,10 +97,7 @@ pub(super) fn grouped_exploration_lines(
     output_mode: ToolOutputMode,
 ) -> Vec<Line<'static>> {
     let status = exploration_group_status(tools);
-    let heading = ToolHeading {
-        title: exploration_title(status).to_string(),
-        inline_summary: None,
-    };
+    let heading = ToolHeading::plain(exploration_title(status));
     let mut lines = tool_header_lines_for_status(status, &heading, width);
 
     append_activity_summaries(
@@ -152,6 +153,22 @@ fn append_grouped_shell_command_detail(
         && let Some(command) = tool.input.command.as_deref()
     {
         lines.extend(shell_command_detail_lines(command, width));
+    }
+}
+
+fn append_standalone_shell_command(
+    lines: &mut Vec<Line<'static>>,
+    tool: &ToolCall,
+    kind: cersei_tools::ToolDisplayKind,
+    grouping: ToolGrouping,
+    width: u16,
+) {
+    if grouping == ToolGrouping::Standalone
+        && kind == cersei_tools::ToolDisplayKind::Shell
+        && is_bash_tool_name(&tool.name)
+        && let Some(command) = tool.input.command.as_deref()
+    {
+        lines.extend(shell_command_lines(command, width));
     }
 }
 

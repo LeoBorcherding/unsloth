@@ -168,8 +168,9 @@ fn tool_status_block_styles_marker_and_title_separately() {
     let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● Ran cargo test");
-    assert_eq!(rendered[1], "│ └ ok");
+    assert_eq!(rendered[0], "● Ran:");
+    assert_eq!(rendered[1], "│ └ cargo test");
+    assert_eq!(rendered[2], "│ └ ok");
     assert!(!rendered[0].contains('✓'));
     assert!(!rendered[0].contains("12ms"));
     assert_eq!(lines[0].spans[0].style.fg, theme::tool_name_style().fg);
@@ -179,9 +180,9 @@ fn tool_status_block_styles_marker_and_title_separately() {
             .add_modifier
             .contains(Modifier::BOLD)
     );
-    assert_eq!(lines[0].spans[1].style.fg, theme::tool_name_style().fg);
+    assert_eq!(lines[0].spans[1].style.fg, theme::body_style().fg);
     assert!(
-        lines[0].spans[1]
+        !lines[0].spans[1]
             .style
             .add_modifier
             .contains(Modifier::BOLD)
@@ -215,7 +216,7 @@ fn update_status_output_uses_active_item_summary() {
     assert_eq!(rendered[0], "● Updated status: → Inspect Python package");
     assert_eq!(rendered[1], "│ └ ◐ in progress");
     assert_eq!(lines[0].spans[0].style.fg, theme::tool_name_style().fg);
-    assert_eq!(lines[0].spans[1].style.fg, theme::tool_name_style().fg);
+    assert_eq!(lines[0].spans[1].style.fg, theme::body_style().fg);
     assert_eq!(lines[1].spans[1].style.fg, theme::tool_lead_style().fg);
     assert!(!rendered.iter().any(|line| line.contains("Status updated")));
 }
@@ -318,7 +319,7 @@ fn read_file_full_output_preserves_plain_text_and_highlighting() {
     assert_eq!(rendered[1], "│ src/lib.rs [7 – 7 of 7]");
     assert_eq!(rendered[2], "│ └ fn main() {}");
     assert_eq!(lines[0].spans[0].style.fg, theme::tool_name_style().fg);
-    assert_eq!(lines[0].spans[1].style.fg, theme::tool_name_style().fg);
+    assert_eq!(lines[0].spans[1].style.fg, theme::body_style().fg);
     assert_eq!(lines[1].spans[0].style.fg, theme::block_border_style().fg);
     assert_eq!(lines[1].spans[1].style.fg, theme::tool_lead_style().fg);
     assert!(
@@ -1239,7 +1240,7 @@ fn plain_bash_output_does_not_use_diff_kind_for_plus_text() {
     let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
 
     assert_eq!(
-        lines[1].spans[1].style.fg,
+        lines[2].spans[1].style.fg,
         theme::tool_activity_detail_style().fg
     );
 }
@@ -1257,7 +1258,7 @@ fn bash_exploration_done_shows_activity_without_body() {
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
     assert_eq!(rendered, vec!["● Explored", "│ └ List crates"]);
-    assert_eq!(lines[0].spans[1].style.fg, theme::tool_name_style().fg);
+    assert_eq!(lines[0].spans[1].style.fg, theme::body_style().fg);
     assert_eq!(lines[1].spans[1].style.fg, theme::tool_name_style().fg);
     assert_eq!(
         lines[1].spans[3].style.fg,
@@ -1278,7 +1279,7 @@ fn grouped_exploration_styles_semantic_activity_words() {
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
     assert_eq!(rendered, vec!["● Explored", "│ └ List crates"]);
-    assert_eq!(lines[0].spans[1].style.fg, theme::tool_name_style().fg);
+    assert_eq!(lines[0].spans[1].style.fg, theme::body_style().fg);
     assert_eq!(lines[1].spans[1].style.fg, theme::tool_name_style().fg);
     assert_eq!(
         lines[1].spans[3].style.fg,
@@ -1388,7 +1389,11 @@ fn bash_exploration_full_mode_adds_detail() {
 
     assert_eq!(rendered[0], "● Explored");
     assert_eq!(rendered[1], "│ └ Read Cargo.toml");
-    assert!(rendered.iter().any(|line| line == "│ └ Ran cat Cargo.toml"));
+    assert!(
+        rendered
+            .iter()
+            .any(|line| line == "│ └ Ran: cat Cargo.toml")
+    );
     assert!(rendered.iter().any(|line| line == "│ └ [workspace]"));
     assert!(rendered.iter().any(|line| line == "│   members = []"));
 }
@@ -1407,12 +1412,55 @@ fn non_exploring_bash_preserves_command_and_output() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● Ran cargo build");
+    assert_eq!(rendered[0], "● Ran:");
+    assert_eq!(rendered[1], "│ └ cargo build");
     assert!(
         rendered
             .iter()
             .any(|line| line == "│ └ Finished dev profile")
     );
+}
+
+#[test]
+fn non_exploring_bash_keeps_long_command_out_of_header() {
+    let command = "if [ -f .firecrawl/agents-md-guidelines.json ]; then rm .firecrawl/agents-md-guidelines.json; fi";
+    let tool = tool_with_kind(
+        cersei_tools::tool_names::BASH,
+        ToolDisplayKind::Shell,
+        command,
+        Some("-- final status --\nM AGENTS.md"),
+    );
+
+    let rendered = tool_lines(&tool, 54, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(rendered[0], "● Ran:");
+    assert!(!rendered[0].contains(".firecrawl"));
+    assert!(rendered.iter().any(|line| line.starts_with("│ └ if [ -f")));
+    assert!(rendered.iter().any(|line| line == "│ └ -- final status --"));
+    assert!(rendered.iter().any(|line| line == "│   M AGENTS.md"));
+}
+
+#[test]
+fn non_exploring_bash_preserves_multiline_command() {
+    let tool = tool_with_kind(
+        cersei_tools::tool_names::BASH,
+        ToolDisplayKind::Shell,
+        "printf one\nprintf two",
+        Some("done"),
+    );
+
+    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(rendered[0], "● Ran:");
+    assert!(rendered.iter().any(|line| line == "│ └ printf one"));
+    assert!(rendered.iter().any(|line| line == "│   printf two"));
+    assert!(rendered.iter().any(|line| line == "│ └ done"));
 }
 
 #[test]
@@ -1625,7 +1673,7 @@ fn grep_search_preview_groups_files_and_shows_more_count() {
     assert_eq!(rendered[0], "● Found \"def main\"");
     assert_eq!(rendered[1], "│ scripts/file_0.py [10]");
     assert_eq!(lines[0].spans[0].style.fg, theme::tool_name_style().fg);
-    assert_eq!(lines[0].spans[1].style.fg, theme::tool_name_style().fg);
+    assert_eq!(lines[0].spans[1].style.fg, theme::body_style().fg);
     assert_eq!(lines[1].spans[0].style.fg, theme::block_border_style().fg);
     assert_eq!(lines[1].spans[1].style.fg, theme::tool_lead_style().fg);
     assert!(rendered.iter().any(|line| line == "│ ..."));
@@ -1754,6 +1802,17 @@ fn web_tools_get_specific_titles() {
             "● Searched web for \"rust tui\"".to_string(),
             "│ Found 2 results".to_string()
         ]
+    );
+    let search_header = tool_lines(&search, 80, ToolOutputMode::Preview)
+        .into_iter()
+        .next()
+        .expect("search header should render");
+    assert_eq!(search_header.spans[1].content.as_ref(), "Searched web for");
+    assert_eq!(search_header.spans[1].style.fg, theme::tool_name_style().fg);
+    assert_eq!(search_header.spans[3].content.as_ref(), "\"rust tui\"");
+    assert_eq!(
+        search_header.spans[3].style.fg,
+        theme::tool_activity_detail_style().fg
     );
     assert!(
         search_full
