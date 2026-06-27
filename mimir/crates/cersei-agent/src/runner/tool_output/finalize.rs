@@ -150,7 +150,7 @@ fn should_summarize(tool_name: &str, profile: &ToolOutputProfile) -> bool {
         return false;
     }
 
-    matches!(tool_name, tool_names::WEB_SEARCH | tool_names::EXA_SEARCH | tool_names::SYNTHETIC_OUTPUT) || !matches!(
+    matches!(tool_name, tool_names::WEB_SEARCH | tool_names::SYNTHETIC_OUTPUT) || !matches!(
         tool_name.trim().to_ascii_lowercase().as_str(),
         "ask_user"
             | "edit_file"
@@ -161,12 +161,11 @@ fn should_summarize(tool_name: &str, profile: &ToolOutputProfile) -> bool {
             | "replace_symbol"
             | "search_code"
             | "search_contents_by_grep"
-            | "search_exa"
             | "search_paths_by_glob"
-            | "search_web"
             | "submit_plan"
             | "switch_mode"
             | "update_status"
+            | "web_search"
             | "write_to_file"
     )
 }

@@ -179,10 +179,10 @@ mod tests {
     #[test]
     fn powershell_contract_describes_windows_only_availability() {
         let contract = PowerShellTool.contract();
-        let documentation = contract.render_documentation();
+        let description = contract.to_definition().description;
 
         assert!(PowerShellTool.description().contains("only on Windows"));
-        assert!(documentation.contains("only on Windows"));
-        assert!(documentation.contains("Prefer bash on macOS/Linux"));
+        assert!(description.contains("only on Windows"));
+        assert!(description.contains("Prefer bash on macOS/Linux"));
     }
 }

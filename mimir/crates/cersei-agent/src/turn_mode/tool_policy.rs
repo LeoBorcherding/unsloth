@@ -67,10 +67,7 @@ fn build_tool_visible(submode: BuildSubmode, tool: &dyn Tool) -> bool {
 }
 
 fn is_web_lookup_tool(tool: &dyn Tool) -> bool {
-    matches!(
-        tool.name(),
-        tool_names::WEB_FETCH | tool_names::WEB_SEARCH | tool_names::EXA_SEARCH
-    )
+    matches!(tool.name(), tool_names::WEB_FETCH | tool_names::WEB_SEARCH)
 }
 
 fn is_read_or_search_tool(tool: &dyn Tool) -> bool {
@@ -85,7 +82,6 @@ fn is_read_or_search_tool(tool: &dyn Tool) -> bool {
                 | tool_names::SKILL
                 | tool_names::WEB_FETCH
                 | tool_names::WEB_SEARCH
-                | tool_names::EXA_SEARCH
         )
 }
 
@@ -179,9 +175,6 @@ mod tests {
             },
             NamedTool {
                 name: tool_names::WEB_SEARCH,
-            },
-            NamedTool {
-                name: tool_names::EXA_SEARCH,
             },
         ] {
             assert!(model_visible_tool(TurnMode::Plan, &tool, false));

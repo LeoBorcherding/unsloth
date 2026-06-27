@@ -507,7 +507,6 @@ fn is_investigation_tool(name: &str) -> bool {
         cersei_tools::tool_names::SKILL,
         cersei_tools::tool_names::WEB_FETCH,
         cersei_tools::tool_names::WEB_SEARCH,
-        cersei_tools::tool_names::EXA_SEARCH,
     ]
     .contains(&name)
 }
@@ -921,7 +920,7 @@ mod tests {
         assert!(!has_tool(&request, cersei_tools::tool_names::BASH));
         assert!(!has_tool(&request, cersei_tools::tool_names::EDIT_FILE));
         assert!(!has_tool(&request, cersei_tools::tool_names::UPDATE_STATUS));
-        assert!(system.contains("## Tool Docs"));
+        assert!(system.contains("## Tool Use"));
         assert!(system.contains("Use web lookup only"));
         assert!(system.contains("[CHAT]"));
     }

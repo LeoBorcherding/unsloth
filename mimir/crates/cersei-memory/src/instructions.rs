@@ -186,27 +186,23 @@ pub fn build_instruction_prompt(files: &[InstructionFileInfo]) -> String {
         return String::new();
     }
 
-    let mut prompt = String::from(
-        "## GUIDELINES\n\
-         You should follow the User's guidelines, marked by the XML tag `<guidelines>`, as closely as possible.\n\
-         <guidelines>\n",
-    );
+    let mut prompt = String::from("<guidelines>\n");
 
     if !global.is_empty() {
-        prompt.push_str("GLOBAL GUIDELINES FROM ~/.mimir/AGENTS.md (lower priority):\n");
+        prompt.push_str("<guideline_source name=\"global\" priority=\"lower\">\n");
         prompt.push_str(&global);
-        prompt.push_str("\n\n");
+        prompt.push_str("\n</guideline_source>\n\n");
     }
 
     if !local.is_empty() {
-        prompt.push_str("LOCAL PROJECT GUIDELINES (higher priority):\n");
+        prompt.push_str("<guideline_source name=\"local_project\" priority=\"higher\">\n");
         prompt.push_str(&local);
-        prompt.push_str("\n\n");
+        prompt.push_str("\n</guideline_source>\n\n");
     }
 
     if !global.is_empty() && !local.is_empty() {
         prompt.push_str(
-            "NOTE: If global and local guidelines conflict, the LOCAL project guidelines take precedence.\n",
+            "<priority>If global and local guidelines conflict, local_project takes precedence.</priority>\n",
         );
     }
 
@@ -360,14 +356,14 @@ mod tests {
 
         let prompt = build_instruction_prompt(&files);
 
-        assert!(prompt.starts_with("## GUIDELINES"));
+        assert!(prompt.starts_with("<guidelines>"));
         assert!(prompt.contains("<guidelines>"));
-        assert!(prompt.contains("GLOBAL GUIDELINES FROM ~/.mimir/AGENTS.md (lower priority):"));
-        assert!(prompt.contains("LOCAL PROJECT GUIDELINES (higher priority):"));
+        assert!(prompt.contains("<guideline_source name=\"global\" priority=\"lower\">"));
+        assert!(prompt.contains("<guideline_source name=\"local_project\" priority=\"higher\">"));
         assert!(prompt.contains("Rule 1"));
         assert!(prompt.contains("Rule 2"));
         assert!(prompt.contains(
-            "NOTE: If global and local guidelines conflict, the LOCAL project guidelines take precedence."
+            "<priority>If global and local guidelines conflict, local_project takes precedence.</priority>"
         ));
         assert!(prompt.ends_with("</guidelines>"));
     }
@@ -383,10 +379,10 @@ mod tests {
 
         let prompt = build_instruction_prompt(&files);
 
-        assert!(prompt.contains("GLOBAL GUIDELINES FROM ~/.mimir/AGENTS.md (lower priority):"));
+        assert!(prompt.contains("<guideline_source name=\"global\" priority=\"lower\">"));
         assert!(prompt.contains("Global rule"));
-        assert!(!prompt.contains("LOCAL PROJECT GUIDELINES"));
-        assert!(!prompt.contains("NOTE:"));
+        assert!(!prompt.contains("local_project"));
+        assert!(!prompt.contains("<priority>"));
     }
 
     #[test]
@@ -400,10 +396,10 @@ mod tests {
 
         let prompt = build_instruction_prompt(&files);
 
-        assert!(prompt.contains("LOCAL PROJECT GUIDELINES (higher priority):"));
+        assert!(prompt.contains("<guideline_source name=\"local_project\" priority=\"higher\">"));
         assert!(prompt.contains("Local rule"));
-        assert!(!prompt.contains("GLOBAL GUIDELINES"));
-        assert!(!prompt.contains("NOTE:"));
+        assert!(!prompt.contains("name=\"global\""));
+        assert!(!prompt.contains("<priority>"));
     }
 
     #[test]

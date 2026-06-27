@@ -23,7 +23,6 @@ pub mod bash;
 pub mod code_search;
 pub mod config_tool;
 pub mod cron;
-pub mod exa_search;
 pub mod file_context;
 pub mod file_history;
 pub mod file_read;
@@ -98,22 +97,6 @@ impl ToolContract {
         }
     }
 
-    /// Renders compact model-facing documentation for this tool.
-    #[must_use]
-    pub fn render_documentation(&self) -> String {
-        self.render_prompt_documentation()
-    }
-
-    fn render_prompt_documentation(&self) -> String {
-        let mut text = String::new();
-        let _ = writeln!(text, "### {}", self.name);
-        let _ = writeln!(text, "Signature: `{}`", self.signature());
-        text.push_str("Arguments:\n");
-        text.push_str(&self.arguments_documentation());
-        self.write_description_examples_and_recovery(&mut text);
-        text.trim().to_string()
-    }
-
     fn render_provider_description(&self) -> String {
         let mut text = String::new();
         self.write_description_examples_and_recovery(&mut text);
@@ -136,85 +119,6 @@ impl ToolContract {
         if !self.recovery.trim().is_empty() {
             let _ = write!(text, "\nRecovery: {}", self.recovery.trim());
         }
-    }
-
-    fn signature(&self) -> String {
-        let Some(properties) = self.schema.get("properties").and_then(Value::as_object) else {
-            return format!("{}()", self.name);
-        };
-        let required = required_schema_fields(&self.schema);
-        let args = properties
-            .iter()
-            .map(|(name, schema)| {
-                let optional_marker = if required.iter().any(|field| field == name) {
-                    ""
-                } else {
-                    "?"
-                };
-                format!("{name}{optional_marker}: {}", schema_type_name(schema))
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-        format!("{}({args})", self.name)
-    }
-
-    fn arguments_documentation(&self) -> String {
-        let Some(properties) = self.schema.get("properties").and_then(Value::as_object) else {
-            return "- none\n".to_string();
-        };
-        if properties.is_empty() {
-            return "- none\n".to_string();
-        }
-
-        let required = required_schema_fields(&self.schema);
-        let mut text = String::new();
-        for (name, schema) in properties {
-            let presence = if required.iter().any(|field| field == name) {
-                "required"
-            } else {
-                "optional"
-            };
-            let description = schema
-                .get("description")
-                .and_then(Value::as_str)
-                .unwrap_or("No description provided.");
-            let _ = writeln!(
-                text,
-                "- `{name}` ({}, {presence}): {description}",
-                schema_type_name(schema)
-            );
-        }
-        text
-    }
-}
-
-fn required_schema_fields(schema: &Value) -> Vec<&str> {
-    schema
-        .get("required")
-        .and_then(Value::as_array)
-        .map(|fields| fields.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_default()
-}
-
-fn schema_type_name(schema: &Value) -> String {
-    if let Some(values) = schema.get("enum").and_then(Value::as_array) {
-        let rendered = values
-            .iter()
-            .filter_map(Value::as_str)
-            .map(|value| format!("\"{value}\""))
-            .collect::<Vec<_>>();
-        if !rendered.is_empty() {
-            return rendered.join(" | ");
-        }
-    }
-    match schema.get("type") {
-        Some(Value::String(kind)) => kind.clone(),
-        Some(Value::Array(kinds)) => kinds
-            .iter()
-            .filter_map(Value::as_str)
-            .collect::<Vec<_>>()
-            .join(" | "),
-        _ => "value".to_string(),
     }
 }
 
@@ -984,8 +888,7 @@ pub mod tool_names {
     pub const BASH: &str = "bash";
     pub const POWERSHELL: &str = "powershell";
     pub const WEB_FETCH: &str = "fetch_url";
-    pub const WEB_SEARCH: &str = "search_web";
-    pub const EXA_SEARCH: &str = "search_exa";
+    pub const WEB_SEARCH: &str = "web_search";
     pub const UPDATE_STATUS: &str = "update_status";
     pub const SUBMIT_PLAN: &str = "submit_plan";
     pub const INTERMEDIATE_ANSWER: &str = "intermediate_answer";
@@ -1515,13 +1418,12 @@ pub fn shell() -> Vec<Box<dyn Tool>> {
     ]
 }
 
-/// Web tools: `fetch_url`, `search_web`, `search_exa`.
+/// Web tools: `fetch_url`, `web_search`.
 #[must_use]
 pub fn web() -> Vec<Box<dyn Tool>> {
     vec![
         Box::new(web_fetch::WebFetchTool),
         Box::new(web_search::WebSearchTool),
-        Box::new(exa_search::ExaSearchTool),
     ]
 }
 

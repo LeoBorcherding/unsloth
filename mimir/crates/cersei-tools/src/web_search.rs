@@ -1,16 +1,64 @@
-//! `search_web` tool: search the web via a configurable search API.
+//! `web_search` tool backed by Exa or a Brave-compatible search API.
 
 use super::*;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-/// Environment variable for search API key.
+/// Environment variable for the preferred Exa API key.
+const EXA_API_KEY_ENV: &str = "EXA_API_KEY";
+/// Environment variable for the fallback Brave-compatible API key.
 const SEARCH_API_KEY_ENV: &str = "CERSEI_SEARCH_API_KEY";
-/// Environment variable for search API endpoint.
+/// Environment variable for overriding the fallback search endpoint.
 const SEARCH_API_URL_ENV: &str = "CERSEI_SEARCH_API_URL";
-/// Default search endpoint (Brave Search API).
+/// Default fallback search endpoint.
 const DEFAULT_SEARCH_URL: &str = "https://api.search.brave.com/res/v1/web/search";
+/// Exa search endpoint.
+const EXA_API_SEARCH_URL: &str = "https://api.exa.ai/search";
+/// Default result count.
+const DEFAULT_NUM_RESULTS: usize = 5;
+/// Model-facing maximum result count.
+const MAX_NUM_RESULTS: usize = 10;
 
 pub struct WebSearchTool;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SearchMode {
+    #[default]
+    General,
+    Recent,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ToolInput {
+    query: String,
+    num_results: Option<usize>,
+    mode: Option<SearchMode>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SearchRequest {
+    query: String,
+    num_results: usize,
+    mode: SearchMode,
+}
+
+impl SearchRequest {
+    fn from_input(input: ToolInput) -> Result<Self, String> {
+        let query = input.query.trim().to_string();
+        if query.is_empty() {
+            return Err("query must not be empty".to_string());
+        }
+        Ok(Self {
+            query,
+            num_results: input
+                .num_results
+                .unwrap_or(DEFAULT_NUM_RESULTS)
+                .clamp(1, MAX_NUM_RESULTS),
+            mode: input.mode.unwrap_or_default(),
+        })
+    }
+}
 
 #[async_trait]
 impl Tool for WebSearchTool {
@@ -33,14 +81,15 @@ impl Tool for WebSearchTool {
     }
 
     fn description(&self) -> &str {
-        "Search the web and return relevant results. Requires CERSEI_SEARCH_API_KEY environment variable."
+        "Search the web through Exa when EXA_API_KEY is set, otherwise through the configured Brave-compatible search API."
     }
+
     fn permission_level(&self) -> PermissionLevel {
         PermissionLevel::ReadOnly
     }
 
     fn is_available(&self) -> bool {
-        search_api_key_from_env().is_some()
+        exa_api_key_from_env().is_some() || search_api_key_from_env().is_some()
     }
 
     fn category(&self) -> ToolCategory {
@@ -50,9 +99,24 @@ impl Tool for WebSearchTool {
     fn input_schema(&self) -> Value {
         serde_json::json!({
             "type": "object",
+            "additionalProperties": false,
             "properties": {
-                "query": { "type": "string", "description": "Search query" },
-                "num_results": { "type": "integer", "description": "Number of results (default 8, max 20)" }
+                "query": {
+                    "type": "string",
+                    "description": "Search query"
+                },
+                "num_results": {
+                    "type": "integer",
+                    "description": "Number of results to return (default 5, max 10)",
+                    "minimum": 1,
+                    "maximum": 10
+                },
+                "mode": {
+                    "type": "string",
+                    "description": "Search mode. Use recent for current news or fresh public updates.",
+                    "enum": ["general", "recent"],
+                    "default": "general"
+                }
             },
             "required": ["query"]
         })
@@ -61,96 +125,287 @@ impl Tool for WebSearchTool {
     fn contract(&self) -> ToolContract {
         crate::explicit_contract(
             self,
-            "Search the web through the configured search API.",
-            "Use search_web when current public information is needed and CERSEI_SEARCH_API_KEY is configured. Keep queries specific and set num_results only as high as needed.",
+            "Search the web.",
+            "Use web_search when current public information is needed. Keep queries specific, set mode=\"recent\" only for news or fresh updates, and keep num_results at the smallest useful count.",
             &[r#"{"query":"Rust async cancellation best practices","num_results":5}"#],
-            "If unavailable, the search API key is not configured; explain that limitation or use fetch_url when the user supplied a URL.",
+            "If unavailable, neither EXA_API_KEY nor CERSEI_SEARCH_API_KEY is configured; explain that limitation or use fetch_url when the user supplied a URL.",
         )
     }
 
     async fn execute(&self, input: Value, _ctx: &ToolContext) -> ToolResult {
-        #[derive(Deserialize)]
-        struct Input {
-            query: String,
-            num_results: Option<usize>,
+        let input: ToolInput = match serde_json::from_value(input) {
+            Ok(input) => input,
+            Err(error) => return ToolResult::error(format!("Invalid input: {error}")),
+        };
+        let request = match SearchRequest::from_input(input) {
+            Ok(request) => request,
+            Err(error) => return ToolResult::error(format!("Invalid input: {error}")),
+        };
+
+        if let Some(api_key) = exa_api_key_from_env() {
+            return execute_exa_provider(&request, &api_key).await;
+        }
+        if let Some(api_key) = search_api_key_from_env() {
+            return execute_brave_search(&request, &api_key).await;
         }
 
-        let input: Input = match serde_json::from_value(input) {
-            Ok(i) => i,
-            Err(e) => return ToolResult::error(format!("Invalid input: {}", e)),
-        };
+        ToolResult::error(format!(
+            "web_search requires either {EXA_API_KEY_ENV} or {SEARCH_API_KEY_ENV}."
+        ))
+    }
+}
 
-        let api_key = match search_api_key_from_env() {
-            Some(k) => k,
-            _ => {
-                return ToolResult::error(format!(
-                    "Web search requires {}. Set it to your Brave Search API key.",
-                    SEARCH_API_KEY_ENV
-                ));
-            }
-        };
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExaSearchRequest {
+    query: String,
+    r#type: &'static str,
+    num_results: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    category: Option<&'static str>,
+    contents: ExaContents,
+}
 
-        let search_url =
-            std::env::var(SEARCH_API_URL_ENV).unwrap_or_else(|_| DEFAULT_SEARCH_URL.to_string());
-        let num_results = input.num_results.unwrap_or(8).min(20);
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExaContents {
+    highlights: ExaHighlightsOptions,
+}
 
-        let client = match reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(15))
-            .build()
-        {
-            Ok(c) => c,
-            Err(e) => return ToolResult::error(format!("HTTP client error: {}", e)),
-        };
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExaHighlightsOptions {
+    max_characters: usize,
+}
 
-        let response = match client
-            .get(&search_url)
-            .header("X-Subscription-Token", &api_key)
-            .header("Accept", "application/json")
-            .query(&[
-                ("q", input.query.as_str()),
-                ("count", &num_results.to_string()),
-            ])
-            .send()
-            .await
-        {
-            Ok(r) => r,
-            Err(e) => return ToolResult::error(format!("Search request failed: {}", e)),
-        };
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExaSearchResponse {
+    results: Vec<ExaResult>,
+}
 
-        if !response.status().is_success() {
-            let status = response.status();
-            let body = response.text().await.unwrap_or_default();
-            return ToolResult::error(format!("Search API error ({}): {}", status, body));
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExaResult {
+    title: Option<String>,
+    url: String,
+    published_date: Option<String>,
+    author: Option<String>,
+    text: Option<String>,
+    highlights: Option<Vec<String>>,
+    summary: Option<String>,
+}
+
+fn exa_request_body(request: &SearchRequest) -> ExaSearchRequest {
+    ExaSearchRequest {
+        query: request.query.clone(),
+        r#type: "auto",
+        num_results: request.num_results,
+        category: matches!(request.mode, SearchMode::Recent).then_some("news"),
+        contents: ExaContents {
+            highlights: ExaHighlightsOptions {
+                max_characters: 500,
+            },
+        },
+    }
+}
+
+async fn execute_exa_provider(request: &SearchRequest, api_key: &str) -> ToolResult {
+    let request_body = exa_request_body(request);
+    let client = match reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+    {
+        Ok(client) => client,
+        Err(error) => return ToolResult::error(format!("HTTP client error: {error}")),
+    };
+
+    let response = match client
+        .post(EXA_API_SEARCH_URL)
+        .header("x-api-key", api_key)
+        .header("x-exa-integration", "cersei")
+        .header("Content-Type", "application/json")
+        .json(&request_body)
+        .send()
+        .await
+    {
+        Ok(response) => response,
+        Err(error) => return ToolResult::error(format!("Exa search request failed: {error}")),
+    };
+
+    if !response.status().is_success() {
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        return ToolResult::error(format!("Exa API error ({status}): {body}"));
+    }
+
+    let exa_response: ExaSearchResponse = match response.json().await {
+        Ok(response) => response,
+        Err(error) => return ToolResult::error(format!("Failed to parse Exa response: {error}")),
+    };
+
+    finish_results(
+        &request.query,
+        format_exa_results(&exa_response.results, request.num_results),
+        None,
+    )
+}
+
+async fn execute_brave_search(request: &SearchRequest, api_key: &str) -> ToolResult {
+    let search_url =
+        std::env::var(SEARCH_API_URL_ENV).unwrap_or_else(|_| DEFAULT_SEARCH_URL.to_string());
+    let supports_recent = brave_supports_recent(&search_url);
+    let client = match reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+    {
+        Ok(client) => client,
+        Err(error) => return ToolResult::error(format!("HTTP client error: {error}")),
+    };
+
+    let params = brave_query_params(request, supports_recent);
+    let response = match client
+        .get(&search_url)
+        .header("X-Subscription-Token", api_key)
+        .header("Accept", "application/json")
+        .query(&params)
+        .send()
+        .await
+    {
+        Ok(response) => response,
+        Err(error) => return ToolResult::error(format!("Search request failed: {error}")),
+    };
+
+    if !response.status().is_success() {
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        return ToolResult::error(format!("Search API error ({status}): {body}"));
+    }
+
+    let json: Value = match response.json().await {
+        Ok(json) => json,
+        Err(error) => return ToolResult::error(format!("Failed to parse response: {error}")),
+    };
+    finish_results(
+        &request.query,
+        format_brave_results(&json, request.num_results),
+        recent_degrade_note(request.mode, supports_recent),
+    )
+}
+
+fn brave_supports_recent(search_url: &str) -> bool {
+    search_url == DEFAULT_SEARCH_URL || search_url.contains("api.search.brave.com")
+}
+
+fn brave_query_params(request: &SearchRequest, supports_recent: bool) -> Vec<(String, String)> {
+    let mut params = vec![
+        ("q".to_string(), request.query.clone()),
+        ("count".to_string(), request.num_results.to_string()),
+    ];
+    if matches!(request.mode, SearchMode::Recent) && supports_recent {
+        params.push(("freshness".to_string(), "pd".to_string()));
+    }
+    params
+}
+
+fn recent_degrade_note(mode: SearchMode, supports_recent: bool) -> Option<&'static str> {
+    (matches!(mode, SearchMode::Recent) && !supports_recent).then_some(
+        "Recent mode requested, but the configured search endpoint does not advertise freshness support; returned general web results.",
+    )
+}
+
+fn finish_results(query: &str, output: String, note: Option<&str>) -> ToolResult {
+    if output.is_empty() {
+        let mut text = String::new();
+        if let Some(note) = note {
+            text.push_str(note);
+            text.push_str("\n\n");
         }
+        text.push_str(&format!("No results found for: {query}"));
+        return ToolResult::success(text);
+    }
 
-        let json: Value = match response.json().await {
-            Ok(j) => j,
-            Err(e) => return ToolResult::error(format!("Failed to parse response: {}", e)),
-        };
+    if let Some(note) = note {
+        ToolResult::success(format!("{note}\n\n{output}"))
+    } else {
+        ToolResult::success(output)
+    }
+}
 
-        // Format results
-        let mut output = String::new();
-        if let Some(results) = json["web"]["results"].as_array() {
-            for (i, result) in results.iter().enumerate().take(num_results) {
-                let title = result["title"].as_str().unwrap_or("(no title)");
-                let url = result["url"].as_str().unwrap_or("");
-                let desc = result["description"].as_str().unwrap_or("");
-                output.push_str(&format!(
-                    "{}. **{}**\n   {}\n   {}\n\n",
-                    i + 1,
-                    title,
-                    url,
-                    desc
-                ));
-            }
-        }
-
-        if output.is_empty() {
-            ToolResult::success(format!("No results found for: {}", input.query))
-        } else {
-            ToolResult::success(output)
+fn format_brave_results(json: &Value, limit: usize) -> String {
+    let mut output = String::new();
+    if let Some(results) = json["web"]["results"].as_array() {
+        for (index, result) in results.iter().enumerate().take(limit) {
+            let title = result["title"].as_str().unwrap_or("(no title)");
+            let url = result["url"].as_str().unwrap_or("");
+            let description = result["description"].as_str().unwrap_or("");
+            output.push_str(&format!(
+                "{}. **{}**\n   {}\n   {}\n\n",
+                index + 1,
+                title,
+                url,
+                description
+            ));
         }
     }
+    output
+}
+
+fn format_exa_results(results: &[ExaResult], limit: usize) -> String {
+    let mut output = String::new();
+    for (index, result) in results.iter().enumerate().take(limit) {
+        let title = result.title.as_deref().unwrap_or("(no title)");
+        output.push_str(&format!("{}. **{}**\n", index + 1, title));
+        output.push_str(&format!("   {}\n", result.url));
+
+        if let Some(author) = &result.author
+            && !author.is_empty()
+        {
+            output.push_str(&format!("   Author: {author}\n"));
+        }
+        if let Some(date) = &result.published_date
+            && !date.is_empty()
+        {
+            output.push_str(&format!("   Published: {date}\n"));
+        }
+
+        let snippet = exa_snippet(result);
+        if !snippet.is_empty() {
+            output.push_str(&format!("   {snippet}\n"));
+        }
+        output.push('\n');
+    }
+    output
+}
+
+fn exa_snippet(result: &ExaResult) -> String {
+    if let Some(summary) = &result.summary
+        && !summary.is_empty()
+    {
+        return summary.clone();
+    }
+    if let Some(highlights) = &result.highlights {
+        let joined = highlights.join(" ... ");
+        if !joined.is_empty() {
+            return joined;
+        }
+    }
+    if let Some(text) = &result.text
+        && !text.is_empty()
+    {
+        const MAX_SNIPPET: usize = 500;
+        if text.len() > MAX_SNIPPET {
+            return format!("{}...", &text[..MAX_SNIPPET]);
+        }
+        return text.clone();
+    }
+    String::new()
+}
+
+fn exa_api_key_from_env() -> Option<String> {
+    std::env::var(EXA_API_KEY_ENV)
+        .ok()
+        .filter(|key| !key.is_empty())
 }
 
 fn search_api_key_from_env() -> Option<String> {
@@ -162,36 +417,143 @@ fn search_api_key_from_env() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsString;
     use std::sync::Mutex;
 
     static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
-    fn test_schema() {
+    fn schema_is_minimal() {
         let tool = WebSearchTool;
-        assert!(tool.input_schema()["properties"]["query"].is_object());
+        let schema = tool.input_schema();
+        assert!(schema["properties"]["query"].is_object());
+        assert_eq!(schema["additionalProperties"].as_bool(), Some(false));
         assert_eq!(tool.category(), ToolCategory::Web);
+        assert_eq!(tool.permission_level(), PermissionLevel::ReadOnly);
+        assert_eq!(tool.name(), "web_search");
+
+        let properties = schema["properties"]
+            .as_object()
+            .expect("schema properties should be an object");
+        let mut property_names = properties.keys().map(String::as_str).collect::<Vec<_>>();
+        property_names.sort_unstable();
+        assert_eq!(property_names, vec!["mode", "num_results", "query"]);
+        assert_eq!(
+            schema["properties"]["num_results"]["maximum"].as_u64(),
+            Some(10)
+        );
     }
 
     #[test]
-    fn availability_tracks_search_api_key() {
+    fn request_defaults_and_clamps_count() {
+        let request = SearchRequest::from_input(ToolInput {
+            query: "  rust news  ".to_string(),
+            num_results: Some(99),
+            mode: None,
+        })
+        .expect("request should parse");
+
+        assert_eq!(request.query, "rust news");
+        assert_eq!(request.num_results, MAX_NUM_RESULTS);
+        assert_eq!(request.mode, SearchMode::General);
+
+        let request = SearchRequest::from_input(ToolInput {
+            query: "rust".to_string(),
+            num_results: Some(0),
+            mode: Some(SearchMode::Recent),
+        })
+        .expect("request should parse");
+        assert_eq!(request.num_results, 1);
+        assert_eq!(request.mode, SearchMode::Recent);
+    }
+
+    #[test]
+    fn exa_adapter_maps_recent_to_news_mode() {
+        let request = SearchRequest {
+            query: "ai regulation".to_string(),
+            num_results: 4,
+            mode: SearchMode::Recent,
+        };
+        let body = serde_json::to_value(exa_request_body(&request)).expect("body serializes");
+
+        assert_eq!(body["query"].as_str(), Some("ai regulation"));
+        assert_eq!(body["numResults"].as_u64(), Some(4));
+        assert_eq!(body["type"].as_str(), Some("auto"));
+        assert_eq!(body["category"].as_str(), Some("news"));
+        assert!(body["contents"]["highlights"].is_object());
+    }
+
+    #[test]
+    fn exa_adapter_omits_category_for_general_mode() {
+        let request = SearchRequest {
+            query: "rust async".to_string(),
+            num_results: 5,
+            mode: SearchMode::General,
+        };
+        let body = serde_json::to_value(exa_request_body(&request)).expect("body serializes");
+
+        assert!(body.get("category").is_none());
+    }
+
+    #[test]
+    fn brave_adapter_maps_recent_when_supported() {
+        let request = SearchRequest {
+            query: "rust async".to_string(),
+            num_results: 3,
+            mode: SearchMode::Recent,
+        };
+        let params = brave_query_params(&request, true);
+
+        assert!(params.contains(&("q".to_string(), "rust async".to_string())));
+        assert!(params.contains(&("count".to_string(), "3".to_string())));
+        assert!(params.contains(&("freshness".to_string(), "pd".to_string())));
+        assert!(recent_degrade_note(request.mode, true).is_none());
+    }
+
+    #[test]
+    fn brave_adapter_degrades_recent_for_unknown_endpoint() {
+        let request = SearchRequest {
+            query: "rust async".to_string(),
+            num_results: 3,
+            mode: SearchMode::Recent,
+        };
+        let params = brave_query_params(&request, false);
+        let note = recent_degrade_note(request.mode, false).expect("recent should degrade");
+
+        assert!(!params.iter().any(|(name, _)| name == "freshness"));
+        assert!(note.contains("returned general web results"));
+    }
+
+    #[test]
+    fn availability_tracks_either_api_key() {
         let _guard = ENV_LOCK.lock().expect("env lock should not be poisoned");
-        let previous = std::env::var_os(SEARCH_API_KEY_ENV);
+        let previous_exa = std::env::var_os(EXA_API_KEY_ENV);
+        let previous_search = std::env::var_os(SEARCH_API_KEY_ENV);
         let tool = WebSearchTool;
 
         // SAFETY: This test serializes environment mutation and restores the
-        // original value before releasing the lock.
+        // original values before releasing the lock.
         unsafe {
+            std::env::remove_var(EXA_API_KEY_ENV);
             std::env::remove_var(SEARCH_API_KEY_ENV);
             assert!(!tool.is_available());
 
-            std::env::set_var(SEARCH_API_KEY_ENV, "key");
+            std::env::set_var(EXA_API_KEY_ENV, "exa-key");
             assert!(tool.is_available());
 
-            match previous {
-                Some(value) => std::env::set_var(SEARCH_API_KEY_ENV, value),
-                None => std::env::remove_var(SEARCH_API_KEY_ENV),
-            }
+            std::env::remove_var(EXA_API_KEY_ENV);
+            std::env::set_var(SEARCH_API_KEY_ENV, "search-key");
+            assert!(tool.is_available());
+
+            restore_env(EXA_API_KEY_ENV, previous_exa);
+            restore_env(SEARCH_API_KEY_ENV, previous_search);
+        }
+    }
+
+    unsafe fn restore_env(name: &str, value: Option<OsString>) {
+        match value {
+            Some(value) => unsafe { std::env::set_var(name, value) },
+            None => unsafe { std::env::remove_var(name) },
         }
     }
 }

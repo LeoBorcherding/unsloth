@@ -462,7 +462,6 @@ fn mimir_tool_catalog_names_match_product_contract() {
         cersei_tools::tool_names::POWERSHELL,
         cersei_tools::tool_names::WEB_FETCH,
         cersei_tools::tool_names::WEB_SEARCH,
-        cersei_tools::tool_names::EXA_SEARCH,
         cersei_tools::tool_names::UPDATE_STATUS,
         cersei_tools::tool_names::SUBMIT_PLAN,
         cersei_tools::tool_names::INTERMEDIATE_ANSWER,
@@ -522,8 +521,8 @@ fn guideline_context_uses_mimir_context() {
 
     let prompt = cersei_memory::MemoryStack::new(&session.cwd).build_context();
 
-    assert!(prompt.contains("## GUIDELINES"));
-    assert!(prompt.contains("LOCAL PROJECT GUIDELINES (higher priority):"));
+    assert!(prompt.contains("<guidelines>"));
+    assert!(prompt.contains("<guideline_source name=\"local_project\" priority=\"higher\">"));
     assert!(prompt.contains("Use focused tests."));
     assert!(!prompt.contains("GUIDES.md"));
     assert!(!prompt.contains(".other"));

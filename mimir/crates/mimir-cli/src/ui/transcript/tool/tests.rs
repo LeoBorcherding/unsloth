@@ -1765,9 +1765,10 @@ fn web_tools_get_specific_titles() {
         json!({ "url": "https://example.com" }),
         Some("Example"),
     );
+    let web_search = cersei_tools::web_search::WebSearchTool;
     let search = tool_with_input_presentation(
-        "search_web",
-        labeled_presentation(ToolDisplayKind::Web, "Searched web for", None),
+        web_search.name(),
+        web_search.presentation(),
         json!({ "query": "rust tui" }),
         Some(search_output),
     );
@@ -1849,9 +1850,10 @@ fn read_skill_uses_semantic_label_and_compact_preview() {
 
 #[test]
 fn web_search_no_results_preview_keeps_semantic_lead() {
+    let web_search = cersei_tools::web_search::WebSearchTool;
     let search = tool_with_input_presentation(
-        "search_web",
-        labeled_presentation(ToolDisplayKind::Web, "Searched web for", None),
+        web_search.name(),
+        web_search.presentation(),
         json!({ "query": "unlikely query" }),
         Some("No results found"),
     );

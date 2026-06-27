@@ -12,6 +12,10 @@ use crate::{
     turn_mode::{BuildSubmode, ModeSelection, TurnMode, prompts as turn_mode_prompts},
 };
 
+/// Keeps the available-skill list scannable while still preserving intent.
+const SKILL_DESCRIPTION_PROMPT_LINE_CHARS: usize = 180;
+const SKILL_DESCRIPTION_PROMPT_LINES: usize = 2;
+
 /// Pre-computed git repository information for the contract.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitSnapshot {
@@ -280,7 +284,7 @@ fn render_system_prompt(
         &mode_contract(opts, &selection),
     );
     if !tools.is_empty() {
-        push_markdown_section(&mut stable_blocks, "Tool Docs", &tool_contract_block(tools));
+        push_markdown_section(&mut stable_blocks, "Tool Use", &tool_use_block(tools));
     }
     if tools
         .iter()
@@ -398,12 +402,6 @@ fn environment_block(opts: &AgentContractOptions, selection: &ModeSelection) -> 
         "- Selected request mode: {}",
         selection.selected().as_str()
     );
-    let _ = writeln!(text, "- Mode family: {}", selection.family().as_str());
-    let _ = writeln!(
-        text,
-        "- Switch targets for selected family: {}",
-        selection.allowed_mode_labels().join(", ")
-    );
     if opts.has_auto_compact {
         text.push_str("- Context compaction may summarize old tool output; preserve important facts in concise text.\n");
     }
@@ -421,9 +419,9 @@ fn mode_contract(opts: &AgentContractOptions, selection: &ModeSelection) -> Stri
     }
 }
 
-fn tool_contract_block(tools: &[ToolContract]) -> String {
+fn tool_use_block(tools: &[ToolContract]) -> String {
     let mut text = String::from(
-        "- Use the available tools according to their schemas and contracts.\n\
+        "- Provider tool schemas and descriptions are authoritative for available tools and arguments.\n\
          - Use specialized tools instead of general ones whenever possible.\n\
          - Use the narrowest tool that matches the operation.\n\
          - Do not create new files outside the project directory unless the user request explicitly requires it.",
@@ -442,42 +440,107 @@ fn tool_contract_block(tools: &[ToolContract]) -> String {
     }
     if tools
         .iter()
+        .any(|tool| tool.name == cersei_tools::tool_names::READ_FILE)
+        && tools
+            .iter()
+            .any(|tool| tool.name == cersei_tools::tool_names::EDIT_FILE)
+    {
+        text.push_str(
+            "\n- Anchored read_file output is the control plane for edit_file. Copy current full-line anchors exactly, including the anchor word and line text.\n\
+             - Replacement text is raw final file content; do not include anchor prefixes in replacement text.\n\
+             - Reread with include_anchors=true only when anchors are stale, missing, or not visible for the affected range.\n\n\
+             Anchored read example:\n\
+             ```json\n\
+             {\"paths\":[\"src/lib.rs\"],\"include_anchors\":true}\n\
+             ```\n\
+             The output includes anchored lines such as `Beacon§let old = true;`.\n\n\
+             edit_file replace example:\n\
+             ```json\n\
+             {\"files\":[{\"path\":\"src/lib.rs\",\"edits\":[{\"edit_type\":\"replace\",\"anchor\":\"Beacon§let old = true;\",\"end_anchor\":\"Beacon§let old = true;\",\"text\":\"let old = false;\"}]}]}\n\
+             ```",
+        );
+    }
+    if tools
+        .iter()
         .any(|tool| tool.name == cersei_tools::tool_names::BASH)
     {
         text.push_str(
             "\n- bash follows the active mode contract; use dedicated tools for file viewing, writes, and code discovery.\n- Do not combine special tool work or MCP operations inside terminal commands.",
         );
     }
-    text.push_str("\n\nAvailable tool contracts:");
-    for tool in tools {
-        text.push_str("\n\n");
-        text.push_str(&tool.render_documentation());
-    }
     text
 }
 
 fn skills_block(opts: &AgentContractOptions) -> String {
     let mut text = String::from(
-        "- If a skill is already provided in <skill> context, follow it directly; do not call read_skill for that selected skill.\n\
-         - For other relevant or requested skills, call read_skill and read its instructions before applying it.\n\
-         - Do not treat skills as executable templates; they are documentation to follow.",
+        "- Use only listed skills. Never invent skill names.\n\
+         - If a skill is already provided in <skill> context, follow it directly; do not call read_skill for that selected skill.\n\
+         - For other relevant or requested listed skills, call read_skill and read its instructions before applying it.\n\
+         - Do not treat skills as executable templates; they are documentation to follow.\n\
+         - Avoid deep reference-chasing; read directly required skill references and stop when the task is unblocked.",
     );
     if !opts.available_skills.is_empty() {
         text.push_str("\n\nAvailable skills:");
         for skill in &opts.available_skills {
-            let _ = write!(text, "\n- {}: {}", skill.name, skill.description);
-            if let Some(path) = &skill.path {
-                let _ = write!(text, " ({path})");
+            let description = skill_prompt_description_lines(&skill.description);
+            let _ = write!(text, "\n- {}: {}", skill.name, description[0]);
+            for line in description.iter().skip(1) {
+                let _ = write!(text, "\n  {line}");
             }
         }
     }
     text
 }
 
+fn skill_prompt_description_lines(description: &str) -> Vec<String> {
+    let collapsed = description.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return vec!["No description provided.".to_string()];
+    }
+
+    let mut remaining = collapsed.as_str();
+    let mut lines = Vec::new();
+    for index in 0..SKILL_DESCRIPTION_PROMPT_LINES {
+        if remaining.is_empty() {
+            break;
+        }
+
+        if remaining.chars().count() <= SKILL_DESCRIPTION_PROMPT_LINE_CHARS {
+            lines.push(remaining.to_string());
+            return lines;
+        }
+
+        let limit = byte_index_at_char(remaining, SKILL_DESCRIPTION_PROMPT_LINE_CHARS);
+        let split = remaining[..limit]
+            .rfind(' ')
+            .filter(|split| *split > 0)
+            .unwrap_or(limit);
+        let mut line = remaining[..split].trim_end().to_string();
+        remaining = remaining[split..].trim_start();
+        if index + 1 == SKILL_DESCRIPTION_PROMPT_LINES && !remaining.is_empty() {
+            line.push_str("...");
+            lines.push(line);
+            return lines;
+        }
+        lines.push(line);
+    }
+
+    if lines.is_empty() {
+        lines.push("No description provided.".to_string());
+    }
+    lines
+}
+
+fn byte_index_at_char(text: &str, char_limit: usize) -> usize {
+    text.char_indices()
+        .nth(char_limit)
+        .map_or(text.len(), |(index, _)| index)
+}
+
 fn static_guidelines_block(opts: &AgentContractOptions) -> String {
     let mut text = String::new();
     for block in &opts.subordinate_guidelines {
-        push_markdown_block(&mut text, &block.name, &block.content);
+        push_source_block(&mut text, &block.name, &block.content);
     }
     text
 }
@@ -559,25 +622,25 @@ fn dynamic_context_block(opts: &AgentContractOptions) -> String {
         .as_deref()
         .filter(|memory| !memory.trim().is_empty())
     {
-        push_markdown_block(&mut text, "memory", memory);
+        push_source_block(&mut text, "memory", memory);
     }
     for block in &opts.mcp_instructions {
-        push_markdown_block(&mut text, &format!("mcp: {}", block.name), &block.content);
+        push_source_block(&mut text, &format!("mcp: {}", block.name), &block.content);
     }
     for block in &opts.dynamic_context {
-        push_markdown_block(&mut text, &block.name, &block.content);
+        push_source_block(&mut text, &block.name, &block.content);
     }
     text
 }
 
-fn push_markdown_block(target: &mut String, name: &str, content: &str) {
+fn push_source_block(target: &mut String, name: &str, content: &str) {
     if content.trim().is_empty() {
         return;
     }
     if !target.is_empty() {
         target.push_str("\n\n");
     }
-    let _ = write!(target, "## {name}\n{}", content.trim());
+    let _ = write!(target, "[source: {name}]\n{}", content.trim());
 }
 
 fn nudges_block(opts: &AgentContractOptions) -> String {
@@ -643,9 +706,16 @@ mod tests {
                 .system_prompt
                 .contains("Selected request mode: code")
         );
-        assert!(contract.system_prompt.contains("Mode family: code"));
-        assert!(contract.system_prompt.contains("### read_file"));
-        assert!(contract.system_prompt.contains("Signature: `read_file("));
+        assert!(!contract.system_prompt.contains("Mode family:"));
+        assert!(
+            !contract
+                .system_prompt
+                .contains("Switch targets for selected family:")
+        );
+        assert!(contract.system_prompt.contains("## Tool Use"));
+        assert!(contract.system_prompt.contains("Provider tool schemas"));
+        assert!(!contract.system_prompt.contains("### read_file"));
+        assert!(!contract.system_prompt.contains("Signature: `read_file("));
         assert!(!contract.system_prompt.contains("Visible tools:"));
         assert!(!contract.system_prompt.contains("CORE_CAPABILITIES"));
         assert_eq!(contract.tools[0].name, "read_file");
@@ -654,6 +724,32 @@ mod tests {
             !contract.tools[0]
                 .description
                 .contains("Signature: `read_file(")
+        );
+    }
+
+    #[test]
+    fn read_edit_contract_keeps_anchor_examples_compact() {
+        let opts = AgentContractOptions {
+            mode_selection: ModeSelection::single(TurnMode::Build(BuildSubmode::Code)),
+            ..Default::default()
+        };
+
+        let contract = render_agent_contract(
+            &opts,
+            vec![
+                tool(cersei_tools::tool_names::READ_FILE),
+                tool(cersei_tools::tool_names::EDIT_FILE),
+            ],
+        );
+
+        assert!(contract.system_prompt.contains("Anchored read example"));
+        assert!(contract.system_prompt.contains("include_anchors"));
+        assert!(contract.system_prompt.contains("edit_file replace example"));
+        assert!(contract.system_prompt.contains("Beacon§let old = true;"));
+        assert!(
+            contract
+                .system_prompt
+                .contains("do not include anchor prefixes in replacement text")
         );
     }
 
@@ -667,7 +763,7 @@ mod tests {
         let contract = render_agent_contract(&opts, Vec::new());
 
         assert!(contract.system_prompt.contains("[CHAT]"));
-        assert!(!contract.system_prompt.contains("## Tool Docs"));
+        assert!(!contract.system_prompt.contains("## Tool Use"));
         assert!(!contract.system_prompt.contains("## Skills"));
         assert!(
             !contract
@@ -714,16 +810,36 @@ mod tests {
         assert_eq!(contract.tool_contracts[1].name, "z_tool");
         assert_eq!(contract.tools[0].name, "a_tool");
         assert_eq!(contract.tools[1].name, "z_tool");
+        assert!(!contract.system_prompt.contains("### a_tool"));
+        assert!(!contract.system_prompt.contains("### z_tool"));
+    }
+
+    #[test]
+    fn skills_list_omits_paths_and_rejects_invented_names() {
+        let opts = AgentContractOptions {
+            mode_selection: ModeSelection::single(TurnMode::Build(BuildSubmode::Code)),
+            available_skills: vec![SkillSummary {
+                name: "find-docs".to_string(),
+                description: "Find current documentation for APIs, SDKs, frameworks, CLIs, and cloud services. Use it when the answer depends on current library behavior, setup instructions, configuration, migrations, or debugging details. Prefer official docs and include examples that match the requested version when possible.".to_string(),
+                path: Some("/abs/path/to/SKILL.md".to_string()),
+            }],
+            ..Default::default()
+        };
+
+        let contract = render_agent_contract(&opts, vec![tool(cersei_tools::tool_names::SKILL)]);
+
+        assert!(contract.system_prompt.contains("Never invent skill names"));
         assert!(
             contract
                 .system_prompt
-                .find("### a_tool")
-                .expect("a_tool docs should render")
-                < contract
-                    .system_prompt
-                    .find("### z_tool")
-                    .expect("z_tool docs should render")
+                .contains("- find-docs: Find current documentation for APIs")
         );
+        assert!(
+            contract
+                .system_prompt
+                .contains("\n  migrations, or debugging details. Prefer official docs")
+        );
+        assert!(!contract.system_prompt.contains("/abs/path/to/SKILL.md"));
     }
 
     #[test]

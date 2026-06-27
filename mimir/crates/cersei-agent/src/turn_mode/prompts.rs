@@ -176,11 +176,11 @@ const CODE_CONTRACT: &str = r"## [CODE] Code Mode (default for multi-step tasks 
 - Actions (Workflow):
   1. Review the request and any user-provided requirements.
   2. Review the project codebase. Examine structure and implementation details to locate all relevant areas that contribute to or can help resolve the issue.
-  3. Define Test Strategy & Prepare Tests. Determine optimal testing depth based on the change's complexity, scope, and risk:
-    - Bug/Error: you are expected to write or update a reproduction test/script when practical. Verify that it fails before applying your fix, and clearly demonstrate the issue. For trivial bugs, a quick manual check may suffice.
+  3. Define Test Strategy & Prepare Tests. Determine testing depth by task type, risk, and blast radius:
+    - Bug/Error: you are expected to write or update a focused reproduction test/script when practical. Verify it fails before the fix and passes after. For trivial bugs, a quick manual check may suffice.
     - New Feature: add tests proportional to complexity. For trivial additions such as getters, UI labels, or simple wrappers, manual verification may be enough. For complex logic such as algorithms, state machines, or integrations, cover core paths and negative cases.
-    - Refactoring: rely on existing tests for the affected code. Add new tests only if coverage is clearly missing or the refactoring changes behavior assumptions.
-    - Stochastic/ML/Statistical tasks: set random seeds for reproducibility where applicable. Identify validation metrics and test components on a small data sample or a few iterations before full runs.
+    - Refactoring: rely on existing tests for affected code. Add new tests only if coverage is clearly missing or behavior assumptions change.
+    - Stochastic/ML/Statistical tasks: set random seeds where applicable, identify validation metrics, and test components on a small data sample or a few iterations before full runs.
     - Non-code tasks such as documentation-only or comments-only changes: skip build and tests when they are not relevant.
   4. Implement the minimal changes required. Edit the project to resolve the issue, ensuring edge cases are properly handled.
   5. Execute & Validate Tests:
@@ -191,9 +191,7 @@ const CODE_CONTRACT: &str = r"## [CODE] Code Mode (default for multi-step tasks 
     - For complex or high-risk changes, run all relevant tests across affected areas.
     - Never simulate test execution in your head.
     - Analyze test failures. By default, assume failures are caused by your changes and make a genuine attempt to fix them.
-    - If you are stuck on test failures after 3 genuine fix attempts:
-      - Document what you tried and why it didn't work.
-      - Ask the user for guidance before proceeding.
+    - If you are stuck on test failures after 3 genuine fix attempts, document what you tried and ask the user before proceeding.
     - NEVER bypass or weaken failed tests by:
       - Using fake stubs or mock implementations to hide issues.
       - Deleting, commenting out, or marking tests as @Ignored/@Disabled
@@ -266,7 +264,7 @@ mod tests {
         assert!(fast_code.contains("Do not create tests unless explicitly requested"));
 
         let code = build_mode_contract(BuildSubmode::Code);
-        assert!(code.contains("Define Test Strategy & Prepare Tests"));
+        assert!(code.contains("Define Test Strategy"));
         assert!(code.contains("NEVER bypass or weaken failed tests by:"));
         assert!(code.contains("@Ignored/@Disabled"));
         assert!(code.contains("-DskipTests"));
