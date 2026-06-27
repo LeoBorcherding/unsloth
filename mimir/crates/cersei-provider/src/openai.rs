@@ -1,6 +1,6 @@
 //! OpenAI Chat Completions adapter for OpenAI-format providers.
 
-use crate::registry::HeaderSpec;
+use crate::registry::{HeaderSpec, ThinkingLevelMap};
 use crate::*;
 use cersei_types::*;
 use serde::Deserialize;
@@ -31,6 +31,7 @@ pub struct OpenAiChatCompletions {
     headers: Vec<HeaderSpec>,
     cache_hints: ProviderCacheHintPolicy,
     reasoning_content_replay: bool,
+    thinking_level_map: Option<ThinkingLevelMap>,
     client: reqwest::Client,
 }
 
@@ -47,6 +48,7 @@ impl OpenAiChatCompletions {
             default_model: "gpt-4o".to_string(),
             headers: Vec::new(),
             cache_hints: ProviderCacheHintPolicy::disabled(),
+            thinking_level_map: None,
             client: reqwest::Client::new(),
         }
     }
@@ -174,7 +176,12 @@ impl Provider for OpenAiChatCompletions {
         };
 
         apply_cache_hint_policy(&mut request.options.cache_hints, self.cache_hints);
-        let body = request::build_body(&request, &model, self.reasoning_content_replay);
+        let body = request::build_body(
+            &request,
+            &model,
+            self.reasoning_content_replay,
+            self.thinking_level_map.as_ref(),
+        );
 
         let url = format!("{}/chat/completions", self.base_url);
         let (tx, rx) = mpsc::channel(256);
@@ -212,6 +219,7 @@ pub struct OpenAiChatCompletionsBuilder {
     headers: Vec<HeaderSpec>,
     cache_hints: ProviderCacheHintPolicy,
     reasoning_content_replay: Option<bool>,
+    thinking_level_map: Option<ThinkingLevelMap>,
 }
 
 impl OpenAiChatCompletionsBuilder {
@@ -259,6 +267,12 @@ impl OpenAiChatCompletionsBuilder {
         self
     }
 
+    /// Sets the provider-specific thinking effort map.
+    pub fn thinking_level_map(mut self, map: Option<ThinkingLevelMap>) -> Self {
+        self.thinking_level_map = map;
+        self
+    }
+
     pub fn build(self) -> Result<OpenAiChatCompletions> {
         let auth = if let Some(auth) = self.auth {
             auth
@@ -280,6 +294,7 @@ impl OpenAiChatCompletionsBuilder {
             headers: self.headers,
             cache_hints: self.cache_hints,
             reasoning_content_replay,
+            thinking_level_map: self.thinking_level_map,
             client: reqwest::Client::new(),
         })
     }

@@ -105,10 +105,10 @@ fn picker_groups_skills_before_files_in_all_mode() {
     picker.open_or_update_with_skills(
         ReferenceToken::new(0, 1, String::new()),
         vec![SkillMeta {
-            name: "debug".to_string(),
-            description: "Debug things".to_string(),
+            name: "deploy".to_string(),
+            description: "Deploy application".to_string(),
             path: None,
-            bundled: true,
+            bundled: false,
         }],
     );
     picker.update_snapshot(FileReferenceSnapshot {

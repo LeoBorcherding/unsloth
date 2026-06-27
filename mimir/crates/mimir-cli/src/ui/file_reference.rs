@@ -497,14 +497,14 @@ mod tests {
     #[test]
     fn mention_rows_place_kind_label_at_right_edge() {
         let skill = MentionMatch {
-            display_name: "commit".to_string(),
-            description: Some("Create a git commit".to_string()),
+            display_name: "deploy".to_string(),
+            description: Some("Deploy application".to_string()),
             kind: MentionKind::Skill,
             selection: MentionSelection::Skill(SkillMeta {
-                name: "commit".to_string(),
-                description: "Create a git commit".to_string(),
+                name: "deploy".to_string(),
+                description: "Deploy application".to_string(),
                 path: None,
-                bundled: true,
+                bundled: false,
             }),
         };
         let skill_line = mention_line(&skill, false, 48, MentionSearchMode::All);
@@ -514,7 +514,7 @@ mod tests {
             .map(|span| span.content.as_ref())
             .collect::<String>();
 
-        assert!(skill_text.starts_with("  commit - Create a git commit"));
+        assert!(skill_text.starts_with("  deploy - Deploy application"));
         assert!(skill_text.ends_with("Skill"));
         assert!(!skill_text.starts_with("  Skill"));
         assert!(skill_line.spans.iter().any(|span| {
@@ -536,7 +536,7 @@ mod tests {
 
         let selected_skill_line = mention_line(&skill, true, 48, MentionSearchMode::All);
         assert!(selected_skill_line.spans.iter().any(|span| {
-            span.content.contains("Create a git commit") && span.style.fg == Some(ACCENT)
+            span.content.contains("Deploy application") && span.style.fg == Some(ACCENT)
         }));
         assert!(
             selected_skill_line
@@ -579,14 +579,14 @@ mod tests {
     #[test]
     fn mention_rows_filter_control_characters_before_measuring_width() {
         let skill = MentionMatch {
-            display_name: "commit\nnow".to_string(),
-            description: Some("Create\tcommit\rquickly".to_string()),
+            display_name: "deploy\nnow".to_string(),
+            description: Some("Deploy\tapplication\rquickly".to_string()),
             kind: MentionKind::Skill,
             selection: MentionSelection::Skill(SkillMeta {
-                name: "commit".to_string(),
-                description: "Create commit quickly".to_string(),
+                name: "deploy".to_string(),
+                description: "Deploy application quickly".to_string(),
                 path: None,
-                bundled: true,
+                bundled: false,
             }),
         };
 
@@ -598,7 +598,7 @@ mod tests {
             .collect::<String>();
 
         assert!(!text.chars().any(char::is_control));
-        assert!(text.starts_with("  commit now - Create"));
+        assert!(text.starts_with("  deploy now - Deploy"));
         assert!(text.ends_with("Skill"));
     }
 

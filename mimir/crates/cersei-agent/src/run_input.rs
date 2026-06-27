@@ -536,18 +536,18 @@ mod tests {
     #[test]
     fn input_records_selected_skills() {
         let skill = RunSkill::new(
-            "@debug",
-            "debug",
-            Some(PathBuf::from(".mimir/skills/debug/SKILL.md")),
+            "@deploy",
+            "deploy",
+            Some(PathBuf::from(".mimir/skills/deploy/SKILL.md")),
         );
-        let input = RunInput::new("use @debug").with_skill(skill.clone());
+        let input = RunInput::new("use @deploy").with_skill(skill.clone());
 
         assert_eq!(input.skills(), &[skill]);
-        assert_eq!(input.skills()[0].visible_text(), "@debug");
-        assert_eq!(input.skills()[0].name(), "debug");
+        assert_eq!(input.skills()[0].visible_text(), "@deploy");
+        assert_eq!(input.skills()[0].name(), "deploy");
         assert_eq!(
             input.skills()[0].path(),
-            Some(std::path::Path::new(".mimir/skills/debug/SKILL.md"))
+            Some(std::path::Path::new(".mimir/skills/deploy/SKILL.md"))
         );
     }
 

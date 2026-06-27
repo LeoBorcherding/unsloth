@@ -265,23 +265,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_skill_load_bundled() {
-        let tool = SkillTool::new();
-        let r = tool
-            .execute(
-                serde_json::json!({
-                    "name": "debug"
-                }),
-                &test_ctx(),
-            )
-            .await;
-        assert!(!r.is_error);
-        assert!(r.content.contains("Investigate"));
-        assert!(r.metadata.is_some());
-        assert_eq!(r.metadata.as_ref().unwrap()["bundled"], true);
-    }
-
-    #[tokio::test]
     async fn test_skill_not_found() {
         let tool = SkillTool::new();
         let r = tool

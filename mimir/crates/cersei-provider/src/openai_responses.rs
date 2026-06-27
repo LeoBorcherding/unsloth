@@ -379,7 +379,7 @@ fn openai_reasoning_effort_for_budget(budget: u32) -> &'static str {
         0..=1_024 => "low",
         1_025..=4_096 => "medium",
         4_097..=8_192 => "high",
-        _ => "high",
+        _ => "xhigh",
     }
 }
 
@@ -1227,7 +1227,7 @@ mod tests {
         assert_eq!(body["stream"], true);
         assert_eq!(body["store"], false);
         assert!((body["temperature"].as_f64().unwrap_or_default() - 0.2).abs() < 0.000_001);
-        assert_eq!(body["reasoning"]["effort"], "high");
+        assert_eq!(body["reasoning"]["effort"], "xhigh");
         assert_eq!(body["reasoning"]["summary"], "auto");
         assert_eq!(body["include"][0], "reasoning.encrypted_content");
         assert_eq!(body["input"][0]["role"], "system");

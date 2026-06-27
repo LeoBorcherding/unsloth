@@ -103,7 +103,7 @@ pub fn discover_catalog(project_root: Option<&Path>) -> SkillCatalog {
     let mut catalog = SkillCatalog::default();
     let mut seen_names = HashSet::new();
 
-    for skill in bundled::user_invocable_skills() {
+    for skill in bundled::BUNDLED_SKILLS {
         seen_names.insert(skill.name.to_lowercase());
         catalog.skills.push(bundled::load_bundled(skill));
     }
@@ -326,12 +326,9 @@ mod tests {
     }
 
     #[test]
-    fn discover_bundled() {
+    fn catalog_has_no_bundled_skills_by_default() {
         let catalog = discover_catalog(None);
-        assert!(!catalog.skills().is_empty());
-        assert!(catalog.skills().iter().any(|s| s.meta.name == "simplify"));
-        assert!(catalog.skills().iter().any(|s| s.meta.name == "debug"));
-        assert!(catalog.skills().iter().any(|s| s.meta.name == "commit"));
+        assert!(catalog.skills().iter().all(|skill| !skill.meta.bundled));
     }
 
     #[test]
@@ -390,27 +387,34 @@ mod tests {
     }
 
     #[test]
-    fn bundled_takes_precedence() {
+    fn earlier_project_skill_roots_take_precedence() {
         let tmp = tempfile::tempdir().unwrap();
         write_skill(
             &tmp.path().join(".mimir/skills"),
-            "simplify",
-            "Overridden simplify",
-            "# Overridden simplify",
+            "deploy",
+            "Mimir deploy",
+            "# Mimir deploy",
+        );
+        write_skill(
+            &tmp.path().join(".agents/skills"),
+            "deploy",
+            "Agent deploy",
+            "# Agent deploy",
         );
 
         let catalog = discover_catalog(Some(tmp.path()));
-        let simplify = catalog
+        let deploy = catalog
             .skills()
             .iter()
-            .find(|s| s.meta.name == "simplify")
+            .find(|skill| skill.meta.name == "deploy")
             .unwrap();
-        assert!(simplify.meta.bundled, "Bundled should take precedence");
+        assert_eq!(deploy.meta.description, "Mimir deploy");
+        assert!(deploy.content.contains("Mimir deploy"));
         assert!(
             catalog
                 .warnings()
                 .iter()
-                .any(|warning| warning.message.contains("duplicate skill `simplify`"))
+                .any(|warning| warning.message.contains("duplicate skill `deploy`"))
         );
     }
 
