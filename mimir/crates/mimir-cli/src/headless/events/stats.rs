@@ -92,7 +92,6 @@ impl RunStats {
             | SessionEvent::Plan(PlanEvent::Submitted { .. } | PlanEvent::Updated { .. })
             | SessionEvent::Turn(
                 TurnEvent::ModeSelected { .. }
-                | TurnEvent::ModeSwitched { .. }
                 | TurnEvent::Started { .. }
                 | TurnEvent::Completed { .. }
                 | TurnEvent::ModelResponseStarted { .. },
@@ -185,7 +184,7 @@ fn event_turn(event: &SessionEvent) -> Option<u32> {
         SessionEvent::Stream(_)
         | SessionEvent::Tool(_)
         | SessionEvent::Plan(_)
-        | SessionEvent::Turn(TurnEvent::ModeSelected { .. } | TurnEvent::ModeSwitched { .. })
+        | SessionEvent::Turn(TurnEvent::ModeSelected { .. })
         | SessionEvent::Context(ContextEvent::TokenWarning { .. })
         | SessionEvent::Usage(_)
         | SessionEvent::Lifecycle(_)

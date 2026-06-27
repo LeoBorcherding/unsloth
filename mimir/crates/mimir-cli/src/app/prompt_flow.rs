@@ -327,7 +327,7 @@ fn init_prompt_text(focus: &str) -> String {
 }
 
 fn init_run_input(focus: &str) -> cersei_agent::RunInput {
-    cersei_agent::RunInput::new(init_prompt_text(focus)).with_code_task_mode()
+    cersei_agent::RunInput::code_task(init_prompt_text(focus))
 }
 
 const fn plan_action_label(action: PlanAction) -> &'static str {

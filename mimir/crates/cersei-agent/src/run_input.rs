@@ -2,7 +2,7 @@
 
 use std::{fmt, fmt::Write as _, path::PathBuf, str::FromStr};
 
-use cersei_types::{BuildSubmode, ModeFamily, ModeSelection, TurnMode};
+use cersei_types::ModeSelection;
 
 /// Input for one agent run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -11,7 +11,20 @@ pub struct RunInput {
     references: Vec<RunReference>,
     skills: Vec<RunSkill>,
     plan_intent: Option<PlanRunIntent>,
-    requested_mode_selection: Option<ModeSelection>,
+    routing: RunRouting,
+}
+
+/// Mode-routing behavior for one agent run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunRouting {
+    /// Route this request as a fresh user turn.
+    Fresh,
+    /// Use the provided selected-mode set for this request.
+    Requested(ModeSelection),
+    /// Use chat-answer modes for this request.
+    Ask,
+    /// Continue the active task with the persisted selected-mode set.
+    Continue,
 }
 
 /// A selected prompt reference resolved as model-only context.
@@ -73,6 +86,8 @@ pub enum PlanRunIntent {
     Implement {
         plan_markdown: String,
         context: AcceptedPlanContext,
+        plan_artifact_path: Option<PathBuf>,
+        plan_name: Option<String>,
     },
 }
 
@@ -93,6 +108,18 @@ const PLAN_REFINEMENT_PREFIX: &str = concat!(
     "edit the current plan file when one is provided, then call submit_plan. ",
     "If no plan file is provided, call submit_plan with one complete replacement plan."
 );
+const ACCEPTED_PLAN_EXECUTION_RULES: &str = r"
+
+[ACCEPTED_PLAN_EXECUTION_RULES]
+Treat the accepted plan file as the primary execution guide.
+- Execute the `# Delivery Plan` stages strictly in order.
+- Do not skip, reorder, or parallelize stages.
+- Keep the accepted plan file status current by editing only the Delivery Plan numbered stage markers.
+- Status markers are: `[ ]` pending, `[*]` in progress, `[x]` done, `[!]` failed.
+- Before starting the first stage, mark it `[*]`.
+- After finishing a stage, edit the file once to mark the current stage `[x]` or `[!]` and the next stage `[*]`.
+- Never batch-mark multiple stages done.
+- Do not call submit_plan during implementation unless the user explicitly asks to revise the plan.";
 
 impl RunInput {
     /// Visible user text persisted when a saved plan is accepted.
@@ -106,7 +133,7 @@ impl RunInput {
             references: Vec::new(),
             skills: Vec::new(),
             plan_intent: None,
-            requested_mode_selection: None,
+            routing: RunRouting::Fresh,
         }
     }
 
@@ -145,20 +172,29 @@ impl RunInput {
         self
     }
 
-    /// Forces this run to use Mimir's `CodeTask` mode family.
+    /// Sets request-local mode routing behavior.
     #[must_use]
-    pub fn with_code_task_mode(mut self) -> Self {
-        self.requested_mode_selection = Some(ModeSelection::new(
-            TurnMode::Build(BuildSubmode::Code),
-            ModeFamily::CodeTask,
-        ));
+    pub fn with_routing(mut self, routing: RunRouting) -> Self {
+        self.routing = routing;
         self
     }
 
-    #[cfg(test)]
-    pub(crate) fn with_test_mode_selection(mut self, selection: ModeSelection) -> Self {
-        self.requested_mode_selection = Some(selection);
-        self
+    /// Creates a request that should answer in chat modes.
+    #[must_use]
+    pub fn ask_mode(visible_text: impl Into<String>) -> Self {
+        Self::new(visible_text).with_routing(RunRouting::Ask)
+    }
+
+    /// Creates a request that continues the active task.
+    #[must_use]
+    pub fn continue_task(visible_text: impl Into<String>) -> Self {
+        Self::new(visible_text).with_routing(RunRouting::Continue)
+    }
+
+    /// Creates a request for Mimir's default code-task mode selection.
+    #[must_use]
+    pub fn code_task(visible_text: impl Into<String>) -> Self {
+        Self::new(visible_text).with_routing(RunRouting::Requested(ModeSelection::code_task()))
     }
 
     /// Creates run input for implementing an accepted plan.
@@ -166,6 +202,19 @@ impl RunInput {
     pub fn accepted_plan(plan_markdown: impl Into<String>, context: AcceptedPlanContext) -> Self {
         Self::new(IMPLEMENT_ACCEPTED_PLAN_USER_TURN)
             .with_plan_intent(PlanRunIntent::accepted(plan_markdown, context))
+    }
+
+    /// Creates run input for implementing an accepted plan artifact.
+    #[must_use]
+    pub fn accepted_plan_artifact(
+        plan_markdown: impl Into<String>,
+        context: AcceptedPlanContext,
+        plan_artifact_path: impl Into<PathBuf>,
+        plan_name: Option<String>,
+    ) -> Self {
+        Self::new(IMPLEMENT_ACCEPTED_PLAN_USER_TURN).with_plan_intent(
+            PlanRunIntent::accepted_artifact(plan_markdown, context, plan_artifact_path, plan_name),
+        )
     }
 
     /// Creates run input for refining the current saved plan from user-visible feedback.
@@ -201,10 +250,16 @@ impl RunInput {
         self.plan_intent.as_ref()
     }
 
-    /// Returns the typed mode selection requested for this run.
+    /// Returns request-local routing behavior.
     #[must_use]
-    pub(crate) fn requested_mode_selection(&self) -> Option<&ModeSelection> {
-        self.requested_mode_selection.as_ref()
+    pub fn routing(&self) -> &RunRouting {
+        &self.routing
+    }
+
+    #[must_use]
+    pub(crate) fn with_effective_visible_text(mut self, visible_text: String) -> Self {
+        self.visible_text = visible_text;
+        self
     }
 }
 
@@ -346,6 +401,24 @@ impl PlanRunIntent {
         Self::Implement {
             plan_markdown: plan_markdown.into(),
             context,
+            plan_artifact_path: None,
+            plan_name: None,
+        }
+    }
+
+    /// Creates intent for implementing an accepted plan artifact.
+    #[must_use]
+    pub fn accepted_artifact(
+        plan_markdown: impl Into<String>,
+        context: AcceptedPlanContext,
+        plan_artifact_path: impl Into<PathBuf>,
+        plan_name: Option<String>,
+    ) -> Self {
+        Self::Implement {
+            plan_markdown: plan_markdown.into(),
+            context,
+            plan_artifact_path: Some(plan_artifact_path.into()),
+            plan_name,
         }
     }
 
@@ -379,8 +452,10 @@ impl PlanRunIntent {
         match self {
             Self::Refine {
                 plan_artifact_path, ..
+            }
+            | Self::Implement {
+                plan_artifact_path, ..
             } => plan_artifact_path.as_deref(),
-            Self::Implement { .. } => None,
         }
     }
 
@@ -388,8 +463,9 @@ impl PlanRunIntent {
     #[must_use]
     pub fn plan_name(&self) -> Option<&str> {
         match self {
-            Self::Refine { plan_name, .. } => plan_name.as_deref(),
-            Self::Implement { .. } => None,
+            Self::Refine { plan_name, .. } | Self::Implement { plan_name, .. } => {
+                plan_name.as_deref()
+            }
         }
     }
 
@@ -410,6 +486,8 @@ impl PlanRunIntent {
             Self::Implement {
                 plan_markdown,
                 context,
+                plan_artifact_path,
+                ..
             } => {
                 let (prefix, header) = match context {
                     AcceptedPlanContext::CurrentSession => (
@@ -421,7 +499,12 @@ impl PlanRunIntent {
                         FRESH_SESSION_PLAN_HEADER,
                     ),
                 };
-                format!("{prefix}\n\n{header}\n{plan_markdown}")
+                let mut guidance = format!("{prefix}\n\n{header}\n{plan_markdown}");
+                if let Some(path) = plan_artifact_path {
+                    let _ = write!(guidance, "\n\n[ACCEPTED_PLAN_FILE]\n{}", path.display());
+                    guidance.push_str(ACCEPTED_PLAN_EXECUTION_RULES);
+                }
+                guidance
             }
         }
     }
@@ -444,7 +527,30 @@ mod tests {
             Some(&PlanRunIntent::Implement {
                 plan_markdown: "# Requirements\nShip the state machine".to_string(),
                 context: AcceptedPlanContext::CurrentSession,
+                plan_artifact_path: None,
+                plan_name: None,
             })
+        );
+    }
+
+    #[test]
+    fn accepted_plan_artifact_records_plan_path() {
+        let input = RunInput::accepted_plan_artifact(
+            "# Requirements\nShip the state machine",
+            AcceptedPlanContext::CurrentSession,
+            "/repo/.mimir/plans/session-plan.md",
+            Some("session-plan".to_string()),
+        );
+
+        assert_eq!(
+            input
+                .plan_intent()
+                .and_then(PlanRunIntent::plan_artifact_path),
+            Some(std::path::Path::new("/repo/.mimir/plans/session-plan.md"))
+        );
+        assert_eq!(
+            input.plan_intent().and_then(PlanRunIntent::plan_name),
+            Some("session-plan")
         );
     }
 
@@ -464,6 +570,21 @@ mod tests {
 
         assert!(guidance.contains("The user accepted the saved plan"));
         assert!(guidance.contains("[CURRENT_SESSION_PLAN]\nPlan body"));
+    }
+
+    #[test]
+    fn accepted_plan_artifact_guidance_requires_delivery_status_tracking() {
+        let intent = PlanRunIntent::accepted_artifact(
+            "Plan body",
+            AcceptedPlanContext::CurrentSession,
+            "/repo/.mimir/plans/session-plan.md",
+            None,
+        );
+        let guidance = intent.system_guidance();
+
+        assert!(guidance.contains("[ACCEPTED_PLAN_FILE]\n/repo/.mimir/plans/session-plan.md"));
+        assert!(guidance.contains("Status markers are: `[ ]` pending, `[*]` in progress"));
+        assert!(guidance.contains("Do not call submit_plan during implementation"));
     }
 
     #[test]
@@ -518,6 +639,34 @@ mod tests {
         assert!(input.references().is_empty());
         assert!(input.skills().is_empty());
         assert_eq!(input.plan_intent(), None);
+        assert_eq!(input.routing(), &RunRouting::Fresh);
+    }
+
+    #[test]
+    fn code_task_input_records_requested_routing() {
+        let input = RunInput::code_task("initialize the repo");
+
+        assert_eq!(input.visible_text(), "initialize the repo");
+        assert_eq!(
+            input.routing(),
+            &RunRouting::Requested(ModeSelection::code_task())
+        );
+    }
+
+    #[test]
+    fn ask_mode_input_records_ask_routing() {
+        let input = RunInput::ask_mode("what changed?");
+
+        assert_eq!(input.visible_text(), "what changed?");
+        assert_eq!(input.routing(), &RunRouting::Ask);
+    }
+
+    #[test]
+    fn continue_task_input_records_continue_routing() {
+        let input = RunInput::continue_task("");
+
+        assert_eq!(input.visible_text(), "");
+        assert_eq!(input.routing(), &RunRouting::Continue);
     }
 
     #[test]

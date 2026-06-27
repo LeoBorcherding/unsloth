@@ -2,7 +2,6 @@ use cersei_agent::events::{
     ContextEvent, LifecycleEvent, PlanEvent, RunEvent, SessionEvent, StreamEvent, ToolEvent,
     TurnEvent, UsageEvent,
 };
-use cersei_agent::turn_mode::TurnMode;
 use cersei_tools::ToolDisplayKind;
 
 use super::App;
@@ -125,10 +124,9 @@ impl App {
 
     fn handle_turn_event(&mut self, event: TurnEvent) {
         match event {
-            TurnEvent::ModeSelected { selected_mode, .. } => {
-                self.sync_input_mode_to_turn_mode(selected_mode);
+            TurnEvent::ModeSelected { mode_selection, .. } => {
+                self.sync_input_mode_to_session_mode(mode_selection.session_mode());
             }
-            TurnEvent::ModeSwitched { to, .. } => self.sync_input_mode_to_turn_mode(to),
             TurnEvent::Completed { usage, .. } => {
                 let tokens_per_second =
                     tokens_per_second(usage.output_tokens, self.state.stream_elapsed());
@@ -146,19 +144,19 @@ impl App {
         }
     }
 
-    fn sync_input_mode_to_turn_mode(&mut self, selected_mode: TurnMode) {
-        match selected_mode {
-            TurnMode::Plan if !self.state.is_plan_mode() => {
+    fn sync_input_mode_to_session_mode(&mut self, session_mode: cersei_agent::SessionMode) {
+        match session_mode {
+            cersei_agent::SessionMode::Plan if !self.state.is_plan_mode() => {
                 self.set_input_mode(InputMode::Plan);
                 self.state.plan.begin_planning();
                 self.state.request_redraw();
             }
-            TurnMode::Build(_) if self.state.is_plan_mode() => {
+            cersei_agent::SessionMode::Build if self.state.is_plan_mode() => {
                 self.set_input_mode(InputMode::Chat);
                 self.state.plan.finish_planning();
                 self.state.request_redraw();
             }
-            TurnMode::Plan | TurnMode::Build(_) => {}
+            cersei_agent::SessionMode::Plan | cersei_agent::SessionMode::Build => {}
         }
     }
 

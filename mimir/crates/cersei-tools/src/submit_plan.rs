@@ -426,8 +426,17 @@ fn ordered_list_title(line: &str) -> Option<String> {
     }
     let rest = line[digit_end..].trim_start();
     let rest = rest.strip_prefix('.').or_else(|| rest.strip_prefix(')'))?;
-    let title = rest.trim();
+    let title = strip_delivery_status_marker(rest.trim());
     has_reviewable_text(title).then(|| title.to_string())
+}
+
+fn strip_delivery_status_marker(title: &str) -> &str {
+    for marker in ["[ ]", "[*]", "[x]", "[!]"] {
+        if let Some(rest) = title.strip_prefix(marker) {
+            return rest.trim_start();
+        }
+    }
+    title
 }
 
 fn push_delivery_stage(stages: &mut Vec<PlanDeliveryStage>, title: String, body_lines: &[String]) {
@@ -615,6 +624,56 @@ The submit_plan tool reads the edited artifact.
             "Wire artifact state"
         );
         assert_eq!(metadata["delivery_stages"], 2);
+    }
+
+    #[tokio::test]
+    async fn submit_plan_strips_delivery_status_markers_from_artifact_titles() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let plan_path = temp
+            .path()
+            .join(".mimir/plans/plan-session-accepted-plan.md");
+        std::fs::create_dir_all(plan_path.parent().expect("plan path should have parent"))
+            .expect("plan dir should be created");
+        std::fs::write(
+            &plan_path,
+            r"---
+sessionId: plan-session
+---
+# Requirements
+
+Ship status-tracked implementation.
+
+# Delivery Plan
+
+1. [*] Wire artifact state
+The runtime exposes the saved plan path.
+
+2. [ ] Verify finalization
+The submit_plan tool reads the edited artifact.
+",
+        )
+        .expect("plan artifact should be written");
+        let tool = SubmitPlanTool;
+        let ctx = crate::test_support::tool_context_with_session(temp.path(), "plan-session");
+        ctx.tool_runtime.set_plan_file(
+            &ctx.session_id,
+            crate::PlanFileArtifact::new(plan_path, Some("accepted-plan".into())),
+        );
+
+        let result = tool.execute(serde_json::json!({}), &ctx).await;
+
+        assert!(!result.is_error, "{}", result.content);
+        let metadata = result
+            .metadata
+            .expect("submit plan should include metadata");
+        assert_eq!(
+            metadata["plan"]["delivery_steps"][0]["title"],
+            "Wire artifact state"
+        );
+        assert_eq!(
+            metadata["plan"]["delivery_steps"][1]["title"],
+            "Verify finalization"
+        );
     }
 
     #[tokio::test]

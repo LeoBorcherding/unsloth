@@ -60,21 +60,21 @@ mod tests {
         state: &ToolExecutionState,
         origin: ToolInvocationOrigin,
     ) -> ToolBatchMetadata {
-        let turn_mode = if state
+        let mode_selection = if state
             .tool_ctx
             .tool_runtime
             .is_plan_mode(&state.tool_ctx.session_id)
         {
-            crate::turn_mode::TurnMode::Plan
+            crate::turn_mode::ModeSelection::single(crate::turn_mode::TurnMode::Plan)
         } else {
-            crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::Code)
+            crate::turn_mode::ModeSelection::code_task()
         };
         ToolBatchMetadata {
             turn: 1,
             cumulative_cost_usd: 0.0,
             message_count: 1,
             origin,
-            turn_mode,
+            mode_selection,
         }
     }
 

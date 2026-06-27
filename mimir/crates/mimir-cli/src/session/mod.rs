@@ -5,7 +5,7 @@ mod runtime;
 
 pub use history::load_transcript;
 pub use list::{SessionListItem, load_sessions, relative_time};
-pub(crate) use paths::ModelSettings;
+pub(crate) use paths::{ClassifierSettings, ModelSettings};
 pub use paths::{SessionConfig, ThinkingEffort};
 pub(crate) use runtime::ActiveStreamKind;
 pub use runtime::MimirSession;

@@ -75,10 +75,15 @@ struct FastToolThenEndProvider {
     calls: Arc<AtomicUsize>,
 }
 
-#[derive(Clone, Default)]
-struct SwitchThenEndProvider {
+#[derive(Clone)]
+struct StaticTextProvider {
     requests: Arc<Mutex<Vec<CompletionRequest>>>,
-    calls: Arc<AtomicUsize>,
+    text: Arc<str>,
+}
+
+#[derive(Clone, Default)]
+struct FailingProvider {
+    requests: Arc<Mutex<Vec<CompletionRequest>>>,
 }
 
 impl CapturingProvider {
@@ -142,7 +147,23 @@ impl FastToolThenEndProvider {
     }
 }
 
-impl SwitchThenEndProvider {
+impl StaticTextProvider {
+    fn new(text: impl Into<Arc<str>>) -> Self {
+        Self {
+            requests: Arc::new(Mutex::new(Vec::new())),
+            text: text.into(),
+        }
+    }
+
+    fn requests(&self) -> Vec<CompletionRequest> {
+        self.requests
+            .lock()
+            .expect("request capture mutex should not be poisoned")
+            .clone()
+    }
+}
+
+impl FailingProvider {
     fn requests(&self) -> Vec<CompletionRequest> {
         self.requests
             .lock()
@@ -409,9 +430,9 @@ impl Provider for FastToolThenEndProvider {
 }
 
 #[async_trait]
-impl Provider for SwitchThenEndProvider {
+impl Provider for StaticTextProvider {
     fn name(&self) -> &'static str {
-        "switch-then-end"
+        "static-text"
     }
 
     fn context_window(&self, _: &str) -> u64 {
@@ -431,18 +452,37 @@ impl Provider for SwitchThenEndProvider {
             .lock()
             .expect("request capture mutex should not be poisoned")
             .push(request);
-        let call_index = self.calls.fetch_add(1, Ordering::SeqCst);
-        if call_index == 0 {
-            Ok(streaming_tool_call_response(
-                crate::turn_mode::SWITCH_MODE_TOOL,
-                serde_json::json!({
-                    "selected": "CODE",
-                    "reason": "verification showed source edits are needed"
-                }),
-            ))
-        } else {
-            Ok(streaming_text_response(StopReason::EndTurn))
+        Ok(streaming_text_content_response(
+            &self.text,
+            StopReason::EndTurn,
+        ))
+    }
+}
+
+#[async_trait]
+impl Provider for FailingProvider {
+    fn name(&self) -> &'static str {
+        "failing"
+    }
+
+    fn context_window(&self, _: &str) -> u64 {
+        TEST_CONTEXT_WINDOW
+    }
+
+    fn capabilities(&self, _: &str) -> ProviderCapabilities {
+        ProviderCapabilities {
+            streaming: true,
+            tool_use: true,
+            ..Default::default()
         }
+    }
+
+    async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream> {
+        self.requests
+            .lock()
+            .expect("request capture mutex should not be poisoned")
+            .push(request);
+        Err(CerseiError::Provider("router unavailable".to_string()))
     }
 }
 
@@ -566,7 +606,12 @@ impl Provider for ProgressThenRetryableStreamErrorProvider {
 }
 
 fn streaming_text_response(stop_reason: StopReason) -> CompletionStream {
+    streaming_text_content_response("answer", stop_reason)
+}
+
+fn streaming_text_content_response(text: &str, stop_reason: StopReason) -> CompletionStream {
     let (tx, rx) = mpsc::channel(16);
+    let text = text.to_string();
     tokio::spawn(async move {
         let _ = tx
             .send(StreamEvent::MessageStart {
@@ -583,12 +628,7 @@ fn streaming_text_response(stop_reason: StopReason) -> CompletionStream {
                 provider_data: serde_json::Value::Null,
             })
             .await;
-        let _ = tx
-            .send(StreamEvent::TextDelta {
-                index: 0,
-                text: "answer".to_string(),
-            })
-            .await;
+        let _ = tx.send(StreamEvent::TextDelta { index: 0, text }).await;
         let _ = tx.send(StreamEvent::ContentBlockStop { index: 0 }).await;
         let _ = tx
             .send(StreamEvent::MessageDelta {
@@ -870,6 +910,8 @@ async fn accepted_plan_intent_is_request_local_system_text() {
     assert!(system.contains("base"));
     assert!(system.contains("The user accepted the saved plan"));
     assert!(system.contains("[CURRENT_SESSION_PLAN]\n# Plan\nShip the typed plan protocol"));
+    assert!(system.contains("[FAST_CODE], [CODE], [RUN_VERIFY], [SETUP], [NICHE]"));
+    assert!(!system.contains("[CHAT], [ADVANCED_CHAT]"));
     assert!(agent.messages().iter().all(|message| {
         !message
             .display_text()
@@ -879,10 +921,7 @@ async fn accepted_plan_intent_is_request_local_system_text() {
 
 #[tokio::test]
 async fn mode_selection_restores_from_active_branch_transcript() {
-    let selection = crate::turn_mode::ModeSelection::new(
-        crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::Code),
-        crate::turn_mode::ModeFamily::CodeTask,
-    );
+    let selection = crate::turn_mode::ModeSelection::code_task();
     let transcript = cersei_memory::SessionTranscript {
         header: None,
         entries: vec![
@@ -917,21 +956,14 @@ async fn mode_selection_restores_from_active_branch_transcript() {
     let restored = agent
         .mode_selection()
         .expect("selection should be remembered");
-    assert_eq!(
-        restored.selected(),
-        crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::Code)
-    );
-    assert_eq!(restored.family(), crate::turn_mode::ModeFamily::CodeTask);
+    assert_eq!(restored, crate::turn_mode::ModeSelection::code_task());
     assert_eq!(agent.mode(), SessionMode::Build);
 }
 
 #[tokio::test]
 async fn mode_selection_only_session_history_restore_remembers_mode_selection() {
     let memory = cersei_memory::InMemory::new();
-    let selection = crate::turn_mode::ModeSelection::new(
-        crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::Code),
-        crate::turn_mode::ModeFamily::CodeTask,
-    );
+    let selection = crate::turn_mode::ModeSelection::code_task();
     memory
         .append_mode_selection("selection-only-session", selection.clone())
         .await
@@ -954,7 +986,7 @@ async fn mode_selection_only_session_history_restore_remembers_mode_selection() 
 }
 
 #[tokio::test]
-async fn requested_build_mode_overrides_incompatible_persisted_plan_selection() {
+async fn default_build_selection_overrides_incompatible_persisted_plan_selection() {
     let memory = cersei_memory::InMemory::new();
     memory
         .append_mode_selection(
@@ -979,11 +1011,195 @@ async fn requested_build_mode_overrides_incompatible_persisted_plan_selection() 
     assert_eq!(agent.mode(), SessionMode::Build);
     assert_eq!(
         agent.mode_selection(),
-        Some(crate::turn_mode::ModeSelection::new(
-            crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::Code),
-            crate::turn_mode::ModeFamily::CodeTask,
-        ))
+        Some(crate::turn_mode::ModeSelection::code_task())
     );
+}
+
+#[tokio::test]
+async fn normal_prompt_routes_after_loading_persisted_mode_selection() {
+    let memory = cersei_memory::InMemory::new();
+    let selection = crate::turn_mode::ModeSelection::single(crate::turn_mode::TurnMode::Build(
+        crate::turn_mode::BuildSubmode::Chat,
+    ));
+    memory
+        .append_mode_selection("persisted-chat-session", selection.clone())
+        .await
+        .expect("selection should persist");
+    let provider = CapturingProvider::new([StopReason::EndTurn]);
+    let captured = provider.clone();
+    let router_provider =
+        StaticTextProvider::new("MODES: [FAST_CODE] [CODE] [RUN_VERIFY] [SETUP] [NICHE]");
+    let captured_router = router_provider.clone();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider)
+            .mode_router(Box::new(router_provider), "router-model")
+            .memory(memory)
+            .session_id("persisted-chat-session")
+            .auto_compact(false)
+            .build_sync()
+            .expect("agent should build"),
+    );
+
+    let events = collect_stream_events(Arc::clone(&agent), "continue").await;
+
+    assert_eq!(captured_router.requests().len(), 1);
+    assert_eq!(captured.requests().len(), 1);
+    assert_eq!(
+        agent.mode_selection(),
+        Some(crate::turn_mode::ModeSelection::code_task())
+    );
+    assert!(events.iter().any(|event| {
+        matches!(
+            event,
+            SessionEvent::Turn(TurnEvent::ModeSelected {
+                mode_selection,
+                origin: crate::turn_mode::ModeSelectionOrigin::Router,
+                ..
+            }) if mode_selection == &crate::turn_mode::ModeSelection::code_task()
+        )
+    }));
+}
+
+#[tokio::test]
+async fn continuation_reuses_persisted_mode_selection_without_router() {
+    let memory = cersei_memory::InMemory::new();
+    memory
+        .store(
+            "continue-chat-session",
+            &[Message::user("explain the architecture")],
+        )
+        .await
+        .expect("history should persist");
+    let selection = crate::turn_mode::ModeSelection::single(crate::turn_mode::TurnMode::Build(
+        crate::turn_mode::BuildSubmode::Chat,
+    ));
+    memory
+        .append_mode_selection("continue-chat-session", selection.clone())
+        .await
+        .expect("selection should persist");
+    let provider = CapturingProvider::new([StopReason::EndTurn]);
+    let captured = provider.clone();
+    let router_provider =
+        StaticTextProvider::new("MODES: [FAST_CODE] [CODE] [RUN_VERIFY] [SETUP] [NICHE]");
+    let captured_router = router_provider.clone();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider)
+            .mode_router(Box::new(router_provider), "router-model")
+            .memory(memory)
+            .session_id("continue-chat-session")
+            .auto_compact(false)
+            .build_sync()
+            .expect("agent should build"),
+    );
+
+    let events = collect_stream_events_input(Arc::clone(&agent), RunInput::continue_task("")).await;
+
+    assert!(captured_router.requests().is_empty());
+    let requests = captured.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0]
+            .messages
+            .last()
+            .expect("request should include effective user message")
+            .display_text(),
+        "explain the architecture"
+    );
+    assert_eq!(agent.mode_selection(), Some(selection.clone()));
+    assert!(events.iter().any(|event| {
+        matches!(
+            event,
+            SessionEvent::Turn(TurnEvent::ModeSelected {
+                mode_selection,
+                origin: crate::turn_mode::ModeSelectionOrigin::Persisted,
+                ..
+            }) if mode_selection == &selection
+        )
+    }));
+}
+
+#[tokio::test]
+async fn continuation_without_persisted_mode_defaults_without_router() {
+    let provider = CapturingProvider::new([StopReason::EndTurn]);
+    let captured = provider.clone();
+    let router_provider = StaticTextProvider::new("MODES: [CHAT] [ADVANCED_CHAT]");
+    let captured_router = router_provider.clone();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider)
+            .mode_router(Box::new(router_provider), "router-model")
+            .auto_compact(false)
+            .build_sync()
+            .expect("agent should build"),
+    );
+
+    let events =
+        collect_stream_events_input(Arc::clone(&agent), RunInput::continue_task("continue")).await;
+
+    assert!(captured_router.requests().is_empty());
+    assert_eq!(captured.requests().len(), 1);
+    assert_eq!(
+        agent.mode_selection(),
+        Some(crate::turn_mode::ModeSelection::code_task())
+    );
+    assert!(events.iter().any(|event| {
+        matches!(
+            event,
+            SessionEvent::Turn(TurnEvent::ModeSelected {
+                mode_selection,
+                origin: crate::turn_mode::ModeSelectionOrigin::Default,
+                ..
+            }) if mode_selection == &crate::turn_mode::ModeSelection::code_task()
+        )
+    }));
+}
+
+#[tokio::test]
+async fn ask_mode_selects_chat_modes_without_router() {
+    let provider = CapturingProvider::new([StopReason::EndTurn]);
+    let captured = provider.clone();
+    let router_provider =
+        StaticTextProvider::new("MODES: [FAST_CODE] [CODE] [RUN_VERIFY] [SETUP] [NICHE]");
+    let captured_router = router_provider.clone();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider)
+            .mode_router(Box::new(router_provider), "router-model")
+            .auto_compact(false)
+            .build_sync()
+            .expect("agent should build"),
+    );
+
+    let events =
+        collect_stream_events_input(Arc::clone(&agent), RunInput::ask_mode("what changed?")).await;
+
+    let selection = crate::turn_mode::ModeSelection::new(vec![
+        crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::Chat),
+        crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::AdvancedChat),
+    ]);
+    assert!(captured_router.requests().is_empty());
+    assert_eq!(captured.requests().len(), 1);
+    assert_eq!(agent.mode_selection(), Some(selection.clone()));
+    assert!(
+        captured.requests()[0]
+            .system
+            .as_deref()
+            .is_some_and(|system| {
+                system.contains("Selected-mode set: [CHAT], [ADVANCED_CHAT]")
+            })
+    );
+    assert!(events.iter().any(|event| {
+        matches!(
+            event,
+            SessionEvent::Turn(TurnEvent::ModeSelected {
+                mode_selection,
+                origin: crate::turn_mode::ModeSelectionOrigin::Requested,
+                ..
+            }) if mode_selection == &selection
+        )
+    }));
 }
 
 #[tokio::test]
@@ -1007,7 +1223,7 @@ async fn end_turn_after_tool_use_does_not_force_depth_retry() {
 }
 
 #[tokio::test]
-async fn default_code_selection_is_reused_for_tool_loop_and_compatible_followup() {
+async fn default_build_selection_is_reused_for_tool_loop_and_compatible_followup() {
     let provider = FastToolThenEndProvider::default();
     let agent = Agent::builder()
         .provider(provider.clone())
@@ -1026,10 +1242,7 @@ async fn default_code_selection_is_reused_for_tool_loop_and_compatible_followup(
         agent
             .mode_selection()
             .expect("selection should be remembered"),
-        crate::turn_mode::ModeSelection::new(
-            crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::Code),
-            crate::turn_mode::ModeFamily::CodeTask,
-        )
+        crate::turn_mode::ModeSelection::code_task()
     );
 
     let followup = run_agent(&agent, RunInput::new("continue"))
@@ -1041,68 +1254,86 @@ async fn default_code_selection_is_reused_for_tool_loop_and_compatible_followup(
 }
 
 #[tokio::test]
-async fn switch_mode_rebuilds_next_request_with_code_tools() {
-    let provider = SwitchThenEndProvider::default();
+async fn router_selects_code_task_tools_for_fresh_build_request() {
+    let provider = CapturingProvider::new([StopReason::EndTurn]);
     let captured = provider.clone();
+    let router_provider =
+        StaticTextProvider::new("MODES: [FAST_CODE] [CODE] [RUN_VERIFY] [SETUP] [NICHE]");
+    let captured_router = router_provider.clone();
     let agent = Arc::new(
         Agent::builder()
             .provider(provider)
-            .tool(crate::turn_mode::SwitchModeTool)
             .tool(cersei_tools::status_update::StatusUpdateTool)
+            .mode_router(Box::new(router_provider), "router-model")
             .auto_compact(false)
             .build_sync()
             .expect("agent should build"),
     );
 
-    let events = collect_stream_events_input(
-        Arc::clone(&agent),
-        RunInput::new("run the tests").with_test_mode_selection(
-            crate::turn_mode::ModeSelection::single(crate::turn_mode::TurnMode::Build(
-                crate::turn_mode::BuildSubmode::RunVerify,
-            )),
-        ),
-    )
-    .await;
+    let events = collect_stream_events(Arc::clone(&agent), "implement the feature").await;
     let requests = captured.requests();
+    let router_requests = captured_router.requests();
 
-    assert_eq!(requests.len(), 2);
+    assert_eq!(router_requests.len(), 1);
+    assert_eq!(requests.len(), 1);
+    let router_user_message = router_requests[0].messages[0].display_text();
+    assert!(router_user_message.contains("## CURRENT USER REQUEST\nimplement the feature"));
+    assert!(!router_user_message.contains("## RECENT TRANSCRIPT TAIL"));
     let first_tools = requests[0]
         .tools
         .iter()
         .map(|tool| tool.name.as_str())
         .collect::<Vec<_>>();
-    let second_tools = requests[1]
-        .tools
-        .iter()
-        .map(|tool| tool.name.as_str())
-        .collect::<Vec<_>>();
-    assert!(first_tools.contains(&crate::turn_mode::SWITCH_MODE_TOOL));
-    assert!(!first_tools.contains(&cersei_tools::tool_names::UPDATE_STATUS));
-    assert!(second_tools.contains(&crate::turn_mode::SWITCH_MODE_TOOL));
-    assert!(second_tools.contains(&cersei_tools::tool_names::UPDATE_STATUS));
-    assert!(
-        requests[0]
-            .system
-            .as_deref()
-            .is_some_and(|system| system.contains("You are operating in [RUN_VERIFY] mode."))
-    );
-    assert!(
-        requests[1]
-            .system
-            .as_deref()
-            .is_some_and(|system| system.contains("Selected mode: [CODE]"))
-    );
+    assert!(first_tools.contains(&cersei_tools::tool_names::UPDATE_STATUS));
+    assert!(requests[0].system.as_deref().is_some_and(|system| {
+        system.contains("Selected-mode set: [FAST_CODE], [CODE], [RUN_VERIFY], [SETUP], [NICHE]")
+    }));
     assert!(events.iter().any(|event| {
         matches!(
             event,
-            SessionEvent::Turn(TurnEvent::ModeSwitched {
-                from: crate::turn_mode::TurnMode::Build(
-                    crate::turn_mode::BuildSubmode::RunVerify
-                ),
-                to: crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::Code),
-                mode_family: crate::turn_mode::ModeFamily::CodeTask,
-                reason
-            }) if reason.contains("source edits")
+            SessionEvent::Turn(TurnEvent::ModeSelected {
+                mode_selection,
+                origin: crate::turn_mode::ModeSelectionOrigin::Router,
+                ..
+            }) if mode_selection == &crate::turn_mode::ModeSelection::code_task()
+        )
+    }));
+}
+
+#[tokio::test]
+async fn router_failure_records_default_mode_origin() {
+    let provider = CapturingProvider::new([StopReason::EndTurn]);
+    let captured = provider.clone();
+    let router_provider = FailingProvider::default();
+    let captured_router = router_provider.clone();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider)
+            .mode_router(Box::new(router_provider), "router-model")
+            .auto_compact(false)
+            .build_sync()
+            .expect("agent should build"),
+    );
+
+    let events = collect_stream_events(Arc::clone(&agent), "implement the feature").await;
+
+    assert_eq!(captured_router.requests().len(), 1);
+    assert_eq!(captured.requests().len(), 1);
+    assert!(events.iter().any(|event| {
+        matches!(
+            event,
+            SessionEvent::Run(crate::events::RunEvent::Status(status))
+                if status.contains("Mode router failed; using default mode selection")
+        )
+    }));
+    assert!(events.iter().any(|event| {
+        matches!(
+            event,
+            SessionEvent::Turn(TurnEvent::ModeSelected {
+                mode_selection,
+                origin: crate::turn_mode::ModeSelectionOrigin::Default,
+                ..
+            }) if mode_selection == &crate::turn_mode::ModeSelection::code_task()
         )
     }));
 }
@@ -2127,7 +2358,7 @@ async fn stale_build_mode_submit_plan_model_call_is_rejected() {
         .find(|tool_call| tool_call.name == cersei_tools::tool_names::SUBMIT_PLAN)
         .expect("stale model call should be recorded");
     assert!(submit_plan.is_error);
-    assert!(submit_plan.result.contains("not visible in code mode"));
+    assert!(submit_plan.result.contains("not visible in build mode"));
 }
 
 #[tokio::test]

@@ -11,7 +11,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Agent,
+    Agent, SessionMode,
     contract::{
         AgentContractOptions, ContractBlock, ContractNudge, StatusItem, StatusItemState,
         StatusUpdate, render_agent_contract,
@@ -27,7 +27,7 @@ use super::guidance::GuidanceQueue;
 
 const PROVIDER_MAX_RETRIES: u32 = 5;
 const PROVIDER_MAX_RETRY_AFTER: Duration = Duration::from_mins(1);
-const CACHE_FAMILY_VERSION: u32 = 1;
+const CACHE_FAMILY_VERSION: u32 = 2;
 
 pub(super) struct CompletionRequestBundle {
     pub(super) request: CompletionRequest,
@@ -49,7 +49,7 @@ pub(super) fn build_completion_request(
     guidance: &mut GuidanceQueue,
     selection: &ModeSelection,
 ) -> CompletionRequestBundle {
-    let nudges = request_local_nudges(agent, turn, selection.selected(), guidance.drain_nudges());
+    let nudges = request_local_nudges(agent, turn, selection, guidance.drain_nudges());
     build_completion_request_with_nudges(agent, messages, nudges, selection)
 }
 
@@ -74,7 +74,7 @@ pub(super) fn build_completion_request_with_nudges(
     let visible_tools = agent
         .tools
         .iter()
-        .filter(|tool| model_visible_tool(selection.selected(), tool.as_ref(), has_existing_plan))
+        .filter(|tool| model_visible_tool(selection, tool.as_ref(), has_existing_plan))
         .collect::<Vec<_>>();
     let tool_contracts = visible_tools
         .iter()
@@ -144,9 +144,7 @@ fn cache_family(
         "version": CACHE_FAMILY_VERSION,
         "provider": agent.provider.name(),
         "model": model,
-        "turn_mode": selection.selected().as_str(),
-        "mode_family": selection.family().as_str(),
-        "allowed_modes": selection.allowed_mode_labels(),
+        "mode_set": selection.mode_labels(),
         "stable_prompt": contract.cache_identity.stable_prompt_hash,
         "tools": contract.cache_identity.tool_schema_hash,
         "cwd": agent.runtime.working_dir.display().to_string(),
@@ -177,11 +175,11 @@ fn short_hash(input: &str) -> String {
 }
 
 fn model_visible_tool(
-    mode: TurnMode,
+    selection: &ModeSelection,
     tool: &dyn cersei_tools::Tool,
     has_existing_plan: bool,
 ) -> bool {
-    turn_tool_policy::model_visible_tool(mode, tool, has_existing_plan)
+    turn_tool_policy::model_visible_tool(selection, tool, has_existing_plan)
 }
 
 pub(super) async fn open_stream_with_retry(
@@ -344,10 +342,56 @@ fn contract_options_for_turn(
         subordinate_guidelines: subordinate_guidelines(agent),
         status_update: status_update(agent, session_id),
         plan_context: plan_prompt_context(agent, session_id),
+        brainstorm_spec_path: Some(brainstorm_spec_path(agent, session_id)),
         nudges,
         has_auto_compact: agent.runtime.auto_compact,
         available_skills: agent.runtime.available_skills.clone(),
         ..Default::default()
+    }
+}
+
+fn brainstorm_spec_path(agent: &Agent, session_id: &str) -> String {
+    let slug = latest_user_slug(agent).unwrap_or_else(|| "request".to_string());
+    agent
+        .runtime
+        .working_dir
+        .join(".mimir")
+        .join("specs")
+        .join(format!("{session_id}-spec-{slug}.md"))
+        .display()
+        .to_string()
+}
+
+fn latest_user_slug(agent: &Agent) -> Option<String> {
+    let messages = agent.conversation.messages.lock();
+    messages.iter().rev().find_map(|message| match message {
+        Message::User(_) => Some(slugify(&message.display_text())),
+        Message::Assistant(_) | Message::System(_) | Message::ToolResult(_) => None,
+    })
+}
+
+fn slugify(text: &str) -> String {
+    let mut slug = String::new();
+    let mut last_dash = false;
+    for ch in text.chars().flat_map(char::to_lowercase) {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch);
+            last_dash = false;
+        } else if !last_dash && !slug.is_empty() {
+            slug.push('-');
+            last_dash = true;
+        }
+        if slug.len() >= 48 {
+            break;
+        }
+    }
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+    if slug.is_empty() {
+        "request".to_string()
+    } else {
+        slug
     }
 }
 
@@ -364,16 +408,16 @@ fn plan_prompt_context(agent: &Agent, session_id: &str) -> PlanPromptContext {
 pub(super) fn request_local_nudges(
     agent: &Agent,
     turn: u32,
-    turn_mode: TurnMode,
+    selection: &ModeSelection,
     mut nudges: Vec<ContractNudge>,
 ) -> Vec<ContractNudge> {
     if let Some(nudge) = file_context_changed_nudge(agent) {
         nudges.push(nudge);
     }
-    if let Some(nudge) = stale_status_nudge(agent, turn, turn_mode) {
+    if let Some(nudge) = stale_status_nudge(agent, turn, selection) {
         nudges.push(nudge);
     }
-    if let Some(nudge) = investigation_progress_nudge(agent, turn_mode) {
+    if let Some(nudge) = investigation_progress_nudge(agent, selection) {
         nudges.push(nudge);
     }
     nudges
@@ -418,8 +462,12 @@ fn subordinate_guidelines(agent: &Agent) -> Vec<ContractBlock> {
     blocks
 }
 
-fn stale_status_nudge(agent: &Agent, turn: u32, turn_mode: TurnMode) -> Option<ContractNudge> {
-    if turn <= 2 || !turn_mode.allows_status_updates() || turn_mode == TurnMode::Plan {
+fn stale_status_nudge(
+    agent: &Agent,
+    turn: u32,
+    selection: &ModeSelection,
+) -> Option<ContractNudge> {
+    if turn <= 2 || !selection.allows_status_updates() {
         return None;
     }
     let session_id = agent
@@ -437,7 +485,7 @@ fn stale_status_nudge(agent: &Agent, turn: u32, turn_mode: TurnMode) -> Option<C
         .then_some(ContractNudge::StaleStatus)
 }
 
-fn investigation_progress_nudge(agent: &Agent, turn_mode: TurnMode) -> Option<ContractNudge> {
+fn investigation_progress_nudge(agent: &Agent, selection: &ModeSelection) -> Option<ContractNudge> {
     const INVESTIGATION_WINDOW: usize = 5;
 
     let messages = agent.conversation.messages.lock();
@@ -449,12 +497,17 @@ fn investigation_progress_nudge(agent: &Agent, turn_mode: TurnMode) -> Option<Co
         return None;
     }
 
-    match turn_mode {
-        TurnMode::Build(BuildSubmode::Code | BuildSubmode::Setup | BuildSubmode::Niche) => {
+    match selection.session_mode() {
+        SessionMode::Plan => Some(ContractNudge::InvestigationProgressPlan),
+        SessionMode::Build
+            if selection.contains(TurnMode::Build(BuildSubmode::Brainstorm))
+                || selection.contains(TurnMode::Build(BuildSubmode::Code))
+                || selection.contains(TurnMode::Build(BuildSubmode::Setup))
+                || selection.contains(TurnMode::Build(BuildSubmode::Niche)) =>
+        {
             Some(ContractNudge::InvestigationProgressBuild)
         }
-        TurnMode::Build(_) => None,
-        TurnMode::Plan => Some(ContractNudge::InvestigationProgressPlan),
+        SessionMode::Build => None,
     }
 }
 
@@ -691,7 +744,6 @@ mod tests {
     fn coding_planning_agent() -> Agent {
         let mut tools = cersei_tools::coding();
         tools.extend(cersei_tools::planning());
-        tools.push(Box::new(crate::turn_mode::SwitchModeTool));
         Agent::builder()
             .provider(NoopProvider)
             .tools(tools)
@@ -731,13 +783,6 @@ mod tests {
 
     fn selection_for(turn_mode: TurnMode) -> ModeSelection {
         ModeSelection::single(turn_mode)
-    }
-
-    fn selection_for_family(
-        turn_mode: TurnMode,
-        family: crate::turn_mode::ModeFamily,
-    ) -> ModeSelection {
-        ModeSelection::new(turn_mode, family)
     }
 
     fn has_tool(request: &CompletionRequest, name: &str) -> bool {
@@ -810,7 +855,7 @@ mod tests {
         );
         let base_family = cache_family_for(&base, TurnMode::Build(BuildSubmode::Code));
 
-        let mode_family = cache_family_for(&base, TurnMode::Build(BuildSubmode::Chat));
+        let chat_family = cache_family_for(&base, TurnMode::Build(BuildSubmode::Chat));
         let tools_family = cache_family_for(
             &cache_agent(
                 "cache-a",
@@ -848,7 +893,7 @@ mod tests {
             TurnMode::Build(BuildSubmode::Code),
         );
 
-        assert_ne!(base_family, mode_family);
+        assert_ne!(base_family, chat_family);
         assert_ne!(base_family, tools_family);
         assert_ne!(base_family, prompt_family);
         assert_ne!(base_family, model_family);
@@ -856,7 +901,7 @@ mod tests {
     }
 
     #[test]
-    fn cache_family_changes_for_mode_family() {
+    fn cache_family_changes_for_selected_mode_set() {
         let agent = cache_agent(
             "cache-a",
             "model-a",
@@ -865,7 +910,7 @@ mod tests {
         );
         let selected = TurnMode::Build(BuildSubmode::Code);
         let single = selection_for(selected);
-        let code_task = selection_for_family(selected, crate::turn_mode::ModeFamily::CodeTask);
+        let code_task = ModeSelection::code_task();
 
         assert_ne!(
             cache_family_for_selection(&agent, &single),
@@ -901,7 +946,7 @@ mod tests {
     }
 
     #[test]
-    fn chat_submode_request_allows_web_lookup_only() {
+    fn chat_submode_request_keeps_build_tools_but_prompts_chat_constraints() {
         let agent = coding_planning_agent();
         let mut guidance = GuidanceQueue::new();
 
@@ -916,17 +961,17 @@ mod tests {
         let system = request.system.as_deref().unwrap_or_default();
 
         assert!(has_tool(&request, cersei_tools::tool_names::WEB_FETCH));
-        assert!(!has_tool(&request, cersei_tools::tool_names::READ_FILE));
-        assert!(!has_tool(&request, cersei_tools::tool_names::BASH));
-        assert!(!has_tool(&request, cersei_tools::tool_names::EDIT_FILE));
-        assert!(!has_tool(&request, cersei_tools::tool_names::UPDATE_STATUS));
+        assert!(has_tool(&request, cersei_tools::tool_names::READ_FILE));
+        assert!(has_tool(&request, cersei_tools::tool_names::BASH));
+        assert!(has_tool(&request, cersei_tools::tool_names::EDIT_FILE));
+        assert!(has_tool(&request, cersei_tools::tool_names::UPDATE_STATUS));
         assert!(system.contains("## Tool Use"));
         assert!(system.contains("Use web lookup only"));
         assert!(system.contains("[CHAT]"));
     }
 
     #[test]
-    fn run_verify_submode_allows_shell_but_not_source_edits() {
+    fn run_verify_submode_keeps_build_tools_but_prompts_no_edits() {
         let agent = coding_planning_agent();
         let mut guidance = GuidanceQueue::new();
 
@@ -938,15 +983,17 @@ mod tests {
             &selection_for(TurnMode::Build(BuildSubmode::RunVerify)),
         )
         .request;
+        let system = request.system.as_deref().unwrap_or_default();
 
         assert!(has_tool(&request, cersei_tools::tool_names::BASH));
-        assert!(!has_tool(&request, cersei_tools::tool_names::EDIT_FILE));
-        assert!(!has_tool(&request, cersei_tools::tool_names::UPDATE_STATUS));
-        assert!(has_tool(&request, crate::turn_mode::SWITCH_MODE_TOOL));
+        assert!(has_tool(&request, cersei_tools::tool_names::EDIT_FILE));
+        assert!(has_tool(&request, cersei_tools::tool_names::UPDATE_STATUS));
+        assert!(system.contains("[RUN_VERIFY]"));
+        assert!(system.contains("no project modifications"));
     }
 
     #[test]
-    fn fast_code_submode_allows_edits_without_status_updates() {
+    fn fast_code_submode_keeps_build_tools_but_prompts_fast_constraints() {
         let agent = coding_planning_agent();
         let mut guidance = GuidanceQueue::new();
 
@@ -962,10 +1009,9 @@ mod tests {
 
         assert!(has_tool(&request, cersei_tools::tool_names::EDIT_FILE));
         assert!(has_tool(&request, cersei_tools::tool_names::REPLACE_SYMBOL));
-        assert!(!has_tool(&request, cersei_tools::tool_names::UPDATE_STATUS));
-        assert!(has_tool(&request, crate::turn_mode::SWITCH_MODE_TOOL));
+        assert!(has_tool(&request, cersei_tools::tool_names::UPDATE_STATUS));
         assert!(system.contains("[FAST_CODE]"));
-        assert!(system.contains("switch_mode"));
+        assert!(system.contains("no status updates"));
     }
 
     #[test]
@@ -985,7 +1031,6 @@ mod tests {
             cersei_tools::tool_names::INTERMEDIATE_ANSWER
         ));
         assert!(has_tool(&request, cersei_tools::tool_names::UPDATE_STATUS));
-        assert!(!has_tool(&request, crate::turn_mode::SWITCH_MODE_TOOL));
         assert!(system.contains("## Mode Contract"));
         assert!(!system.contains("<mode_contract>"));
         assert!(system.contains("Planning only"));

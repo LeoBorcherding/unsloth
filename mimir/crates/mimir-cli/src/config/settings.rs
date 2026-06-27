@@ -2,7 +2,10 @@ use std::{collections::HashMap, path::Path, path::PathBuf};
 
 use serde_json::{Map, Value};
 
-use crate::{session::ThinkingEffort, trust::DefaultProjectTrust};
+use crate::{
+    session::{ClassifierSettings, ThinkingEffort},
+    trust::DefaultProjectTrust,
+};
 
 use super::{MimirSettings, json_io::read_optional_json};
 
@@ -12,11 +15,11 @@ pub(super) fn apply_settings_file(
     warnings: &mut Vec<String>,
 ) {
     if let Some(value) = read_optional_json(path, warnings) {
-        apply_settings_json(settings, &value);
+        apply_settings_json(settings, &value, warnings);
     }
 }
 
-fn apply_settings_json(settings: &mut MimirSettings, value: &Value) {
+fn apply_settings_json(settings: &mut MimirSettings, value: &Value, warnings: &mut Vec<String>) {
     if let Some(tokens) = value.pointer("/model/contextWindowTokens") {
         if tokens.is_null() {
             settings.model.context_window_tokens = None;
@@ -53,6 +56,12 @@ fn apply_settings_json(settings: &mut MimirSettings, value: &Value) {
     if let Some(hidden_models) = value.get("hiddenModels").and_then(Value::as_object) {
         settings.hidden_models = parse_hidden_models(hidden_models);
     }
+    if let Some(classifier) = value.get("classifier") {
+        settings.classifier = parse_classifier_settings(classifier, warnings);
+    }
+    if let Some(enabled) = value.get("brainstormModeEnabled").and_then(Value::as_bool) {
+        settings.brainstorm_mode_enabled = enabled;
+    }
 }
 
 fn non_empty_string(value: &Value) -> Option<String> {
@@ -80,4 +89,23 @@ fn parse_hidden_models(hidden_models: &Map<String, Value>) -> HashMap<String, Ve
             (!models.is_empty()).then(|| (provider_id.clone(), models))
         })
         .collect()
+}
+
+fn parse_classifier_settings(
+    value: &Value,
+    warnings: &mut Vec<String>,
+) -> Option<ClassifierSettings> {
+    let Some(object) = value.as_object() else {
+        warnings.push("Ignoring classifier settings: classifier must be an object".to_string());
+        return None;
+    };
+    let provider = object.get("provider").and_then(non_empty_string);
+    let Some(model) = object.get("model").and_then(non_empty_string) else {
+        warnings.push(
+            "Ignoring classifier settings: classifier.model is required when classifier is present"
+                .to_string(),
+        );
+        return None;
+    };
+    Some(ClassifierSettings { provider, model })
 }

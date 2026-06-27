@@ -967,10 +967,7 @@ mod tests {
     async fn mode_selection_persists_on_active_branch_without_model_message() {
         let temp = tempfile::tempdir().unwrap();
         let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
-        let selection = ModeSelection::new(
-            cersei_types::TurnMode::Build(cersei_types::BuildSubmode::Code),
-            cersei_types::ModeFamily::CodeTask,
-        );
+        let selection = ModeSelection::code_task();
 
         memory
             .store("session-a", &[Message::user("hello")])

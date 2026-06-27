@@ -25,7 +25,7 @@ pub use effort::EffortLevel;
 pub use output::{AgentOutput, ToolCallRecord};
 pub use run_input::{
     AcceptedPlanContext, LineRange, ParseLineRangeError, PlanRunIntent, RunInput, RunReference,
-    RunReferenceKind, RunSkill,
+    RunReferenceKind, RunRouting, RunSkill,
 };
 
 use cersei_hooks::Hook;
@@ -73,6 +73,7 @@ pub enum TreeSummaryMode {
 
 pub struct Agent {
     provider: Box<dyn Provider>,
+    router: Option<turn_mode::router::ModeRouter>,
     tools: Vec<Box<dyn Tool>>,
     model: ModelSettings,
     prompts: PromptSettings,
@@ -109,6 +110,7 @@ struct RuntimeSettings {
     cancel_token: tokio_util::sync::CancellationToken,
     active_run_cancel: Arc<parking_lot::Mutex<Option<tokio_util::sync::CancellationToken>>>,
     mode_selection: parking_lot::Mutex<Option<ModeSelection>>,
+    build_brainstorm_enabled: bool,
     available_skills: Vec<contract::SkillSummary>,
     cache_environment: Vec<(String, String)>,
 }
@@ -168,6 +170,10 @@ impl Agent {
 
     fn clear_mode_selection(&self) {
         *self.runtime.mode_selection.lock() = None;
+    }
+
+    fn build_brainstorm_enabled(&self) -> bool {
+        self.runtime.build_brainstorm_enabled
     }
 
     /// Return the current `update_status` snapshot for this session.

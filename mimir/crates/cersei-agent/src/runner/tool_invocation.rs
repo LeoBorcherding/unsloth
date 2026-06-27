@@ -5,7 +5,7 @@ use cersei_tools::{
     permissions::PermissionDecision,
 };
 
-use crate::{Agent, turn_mode::TurnMode};
+use crate::{Agent, turn_mode::ModeSelection};
 
 use super::{
     tool_hooks::{run_post_tool_hooks, run_pre_tool_hooks},
@@ -15,13 +15,13 @@ use super::{
 pub(super) type ToolUseBlock = (String, String, serde_json::Value);
 pub(super) type ToolExecutionResult = (String, String, serde_json::Value, ToolResult, Duration);
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(super) struct ToolBatchMetadata {
     pub(super) turn: u32,
     pub(super) cumulative_cost_usd: f64,
     pub(super) message_count: usize,
     pub(super) origin: ToolInvocationOrigin,
-    pub(super) turn_mode: TurnMode,
+    pub(super) mode_selection: ModeSelection,
 }
 
 pub(super) async fn run_tools_parallel(
@@ -43,7 +43,7 @@ pub(super) async fn run_tools_parallel(
                 cumulative_cost_usd: metadata.cumulative_cost_usd,
                 message_count: metadata.message_count,
                 origin: metadata.origin,
-                turn_mode: metadata.turn_mode,
+                mode_selection: metadata.mode_selection.clone(),
             };
 
             async move { run_single_tool(agent, request).await }
@@ -63,7 +63,7 @@ pub(super) struct ToolRunRequest {
     pub(super) cumulative_cost_usd: f64,
     pub(super) message_count: usize,
     pub(super) origin: ToolInvocationOrigin,
-    pub(super) turn_mode: TurnMode,
+    pub(super) mode_selection: ModeSelection,
 }
 
 async fn run_single_tool(agent: &Agent, request: ToolRunRequest) -> ToolExecutionResult {
@@ -79,9 +79,12 @@ async fn run_single_tool(agent: &Agent, request: ToolRunRequest) -> ToolExecutio
         );
     };
 
-    if let Some(reason) =
-        tool_policy::availability_denial(request.turn_mode, tool, request.origin, &request.tool_ctx)
-    {
+    if let Some(reason) = tool_policy::availability_denial(
+        &request.mode_selection,
+        tool,
+        request.origin,
+        &request.tool_ctx,
+    ) {
         return finish_tool_execution(
             request,
             executed_input,

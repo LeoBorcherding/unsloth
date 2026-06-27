@@ -6,7 +6,7 @@ use cersei_tools::{
 };
 
 use crate::plan_worker::PlanWorker;
-use crate::turn_mode::{TurnMode, tool_policy as turn_tool_policy};
+use crate::turn_mode::{ModeSelection, tool_policy as turn_tool_policy};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ToolInvocationOrigin {
@@ -39,7 +39,7 @@ pub(super) fn permission_request(
 }
 
 pub(super) fn availability_denial(
-    mode: TurnMode,
+    selection: &ModeSelection,
     tool: &dyn Tool,
     origin: ToolInvocationOrigin,
     ctx: &ToolContext,
@@ -47,7 +47,7 @@ pub(super) fn availability_denial(
     match origin {
         ToolInvocationOrigin::Model => {
             let has_existing_plan = ctx.tool_runtime.plan_file(&ctx.session_id).is_some();
-            if turn_tool_policy::model_visible_tool(mode, tool, has_existing_plan) {
+            if turn_tool_policy::model_visible_tool(selection, tool, has_existing_plan) {
                 None
             } else if !tool.is_available() {
                 Some(format!("Tool '{}' is unavailable", tool.name()))
@@ -55,7 +55,7 @@ pub(super) fn availability_denial(
                 Some(format!(
                     "Tool '{}' is not visible in {} mode",
                     tool.name(),
-                    mode.as_str()
+                    selection.session_mode().as_str()
                 ))
             }
         }
@@ -248,24 +248,13 @@ mod tests {
     fn plan_mode_allows_bash_model_requests() {
         let ctx = plan_mode_ctx();
         let bash = cersei_tools::bash::BashTool;
+        let selection = crate::turn_mode::ModeSelection::single(crate::turn_mode::TurnMode::Plan);
 
         assert!(
-            availability_denial(
-                crate::turn_mode::TurnMode::Plan,
-                &bash,
-                ToolInvocationOrigin::Model,
-                &ctx,
-            )
-            .is_none()
+            availability_denial(&selection, &bash, ToolInvocationOrigin::Model, &ctx,).is_none()
         );
         assert!(
-            availability_denial(
-                crate::turn_mode::TurnMode::Plan,
-                &bash,
-                ToolInvocationOrigin::User,
-                &ctx,
-            )
-            .is_none()
+            availability_denial(&selection, &bash, ToolInvocationOrigin::User, &ctx,).is_none()
         );
         assert!(plan_mode_denial(&ctx, &bash_request(&ctx, "test", "cargo test")).is_none());
     }
@@ -274,6 +263,7 @@ mod tests {
     fn plan_mode_allows_edit_file_only_for_current_plan_file() {
         let ctx = plan_mode_ctx();
         let plan_path = ctx.working_dir.join(".mimir/plans/session-plan.md");
+        let selection = crate::turn_mode::ModeSelection::single(crate::turn_mode::TurnMode::Plan);
         ctx.tool_runtime.set_plan_file(
             &ctx.session_id,
             cersei_tools::PlanFileArtifact::new(plan_path.clone(), Some("session-plan".into())),
@@ -281,13 +271,7 @@ mod tests {
         let edit = cersei_tools::anchor_edit::EditFileTool;
 
         assert!(
-            availability_denial(
-                crate::turn_mode::TurnMode::Plan,
-                &edit,
-                ToolInvocationOrigin::Model,
-                &ctx,
-            )
-            .is_none()
+            availability_denial(&selection, &edit, ToolInvocationOrigin::Model, &ctx,).is_none()
         );
 
         let allowed =
@@ -313,18 +297,13 @@ mod tests {
     }
 
     #[test]
-    fn run_verify_denies_model_origin_source_edits() {
+    fn code_task_keeps_model_origin_source_edits_visible() {
         let ctx = plan_mode_ctx();
         let edit = cersei_tools::anchor_edit::EditFileTool;
+        let selection = crate::turn_mode::ModeSelection::code_task();
 
         assert!(
-            availability_denial(
-                crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::RunVerify),
-                &edit,
-                ToolInvocationOrigin::Model,
-                &ctx,
-            )
-            .is_some()
+            availability_denial(&selection, &edit, ToolInvocationOrigin::Model, &ctx,).is_none()
         );
     }
 }

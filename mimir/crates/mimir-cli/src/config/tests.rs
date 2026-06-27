@@ -104,6 +104,28 @@ fn project_settings_override_global_settings() {
 }
 
 #[test]
+fn settings_load_brainstorm_mode_gate() {
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let cwd = tempdir.path().join("repo");
+    fs::create_dir_all(&cwd).expect("repo should be created");
+    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+
+    fs::write(
+        ConfigStore::from_env().settings_path(),
+        r#"{"brainstormModeEnabled":false}"#,
+    )
+    .expect("settings should be written");
+
+    let (settings, warnings) = load_trusted_settings_for_test(&cwd);
+    let session = crate::session::SessionConfig::for_cwd(&cwd);
+
+    assert!(warnings.is_empty());
+    assert!(!settings.brainstorm_mode_enabled);
+    assert!(!session.brainstorm_mode_enabled);
+}
+
+#[test]
 fn saved_default_and_models_json_provider_reload() {
     let _lock = ENV_LOCK.lock().expect("env lock should not poison");
     let tempdir = tempfile::tempdir().expect("tempdir should be created");

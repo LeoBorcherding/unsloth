@@ -1,54 +1,38 @@
+use std::fmt::Write as _;
+
 use super::types::{BuildSubmode, ModeSelection, TurnMode};
 
 /// Returns the selected Build submode contract.
 #[must_use]
-pub fn build_mode_contract(submode: BuildSubmode) -> &'static str {
+pub fn build_mode_contract(submode: BuildSubmode, brainstorm_spec_path: Option<&str>) -> String {
     match submode {
-        BuildSubmode::Chat => CHAT_CONTRACT,
-        BuildSubmode::Analyze => ANALYZE_CONTRACT,
-        BuildSubmode::FastCode => FAST_CODE_CONTRACT,
-        BuildSubmode::Code => CODE_CONTRACT,
-        BuildSubmode::RunVerify => RUN_VERIFY_CONTRACT,
-        BuildSubmode::Setup => SETUP_CONTRACT,
-        BuildSubmode::Niche => NICHE_CONTRACT,
+        BuildSubmode::Chat => CHAT_CONTRACT.to_string(),
+        BuildSubmode::AdvancedChat => ADVANCED_CHAT_CONTRACT.to_string(),
+        BuildSubmode::Brainstorm => brainstorm_contract(brainstorm_spec_path),
+        BuildSubmode::FastCode => FAST_CODE_CONTRACT.to_string(),
+        BuildSubmode::Code => CODE_CONTRACT.to_string(),
+        BuildSubmode::RunVerify => RUN_VERIFY_CONTRACT.to_string(),
+        BuildSubmode::Setup => SETUP_CONTRACT.to_string(),
+        BuildSubmode::Niche => NICHE_CONTRACT.to_string(),
     }
 }
 
-/// Renders build-mode guidance for a selected mode.
+/// Renders build-mode guidance for a selected mode set.
 #[must_use]
-pub fn build_selection_contract(selection: &ModeSelection) -> String {
-    let Some(selected) = selection.selected().build_submode() else {
+pub fn build_selection_contract(
+    selection: &ModeSelection,
+    brainstorm_spec_path: Option<&str>,
+) -> String {
+    if selection.session_mode() != cersei_types::SessionMode::Build {
         return String::new();
-    };
-    let preamble = selection_contract(selection);
-    if selection.family().allowed_modes().len() == 1 {
-        return format!("{}\n\n{}", preamble, build_mode_contract(selected));
     }
-
-    let mut text = format!(
-        "{}\n\n\
-         Use the selected mode contract for this request. Switch targets record the compatible task shape; they do not broaden the visible tool set.\n\n\
-         Selected mode contract:\n\n{}",
-        preamble,
-        build_mode_contract(selected)
-    );
-
-    let related = selection
-        .family()
-        .allowed_modes()
-        .iter()
-        .filter_map(|mode| match mode {
-            TurnMode::Build(submode) if *submode != selected => Some(format!(
-                "- [{}]: {}",
-                submode.mode_id(),
-                mode_summary(*submode)
-            )),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    if !related.is_empty() {
-        text.push_str("\n\nOther switch targets in this family:\n");
-        text.push_str(&related.join("\n"));
+    let mut text = selection_contract(selection);
+    text.push_str("\n\n### INTERACTION MODES & WORKFLOW");
+    for mode in selection.modes() {
+        if let TurnMode::Build(submode) = mode {
+            text.push_str("\n\n");
+            text.push_str(&build_mode_contract(*submode, brainstorm_spec_path));
+        }
     }
     text
 }
@@ -56,59 +40,121 @@ pub fn build_selection_contract(selection: &ModeSelection) -> String {
 /// Renders mode-selection guidance for any selected mode.
 #[must_use]
 pub fn selection_contract(selection: &ModeSelection) -> String {
-    let contract = format!(
-        "{}\n{}",
-        MODE_SELECTION_BASE_CONTRACT,
-        mode_selection_contract_text(selection)
-    );
-    let allowed = selection.family().allowed_modes();
-    if allowed.len() == 1 {
-        return format!(
-            "{}\n\nYou are operating in [{}] mode.",
-            contract,
-            selection.selected().mode_id()
+    if selection.single_mode() == Some(TurnMode::Plan) {
+        return plan_mode_contract().to_string();
+    }
+
+    if let Some(mode) = selection.single_mode() {
+        let mut text = String::from(
+            "### MODE SELECTION PRIMER\n\
+             - This request has one selected mode contract.\n\
+             - Do not re-evaluate mode on each step.\n\
+             - Each mode has a stable identifier `modeId`. Always reference modes by `modeId`.",
         );
+        let _ = write!(text, "\n\nYou are operating in [{}] mode.", mode.mode_id());
+        return text;
     }
 
-    format!(
-        "{}\n\nSelected mode: [{}]\nPersisted mode family: `{}`\nSwitch targets for this family: {}",
-        contract,
-        selection.selected().mode_id(),
-        selection.family().as_str(),
-        allowed_mode_list(allowed),
-    )
-}
-
-const MODE_SELECTION_BASE_CONTRACT: &str =
-    "Mode is selected once for this request and persisted across compatible follow-ups.";
-const MODE_SELECTION_BUILD_SWITCH_CONTRACT: &str = "Do not re-evaluate the mode at every step. Call `switch_mode` only when the active request cannot be completed under the current selected build mode's constraints.";
-const MODE_SELECTION_LOCKED_CONTRACT: &str =
-    "Do not re-evaluate the mode at every step. Continue under the selected mode contract.";
-
-fn mode_selection_contract_text(selection: &ModeSelection) -> &'static str {
-    match selection.selected() {
-        TurnMode::Build(_) => MODE_SELECTION_BUILD_SWITCH_CONTRACT,
-        TurnMode::Plan => MODE_SELECTION_LOCKED_CONTRACT,
+    let mut text = String::from(
+        "### MODE SELECTION PRIMER\n\
+         - The modes below are the selected-mode set for this request.\n\
+         - Mode is selected once for this request: at the very beginning of the first step, choose one interaction mode from this set and memorize it; no mode re-evaluation on each step.\n\
+         - Each mode has a stable identifier `modeId`. Always reference modes by `modeId`.\n\
+         - Apply the decision tree top-to-bottom at once, no backtracking.\n\
+         - Use tie-breakers immediately, without reasoning loops.\n\
+         - Keep using the chosen mode until that mode's persistence rule explicitly says to continue under another selected mode contract.",
+    );
+    let _ = write!(
+        text,
+        "\n\nSelected-mode set: {}",
+        mode_set_list(selection.modes()),
+    );
+    text.push_str("\n\nDecision tree (apply top-to-bottom, pick the first match fast):");
+    for mode in selection.decision_modes() {
+        if let TurnMode::Build(submode) = mode {
+            let _ = write!(
+                text,
+                "\n- [{}] — {}",
+                submode.mode_id(),
+                mode_decision_text(submode)
+            );
+        }
     }
+    text.push_str("\n\nTie-breakers and persistence:");
+    for mode in selection.decision_modes() {
+        if let TurnMode::Build(submode) = mode {
+            let _ = write!(
+                text,
+                "\n- [{}]: {}",
+                submode.mode_id(),
+                mode_tie_breaker(submode)
+            );
+        }
+    }
+    text
 }
 
-fn allowed_mode_list(modes: &[TurnMode]) -> String {
+/// Renders Plan Mode guidance.
+#[must_use]
+pub fn plan_mode_contract() -> &'static str {
+    "### PLAN MODE\n\
+     You are operating in [PLAN] mode.\n\
+     Follow the planning workflow below for this request."
+}
+
+fn mode_set_list(modes: &[TurnMode]) -> String {
     modes
         .iter()
-        .map(|mode| mode.as_str())
+        .map(|mode| format!("[{}]", mode.mode_id()))
         .collect::<Vec<_>>()
         .join(", ")
 }
 
-fn mode_summary(submode: BuildSubmode) -> &'static str {
+fn mode_decision_text(submode: BuildSubmode) -> &'static str {
     match submode {
-        BuildSubmode::Chat => "direct chat or quick general answer",
-        BuildSubmode::Analyze => "read-only project analysis",
-        BuildSubmode::FastCode => "tiny focused edit",
-        BuildSubmode::Code => "full implementation workflow",
-        BuildSubmode::RunVerify => "run commands and report evidence",
-        BuildSubmode::Setup => "environment or configuration work",
-        BuildSubmode::Niche => "specialized evidence-heavy analysis",
+        BuildSubmode::Chat => {
+            "small talk, greetings, quick general answer, or non-project factual response"
+        }
+        BuildSubmode::AdvancedChat => {
+            "read-only project explanation, advice, option comparison, or codebase analysis"
+        }
+        BuildSubmode::Brainstorm => {
+            "large feature/spec request with unclear requirements that needs collaborative decisions"
+        }
+        BuildSubmode::FastCode => "trivial project change that can finish in 1-3 steps",
+        BuildSubmode::Code => "project code changes or ambiguous implementation work",
+        BuildSubmode::RunVerify => "run app/tests or short safe commands to collect evidence",
+        BuildSubmode::Setup => "build, install, configure, or fix environment/setup",
+        BuildSubmode::Niche => {
+            "specialized forensic, reverse-engineering, recovery, cryptanalysis, or security task"
+        }
+    }
+}
+
+fn mode_tie_breaker(submode: BuildSubmode) -> &'static str {
+    match submode {
+        BuildSubmode::Chat => {
+            "If unsure between `[CHAT]` and `[ADVANCED_CHAT]`, choose `[CHAT]`; leaving the `[CHAT]` contract is strictly forbidden."
+        }
+        BuildSubmode::AdvancedChat => {
+            "If the user explicitly asks for implementation or file changes, choose `[CODE]`; continue under the `[CODE]` contract if, after the answer, the user explicitly asks to modify the project."
+        }
+        BuildSubmode::Brainstorm => {
+            "If unsure between `[BRAINSTORM]` and `[CODE]`, choose `[CODE]`; continue under the `[CODE]` contract once the spec is ready or the user refuses more questions."
+        }
+        BuildSubmode::FastCode => {
+            "If unsure between `[FAST_CODE]` and `[CODE]`, choose `[FAST_CODE]`; continue under the `[CODE]` contract if you cannot finish after 3 steps."
+        }
+        BuildSubmode::Code => "Default here when implementation or task scope is uncertain.",
+        BuildSubmode::RunVerify => {
+            "If unsure between `[RUN_VERIFY]` and `[CODE]`, choose `[CODE]`; continue under the `[CODE]` contract if you cannot finish after 3 steps."
+        }
+        BuildSubmode::Setup => {
+            "If unsure between `[SETUP]` and `[CODE]`, choose `[SETUP]`; continue under the `[CODE]` contract if significant application code changes are required."
+        }
+        BuildSubmode::Niche => {
+            "If unsure between `[NICHE]` and `[CODE]`, choose `[CODE]`; continue under the `[CODE]` contract if the task reveals need for significant code implementation."
+        }
     }
 }
 
@@ -119,8 +165,11 @@ pub fn build_response_format(submode: BuildSubmode) -> &'static str {
         BuildSubmode::Chat => {
             "Answer directly and concisely. Do not describe project work that was not performed."
         }
-        BuildSubmode::Analyze => {
+        BuildSubmode::AdvancedChat => {
             "Answer with the findings and cite relevant paths when useful. Do not claim implementation or verification."
+        }
+        BuildSubmode::Brainstorm => {
+            "Summarize the spec state, open decisions, and where the spec was saved. If the spec is ready, state that implementation can proceed."
         }
         BuildSubmode::FastCode => {
             "Final responses should briefly state the tiny change and any quick check run. If no check ran, say so."
@@ -129,7 +178,7 @@ pub fn build_response_format(submode: BuildSubmode) -> &'static str {
             "Final responses should be concise. Include what changed and what verification ran. If verification was not run, say so."
         }
         BuildSubmode::RunVerify => {
-            "Report the command/check results with exit status and key output. If changes are needed, call switch_mode and continue in Code mode before editing."
+            "Report command/check results with exit status and key output. If changes were needed and `[CODE]` was available, include the code-mode outcome."
         }
         BuildSubmode::Setup => {
             "Report the setup/configuration outcome and verification evidence such as versions, successful checks, or reachable services."
@@ -147,7 +196,7 @@ const CHAT_CONTRACT: &str = r"## [CHAT] Chat Mode (quick/general queries)
   2. Use web lookup only when the answer depends on current public information or the user supplied a URL.
 - Constraints: do not inspect or modify the project, do not start any project workflow, no plan, no status updates.";
 
-const ANALYZE_CONTRACT: &str = r"## [ANALYZE] Analyze Mode (project advice/explanations; read-only project analysis)
+const ADVANCED_CHAT_CONTRACT: &str = r"## [ADVANCED_CHAT] Advanced Chat Mode (read-only project advice/explanations)
 - Scope: explain something, describe how it works, analyze, find relevant code or information, or propose options without project modifications.
 - Actions (Workflow):
   1. Identify what information is needed to answer the user's question.
@@ -160,6 +209,35 @@ const ANALYZE_CONTRACT: &str = r"## [ANALYZE] Analyze Mode (project advice/expla
   4. Submit the answer in the final response.
 - Constraints: no project modifications; do not run tests/app unless explicitly requested; no plan, no status updates.";
 
+fn brainstorm_contract(spec_path: Option<&str>) -> String {
+    let path = spec_path.unwrap_or("<cwd>/.mimir/specs/<session-id>-spec-<slug>.md");
+    format!(
+        r"## [BRAINSTORM] Collaborative Spec Creating Mode (scope and decision support for large new functionality)
+- Trigger: substantial new capability, large subsystem/module, or explicit request to create or improve a plan/specification where key requirements are incomplete, ambiguous, conflicting, or need user decisions.
+- Scope: collaboratively generate a detailed technical specification file based on user decisions and agent research.
+- Spec file: `{path}`
+- Actions (Workflow):
+  1. Analyze the task to identify unknowns, ambiguities, conflicts, and key decision points. Classify them as:
+    - `User-Only`: product decisions, preferences, non-standard logic, priorities, UX choices, rollout choices, or acceptance criteria that cannot be inferred safely.
+    - `Researchable`: technical facts that can be resolved from the repo, docs, tests, current context, or web search after user-only decisions are known.
+  2. If `User-Only` questions exist, choose the engagement strategy:
+    - If the user clearly asked to plan/discuss, inspect targeted project context before asking.
+    - Otherwise immediately call ask_user to confirm availability and whether the user wants final spec review.
+  3. If the user is not ready, refuses questions, or there are no `User-Only` questions, skip remaining Brainstorm steps and continue under the `[CODE]` contract using current information.
+  4. Group all `User-Only` questions into logical high-level blocks. Use update_status to show the block plan and current block.
+  5. Process each block sequentially:
+    - Use one ask_user call per block with one to three structured questions. Each bounded option must include compact pros/cons and a recommendation in its description, with the recommended option first.
+    - After the user answers a block, immediately resolve related `Researchable` questions with targeted tools.
+    - Synthesize answers and research into the spec file.
+    - Update the spec file at the exact Spec file path above.
+    - Refresh update_status with the completed block and next block.
+  6. If the user requested final spec review, call ask_user after all blocks are saved. Apply requested spec edits and reconfirm if needed.
+  7. Continue under the `[CODE]` contract and implement using the generated spec file as the primary instruction.
+- Spec content: goal, success criteria, non-goals, decisions made, research findings, implementation outline, test/verification plan, risks, and any remaining open questions.
+- Constraints: read-only except creating/modifying the Spec file above; do not modify other project files; do not run tests; avoid deep reference-chasing after the spec is unblocked."
+    )
+}
+
 const FAST_CODE_CONTRACT: &str = r"## [FAST_CODE] Fast Code Mode (fast simple changes; act immediately)
 - Scope: a straightforward request requiring a trivial project change or tiny refactor that can be truly completed in 1-3 steps without gathering extra information.
 - Scope: simple edits in code, tests, settings, or documentation/KDoc/CHANGELOG only if truly trivial. Do not create tests unless explicitly requested by the user.
@@ -167,7 +245,7 @@ const FAST_CODE_CONTRACT: &str = r"## [FAST_CODE] Fast Code Mode (fast simple ch
   1. Apply the minimal, focused change that can be completed within 1-3 steps.
   2. Only if explicitly requested by the user, run one quick check such as compile or a single targeted test.
   3. Submit results in the final response.
-  4. If not finished after 3 steps, call `switch_mode` and continue in Code mode.
+  4. If not finished after 3 steps, continue under the `[CODE]` contract.
 - Constraints: no broad refactors or sweeps, no multi-file changes beyond what is strictly necessary; no plan, no status updates.";
 
 const CODE_CONTRACT: &str = r"## [CODE] Code Mode (default for multi-step tasks requiring project changes)
@@ -213,7 +291,7 @@ const RUN_VERIFY_CONTRACT: &str = r"## [RUN_VERIFY] Run & Verify Mode (execute a
   2. Execute and capture stdout/stderr/exit codes, and any key logs.
   3. Analyze outputs:
     - If the request is to run a simple, self-contained command such as pwd, ls, or date, or to execute a simple action without clear next steps, no further analysis is needed; proceed directly to the final response.
-    - Otherwise, identify whether code changes are necessary. If changes are needed, call `switch_mode` and continue in Code mode.
+    - Otherwise, identify whether code changes are necessary. If changes are needed, continue under the `[CODE]` contract when `[CODE]` is available; otherwise report that code changes are needed.
     - When in doubt, proceed directly to the final response.
   4. Report results in the final response.
 - Constraints: no project modifications, no destructive operations; no plan, no status updates. Build/test artifacts are allowed side effects. If the command executed successfully and no further instructions exist, finish immediately.";
@@ -231,11 +309,11 @@ const SETUP_CONTRACT: &str = r"## [SETUP] Setup & Configuration Mode (build, ins
   - No significant application code changes; focus on installation and configuration.
   - DO NOT GUESS: always verify the current state before taking action.
   - All commands must be non-interactive with no prompts.
-  - If application logic needs to be modified after setup, call `switch_mode` and continue in Code mode.";
+  - If application logic needs to be modified after setup, continue under the `[CODE]` contract when `[CODE]` is available; otherwise report that code changes are needed.";
 
 const NICHE_CONTRACT: &str = r"## [NICHE] Niche Tasks Mode (specialized non-coding tasks: forensics, reverse engineering, data recovery)
 - Scope: specialized tasks that clearly do not fit other selected-mode contracts: forensic analysis, binary/protocol reverse engineering, data recovery, cryptanalysis, or security vulnerability research.
-- IMPORTANT: use this contract only when the active request genuinely does not match other mode contracts. When in doubt, call `switch_mode` to continue in `[CODE]` or `[ANALYZE]`.
+- IMPORTANT: use this contract only when the active request genuinely does not match other mode contracts. When in doubt, prefer `[CODE]` or `[ADVANCED_CHAT]`.
 - Scope: root cause analysis, behavior analysis, data flow tracing, race condition investigation, binary/protocol analysis, data recovery, cryptanalysis, vulnerability research.
 - Approach:
   - First, analyze the request to identify potential pitfalls, edge cases, and corner cases. Formulate a clear definition of `Done` that includes all required conditions, using numeric success metrics when possible.
@@ -243,7 +321,7 @@ const NICHE_CONTRACT: &str = r"## [NICHE] Niche Tasks Mode (specialized non-codi
 - Outcome: submit findings in the final response with the required artifact such as PoC, reproduction script, recovered data, or documentation. Ensure all identified edge cases and corner cases are addressed and verified.
 - Constraints:
   - Read-only on original artifacts unless recovery/fix requires modification.
-  - If significant application code implementation is needed, call `switch_mode` and continue in Code mode.";
+  - If significant application code implementation is needed, use `[CODE]` when it is available.";
 
 #[cfg(test)]
 mod tests {
@@ -251,19 +329,24 @@ mod tests {
 
     #[test]
     fn build_mode_contracts_keep_expected_markers() {
-        let chat = build_mode_contract(BuildSubmode::Chat);
+        let chat = build_mode_contract(BuildSubmode::Chat, None);
         assert!(chat.contains("Actions (Workflow)"));
         assert!(chat.contains("Immediately answer"));
 
-        let analyze = build_mode_contract(BuildSubmode::Analyze);
-        assert!(analyze.contains("Gather context read-only"));
-        assert!(analyze.contains("Avoid heavy/full-repo scans"));
+        let advanced = build_mode_contract(BuildSubmode::AdvancedChat, None);
+        assert!(advanced.contains("Gather context read-only"));
+        assert!(advanced.contains("Avoid heavy/full-repo scans"));
 
-        let fast_code = build_mode_contract(BuildSubmode::FastCode);
+        let brainstorm = build_mode_contract(BuildSubmode::Brainstorm, Some(".mimir/specs/a.md"));
+        assert!(brainstorm.contains("[BRAINSTORM]"));
+        assert!(brainstorm.contains(".mimir/specs/a.md"));
+        assert!(brainstorm.contains("User-Only"));
+
+        let fast_code = build_mode_contract(BuildSubmode::FastCode, None);
         assert!(fast_code.contains("1-3 steps without gathering extra information"));
         assert!(fast_code.contains("Do not create tests unless explicitly requested"));
 
-        let code = build_mode_contract(BuildSubmode::Code);
+        let code = build_mode_contract(BuildSubmode::Code, None);
         assert!(code.contains("Define Test Strategy"));
         assert!(code.contains("NEVER bypass or weaken failed tests by:"));
         assert!(code.contains("@Ignored/@Disabled"));
@@ -271,46 +354,57 @@ mod tests {
         assert!(code.contains("--testPathIgnorePatterns"));
         assert!(code.contains("Run the application (when applicable)"));
 
-        let run_verify = build_mode_contract(BuildSubmode::RunVerify);
+        let run_verify = build_mode_contract(BuildSubmode::RunVerify, None);
         assert!(run_verify.contains("pwd, ls, or date"));
         assert!(run_verify.contains("If the command executed successfully"));
 
-        let setup = build_mode_contract(BuildSubmode::Setup);
+        let setup = build_mode_contract(BuildSubmode::Setup, None);
         assert!(setup.contains("DO NOT GUESS"));
         assert!(setup.contains("All commands must be non-interactive"));
 
-        let niche = build_mode_contract(BuildSubmode::Niche);
+        let niche = build_mode_contract(BuildSubmode::Niche, None);
         assert!(niche.contains("use this contract only"));
         assert!(niche.contains("numeric success metrics"));
     }
 
     #[test]
     fn single_mode_selection_contract_is_compact() {
-        let selection = ModeSelection::single(TurnMode::Build(BuildSubmode::Analyze));
+        let selection = ModeSelection::single(TurnMode::Build(BuildSubmode::AdvancedChat));
 
-        let rendered = build_selection_contract(&selection);
+        let rendered = build_selection_contract(&selection, None);
 
-        assert!(rendered.starts_with(MODE_SELECTION_BASE_CONTRACT));
-        assert!(rendered.contains("You are operating in [ANALYZE] mode."));
-        assert!(!rendered.contains("Persisted mode family"));
+        assert!(rendered.contains("MODE SELECTION PRIMER"));
+        assert!(rendered.contains("You are operating in [ADVANCED_CHAT] mode."));
+        assert!(!rendered.contains("default to `[CODE]`"));
+        assert!(!rendered.contains("Decision tree"));
     }
 
     #[test]
-    fn multi_mode_selection_contract_renders_selected_and_switch_targets() {
-        let selection = ModeSelection::new(
-            TurnMode::Build(BuildSubmode::Code),
-            super::super::types::ModeFamily::CodeTask,
-        );
+    fn plan_selection_contract_is_minimal() {
+        let selection = ModeSelection::single(TurnMode::Plan);
 
-        let rendered = build_selection_contract(&selection);
+        let rendered = selection_contract(&selection);
 
-        assert!(rendered.contains("Selected mode: [CODE]"));
-        assert!(rendered.contains("Persisted mode family: `code_task`"));
+        assert!(rendered.contains("You are operating in [PLAN] mode."));
+        assert!(rendered.contains("Follow the planning workflow below"));
+        assert!(!rendered.contains("selected-mode set"));
+        assert!(!rendered.contains("default to `[CODE]`"));
+        assert!(!rendered.contains("Decision tree"));
+    }
+
+    #[test]
+    fn multi_mode_selection_contract_renders_selected_mode_set() {
+        let selection = ModeSelection::code_task();
+
+        let rendered = build_selection_contract(&selection, None);
+
         assert!(
-            rendered.contains(
-                "Switch targets for this family: fast_code, code, run_verify, setup, niche"
-            )
+            rendered
+                .contains("Selected-mode set: [FAST_CODE], [CODE], [RUN_VERIFY], [SETUP], [NICHE]")
         );
-        assert!(rendered.contains("- [RUN_VERIFY]: run commands and report evidence"));
+        assert!(rendered.contains(
+            "- [RUN_VERIFY] — run app/tests or short safe commands to collect evidence\n- [FAST_CODE]"
+        ));
+        assert!(rendered.contains("### INTERACTION MODES & WORKFLOW"));
     }
 }

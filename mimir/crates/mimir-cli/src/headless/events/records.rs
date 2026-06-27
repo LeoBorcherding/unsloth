@@ -81,28 +81,13 @@ pub(in crate::headless) fn event_record(event: &SessionEvent, state: &RunState) 
             "max": nudge.max,
         }),
         SessionEvent::Turn(TurnEvent::ModeSelected {
-            selected_mode,
-            mode_family,
-            allowed_modes,
+            mode_selection,
             origin,
         }) => json!({
             "event": "mode_selected",
-            "selected_mode": selected_mode.as_str(),
-            "mode_family": mode_family.as_str(),
-            "allowed_modes": allowed_modes.iter().map(|mode| mode.as_str()).collect::<Vec<_>>(),
+            "mode": mode_name(mode_selection.session_mode()),
+            "modes": mode_selection.mode_labels(),
             "origin": origin.as_str(),
-        }),
-        SessionEvent::Turn(TurnEvent::ModeSwitched {
-            from,
-            to,
-            mode_family,
-            reason,
-        }) => json!({
-            "event": "mode_switched",
-            "from": from.as_str(),
-            "to": to.as_str(),
-            "mode_family": mode_family.as_str(),
-            "reason": reason,
         }),
         SessionEvent::Turn(TurnEvent::Started { turn }) => json!({
             "event": "turn_start",

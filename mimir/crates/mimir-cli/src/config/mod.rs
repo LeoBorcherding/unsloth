@@ -7,7 +7,10 @@ use std::{
 use cersei_provider::registry::{ApiFormat, AuthRequirement, ProviderSpec};
 use serde_json::{Map, Value, json};
 
-use crate::{session::ModelSettings, trust::DefaultProjectTrust};
+use crate::{
+    session::{ClassifierSettings, ModelSettings},
+    trust::DefaultProjectTrust,
+};
 
 #[cfg(test)]
 use self::json_io::read_optional_json_for_update;
@@ -23,15 +26,33 @@ mod settings;
 
 const AGENT_DIR_ENV: &str = "MIMIR_CODING_AGENT_DIR";
 
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MimirSettings {
     pub model: ModelSettings,
     pub session_dir: Option<PathBuf>,
     pub default_provider: Option<String>,
     pub default_model: Option<String>,
+    pub classifier: Option<ClassifierSettings>,
+    pub brainstorm_mode_enabled: bool,
     pub hidden_models: HashMap<String, Vec<String>>,
     pub custom_providers: HashMap<String, ProviderSpec>,
     pub default_project_trust: DefaultProjectTrust,
+}
+
+impl Default for MimirSettings {
+    fn default() -> Self {
+        Self {
+            model: ModelSettings::default(),
+            session_dir: None,
+            default_provider: None,
+            default_model: None,
+            classifier: None,
+            brainstorm_mode_enabled: true,
+            hidden_models: HashMap::new(),
+            custom_providers: HashMap::new(),
+            default_project_trust: DefaultProjectTrust::default(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

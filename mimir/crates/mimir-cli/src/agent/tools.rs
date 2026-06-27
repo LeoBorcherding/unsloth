@@ -1,6 +1,6 @@
 use cersei_agent::{
     SessionMode,
-    turn_mode::{TurnMode, default_selection_for_session_mode},
+    turn_mode::{ModeSelection, default_selection_for_session_mode},
 };
 
 use crate::session::SessionConfig;
@@ -30,7 +30,6 @@ pub(crate) fn mimir_toolset(session: &SessionConfig, interactive: bool) -> Mimir
     if interactive {
         tools.push(Box::new(cersei_tools::ask_user::AskUserQuestionTool));
     }
-    tools.push(Box::new(cersei_agent::turn_mode::SwitchModeTool));
     let skill_tool = cersei_tools::skill_tool::SkillTool::new();
     let skill_tool = if session.project_trusted {
         skill_tool.with_project_root(session.cwd.clone())
@@ -57,14 +56,14 @@ pub(crate) fn model_visible_tool_names(
     mode: SessionMode,
     tools: &[Box<dyn cersei_tools::Tool>],
 ) -> Vec<String> {
-    let turn_mode = default_selection_for_session_mode(mode).selected();
+    let selection = default_selection_for_session_mode(mode);
     tools
         .iter()
-        .filter(|tool| mimir_tool_visible(turn_mode, tool.as_ref()))
+        .filter(|tool| mimir_tool_visible(&selection, tool.as_ref()))
         .map(|tool| tool.name().to_string())
         .collect()
 }
 
-pub(crate) fn mimir_tool_visible(turn_mode: TurnMode, tool: &dyn cersei_tools::Tool) -> bool {
-    cersei_agent::turn_mode::tool_policy::model_visible_tool(turn_mode, tool, false)
+pub(crate) fn mimir_tool_visible(selection: &ModeSelection, tool: &dyn cersei_tools::Tool) -> bool {
+    cersei_agent::turn_mode::tool_policy::model_visible_tool(selection, tool, false)
 }

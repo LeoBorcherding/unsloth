@@ -616,11 +616,7 @@ impl SessionEntry {
             }
             Self::FileContext { context, .. } => format!("file context: {}", context.path),
             Self::ModeSelection { selection, .. } => {
-                format!(
-                    "mode selection: {} / {}",
-                    selection.selected().as_str(),
-                    selection.family().as_str()
-                )
+                format!("mode selection: {}", selection.mode_labels().join(","))
             }
             Self::ActiveLeaf { target_leaf_id, .. } => target_leaf_id.as_ref().map_or_else(
                 || "active leaf: root".to_string(),
@@ -1407,10 +1403,7 @@ mod tests {
 
     #[test]
     fn mode_selection_is_branch_state_without_model_projection() {
-        let selection = cersei_types::ModeSelection::new(
-            cersei_types::TurnMode::Build(cersei_types::BuildSubmode::Code),
-            cersei_types::ModeFamily::CodeTask,
-        );
+        let selection = cersei_types::ModeSelection::code_task();
         let transcript = transcript(vec![
             message_entry("01", None, Message::user("root prompt")),
             SessionEntry::new_mode_selection(

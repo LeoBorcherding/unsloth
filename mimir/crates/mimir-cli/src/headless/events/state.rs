@@ -76,11 +76,8 @@ impl RunState {
                 self.plan = Some(plan.clone());
                 self.plan_path = Some(document.path);
             }
-            SessionEvent::Turn(TurnEvent::ModeSelected { selected_mode, .. }) => {
-                self.mode = Some(selected_mode.session_mode());
-            }
-            SessionEvent::Turn(TurnEvent::ModeSwitched { to, .. }) => {
-                self.mode = Some(to.session_mode());
+            SessionEvent::Turn(TurnEvent::ModeSelected { mode_selection, .. }) => {
+                self.mode = Some(mode_selection.session_mode());
             }
             SessionEvent::Turn(TurnEvent::Completed { usage, .. }) => {
                 self.usage.get_or_insert_with(|| usage.clone());

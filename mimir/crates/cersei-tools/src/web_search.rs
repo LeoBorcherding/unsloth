@@ -394,8 +394,9 @@ fn exa_snippet(result: &ExaResult) -> String {
         && !text.is_empty()
     {
         const MAX_SNIPPET: usize = 500;
-        if text.len() > MAX_SNIPPET {
-            return format!("{}...", &text[..MAX_SNIPPET]);
+        if text.chars().count() > MAX_SNIPPET {
+            let snippet = text.chars().take(MAX_SNIPPET).collect::<String>();
+            return format!("{snippet}...");
         }
         return text.clone();
     }
@@ -522,6 +523,24 @@ mod tests {
 
         assert!(!params.iter().any(|(name, _)| name == "freshness"));
         assert!(note.contains("returned general web results"));
+    }
+
+    #[test]
+    fn exa_snippet_truncates_on_char_boundaries() {
+        let result = ExaResult {
+            title: None,
+            url: "https://example.com".to_string(),
+            published_date: None,
+            author: None,
+            text: Some("å".repeat(501)),
+            highlights: None,
+            summary: None,
+        };
+
+        let snippet = exa_snippet(&result);
+
+        assert_eq!(snippet.chars().count(), 503);
+        assert!(snippet.ends_with("..."));
     }
 
     #[test]

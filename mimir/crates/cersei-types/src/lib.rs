@@ -12,9 +12,7 @@ pub mod mode;
 pub mod text;
 
 #[doc(inline)]
-pub use mode::{
-    BuildSubmode, ModeFamily, ModeSelection, ModeSelectionOrigin, SessionMode, TurnMode,
-};
+pub use mode::{BuildSubmode, ModeSelection, ModeSelectionOrigin, SessionMode, TurnMode};
 
 // ─── Plan proposals ─────────────────────────────────────────────────────────
 

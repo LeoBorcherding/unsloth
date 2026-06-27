@@ -30,6 +30,7 @@ const MIMIR_MAX_TOOL_RESULT_BUDGET_CHARS: usize = 1_000_000;
 
 pub async fn build_agent(
     connection: &Connection,
+    classifier_connection: Option<&Connection>,
     session: &SessionConfig,
     mode: SessionMode,
     trace_recorder: Option<AgentTraceRecorder>,
@@ -37,6 +38,13 @@ pub async fn build_agent(
     active_leaf: SessionLeafTarget,
 ) -> color_eyre::Result<cersei_agent::Agent> {
     let provider = provider_for_session(connection, session)?;
+    let classifier_router = classifier_connection
+        .map(|connection| {
+            connection
+                .build_provider()
+                .map(|provider| (connection, provider))
+        })
+        .transpose()?;
     let model = connection.model();
     let capabilities = provider.capabilities(model);
     let tool_result_budget = mimir_tool_result_budget_chars(provider.context_window(model));
@@ -51,6 +59,7 @@ pub async fn build_agent(
     let guideline_context = cersei_memory::MemoryStack::new(&session.cwd).build_context();
     let available_tools = model_visible_tool_names(mode, &toolset.tools);
     let available_skills = crate::skills::skill_summaries_for_session(session);
+    let brainstorm_mode_enabled = session.brainstorm_mode_enabled && interactive;
 
     let mut builder = cersei_agent::Agent::builder()
         .provider_boxed(provider)
@@ -62,12 +71,34 @@ pub async fn build_agent(
         .memory(memory)
         .inherited_tool_runtime(tool_runtime)
         .available_skills(available_skills)
+        .brainstorm_mode_enabled(brainstorm_mode_enabled)
         .tool_result_budget(tool_result_budget)
         .tool_output_artifact_dir(session.dir.clone())
         .session_id(session.id.clone())
         .cache_environment_bit("provider_id", connection.provider_id().to_string())
+        .cache_environment_bit(
+            "classifier_enabled",
+            classifier_router.is_some().to_string(),
+        )
+        .cache_environment_bit("brainstorm_enabled", brainstorm_mode_enabled.to_string())
         .cache_environment_bit("project_trusted", session.project_trusted.to_string())
         .cache_environment_bit("yolo", session.yolo.to_string());
+
+    if let Some((classifier_connection, classifier_provider)) = classifier_router {
+        builder = builder
+            .mode_router(
+                classifier_provider,
+                classifier_connection.model().to_string(),
+            )
+            .cache_environment_bit(
+                "classifier_provider_id",
+                classifier_connection.provider_id().to_string(),
+            )
+            .cache_environment_bit(
+                "classifier_model",
+                classifier_connection.model().to_string(),
+            );
+    }
 
     if let Some(tokens) =
         thinking_budget_for_capabilities(session.model.thinking_effort, capabilities)

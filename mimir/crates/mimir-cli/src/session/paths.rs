@@ -14,6 +14,13 @@ pub struct ModelSettings {
     pub thinking_effort: ThinkingEffort,
 }
 
+/// Optional lightweight classifier model settings for mode routing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClassifierSettings {
+    pub provider: Option<String>,
+    pub model: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ThinkingEffort {
     Off,
@@ -138,6 +145,8 @@ pub struct SessionConfig {
     pub model: ModelSettings,
     pub default_provider: Option<String>,
     pub default_model: Option<String>,
+    pub classifier: Option<ClassifierSettings>,
+    pub brainstorm_mode_enabled: bool,
     pub hidden_models: HashMap<String, Vec<String>>,
     pub custom_providers: HashMap<String, ProviderSpec>,
     pub default_project_trust: DefaultProjectTrust,
@@ -221,6 +230,8 @@ impl SessionConfig {
             model: ModelSettings::default(),
             default_provider: None,
             default_model: None,
+            classifier: None,
+            brainstorm_mode_enabled: true,
             hidden_models: HashMap::new(),
             custom_providers: HashMap::new(),
             default_project_trust: DefaultProjectTrust::default(),
@@ -249,6 +260,8 @@ impl SessionConfig {
         self.model = settings.model;
         self.default_provider = settings.default_provider;
         self.default_model = settings.default_model;
+        self.classifier = settings.classifier;
+        self.brainstorm_mode_enabled = settings.brainstorm_mode_enabled;
         self.hidden_models = settings.hidden_models;
         self.custom_providers = settings.custom_providers;
         self.default_project_trust = settings.default_project_trust;

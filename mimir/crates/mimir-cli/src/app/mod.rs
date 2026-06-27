@@ -209,6 +209,18 @@ impl App {
         connection: &Connection,
     ) -> color_eyre::Result<cersei_agent::Agent> {
         let trace_recorder = self.trace_recorder_for_current_session()?;
+        let classifier_connection = match crate::llm::connection::classifier_connection(
+            connection,
+            &self.session_config,
+            &self.provider_api_keys,
+        ) {
+            Ok(connection) => connection,
+            Err(error) => {
+                self.state
+                    .set_status(format!("Config warning: classifier disabled: {error}"));
+                None
+            }
+        };
         let mode = if self.state.is_plan_mode() {
             cersei_agent::SessionMode::Plan
         } else {
@@ -216,6 +228,7 @@ impl App {
         };
         agent::build_agent(
             connection,
+            classifier_connection.as_ref(),
             &self.session_config,
             mode,
             trace_recorder,

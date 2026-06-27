@@ -26,10 +26,13 @@ impl App {
             return;
         }
 
-        let Some(plan) = self.state.plan.document().map(|plan| plan.markdown.clone()) else {
+        let Some(document) = self.state.plan.document().cloned() else {
             self.state.set_status("No plan available");
             return;
         };
+        let plan = document.markdown.clone();
+        let plan_path = document.path.clone();
+        let plan_name = Some(document.slug.clone());
 
         if !self.mark_current_plan_accepted_on_disk() {
             return;
@@ -39,9 +42,11 @@ impl App {
         self.state.request_redraw();
         self.set_input_mode(InputMode::Chat);
         self.state.plan.mark_implementing();
-        self.start_agent_input(cersei_agent::RunInput::accepted_plan(
+        self.start_agent_input(cersei_agent::RunInput::accepted_plan_artifact(
             plan,
             cersei_agent::AcceptedPlanContext::CurrentSession,
+            plan_path,
+            plan_name,
         ));
     }
 

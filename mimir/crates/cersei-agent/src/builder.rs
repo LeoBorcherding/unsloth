@@ -14,11 +14,12 @@ use tokio::sync::broadcast;
 use crate::{
     Agent, AgentIntegrations, AgentOutput, ConversationState, ModelSettings, PromptSettings,
     RunInput, RuntimeSettings, SessionEvent, SessionEventFilter, SessionEventHandler,
-    contract::SkillSummary,
+    contract::SkillSummary, turn_mode::router::ModeRouter,
 };
 
 pub struct AgentBuilder {
     provider: Option<Box<dyn Provider>>,
+    router: Option<ModeRouter>,
     tools: Vec<Box<dyn Tool>>,
     model: ModelSettings,
     prompts: PromptSettings,
@@ -39,6 +40,7 @@ struct BuilderRuntimeSettings {
     auto_compact: bool,
     compact_threshold: f64,
     tool_result_budget: usize,
+    build_brainstorm_enabled: bool,
     available_skills: Vec<SkillSummary>,
     cache_environment: Vec<(String, String)>,
 }
@@ -63,6 +65,7 @@ impl Default for AgentBuilder {
     fn default() -> Self {
         Self {
             provider: None,
+            router: None,
             tools: Vec::new(),
             model: ModelSettings {
                 model: None,
@@ -84,6 +87,7 @@ impl Default for AgentBuilder {
                 auto_compact: true,
                 compact_threshold: 0.9,
                 tool_result_budget: 50_000,
+                build_brainstorm_enabled: false,
                 available_skills: Vec::new(),
                 cache_environment: Vec::new(),
             },
@@ -114,6 +118,13 @@ impl AgentBuilder {
     #[must_use]
     pub fn provider_boxed(mut self, p: Box<dyn Provider>) -> Self {
         self.provider = Some(p);
+        self
+    }
+
+    /// Attach a separate provider and model for lightweight mode routing.
+    #[must_use]
+    pub fn mode_router(mut self, provider: Box<dyn Provider>, model: impl Into<String>) -> Self {
+        self.router = Some(ModeRouter::new(provider, model));
         self
     }
 
@@ -296,6 +307,13 @@ impl AgentBuilder {
         self
     }
 
+    /// Enable or disable router access to brainstorm mode.
+    #[must_use]
+    pub fn brainstorm_mode_enabled(mut self, enabled: bool) -> Self {
+        self.runtime.build_brainstorm_enabled = enabled;
+        self
+    }
+
     /// Pre-populate conversation history (for provider switching mid-session).
     #[must_use]
     pub fn with_messages(mut self, msgs: Vec<Message>) -> Self {
@@ -398,6 +416,7 @@ impl AgentBuilder {
 
         Ok(Agent {
             provider,
+            router: self.router,
             tools: self.tools,
             model: self.model,
             prompts: self.prompts,
@@ -418,6 +437,7 @@ impl AgentBuilder {
                 cancel_token: self.runtime.cancel_token.unwrap_or_default(),
                 active_run_cancel: Arc::new(parking_lot::Mutex::new(None)),
                 mode_selection: parking_lot::Mutex::new(None),
+                build_brainstorm_enabled: self.runtime.build_brainstorm_enabled,
                 available_skills: self.runtime.available_skills,
                 cache_environment: self.runtime.cache_environment,
             },

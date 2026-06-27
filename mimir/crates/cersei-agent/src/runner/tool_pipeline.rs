@@ -4,11 +4,7 @@ use cersei_tools::{ToolOutputProfile, ToolPresentation};
 use cersei_types::Message;
 use tokio::sync::mpsc;
 
-use crate::{
-    Agent, ToolCallRecord,
-    events::SessionEvent,
-    turn_mode::{BuildSubmode, TurnMode},
-};
+use crate::{Agent, ToolCallRecord, events::SessionEvent, turn_mode::ModeSelection};
 
 use super::{
     tool_events::{emit_tool_starts, tool_use_blocks},
@@ -22,7 +18,7 @@ use super::{
 pub(super) struct ToolExecutionRunContext {
     pub(super) turn: u32,
     pub(super) cumulative_cost_usd: f64,
-    pub(super) turn_mode: TurnMode,
+    pub(super) mode_selection: ModeSelection,
 }
 
 pub(super) async fn execute_tool_calls(
@@ -46,7 +42,7 @@ pub(super) async fn execute_tool_calls(
             cumulative_cost_usd: run_context.cumulative_cost_usd,
             message_count: msg_count,
             origin: ToolInvocationOrigin::Model,
-            turn_mode: run_context.turn_mode,
+            mode_selection: run_context.mode_selection,
         },
     )
     .await;
@@ -88,7 +84,7 @@ pub(super) async fn execute_tool_once(
             cumulative_cost_usd,
             message_count,
             origin: ToolInvocationOrigin::User,
-            turn_mode: TurnMode::Build(BuildSubmode::Code),
+            mode_selection: ModeSelection::code_task(),
         },
     )
     .await;

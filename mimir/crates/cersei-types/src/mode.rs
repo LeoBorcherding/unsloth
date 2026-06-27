@@ -13,12 +13,24 @@ pub enum SessionMode {
     Plan,
 }
 
+impl SessionMode {
+    /// Returns the stable snake-case label.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Build => "build",
+            Self::Plan => "plan",
+        }
+    }
+}
+
 /// Request-local build submode selected for a user run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BuildSubmode {
     Chat,
-    Analyze,
+    AdvancedChat,
+    Brainstorm,
     FastCode,
     Code,
     RunVerify,
@@ -27,12 +39,28 @@ pub enum BuildSubmode {
 }
 
 impl BuildSubmode {
+    /// Returns the Mimir decision-tree priority.
+    #[must_use]
+    pub const fn decision_priority(self) -> u8 {
+        match self {
+            Self::Chat => 10,
+            Self::AdvancedChat => 20,
+            Self::Brainstorm => 30,
+            Self::RunVerify => 40,
+            Self::FastCode => 50,
+            Self::Setup => 60,
+            Self::Code => 90,
+            Self::Niche => 95,
+        }
+    }
+
     /// Returns the stable snake-case label.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Chat => "chat",
-            Self::Analyze => "analyze",
+            Self::AdvancedChat => "advanced_chat",
+            Self::Brainstorm => "brainstorm",
             Self::FastCode => "fast_code",
             Self::Code => "code",
             Self::RunVerify => "run_verify",
@@ -46,7 +74,8 @@ impl BuildSubmode {
     pub const fn mode_id(self) -> &'static str {
         match self {
             Self::Chat => "CHAT",
-            Self::Analyze => "ANALYZE",
+            Self::AdvancedChat => "ADVANCED_CHAT",
+            Self::Brainstorm => "BRAINSTORM",
             Self::FastCode => "FAST_CODE",
             Self::Code => "CODE",
             Self::RunVerify => "RUN_VERIFY",
@@ -60,7 +89,8 @@ impl BuildSubmode {
     pub fn parse(value: &str) -> Option<Self> {
         match normalize_mode_token(value).as_str() {
             "CHAT" => Some(Self::Chat),
-            "ANALYZE" => Some(Self::Analyze),
+            "ADVANCED_CHAT" => Some(Self::AdvancedChat),
+            "BRAINSTORM" => Some(Self::Brainstorm),
             "FAST_CODE" => Some(Self::FastCode),
             "CODE" => Some(Self::Code),
             "RUN_VERIFY" => Some(Self::RunVerify),
@@ -73,7 +103,10 @@ impl BuildSubmode {
     /// Returns whether this submode may use structured status updates.
     #[must_use]
     pub const fn allows_status_updates(self) -> bool {
-        matches!(self, Self::Code | Self::Setup | Self::Niche)
+        matches!(
+            self,
+            Self::Brainstorm | Self::Code | Self::Setup | Self::Niche
+        )
     }
 }
 
@@ -140,16 +173,25 @@ impl TurnMode {
             Self::Build(submode) => submode.allows_status_updates(),
         }
     }
+
+    /// Returns the Mimir decision-tree priority.
+    #[must_use]
+    pub const fn decision_priority(self) -> u8 {
+        match self {
+            Self::Plan => 0,
+            Self::Build(submode) => submode.decision_priority(),
+        }
+    }
 }
 
 /// Where the selected mode came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModeSelectionOrigin {
-    Persisted,
     Requested,
     Default,
-    Switch,
+    Router,
+    Persisted,
 }
 
 impl ModeSelectionOrigin {
@@ -157,224 +199,140 @@ impl ModeSelectionOrigin {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Persisted => "persisted",
             Self::Requested => "requested",
             Self::Default => "default",
-            Self::Switch => "switch",
+            Self::Router => "router",
+            Self::Persisted => "persisted",
         }
     }
 }
 
-/// Stable family of modes allowed for one request selection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ModeFamily {
-    Plan,
-    Chat,
-    Analyze,
-    FastCode,
-    Code,
-    CodeTask,
-    RunVerify,
-    Setup,
-    Niche,
-}
-
-const PLAN_MODES: [TurnMode; 1] = [TurnMode::Plan];
-const CHAT_MODES: [TurnMode; 1] = [TurnMode::Build(BuildSubmode::Chat)];
-const ANALYZE_MODES: [TurnMode; 1] = [TurnMode::Build(BuildSubmode::Analyze)];
-const FAST_CODE_MODES: [TurnMode; 1] = [TurnMode::Build(BuildSubmode::FastCode)];
-const CODE_MODES: [TurnMode; 1] = [TurnMode::Build(BuildSubmode::Code)];
-const CODE_TASK_MODES: [TurnMode; 5] = [
-    TurnMode::Build(BuildSubmode::FastCode),
-    TurnMode::Build(BuildSubmode::Code),
-    TurnMode::Build(BuildSubmode::RunVerify),
-    TurnMode::Build(BuildSubmode::Setup),
-    TurnMode::Build(BuildSubmode::Niche),
-];
-const RUN_VERIFY_MODES: [TurnMode; 1] = [TurnMode::Build(BuildSubmode::RunVerify)];
-const SETUP_MODES: [TurnMode; 1] = [TurnMode::Build(BuildSubmode::Setup)];
-const NICHE_MODES: [TurnMode; 1] = [TurnMode::Build(BuildSubmode::Niche)];
-
-impl ModeFamily {
-    /// Returns the stable snake-case label.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Plan => "plan",
-            Self::Chat => "chat",
-            Self::Analyze => "analyze",
-            Self::FastCode => "fast_code",
-            Self::Code => "code",
-            Self::CodeTask => "code_task",
-            Self::RunVerify => "run_verify",
-            Self::Setup => "setup",
-            Self::Niche => "niche",
-        }
-    }
-
-    /// Parses a mode family label.
-    #[must_use]
-    pub fn parse(value: &str) -> Option<Self> {
-        match normalize_mode_token(value).as_str() {
-            "PLAN" => Some(Self::Plan),
-            "CHAT" => Some(Self::Chat),
-            "ANALYZE" => Some(Self::Analyze),
-            "FAST_CODE" => Some(Self::FastCode),
-            "CODE" => Some(Self::Code),
-            "CODE_TASK" => Some(Self::CodeTask),
-            "RUN_VERIFY" => Some(Self::RunVerify),
-            "SETUP" => Some(Self::Setup),
-            "NICHE" => Some(Self::Niche),
-            _ => None,
-        }
-    }
-
-    /// Returns modes allowed under this family in stable render order.
-    #[must_use]
-    pub const fn allowed_modes(self) -> &'static [TurnMode] {
-        match self {
-            Self::Plan => &PLAN_MODES,
-            Self::Chat => &CHAT_MODES,
-            Self::Analyze => &ANALYZE_MODES,
-            Self::FastCode => &FAST_CODE_MODES,
-            Self::Code => &CODE_MODES,
-            Self::CodeTask => &CODE_TASK_MODES,
-            Self::RunVerify => &RUN_VERIFY_MODES,
-            Self::Setup => &SETUP_MODES,
-            Self::Niche => &NICHE_MODES,
-        }
-    }
-
-    /// Returns the default selected mode for this family.
-    #[must_use]
-    pub const fn default_mode(self) -> TurnMode {
-        match self {
-            Self::Plan => TurnMode::Plan,
-            Self::Chat => TurnMode::Build(BuildSubmode::Chat),
-            Self::Analyze => TurnMode::Build(BuildSubmode::Analyze),
-            Self::FastCode => TurnMode::Build(BuildSubmode::FastCode),
-            Self::Code | Self::CodeTask => TurnMode::Build(BuildSubmode::Code),
-            Self::RunVerify => TurnMode::Build(BuildSubmode::RunVerify),
-            Self::Setup => TurnMode::Build(BuildSubmode::Setup),
-            Self::Niche => TurnMode::Build(BuildSubmode::Niche),
-        }
-    }
-
-    /// Returns whether this family can contain the selected mode.
-    #[must_use]
-    pub fn allows(self, mode: TurnMode) -> bool {
-        self.allowed_modes().contains(&mode)
-    }
-
-    /// Returns the single-mode family for a selected mode.
-    #[must_use]
-    pub const fn single_for(mode: TurnMode) -> Self {
-        match mode {
-            TurnMode::Plan => Self::Plan,
-            TurnMode::Build(BuildSubmode::Chat) => Self::Chat,
-            TurnMode::Build(BuildSubmode::Analyze) => Self::Analyze,
-            TurnMode::Build(BuildSubmode::FastCode) => Self::FastCode,
-            TurnMode::Build(BuildSubmode::Code) => Self::Code,
-            TurnMode::Build(BuildSubmode::RunVerify) => Self::RunVerify,
-            TurnMode::Build(BuildSubmode::Setup) => Self::Setup,
-            TurnMode::Build(BuildSubmode::Niche) => Self::Niche,
-        }
-    }
-
-    /// Returns the default family for a selected mode.
-    #[must_use]
-    pub const fn default_for_selected(mode: TurnMode) -> Self {
-        match mode {
-            TurnMode::Build(
-                BuildSubmode::FastCode
-                | BuildSubmode::Code
-                | BuildSubmode::RunVerify
-                | BuildSubmode::Setup
-                | BuildSubmode::Niche,
-            ) => Self::CodeTask,
-            _ => Self::single_for(mode),
-        }
-    }
-}
-
-/// Selected request mode and compatible mode family.
+/// Request-local selected mode set available to the main prompt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModeSelection {
-    selected: TurnMode,
-    family: ModeFamily,
+    modes: Vec<TurnMode>,
 }
 
 impl ModeSelection {
     /// Creates a mode selection.
     ///
     /// # Panics
-    /// Panics when `family` does not allow `selected`.
+    /// Panics when the mode set is empty, duplicated, or crosses session modes.
     #[must_use]
-    pub fn new(selected: TurnMode, family: ModeFamily) -> Self {
-        assert!(
-            family.allows(selected),
-            "mode family must allow selected mode"
-        );
-        Self { selected, family }
+    pub fn new(modes: Vec<TurnMode>) -> Self {
+        Self::try_new(modes).expect("invalid mode selection")
     }
 
-    /// Returns the selected request mode.
-    #[must_use]
-    pub const fn selected(&self) -> TurnMode {
-        self.selected
-    }
-
-    /// Returns the selected mode family.
-    #[must_use]
-    pub const fn family(&self) -> ModeFamily {
-        self.family
-    }
-
-    /// Validates selected mode and family consistency.
+    /// Creates a mode selection and reports validation errors.
     ///
     /// # Errors
-    /// Returns an error when the family cannot contain the selected mode.
-    pub fn validate(&self) -> std::result::Result<(), String> {
-        if self.family.allows(self.selected) {
-            return Ok(());
+    /// Returns an error when the mode set violates selection invariants.
+    pub fn try_new(modes: Vec<TurnMode>) -> std::result::Result<Self, String> {
+        let selection = Self { modes };
+        selection.validate()?;
+        Ok(selection)
+    }
+
+    /// Returns the selected mode set.
+    #[must_use]
+    pub fn modes(&self) -> &[TurnMode] {
+        &self.modes
+    }
+
+    /// Returns the only mode, when the set is single-mode.
+    #[must_use]
+    pub fn single_mode(&self) -> Option<TurnMode> {
+        match self.modes.as_slice() {
+            [mode] => Some(*mode),
+            _ => None,
         }
-        Err(format!(
-            "mode family '{}' does not allow selected mode '{}'",
-            self.family.as_str(),
-            self.selected.as_str()
-        ))
+    }
+
+    /// Returns the coarse session mode for this selection.
+    #[must_use]
+    pub fn session_mode(&self) -> SessionMode {
+        self.modes[0].session_mode()
+    }
+
+    /// Returns whether this selection contains a mode.
+    #[must_use]
+    pub fn contains(&self, mode: TurnMode) -> bool {
+        self.modes.contains(&mode)
+    }
+
+    /// Returns modes sorted by Mimir decision priority.
+    #[must_use]
+    pub fn decision_modes(&self) -> Vec<TurnMode> {
+        let mut modes = self.modes.clone();
+        modes.sort_by_key(|mode| mode.decision_priority());
+        modes
+    }
+
+    /// Validates mode-set consistency.
+    ///
+    /// # Errors
+    /// Returns an error when the mode set is invalid.
+    pub fn validate(&self) -> std::result::Result<(), String> {
+        if self.modes.is_empty() {
+            return Err("modes must not be empty".to_string());
+        }
+        let expected_session = self.modes[0].session_mode();
+        for (index, mode) in self.modes.iter().enumerate() {
+            if mode.session_mode() != expected_session {
+                return Err("modes must not cross session modes".to_string());
+            }
+            if self.modes[..index].contains(mode) {
+                return Err(format!("duplicate mode '{}'", mode.as_str()));
+            }
+        }
+        Ok(())
     }
 
     /// Creates a single-mode selection.
     #[must_use]
-    pub fn single(selected: TurnMode) -> Self {
-        Self::new(selected, ModeFamily::single_for(selected))
+    pub fn single(mode: TurnMode) -> Self {
+        Self::new(vec![mode])
     }
 
-    /// Creates a default-family selection.
+    /// Creates the default code-task mode selection.
     #[must_use]
-    pub fn default_family(selected: TurnMode) -> Self {
-        Self::new(selected, ModeFamily::default_for_selected(selected))
+    pub fn code_task() -> Self {
+        Self::new(vec![
+            TurnMode::Build(BuildSubmode::FastCode),
+            TurnMode::Build(BuildSubmode::Code),
+            TurnMode::Build(BuildSubmode::RunVerify),
+            TurnMode::Build(BuildSubmode::Setup),
+            TurnMode::Build(BuildSubmode::Niche),
+        ])
+    }
+
+    /// Creates a default selection for a coarse session mode.
+    #[must_use]
+    pub fn default_for_session_mode(mode: SessionMode) -> Self {
+        match mode {
+            SessionMode::Build => Self::code_task(),
+            SessionMode::Plan => Self::single(TurnMode::Plan),
+        }
     }
 
     /// Returns whether the selection can be reused in this session mode.
     #[must_use]
-    pub const fn compatible_with_session_mode(&self, mode: SessionMode) -> bool {
-        matches!(
-            (self.selected.session_mode(), mode),
-            (SessionMode::Build, SessionMode::Build) | (SessionMode::Plan, SessionMode::Plan)
-        )
+    pub fn compatible_with_session_mode(&self, mode: SessionMode) -> bool {
+        self.modes
+            .iter()
+            .all(|selected| selected.session_mode() == mode)
     }
 
-    /// Returns allowed modes as stable labels.
+    /// Returns whether any selected mode can use status updates.
     #[must_use]
-    pub fn allowed_mode_labels(&self) -> Vec<&'static str> {
-        self.family
-            .allowed_modes()
-            .iter()
-            .map(|mode| mode.as_str())
-            .collect()
+    pub fn allows_status_updates(&self) -> bool {
+        self.modes.iter().any(|mode| mode.allows_status_updates())
+    }
+
+    /// Returns modes as stable labels.
+    #[must_use]
+    pub fn mode_labels(&self) -> Vec<&'static str> {
+        self.modes.iter().map(|mode| mode.as_str()).collect()
     }
 }
 
@@ -383,9 +341,8 @@ impl Serialize for ModeSelection {
     where
         S: serde::Serializer,
     {
-        let mut state = serializer.serialize_struct("ModeSelection", 2)?;
-        state.serialize_field("selected", self.selected.as_str())?;
-        state.serialize_field("family", self.family.as_str())?;
+        let mut state = serializer.serialize_struct("ModeSelection", 1)?;
+        state.serialize_field("modes", &self.mode_labels())?;
         state.end()
     }
 }
@@ -398,30 +355,27 @@ impl<'de> Deserialize<'de> for ModeSelection {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct RawModeSelection {
-            selected: String,
-            family: ModeFamily,
+            modes: Vec<String>,
         }
 
         let raw = RawModeSelection::deserialize(deserializer)?;
-        let selected = TurnMode::parse(&raw.selected).ok_or_else(|| {
-            serde::de::Error::custom(format!(
-                "selected mode '{}' is not recognized",
-                raw.selected
-            ))
-        })?;
-        let selection = Self {
-            selected,
-            family: raw.family,
-        };
-        selection.validate().map_err(serde::de::Error::custom)?;
-        Ok(selection)
+        let modes = raw
+            .modes
+            .iter()
+            .map(|mode| {
+                TurnMode::parse(mode).ok_or_else(|| {
+                    serde::de::Error::custom(format!("mode '{mode}' is not recognized"))
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Self::try_new(modes).map_err(serde::de::Error::custom)
     }
 }
 
 fn normalize_mode_token(value: &str) -> String {
     value
         .trim()
-        .trim_matches(|ch: char| ch == '"' || ch == '\'' || ch == '`')
+        .trim_matches(|ch: char| ch == '"' || ch == '\'' || ch == '`' || ch == '[' || ch == ']')
         .replace('-', "_")
         .to_ascii_uppercase()
 }
@@ -431,52 +385,76 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mode_selection_deserialization_rejects_incompatible_family() {
+    fn mode_selection_deserialization_rejects_duplicates() {
         let error = serde_json::from_value::<ModeSelection>(serde_json::json!({
-            "selected": "chat",
-            "family": "code_task"
+            "modes": ["code", "code"]
         }))
-        .expect_err("chat is not allowed in the code_task family");
+        .expect_err("duplicates are invalid");
 
-        assert!(
-            error
-                .to_string()
-                .contains("mode family 'code_task' does not allow selected mode 'chat'")
-        );
+        assert!(error.to_string().contains("duplicate mode 'code'"));
     }
 
     #[test]
-    fn default_code_selection_uses_code_task_family() {
-        let selection = ModeSelection::default_family(TurnMode::Build(BuildSubmode::Code));
+    fn default_build_selection_uses_code_task_modes() {
+        let selection = ModeSelection::default_for_session_mode(SessionMode::Build);
 
-        assert_eq!(selection.family(), ModeFamily::CodeTask);
+        assert_eq!(selection.session_mode(), SessionMode::Build);
         assert_eq!(
-            selection.allowed_mode_labels(),
+            selection.mode_labels(),
             vec!["fast_code", "code", "run_verify", "setup", "niche"]
         );
     }
 
     #[test]
-    fn default_code_task_member_selection_uses_code_task_family() {
-        let selection = ModeSelection::default_family(TurnMode::Build(BuildSubmode::RunVerify));
+    fn code_task_selection_uses_code_modes_only() {
+        let selection = ModeSelection::code_task();
 
-        assert_eq!(selection.family(), ModeFamily::CodeTask);
+        assert_eq!(selection.session_mode(), SessionMode::Build);
+        assert_eq!(selection.single_mode(), None);
         assert_eq!(
-            selection.selected(),
-            TurnMode::Build(BuildSubmode::RunVerify)
+            selection.mode_labels(),
+            vec!["fast_code", "code", "run_verify", "setup", "niche"]
+        );
+    }
+
+    #[test]
+    fn decision_modes_use_mimir_priority() {
+        let selection = ModeSelection::code_task();
+
+        let labels = selection
+            .decision_modes()
+            .iter()
+            .map(|mode| mode.as_str())
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            labels,
+            vec!["run_verify", "fast_code", "setup", "code", "niche"]
         );
     }
 
     #[test]
     fn mode_selection_serializes_with_stable_labels() {
-        let selection = ModeSelection::default_family(TurnMode::Build(BuildSubmode::Code));
+        let selection = ModeSelection::code_task();
 
         assert_eq!(
             serde_json::to_value(selection).expect("selection should serialize"),
             serde_json::json!({
-                "selected": "code",
-                "family": "code_task"
+                "modes": ["fast_code", "code", "run_verify", "setup", "niche"]
             })
+        );
+    }
+
+    #[test]
+    fn status_updates_follow_selected_mode_set() {
+        assert!(ModeSelection::code_task().allows_status_updates());
+        assert!(ModeSelection::single(TurnMode::Build(BuildSubmode::Code)).allows_status_updates());
+        assert!(
+            !ModeSelection::single(TurnMode::Build(BuildSubmode::RunVerify))
+                .allows_status_updates()
+        );
+        assert!(
+            !ModeSelection::single(TurnMode::Build(BuildSubmode::Chat)).allows_status_updates()
         );
     }
 }

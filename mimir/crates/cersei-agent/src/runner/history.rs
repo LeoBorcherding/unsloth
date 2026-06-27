@@ -117,7 +117,7 @@ pub(super) fn restore_mode_selection_from_transcript(
 ) -> Result<()> {
     match transcript.active_mode_selection(target)? {
         Some(selection) => {
-            agent.set_mode(selection.selected().session_mode());
+            agent.set_mode(selection.session_mode());
             agent.remember_mode_selection(selection);
         }
         None => agent.clear_mode_selection(),

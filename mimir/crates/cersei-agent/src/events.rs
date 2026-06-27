@@ -10,7 +10,7 @@ use tokio::sync::mpsc;
 
 use crate::{
     AgentOutput,
-    turn_mode::{ModeFamily, ModeSelectionOrigin, TurnMode},
+    turn_mode::{ModeSelection, ModeSelectionOrigin},
 };
 
 // ─── Session events ──────────────────────────────────────────────────────────
@@ -134,16 +134,8 @@ impl PlanEvent {
 #[derive(Debug, Clone)]
 pub enum TurnEvent {
     ModeSelected {
-        selected_mode: TurnMode,
-        mode_family: ModeFamily,
-        allowed_modes: Vec<TurnMode>,
+        mode_selection: ModeSelection,
         origin: ModeSelectionOrigin,
-    },
-    ModeSwitched {
-        from: TurnMode,
-        to: TurnMode,
-        mode_family: ModeFamily,
-        reason: String,
     },
     Started {
         turn: u32,
@@ -175,7 +167,6 @@ impl TurnEvent {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::ModeSelected { .. } => "mode_selected",
-            Self::ModeSwitched { .. } => "mode_switched",
             Self::Started { .. } => "turn_started",
             Self::Completed { .. } => "turn_completed",
             Self::ModelRequestStarted { .. } => "model_request_started",

@@ -124,31 +124,14 @@ fn plan_event_payload(event: &PlanEvent) -> (&'static str, Value) {
 fn turn_event_payload(event: &TurnEvent) -> (&'static str, Value) {
     match event {
         TurnEvent::ModeSelected {
-            selected_mode,
-            mode_family,
-            allowed_modes,
+            mode_selection,
             origin,
         } => (
             "mode_selected",
             json!({
-                "selected_mode": selected_mode.as_str(),
-                "mode_family": mode_family.as_str(),
-                "allowed_modes": allowed_modes.iter().map(|mode| mode.as_str()).collect::<Vec<_>>(),
+                "mode": mode_selection.session_mode().as_str(),
+                "modes": mode_selection.mode_labels(),
                 "origin": origin.as_str(),
-            }),
-        ),
-        TurnEvent::ModeSwitched {
-            from,
-            to,
-            mode_family,
-            reason,
-        } => (
-            "mode_switched",
-            json!({
-                "from": from.as_str(),
-                "to": to.as_str(),
-                "mode_family": mode_family.as_str(),
-                "reason": reason,
             }),
         ),
         TurnEvent::Started { turn } => ("turn_start", json!({ "turn": turn })),

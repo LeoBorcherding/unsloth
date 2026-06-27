@@ -8,7 +8,7 @@ use std::{
 use cersei_agent::{
     RunInput, SessionMode,
     events::{SessionEvent, StreamEvent},
-    turn_mode::{BuildSubmode, ModeFamily, ModeSelection, TurnMode},
+    turn_mode::{BuildSubmode, ModeSelection, TurnMode},
 };
 use color_eyre::eyre::{Result, WrapErr, eyre};
 use serde_json::{Value, json};
@@ -30,7 +30,7 @@ const USAGE: &str = "\
 Usage:
   mimir [--yolo]
   mimir run [--yolo] [--mode build|plan] [--output text|json|jsonl] [--trace-dir <path>] [PROMPT|-]
-  mimir contract dump --mode build|plan [--submode chat|analyze|fast-code|code|run-verify|setup|niche] --provider <provider> [--interactive|--headless] --format json|markdown
+  mimir contract dump --mode build|plan [--submode chat|advanced-chat|brainstorm|fast-code|code|run-verify|setup|niche] --provider <provider> [--interactive|--headless] --format json|markdown
 ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,10 +104,19 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
         .or_else(|| connection::first_configured_connection(&session_config, &auth_keys))
         .map_or_else(connection::environment_default_connection, Ok)
         .map_err(|error| eyre!(error))?;
+    let classifier_connection =
+        match connection::classifier_connection(&connection, &session_config, &auth_keys) {
+            Ok(connection) => connection,
+            Err(error) => {
+                eprintln!("Config warning: classifier disabled: {error}");
+                None
+            }
+        };
     let trace_recorder = AgentTraceRecorder::start(&session_config)?
         .ok_or_else(|| eyre!("agent trace did not start"))?;
     let agent = agent::build_agent(
         &connection,
+        classifier_connection.as_ref(),
         &session_config,
         args.mode,
         Some(trace_recorder.clone()),
@@ -322,14 +331,15 @@ fn parse_mode(value: &str) -> Result<SessionMode> {
 fn parse_build_submode(value: &str) -> Result<BuildSubmode> {
     match value {
         "chat" => Ok(BuildSubmode::Chat),
-        "analyze" => Ok(BuildSubmode::Analyze),
+        "advanced-chat" | "advanced_chat" => Ok(BuildSubmode::AdvancedChat),
+        "brainstorm" => Ok(BuildSubmode::Brainstorm),
         "fast-code" | "fast_code" => Ok(BuildSubmode::FastCode),
         "code" => Ok(BuildSubmode::Code),
         "run-verify" | "run_verify" => Ok(BuildSubmode::RunVerify),
         "setup" => Ok(BuildSubmode::Setup),
         "niche" => Ok(BuildSubmode::Niche),
         _ => Err(eyre!(
-            "--submode must be chat, analyze, fast-code, code, run-verify, setup, or niche\n\n{USAGE}"
+            "--submode must be chat, advanced-chat, brainstorm, fast-code, code, run-verify, setup, or niche\n\n{USAGE}"
         )),
     }
 }
@@ -361,11 +371,11 @@ pub(crate) fn dump_contract(args: &ContractDumpArgs) -> Result<()> {
         crate::trust::ProjectTrustInteraction::Headless,
     );
     let tools = contract_dump_tools(&session_config, args.interactive);
-    let selection = contract_dump_selection(args);
+    let selection = contract_dump_selection(args, &session_config)?;
     let skills = crate::skills::skill_summaries_for_session(&session_config);
     let tool_contracts = tools
         .iter()
-        .filter(|tool| crate::agent::tools::mimir_tool_visible(selection.selected(), tool.as_ref()))
+        .filter(|tool| crate::agent::tools::mimir_tool_visible(&selection, tool.as_ref()))
         .map(|tool| tool.contract())
         .collect::<Vec<_>>();
     let contract = cersei_agent::contract::render_agent_contract(
@@ -404,12 +414,27 @@ pub(crate) fn dump_contract(args: &ContractDumpArgs) -> Result<()> {
     Ok(())
 }
 
-fn contract_dump_selection(args: &ContractDumpArgs) -> ModeSelection {
-    let selected = contract_dump_turn_mode(args);
-    match (args.mode, args.submode) {
-        (SessionMode::Build, None) => ModeSelection::new(selected, ModeFamily::CodeTask),
-        _ => ModeSelection::single(selected),
+fn contract_dump_selection(
+    args: &ContractDumpArgs,
+    session: &SessionConfig,
+) -> Result<ModeSelection> {
+    if args.mode == SessionMode::Plan && args.submode.is_some() {
+        return Err(eyre!("--submode is only valid with --mode build"));
     }
+    if args.mode == SessionMode::Build
+        && args.submode == Some(BuildSubmode::Brainstorm)
+        && (!args.interactive || !session.brainstorm_mode_enabled)
+    {
+        return Err(eyre!(
+            "--submode brainstorm requires --interactive and brainstormModeEnabled=true"
+        ));
+    }
+    let selected = contract_dump_turn_mode(args);
+    let selection = match (args.mode, args.submode) {
+        (SessionMode::Build, None) => ModeSelection::code_task(),
+        _ => ModeSelection::single(selected),
+    };
+    Ok(selection)
 }
 
 fn contract_dump_turn_mode(args: &ContractDumpArgs) -> TurnMode {
@@ -745,14 +770,10 @@ mod tests {
             format: ContractDumpFormat::Json,
         };
         let session = SessionConfig::with_id(tempdir.path(), "contract-dump");
+        let selection = contract_dump_selection(&args, &session).unwrap();
         let visible_names = contract_dump_tools(&session, false)
             .iter()
-            .filter(|tool| {
-                crate::agent::tools::mimir_tool_visible(
-                    contract_dump_turn_mode(&args),
-                    tool.as_ref(),
-                )
-            })
+            .filter(|tool| crate::agent::tools::mimir_tool_visible(&selection, tool.as_ref()))
             .map(|tool| tool.name().to_string())
             .collect::<Vec<_>>();
 
@@ -763,11 +784,31 @@ mod tests {
     }
 
     #[test]
+    fn contract_dump_default_build_uses_code_task_modes() {
+        let tempdir = tempfile::tempdir().unwrap();
+        let mut session = SessionConfig::with_id(tempdir.path(), "contract-dump");
+        session.brainstorm_mode_enabled = true;
+        let interactive_args = ContractDumpArgs {
+            mode: SessionMode::Build,
+            submode: None,
+            provider: "openai".to_string(),
+            interactive: true,
+            format: ContractDumpFormat::Json,
+        };
+        let brainstorm = TurnMode::Build(BuildSubmode::Brainstorm);
+
+        let selection = contract_dump_selection(&interactive_args, &session).unwrap();
+
+        assert_eq!(selection, ModeSelection::code_task());
+        assert!(!selection.modes().contains(&brainstorm));
+    }
+
+    #[test]
     fn contract_dump_renders_each_build_submode() {
         let tempdir = tempfile::tempdir().unwrap();
         for submode in [
             BuildSubmode::Chat,
-            BuildSubmode::Analyze,
+            BuildSubmode::AdvancedChat,
             BuildSubmode::FastCode,
             BuildSubmode::Code,
             BuildSubmode::RunVerify,
@@ -783,12 +824,10 @@ mod tests {
             };
             let session = SessionConfig::with_id(tempdir.path(), "contract-dump");
             let tools = contract_dump_tools(&session, false);
-            let selection = contract_dump_selection(&args);
+            let selection = contract_dump_selection(&args, &session).unwrap();
             let tool_contracts = tools
                 .iter()
-                .filter(|tool| {
-                    crate::agent::tools::mimir_tool_visible(selection.selected(), tool.as_ref())
-                })
+                .filter(|tool| crate::agent::tools::mimir_tool_visible(&selection, tool.as_ref()))
                 .map(|tool| tool.contract())
                 .collect::<Vec<_>>();
             let contract = cersei_agent::contract::render_agent_contract(
@@ -806,12 +845,43 @@ mod tests {
             );
 
             assert!(contract.system_prompt.contains(submode.mode_id()));
-            assert!(
-                contract
-                    .tools
-                    .iter()
-                    .any(|tool| tool.name == cersei_agent::turn_mode::SWITCH_MODE_TOOL)
-            );
         }
+    }
+
+    #[test]
+    fn contract_dump_requires_interactive_brainstorm() {
+        let tempdir = tempfile::tempdir().unwrap();
+        let mut session = SessionConfig::with_id(tempdir.path(), "contract-dump");
+        session.brainstorm_mode_enabled = true;
+        let headless_args = ContractDumpArgs {
+            mode: SessionMode::Build,
+            submode: Some(BuildSubmode::Brainstorm),
+            provider: "openai".to_string(),
+            interactive: false,
+            format: ContractDumpFormat::Markdown,
+        };
+
+        let error = contract_dump_selection(&headless_args, &session)
+            .expect_err("headless brainstorm dump should be rejected");
+
+        assert!(error.to_string().contains("--interactive"));
+    }
+
+    #[test]
+    fn contract_dump_rejects_submode_for_plan() {
+        let tempdir = tempfile::tempdir().unwrap();
+        let session = SessionConfig::with_id(tempdir.path(), "contract-dump");
+        let args = ContractDumpArgs {
+            mode: SessionMode::Plan,
+            submode: Some(BuildSubmode::Code),
+            provider: "openai".to_string(),
+            interactive: true,
+            format: ContractDumpFormat::Markdown,
+        };
+
+        let error = contract_dump_selection(&args, &session)
+            .expect_err("plan mode should not accept build submodes");
+
+        assert!(error.to_string().contains("--mode build"));
     }
 }

@@ -188,9 +188,9 @@ fn run_summary_uses_recorded_final_mode() {
     state
         .record_event(
             &SessionEvent::Turn(TurnEvent::ModeSelected {
-                selected_mode: cersei_agent::turn_mode::TurnMode::Plan,
-                mode_family: cersei_agent::turn_mode::ModeFamily::Plan,
-                allowed_modes: vec![cersei_agent::turn_mode::TurnMode::Plan],
+                mode_selection: cersei_agent::turn_mode::ModeSelection::single(
+                    cersei_agent::turn_mode::TurnMode::Plan,
+                ),
                 origin: cersei_agent::turn_mode::ModeSelectionOrigin::Requested,
             }),
             &session,
@@ -261,44 +261,24 @@ fn event_records_include_context_breakdown_fields() {
 }
 
 #[test]
-fn event_records_include_mode_selection_and_switch() {
+fn event_records_include_mode_selection() {
     let state = RunState::new();
     let selected = event_record(
         &SessionEvent::Turn(TurnEvent::ModeSelected {
-            selected_mode: cersei_agent::turn_mode::TurnMode::Build(
-                cersei_agent::turn_mode::BuildSubmode::RunVerify,
+            mode_selection: cersei_agent::turn_mode::ModeSelection::single(
+                cersei_agent::turn_mode::TurnMode::Build(
+                    cersei_agent::turn_mode::BuildSubmode::RunVerify,
+                ),
             ),
-            mode_family: cersei_agent::turn_mode::ModeFamily::RunVerify,
-            allowed_modes: vec![cersei_agent::turn_mode::TurnMode::Build(
-                cersei_agent::turn_mode::BuildSubmode::RunVerify,
-            )],
             origin: cersei_agent::turn_mode::ModeSelectionOrigin::Requested,
-        }),
-        &state,
-    );
-    let switched = event_record(
-        &SessionEvent::Turn(TurnEvent::ModeSwitched {
-            from: cersei_agent::turn_mode::TurnMode::Build(
-                cersei_agent::turn_mode::BuildSubmode::RunVerify,
-            ),
-            to: cersei_agent::turn_mode::TurnMode::Build(
-                cersei_agent::turn_mode::BuildSubmode::Code,
-            ),
-            mode_family: cersei_agent::turn_mode::ModeFamily::CodeTask,
-            reason: "source edits are required".to_string(),
         }),
         &state,
     );
 
     assert_eq!(selected["event"], "mode_selected");
-    assert_eq!(selected["selected_mode"], "run_verify");
-    assert_eq!(selected["mode_family"], "run_verify");
-    assert_eq!(selected["allowed_modes"], serde_json::json!(["run_verify"]));
+    assert_eq!(selected["mode"], "build");
+    assert_eq!(selected["modes"], serde_json::json!(["run_verify"]));
     assert_eq!(selected["origin"], "requested");
-    assert_eq!(switched["event"], "mode_switched");
-    assert_eq!(switched["from"], "run_verify");
-    assert_eq!(switched["to"], "code");
-    assert_eq!(switched["mode_family"], "code_task");
 }
 
 #[test]

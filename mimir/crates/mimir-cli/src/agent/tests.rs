@@ -1,4 +1,4 @@
-use cersei_agent::turn_mode::{BuildSubmode, TurnMode};
+use cersei_agent::turn_mode::{BuildSubmode, ModeSelection, TurnMode};
 use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
 use cersei_tools::permissions::{
     PathAccess, PermissionDecision, PermissionRequest, PermissionTarget,
@@ -219,6 +219,7 @@ async fn built_mimir_agent_traces_the_output_settings() {
 
     let agent = build_agent(
         &connection,
+        None,
         &session,
         cersei_agent::SessionMode::Build,
         Some(trace_recorder),
@@ -467,7 +468,6 @@ fn mimir_tool_catalog_names_match_product_contract() {
         cersei_tools::tool_names::INTERMEDIATE_ANSWER,
         cersei_tools::tool_names::ASK_USER,
         cersei_tools::tool_names::SKILL,
-        cersei_agent::turn_mode::SWITCH_MODE_TOOL,
     ]
     .iter()
     .map(|name| (*name).to_string())
@@ -487,10 +487,11 @@ fn mimir_visible_builtin_tools_have_explicit_contracts() {
     let tmp = tempfile::tempdir().unwrap();
     let session = SessionConfig::with_id(tmp.path(), "session-a");
     for mode in [TurnMode::Build(BuildSubmode::Code), TurnMode::Plan] {
+        let selection = ModeSelection::single(mode);
         let tools = mimir_toolset(&session, true).tools;
         for tool in tools
             .iter()
-            .filter(|tool| mimir_tool_visible(mode, tool.as_ref()))
+            .filter(|tool| mimir_tool_visible(&selection, tool.as_ref()))
         {
             let contract = tool.contract();
             assert!(

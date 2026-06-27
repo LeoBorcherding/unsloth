@@ -3,13 +3,15 @@
 use std::fmt::Write as _;
 
 use cersei_tools::ToolContract;
-use cersei_types::ToolDefinition;
+use cersei_types::{SessionMode, ToolDefinition};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+#[cfg(test)]
+use crate::turn_mode::BuildSubmode;
 use crate::{
     plan_worker::PlanPromptContext,
-    turn_mode::{BuildSubmode, ModeSelection, TurnMode, prompts as turn_mode_prompts},
+    turn_mode::{ModeSelection, TurnMode, prompts as turn_mode_prompts},
 };
 
 /// Keeps the available-skill list scannable while still preserving intent.
@@ -86,7 +88,7 @@ impl ContractNudge {
     pub fn render(&self) -> String {
         match self {
             Self::StaleStatus => {
-                "Refresh update_status if it is stale, keeping exactly one active item."
+                "If the mode contract you choose allows status updates, refresh update_status if it is stale, keeping exactly one active item."
                     .to_string()
             }
             Self::MissingPlanSubmission => {
@@ -99,11 +101,11 @@ impl ContractNudge {
             }
             Self::MaxTokenContinuation => "Continue from exactly where you stopped.".to_string(),
             Self::PreCompactionStatusRefresh => {
-                "Before context compaction, record any important current state with update_status or concise text."
+                "Before context compaction, record any important current state with update_status when the mode contract allows it, or with concise text."
                     .to_string()
             }
             Self::InvestigationProgressBuild => {
-                "The last five successful tool calls were investigation-only. Consolidate findings now and either proceed to edit/answer, or record update_status before one more targeted read_file/search."
+                "The last five successful tool calls were investigation-only. Consolidate findings now and either proceed to edit/answer, or if the mode contract you choose allows status updates, record update_status before one more targeted read_file/search."
                     .to_string()
             }
             Self::InvestigationProgressPlan => {
@@ -174,6 +176,7 @@ pub struct AgentContractOptions {
     pub mcp_instructions: Vec<ContractBlock>,
     pub status_update: Option<StatusUpdate>,
     pub plan_context: PlanPromptContext,
+    pub brainstorm_spec_path: Option<String>,
     pub nudges: Vec<ContractNudge>,
     pub has_auto_compact: bool,
     pub available_skills: Vec<SkillSummary>,
@@ -182,10 +185,7 @@ pub struct AgentContractOptions {
 impl Default for AgentContractOptions {
     fn default() -> Self {
         Self {
-            mode_selection: ModeSelection::new(
-                TurnMode::Build(BuildSubmode::Code),
-                crate::turn_mode::ModeFamily::CodeTask,
-            ),
+            mode_selection: ModeSelection::code_task(),
             provider: None,
             model: None,
             working_directory: None,
@@ -197,6 +197,7 @@ impl Default for AgentContractOptions {
             mcp_instructions: Vec::new(),
             status_update: None,
             plan_context: PlanPromptContext::default(),
+            brainstorm_spec_path: None,
             nudges: Vec::new(),
             has_auto_compact: false,
             available_skills: Vec::new(),
@@ -266,8 +267,7 @@ fn render_system_prompt(
     let mut stable_blocks = Vec::new();
     let mut dynamic_blocks = Vec::new();
     let selection = opts.mode_selection.clone();
-    let turn_mode = selection.selected();
-    push_markdown_section(&mut stable_blocks, "Role", &role_block(turn_mode));
+    push_markdown_section(&mut stable_blocks, "Role", &role_block(&selection));
     push_markdown_section(
         &mut stable_blocks,
         "Environment",
@@ -293,7 +293,7 @@ fn render_system_prompt(
         push_markdown_section(&mut stable_blocks, "Skills", &skills_block(opts));
     }
     push_markdown_section(&mut stable_blocks, "Git Cleanup", &git_cleanup_block());
-    if turn_mode.allows_status_updates() {
+    if selection.allows_status_updates() {
         push_markdown_section(
             &mut stable_blocks,
             "Status Updates",
@@ -303,9 +303,9 @@ fn render_system_prompt(
     push_markdown_section(
         &mut stable_blocks,
         "Response Format",
-        &response_format_block(opts, turn_mode),
+        &response_format_block(opts, &selection),
     );
-    if turn_mode.allows_status_updates() {
+    if selection.allows_status_updates() {
         push_xml_block(
             &mut dynamic_blocks,
             "current_status",
@@ -354,14 +354,14 @@ fn push_markdown_section(blocks: &mut Vec<String>, name: &str, content: &str) {
     blocks.push(format!("## {name}\n{}", content.trim()));
 }
 
-fn role_block(mode: TurnMode) -> String {
-    match mode {
-        TurnMode::Build(_) => {
+fn role_block(selection: &ModeSelection) -> String {
+    match selection.session_mode() {
+        SessionMode::Build => {
             "You are Mimir, an autonomous programmer running in the user's workspace.\n\
              Your job is to solve the programming task end to end while preserving user changes, project conventions, and runtime contracts."
                 .to_string()
         }
-        TurnMode::Plan => {
+        SessionMode::Plan => {
             "You are Mimir, an autonomous planning assistant running in the user's workspace.\n\
              Your job is to produce a Plan for the programming task. The Plan consists of multiple proposal tabs and a separate Delivery Steps list."
                 .to_string()
@@ -396,12 +396,14 @@ fn environment_block(opts: &AgentContractOptions, selection: &ModeSelection) -> 
     if let Some(cwd) = &opts.working_directory {
         let _ = writeln!(text, "- Working directory: {cwd}");
     }
-    let _ = writeln!(text, "- Mode: {:?}", selection.selected().session_mode());
-    let _ = writeln!(
-        text,
-        "- Selected request mode: {}",
-        selection.selected().as_str()
-    );
+    let _ = writeln!(text, "- Mode: {:?}", selection.session_mode());
+    if selection.session_mode() == SessionMode::Build {
+        let _ = writeln!(
+            text,
+            "- Selected-mode set: {}",
+            selection.mode_labels().join(", ")
+        );
+    }
     if opts.has_auto_compact {
         text.push_str("- Context compaction may summarize old tool output; preserve important facts in concise text.\n");
     }
@@ -409,11 +411,14 @@ fn environment_block(opts: &AgentContractOptions, selection: &ModeSelection) -> 
 }
 
 fn mode_contract(opts: &AgentContractOptions, selection: &ModeSelection) -> String {
-    match selection.selected() {
-        TurnMode::Build(_) => turn_mode_prompts::build_selection_contract(selection),
-        TurnMode::Plan => format!(
+    match selection.session_mode() {
+        SessionMode::Build => turn_mode_prompts::build_selection_contract(
+            selection,
+            opts.brainstorm_spec_path.as_deref(),
+        ),
+        SessionMode::Plan => format!(
             "{}\n\n{}",
-            turn_mode_prompts::selection_contract(selection),
+            turn_mode_prompts::plan_mode_contract(),
             crate::plan_worker::PlanWorker::system_instructions(&opts.plan_context)
         ),
     }
@@ -580,7 +585,8 @@ fn git_status_block(opts: &AgentContractOptions) -> String {
 
 fn status_updates_block() -> String {
     String::from(
-        "- Use update_status for non-trivial multi-step work.\n\
+        "- Use update_status only while following a mode contract that allows status updates.\n\
+         - When following such a contract, use update_status for non-trivial multi-step work.\n\
          - Keep updates concise: critical findings, decisions, blockers, verified outcomes, structured items, and next step.\n\
          - Do not use update_status as a transcript of obvious actions.\n\
          - At most one item may be in_progress.",
@@ -606,10 +612,34 @@ fn current_status_block(opts: &AgentContractOptions) -> String {
     text
 }
 
-fn response_format_block(_opts: &AgentContractOptions, turn_mode: TurnMode) -> String {
-    match turn_mode {
-        TurnMode::Build(submode) => turn_mode_prompts::build_response_format(submode).to_string(),
-        TurnMode::Plan => {
+fn response_format_block(_opts: &AgentContractOptions, selection: &ModeSelection) -> String {
+    match selection.session_mode() {
+        SessionMode::Build => {
+            let formats = selection
+                .modes()
+                .iter()
+                .filter_map(|mode| match mode {
+                    TurnMode::Build(submode) => Some(format!(
+                        "- [{}]: {}",
+                        submode.mode_id(),
+                        turn_mode_prompts::build_response_format(*submode)
+                    )),
+                    TurnMode::Plan => None,
+                })
+                .collect::<Vec<_>>();
+            if formats.len() == 1 {
+                formats
+                    .first()
+                    .and_then(|format| format.split_once(": "))
+                    .map_or_else(String::new, |(_, text)| text.to_string())
+            } else {
+                format!(
+                    "Use the response format for the selected mode contract you choose:\n{}",
+                    formats.join("\n")
+                )
+            }
+        }
+        SessionMode::Plan => {
             "Do not finish Plan Mode with prose-only plans. Use submit_plan with proposal tabs and delivery_plan, or intermediate_answer for side questions that do not require plan changes.".to_string()
         }
     }
@@ -701,17 +731,7 @@ mod tests {
         );
         assert!(contract.system_prompt.contains("Define Test Strategy"));
         assert!(contract.system_prompt.contains("[CODE]"));
-        assert!(
-            contract
-                .system_prompt
-                .contains("Selected request mode: code")
-        );
-        assert!(!contract.system_prompt.contains("Mode family:"));
-        assert!(
-            !contract
-                .system_prompt
-                .contains("Switch targets for selected family:")
-        );
+        assert!(contract.system_prompt.contains("Selected-mode set: code"));
         assert!(contract.system_prompt.contains("## Tool Use"));
         assert!(contract.system_prompt.contains("Provider tool schemas"));
         assert!(!contract.system_prompt.contains("### read_file"));
@@ -775,7 +795,75 @@ mod tests {
     }
 
     #[test]
-    fn plan_contract_includes_mode_selection_preamble() {
+    fn multi_mode_contract_uses_selected_mode_set_for_status_and_response_format() {
+        let opts = AgentContractOptions {
+            mode_selection: ModeSelection::new(vec![
+                TurnMode::Build(BuildSubmode::Chat),
+                TurnMode::Build(BuildSubmode::AdvancedChat),
+                TurnMode::Build(BuildSubmode::Code),
+            ]),
+            ..Default::default()
+        };
+
+        let contract = render_agent_contract(&opts, Vec::new());
+
+        assert!(contract.system_prompt.contains("## Status Updates"));
+        assert!(
+            contract
+                .system_prompt
+                .contains("When following such a contract, use update_status")
+        );
+        assert!(
+            contract
+                .system_prompt
+                .contains("Use the response format for the selected mode contract you choose")
+        );
+        assert!(contract.system_prompt.contains("- [CHAT]: Answer directly"));
+        assert!(
+            contract
+                .system_prompt
+                .contains("- [CODE]: Final responses should be concise")
+        );
+    }
+
+    #[test]
+    fn status_nudges_are_conditional_in_multi_mode_contracts() {
+        let opts = AgentContractOptions {
+            mode_selection: ModeSelection::code_task(),
+            nudges: vec![
+                ContractNudge::StaleStatus,
+                ContractNudge::PreCompactionStatusRefresh,
+                ContractNudge::InvestigationProgressBuild,
+            ],
+            ..Default::default()
+        };
+
+        let contract = render_agent_contract(&opts, Vec::new());
+
+        assert!(
+            contract
+                .system_prompt
+                .contains("If the mode contract you choose allows status updates")
+        );
+        assert!(
+            contract
+                .system_prompt
+                .contains("update_status when the mode contract allows it")
+        );
+        assert!(
+            !contract
+                .system_prompt
+                .contains("Refresh update_status if it is stale")
+        );
+        assert!(
+            !contract
+                .system_prompt
+                .contains("or record update_status before")
+        );
+    }
+
+    #[test]
+    fn plan_contract_includes_plan_mode_preamble() {
         let opts = AgentContractOptions {
             mode_selection: ModeSelection::single(TurnMode::Plan),
             ..Default::default()
@@ -786,15 +874,15 @@ mod tests {
         assert!(
             contract
                 .system_prompt
-                .contains("Mode is selected once for this request")
+                .contains("Follow the planning workflow below")
         );
         assert!(
             contract
                 .system_prompt
                 .contains("You are operating in [PLAN] mode.")
         );
+        assert!(!contract.system_prompt.contains("default to `[CODE]`"));
         assert!(contract.system_prompt.contains("## Objective"));
-        assert!(!contract.system_prompt.contains("switch_mode"));
     }
 
     #[test]
