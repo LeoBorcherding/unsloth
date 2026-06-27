@@ -291,6 +291,10 @@ impl DispatchState {
         matches!(self.text, PromptText::Empty)
     }
 
+    const fn prompt_has_text(self) -> bool {
+        matches!(self.text, PromptText::Present)
+    }
+
     const fn is_bash_mode(self) -> bool {
         matches!(self.mode, InputMode::Bash)
     }
@@ -382,6 +386,12 @@ fn prompt_effect(state: DispatchState, action: PromptInputAction) -> Effect {
         }
         PromptInputAction::Next if state.can_edit_prompt() && state.is_browsing_history() => {
             Effect::HistoryNext
+        }
+        PromptInputAction::Previous if state.can_edit_prompt() && state.prompt_has_text() => {
+            Effect::ApplyEdit(TextEdit::plain_up())
+        }
+        PromptInputAction::Next if state.can_edit_prompt() && state.prompt_has_text() => {
+            Effect::ApplyEdit(TextEdit::plain_down())
         }
         PromptInputAction::Previous if state.scrolls_with_line_navigation() => Effect::ScrollUp(1),
         PromptInputAction::Next if state.scrolls_with_line_navigation() => Effect::ScrollDown(1),
@@ -576,7 +586,11 @@ mod tests {
         );
         assert_eq!(
             prompt_effect(idle_with_text(), PromptInputAction::Previous),
-            Effect::Ignore
+            Effect::ApplyEdit(TextEdit::plain_up())
+        );
+        assert_eq!(
+            prompt_effect(idle_with_text(), PromptInputAction::Next),
+            Effect::ApplyEdit(TextEdit::plain_down())
         );
     }
 

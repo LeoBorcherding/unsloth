@@ -109,6 +109,18 @@ impl PromptComposer {
         self.editor.visual_line_count(width)
     }
 
+    pub(crate) fn skill_mention_ranges(&self) -> impl Iterator<Item = Range<usize>> + '_ {
+        self.skills.iter().map(|mention| mention.range.clone())
+    }
+
+    pub(crate) fn pending_paste_ranges(&self) -> Vec<Range<usize>> {
+        let text = self.text();
+        pending_paste_matches(&text, &self.pending_pastes)
+            .into_iter()
+            .map(|found| found.range)
+            .collect()
+    }
+
     pub fn clear(&mut self) {
         self.editor.clear();
         self.history_index = None;

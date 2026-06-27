@@ -15,6 +15,7 @@ use ratatui::termina::{
         KeyCode, KeyEvent, Modifiers as KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
     },
 };
+use ratatui_textarea::DataCursor;
 use serde_json::json;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -2640,6 +2641,52 @@ async fn up_keeps_non_empty_multiline_prompt_in_editor() {
         .unwrap();
 
     assert_eq!(app.state.prompt.text(), "draft");
+}
+
+#[tokio::test]
+async fn up_and_down_move_multiline_prompt_cursor() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.insert_str("abc");
+    app.state.insert_prompt_newline();
+    app.state.insert_str("de");
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(app.state.prompt.textarea().cursor(), DataCursor(0, 2));
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(app.state.prompt.textarea().cursor(), DataCursor(1, 2));
+}
+
+#[tokio::test]
+async fn modified_arrows_move_prompt_cursor_by_word() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.insert_str("alpha beta gamma");
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Left, KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+    assert_eq!(app.state.prompt.textarea().cursor(), DataCursor(0, 11));
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Left, KeyModifiers::ALT))
+        .await
+        .unwrap();
+    assert_eq!(app.state.prompt.textarea().cursor(), DataCursor(0, 6));
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Right, KeyModifiers::ALT))
+        .await
+        .unwrap();
+    assert_eq!(app.state.prompt.textarea().cursor(), DataCursor(0, 11));
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Right, KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+    assert_eq!(app.state.prompt.textarea().cursor(), DataCursor(0, 16));
 }
 
 #[tokio::test]

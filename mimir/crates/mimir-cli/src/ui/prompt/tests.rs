@@ -3,9 +3,12 @@ use ratatui::{buffer::Buffer, layout::Rect, style::Modifier};
 use crate::{
     app::App,
     commands::CommandPalette,
-    state::{InputMode, Overlay, ToolStartedUpdate, TreeActionTarget},
+    state::{InputMode, LARGE_PASTE_CHAR_THRESHOLD, Overlay, ToolStartedUpdate, TreeActionTarget},
 };
+use cersei_agent::RunReferenceKind;
 use cersei_memory::SessionLeafTarget;
+use cersei_tools::skills::SkillMeta;
+use std::path::PathBuf;
 
 use super::*;
 
@@ -86,6 +89,73 @@ async fn prompt_textarea_cursor_uses_accent_background() {
             .iter()
             .any(|cell| cell.bg == super::super::theme::ACCENT)
     );
+}
+
+#[tokio::test]
+async fn prompt_styles_selected_skill_mentions_only() {
+    let mut app = App::new();
+    app.state.prompt.insert_str("use @dep");
+    let token = app
+        .state
+        .prompt
+        .active_reference_token()
+        .expect("skill token should be active");
+    app.state.prompt.insert_skill_mention(
+        &token,
+        &SkillMeta {
+            name: "deploy".to_string(),
+            description: "Deploy application".to_string(),
+            path: None,
+            bundled: false,
+        },
+    );
+    app.state.prompt.insert_str("read @main");
+    let token = app
+        .state
+        .prompt
+        .active_reference_token()
+        .expect("file token should be active");
+    app.state
+        .prompt
+        .insert_reference(&token, PathBuf::from("main.rs"), RunReferenceKind::File, "");
+    app.state.prompt.insert_str(" raw @todo");
+    let area = Rect::new(0, 0, 80, 3);
+    let mut buffer = Buffer::empty(area);
+
+    render_prompt_area(&app, area, &mut buffer);
+
+    let skill_x = cell_x_for_text(&buffer, area, 1, "@deploy");
+    assert_eq!(buffer[(skill_x, 1)].fg, super::super::theme::ACCENT);
+    assert!(buffer[(skill_x, 1)].modifier.contains(Modifier::BOLD));
+
+    let file_x = cell_x_for_text(&buffer, area, 1, "@main.rs");
+    assert_eq!(buffer[(file_x, 1)].fg, super::super::theme::TEXT);
+    assert!(!buffer[(file_x, 1)].modifier.contains(Modifier::BOLD));
+
+    let raw_x = cell_x_for_text(&buffer, area, 1, "@todo");
+    assert_eq!(buffer[(raw_x, 1)].fg, super::super::theme::TEXT);
+    assert!(!buffer[(raw_x, 1)].modifier.contains(Modifier::BOLD));
+}
+
+#[tokio::test]
+async fn prompt_styles_tracked_large_paste_placeholder() {
+    let mut app = App::new();
+    let large = "x".repeat(LARGE_PASTE_CHAR_THRESHOLD + 10);
+    let tracked_placeholder = format!("[Pasted Content {} chars]", large.chars().count());
+    app.state.prompt.insert_paste(&large);
+    app.state.prompt.insert_str(" [Pasted Content 10 chars]");
+    let area = Rect::new(0, 0, 100, 3);
+    let mut buffer = Buffer::empty(area);
+
+    render_prompt_area(&app, area, &mut buffer);
+
+    let tracked_x = cell_x_for_text(&buffer, area, 1, &tracked_placeholder);
+    assert_eq!(buffer[(tracked_x, 1)].fg, super::super::theme::INFO);
+    assert!(buffer[(tracked_x, 1)].modifier.contains(Modifier::ITALIC));
+
+    let raw_x = cell_x_for_text(&buffer, area, 1, "[Pasted Content 10 chars]");
+    assert_eq!(buffer[(raw_x, 1)].fg, super::super::theme::TEXT);
+    assert!(!buffer[(raw_x, 1)].modifier.contains(Modifier::ITALIC));
 }
 
 #[tokio::test]

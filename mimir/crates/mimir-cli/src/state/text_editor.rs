@@ -68,6 +68,17 @@ impl TextEdit {
     pub(crate) const fn is_plain_delete(self) -> bool {
         matches!(self.key, TextEditKey::Delete) && !self.modifiers.ctrl && !self.modifiers.alt
     }
+
+    pub(crate) const fn plain_up() -> Self {
+        Self::new(TextEditKey::Up, TextEditModifiers::new(false, false, false))
+    }
+
+    pub(crate) const fn plain_down() -> Self {
+        Self::new(
+            TextEditKey::Down,
+            TextEditModifiers::new(false, false, false),
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -294,6 +305,27 @@ fn line_byte_for_char(line: &str, col: usize) -> Option<usize> {
 }
 
 const fn input_from_text_edit(edit: TextEdit) -> Input {
+    if edit.modifiers.alt && !edit.modifiers.ctrl {
+        match edit.key {
+            TextEditKey::Left => {
+                return Input {
+                    key: Key::Char('b'),
+                    ctrl: false,
+                    alt: true,
+                    shift: edit.modifiers.shift,
+                };
+            }
+            TextEditKey::Right => {
+                return Input {
+                    key: Key::Char('f'),
+                    ctrl: false,
+                    alt: true,
+                    shift: edit.modifiers.shift,
+                };
+            }
+            _ => {}
+        }
+    }
     Input {
         key: key_from_text_edit_key(edit.key),
         ctrl: edit.modifiers.ctrl,
