@@ -383,7 +383,7 @@ fn oversized_source_preview_records_visible_spans_and_omissions() {
 }
 
 #[test]
-fn framed_visibility_updates_persist_without_rewriting_tool_content() {
+fn framing_does_not_rewrite_persisted_tool_messages() {
     let agent = agent(128_000, usize::MAX);
     let content = source_lines(5_000);
     let messages = vec![
@@ -393,17 +393,19 @@ fn framed_visibility_updates_persist_without_rewriting_tool_content() {
     *agent.conversation.messages.lock() = messages.clone();
 
     let manager = ContextManager::new(&agent);
-    let (_framed, outcome) = manager.frame_messages(messages, 128_000);
-    manager.persist_visibility_updates(&outcome.visibility_updates);
+    let (framed, _outcome) = manager.frame_messages(messages.clone(), 128_000);
+
+    let framed_result = find_tool_result(&framed, "read-1");
+    let framed_visibility =
+        context_visibility_from_details(&framed_result.details).expect("framed visibility");
+    assert_eq!(framed_visibility.state, ContextVisibilityState::Preview);
+    assert!(framed_visibility.anchors_available);
 
     let persisted = agent.conversation.messages.lock();
-    let result = find_tool_result(&persisted, "read-1");
-    assert_eq!(result.display_content_text(), content);
-    let visibility = context_visibility_from_details(&result.details).expect("context visibility");
-    assert_eq!(visibility.state, ContextVisibilityState::Preview);
-    assert!(visibility.anchors_available);
-    assert_eq!(visibility.omitted_ranges[0].start_line, Some(81));
-    assert_eq!(visibility.omitted_ranges[0].end_line, Some(4_920));
+    assert_eq!(persisted.as_slice(), messages.as_slice());
+    let persisted_result = find_tool_result(&persisted, "read-1");
+    assert_eq!(persisted_result.display_content_text(), content);
+    assert!(context_visibility_from_details(&persisted_result.details).is_none());
 }
 
 #[test]

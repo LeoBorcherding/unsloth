@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use cersei_types::Message;
 
 use crate::{
@@ -14,9 +12,6 @@ use super::{
     pruning, repair,
     source_visibility::SourceVisibilityPolicy,
     tool_round::{ContextToolRound, protected_tool_round_result_indices},
-    visibility::{
-        ContextVisibilityUpdate, context_visibility_updates_from_messages, write_context_visibility,
-    },
 };
 
 pub(in crate::runner) struct ContextManager<'a> {
@@ -35,7 +30,6 @@ pub(in crate::runner) struct ContextFrameOutcome {
     pub(in crate::runner) visible_anchored_reads: Vec<VisibleAnchoredRead>,
     pub(in crate::runner) visible_full_file_reads: Vec<cersei_tools::VisibleFullFileRead>,
     pub(in crate::runner) tool_rounds: Vec<ContextToolRound>,
-    pub(in crate::runner) visibility_updates: Vec<ContextVisibilityUpdate>,
 }
 
 impl<'a> ContextManager<'a> {
@@ -57,7 +51,6 @@ impl<'a> ContextManager<'a> {
         );
         let context_window = self.agent.provider.context_window(&preliminary.model);
         let (messages, outcome) = self.frame_messages(preliminary.request.messages, context_window);
-        self.persist_visibility_updates(&outcome.visibility_updates);
         let request_bundle = request::build_completion_request_with_nudges(
             self.agent,
             messages,
@@ -110,27 +103,6 @@ impl<'a> ContextManager<'a> {
             .visible_full_file_reads
             .clone_from(&final_ledger.visible_full_file_reads);
         outcome.tool_rounds = rounds;
-        outcome.visibility_updates = context_visibility_updates_from_messages(&messages);
         (messages, outcome)
-    }
-
-    pub(super) fn persist_visibility_updates(&self, updates: &[ContextVisibilityUpdate]) {
-        if updates.is_empty() {
-            return;
-        }
-        let updates = updates
-            .iter()
-            .map(|update| (update.tool_call_id.as_str(), &update.visibility))
-            .collect::<HashMap<_, _>>();
-        let mut messages = self.agent.conversation.messages.lock();
-        for message in messages.iter_mut() {
-            let Message::ToolResult(result) = message else {
-                continue;
-            };
-            let Some(visibility) = updates.get(result.tool_call_id.as_str()) else {
-                continue;
-            };
-            write_context_visibility(&mut result.details, (*visibility).clone());
-        }
     }
 }

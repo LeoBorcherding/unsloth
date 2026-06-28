@@ -11,12 +11,6 @@ pub(super) const CONTEXT_VISIBILITY_DETAILS_KEY: &str = "context_visibility";
 pub(super) const TRANSCRIPT_GROUP_ID_DETAILS_KEY: &str = "transcript_group_id";
 pub(super) const DURATION_MS_DETAILS_KEY: &str = "duration_ms";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::runner) struct ContextVisibilityUpdate {
-    pub(in crate::runner) tool_call_id: String,
-    pub(in crate::runner) visibility: ContextVisibility,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub(in crate::runner) enum ContextVisibilityState {
@@ -103,21 +97,6 @@ pub(super) fn tool_result_content_text(content: &ToolResultContent) -> String {
             .collect::<Vec<_>>()
             .join(""),
     }
-}
-
-pub(super) fn context_visibility_updates_from_messages(
-    messages: &[Message],
-) -> Vec<ContextVisibilityUpdate> {
-    messages
-        .iter()
-        .filter_map(Message::as_tool_result)
-        .filter_map(|result| {
-            Some(ContextVisibilityUpdate {
-                tool_call_id: result.tool_call_id.clone(),
-                visibility: context_visibility_from_details(&result.details)?,
-            })
-        })
-        .collect()
 }
 
 pub(super) fn write_context_visibility(
