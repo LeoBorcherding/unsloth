@@ -2929,6 +2929,10 @@ async fn fork_tree_session_starts_new_plan_session() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "regression fixture covers persisted compaction, UI reload, live agent restore, and append"
+)]
 async fn context_compaction_reload_rebuilds_visible_projection() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let session_config = SessionConfig {
@@ -2995,6 +2999,19 @@ async fn context_compaction_reload_rebuilds_visible_projection() {
 
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
     app.state.replace_history(&messages);
+    let agent = cersei_agent::Agent::builder()
+        .provider(NoopProvider)
+        .session_id(app.session_config.id.clone())
+        .working_dir(app.session_config.cwd.clone())
+        .memory(cersei_memory::JsonlMemory::with_cwd(
+            app.session_config.dir.clone(),
+            &app.session_config.cwd,
+        ))
+        .with_messages(messages.clone())
+        .auto_compact(false)
+        .build_sync()
+        .expect("noop agent should build");
+    app.session.attach_agent(Arc::new(agent));
     assert_eq!(app.state.transcript.turns.len(), 4);
 
     app.reload_history_after_context_compaction()
@@ -3021,5 +3038,20 @@ async fn context_compaction_reload_rebuilds_visible_projection() {
         ),
         "last visible turn should be the compaction summary"
     );
+    let agent_messages = app
+        .session
+        .agent()
+        .expect("agent should remain attached")
+        .messages();
+    assert_eq!(agent_messages.len(), 3);
+    assert!(
+        !agent_messages
+            .iter()
+            .any(|message| message.display_text().contains("discarded"))
+    );
+    app.session
+        .append_message(Message::user("after reload"))
+        .await
+        .expect("live agent projection should append after compaction reload");
     assert_eq!(app.state.view.status, "Context compacted");
 }

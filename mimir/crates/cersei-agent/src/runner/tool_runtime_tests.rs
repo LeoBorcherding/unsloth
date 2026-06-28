@@ -450,19 +450,11 @@ mod tests {
             .expect("agent should build");
         let state = tool_state(&agent);
 
-        let anchor_agent = Agent::builder()
-            .provider(NoopProvider)
-            .working_dir(temp.path())
-            .session_id("fresh-reconcile")
-            .auto_compact(false)
-            .build_sync()
-            .expect("anchor agent should build");
-        let anchor_state = tool_state(&anchor_agent);
         let split = cersei_tools::line_anchors::split_file_text("fn main() {}\n");
-        let anchors = anchor_state
+        let anchors = state
             .tool_ctx
             .tool_runtime
-            .reconcile_line_anchors(&anchor_state.tool_ctx.session_id, &file, &split.lines)
+            .reconcile_line_anchors(&state.tool_ctx.session_id, &file, &split.lines)
             .expect("anchors should reconcile");
 
         let mut results = run_tools_parallel(

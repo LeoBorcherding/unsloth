@@ -478,6 +478,7 @@ async fn stream_model_turn(
         }
     }
     tool_state.set_visible_anchored_reads(&context_outcome.visible_anchored_reads);
+    tool_state.set_visible_full_file_reads(&context_outcome.visible_full_file_reads);
     let context_window = agent.provider.context_window(&request_bundle.model);
     if context_window > 0 && analysis.total_tokens > context_window {
         return Err(CerseiError::ContextOverflow {

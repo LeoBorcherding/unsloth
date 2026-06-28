@@ -168,9 +168,8 @@ fn tool_status_block_styles_marker_and_title_separately() {
     let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● Ran:");
-    assert_eq!(rendered[1], "│ └ cargo test");
-    assert_eq!(rendered[2], "│ └ ok");
+    assert_eq!(rendered[0], "● Ran cargo test");
+    assert_eq!(rendered[1], "│ └ ok");
     assert!(!rendered[0].contains('✓'));
     assert!(!rendered[0].contains("12ms"));
     assert_eq!(lines[0].spans[0].style.fg, theme::tool_name_style().fg);
@@ -186,6 +185,13 @@ fn tool_status_block_styles_marker_and_title_separately() {
             .style
             .add_modifier
             .contains(Modifier::BOLD)
+    );
+    assert!(lines[0].spans.iter().skip(3).any(|span| {
+        !span.content.trim().is_empty() && span.style.fg != theme::tool_activity_detail_style().fg
+    }));
+    assert_eq!(
+        lines[1].spans[1].style.fg,
+        theme::tool_activity_detail_style().fg
     );
 }
 
@@ -517,7 +523,7 @@ fn preview_read_context_visibility_shows_only_visible_spans() {
 fn read_file_full_output_hides_headers_hashes_and_visual_anchors() {
     let output = "\
 --- /abs/src/lib.rs ---
-[Read Hash: abc123]
+[File Hash: abc123]
 [Lines: 1-2 of 2]
 AnchorOne§fn main() {}
 AnchorTwo§";
@@ -537,7 +543,6 @@ AnchorTwo§";
         .collect::<Vec<_>>();
 
     assert!(rendered.iter().any(|line| line == "│ └ fn main() {}"));
-    assert!(!rendered.iter().any(|line| line.contains("[Read Hash:")));
     assert!(!rendered.iter().any(|line| line.contains("[File Hash:")));
     assert!(!rendered.iter().any(|line| line.contains("[Lines:")));
     assert!(!rendered.iter().any(|line| line.contains("AnchorOne§")));
@@ -548,7 +553,7 @@ AnchorTwo§";
 fn read_file_full_output_renders_empty_files_as_empty_file() {
     let output = "\
 --- /tmp/empty.txt ---
-[Read Hash: e3b0]
+[File Hash: e3b0]
 [Lines: none of 0]
 ";
     let mut tool = tool_with_input_kind(
@@ -1240,7 +1245,7 @@ fn plain_bash_output_does_not_use_diff_kind_for_plus_text() {
     let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
 
     assert_eq!(
-        lines[2].spans[1].style.fg,
+        lines[1].spans[1].style.fg,
         theme::tool_activity_detail_style().fg
     );
 }
@@ -1412,8 +1417,7 @@ fn non_exploring_bash_preserves_command_and_output() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● Ran:");
-    assert_eq!(rendered[1], "│ └ cargo build");
+    assert_eq!(rendered[0], "● Ran cargo build");
     assert!(
         rendered
             .iter()
@@ -1422,7 +1426,7 @@ fn non_exploring_bash_preserves_command_and_output() {
 }
 
 #[test]
-fn non_exploring_bash_keeps_long_command_out_of_header() {
+fn non_exploring_bash_wraps_long_command_under_header() {
     let command = "if [ -f .firecrawl/agents-md-guidelines.json ]; then rm .firecrawl/agents-md-guidelines.json; fi";
     let tool = tool_with_kind(
         cersei_tools::tool_names::BASH,
@@ -1436,9 +1440,11 @@ fn non_exploring_bash_keeps_long_command_out_of_header() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● Ran:");
-    assert!(!rendered[0].contains(".firecrawl"));
-    assert!(rendered.iter().any(|line| line.starts_with("│ └ if [ -f")));
+    assert!(rendered[0].starts_with("● Ran if [ -f"));
+    assert!(rendered[0].contains(".firecrawl"));
+    assert!(rendered.iter().any(|line| {
+        line.starts_with("│ ") && line.contains("rm .firecrawl/agents-md-guidelines.json")
+    }));
     assert!(rendered.iter().any(|line| line == "│ └ -- final status --"));
     assert!(rendered.iter().any(|line| line == "│   M AGENTS.md"));
 }
@@ -1457,9 +1463,8 @@ fn non_exploring_bash_preserves_multiline_command() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "● Ran:");
-    assert!(rendered.iter().any(|line| line == "│ └ printf one"));
-    assert!(rendered.iter().any(|line| line == "│   printf two"));
+    assert_eq!(rendered[0], "● Ran printf one");
+    assert!(rendered.iter().any(|line| line == "│ printf two"));
     assert!(rendered.iter().any(|line| line == "│ └ done"));
 }
 

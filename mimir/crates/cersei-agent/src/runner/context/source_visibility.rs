@@ -332,7 +332,7 @@ fn source_line_contexts(
             contexts.push(None);
             continue;
         }
-        if line.starts_with("[Read Hash:") || line.starts_with("[Lines:") {
+        if line.starts_with("[File Hash:") || line.starts_with("[Lines:") {
             contexts.push(None);
             continue;
         }

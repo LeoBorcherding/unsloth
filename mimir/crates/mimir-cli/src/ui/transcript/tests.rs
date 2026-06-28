@@ -1095,7 +1095,7 @@ async fn latest_assistant_transcript_expands_tool_output_inline() {
 async fn ctrl_t_transcript_expands_read_file_human_output_and_visibility_notes() {
     let mut app = App::new();
     let mut cache = TranscriptRenderCache::default();
-    let output = "--- /abs/src/lib.rs ---\n[Read Hash: abc123]\n[Lines: 10-12 of 30]\nfn main() {}";
+    let output = "--- /abs/src/lib.rs ---\n[File Hash: abc123]\n[Lines: 10-12 of 30]\nfn main() {}";
     let presentation = ToolPresentation::new(ToolDisplayKind::FileRead);
     let profile = ToolOutputProfile::FileRead(FileReadProfile {
         files: vec![FileReadEntry {
@@ -1150,7 +1150,6 @@ async fn ctrl_t_transcript_expands_read_file_human_output_and_visibility_notes()
             .any(|line| line.contains("Transcript for the latest response"))
     );
     assert!(expanded.iter().any(|line| line.contains("fn main() {}")));
-    assert!(!expanded.iter().any(|line| line.contains("[Read Hash:")));
     assert!(!expanded.iter().any(|line| line.contains("[File Hash:")));
     assert!(
         expanded

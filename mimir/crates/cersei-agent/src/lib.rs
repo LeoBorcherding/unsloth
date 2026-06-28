@@ -332,6 +332,14 @@ impl Agent {
         self.conversation.messages.lock().clone()
     }
 
+    /// Replace conversation history from a persisted session projection.
+    pub fn restore_session_messages(&self, messages: &[Message]) {
+        *self.conversation.messages.lock() = messages.to_vec();
+        *self.conversation.cumulative_usage.lock() =
+            conversation::persisted_usage_from_messages(messages);
+        self.restore_status_state(messages);
+    }
+
     /// Return the current persisted session tree target.
     ///
     /// # Errors

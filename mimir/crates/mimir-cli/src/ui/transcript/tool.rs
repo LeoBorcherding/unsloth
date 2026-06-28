@@ -19,7 +19,7 @@ use presentation::{
 };
 use render::{
     ActivitySummary, file_change_lead_lines, search_result_output_lines,
-    shell_command_detail_lines, shell_command_lines, tool_activity_lines, tool_clipped_line,
+    shell_command_detail_lines, shell_command_header_lines, tool_activity_lines, tool_clipped_line,
     tool_footer_line, tool_header_lines_for_status, tool_lead_lines, tool_output_lines,
     tool_truncation_line,
 };
@@ -46,7 +46,12 @@ pub(super) fn tool_lines(
     } else {
         tool.status
     };
-    let mut lines = tool_header_lines_for_status(header_status, &view.heading, width);
+    let shell_command_in_header = standalone_bash_command(tool, kind, view.grouping);
+    let mut lines = if let Some(command) = shell_command_in_header {
+        shell_command_header_lines(header_status, command, width)
+    } else {
+        tool_header_lines_for_status(header_status, &view.heading, width)
+    };
 
     if kind == cersei_tools::ToolDisplayKind::Shell && view.grouping == ToolGrouping::Explore {
         append_activity_summaries(
@@ -57,8 +62,6 @@ pub(super) fn tool_lines(
     } else {
         append_standalone_lead(&mut lines, tool, standalone_lead(tool, kind), width);
     }
-
-    append_standalone_shell_command(&mut lines, tool, kind, view.grouping, width);
 
     if output_mode == ToolOutputMode::Full && view.grouping == ToolGrouping::Explore {
         append_grouped_shell_command_detail(&mut lines, tool, kind, output_mode, width);
@@ -156,20 +159,22 @@ fn append_grouped_shell_command_detail(
     }
 }
 
-fn append_standalone_shell_command(
-    lines: &mut Vec<Line<'static>>,
+fn standalone_bash_command(
     tool: &ToolCall,
     kind: cersei_tools::ToolDisplayKind,
     grouping: ToolGrouping,
-    width: u16,
-) {
+) -> Option<&str> {
     if grouping == ToolGrouping::Standalone
         && kind == cersei_tools::ToolDisplayKind::Shell
         && is_bash_tool_name(&tool.name)
-        && let Some(command) = tool.input.command.as_deref()
     {
-        lines.extend(shell_command_lines(command, width));
+        return tool
+            .input
+            .command
+            .as_deref()
+            .filter(|command| !command.is_empty());
     }
+    None
 }
 
 fn append_standalone_lead(

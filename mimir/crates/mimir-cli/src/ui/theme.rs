@@ -20,7 +20,7 @@ pub(super) const ERROR: Color = Color::Rgb(0xDF, 0x45, 0x76);
 pub(super) const SUCCESS: Color = ACCENT;
 pub(super) const PLAN_TAB_BG: Color = HIGHLIGHT_BG;
 pub(super) const TOOL_LEAD: Color = MUTED_TEXT;
-pub(super) const TOOL_ACTIVITY_DETAIL: Color = TEXT;
+pub(super) const TOOL_ACTIVITY_DETAIL: Color = MUTED_TEXT;
 pub(super) const DIFF_ADDITION_TEXT: Color = ACCENT;
 pub(super) const DIFF_DELETION_TEXT: Color = ERROR;
 pub(super) const DIFF_ADDITION_BG: Color = Color::Rgb(0x24, 0x40, 0x45);
@@ -198,7 +198,7 @@ mod tests {
         assert_eq!(ERROR, Color::Rgb(0xDF, 0x45, 0x76));
         assert_eq!(SUCCESS, ACCENT);
         assert_eq!(PLAN_TAB_BG, HIGHLIGHT_BG);
-        assert_eq!(TOOL_ACTIVITY_DETAIL, TEXT);
+        assert_eq!(TOOL_ACTIVITY_DETAIL, MUTED_TEXT);
         assert_eq!(DIFF_ADDITION_BG, Color::Rgb(0x24, 0x40, 0x45));
         assert_eq!(DIFF_DELETION_BG, Color::Rgb(0x3A, 0x2C, 0x3F));
     }

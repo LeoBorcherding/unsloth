@@ -33,6 +33,7 @@ pub(in crate::runner) struct ContextRequestFrame {
 pub(in crate::runner) struct ContextFrameOutcome {
     pub(in crate::runner) compactions: Vec<ToolResultCompaction>,
     pub(in crate::runner) visible_anchored_reads: Vec<VisibleAnchoredRead>,
+    pub(in crate::runner) visible_full_file_reads: Vec<cersei_tools::VisibleFullFileRead>,
     pub(in crate::runner) tool_rounds: Vec<ContextToolRound>,
     pub(in crate::runner) visibility_updates: Vec<ContextVisibilityUpdate>,
 }
@@ -105,6 +106,9 @@ impl<'a> ContextManager<'a> {
         outcome
             .visible_anchored_reads
             .clone_from(&final_ledger.visible_anchored_reads);
+        outcome
+            .visible_full_file_reads
+            .clone_from(&final_ledger.visible_full_file_reads);
         outcome.tool_rounds = rounds;
         outcome.visibility_updates = context_visibility_updates_from_messages(&messages);
         (messages, outcome)

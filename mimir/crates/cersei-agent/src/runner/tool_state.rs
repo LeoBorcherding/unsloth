@@ -64,6 +64,12 @@ impl ToolExecutionState {
                 .or_insert_with(|| read.anchor_words.clone());
         }
     }
+
+    pub(super) fn set_visible_full_file_reads(&self, reads: &[cersei_tools::VisibleFullFileRead]) {
+        self.tool_ctx
+            .tool_runtime
+            .set_visible_full_file_reads(&self.tool_ctx.session_id, reads.iter().cloned());
+    }
 }
 
 fn has_prior_plan_submission(messages: &[Message]) -> bool {

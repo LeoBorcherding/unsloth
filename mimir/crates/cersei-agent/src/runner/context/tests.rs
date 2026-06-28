@@ -84,6 +84,71 @@ fn read_message(
     )
 }
 
+fn full_read_message(
+    tool_call_id: &str,
+    path: &str,
+    include_anchors: bool,
+    content: String,
+) -> Message {
+    let line_count = u64::try_from(content.lines().count()).unwrap_or(u64::MAX);
+    let mut details = serde_json::Value::Null;
+    ToolOutputProfile::FileRead(FileReadProfile {
+        files: vec![FileReadEntry {
+            path: path.to_string(),
+            include_anchors,
+            start_line: Some(1),
+            end_line: Some(line_count),
+            total_lines: line_count,
+            lines_returned: line_count,
+            requested_start_line: None,
+            requested_end_line: None,
+            content_fingerprint: sha256_hex(content.as_bytes()),
+        }],
+        content_fingerprint: sha256_hex(content.as_bytes()),
+    })
+    .write_to_details(&mut details);
+    Message::tool_result_with_details(
+        tool_call_id,
+        cersei_tools::tool_names::READ_FILE,
+        ToolResultContent::Text(content),
+        false,
+        details,
+    )
+}
+
+fn full_read_message_with_profile_content(
+    tool_call_id: &str,
+    path: &str,
+    include_anchors: bool,
+    profile_content: &str,
+    visible_content: String,
+) -> Message {
+    let line_count = u64::try_from(profile_content.lines().count()).unwrap_or(u64::MAX);
+    let mut details = serde_json::Value::Null;
+    ToolOutputProfile::FileRead(FileReadProfile {
+        files: vec![FileReadEntry {
+            path: path.to_string(),
+            include_anchors,
+            start_line: Some(1),
+            end_line: Some(line_count),
+            total_lines: line_count,
+            lines_returned: line_count,
+            requested_start_line: None,
+            requested_end_line: None,
+            content_fingerprint: sha256_hex(profile_content.as_bytes()),
+        }],
+        content_fingerprint: sha256_hex(profile_content.as_bytes()),
+    })
+    .write_to_details(&mut details);
+    Message::tool_result_with_details(
+        tool_call_id,
+        cersei_tools::tool_names::READ_FILE,
+        ToolResultContent::Text(visible_content),
+        false,
+        details,
+    )
+}
+
 fn read_message_with_profile_content(
     tool_call_id: &str,
     path: &str,
@@ -211,6 +276,43 @@ fn ranged_reads_up_to_500_lines_remain_visible() {
     assert_eq!(result.display_content_text(), content);
     assert!(outcome.compactions.is_empty());
     assert_eq!(outcome.visible_anchored_reads.len(), 1);
+}
+
+#[test]
+fn fully_visible_full_file_reads_are_reported_for_hash_suppression() {
+    let agent = agent(128_000, usize::MAX);
+    let content = source_lines(10);
+    let messages = vec![
+        tool_call_message("read-1", cersei_tools::tool_names::READ_FILE),
+        full_read_message("read-1", "src/lib.rs", true, content),
+    ];
+
+    let (_framed, outcome) = frame(&agent, messages);
+
+    assert_eq!(outcome.visible_full_file_reads.len(), 1);
+    assert_eq!(outcome.visible_full_file_reads[0].path, "src/lib.rs");
+    assert!(outcome.visible_full_file_reads[0].include_anchors);
+}
+
+#[test]
+fn previewed_full_file_reads_are_not_reported_for_hash_suppression() {
+    let agent = agent(128_000, usize::MAX);
+    let full_content = source_lines(500);
+    let preview_content = source_lines(10);
+    let messages = vec![
+        tool_call_message("read-1", cersei_tools::tool_names::READ_FILE),
+        full_read_message_with_profile_content(
+            "read-1",
+            "src/lib.rs",
+            false,
+            &full_content,
+            preview_content,
+        ),
+    ];
+
+    let (_framed, outcome) = frame(&agent, messages);
+
+    assert!(outcome.visible_full_file_reads.is_empty());
 }
 
 #[test]

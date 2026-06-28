@@ -331,7 +331,7 @@ impl App {
             .replace_history_transcript_target(&transcript, &target)?;
         self.session_active_leaf = concrete_loaded_target(target, &transcript);
         if let Some(agent) = self.session.agent() {
-            agent.restore_status_state(&messages);
+            agent.restore_session_messages(&messages);
         }
         self.state.set_status("Context compacted");
         Ok(())
@@ -346,7 +346,7 @@ impl App {
         self.session_active_leaf = concrete_loaded_target(target, &transcript);
         self.restore_plan_for_session_with_messages(&messages)?;
         if let Some(agent) = self.session.agent() {
-            agent.restore_status_state(&messages);
+            agent.restore_session_messages(&messages);
         }
         if let Some(prompt) = self.pending_tree_restore_prompt.take() {
             self.state.restore_prompt_text(&prompt);

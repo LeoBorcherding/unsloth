@@ -190,7 +190,7 @@ fn edit_file_recovery_guidance(
             .to_string();
     }
 
-    "Repeated edit_file contract failure. Rerun read_file for the affected range with include_anchors=true, then retry with smaller non-overlapping edits or use write_to_file for a complete file rewrite."
+    "Repeated edit_file contract failure. Rerun read_file for the affected range with include_anchors=true, then retry with smaller anchored edits or use write_to_file for a complete file rewrite."
         .to_string()
 }
 

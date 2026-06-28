@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use cersei_tools::{FileChangeProfile, ToolOutputProfile};
+use cersei_tools::{FileChangeProfile, ToolOutputProfile, VisibleFullFileRead};
 use cersei_types::Message;
 
 use super::visibility::{
@@ -22,6 +22,7 @@ pub(in crate::runner) struct VisibleAnchoredRead {
 pub(super) struct ContextLedger {
     pub(super) protected_indices: HashSet<usize>,
     pub(super) visible_anchored_reads: Vec<VisibleAnchoredRead>,
+    pub(super) visible_full_file_reads: Vec<VisibleFullFileRead>,
 }
 
 impl ContextLedger {
@@ -31,7 +32,9 @@ impl ContextLedger {
     ) -> Self {
         let mut protected_indices = protected_round_indices.clone();
         let mut visible_anchored_reads = Vec::new();
+        let mut visible_full_file_reads = Vec::new();
         let mut seen_paths = HashSet::new();
+        let mut seen_full_reads = HashSet::new();
 
         for (index, message) in messages.iter().enumerate().rev() {
             let Message::ToolResult(result) = message else {
@@ -41,17 +44,22 @@ impl ContextLedger {
                 continue;
             }
 
-            for read in visible_anchor_reads_from_result(result) {
-                if !seen_paths.insert(read.path.clone()) {
-                    continue;
+            if visible_anchored_reads.len() < PROTECTED_ANCHORED_PATHS {
+                for read in visible_anchor_reads_from_result(result) {
+                    if !seen_paths.insert(read.path.clone()) {
+                        continue;
+                    }
+                    protected_indices.insert(index);
+                    visible_anchored_reads.push(read);
+                    if visible_anchored_reads.len() >= PROTECTED_ANCHORED_PATHS {
+                        break;
+                    }
                 }
-                protected_indices.insert(index);
-                visible_anchored_reads.push(read);
-                if visible_anchored_reads.len() >= PROTECTED_ANCHORED_PATHS {
-                    return Self {
-                        protected_indices,
-                        visible_anchored_reads,
-                    };
+            }
+
+            for read in visible_full_file_reads_from_result(result) {
+                if seen_full_reads.insert((read.path.clone(), read.include_anchors)) {
+                    visible_full_file_reads.push(read);
                 }
             }
         }
@@ -59,6 +67,7 @@ impl ContextLedger {
         Self {
             protected_indices,
             visible_anchored_reads,
+            visible_full_file_reads,
         }
     }
 }
@@ -120,6 +129,44 @@ fn visible_anchor_reads_from_file_read(
                     .unwrap_or_else(|| span.content_fingerprint.clone()),
                 anchor_words,
             })
+        })
+        .collect()
+}
+
+fn visible_full_file_reads_from_result(
+    result: &cersei_types::ToolResultMessage,
+) -> Vec<VisibleFullFileRead> {
+    if result.tool_name != cersei_tools::tool_names::READ_FILE {
+        return Vec::new();
+    }
+    let Some(ToolOutputProfile::FileRead(profile)) =
+        ToolOutputProfile::from_details(&result.details)
+    else {
+        return Vec::new();
+    };
+    let Some(visibility) = context_visibility_from_details(&result.details) else {
+        return Vec::new();
+    };
+    if visibility.state != super::visibility::ContextVisibilityState::Full {
+        return Vec::new();
+    }
+
+    let visible_paths = visibility
+        .source_spans
+        .iter()
+        .map(|span| span.path.as_str())
+        .collect::<HashSet<_>>();
+    profile
+        .files
+        .iter()
+        .filter(|file| {
+            file.requested_start_line.is_none()
+                && file.requested_end_line.is_none()
+                && visible_paths.contains(file.path.as_str())
+        })
+        .map(|file| VisibleFullFileRead {
+            path: file.path.clone(),
+            include_anchors: file.include_anchors,
         })
         .collect()
 }

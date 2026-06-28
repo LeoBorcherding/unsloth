@@ -61,7 +61,7 @@ use cersei_types::{PlanProposal, TOOL_RESULT_MODEL_GUIDANCE_KEY, ToolDefinition}
 use permissions::PermissionTarget;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -513,6 +513,12 @@ pub struct FileReadEntry {
     pub content_fingerprint: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct VisibleFullFileRead {
+    pub path: String,
+    pub include_anchors: bool,
+}
+
 impl FileReadProfile {
     /// Returns the first file entry in this read, if any.
     #[must_use]
@@ -954,6 +960,8 @@ pub struct ToolRuntimeState {
     ask_user_requests: Arc<dashmap::DashMap<String, Arc<AskUserPending>>>,
     line_anchor_state: line_anchors::LineAnchorStore,
     file_context: file_context::FileContextStore,
+    read_file_hashes: Arc<dashmap::DashMap<String, String>>,
+    visible_read_file_keys: Arc<dashmap::DashMap<String, HashSet<String>>>,
 }
 
 /// Background process started by an agent shell tool.
@@ -1130,6 +1138,67 @@ impl ToolRuntimeState {
     #[must_use]
     pub fn has_line_anchor_state(&self, session_id: &str, path: &std::path::Path) -> bool {
         self.line_anchor_state.has_document(session_id, path)
+    }
+
+    /// Records the latest full-content hash observed by `read_file`.
+    pub fn record_read_file_hash(
+        &self,
+        session_id: &str,
+        path: &Path,
+        include_anchors: bool,
+        hash: impl Into<String>,
+    ) {
+        self.read_file_hashes.insert(
+            Self::read_file_cache_key(session_id, path, include_anchors),
+            hash.into(),
+        );
+    }
+
+    /// Returns the previous `read_file` hash only when its content is visible.
+    #[must_use]
+    pub fn visible_read_file_hash(
+        &self,
+        session_id: &str,
+        path: &Path,
+        include_anchors: bool,
+    ) -> Option<String> {
+        let key = Self::read_file_cache_key(session_id, path, include_anchors);
+        if !self
+            .visible_read_file_keys
+            .get(session_id)
+            .is_some_and(|visible| visible.contains(&key))
+        {
+            return None;
+        }
+        self.read_file_hashes.get(&key).map(|hash| hash.clone())
+    }
+
+    /// Replaces the model-visible full-file read set for a session.
+    pub fn set_visible_full_file_reads(
+        &self,
+        session_id: &str,
+        reads: impl IntoIterator<Item = VisibleFullFileRead>,
+    ) {
+        let keys = reads
+            .into_iter()
+            .map(|read| {
+                Self::read_file_cache_key(session_id, Path::new(&read.path), read.include_anchors)
+            })
+            .collect::<HashSet<_>>();
+        if keys.is_empty() {
+            self.visible_read_file_keys.remove(session_id);
+        } else {
+            self.visible_read_file_keys
+                .insert(session_id.to_string(), keys);
+        }
+    }
+
+    /// Returns the session/path/mode cache key for `read_file` hash state.
+    #[must_use]
+    pub fn read_file_cache_key(session_id: &str, path: &Path, include_anchors: bool) -> String {
+        let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let mode = if include_anchors { "anchored" } else { "plain" };
+        format!("{session_id}\0{}#{mode}", path.display())
     }
 
     /// Records the latest file content that was visible to or written by tools.

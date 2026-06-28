@@ -431,9 +431,7 @@ fn read_section_body(lines: &[&str], include_anchors: bool) -> Vec<String> {
 }
 
 fn is_read_metadata_line(line: &str) -> bool {
-    line.starts_with("[Read Hash:")
-        || line.starts_with("[File Hash:")
-        || line.starts_with("[Lines:")
+    line.starts_with("[File Hash:") || line.starts_with("[Lines:")
 }
 
 fn read_body_line(line: &str, include_anchors: bool) -> String {
@@ -1016,6 +1014,83 @@ pub(super) fn tool_header_lines_for_status(
     lines
 }
 
+pub(super) fn shell_command_header_lines(
+    status: ToolStatus,
+    command: &str,
+    width: u16,
+) -> Vec<Line<'static>> {
+    let title = match status {
+        ToolStatus::Running => "Running",
+        ToolStatus::Done | ToolStatus::Error => "Ran",
+    };
+    let mut source_lines = highlighted_bash_lines(command).into_iter();
+    let Some(first) = source_lines.next() else {
+        return Vec::new();
+    };
+    let mut spans = vec![
+        Span::styled(TOOL_HEADER_PREFIX, tool_status_style(status)),
+        Span::styled(
+            title,
+            tool_title_style(status, ToolHeadingTitleStyle::Plain),
+        ),
+    ];
+    if line_has_content(&first) {
+        spans.push(Span::styled(" ", theme::muted_style()));
+        spans.extend(first.spans);
+    }
+
+    let header = Line::from(spans);
+    let mut lines = wrap_shell_command_header_line(&header, width);
+    for source_line in source_lines {
+        lines.extend(wrap_shell_command_continuation(&source_line, width));
+    }
+    lines
+}
+
+fn wrap_shell_command_header_line(line: &Line<'_>, width: u16) -> Vec<Line<'static>> {
+    let mut lines = wrap::adaptive_wrap_line(
+        line,
+        &WrapOptions::new(usize::from(width.max(1)))
+            .subsequent_indent(ASSISTANT_CONTINUATION_MARKER),
+    );
+    for line in lines.iter_mut().skip(1) {
+        style_leading_prefix(
+            line,
+            ASSISTANT_CONTINUATION_MARKER,
+            theme::block_border_style(),
+        );
+    }
+    lines
+}
+
+fn wrap_shell_command_continuation(command: &Line<'_>, width: u16) -> Vec<Line<'static>> {
+    let mut spans = vec![Span::styled(
+        ASSISTANT_CONTINUATION_MARKER,
+        theme::block_border_style(),
+    )];
+    spans.extend(command.spans.iter().cloned());
+    let line = Line::from(spans);
+    let mut lines = wrap::adaptive_wrap_line(
+        &line,
+        &WrapOptions::new(usize::from(width.max(1)))
+            .subsequent_indent(ASSISTANT_CONTINUATION_MARKER),
+    );
+    for line in lines.iter_mut().skip(1) {
+        style_leading_prefix(
+            line,
+            ASSISTANT_CONTINUATION_MARKER,
+            theme::block_border_style(),
+        );
+    }
+    lines
+}
+
+fn line_has_content(line: &Line<'_>) -> bool {
+    line.spans
+        .iter()
+        .any(|span| !span.content.as_ref().is_empty())
+}
+
 pub(super) fn tool_activity_lines(
     summaries: impl IntoIterator<Item = ActivitySummary>,
     width: u16,
@@ -1053,10 +1128,6 @@ pub(super) fn tool_activity_lines(
 
 pub(super) fn shell_command_detail_lines(command: &str, width: u16) -> Vec<Line<'static>> {
     shell_command_display_lines(command, width, Some("Ran:"))
-}
-
-pub(super) fn shell_command_lines(command: &str, width: u16) -> Vec<Line<'static>> {
-    shell_command_display_lines(command, width, None)
 }
 
 fn shell_command_display_lines(
