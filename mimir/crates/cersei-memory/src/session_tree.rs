@@ -92,14 +92,54 @@ impl SessionTranscript {
             .map(ToString::to_string)
     }
 
-    /// Returns the last explicitly selected active leaf, or the default branch leaf.
+    /// Returns the current active leaf, or the default branch leaf.
     #[must_use]
     pub fn active_leaf_target(&self) -> SessionLeafTarget {
-        self.entries
+        let Some((index, target)) = self
+            .entries
             .iter()
+            .enumerate()
             .rev()
-            .find_map(SessionEntry::active_leaf_target)
-            .unwrap_or_else(|| SessionLeafTarget::from_owned(self.default_leaf_id()))
+            .find_map(|(index, entry)| entry.active_leaf_target().map(|target| (index, target)))
+        else {
+            return SessionLeafTarget::from_owned(self.default_leaf_id());
+        };
+
+        self.latest_descendant_after_active_leaf(index, &target)
+            .map(SessionLeafTarget::Entry)
+            .unwrap_or(target)
+    }
+
+    fn latest_descendant_after_active_leaf(
+        &self,
+        active_leaf_index: usize,
+        target: &SessionLeafTarget,
+    ) -> Option<String> {
+        let mut active_ids = HashSet::new();
+        if let Some(id) = target.resolved_entry_id(self) {
+            active_ids.insert(id);
+        }
+
+        let mut latest = None;
+        for entry in self
+            .entries
+            .iter()
+            .skip(active_leaf_index.saturating_add(1))
+        {
+            if !entry.is_branch_entry() {
+                continue;
+            }
+
+            let extends_active_branch = match entry.parent_id() {
+                Some(parent_id) => active_ids.contains(parent_id),
+                None => matches!(target, SessionLeafTarget::Root),
+            };
+            if extends_active_branch {
+                active_ids.insert(entry.id().to_string());
+                latest = Some(entry.id().to_string());
+            }
+        }
+        latest
     }
 
     /// Returns entries on the root-to-leaf path.

@@ -1628,6 +1628,63 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn active_leaf_selection_advances_to_appended_descendant_on_reload() {
+        let temp = tempfile::tempdir().unwrap();
+        let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+
+        memory
+            .store(
+                "session-a",
+                &[Message::user("plan"), Message::assistant("draft")],
+            )
+            .await
+            .unwrap();
+        let selected_leaf = memory
+            .load_transcript("session-a")
+            .await
+            .unwrap()
+            .default_leaf_id()
+            .unwrap();
+        memory
+            .set_active_leaf_target("session-a", SessionLeafTarget::Entry(selected_leaf))
+            .await
+            .unwrap();
+        memory
+            .append_message("session-a", Message::user("continue"), None)
+            .await
+            .unwrap();
+        let selection_id = memory
+            .append_mode_selection(
+                "session-a",
+                ModeSelection::default_for_session_mode(cersei_types::SessionMode::Plan),
+            )
+            .await
+            .unwrap();
+
+        let reloaded = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
+        let messages = reloaded.load("session-a").await.unwrap();
+
+        assert_eq!(
+            reloaded.active_leaf_target("session-a").await.unwrap(),
+            SessionLeafTarget::Entry(selection_id)
+        );
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[2].display_text(), "continue");
+        reloaded
+            .store(
+                "session-a",
+                &[
+                    Message::user("plan"),
+                    Message::assistant("draft"),
+                    Message::user("continue"),
+                    Message::assistant("continued"),
+                ],
+            )
+            .await
+            .expect("store should append to descendant selected after active leaf marker");
+    }
+
+    #[tokio::test]
     async fn load_transcript_exposes_entry_metadata() {
         let temp = tempfile::tempdir().unwrap();
         let memory = JsonlMemory::with_cwd(temp.path(), "/workspace/app");
