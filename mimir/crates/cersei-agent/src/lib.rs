@@ -38,6 +38,7 @@ use cersei_types::{CerseiError, Message, ModeSelection, Usage};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::{broadcast, mpsc};
+use tokio_util::sync::CancellationToken;
 
 // Re-exports
 pub use builder::AgentBuilder;
@@ -252,12 +253,20 @@ impl Agent {
     pub fn run_stream(self: &Arc<Self>, input: RunInput) -> AgentStream {
         let (event_tx, event_rx) = mpsc::channel(512);
         let (control_tx, control_rx) = mpsc::channel(64);
+        let graceful_cancel = CancellationToken::new();
 
         let agent = Arc::clone(self);
+        let runner_cancel = graceful_cancel.clone();
 
         tokio::spawn(async move {
-            let result =
-                runner::run_agent_streaming(&agent, input, event_tx.clone(), control_rx).await;
+            let result = runner::run_agent_streaming(
+                &agent,
+                input,
+                event_tx.clone(),
+                control_rx,
+                runner_cancel,
+            )
+            .await;
             let event = match result {
                 Ok(output) => SessionEvent::Run(events::RunEvent::Complete(Box::new(output))),
                 Err(e) => SessionEvent::Run(events::RunEvent::Error(e.to_string())),
@@ -265,7 +274,7 @@ impl Agent {
             let _ = event_tx.send(event).await;
         });
 
-        AgentStream::new(event_rx, control_tx)
+        AgentStream::new(event_rx, control_tx, graceful_cancel)
     }
 
     /// Compact the current context without starting a model turn.
@@ -282,14 +291,17 @@ impl Agent {
     ) -> AgentStream {
         let (event_tx, event_rx) = mpsc::channel(512);
         let (control_tx, control_rx) = mpsc::channel(64);
+        let graceful_cancel = CancellationToken::new();
 
         let agent = Arc::clone(self);
+        let runner_cancel = graceful_cancel.clone();
 
         tokio::spawn(async move {
             let result = runner::compact_context_streaming(
                 &agent,
                 event_tx.clone(),
                 control_rx,
+                runner_cancel,
                 custom_instructions,
             )
             .await;
@@ -300,7 +312,7 @@ impl Agent {
             let _ = event_tx.send(event).await;
         });
 
-        AgentStream::new(event_rx, control_tx)
+        AgentStream::new(event_rx, control_tx, graceful_cancel)
     }
 
     /// Navigate the active session tree.
@@ -308,13 +320,20 @@ impl Agent {
     pub fn navigate_tree_stream(self: &Arc<Self>, request: TreeNavigationRequest) -> AgentStream {
         let (event_tx, event_rx) = mpsc::channel(512);
         let (control_tx, control_rx) = mpsc::channel(64);
+        let graceful_cancel = CancellationToken::new();
 
         let agent = Arc::clone(self);
+        let runner_cancel = graceful_cancel.clone();
 
         tokio::spawn(async move {
-            let result =
-                runner::navigate_tree_streaming(&agent, event_tx.clone(), control_rx, request)
-                    .await;
+            let result = runner::navigate_tree_streaming(
+                &agent,
+                event_tx.clone(),
+                control_rx,
+                runner_cancel,
+                request,
+            )
+            .await;
             let event = match result {
                 Ok(output) => SessionEvent::Run(events::RunEvent::Complete(Box::new(output))),
                 Err(e) => SessionEvent::Run(events::RunEvent::Error(e.to_string())),
@@ -322,7 +341,7 @@ impl Agent {
             let _ = event_tx.send(event).await;
         });
 
-        AgentStream::new(event_rx, control_tx)
+        AgentStream::new(event_rx, control_tx, graceful_cancel)
     }
 
     /// Access the conversation history.

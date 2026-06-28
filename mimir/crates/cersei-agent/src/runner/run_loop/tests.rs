@@ -14,7 +14,8 @@ use cersei_provider::{
     CompletionRequest, CompletionStream, Provider, ProviderCapabilities, StreamAccumulator,
 };
 use cersei_types::{
-    CerseiError, Message, PlanDeliveryStage, PlanProposal, PlanTab, Role, StreamEvent,
+    CerseiError, Message, MessageContent, MessageMetadata, PlanDeliveryStage, PlanProposal,
+    PlanTab, Role, StreamEvent,
 };
 
 use crate::events::{ContextEvent, PlanEvent, ToolEvent, TurnEvent, UsageEvent};
@@ -22,6 +23,45 @@ use crate::events::{ContextEvent, PlanEvent, ToolEvent, TurnEvent, UsageEvent};
 use super::*;
 
 const TEST_CONTEXT_WINDOW: u64 = 128_000;
+const STREAM_EVENT_TIMEOUT: Duration = Duration::from_secs(1);
+
+async fn next_stream_event(stream: &mut crate::AgentStream, context: &str) -> SessionEvent {
+    tokio::time::timeout(STREAM_EVENT_TIMEOUT, stream.next())
+        .await
+        .unwrap_or_else(|_| panic!("timed out waiting for {context}"))
+        .unwrap_or_else(|| panic!("stream ended before {context}"))
+}
+
+async fn wait_for_stream_event(
+    stream: &mut crate::AgentStream,
+    context: &str,
+    mut matches_event: impl FnMut(&SessionEvent) -> bool,
+) -> SessionEvent {
+    loop {
+        let event = next_stream_event(stream, context).await;
+        if matches_event(&event) {
+            return event;
+        }
+        if matches!(
+            event,
+            SessionEvent::Run(RunEvent::Complete(_) | RunEvent::Error(_))
+        ) {
+            panic!("stream completed before {context}: {event:?}");
+        }
+    }
+}
+
+async fn wait_for_stream_completion(stream: &mut crate::AgentStream, context: &str) -> AgentOutput {
+    loop {
+        match next_stream_event(stream, context).await {
+            SessionEvent::Run(RunEvent::Complete(output)) => return *output,
+            SessionEvent::Run(RunEvent::Error(message)) => {
+                panic!("stream errored before {context}: {message}");
+            }
+            _ => {}
+        }
+    }
+}
 
 #[derive(Clone)]
 struct CapturingProvider {
@@ -33,6 +73,27 @@ struct CapturingProvider {
 #[derive(Clone, Default)]
 struct PendingProvider {
     calls: Arc<AtomicUsize>,
+}
+
+#[derive(Clone, Default)]
+struct PartialPendingProvider {
+    calls: Arc<AtomicUsize>,
+}
+
+#[derive(Clone, Default)]
+struct OpenPendingStreamProvider {
+    calls: Arc<AtomicUsize>,
+    open_streams: Arc<Mutex<Vec<mpsc::Sender<StreamEvent>>>>,
+}
+
+#[derive(Clone, Default)]
+struct ControlledToolThenPendingProvider {
+    calls: Arc<AtomicUsize>,
+}
+
+#[derive(Clone, Default)]
+struct ControlledTool {
+    release: Arc<tokio::sync::Notify>,
 }
 
 #[derive(Clone, Default)]
@@ -114,6 +175,12 @@ impl CapturingProvider {
 }
 
 impl PendingProvider {
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
+
+impl OpenPendingStreamProvider {
     fn calls(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
     }
@@ -280,6 +347,34 @@ impl cersei_tools::Tool for SlowTool {
 }
 
 #[async_trait]
+impl cersei_tools::Tool for ControlledTool {
+    fn name(&self) -> &'static str {
+        "ControlledTool"
+    }
+
+    fn display_kind(&self) -> cersei_tools::ToolDisplayKind {
+        cersei_tools::ToolDisplayKind::Generic
+    }
+
+    fn description(&self) -> &'static str {
+        "Waits for the test to release it."
+    }
+
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({ "type": "object" })
+    }
+
+    async fn execute(
+        &self,
+        _input: serde_json::Value,
+        _ctx: &cersei_tools::ToolContext,
+    ) -> cersei_tools::ToolResult {
+        self.release.notified().await;
+        cersei_tools::ToolResult::success("controlled tool complete")
+    }
+}
+
+#[async_trait]
 impl Provider for CapturingProvider {
     fn name(&self) -> &'static str {
         "capture"
@@ -313,6 +408,66 @@ impl Provider for CapturingProvider {
 }
 
 #[async_trait]
+impl Provider for OpenPendingStreamProvider {
+    fn name(&self) -> &'static str {
+        "open-pending-stream"
+    }
+
+    fn context_window(&self, _: &str) -> u64 {
+        TEST_CONTEXT_WINDOW
+    }
+
+    fn capabilities(&self, _: &str) -> ProviderCapabilities {
+        ProviderCapabilities {
+            streaming: true,
+            tool_use: true,
+            ..Default::default()
+        }
+    }
+
+    async fn complete(&self, _request: CompletionRequest) -> Result<CompletionStream> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let (tx, rx) = mpsc::channel(16);
+        self.open_streams
+            .lock()
+            .expect("stream capture mutex should not be poisoned")
+            .push(tx);
+        Ok(CompletionStream::new(rx))
+    }
+}
+
+#[async_trait]
+impl Provider for ControlledToolThenPendingProvider {
+    fn name(&self) -> &'static str {
+        "controlled-tool-then-pending"
+    }
+
+    fn context_window(&self, _: &str) -> u64 {
+        TEST_CONTEXT_WINDOW
+    }
+
+    fn capabilities(&self, _: &str) -> ProviderCapabilities {
+        ProviderCapabilities {
+            streaming: true,
+            tool_use: true,
+            ..Default::default()
+        }
+    }
+
+    async fn complete(&self, _request: CompletionRequest) -> Result<CompletionStream> {
+        let call_index = self.calls.fetch_add(1, Ordering::SeqCst);
+        if call_index == 0 {
+            Ok(streaming_tool_call_response(
+                "ControlledTool",
+                serde_json::json!({}),
+            ))
+        } else {
+            pending().await
+        }
+    }
+}
+
+#[async_trait]
 impl Provider for PendingProvider {
     fn name(&self) -> &'static str {
         "pending"
@@ -333,6 +488,30 @@ impl Provider for PendingProvider {
     async fn complete(&self, _request: CompletionRequest) -> Result<CompletionStream> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         pending().await
+    }
+}
+
+#[async_trait]
+impl Provider for PartialPendingProvider {
+    fn name(&self) -> &'static str {
+        "partial-pending"
+    }
+
+    fn context_window(&self, _: &str) -> u64 {
+        TEST_CONTEXT_WINDOW
+    }
+
+    fn capabilities(&self, _: &str) -> ProviderCapabilities {
+        ProviderCapabilities {
+            streaming: true,
+            tool_use: true,
+            ..Default::default()
+        }
+    }
+
+    async fn complete(&self, _request: CompletionRequest) -> Result<CompletionStream> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(streaming_partial_then_pending_response("partial answer"))
     }
 }
 
@@ -690,6 +869,35 @@ fn streaming_text_then_error_response(message: &'static str, retryable: bool) ->
                 retry_after: None,
             })
             .await;
+    });
+    CompletionStream::new(rx)
+}
+
+fn streaming_partial_then_pending_response(text: &'static str) -> CompletionStream {
+    let (tx, rx) = mpsc::channel(16);
+    tokio::spawn(async move {
+        let _ = tx
+            .send(StreamEvent::MessageStart {
+                id: "message-1".to_string(),
+                model: "capture".to_string(),
+            })
+            .await;
+        let _ = tx
+            .send(StreamEvent::ContentBlockStart {
+                index: 0,
+                block_type: "text".to_string(),
+                id: None,
+                name: None,
+                provider_data: serde_json::Value::Null,
+            })
+            .await;
+        let _ = tx
+            .send(StreamEvent::TextDelta {
+                index: 0,
+                text: text.to_string(),
+            })
+            .await;
+        pending::<()>().await;
     });
     CompletionStream::new(rx)
 }
@@ -1616,6 +1824,7 @@ async fn request_frame_preserves_old_tool_results_before_model_call() {
     let (event_tx, mut event_rx) = mpsc::channel(64);
     let (_control_tx, mut control_rx) = mpsc::channel(1);
     let run_cancel = CancellationToken::new();
+    let graceful_cancel = CancellationToken::new();
     let mut guidance = GuidanceQueue::new();
     let mut tool_state = ToolExecutionState::new(&agent, run_cancel.clone());
     let selection = crate::turn_mode::ModeSelection::single(crate::turn_mode::TurnMode::Build(
@@ -1631,6 +1840,7 @@ async fn request_frame_preserves_old_tool_results_before_model_call() {
         &mut guidance,
         &mut tool_state,
         &selection,
+        &graceful_cancel,
     )
     .await
     .expect("model turn should complete");
@@ -1872,6 +2082,45 @@ async fn retryable_stream_error_before_model_progress_retries_model_turn() {
             .iter()
             .any(|event| { matches!(event, SessionEvent::Run(RunEvent::Error(_))) })
     );
+}
+
+#[tokio::test]
+async fn stream_cancel_during_retry_wait_persists_empty_cancelled_assistant() {
+    let memory = cersei_memory::InMemory::new();
+    let provider = RetryableStreamErrorProvider::default();
+    let captured = provider.clone();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider)
+            .memory(memory.clone())
+            .session_id("stream-cancel-retry-wait")
+            .auto_compact(false)
+            .build()
+            .await
+            .expect("agent should build"),
+    );
+    let mut stream = agent.run_stream(RunInput::new("cancel during retry"));
+
+    wait_for_stream_event(&mut stream, "provider retry status", |event| {
+        matches!(
+            event,
+            SessionEvent::Run(RunEvent::Status(status))
+                if status.starts_with("Provider error. Retrying in ")
+        )
+    })
+    .await;
+    stream.cancel();
+
+    let output = wait_for_stream_completion(&mut stream, "cancelled completion").await;
+
+    assert_eq!(output.stop_reason, StopReason::Cancelled);
+    assert_eq!(captured.requests().len(), 1);
+    let stored = cersei_memory::Memory::load(&memory, "stream-cancel-retry-wait")
+        .await
+        .expect("history should load after cancel");
+    assert_eq!(stored.len(), 2);
+    assert_eq!(stored[0].display_text(), "cancel during retry");
+    assert_cancelled_assistant(&stored[1], "");
 }
 
 #[tokio::test]
@@ -2499,6 +2748,364 @@ async fn cancellation_after_tool_result_preserves_completed_tool_history() {
     }));
 }
 
+fn assert_cancelled_assistant(message: &Message, expected_text: &str) {
+    let Message::Assistant(assistant) = message else {
+        panic!("expected assistant message, got {:?}", message.role());
+    };
+    assert_eq!(assistant.stop_reason, Some(StopReason::Cancelled));
+    assert_eq!(message.display_text(), expected_text);
+}
+
+#[tokio::test]
+async fn stream_cancel_during_mode_router_persists_empty_cancelled_assistant() {
+    let memory = cersei_memory::InMemory::new();
+    let router_provider = PendingProvider::default();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(CapturingProvider::new([StopReason::EndTurn]))
+            .mode_router(Box::new(router_provider.clone()), "router-model")
+            .memory(memory.clone())
+            .session_id("stream-cancel-router")
+            .auto_compact(false)
+            .build()
+            .await
+            .expect("agent should build"),
+    );
+    let mut stream = agent.run_stream(RunInput::new("cancel while routing"));
+
+    for _ in 0..20 {
+        if router_provider.calls() > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(router_provider.calls(), 1);
+    stream.cancel();
+
+    let output = wait_for_stream_completion(&mut stream, "cancelled completion").await;
+
+    assert_eq!(output.stop_reason, StopReason::Cancelled);
+    let stored = cersei_memory::Memory::load(&memory, "stream-cancel-router")
+        .await
+        .expect("history should load after cancel");
+    assert_eq!(stored.len(), 2);
+    assert_eq!(stored[0].display_text(), "cancel while routing");
+    assert_cancelled_assistant(&stored[1], "");
+}
+
+#[tokio::test]
+async fn stream_cancel_during_preflight_compaction_does_not_apply_compaction() {
+    let memory = cersei_memory::InMemory::new();
+    let provider = PendingProvider::default();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider.clone())
+            .memory(memory.clone())
+            .session_id("stream-cancel-preflight")
+            .auto_compact_threshold(0.000_01)
+            .build()
+            .await
+            .expect("agent should build"),
+    );
+    let mut stream = agent.run_stream(RunInput::new("cancel during preflight"));
+
+    wait_for_stream_event(&mut stream, "preflight compaction start", |event| {
+        matches!(
+            event,
+            SessionEvent::Context(ContextEvent::CompactionStarted(_))
+        )
+    })
+    .await;
+    for _ in 0..20 {
+        if provider.calls() > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(provider.calls(), 1);
+    stream.cancel();
+
+    let output = wait_for_stream_completion(&mut stream, "cancelled completion").await;
+    assert_eq!(output.stop_reason, StopReason::Cancelled);
+
+    let stored = cersei_memory::Memory::load(&memory, "stream-cancel-preflight")
+        .await
+        .expect("history should load after cancel");
+    assert_eq!(stored.len(), 2);
+    assert_eq!(stored[0].display_text(), "cancel during preflight");
+    assert_cancelled_assistant(&stored[1], "");
+}
+
+#[tokio::test]
+async fn stream_cancel_before_first_token_persists_empty_cancelled_assistant() {
+    let memory = cersei_memory::InMemory::new();
+    let provider = PendingProvider::default();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider.clone())
+            .memory(memory.clone())
+            .session_id("stream-cancel-empty")
+            .auto_compact(false)
+            .build()
+            .await
+            .expect("agent should build"),
+    );
+    let mut stream = agent.run_stream(RunInput::new("cancel before token"));
+
+    for _ in 0..20 {
+        if provider.calls() > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    stream.cancel();
+
+    let output = wait_for_stream_completion(&mut stream, "cancelled completion").await;
+
+    assert_eq!(output.stop_reason, StopReason::Cancelled);
+    let stored = cersei_memory::Memory::load(&memory, "stream-cancel-empty")
+        .await
+        .expect("history should load after cancel");
+    assert_eq!(stored.len(), 2);
+    assert_eq!(stored[0].display_text(), "cancel before token");
+    assert_cancelled_assistant(&stored[1], "");
+}
+
+#[tokio::test]
+async fn stream_cancel_after_stream_open_preserves_requested_model_metadata() {
+    let memory = cersei_memory::InMemory::new();
+    let provider = OpenPendingStreamProvider::default();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider.clone())
+            .model("test-model")
+            .memory(memory.clone())
+            .session_id("stream-cancel-open-pending")
+            .auto_compact(false)
+            .build()
+            .await
+            .expect("agent should build"),
+    );
+    let mut stream = agent.run_stream(RunInput::new("cancel after stream opens"));
+
+    for _ in 0..20 {
+        if provider.calls() > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(provider.calls(), 1);
+    stream.cancel();
+
+    wait_for_stream_completion(&mut stream, "cancelled completion").await;
+    let stored = cersei_memory::Memory::load(&memory, "stream-cancel-open-pending")
+        .await
+        .expect("history should load after cancel");
+    let Message::Assistant(assistant) = &stored[1] else {
+        panic!("expected assistant cancel marker");
+    };
+    assert_eq!(assistant.stop_reason, Some(StopReason::Cancelled));
+    assert_eq!(assistant.model.as_deref(), Some("test-model"));
+}
+
+#[tokio::test]
+async fn stream_cancel_mid_text_persists_partial_cancelled_assistant() {
+    let memory = cersei_memory::InMemory::new();
+    let provider = PartialPendingProvider::default();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider)
+            .memory(memory.clone())
+            .session_id("stream-cancel-partial")
+            .auto_compact(false)
+            .build()
+            .await
+            .expect("agent should build"),
+    );
+    let mut stream = agent.run_stream(RunInput::new("cancel mid text"));
+
+    wait_for_stream_event(&mut stream, "text delta", |event| {
+        matches!(
+            event,
+            SessionEvent::Stream(crate::events::StreamEvent::TextDelta(_))
+        )
+    })
+    .await;
+    stream.cancel();
+
+    let output = wait_for_stream_completion(&mut stream, "cancelled completion").await;
+
+    assert_eq!(output.stop_reason, StopReason::Cancelled);
+    assert_eq!(output.text(), "partial answer");
+    let stored = cersei_memory::Memory::load(&memory, "stream-cancel-partial")
+        .await
+        .expect("history should load after cancel");
+    assert_eq!(stored.len(), 2);
+    assert_eq!(stored[0].display_text(), "cancel mid text");
+    assert_cancelled_assistant(&stored[1], "partial answer");
+}
+
+#[tokio::test]
+async fn stream_cancel_during_tool_persists_cancelled_tool_result_and_marker() {
+    let memory = cersei_memory::InMemory::new();
+    let tool = ControlledTool::default();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(ControlledToolThenPendingProvider::default())
+            .tool(tool)
+            .memory(memory.clone())
+            .session_id("stream-cancel-tool-before-next-turn")
+            .auto_compact(false)
+            .build()
+            .await
+            .expect("agent should build"),
+    );
+    let mut stream = agent.run_stream(RunInput::new("use the controlled tool"));
+
+    wait_for_stream_event(&mut stream, "tool start", |event| {
+        matches!(event, SessionEvent::Tool(ToolEvent::Started { .. }))
+    })
+    .await;
+    stream.cancel();
+
+    wait_for_stream_completion(&mut stream, "cancelled completion").await;
+    let stored = cersei_memory::Memory::load(&memory, "stream-cancel-tool-before-next-turn")
+        .await
+        .expect("history should load after cancel");
+
+    assert!(stored.iter().any(|message| {
+        message.as_tool_result().is_some_and(|result| {
+            result.tool_name == "ControlledTool"
+                && result.is_error
+                && result.display_content_text() == "Tool execution cancelled"
+        })
+    }));
+    assert_cancelled_assistant(
+        stored.last().expect("cancel marker should be persisted"),
+        "",
+    );
+}
+
+#[tokio::test]
+async fn cancelled_marker_after_assistant_appends_distinct_turn() {
+    let agent = Agent::builder()
+        .provider(CapturingProvider::new([StopReason::EndTurn]))
+        .auto_compact(false)
+        .build()
+        .await
+        .expect("agent should build");
+    {
+        let mut messages = agent.conversation.messages.lock();
+        messages.push(Message::user("continue after max tokens"));
+        messages.push(Message::assistant_with_metadata(
+            MessageContent::Text("partial answer".to_string()),
+            MessageMetadata {
+                stop_reason: Some(StopReason::MaxTokens),
+                ..Default::default()
+            },
+        ));
+    }
+    let (event_tx, _event_rx) = mpsc::channel(8);
+
+    record_cancelled_turn_if_needed(&agent, &event_tx, 2)
+        .await
+        .expect("cancelled marker should persist");
+
+    let messages = agent.conversation.messages.lock();
+    assert_eq!(messages.len(), 3);
+    let Message::Assistant(previous) = &messages[1] else {
+        panic!("expected prior assistant turn");
+    };
+    assert_eq!(previous.stop_reason, Some(StopReason::MaxTokens));
+    assert_eq!(messages[1].display_text(), "partial answer");
+
+    let Message::Assistant(cancelled) = &messages[2] else {
+        panic!("expected distinct cancelled assistant turn");
+    };
+    assert_eq!(cancelled.stop_reason, Some(StopReason::Cancelled));
+    assert_eq!(messages[2].display_text(), "");
+}
+
+#[tokio::test]
+async fn cancelled_stream_response_after_assistant_appends_distinct_turn() {
+    let agent = Agent::builder()
+        .provider(CapturingProvider::new([StopReason::EndTurn]))
+        .auto_compact(false)
+        .build()
+        .await
+        .expect("agent should build");
+    {
+        let mut messages = agent.conversation.messages.lock();
+        messages.push(Message::user("continue after max tokens"));
+        messages.push(Message::assistant_with_metadata(
+            MessageContent::Text("partial answer".to_string()),
+            MessageMetadata {
+                stop_reason: Some(StopReason::MaxTokens),
+                ..Default::default()
+            },
+        ));
+    }
+    let (event_tx, _event_rx) = mpsc::channel(8);
+    let response = request::cancelled_response("test-model");
+
+    record_model_turn(&agent, &event_tx, 2, &response)
+        .await
+        .expect("cancelled response should record");
+
+    let messages = agent.conversation.messages.lock();
+    assert_eq!(messages.len(), 3);
+    let Message::Assistant(previous) = &messages[1] else {
+        panic!("expected prior assistant turn");
+    };
+    assert_eq!(previous.stop_reason, Some(StopReason::MaxTokens));
+    assert_eq!(messages[1].display_text(), "partial answer");
+
+    let Message::Assistant(cancelled) = &messages[2] else {
+        panic!("expected distinct cancelled assistant turn");
+    };
+    assert_eq!(cancelled.stop_reason, Some(StopReason::Cancelled));
+    assert_eq!(messages[2].display_text(), "");
+}
+
+#[tokio::test]
+async fn stream_cancel_after_tool_result_preserves_tool_history() {
+    let memory = cersei_memory::InMemory::new();
+    let provider = FastToolThenPendingProvider::default();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider)
+            .tool(FastTool)
+            .memory(memory.clone())
+            .session_id("stream-cancel-tool")
+            .auto_compact(false)
+            .build()
+            .await
+            .expect("agent should build"),
+    );
+    let mut stream = agent.run_stream(RunInput::new("use the fast tool"));
+
+    wait_for_stream_event(&mut stream, "tool finish", |event| {
+        matches!(event, SessionEvent::Tool(ToolEvent::Finished { .. }))
+    })
+    .await;
+    stream.cancel();
+
+    wait_for_stream_completion(&mut stream, "cancelled completion").await;
+    let stored = cersei_memory::Memory::load(&memory, "stream-cancel-tool")
+        .await
+        .expect("history should load after cancel");
+
+    assert!(stored.iter().any(|message| {
+        message.as_tool_result().is_some_and(|result| {
+            result.tool_name == "FastTool" && result.model_content_text() == "fast tool complete"
+        })
+    }));
+    assert_cancelled_assistant(
+        stored.last().expect("cancel marker should be persisted"),
+        "",
+    );
+}
+
 #[tokio::test]
 async fn unavailable_tools_are_hidden_from_model_requests() {
     let provider = CapturingProvider::new([StopReason::EndTurn]);
@@ -2594,6 +3201,52 @@ async fn concurrent_runs_return_already_running() {
     assert!(matches!(first_result, Err(CerseiError::Cancelled)));
 }
 
+#[test]
+fn hard_cancel_takes_priority_over_graceful_cancel() {
+    let (_control_tx, mut control_rx) = mpsc::channel(1);
+    let run_cancel = CancellationToken::new();
+    let graceful_cancel = CancellationToken::new();
+    graceful_cancel.cancel();
+    run_cancel.cancel();
+
+    assert_eq!(
+        cancel::poll_cancellation(&mut control_rx, &run_cancel, &graceful_cancel),
+        Some(cancel::CancellationKind::Hard)
+    );
+}
+
+#[tokio::test]
+async fn hard_cancel_takes_priority_over_graceful_during_provider_open() {
+    let provider = PendingProvider::default();
+    let agent = Agent::builder()
+        .provider(provider)
+        .auto_compact(false)
+        .build()
+        .await
+        .expect("agent should build");
+    let (event_tx, _event_rx) = mpsc::channel(4);
+    let (_control_tx, mut control_rx) = mpsc::channel(1);
+    let run_cancel = CancellationToken::new();
+    let graceful_cancel = CancellationToken::new();
+    graceful_cancel.cancel();
+    run_cancel.cancel();
+
+    let result = request::open_stream_with_retry(
+        &agent,
+        empty_completion_request(),
+        &event_tx,
+        &mut control_rx,
+        &run_cancel,
+        &graceful_cancel,
+    )
+    .await;
+
+    assert!(matches!(
+        result,
+        Err(request::StreamOpenError::Cancelled { graceful: false })
+    ));
+}
+
 #[tokio::test]
 async fn closed_control_channel_cancels_provider_setup() {
     let provider = PendingProvider::default();
@@ -2607,6 +3260,7 @@ async fn closed_control_channel_cancels_provider_setup() {
     let (control_tx, mut control_rx) = mpsc::channel(1);
     drop(control_tx);
     let run_cancel = CancellationToken::new();
+    let graceful_cancel = CancellationToken::new();
 
     let result = tokio::time::timeout(
         Duration::from_millis(200),
@@ -2616,12 +3270,16 @@ async fn closed_control_channel_cancels_provider_setup() {
             &event_tx,
             &mut control_rx,
             &run_cancel,
+            &graceful_cancel,
         ),
     )
     .await
     .expect("closed control channel should not hang");
 
-    assert!(matches!(result, Err(CerseiError::Cancelled)));
+    assert!(matches!(
+        result,
+        Err(request::StreamOpenError::Cancelled { graceful: false })
+    ));
     assert!(run_cancel.is_cancelled());
     assert!(
         provider.calls() <= 1,
@@ -2643,6 +3301,7 @@ async fn closed_control_channel_cancels_stream_collection() {
     let (control_tx, mut control_rx) = mpsc::channel(1);
     drop(control_tx);
     let run_cancel = CancellationToken::new();
+    let graceful_cancel = CancellationToken::new();
 
     let result = tokio::time::timeout(
         Duration::from_millis(200),
@@ -2650,9 +3309,13 @@ async fn closed_control_channel_cancels_stream_collection() {
             &agent,
             stream_rx,
             StreamAccumulator::new(),
-            &event_tx,
-            &mut control_rx,
-            &run_cancel,
+            request::StreamRequestContext {
+                event_tx: &event_tx,
+                control_rx: &mut control_rx,
+                run_cancel: &run_cancel,
+                graceful_cancel: &graceful_cancel,
+                model: "test-model",
+            },
         ),
     )
     .await
@@ -2660,4 +3323,38 @@ async fn closed_control_channel_cancels_stream_collection() {
 
     assert!(matches!(result, Err(error) if matches!(error.error, CerseiError::Cancelled)));
     assert!(run_cancel.is_cancelled());
+}
+
+#[tokio::test]
+async fn hard_cancel_takes_priority_over_graceful_during_stream_collection() {
+    let provider = CapturingProvider::new([StopReason::EndTurn]);
+    let agent = Agent::builder()
+        .provider(provider)
+        .auto_compact(false)
+        .build()
+        .await
+        .expect("agent should build");
+    let (event_tx, _event_rx) = mpsc::channel(4);
+    let (_stream_tx, stream_rx) = mpsc::channel(1);
+    let (_control_tx, mut control_rx) = mpsc::channel(1);
+    let run_cancel = CancellationToken::new();
+    let graceful_cancel = CancellationToken::new();
+    graceful_cancel.cancel();
+    run_cancel.cancel();
+
+    let result = request::collect_stream_response(
+        &agent,
+        stream_rx,
+        StreamAccumulator::new(),
+        request::StreamRequestContext {
+            event_tx: &event_tx,
+            control_rx: &mut control_rx,
+            run_cancel: &run_cancel,
+            graceful_cancel: &graceful_cancel,
+            model: "test-model",
+        },
+    )
+    .await;
+
+    assert!(matches!(result, Err(error) if matches!(error.error, CerseiError::Cancelled)));
 }

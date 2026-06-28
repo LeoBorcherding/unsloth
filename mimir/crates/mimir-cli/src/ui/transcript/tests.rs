@@ -1165,16 +1165,20 @@ async fn ctrl_t_transcript_expands_read_file_human_output_and_visibility_notes()
 }
 
 #[tokio::test]
-async fn ctrl_t_transcript_expands_latest_compaction_notice() {
+async fn ctrl_t_transcript_expands_latest_assistant_after_compaction() {
     let mut app = App::new();
     let mut cache = TranscriptRenderCache::default();
     app.state.transcript.turns.push(Turn {
         role: TurnRole::Assistant,
-        parts: vec![TurnPart::Text("answer".to_string())],
+        parts: vec![TurnPart::Text("old answer".to_string())],
     });
     app.state.transcript.turns.push(Turn {
         role: TurnRole::System,
         parts: vec![TurnPart::Compaction(compaction_outcome())],
+    });
+    app.state.transcript.turns.push(Turn {
+        role: TurnRole::Assistant,
+        parts: vec![TurnPart::Text("new answer".to_string())],
     });
 
     let normal = transcript_lines(&app, 100, &mut cache)
@@ -1196,19 +1200,36 @@ async fn ctrl_t_transcript_expands_latest_compaction_notice() {
         .map(line_text)
         .collect::<Vec<_>>();
 
+    assert!(expanded.iter().any(|line| line.contains("new answer")));
     assert!(
-        expanded
+        !expanded
             .iter()
             .any(|line| line.contains("strategy: llm_summary"))
     );
     assert!(
-        expanded
+        !expanded
             .iter()
             .any(|line| line.contains("status: succeeded"))
     );
     assert!(
-        expanded
+        !expanded
             .iter()
+            .any(|line| line.contains("Preserved repository findings"))
+    );
+
+    app.state.show_full_session_transcript();
+    let full = transcript_lines(&app, 100, &mut cache)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    assert!(full.iter().any(|line| line.contains("new answer")));
+    assert!(
+        full.iter()
+            .any(|line| line.contains("strategy: llm_summary"))
+    );
+    assert!(full.iter().any(|line| line.contains("status: succeeded")));
+    assert!(
+        full.iter()
             .any(|line| line.contains("Preserved repository findings"))
     );
 }

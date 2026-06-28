@@ -779,8 +779,10 @@ pub struct SessionCompactionDetails {
     pub before_breakdown: Option<ContextTokenBreakdown>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub after_breakdown: Option<ContextTokenBreakdown>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub file_ledger: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub read_files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub modified_files: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub file_context: Vec<SessionFileContextRecord>,
 }
@@ -794,6 +796,10 @@ pub struct ProjectedMessage {
 
 /// A projected transcript entry.
 #[derive(Debug, Clone, PartialEq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "session projection keeps compaction state inline for straightforward cloning and matching"
+)]
 pub enum ProjectedSessionEntry {
     Message(ProjectedMessage),
     BranchSummary(ProjectedMessage),

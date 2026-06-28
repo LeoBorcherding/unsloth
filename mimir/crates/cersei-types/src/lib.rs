@@ -922,6 +922,7 @@ pub enum StopReason {
     ToolUse,
     StopSequence,
     ContentFilter,
+    Cancelled,
 }
 
 // ─── Tool definition (sent to providers) ─────────────────────────────────────

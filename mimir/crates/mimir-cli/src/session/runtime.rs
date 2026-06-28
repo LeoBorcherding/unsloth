@@ -22,7 +22,6 @@ pub struct MimirSession {
     stream: Option<AgentStream>,
     stream_kind: Option<ActiveStreamKind>,
     last_prompt: Option<String>,
-    cancel_requested: bool,
 }
 
 impl MimirSession {
@@ -31,14 +30,13 @@ impl MimirSession {
     }
 
     pub fn attach_agent(&mut self, agent: Arc<Agent>) {
-        self.cancel();
+        self.hard_cancel();
         self.clear_plan_artifact();
         self.agent = Some(agent);
-        self.cancel_requested = false;
     }
 
     pub fn detach_agent(&mut self) {
-        self.cancel();
+        self.hard_cancel();
         self.clear_plan_artifact();
         self.stream = None;
         self.stream_kind = None;
@@ -116,10 +114,6 @@ impl MimirSession {
         self.last_prompt.as_deref()
     }
 
-    pub const fn cancel_requested(&self) -> bool {
-        self.cancel_requested
-    }
-
     pub fn start(&mut self, input: RunInput) -> Result<()> {
         if self.stream.is_some() {
             return Err(eyre!("an agent stream is already active"));
@@ -133,7 +127,6 @@ impl MimirSession {
         self.last_prompt = Some(input.visible_text().to_string());
         self.stream = Some(agent.run_stream(input));
         self.stream_kind = Some(ActiveStreamKind::AgentTurn);
-        self.cancel_requested = false;
         Ok(())
     }
 
@@ -156,7 +149,6 @@ impl MimirSession {
 
         self.stream = Some(agent.compact_stream_with_instructions(custom_instructions));
         self.stream_kind = Some(ActiveStreamKind::ContextCompaction);
-        self.cancel_requested = false;
         Ok(())
     }
 
@@ -172,7 +164,6 @@ impl MimirSession {
 
         self.stream = Some(agent.navigate_tree_stream(request));
         self.stream_kind = Some(ActiveStreamKind::TreeNavigation);
-        self.cancel_requested = false;
         Ok(())
     }
 
@@ -217,16 +208,17 @@ impl MimirSession {
     }
 
     pub fn cancel(&mut self) {
-        let had_stream = self.stream.is_some();
-        if let Some(agent) = &self.agent {
-            agent.cancel();
-        }
         if let Some(stream) = &self.stream {
             stream.cancel();
         }
+    }
+
+    pub(crate) fn hard_cancel(&mut self) {
+        if let Some(agent) = &self.agent {
+            agent.cancel();
+        }
         self.stream = None;
         self.stream_kind = None;
-        self.cancel_requested = had_stream;
     }
 }
 
@@ -242,7 +234,6 @@ impl fmt::Debug for MimirSession {
             .field("is_streaming", &self.is_streaming())
             .field("stream_kind", &self.stream_kind)
             .field("last_prompt", &self.last_prompt)
-            .field("cancel_requested", &self.cancel_requested)
             .finish()
     }
 }
@@ -282,7 +273,6 @@ mod tests {
 
         session.cancel();
 
-        assert!(!session.cancel_requested());
         assert!(!session.is_streaming());
     }
 }

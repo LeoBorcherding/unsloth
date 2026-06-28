@@ -7,6 +7,7 @@ use cersei_types::{
 };
 use std::time::Duration;
 use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     AgentOutput,
@@ -424,18 +425,25 @@ pub enum WarningState {
 pub struct AgentStream {
     rx: mpsc::Receiver<SessionEvent>,
     control_tx: mpsc::Sender<AgentControl>,
+    graceful_cancel: CancellationToken,
 }
 
 impl AgentStream {
     pub(crate) fn new(
         rx: mpsc::Receiver<SessionEvent>,
         control_tx: mpsc::Sender<AgentControl>,
+        graceful_cancel: CancellationToken,
     ) -> Self {
-        Self { rx, control_tx }
+        Self {
+            rx,
+            control_tx,
+            graceful_cancel,
+        }
     }
 
     /// Send a cancellation signal.
     pub fn cancel(&self) {
+        self.graceful_cancel.cancel();
         let _ = self.control_tx.try_send(AgentControl::Cancel);
     }
 

@@ -1788,7 +1788,7 @@ mod tests {
                     tokens_before: 123,
                     details: Some(SessionCompactionDetails {
                         strategy: Some(cersei_types::ContextCompactionStrategy::LlmSummary),
-                        file_ledger: Some("- Read: crates/lib.rs:1-5".to_string()),
+                        read_files: vec!["crates/lib.rs:1-5".to_string()],
                         ..Default::default()
                     }),
                 },
@@ -1812,8 +1812,9 @@ mod tests {
         assert_eq!(
             persisted
                 .details
-                .and_then(|details| details.file_ledger.as_deref()),
-            Some("- Read: crates/lib.rs:1-5")
+                .map(|details| details.read_files.clone())
+                .unwrap_or_default(),
+            vec!["crates/lib.rs:1-5".to_string()]
         );
         let stored = tokio::fs::read_to_string(temp.path().join("session-a.jsonl"))
             .await
@@ -1823,7 +1824,7 @@ mod tests {
         assert!(stored.contains("\"firstKeptEntryId\""));
         assert!(!stored.contains("\"retainedUserContext\""));
         assert!(stored.contains("kept request"));
-        assert!(stored.contains("\"fileLedger\":\"- Read: crates/lib.rs:1-5\""));
+        assert!(stored.contains("\"readFiles\":[\"crates/lib.rs:1-5\"]"));
     }
 
     #[tokio::test]

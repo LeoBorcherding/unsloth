@@ -1,5 +1,5 @@
 use cersei_provider::CompletionResponse;
-use cersei_types::{CerseiError, Result, StopReason, Usage};
+use cersei_types::{CerseiError, Result, Role, StopReason, Usage};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -19,7 +19,7 @@ use super::{
     context_events::{
         emit_agent_event, emit_context_snapshot, emit_model_request_start,
         emit_model_response_start, emit_status, emit_turn_complete, emit_turn_start,
-        record_model_response,
+        record_model_response, record_model_response_as_distinct_turn,
     },
     context_frame,
     guidance::GuidanceQueue,
@@ -35,8 +35,9 @@ use super::{
 pub async fn run_agent(agent: &Agent, input: RunInput) -> Result<AgentOutput> {
     let (event_tx, _event_rx) = mpsc::channel(512);
     let (_control_tx, control_rx) = mpsc::channel(64);
+    let graceful_cancel = CancellationToken::new();
 
-    let result = run_agent_streaming(agent, input, event_tx, control_rx).await;
+    let result = run_agent_streaming(agent, input, event_tx, control_rx, graceful_cancel).await;
 
     match result {
         Ok(output) => {
@@ -58,19 +59,45 @@ pub async fn run_agent_streaming(
     input: RunInput,
     event_tx: mpsc::Sender<SessionEvent>,
     mut control_rx: mpsc::Receiver<AgentControl>,
+    graceful_cancel: CancellationToken,
 ) -> Result<AgentOutput> {
     let run_cancel = cancel::install_active_run_cancel(agent)?;
-    let tool_cancel =
-        cancel::combined_cancellation(agent.runtime.cancel_token.clone(), run_cancel.clone());
+    let tool_cancel = cancel::combined_cancellation(
+        agent.runtime.cancel_token.clone(),
+        run_cancel.clone(),
+        graceful_cancel.clone(),
+    );
     let _active_run = ActiveRunGuard::new(agent);
     let requested_mode = agent.mode();
     let input = load_context_for_run(agent, &event_tx, input).await?;
-    let selection = select_mode_for_run(agent, &event_tx, &input, requested_mode).await?;
+    if agent.runtime.cancel_token.is_cancelled() || run_cancel.is_cancelled() {
+        return Err(CerseiError::Cancelled);
+    }
+
+    if graceful_cancel.is_cancelled() {
+        return complete_cancelled_before_turn(agent, &event_tx, &input).await;
+    }
+
+    let selection = tokio::select! {
+        result = select_mode_for_run(agent, &event_tx, &input, requested_mode) => result?,
+        () = graceful_cancel.cancelled() => {
+            return complete_cancelled_before_turn(agent, &event_tx, &input).await;
+        }
+        () = agent.runtime.cancel_token.cancelled() => return Err(CerseiError::Cancelled),
+        () = run_cancel.cancelled() => return Err(CerseiError::Cancelled),
+    };
     let mut state = StreamingRunState::new(agent, &input, tool_cancel, selection);
 
     loop {
-        let Some(turn) =
-            prepare_next_turn(agent, &event_tx, &mut control_rx, &run_cancel, &mut state).await?
+        let Some(turn) = prepare_next_turn(
+            agent,
+            &event_tx,
+            &mut control_rx,
+            &run_cancel,
+            &graceful_cancel,
+            &mut state,
+        )
+        .await?
         else {
             break;
         };
@@ -84,9 +111,10 @@ pub async fn run_agent_streaming(
             &mut state.guidance,
             &mut state.tool_state,
             &state.selection,
+            &graceful_cancel,
         )
         .await?;
-        let cumulative = record_completed_model_turn(agent, &event_tx, turn, &response).await?;
+        let cumulative = record_model_turn(agent, &event_tx, turn, &response).await?;
 
         match handle_stop_reason(agent, &event_tx, &mut state, turn, &response, &cumulative).await?
         {
@@ -102,6 +130,25 @@ pub async fn run_agent_streaming(
         state.turn,
         state.tool_calls,
     ))
+}
+
+async fn complete_cancelled_before_turn(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    input: &RunInput,
+) -> Result<AgentOutput> {
+    configure_plan_artifact_for_run(agent, input);
+    record_cancelled_turn_if_needed(agent, event_tx, 1).await?;
+    history::persist_session_history(agent, event_tx).await?;
+    let response =
+        request::cancelled_response(agent.model.model.as_deref().unwrap_or("claude-sonnet-4-6"));
+    Ok(AgentOutput {
+        message: response.message,
+        usage: response.usage,
+        stop_reason: StopReason::Cancelled,
+        turns: 1,
+        tool_calls: Vec::new(),
+    })
 }
 
 struct StreamingRunState {
@@ -390,6 +437,7 @@ async fn prepare_next_turn(
     event_tx: &mpsc::Sender<SessionEvent>,
     control_rx: &mut mpsc::Receiver<AgentControl>,
     run_cancel: &CancellationToken,
+    graceful_cancel: &CancellationToken,
     state: &mut StreamingRunState,
 ) -> Result<Option<u32>> {
     if state.reached_max_turns(agent) {
@@ -397,7 +445,15 @@ async fn prepare_next_turn(
     }
 
     let turn = state.next_turn();
-    cancel::handle_control_messages(control_rx, run_cancel)?;
+    match cancel::poll_cancellation(control_rx, run_cancel, graceful_cancel) {
+        Some(cancel::CancellationKind::Graceful) => {
+            state.last_stop_reason = StopReason::Cancelled;
+            record_cancelled_turn_if_needed(agent, event_tx, turn).await?;
+            return Ok(None);
+        }
+        Some(cancel::CancellationKind::Hard) => return Err(CerseiError::Cancelled),
+        None => {}
+    }
     if agent.runtime.cancel_token.is_cancelled() || run_cancel.is_cancelled() {
         return Err(CerseiError::Cancelled);
     }
@@ -406,9 +462,62 @@ async fn prepare_next_turn(
     Ok(Some(turn))
 }
 
+async fn record_cancelled_turn_if_needed(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    turn: u32,
+) -> Result<()> {
+    if latest_user_has_no_cancelled_assistant_after(agent) {
+        emit_turn_start(agent, event_tx, turn).await;
+        let model = agent.model.model.as_deref().unwrap_or("claude-sonnet-4-6");
+        let response = request::cancelled_response(model);
+        record_cancelled_model_turn(agent, event_tx, turn, &response).await;
+    }
+    history::checkpoint_session_history(agent).await
+}
+
+async fn record_cancelled_model_turn(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    turn: u32,
+    response: &CompletionResponse,
+) -> Usage {
+    let model = agent.model.model.as_deref().unwrap_or("claude-sonnet-4-6");
+    let cumulative = record_model_response_as_distinct_turn(agent, event_tx, model, response).await;
+    emit_turn_complete(
+        agent,
+        event_tx,
+        turn,
+        &response.stop_reason,
+        &response.usage,
+    )
+    .await;
+    cumulative
+}
+
+fn latest_user_has_no_cancelled_assistant_after(agent: &Agent) -> bool {
+    let messages = agent.conversation.messages.lock();
+    let Some(user_index) = messages
+        .iter()
+        .rposition(|message| message.role() == Role::User)
+    else {
+        return false;
+    };
+    !messages[user_index.saturating_add(1)..]
+        .iter()
+        .any(|message| {
+            matches!(
+                message,
+                cersei_types::Message::Assistant(assistant)
+                    if assistant.stop_reason == Some(StopReason::Cancelled)
+            )
+        })
+}
+
 #[expect(
     clippy::too_many_arguments,
-    reason = "central turn orchestration needs distinct agent, cancellation, guidance, tool-state, and mode dependencies"
+    clippy::too_many_lines,
+    reason = "central turn orchestration keeps request setup, streaming, retry, and cancellation together for auditability"
 )]
 async fn stream_model_turn(
     agent: &Agent,
@@ -419,33 +528,67 @@ async fn stream_model_turn(
     guidance: &mut GuidanceQueue,
     tool_state: &mut ToolExecutionState,
     selection: &ModeSelection,
+    graceful_cancel: &CancellationToken,
 ) -> Result<CompletionResponse> {
     let nudges = request::request_local_nudges(agent, turn, selection, guidance.drain_nudges());
     let nudge_names = nudge_trace_names(&nudges);
     let (mut request_bundle, mut analysis, mut context_outcome) =
         context_frame::build_analyzed_request(agent, &nudges, selection);
-    if let Some(pending_compaction) = compaction::preflight_compact_if_needed(
-        agent,
-        event_tx,
-        turn,
-        compaction::ContextCompactionRequest::new(
-            &request_bundle.model,
-            &analysis,
-            request_bundle.message_count,
-        ),
-    )
-    .await?
-    {
+    if cancel::hard_cancelled(agent, run_cancel) {
+        return Err(CerseiError::Cancelled);
+    }
+    if graceful_cancel.is_cancelled() {
+        return Ok(request::cancelled_response(&request_bundle.model));
+    }
+    if let Some(pending_compaction) = tokio::select! {
+        result = compaction::preflight_compact_if_needed(
+            agent,
+            event_tx,
+            turn,
+            compaction::ContextCompactionRequest::new(
+                &request_bundle.model,
+                &analysis,
+                request_bundle.message_count,
+            ),
+        ) => result?,
+        () = graceful_cancel.cancelled() => {
+            if cancel::hard_cancelled(agent, run_cancel) {
+                return Err(CerseiError::Cancelled);
+            }
+            return Ok(request::cancelled_response(&request_bundle.model));
+        }
+        () = agent.runtime.cancel_token.cancelled() => return Err(CerseiError::Cancelled),
+        () = run_cancel.cancelled() => return Err(CerseiError::Cancelled),
+    } {
+        if cancel::hard_cancelled(agent, run_cancel) {
+            compaction::abort_pending_compaction(agent, pending_compaction);
+            return Err(CerseiError::Cancelled);
+        }
+        if graceful_cancel.is_cancelled() {
+            compaction::abort_pending_compaction(agent, pending_compaction);
+            return Ok(request::cancelled_response(&request_bundle.model));
+        }
         (request_bundle, analysis, context_outcome) =
             context_frame::build_analyzed_request(agent, &nudges, selection);
-        if !compaction::complete_preflight_compaction(
+        let completed = compaction::complete_preflight_compaction(
             agent,
             event_tx,
             pending_compaction,
             &analysis,
+            run_cancel,
+            graceful_cancel,
         )
-        .await?
-        {
+        .await;
+        let completed = match completed {
+            Ok(completed) => completed,
+            Err(CerseiError::Cancelled)
+                if graceful_cancel.is_cancelled() && !cancel::hard_cancelled(agent, run_cancel) =>
+            {
+                return Ok(request::cancelled_response(&request_bundle.model));
+            }
+            Err(error) => return Err(error),
+        };
+        if !completed {
             (request_bundle, analysis, context_outcome) =
                 context_frame::build_analyzed_request(agent, &nudges, selection);
         }
@@ -480,23 +623,38 @@ async fn stream_model_turn(
 
     let mut stream_retry_count = 0u32;
     loop {
-        let (rx, accumulator) = request::open_stream_with_retry(
+        let (rx, accumulator) = match request::open_stream_with_retry(
             agent,
             request_bundle.request.clone(),
             event_tx,
             control_rx,
             run_cancel,
+            graceful_cancel,
         )
-        .await?;
+        .await
+        {
+            Ok(stream) => stream,
+            Err(request::StreamOpenError::Cancelled { graceful: true }) => {
+                return Ok(request::cancelled_response(&request_bundle.model));
+            }
+            Err(request::StreamOpenError::Cancelled { graceful: false }) => {
+                return Err(CerseiError::Cancelled);
+            }
+            Err(request::StreamOpenError::Error(error)) => return Err(error),
+        };
         emit_model_response_start(agent, event_tx, turn, &request_bundle.model).await;
 
         match request::collect_stream_response(
             agent,
             rx,
             accumulator,
-            event_tx,
-            control_rx,
-            run_cancel,
+            request::StreamRequestContext {
+                event_tx,
+                control_rx: &mut *control_rx,
+                run_cancel,
+                graceful_cancel,
+                model: &request_bundle.model,
+            },
         )
         .await
         {
@@ -507,15 +665,26 @@ async fn stream_model_turn(
                     && request::can_retry_provider(stream_retry_count) =>
             {
                 stream_retry_count = stream_retry_count.saturating_add(1);
-                request::wait_before_provider_retry(
+                match request::wait_before_provider_retry(
                     agent,
                     event_tx,
                     control_rx,
                     run_cancel,
+                    graceful_cancel,
                     stream_retry_count,
                     &error.error,
                 )
-                .await?;
+                .await
+                {
+                    Ok(()) => {}
+                    Err(request::StreamOpenError::Cancelled { graceful: true }) => {
+                        return Ok(request::cancelled_response(&request_bundle.model));
+                    }
+                    Err(request::StreamOpenError::Cancelled { graceful: false }) => {
+                        return Err(CerseiError::Cancelled);
+                    }
+                    Err(request::StreamOpenError::Error(error)) => return Err(error),
+                }
             }
             Err(error) => return Err(error.error),
         }
@@ -528,6 +697,19 @@ fn nudge_trace_names(nudges: &[ContractNudge]) -> Vec<String> {
         .map(ContractNudge::trace_name)
         .map(ToString::to_string)
         .collect()
+}
+
+async fn record_model_turn(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    turn: u32,
+    response: &CompletionResponse,
+) -> Result<Usage> {
+    if response.stop_reason == StopReason::Cancelled {
+        return Ok(record_cancelled_model_turn(agent, event_tx, turn, response).await);
+    }
+
+    record_completed_model_turn(agent, event_tx, turn, response).await
 }
 
 async fn record_completed_model_turn(
@@ -615,6 +797,10 @@ async fn handle_stop_reason(
         }
         StopReason::StopSequence | StopReason::ContentFilter => {
             handle_terminal_stop(agent, event_tx, state).await
+        }
+        StopReason::Cancelled => {
+            history::checkpoint_session_history(agent).await?;
+            Ok(TurnAction::Break)
         }
     }
 }

@@ -143,6 +143,7 @@ impl AppState {
 
     pub fn complete_context_compaction(&mut self, outcome: ContextCompactionOutcome) {
         let stream_started_at = self.view.stream_started_at;
+        let was_cancelling = self.view.is_cancelling_stream();
         self.stats.update_context_compaction_outcome(&outcome);
         if self.transcript.has_progressing_parts() {
             self.commit_assistant();
@@ -150,6 +151,9 @@ impl AppState {
         self.transcript.push_context_compaction(outcome);
         self.view
             .resume_stream_after_context_compaction(stream_started_at);
+        if was_cancelling {
+            self.view.mark_cancelling_stream();
+        }
         self.scroll_to_bottom();
     }
 
@@ -172,13 +176,18 @@ impl AppState {
 
     pub fn cancel_stream(&mut self) {
         let cleared_user_request = self.clear_active_user_requests();
-        if self.view.is_streaming || cleared_user_request {
-            self.commit_assistant();
-            self.push_system("Operation aborted");
+        if self.view.is_streaming {
+            self.view.mark_cancelling_stream();
+        } else if cleared_user_request {
             self.view.finish_stream("Operation aborted");
         } else {
             self.view.finish_stream("Ready");
         }
+    }
+
+    pub fn abort_stream(&mut self) {
+        self.clear_active_user_requests();
+        self.view.finish_stream("Operation aborted");
     }
 
     pub fn replace_history(&mut self, messages: &[Message]) {

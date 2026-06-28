@@ -359,7 +359,7 @@ fn turns_from_transcript_renders_projected_compaction_entry() {
                         status: Some(ContextCompactionStatus::Succeeded),
                         messages_before: Some(3),
                         messages_after: Some(2),
-                        file_ledger: Some("- Read: crates/lib.rs:1-5".to_string()),
+                        read_files: vec!["crates/lib.rs:1-5".to_string()],
                         ..Default::default()
                     }),
                 },

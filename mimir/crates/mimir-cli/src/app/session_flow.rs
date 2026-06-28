@@ -239,7 +239,7 @@ impl App {
 
     pub(super) async fn start_new_session(&mut self) -> color_eyre::Result<()> {
         self.cancel_pending_agent_rebuild();
-        self.session.cancel();
+        self.session.hard_cancel();
         self.session.clear_plan_artifact();
         self.session_config.id = cersei_memory::new_session_id();
         self.state = crate::state::AppState::for_session(&self.session_config.id);
@@ -377,7 +377,7 @@ impl App {
         session: SessionListItem,
     ) -> color_eyre::Result<()> {
         self.cancel_pending_agent_rebuild();
-        self.session.cancel();
+        self.session.hard_cancel();
         self.session.clear_plan_artifact();
         self.session_config.id = session.id;
         self.state.plan.start_session(&self.session_config.id);
@@ -445,7 +445,7 @@ impl App {
         selection: TreeForkSelection,
     ) -> color_eyre::Result<()> {
         self.cancel_pending_agent_rebuild();
-        self.session.cancel();
+        self.session.hard_cancel();
         self.session.clear_plan_artifact();
 
         let source_session_id = self.session_config.id.clone();

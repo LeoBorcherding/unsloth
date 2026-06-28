@@ -13,6 +13,12 @@ use crate::{
     },
 };
 
+#[derive(Debug, Clone, Copy)]
+enum AssistantRecordMode {
+    MergeAdjacent,
+    DistinctTurn,
+}
+
 pub(super) async fn emit_turn_start(
     agent: &Agent,
     event_tx: &mpsc::Sender<SessionEvent>,
@@ -203,6 +209,39 @@ pub(super) async fn record_model_response(
     model: &str,
     response: &CompletionResponse,
 ) -> Usage {
+    record_model_response_with_mode(
+        agent,
+        event_tx,
+        model,
+        response,
+        AssistantRecordMode::MergeAdjacent,
+    )
+    .await
+}
+
+pub(super) async fn record_model_response_as_distinct_turn(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    model: &str,
+    response: &CompletionResponse,
+) -> Usage {
+    record_model_response_with_mode(
+        agent,
+        event_tx,
+        model,
+        response,
+        AssistantRecordMode::DistinctTurn,
+    )
+    .await
+}
+
+async fn record_model_response_with_mode(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    model: &str,
+    response: &CompletionResponse,
+    mode: AssistantRecordMode,
+) -> Usage {
     let turn_usage = crate::cost::usage_with_model_cost(&response.usage, model);
     agent
         .conversation
@@ -212,9 +251,12 @@ pub(super) async fn record_model_response(
 
     let cumulative = agent.conversation.cumulative_usage.lock().clone();
     emit_cost_update(agent, event_tx, &turn_usage, &cumulative).await;
-    crate::conversation::push_message(
-        &mut agent.conversation.messages.lock(),
-        response.message.clone(),
-    );
+    let mut messages = agent.conversation.messages.lock();
+    match mode {
+        AssistantRecordMode::MergeAdjacent => {
+            crate::conversation::push_message(&mut messages, response.message.clone());
+        }
+        AssistantRecordMode::DistinctTurn => messages.push(response.message.clone()),
+    }
     cumulative
 }

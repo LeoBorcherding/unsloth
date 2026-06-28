@@ -36,7 +36,7 @@ pub struct CompactResult {
     pub kept_start: Option<usize>,
     pub kept_message_count: usize,
     pub kept_token_estimate: u64,
-    pub file_ledger: Option<String>,
+    pub file_operations: FileOperations,
     pub reason: Option<ContextCompactionReason>,
 }
 
@@ -46,7 +46,7 @@ pub struct BranchSummaryResult {
     pub summary: String,
     pub message_count: usize,
     pub token_estimate: u64,
-    pub file_ledger: Option<String>,
+    pub file_operations: FileOperations,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -61,8 +61,34 @@ pub enum CompactPolicy {
 pub struct CompactContext {
     pub compact_start: usize,
     pub previous_summary: Option<String>,
-    pub previous_file_ledger: Option<String>,
+    pub previous_file_operations: FileOperations,
     pub policy: CompactPolicy,
+}
+
+/// File operations observed in compacted session history.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FileOperations {
+    pub read_files: Vec<String>,
+    pub modified_files: Vec<String>,
+}
+
+impl FileOperations {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.read_files.is_empty() && self.modified_files.is_empty()
+    }
+
+    #[must_use]
+    pub fn render(&self) -> String {
+        let mut lines = Vec::new();
+        lines.extend(self.read_files.iter().map(|read| format!("- Read: {read}")));
+        lines.extend(
+            self.modified_files
+                .iter()
+                .map(|change| format!("- Modified: {change}")),
+        );
+        lines.join("\n")
+    }
 }
 
 /// Budgets used when building a compaction summary.
@@ -110,7 +136,8 @@ const SUMMARY_HEADER: &str = "[SUMMARY]";
 const PREVIOUS_SUMMARY_HEADER: &str = "[PREVIOUS_SUMMARY]";
 const NEW_SEGMENT_HEADER_PREFIX: &str = "[NEW_SEGMENT:";
 const FILES_AND_CODE_HEADING: &str = "## Files and code context";
-const RECORDED_FILE_OPERATIONS_LABEL: &str = "Recorded file operations from tool metadata:";
+const RECORDED_FILE_OPERATIONS_LABEL: &str =
+    "Recorded file operations observed from tool metadata:";
 const REQUIRED_SUMMARY_HEADINGS: [&str; 9] = [
     "## Current objective",
     "## User constraints and preferences",
@@ -213,11 +240,12 @@ fn push_structured_summary_contract(prompt: &mut String) {
 /// Format raw compact output into a summary message.
 #[must_use]
 pub fn format_compact_summary(raw: &str) -> String {
-    format_compact_summary_with_ledger(raw, "")
+    format_compact_summary_with_file_operations(raw, &FileOperations::default())
 }
 
-fn format_compact_summary_with_ledger(raw: &str, ledger: &str) -> String {
+fn format_compact_summary_with_file_operations(raw: &str, operations: &FileOperations) -> String {
     let mut body = remove_recorded_file_operations(raw.trim());
+    let ledger = operations.render();
     let ledger = ledger.trim();
     if !ledger.is_empty() {
         insert_recorded_file_operations(&mut body, ledger);
@@ -286,7 +314,7 @@ fn remove_recorded_file_operations(text: &str) -> String {
     let mut lines = Vec::new();
     let mut skipping_ledger = false;
     for line in text.lines() {
-        if line.trim() == RECORDED_FILE_OPERATIONS_LABEL {
+        if line.trim().starts_with("Recorded file operations") {
             skipping_ledger = true;
             continue;
         }
@@ -324,28 +352,11 @@ impl FileOperationLedger {
         self.changes.extend(other.changes);
     }
 
-    fn from_rendered(rendered: &str) -> Result<Self> {
-        let mut ledger = Self::default();
-        for line in rendered
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-        {
-            if let Some(read) = line.strip_prefix("- Read: ") {
-                if read.trim().is_empty() {
-                    return Err(malformed_file_ledger(line));
-                }
-                ledger.reads.insert(read.to_string());
-            } else if let Some(change) = line.strip_prefix("- Modified: ") {
-                if change.trim().is_empty() {
-                    return Err(malformed_file_ledger(line));
-                }
-                ledger.changes.insert(change.to_string());
-            } else {
-                return Err(malformed_file_ledger(line));
-            }
+    fn from_operations(operations: &FileOperations) -> Self {
+        Self {
+            reads: operations.read_files.iter().cloned().collect(),
+            changes: operations.modified_files.iter().cloned().collect(),
         }
-        Ok(ledger)
     }
 
     fn from_messages(messages: &[Message]) -> Self {
@@ -380,34 +391,21 @@ impl FileOperationLedger {
     }
 
     fn render(&self) -> String {
-        let mut lines = Vec::new();
-        lines.extend(self.reads.iter().map(|read| format!("- Read: {read}")));
-        lines.extend(
-            self.changes
-                .iter()
-                .map(|change| format!("- Modified: {change}")),
-        );
-        lines.join("\n")
+        self.to_operations().render()
+    }
+
+    fn to_operations(&self) -> FileOperations {
+        FileOperations {
+            read_files: self.reads.iter().cloned().collect(),
+            modified_files: self.changes.iter().cloned().collect(),
+        }
     }
 }
 
-fn merged_file_operation_ledger(
-    previous_file_ledger: Option<&str>,
-    messages: &[Message],
-) -> Result<String> {
-    let mut ledger = if let Some(previous_file_ledger) = previous_file_ledger {
-        FileOperationLedger::from_rendered(previous_file_ledger)?
-    } else {
-        FileOperationLedger::default()
-    };
+fn merged_file_operations(previous: &FileOperations, messages: &[Message]) -> FileOperations {
+    let mut ledger = FileOperationLedger::from_operations(previous);
     ledger.merge(FileOperationLedger::from_messages(messages));
-    Ok(ledger.render())
-}
-
-fn malformed_file_ledger(line: &str) -> cersei_types::CerseiError {
-    cersei_types::CerseiError::Config(format!(
-        "Malformed prior file operation ledger line: {line}"
-    ))
+    ledger.to_operations()
 }
 
 fn read_hint(path: &str, start_line: Option<u64>, end_line: Option<u64>) -> String {
@@ -553,10 +551,6 @@ pub(crate) async fn compact_conversation_with_summary_messages(
             summary_messages.len()
         )));
     }
-    if let Some(previous_file_ledger) = context.previous_file_ledger.as_deref() {
-        FileOperationLedger::from_rendered(previous_file_ledger)?;
-    }
-
     let messages_before = persisted_messages.len();
     let tokens_before = estimate_messages_tokens(summary_messages);
 
@@ -589,10 +583,10 @@ pub(crate) async fn compact_conversation_with_summary_messages(
     };
     let compact_start = context.compact_start.min(kept_start);
 
-    let ledger = merged_file_operation_ledger(
-        context.previous_file_ledger.as_deref(),
+    let file_operations = merged_file_operations(
+        &context.previous_file_operations,
         &persisted_messages[compact_start..kept_start],
-    )?;
+    );
     let old_text = serialize_messages_for_summary(
         prepared_summary.compactable_messages,
         budget.summary_input_char_budget,
@@ -616,7 +610,8 @@ pub(crate) async fn compact_conversation_with_summary_messages(
         ));
     }
 
-    let formatted_summary = format_compact_summary_with_ledger(&summary_text, &ledger);
+    let formatted_summary =
+        format_compact_summary_with_file_operations(&summary_text, &file_operations);
     let kept_token_estimate = estimate_messages_tokens(prepared_summary.kept_suffix);
     let kept_message_count = prepared_summary
         .kept_start
@@ -625,7 +620,6 @@ pub(crate) async fn compact_conversation_with_summary_messages(
     let framed_replacement_messages =
         replacement_messages(&formatted_summary, prepared_summary.kept_suffix);
     let tokens_after = estimate_messages_tokens(&framed_replacement_messages);
-    let file_ledger = (!ledger.trim().is_empty()).then_some(ledger);
 
     Ok(CompactResult {
         messages_before,
@@ -638,7 +632,7 @@ pub(crate) async fn compact_conversation_with_summary_messages(
         kept_start: prepared_summary.kept_start.map(|_| kept_start),
         kept_message_count,
         kept_token_estimate,
-        file_ledger,
+        file_operations,
         reason: None,
     })
 }
@@ -736,11 +730,14 @@ pub async fn summarize_branch(
     custom_instructions: Option<&str>,
 ) -> Result<BranchSummaryResult> {
     let token_estimate = estimate_messages_tokens(messages);
-    let ledger = merged_file_operation_ledger(None, messages)?;
+    let file_operations = merged_file_operations(&FileOperations::default(), messages);
     let mut old_text = serialize_messages_for_summary(messages, summary_input_char_budget);
-    if !ledger.trim().is_empty() {
-        old_text.push_str("\n\nRecorded file operations from tool metadata:\n");
-        old_text.push_str(&ledger);
+    let rendered_operations = file_operations.render();
+    if !rendered_operations.trim().is_empty() {
+        old_text.push_str("\n\n");
+        old_text.push_str(RECORDED_FILE_OPERATIONS_LABEL);
+        old_text.push('\n');
+        old_text.push_str(&rendered_operations);
     }
     let branch_prompt = get_branch_summary_prompt(custom_instructions);
     let summary = complete_summary(SummaryCompletion {
@@ -758,7 +755,7 @@ pub async fn summarize_branch(
         summary,
         message_count: messages.len(),
         token_estimate,
-        file_ledger: (!ledger.trim().is_empty()).then_some(ledger),
+        file_operations,
     })
 }
 
@@ -778,7 +775,7 @@ fn empty_compaction_result(
         kept_start: None,
         kept_message_count: 0,
         kept_token_estimate: 0,
-        file_ledger: None,
+        file_operations: FileOperations::default(),
         reason: Some(reason),
     }
 }
@@ -1026,7 +1023,7 @@ mod tests {
             CompactContext {
                 compact_start: 1,
                 previous_summary: Some(format_compact_summary("previous summary")),
-                previous_file_ledger: None,
+                previous_file_operations: FileOperations::default(),
                 policy: CompactPolicy::AutoStrict,
             },
             None,
@@ -1063,7 +1060,7 @@ mod tests {
             CompactContext {
                 compact_start: 1,
                 previous_summary: Some(format_compact_summary("previous summary")),
-                previous_file_ledger: None,
+                previous_file_operations: FileOperations::default(),
                 policy: CompactPolicy::ManualCheckpoint,
             },
             None,
@@ -1099,7 +1096,7 @@ mod tests {
             CompactContext {
                 compact_start: 1,
                 previous_summary: Some(format_compact_summary("previous summary")),
-                previous_file_ledger: None,
+                previous_file_operations: FileOperations::default(),
                 policy: CompactPolicy::ManualCheckpoint,
             },
             None,
@@ -1137,7 +1134,7 @@ mod tests {
             CompactContext {
                 compact_start: 1,
                 previous_summary: Some(format_compact_summary("previous summary")),
-                previous_file_ledger: None,
+                previous_file_operations: FileOperations::default(),
                 policy: CompactPolicy::ManualCheckpoint,
             },
             None,
@@ -1263,7 +1260,7 @@ mod tests {
             CompactContext {
                 compact_start: 1,
                 previous_summary: Some("OLD SUMMARY UNIQUE".to_string()),
-                previous_file_ledger: None,
+                previous_file_operations: FileOperations::default(),
                 ..Default::default()
             },
             None,
@@ -1337,79 +1334,6 @@ mod tests {
         assert!(!requests[0].contains("source omitted for context"));
     }
 
-    #[tokio::test]
-    async fn malformed_previous_file_ledger_fails_strictly() {
-        let provider = CapturingProvider::default();
-        let messages = vec![
-            Message::user(format!("{HISTORY_PROCESSOR_INTRO}\n\nold summary")),
-            Message::user("new compacted history ".repeat(1_000)),
-            Message::user("recent request"),
-        ];
-
-        let error = compact_conversation(
-            &provider,
-            &messages,
-            "model",
-            CompactBudget {
-                kept_suffix_token_budget: 1_000,
-                summary_input_char_budget: usize::MAX,
-                summary_max_tokens: 512,
-            },
-            CompactContext {
-                compact_start: 1,
-                previous_summary: Some("old summary".to_string()),
-                previous_file_ledger: Some("Read: missing bullet".to_string()),
-                ..Default::default()
-            },
-            None,
-        )
-        .await
-        .expect_err("malformed prior ledger should fail");
-
-        assert!(
-            error
-                .to_string()
-                .contains("Malformed prior file operation ledger")
-        );
-        assert!(provider.requests().is_empty());
-    }
-
-    #[tokio::test]
-    async fn no_op_compaction_validates_malformed_previous_file_ledger() {
-        let provider = CapturingProvider::default();
-        let messages = vec![
-            Message::user(format!("{HISTORY_PROCESSOR_INTRO}\n\nold summary")),
-            Message::user("recent request"),
-        ];
-
-        let error = compact_conversation(
-            &provider,
-            &messages,
-            "model",
-            CompactBudget {
-                kept_suffix_token_budget: 1_000,
-                summary_input_char_budget: usize::MAX,
-                summary_max_tokens: 512,
-            },
-            CompactContext {
-                compact_start: 1,
-                previous_summary: Some("old summary".to_string()),
-                previous_file_ledger: Some("Read: missing bullet".to_string()),
-                ..Default::default()
-            },
-            None,
-        )
-        .await
-        .expect_err("malformed prior ledger should fail before no-op return");
-
-        assert!(
-            error
-                .to_string()
-                .contains("Malformed prior file operation ledger")
-        );
-        assert!(provider.requests().is_empty());
-    }
-
     #[test]
     fn test_estimate_tokens() {
         assert_eq!(estimate_tokens("hello world"), 2); // 11 chars / 4
@@ -1450,8 +1374,8 @@ mod tests {
     }
 
     #[test]
-    fn compact_summary_merges_file_ledger_into_file_section_once() {
-        let summary = format_compact_summary_with_ledger(
+    fn compact_summary_renders_file_operations_into_file_section_once() {
+        let summary = format_compact_summary_with_file_operations(
             &format!(
                 "{HISTORY_PROCESSOR_INTRO}\n\n\
                 ## Current objective\n- Continue.\n\n\
@@ -1459,7 +1383,10 @@ mod tests {
                 {RECORDED_FILE_OPERATIONS_LABEL}\n- Read: stale.rs:1-2\n\n\
                 ## Commands and results\n- None observed."
             ),
-            "- Read: crates/lib.rs:1-5\n- Modified: crates/lib.rs (updated, +2 -1)",
+            &FileOperations {
+                read_files: vec!["crates/lib.rs:1-5".to_string()],
+                modified_files: vec!["crates/lib.rs (updated, +2 -1)".to_string()],
+            },
         );
 
         assert_eq!(summary.matches(RECORDED_FILE_OPERATIONS_LABEL).count(), 1);
@@ -1473,5 +1400,27 @@ mod tests {
             .find("## Commands and results")
             .expect("commands section should be present");
         assert!(ledger_index < commands_index);
+    }
+
+    #[test]
+    fn compact_summary_removes_stale_rendered_file_operation_sections() {
+        let summary = format_compact_summary_with_file_operations(
+            &format!(
+                "{HISTORY_PROCESSOR_INTRO}\n\n\
+                ## Current objective\n- Continue.\n\n\
+                {FILES_AND_CODE_HEADING}\n- Reviewed `crates/lib.rs`.\n\n\
+                Recorded file operations from tool metadata:\n- Read: stale.rs:1-2\n\n\
+                ## Commands and results\n- None observed."
+            ),
+            &FileOperations {
+                read_files: vec!["crates/lib.rs:1-5".to_string()],
+                modified_files: Vec::new(),
+            },
+        );
+
+        assert_eq!(summary.matches("Recorded file operations").count(), 1);
+        assert!(summary.contains(RECORDED_FILE_OPERATIONS_LABEL));
+        assert!(!summary.contains("stale.rs:1-2"));
+        assert!(summary.contains("- Read: crates/lib.rs:1-5"));
     }
 }

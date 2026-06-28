@@ -3,7 +3,11 @@ use crate::plan::PlanDocument;
 use crate::session::ActiveStreamKind;
 use crate::session::load_sessions;
 use crate::state::PlanActionChooser;
-use cersei_agent::events::{PlanEvent, RunEvent, SessionEvent, ToolEvent};
+use cersei_agent::events::{
+    ContextCompactionOutcome, ContextEvent, PlanEvent, RunEvent, SessionEvent, StreamEvent,
+    ToolEvent,
+};
+use cersei_agent::{ContextCompactionStatus, ContextCompactionStrategy, ContextTokenBreakdown};
 use cersei_tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
 use cersei_types::{
     ContentBlock, Message, PlanDeliveryStage, PlanProposal, PlanTab, StopReason, ToolResultContent,
@@ -45,6 +49,16 @@ impl cersei_provider::Provider for NoopProvider {
             "noop provider should not run".to_string(),
         ))
     }
+}
+
+fn cancelled_output() -> Box<cersei_agent::AgentOutput> {
+    Box::new(cersei_agent::AgentOutput {
+        message: Message::assistant(""),
+        usage: Usage::default(),
+        stop_reason: StopReason::Cancelled,
+        turns: 1,
+        tool_calls: Vec::new(),
+    })
 }
 
 fn submitted_plan(name: &str) -> PlanProposal {
@@ -105,6 +119,41 @@ fn empty_agent_output() -> cersei_agent::AgentOutput {
         stop_reason: StopReason::EndTurn,
         turns: 0,
         tool_calls: Vec::new(),
+    }
+}
+
+fn compacted_context_outcome() -> ContextCompactionOutcome {
+    ContextCompactionOutcome {
+        turn: 1,
+        tokens_before: 10_000,
+        tokens_after: 4_000,
+        input_token_estimate: 3_000,
+        output_token_estimate: 1_000,
+        messages_before: 12,
+        messages_after: 4,
+        context_window: 128_000,
+        kept_message_count: 2,
+        kept_token_estimate: 512,
+        status: ContextCompactionStatus::Succeeded,
+        reason: None,
+        strategy: Some(ContextCompactionStrategy::LlmSummary),
+        before_breakdown: ContextTokenBreakdown {
+            total_tokens: 10_000,
+            system_prompt_tokens: 1_000,
+            tool_definitions_tokens: 1_000,
+            conversation_history_tokens: 7_000,
+            tool_results_tokens: 1_000,
+            attachments_tokens: 0,
+        },
+        after_breakdown: ContextTokenBreakdown {
+            total_tokens: 4_000,
+            system_prompt_tokens: 1_000,
+            tool_definitions_tokens: 1_000,
+            conversation_history_tokens: 2_000,
+            tool_results_tokens: 0,
+            attachments_tokens: 0,
+        },
+        summary: "Compacted context.".to_string(),
     }
 }
 
@@ -363,22 +412,40 @@ async fn escape_idle_does_not_quit() {
 }
 
 #[tokio::test]
-async fn cancel_app_event_adds_operation_aborted_message() {
+async fn cancel_app_event_marks_stream_as_cancelling() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.begin_stream();
 
     app.handle_app_event(AppEvent::Cancel).await.unwrap();
 
+    assert!(app.state.view.is_streaming);
+    assert_eq!(app.state.view.status, "Cancelling");
+    assert!(app.state.transcript.turns.is_empty());
+}
+
+#[tokio::test]
+async fn second_cancel_while_cancelling_hard_aborts_active_stream() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_noop_agent(&mut app);
+    app.submit_prompt(prompt_submission("cancel me"));
+    assert!(app.session.is_streaming());
+
+    app.handle_app_event(AppEvent::Cancel).await.unwrap();
+    assert!(app.session.is_streaming());
+    assert!(app.state.view.is_streaming);
+    assert_eq!(app.state.view.status, "Cancelling");
+
+    app.handle_agent_event(Some(SessionEvent::Stream(StreamEvent::TextDelta(
+        "partial".to_string(),
+    ))));
+    app.handle_agent_event(Some(SessionEvent::Context(
+        ContextEvent::CompactionCompleted(compacted_context_outcome()),
+    )));
+    app.state.set_status("Provider error. Retrying in 1s");
+    app.handle_app_event(AppEvent::Cancel).await.unwrap();
+    assert!(!app.session.is_streaming());
     assert!(!app.state.view.is_streaming);
     assert_eq!(app.state.view.status, "Operation aborted");
-    let turn = app
-        .state
-        .transcript
-        .turns
-        .last()
-        .expect("abort message should be added");
-    assert_eq!(turn.role, crate::state::TurnRole::System);
-    assert_eq!(turn.text_content(), "Operation aborted");
 }
 
 #[tokio::test]
@@ -390,7 +457,8 @@ async fn cancel_flushes_pending_settings_rebuild_state() {
 
     app.handle_app_event(AppEvent::Cancel).await.unwrap();
 
-    assert!(!app.state.view.is_streaming);
+    assert!(app.state.view.is_streaming);
+    assert_eq!(app.state.view.status, "Cancelling");
     assert!(app.pending_agent_rebuild.is_none());
 }
 
@@ -427,7 +495,7 @@ async fn cancel_app_event_clears_active_user_request() {
         crate::state::InputSurface::Prompt
     );
     assert!(app.state.prompt.is_empty());
-    assert_eq!(app.state.view.status, "Operation aborted");
+    assert_eq!(app.state.view.status, "Cancelling");
 }
 
 #[tokio::test]
@@ -450,6 +518,9 @@ async fn ctrl_c_after_cancelled_user_request_arms_quit() {
     })));
 
     app.handle_app_event(AppEvent::Cancel).await.unwrap();
+    app.handle_agent_event(Some(SessionEvent::Run(RunEvent::Complete(
+        cancelled_output(),
+    ))));
     app.handle_key_events(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL))
         .await
         .unwrap();

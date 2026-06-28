@@ -42,6 +42,7 @@ pub struct ViewState {
     pub messages_area: Option<Rect>,
     pub(crate) text_selection: TextSelection,
     pub compacting_context: bool,
+    pub(crate) cancelling_stream: bool,
     pub(crate) stream_started_at: Option<Instant>,
 }
 
@@ -57,6 +58,7 @@ impl Default for ViewState {
             messages_area: None,
             text_selection: TextSelection::default(),
             compacting_context: false,
+            cancelling_stream: false,
             stream_started_at: None,
         }
     }
@@ -71,6 +73,7 @@ impl ViewState {
     pub(crate) fn begin_stream(&mut self) {
         self.is_streaming = true;
         self.compacting_context = false;
+        self.cancelling_stream = false;
         self.stream_started_at = Some(Instant::now());
         self.status = "Streaming".to_string();
         self.dirty = true;
@@ -89,6 +92,7 @@ impl ViewState {
     pub(crate) fn begin_tree_navigation(&mut self) {
         self.is_streaming = true;
         self.compacting_context = false;
+        self.cancelling_stream = false;
         self.stream_started_at = Some(Instant::now());
         self.status = "Navigating tree".to_string();
         self.dirty = true;
@@ -105,9 +109,20 @@ impl ViewState {
         self.dirty = true;
     }
 
+    pub(crate) fn mark_cancelling_stream(&mut self) {
+        self.cancelling_stream = true;
+        self.status = "Cancelling".to_string();
+        self.dirty = true;
+    }
+
+    pub(crate) const fn is_cancelling_stream(&self) -> bool {
+        self.is_streaming && self.cancelling_stream
+    }
+
     pub(crate) fn finish_stream(&mut self, status: impl Into<String>) {
         self.is_streaming = false;
         self.compacting_context = false;
+        self.cancelling_stream = false;
         self.stream_started_at = None;
         self.status = status.into();
         self.dirty = true;
@@ -326,13 +341,20 @@ mod tests {
 
         assert!(view.is_streaming);
         assert!(!view.compacting_context);
+        assert!(!view.is_cancelling_stream());
         assert_eq!(view.status, "Streaming");
         assert!(started_at.is_some());
+
+        view.mark_cancelling_stream();
+
+        assert!(view.is_cancelling_stream());
+        assert_eq!(view.status, "Cancelling");
 
         view.begin_context_compaction();
 
         assert!(view.is_streaming);
         assert!(view.compacting_context);
+        assert!(view.is_cancelling_stream());
         assert_eq!(view.stream_started_at, started_at);
         assert_eq!(view.status, "Compacting context");
 
@@ -340,6 +362,7 @@ mod tests {
 
         assert!(view.is_streaming);
         assert!(!view.compacting_context);
+        assert!(view.is_cancelling_stream());
         assert_eq!(view.stream_started_at, started_at);
         assert_eq!(view.status, "Streaming");
 
@@ -347,6 +370,7 @@ mod tests {
 
         assert!(!view.is_streaming);
         assert!(!view.compacting_context);
+        assert!(!view.is_cancelling_stream());
         assert_eq!(view.stream_started_at, None);
         assert_eq!(view.status, "Ready");
     }

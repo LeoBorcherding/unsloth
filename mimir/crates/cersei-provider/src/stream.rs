@@ -5,7 +5,7 @@ use cersei_types::{
     ContentBlock, Message, MessageContent, MessageMetadata, Result, StopReason, StreamEvent, Usage,
 };
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -204,10 +204,55 @@ impl StreamAccumulator {
         })
     }
 
+    /// Build a cancelled response from the stream content accumulated so far.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if message construction rejects the accumulated content.
+    pub fn into_cancelled_response(
+        mut self,
+        fallback_model: &str,
+    ) -> Result<super::CompletionResponse> {
+        self.finish_open_blocks();
+        if self.model.is_none() && !fallback_model.is_empty() {
+            self.model = Some(fallback_model.to_string());
+        }
+        self.stop_reason = Some(StopReason::Cancelled);
+        self.into_response()
+    }
+
     /// Get accumulated text so far (for streaming display).
     #[must_use]
     pub fn current_text(&self) -> String {
         self.partial_text.values().cloned().collect()
+    }
+
+    fn finish_open_blocks(&mut self) {
+        let mut pending = BTreeSet::new();
+        pending.extend(self.block_types.keys().copied());
+        pending.extend(self.partial_text.keys().copied());
+        pending.extend(self.partial_json.keys().copied());
+        pending.extend(self.partial_thinking.keys().copied());
+        pending.extend(self.partial_thinking_signatures.keys().copied());
+
+        for index in pending {
+            let has_pending_content = self.partial_text.contains_key(&index)
+                || self.partial_json.contains_key(&index)
+                || self.partial_thinking.contains_key(&index)
+                || self.partial_thinking_signatures.contains_key(&index);
+            let has_final_block = self.content_blocks.get(index).is_some();
+            if has_final_block && !has_pending_content {
+                continue;
+            }
+
+            let block = self.finish_content_block(index);
+            while self.content_blocks.len() <= index {
+                self.content_blocks.push(ContentBlock::Text {
+                    text: String::new(),
+                });
+            }
+            self.content_blocks[index] = block;
+        }
     }
 
     fn unknown_block_data(&mut self, index: usize) -> serde_json::Map<String, serde_json::Value> {

@@ -1,6 +1,7 @@
 use cersei_memory::{SessionBranchSummary, SessionLeafTarget};
 use cersei_types::{CerseiError, Message, Result, StopReason, Usage};
 use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     Agent, AgentOutput, TreeNavigationRequest, TreeSummaryMode, compact, conversation,
@@ -19,17 +20,23 @@ const BRANCH_SUMMARY_INPUT_CHAR_BUDGET: usize = 80_000;
 // when the active model allows very large responses.
 const BRANCH_SUMMARY_MAX_TOKENS: u32 = 4_096;
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "tree navigation keeps cancellation gates adjacent to branch state changes"
+)]
 pub(crate) async fn navigate_tree_streaming(
     agent: &Agent,
     event_tx: mpsc::Sender<SessionEvent>,
     mut control_rx: mpsc::Receiver<AgentControl>,
+    graceful_cancel: CancellationToken,
     request: TreeNavigationRequest,
 ) -> Result<AgentOutput> {
     let run_cancel = cancel::install_active_run_cancel(agent)?;
     let _active_run = ActiveRunGuard::new(agent);
-    cancel::handle_control_messages(&mut control_rx, &run_cancel)?;
-    if agent.runtime.cancel_token.is_cancelled() {
-        return Err(CerseiError::Cancelled);
+    match poll_navigation_cancellation(agent, &mut control_rx, &run_cancel, &graceful_cancel) {
+        Some(cancel::CancellationKind::Graceful) => return Ok(cancelled_output(agent)),
+        Some(cancel::CancellationKind::Hard) => return Err(CerseiError::Cancelled),
+        None => {}
     }
 
     let (Some(memory), Some(session_id)) =
@@ -45,34 +52,94 @@ pub(crate) async fn navigate_tree_streaming(
         ));
     }
 
-    let transcript = memory.load_transcript(session_id).await?;
-    transcript.active_path_entries(&request.target)?;
-
-    let from_target = match request.from.clone() {
-        Some(target) => target,
-        None => memory.active_leaf_target(session_id).await?,
+    let transcript = tokio::select! {
+        result = memory.load_transcript(session_id) => result?,
+        () = graceful_cancel.cancelled() => {
+            if cancel::hard_cancelled(agent, &run_cancel) {
+                return Err(CerseiError::Cancelled);
+            }
+            return Ok(cancelled_output(agent));
+        }
+        () = agent.runtime.cancel_token.cancelled() => return Err(CerseiError::Cancelled),
+        () = run_cancel.cancelled() => return Err(CerseiError::Cancelled),
     };
+    transcript.active_path_entries(&request.target)?;
+    match poll_navigation_cancellation(agent, &mut control_rx, &run_cancel, &graceful_cancel) {
+        Some(cancel::CancellationKind::Graceful) => return Ok(cancelled_output(agent)),
+        Some(cancel::CancellationKind::Hard) => return Err(CerseiError::Cancelled),
+        None => {}
+    }
+
+    let from_target = if let Some(target) = request.from.clone() {
+        target
+    } else {
+        tokio::select! {
+            result = memory.active_leaf_target(session_id) => result?,
+            () = graceful_cancel.cancelled() => {
+                if cancel::hard_cancelled(agent, &run_cancel) {
+                    return Err(CerseiError::Cancelled);
+                }
+                return Ok(cancelled_output(agent));
+            }
+            () = agent.runtime.cancel_token.cancelled() => return Err(CerseiError::Cancelled),
+            () = run_cancel.cancelled() => return Err(CerseiError::Cancelled),
+        }
+    };
+    match poll_navigation_cancellation(agent, &mut control_rx, &run_cancel, &graceful_cancel) {
+        Some(cancel::CancellationKind::Graceful) => return Ok(cancelled_output(agent)),
+        Some(cancel::CancellationKind::Hard) => return Err(CerseiError::Cancelled),
+        None => {}
+    }
     let from_leaf_id = from_target.resolved_entry_id(&transcript);
 
     match request.summary {
         TreeSummaryMode::None => {
-            set_projection_without_summary(agent, session_id, &request.target).await?;
+            let result = set_projection_without_summary(
+                agent,
+                session_id,
+                &transcript,
+                &request.target,
+                &run_cancel,
+                &graceful_cancel,
+            )
+            .await;
+            match result {
+                Ok(()) => {}
+                Err(CerseiError::Cancelled)
+                    if graceful_cancel.is_cancelled()
+                        && !cancel::hard_cancelled(agent, &run_cancel) =>
+                {
+                    return Ok(cancelled_output(agent));
+                }
+                Err(error) => return Err(error),
+            }
         }
         TreeSummaryMode::Summarize {
             custom_instructions,
         } => {
-            navigate_with_summary(SummaryNavigation {
+            let result = navigate_with_summary(SummaryNavigation {
                 agent,
                 event_tx: &event_tx,
                 control_rx: &mut control_rx,
                 run_cancel: &run_cancel,
+                graceful_cancel: &graceful_cancel,
                 session_id,
                 transcript: &transcript,
                 target: request.target.clone(),
                 from_leaf_id,
                 custom_instructions,
             })
-            .await?;
+            .await;
+            match result {
+                Ok(()) => {}
+                Err(CerseiError::Cancelled)
+                    if graceful_cancel.is_cancelled()
+                        && !cancel::hard_cancelled(agent, &run_cancel) =>
+                {
+                    return Ok(cancelled_output(agent));
+                }
+                Err(error) => return Err(error),
+            }
         }
     }
 
@@ -84,6 +151,7 @@ struct SummaryNavigation<'a> {
     event_tx: &'a mpsc::Sender<SessionEvent>,
     control_rx: &'a mut mpsc::Receiver<AgentControl>,
     run_cancel: &'a tokio_util::sync::CancellationToken,
+    graceful_cancel: &'a CancellationToken,
     session_id: &'a str,
     transcript: &'a cersei_memory::SessionTranscript,
     target: SessionLeafTarget,
@@ -97,6 +165,7 @@ async fn navigate_with_summary(input: SummaryNavigation<'_>) -> Result<()> {
         event_tx,
         control_rx,
         run_cancel,
+        graceful_cancel,
         session_id,
         transcript,
         target,
@@ -106,37 +175,73 @@ async fn navigate_with_summary(input: SummaryNavigation<'_>) -> Result<()> {
 
     let (Some(memory), Some(from_leaf_id)) = (&agent.integrations.memory, from_leaf_id.as_deref())
     else {
-        return set_projection_without_summary(agent, session_id, &target).await;
+        return set_projection_without_summary(
+            agent,
+            session_id,
+            transcript,
+            &target,
+            run_cancel,
+            graceful_cancel,
+        )
+        .await;
     };
     let target_leaf_id = target.resolved_entry_id(transcript);
     if Some(from_leaf_id) == target_leaf_id.as_deref() {
-        return set_projection_without_summary(agent, session_id, &target).await;
+        return set_projection_without_summary(
+            agent,
+            session_id,
+            transcript,
+            &target,
+            run_cancel,
+            graceful_cancel,
+        )
+        .await;
     }
 
     let abandoned = transcript.abandoned_branch_messages(from_leaf_id, &target)?;
     if abandoned.is_empty() {
-        return set_projection_without_summary(agent, session_id, &target).await;
+        return set_projection_without_summary(
+            agent,
+            session_id,
+            transcript,
+            &target,
+            run_cancel,
+            graceful_cancel,
+        )
+        .await;
     }
 
     emit_status(event_tx, "Summarizing branch").await;
     let model = agent.model.model.as_deref().unwrap_or("default");
     let max_tokens = agent.model.max_tokens.min(BRANCH_SUMMARY_MAX_TOKENS);
-    let result = compact::summarize_branch(
-        agent.provider.as_ref(),
-        &abandoned,
-        model,
-        BRANCH_SUMMARY_INPUT_CHAR_BUDGET,
-        max_tokens,
-        custom_instructions.as_deref(),
-    )
-    .await?;
+    let result = tokio::select! {
+        result = compact::summarize_branch(
+            agent.provider.as_ref(),
+            &abandoned,
+            model,
+            BRANCH_SUMMARY_INPUT_CHAR_BUDGET,
+            max_tokens,
+            custom_instructions.as_deref(),
+        ) => result?,
+        () = graceful_cancel.cancelled() => return Err(CerseiError::Cancelled),
+        () = agent.runtime.cancel_token.cancelled() => return Err(CerseiError::Cancelled),
+        () = run_cancel.cancelled() => return Err(CerseiError::Cancelled),
+    };
 
-    cancel::handle_control_messages(control_rx, run_cancel)?;
-    if run_cancel.is_cancelled() || agent.runtime.cancel_token.is_cancelled() {
+    cancel::handle_control_messages(control_rx, run_cancel, graceful_cancel)?;
+    if cancel::hard_cancelled(agent, run_cancel) {
         return Err(CerseiError::Cancelled);
     }
     if result.summary.trim().is_empty() {
-        return set_projection_without_summary(agent, session_id, &target).await;
+        return set_projection_without_summary(
+            agent,
+            session_id,
+            transcript,
+            &target,
+            run_cancel,
+            graceful_cancel,
+        )
+        .await;
     }
 
     let branch_summary = SessionBranchSummary {
@@ -146,9 +251,12 @@ async fn navigate_with_summary(input: SummaryNavigation<'_>) -> Result<()> {
         message_count: result.message_count,
         custom_prompt: custom_instructions,
     };
-    memory
-        .append_branch_summary(session_id, branch_summary, target.clone())
-        .await?;
+    tokio::select! {
+        result = memory.append_branch_summary(session_id, branch_summary, target.clone()) => result?,
+        () = graceful_cancel.cancelled() => return Err(CerseiError::Cancelled),
+        () = agent.runtime.cancel_token.cancelled() => return Err(CerseiError::Cancelled),
+        () = run_cancel.cancelled() => return Err(CerseiError::Cancelled),
+    };
     let messages = memory.load(session_id).await?;
     replace_agent_messages(agent, &messages);
     history::restore_persisted_mode_selection(agent).await?;
@@ -159,18 +267,44 @@ async fn navigate_with_summary(input: SummaryNavigation<'_>) -> Result<()> {
 async fn set_projection_without_summary(
     agent: &Agent,
     session_id: &str,
+    transcript: &cersei_memory::SessionTranscript,
     target: &SessionLeafTarget,
+    run_cancel: &CancellationToken,
+    graceful_cancel: &CancellationToken,
 ) -> Result<()> {
     let Some(memory) = &agent.integrations.memory else {
         return Ok(());
     };
-    memory
-        .set_active_leaf_target(session_id, target.clone())
-        .await?;
-    let messages = memory.load(session_id).await?;
+    if cancel::hard_cancelled(agent, run_cancel) || graceful_cancel.is_cancelled() {
+        return Err(CerseiError::Cancelled);
+    }
+    let messages = transcript.active_model_messages(target)?;
+    tokio::select! {
+        result = memory.set_active_leaf_target(session_id, target.clone()) => result?,
+        () = agent.runtime.cancel_token.cancelled() => return Err(CerseiError::Cancelled),
+        () = run_cancel.cancelled() => return Err(CerseiError::Cancelled),
+        () = graceful_cancel.cancelled() => return Err(CerseiError::Cancelled),
+    }
     replace_agent_messages(agent, &messages);
     history::restore_persisted_mode_selection(agent).await?;
     Ok(())
+}
+
+fn poll_navigation_cancellation(
+    agent: &Agent,
+    control_rx: &mut mpsc::Receiver<AgentControl>,
+    run_cancel: &CancellationToken,
+    graceful_cancel: &CancellationToken,
+) -> Option<cancel::CancellationKind> {
+    if cancel::hard_cancelled(agent, run_cancel) {
+        return Some(cancel::CancellationKind::Hard);
+    }
+    let cancellation = cancel::poll_cancellation(control_rx, run_cancel, graceful_cancel);
+    if cancel::hard_cancelled(agent, run_cancel) {
+        Some(cancel::CancellationKind::Hard)
+    } else {
+        cancellation
+    }
 }
 
 fn replace_agent_messages(agent: &Agent, messages: &[Message]) {
@@ -187,9 +321,10 @@ fn format_branch_summary(result: &compact::BranchSummaryResult) -> String {
          branch, not as a new request.\n\n",
     );
     summary.push_str(result.summary.trim());
-    if let Some(file_ledger) = result.file_ledger.as_deref() {
+    let file_operations = result.file_operations.render();
+    if !file_operations.trim().is_empty() {
         summary.push_str("\n\nRecorded file operations from the abandoned branch:\n");
-        summary.push_str(file_ledger);
+        summary.push_str(&file_operations);
     }
     summary.push_str("\n\nAbandoned branch input estimate: ");
     summary.push_str(&result.token_estimate.to_string());
@@ -208,6 +343,19 @@ fn empty_output() -> AgentOutput {
         message: Message::assistant(""),
         usage: Usage::default(),
         stop_reason: StopReason::EndTurn,
+        turns: 0,
+        tool_calls: Vec::new(),
+    }
+}
+
+fn cancelled_output(agent: &Agent) -> AgentOutput {
+    let response = super::request::cancelled_response(
+        agent.model.model.as_deref().unwrap_or("claude-sonnet-4-6"),
+    );
+    AgentOutput {
+        message: response.message,
+        usage: response.usage,
+        stop_reason: StopReason::Cancelled,
         turns: 0,
         tool_calls: Vec::new(),
     }
@@ -339,11 +487,12 @@ mod tests {
             .any(|event| matches!(event, SessionEvent::Run(RunEvent::Complete(_))))
     }
 
-    fn complete_failed_cancelled(events: &[SessionEvent]) -> bool {
+    fn complete_cancelled(events: &[SessionEvent]) -> bool {
         events.iter().any(|event| {
             matches!(
                 event,
-                SessionEvent::Run(RunEvent::Error(message)) if message == "Cancelled"
+                SessionEvent::Run(RunEvent::Complete(output))
+                    if output.stop_reason == StopReason::Cancelled
             )
         })
     }
@@ -359,6 +508,31 @@ mod tests {
                 .build_sync()
                 .expect("agent should build"),
         )
+    }
+
+    #[tokio::test]
+    async fn immediate_cancelled_navigation_completes_cancelled() {
+        let agent = build_agent(InMemory::new(), SummaryProvider::new("unused"));
+        let (event_tx, _event_rx) = tokio::sync::mpsc::channel(8);
+        let (_control_tx, control_rx) = tokio::sync::mpsc::channel(1);
+        let graceful_cancel = CancellationToken::new();
+        graceful_cancel.cancel();
+
+        let output = crate::runner::navigate_tree_streaming(
+            &agent,
+            event_tx,
+            control_rx,
+            graceful_cancel,
+            TreeNavigationRequest {
+                target: SessionLeafTarget::Default,
+                from: None,
+                summary: TreeSummaryMode::None,
+            },
+        )
+        .await
+        .expect("graceful cancel should complete successfully");
+
+        assert_eq!(output.stop_reason, StopReason::Cancelled);
     }
 
     async fn store_linear_session(memory: &InMemory) -> (String, String) {
@@ -497,7 +671,48 @@ mod tests {
         let mut events = vec![first];
         events.extend(collect_stream(stream).await);
 
-        assert!(complete_failed_cancelled(&events));
+        assert!(complete_cancelled(&events));
+        let after = memory.load_transcript("tree-session").await.unwrap();
+        assert_eq!(after.entries.len(), before.entries.len());
+        assert!(
+            after
+                .entries
+                .iter()
+                .all(|entry| entry.branch_summary().is_none())
+        );
+    }
+
+    #[tokio::test]
+    async fn hard_cancelled_summary_navigation_errors_after_graceful_cancel() {
+        let memory = InMemory::new();
+        let (root_id, source_leaf_id) = store_linear_session(&memory).await;
+        let before = memory.load_transcript("tree-session").await.unwrap();
+        let release = Arc::new(Notify::new());
+        let agent = build_agent(
+            memory.clone(),
+            SummaryProvider::delayed("late summary", Arc::clone(&release)),
+        );
+        let mut stream = agent.navigate_tree_stream(TreeNavigationRequest {
+            target: SessionLeafTarget::Entry(root_id),
+            from: Some(SessionLeafTarget::Entry(source_leaf_id)),
+            summary: TreeSummaryMode::Summarize {
+                custom_instructions: None,
+            },
+        });
+
+        let first = stream
+            .next()
+            .await
+            .expect("summarization should emit status before provider work");
+        stream.cancel();
+        agent.cancel();
+        release.notify_one();
+        let mut events = vec![first];
+        events.extend(collect_stream(stream).await);
+
+        assert!(events.iter().any(|event| {
+            matches!(event, SessionEvent::Run(RunEvent::Error(message)) if message == "Cancelled")
+        }));
         let after = memory.load_transcript("tree-session").await.unwrap();
         assert_eq!(after.entries.len(), before.entries.len());
         assert!(

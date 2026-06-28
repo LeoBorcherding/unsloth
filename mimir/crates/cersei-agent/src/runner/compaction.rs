@@ -4,6 +4,7 @@ use cersei_types::{
     ContextTokenBreakdown, Message, Result,
 };
 use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     Agent, compact,
@@ -13,7 +14,7 @@ use crate::{
     },
 };
 
-use super::{context_events::emit_agent_event, history};
+use super::{cancel, context_events::emit_agent_event, history};
 
 #[derive(Debug)]
 struct ContextPressure {
@@ -39,7 +40,7 @@ pub(super) struct PendingContextCompaction {
     kept_start: Option<usize>,
     kept_message_count: usize,
     kept_token_estimate: u64,
-    file_ledger: Option<String>,
+    file_operations: compact::FileOperations,
     original_messages: Vec<Message>,
     before_breakdown: ContextTokenBreakdown,
 }
@@ -198,7 +199,7 @@ async fn compact_for_pressure(
         kept_start: applied.kept_start,
         kept_message_count: applied.kept_message_count,
         kept_token_estimate: applied.kept_token_estimate,
-        file_ledger: applied.file_ledger,
+        file_operations: applied.file_operations,
         original_messages: applied.original_messages,
         before_breakdown: pressure.before_breakdown,
     }))
@@ -209,19 +210,23 @@ pub(super) async fn complete_preflight_compaction(
     event_tx: &mpsc::Sender<SessionEvent>,
     pending: PendingContextCompaction,
     after_analysis: &ContextAnalysis,
+    run_cancel: &CancellationToken,
+    graceful_cancel: &CancellationToken,
 ) -> Result<bool> {
+    if cancel::hard_cancelled(agent, run_cancel) {
+        abort_pending_compaction(agent, pending);
+        return Err(CerseiError::Cancelled);
+    }
+    if graceful_cancel.is_cancelled() {
+        abort_pending_compaction(agent, pending);
+        return Err(CerseiError::Cancelled);
+    }
     let after_breakdown = token_breakdown(after_analysis);
     let (status, reason) = compaction_status_and_reason(&pending, after_analysis.total_tokens);
     let turn = pending.turn;
     let succeeded = status == ContextCompactionStatus::Succeeded;
     if status != ContextCompactionStatus::Succeeded {
         restore_messages(agent, pending.original_messages.clone());
-    }
-    if succeeded && let Some(session_id) = agent.conversation.session_id.as_deref() {
-        agent
-            .runtime
-            .tool_runtime
-            .clear_session_file_state(session_id);
     }
     let tokens_after = if succeeded {
         after_analysis.total_tokens
@@ -270,7 +275,28 @@ pub(super) async fn complete_preflight_compaction(
         summary: pending.summary.clone(),
     };
     if succeeded {
-        append_persisted_compaction(agent, &pending, &outcome).await?;
+        let original_messages = pending.original_messages.clone();
+        tokio::select! {
+            result = append_persisted_compaction(agent, &pending, &outcome) => result?,
+            () = agent.runtime.cancel_token.cancelled() => {
+                restore_messages(agent, original_messages);
+                return Err(CerseiError::Cancelled);
+            }
+            () = run_cancel.cancelled() => {
+                restore_messages(agent, original_messages);
+                return Err(CerseiError::Cancelled);
+            }
+            () = graceful_cancel.cancelled() => {
+                restore_messages(agent, original_messages);
+                return Err(CerseiError::Cancelled);
+            }
+        }
+        if let Some(session_id) = agent.conversation.session_id.as_deref() {
+            agent
+                .runtime
+                .tool_runtime
+                .clear_session_file_state(session_id);
+        }
     }
     emit_agent_event(
         agent,
@@ -279,6 +305,10 @@ pub(super) async fn complete_preflight_compaction(
     )
     .await;
     Ok(succeeded)
+}
+
+pub(super) fn abort_pending_compaction(agent: &Agent, pending: PendingContextCompaction) {
+    restore_messages(agent, pending.original_messages);
 }
 
 pub(super) fn token_breakdown(analysis: &ContextAnalysis) -> ContextTokenBreakdown {
@@ -440,7 +470,7 @@ struct AppliedCompaction {
     kept_start: Option<usize>,
     kept_message_count: usize,
     kept_token_estimate: u64,
-    file_ledger: Option<String>,
+    file_operations: compact::FileOperations,
     original_messages: Vec<Message>,
     reason: Option<ContextCompactionReason>,
 }
@@ -477,7 +507,7 @@ async fn compact_conversation_for_pressure(
             kept_start: None,
             kept_message_count: 0,
             kept_token_estimate: 0,
-            file_ledger: None,
+            file_operations: compact::FileOperations::default(),
             original_messages: msgs_snapshot,
             reason: Some(ContextCompactionReason::NoTokenSavings),
         }),
@@ -489,7 +519,7 @@ async fn compact_conversation_for_pressure(
             kept_start: None,
             kept_message_count: 0,
             kept_token_estimate: 0,
-            file_ledger: None,
+            file_operations: compact::FileOperations::default(),
             original_messages: msgs_snapshot,
             reason: result
                 .reason
@@ -509,7 +539,7 @@ async fn compact_conversation_for_pressure(
                 kept_start: None,
                 kept_message_count: 0,
                 kept_token_estimate: 0,
-                file_ledger: None,
+                file_operations: compact::FileOperations::default(),
                 original_messages: msgs_snapshot,
                 reason: Some(ContextCompactionReason::SummaryModelFailed),
             })
@@ -549,10 +579,13 @@ async fn compact_context_for_agent(agent: &Agent) -> Result<compact::CompactCont
     Ok(compact::CompactContext {
         compact_start: index + 1,
         previous_summary: Some(compaction.summary.clone()),
-        previous_file_ledger: compaction
-            .details
-            .as_ref()
-            .and_then(|details| details.file_ledger.clone()),
+        previous_file_operations: compaction.details.as_ref().map_or_else(
+            compact::FileOperations::default,
+            |details| compact::FileOperations {
+                read_files: details.read_files.clone(),
+                modified_files: details.modified_files.clone(),
+            },
+        ),
         policy: compact::CompactPolicy::AutoStrict,
     })
 }
@@ -568,7 +601,7 @@ fn compact_context_from_active_messages(agent: &Agent) -> compact::CompactContex
     compact::CompactContext {
         compact_start: index + 1,
         previous_summary: Some(messages[index].model_text()),
-        previous_file_ledger: None,
+        previous_file_operations: compact::FileOperations::default(),
         policy: compact::CompactPolicy::AutoStrict,
     }
 }
@@ -602,7 +635,7 @@ fn apply_llm_summary(
     messages_before_compaction: &[Message],
     result: compact::CompactResult,
 ) -> AppliedCompaction {
-    let file_ledger = result.file_ledger.clone();
+    let file_operations = result.file_operations.clone();
     let (before, after) = {
         let mut msgs = agent.conversation.messages.lock();
         let before = msgs.len();
@@ -622,7 +655,7 @@ fn apply_llm_summary(
         kept_start: result.kept_start,
         kept_message_count: result.kept_message_count,
         kept_token_estimate: result.kept_token_estimate,
-        file_ledger,
+        file_operations,
         original_messages: messages_before_compaction.to_vec(),
         reason: None,
     }
@@ -659,7 +692,8 @@ async fn append_persisted_compaction(
         kept_token_estimate: Some(outcome.kept_token_estimate),
         before_breakdown: Some(outcome.before_breakdown),
         after_breakdown: Some(outcome.after_breakdown),
-        file_ledger: pending.file_ledger.clone(),
+        read_files: pending.file_operations.read_files.clone(),
+        modified_files: pending.file_operations.modified_files.clone(),
         file_context: agent
             .runtime
             .tool_runtime

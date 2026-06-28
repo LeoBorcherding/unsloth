@@ -5,7 +5,10 @@ use std::{
 };
 
 use cersei_provider::{CompletionRequest, CompletionResponse, PromptCacheHints, StreamAccumulator};
-use cersei_types::{CerseiError, ContentBlock, Message, MessageContent, Result, StreamEvent};
+use cersei_types::{
+    CerseiError, ContentBlock, Message, MessageContent, MessageMetadata, StopReason, StreamEvent,
+    Usage,
+};
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -21,9 +24,9 @@ use crate::{
     turn_mode::{BuildSubmode, ModeSelection, TurnMode, tool_policy as turn_tool_policy},
 };
 
-use super::context_events::emit_agent_event;
 #[cfg(test)]
 use super::guidance::GuidanceQueue;
+use super::{cancel, context_events::emit_agent_event};
 
 const PROVIDER_MAX_RETRIES: u32 = 5;
 const PROVIDER_MAX_RETRY_AFTER: Duration = Duration::from_mins(1);
@@ -35,10 +38,24 @@ pub(super) struct CompletionRequestBundle {
     pub(super) message_count: usize,
 }
 
+pub(super) struct StreamRequestContext<'a> {
+    pub(super) event_tx: &'a mpsc::Sender<SessionEvent>,
+    pub(super) control_rx: &'a mut mpsc::Receiver<AgentControl>,
+    pub(super) run_cancel: &'a CancellationToken,
+    pub(super) graceful_cancel: &'a CancellationToken,
+    pub(super) model: &'a str,
+}
+
 #[derive(Debug)]
 pub(super) struct StreamCollectionError {
     pub(super) error: CerseiError,
     pub(super) replay_safe: bool,
+}
+
+#[derive(Debug)]
+pub(super) enum StreamOpenError {
+    Cancelled { graceful: bool },
+    Error(CerseiError),
 }
 
 #[cfg(test)]
@@ -188,17 +205,40 @@ pub(super) async fn open_stream_with_retry(
     event_tx: &mpsc::Sender<SessionEvent>,
     control_rx: &mut mpsc::Receiver<AgentControl>,
     run_cancel: &CancellationToken,
-) -> Result<(mpsc::Receiver<StreamEvent>, StreamAccumulator)> {
+    graceful_cancel: &CancellationToken,
+) -> std::result::Result<(mpsc::Receiver<StreamEvent>, StreamAccumulator), StreamOpenError> {
     let mut retry_count = 0u32;
 
     loop {
+        if cancel::hard_cancelled(agent, run_cancel) {
+            return Err(StreamOpenError::Cancelled { graceful: false });
+        }
+        if graceful_cancel.is_cancelled() {
+            return Err(StreamOpenError::Cancelled { graceful: true });
+        }
         let complete_result = tokio::select! {
             result = agent.provider.complete(request.clone()) => result,
-            () = agent.runtime.cancel_token.cancelled() => return Err(CerseiError::Cancelled),
-            () = run_cancel.cancelled() => return Err(CerseiError::Cancelled),
-            _control = control_rx.recv() => {
-                run_cancel.cancel();
-                return Err(CerseiError::Cancelled);
+            () = agent.runtime.cancel_token.cancelled() => {
+                return Err(StreamOpenError::Cancelled { graceful: false });
+            }
+            () = run_cancel.cancelled() => {
+                return Err(StreamOpenError::Cancelled { graceful: false });
+            }
+            () = graceful_cancel.cancelled() => {
+                return Err(StreamOpenError::Cancelled {
+                    graceful: !cancel::hard_cancelled(agent, run_cancel),
+                });
+            }
+            control = control_rx.recv() => {
+                if matches!(control, Some(AgentControl::Cancel)) {
+                    graceful_cancel.cancel();
+                } else {
+                    run_cancel.cancel();
+                }
+                return Err(StreamOpenError::Cancelled {
+                    graceful: matches!(control, Some(AgentControl::Cancel))
+                        && !cancel::hard_cancelled(agent, run_cancel),
+                });
             }
         };
 
@@ -211,13 +251,31 @@ pub(super) async fn open_stream_with_retry(
                     event_tx,
                     control_rx,
                     run_cancel,
+                    graceful_cancel,
                     retry_count,
                     &error,
                 )
                 .await?;
             }
-            Err(error) => return Err(error),
+            Err(error) => return Err(StreamOpenError::Error(error)),
         }
+    }
+}
+
+pub(super) fn cancelled_response(model: &str) -> CompletionResponse {
+    let usage = Usage::default();
+    CompletionResponse {
+        message: Message::assistant_with_metadata(
+            MessageContent::Text(String::new()),
+            MessageMetadata {
+                model: Some(model.to_string()),
+                usage: Some(usage.clone()),
+                stop_reason: Some(StopReason::Cancelled),
+                ..MessageMetadata::default()
+            },
+        ),
+        usage,
+        stop_reason: StopReason::Cancelled,
     }
 }
 
@@ -225,58 +283,33 @@ pub(super) async fn collect_stream_response(
     agent: &Agent,
     mut rx: mpsc::Receiver<StreamEvent>,
     mut accumulator: StreamAccumulator,
-    event_tx: &mpsc::Sender<SessionEvent>,
-    control_rx: &mut mpsc::Receiver<AgentControl>,
-    run_cancel: &CancellationToken,
+    context: StreamRequestContext<'_>,
 ) -> std::result::Result<CompletionResponse, StreamCollectionError> {
+    let StreamRequestContext {
+        event_tx,
+        control_rx,
+        run_cancel,
+        graceful_cancel,
+        model,
+    } = context;
     let mut saw_model_progress = false;
 
     loop {
+        if cancel::hard_cancelled(agent, run_cancel) {
+            return Err(StreamCollectionError {
+                error: CerseiError::Cancelled,
+                replay_safe: false,
+            });
+        }
         tokio::select! {
             event = rx.recv() => {
                 let Some(event) = event else {
                     break;
                 };
 
+                let progress_before_event = saw_model_progress;
                 saw_model_progress |= stream_event_has_model_progress(&event);
-                match &event {
-                    StreamEvent::TextDelta { text, .. } => {
-                        let event = SessionEvent::Stream(crate::events::StreamEvent::TextDelta(
-                            text.clone(),
-                        ));
-                        let _ = event_tx.send(event.clone()).await;
-                        agent.emit(&event);
-                    }
-                    StreamEvent::ThinkingDelta { thinking, .. } => {
-                        let event = SessionEvent::Stream(
-                            crate::events::StreamEvent::ThinkingDelta(thinking.clone()),
-                        );
-                        let _ = event_tx.send(event.clone()).await;
-                        agent.emit(&event);
-                    }
-                    StreamEvent::Error {
-                        message,
-                        retryable,
-                        retry_after,
-                    } => {
-                        return Err(StreamCollectionError {
-                            error: CerseiError::ProviderStream {
-                                message: message.clone(),
-                                retryable: *retryable,
-                                retry_after: *retry_after,
-                            },
-                            replay_safe: *retryable && !saw_model_progress,
-                        });
-                    }
-                    StreamEvent::MessageStart { .. }
-                    | StreamEvent::ContentBlockStart { .. }
-                    | StreamEvent::InputJsonDelta { .. }
-                    | StreamEvent::ThinkingSignatureDelta { .. }
-                    | StreamEvent::ContentBlockStop { .. }
-                    | StreamEvent::MessageDelta { .. }
-                    | StreamEvent::MessageStop
-                    | StreamEvent::Ping => {}
-                }
+                process_stream_event(agent, event_tx, &event, progress_before_event).await?;
                 accumulator.process_event(event);
             }
             () = agent.runtime.cancel_token.cancelled() => {
@@ -291,7 +324,36 @@ pub(super) async fn collect_stream_response(
                     replay_safe: false,
                 });
             }
-            _control = control_rx.recv() => {
+            () = graceful_cancel.cancelled() => {
+                if cancel::hard_cancelled(agent, run_cancel) {
+                    return Err(StreamCollectionError {
+                        error: CerseiError::Cancelled,
+                        replay_safe: false,
+                    });
+                }
+                return accumulator
+                    .into_cancelled_response(model)
+                    .map_err(|error| StreamCollectionError {
+                        error,
+                        replay_safe: false,
+                    });
+            }
+            control = control_rx.recv() => {
+                if matches!(control, Some(AgentControl::Cancel)) {
+                    graceful_cancel.cancel();
+                    if cancel::hard_cancelled(agent, run_cancel) {
+                        return Err(StreamCollectionError {
+                            error: CerseiError::Cancelled,
+                            replay_safe: false,
+                        });
+                    }
+                    return accumulator
+                        .into_cancelled_response(model)
+                        .map_err(|error| StreamCollectionError {
+                            error,
+                            replay_safe: false,
+                        });
+                }
                 run_cancel.cancel();
                 return Err(StreamCollectionError {
                     error: CerseiError::Cancelled,
@@ -307,6 +369,64 @@ pub(super) async fn collect_stream_response(
             error,
             replay_safe: false,
         })
+}
+
+async fn process_stream_event(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    event: &StreamEvent,
+    progress_before_event: bool,
+) -> std::result::Result<(), StreamCollectionError> {
+    match event {
+        StreamEvent::TextDelta { text, .. } => {
+            emit_session_stream_event(
+                agent,
+                event_tx,
+                crate::events::StreamEvent::TextDelta(text.clone()),
+            )
+            .await;
+            Ok(())
+        }
+        StreamEvent::ThinkingDelta { thinking, .. } => {
+            emit_session_stream_event(
+                agent,
+                event_tx,
+                crate::events::StreamEvent::ThinkingDelta(thinking.clone()),
+            )
+            .await;
+            Ok(())
+        }
+        StreamEvent::Error {
+            message,
+            retryable,
+            retry_after,
+        } => Err(StreamCollectionError {
+            error: CerseiError::ProviderStream {
+                message: message.clone(),
+                retryable: *retryable,
+                retry_after: *retry_after,
+            },
+            replay_safe: *retryable && !progress_before_event,
+        }),
+        StreamEvent::MessageStart { .. }
+        | StreamEvent::ContentBlockStart { .. }
+        | StreamEvent::InputJsonDelta { .. }
+        | StreamEvent::ThinkingSignatureDelta { .. }
+        | StreamEvent::ContentBlockStop { .. }
+        | StreamEvent::MessageDelta { .. }
+        | StreamEvent::MessageStop
+        | StreamEvent::Ping => Ok(()),
+    }
+}
+
+async fn emit_session_stream_event(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    stream_event: crate::events::StreamEvent,
+) {
+    let event = SessionEvent::Stream(stream_event);
+    let _ = event_tx.send(event.clone()).await;
+    agent.emit(&event);
 }
 
 fn stream_event_has_model_progress(event: &StreamEvent) -> bool {
@@ -615,9 +735,16 @@ pub(super) async fn wait_before_provider_retry(
     event_tx: &mpsc::Sender<SessionEvent>,
     control_rx: &mut mpsc::Receiver<AgentControl>,
     run_cancel: &CancellationToken,
+    graceful_cancel: &CancellationToken,
     retry_count: u32,
     error: &CerseiError,
-) -> Result<()> {
+) -> std::result::Result<(), StreamOpenError> {
+    if cancel::hard_cancelled(agent, run_cancel) {
+        return Err(StreamOpenError::Cancelled { graceful: false });
+    }
+    if graceful_cancel.is_cancelled() {
+        return Err(StreamOpenError::Cancelled { graceful: true });
+    }
     let delay = provider_retry_wait_duration(error, retry_count);
     tracing::warn!(
         error = %error,
@@ -643,11 +770,27 @@ pub(super) async fn wait_before_provider_retry(
     )));
     tokio::select! {
         () = tokio::time::sleep(delay) => Ok(()),
-        () = agent.runtime.cancel_token.cancelled() => Err(CerseiError::Cancelled),
-        () = run_cancel.cancelled() => Err(CerseiError::Cancelled),
-        _control = control_rx.recv() => {
-            run_cancel.cancel();
-            Err(CerseiError::Cancelled)
+        () = agent.runtime.cancel_token.cancelled() => {
+            Err(StreamOpenError::Cancelled { graceful: false })
+        }
+        () = run_cancel.cancelled() => {
+            Err(StreamOpenError::Cancelled { graceful: false })
+        }
+        () = graceful_cancel.cancelled() => {
+            Err(StreamOpenError::Cancelled {
+                graceful: !cancel::hard_cancelled(agent, run_cancel),
+            })
+        }
+        control = control_rx.recv() => {
+            if matches!(control, Some(AgentControl::Cancel)) {
+                graceful_cancel.cancel();
+            } else {
+                run_cancel.cancel();
+            }
+            Err(StreamOpenError::Cancelled {
+                graceful: matches!(control, Some(AgentControl::Cancel))
+                    && !cancel::hard_cancelled(agent, run_cancel),
+            })
         }
     }
 }

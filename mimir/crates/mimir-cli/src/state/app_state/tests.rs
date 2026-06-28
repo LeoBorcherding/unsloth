@@ -192,12 +192,9 @@ fn cancel_stream_clears_active_user_request_and_draft() {
     assert!(state.transcript.active_user_request().is_none());
     assert_eq!(state.input_surface(), InputSurface::Prompt);
     assert!(state.prompt.is_empty());
-    assert!(!state.view.is_streaming);
-    assert_eq!(state.view.status, "Operation aborted");
-    assert_eq!(
-        state.transcript.turns.last().map(|turn| turn.role),
-        Some(TurnRole::System)
-    );
+    assert!(state.view.is_streaming);
+    assert_eq!(state.view.status, "Cancelling");
+    assert!(state.transcript.turns.is_empty());
 }
 
 #[test]

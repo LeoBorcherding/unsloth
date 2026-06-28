@@ -204,14 +204,24 @@ impl App {
         match event {
             RunEvent::Status(status) => self.state.set_status(status),
             RunEvent::Error(message) => self.state.fail_stream(message),
-            RunEvent::Complete(_) => match stream_kind.unwrap_or(ActiveStreamKind::AgentTurn) {
-                ActiveStreamKind::AgentTurn => {
-                    self.finish_agent_turn();
+            RunEvent::Complete(output) => {
+                match stream_kind.unwrap_or(ActiveStreamKind::AgentTurn) {
+                    ActiveStreamKind::AgentTurn => {
+                        let cancelled = output.stop_reason == cersei_types::StopReason::Cancelled;
+                        self.finish_agent_turn();
+                        if cancelled {
+                            self.state.set_status("Operation aborted");
+                        }
+                    }
+                    ActiveStreamKind::ContextCompaction | ActiveStreamKind::TreeNavigation => {
+                        if output.stop_reason == cersei_types::StopReason::Cancelled {
+                            self.state.view.finish_stream("Operation aborted");
+                        } else {
+                            self.state.view.finish_stream("Ready");
+                        }
+                    }
                 }
-                ActiveStreamKind::ContextCompaction | ActiveStreamKind::TreeNavigation => {
-                    self.state.view.finish_stream("Ready");
-                }
-            },
+            }
         }
     }
 

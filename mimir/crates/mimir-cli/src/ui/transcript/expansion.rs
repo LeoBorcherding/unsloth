@@ -7,7 +7,6 @@ use crate::{app::App, state::TurnRole, ui::theme};
 
 use super::{
     cache::TranscriptRenderCache,
-    compaction::{compaction_lines, latest_compaction_result},
     tool::ToolOutputMode,
     turn::{separator_before_live_turn, turn_lines_with_mode},
 };
@@ -35,10 +34,6 @@ pub(super) fn latest_assistant_transcript_lines(app: &App, width: u16) -> Vec<Li
             theme::muted_style(),
         )));
     }
-    if let Some(compaction) = latest_compaction_result(app) {
-        lines.push(Line::default());
-        lines.extend(compaction_lines(compaction, width, ToolOutputMode::Full));
-    }
     lines
 }
 
@@ -59,10 +54,6 @@ pub(super) fn latest_assistant_progressing_lines(
             .iter()
             .cloned(),
     );
-    if let Some(compaction) = latest_compaction_result(app) {
-        lines.push(Line::default());
-        lines.extend(compaction_lines(compaction, width, ToolOutputMode::Full));
-    }
     lines
 }
 

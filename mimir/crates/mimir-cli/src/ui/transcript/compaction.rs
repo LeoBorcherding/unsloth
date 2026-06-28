@@ -5,28 +5,9 @@ use cersei_agent::{
     events::ContextCompactionOutcome,
 };
 
-use crate::{app::App, state::TurnPart, ui::theme};
+use crate::ui::theme;
 
 use super::tool::ToolOutputMode;
-
-pub(super) fn latest_compaction_result(app: &App) -> Option<&ContextCompactionOutcome> {
-    app.state
-        .transcript
-        .turns
-        .iter()
-        .rev()
-        .flat_map(|turn| turn.parts.iter().rev())
-        .find_map(|part| match part {
-            TurnPart::Compaction(result) => Some(result),
-            TurnPart::Text(_)
-            | TurnPart::Thinking(_)
-            | TurnPart::Tool(_)
-            | TurnPart::PlanReady(_)
-            | TurnPart::WorkDuration(_)
-            | TurnPart::Bash(_)
-            | TurnPart::BranchSummary(_) => None,
-        })
-}
 
 pub(super) fn compaction_lines(
     outcome: &ContextCompactionOutcome,

@@ -4,6 +4,12 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{Agent, events::AgentControl};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CancellationKind {
+    Graceful,
+    Hard,
+}
+
 pub(super) fn install_active_run_cancel(agent: &Agent) -> Result<CancellationToken> {
     let run_cancel = CancellationToken::new();
     let mut active_run_cancel = agent.runtime.active_run_cancel.lock();
@@ -17,6 +23,7 @@ pub(super) fn install_active_run_cancel(agent: &Agent) -> Result<CancellationTok
 pub(super) fn combined_cancellation(
     global_cancel: CancellationToken,
     run_cancel: CancellationToken,
+    graceful_cancel: CancellationToken,
 ) -> CancellationToken {
     let combined = CancellationToken::new();
     let child = combined.clone();
@@ -24,9 +31,14 @@ pub(super) fn combined_cancellation(
         tokio::select! {
             () = global_cancel.cancelled() => child.cancel(),
             () = run_cancel.cancelled() => child.cancel(),
+            () = graceful_cancel.cancelled() => child.cancel(),
         }
     });
     combined
+}
+
+pub(super) fn hard_cancelled(agent: &Agent, run_cancel: &CancellationToken) -> bool {
+    agent.runtime.cancel_token.is_cancelled() || run_cancel.is_cancelled()
 }
 
 pub(super) struct ActiveRunGuard<'a> {
@@ -41,21 +53,49 @@ impl<'a> ActiveRunGuard<'a> {
 
 impl Drop for ActiveRunGuard<'_> {
     fn drop(&mut self) {
-        self.agent.runtime.active_run_cancel.lock().take();
+        if let Some(run_cancel) = self.agent.runtime.active_run_cancel.lock().take() {
+            run_cancel.cancel();
+        }
     }
 }
 
 pub(super) fn handle_control_messages(
     control_rx: &mut mpsc::Receiver<AgentControl>,
     run_cancel: &CancellationToken,
+    graceful_cancel: &CancellationToken,
 ) -> Result<()> {
-    if let Ok(AgentControl::Cancel) = control_rx.try_recv() {
-        run_cancel.cancel();
-        return Err(CerseiError::Cancelled);
-    }
-
-    if run_cancel.is_cancelled() {
+    if poll_cancellation(control_rx, run_cancel, graceful_cancel).is_some() {
         return Err(CerseiError::Cancelled);
     }
     Ok(())
+}
+
+pub(super) fn poll_cancellation(
+    control_rx: &mut mpsc::Receiver<AgentControl>,
+    run_cancel: &CancellationToken,
+    graceful_cancel: &CancellationToken,
+) -> Option<CancellationKind> {
+    if run_cancel.is_cancelled() {
+        return Some(CancellationKind::Hard);
+    }
+
+    match control_rx.try_recv() {
+        Ok(AgentControl::Cancel) => {
+            graceful_cancel.cancel();
+            return Some(CancellationKind::Graceful);
+        }
+        Err(mpsc::error::TryRecvError::Empty) => {}
+        Err(mpsc::error::TryRecvError::Disconnected) => {
+            run_cancel.cancel();
+            return Some(CancellationKind::Hard);
+        }
+    }
+
+    if run_cancel.is_cancelled() {
+        Some(CancellationKind::Hard)
+    } else {
+        graceful_cancel
+            .is_cancelled()
+            .then_some(CancellationKind::Graceful)
+    }
 }

@@ -423,8 +423,13 @@ impl App {
             }
             AppEvent::Cancel => {
                 self.disarm_quit();
-                self.session.cancel();
-                self.state.cancel_stream();
+                if self.session.is_streaming() && self.state.view.is_cancelling_stream() {
+                    self.session.hard_cancel();
+                    self.state.abort_stream();
+                } else {
+                    self.session.cancel();
+                    self.state.cancel_stream();
+                }
                 self.flush_pending_agent_rebuild_if_idle()?;
             }
             AppEvent::Quit => self.state.quit(),
