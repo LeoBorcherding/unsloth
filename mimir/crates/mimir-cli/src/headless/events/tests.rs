@@ -73,7 +73,6 @@ fn run_summary_exposes_behavior_metrics_from_events() {
             output_token_estimate: 300,
             context_window: 200_000,
             tool_result_chars: 30_000,
-            tool_result_budget: 50_000,
             compression_level: "off".to_string(),
             tool_results_by_tool: Vec::new(),
         })),
@@ -105,14 +104,6 @@ fn run_summary_exposes_behavior_metrics_from_events() {
             presentation: ToolPresentation::new(ToolDisplayKind::Shell),
             duration: Duration::from_millis(2),
         }),
-        SessionEvent::Tool(ToolEvent::ResultCompacted(ToolResultCompaction::new(
-            ToolResultCompactionStage::ContextFrame,
-            "search_contents_by_grep",
-            100,
-            30,
-            "structured-budget-profile",
-            "retrieval:search",
-        ))),
         SessionEvent::Plan(PlanEvent::ModeNudged(PlanModeNudgeEvent {
             kind: PlanModeNudgeKind::SubmitPlan,
             count: 1,
@@ -156,8 +147,8 @@ fn run_summary_exposes_behavior_metrics_from_events() {
     assert_eq!(summary["max_token_estimate"], 1_500);
     assert_eq!(summary["observed_tool_result_bytes"], 111);
     assert_eq!(summary["original_tool_result_bytes"], 1_011);
-    assert_eq!(summary["compacted_tool_result_bytes"], 41);
-    assert_eq!(summary["compaction_count"], 2);
+    assert_eq!(summary["compacted_tool_result_bytes"], 111);
+    assert_eq!(summary["compaction_count"], 1);
     assert_eq!(summary["plan_nudge_count"], 1);
     assert_eq!(summary["tool_error_count"], 1);
     assert_eq!(summary["evidence_anchor_count"], 3);
@@ -241,7 +232,6 @@ fn event_records_include_context_breakdown_fields() {
             output_token_estimate: 300,
             context_window: 200_000,
             tool_result_chars: 30_000,
-            tool_result_budget: 50_000,
             compression_level: "off".to_string(),
             tool_results_by_tool: Vec::new(),
         })),

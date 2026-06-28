@@ -84,7 +84,6 @@ pub struct ToolContextVisibility {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolContextVisibilityState {
     Full,
-    Preview,
     Hidden,
 }
 
@@ -774,7 +773,6 @@ fn context_visibility_from_details(details: &Value) -> Option<ToolContextVisibil
     let visibility = details.get("context_visibility")?;
     let state = match visibility.get("state")?.as_str()? {
         "full" => ToolContextVisibilityState::Full,
-        "preview" => ToolContextVisibilityState::Preview,
         "hidden" => ToolContextVisibilityState::Hidden,
         _ => return None,
     };

@@ -7,9 +7,9 @@ use crate::{
 use cersei_memory::{
     SessionFileContextRecord, SessionFileContextSource, SessionLeafTarget, SessionTranscript,
 };
-use cersei_tools::{FileContextRecord, FileContextSource};
-use cersei_types::Result;
-use std::path::PathBuf;
+use cersei_tools::{FileContextRecord, FileContextSource, ToolOutputProfile};
+use cersei_types::{Message, Result};
+use std::path::{Path, PathBuf};
 
 pub(super) async fn load_session_history(
     agent: &Agent,
@@ -53,9 +53,34 @@ async fn load_persisted_session_history(agent: &Agent) -> Result<Option<(String,
     agent.restore_status_state(&history);
     *agent.conversation.cumulative_usage.lock() =
         crate::conversation::persisted_usage_from_messages(&history);
+    restore_read_file_hashes(agent, session_id, &history);
     agent.conversation.messages.lock().extend(history);
     restore_persisted_mode_selection(agent).await?;
     Ok(Some((session_id.clone(), count)))
+}
+
+fn restore_read_file_hashes(agent: &Agent, session_id: &str, messages: &[Message]) {
+    for result in messages.iter().filter_map(Message::as_tool_result) {
+        if result.tool_name != cersei_tools::tool_names::READ_FILE || result.is_error {
+            continue;
+        }
+        let Some(ToolOutputProfile::FileRead(profile)) =
+            ToolOutputProfile::from_details(&result.details)
+        else {
+            continue;
+        };
+        for file in profile.files {
+            if file.requested_start_line.is_some() || file.requested_end_line.is_some() {
+                continue;
+            }
+            agent.runtime.tool_runtime.record_read_file_hash(
+                session_id,
+                Path::new(&file.path),
+                file.include_anchors,
+                file.file_hash,
+            );
+        }
+    }
 }
 
 pub(super) async fn persist_session_history(

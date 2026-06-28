@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use cersei_tools::{FileChangeProfile, ToolOutputProfile, VisibleFullFileRead};
+use cersei_tools::{FileChangeProfile, RetrievalProfile, ToolOutputProfile};
 use cersei_types::Message;
 
 use super::visibility::{
@@ -20,23 +20,15 @@ pub(in crate::runner) struct VisibleAnchoredRead {
 }
 
 pub(super) struct ContextLedger {
-    pub(super) protected_indices: HashSet<usize>,
     pub(super) visible_anchored_reads: Vec<VisibleAnchoredRead>,
-    pub(super) visible_full_file_reads: Vec<VisibleFullFileRead>,
 }
 
 impl ContextLedger {
-    pub(super) fn from_messages(
-        messages: &[Message],
-        protected_round_indices: &HashSet<usize>,
-    ) -> Self {
-        let mut protected_indices = protected_round_indices.clone();
+    pub(super) fn from_messages(messages: &[Message]) -> Self {
         let mut visible_anchored_reads = Vec::new();
-        let mut visible_full_file_reads = Vec::new();
         let mut seen_paths = HashSet::new();
-        let mut seen_full_reads = HashSet::new();
 
-        for (index, message) in messages.iter().enumerate().rev() {
+        for message in messages.iter().rev() {
             let Message::ToolResult(result) = message else {
                 continue;
             };
@@ -49,25 +41,16 @@ impl ContextLedger {
                     if !seen_paths.insert(read.path.clone()) {
                         continue;
                     }
-                    protected_indices.insert(index);
                     visible_anchored_reads.push(read);
                     if visible_anchored_reads.len() >= PROTECTED_ANCHORED_PATHS {
                         break;
                     }
                 }
             }
-
-            for read in visible_full_file_reads_from_result(result) {
-                if seen_full_reads.insert((read.path.clone(), read.include_anchors)) {
-                    visible_full_file_reads.push(read);
-                }
-            }
         }
 
         Self {
-            protected_indices,
             visible_anchored_reads,
-            visible_full_file_reads,
         }
     }
 }
@@ -84,6 +67,11 @@ fn visible_anchor_reads_from_result(
         Some(ToolOutputProfile::FileChange(profile)) => {
             visible_anchor_reads_from_file_change(result, &profile)
         }
+        Some(ToolOutputProfile::Retrieval(profile))
+            if result.tool_name == cersei_tools::tool_names::GREP =>
+        {
+            visible_anchor_reads_from_retrieval(result, &profile)
+        }
         Some(
             ToolOutputProfile::Generic
             | ToolOutputProfile::Retrieval(_)
@@ -96,21 +84,35 @@ fn visible_anchor_reads_from_result(
 fn visible_anchor_reads_from_file_read(
     result: &cersei_types::ToolResultMessage,
 ) -> Vec<VisibleAnchoredRead> {
-    let Some(visibility) = context_visibility_from_details(&result.details) else {
+    let Some(ToolOutputProfile::FileRead(profile)) =
+        ToolOutputProfile::from_details(&result.details)
+    else {
         return Vec::new();
     };
-    if !visibility.anchors_available {
-        return Vec::new();
-    }
+    let spans = context_visibility_from_details(&result.details)
+        .map(|visibility| visibility.source_spans)
+        .filter(|spans| !spans.is_empty())
+        .unwrap_or_else(|| {
+            profile
+                .files
+                .iter()
+                .map(|file| super::visibility::VisibleSourceSpan {
+                    path: file.path.clone(),
+                    start_line: file.start_line,
+                    end_line: file.end_line,
+                    anchors_available: file.include_anchors,
+                    content_fingerprint: file.content_fingerprint.clone(),
+                })
+                .collect()
+        });
     let anchor_words_by_path =
         visible_anchor_words_by_path(&tool_result_content_text(&result.content));
-    visibility
-        .source_spans
+    spans
         .iter()
         .filter(|span| span.anchors_available)
         .filter_map(|span| {
             let anchor_words = anchor_words_by_path.get(&span.path).cloned().or_else(|| {
-                (visibility.source_spans.len() == 1)
+                (spans.len() == 1)
                     .then(|| unsectioned_anchor_words(&tool_result_content_text(&result.content)))
             })?;
             if anchor_words.is_empty() {
@@ -119,54 +121,12 @@ fn visible_anchor_reads_from_file_read(
             Some(VisibleAnchoredRead {
                 path: span.path.clone(),
                 tool_call_id: result.tool_call_id.clone(),
-                content_fingerprint: visibility
-                    .content_fingerprint
-                    .clone()
-                    .unwrap_or_else(|| span.content_fingerprint.clone()),
-                visible_fingerprint: visibility
-                    .visible_fingerprint
-                    .clone()
-                    .unwrap_or_else(|| span.content_fingerprint.clone()),
+                content_fingerprint: profile.content_fingerprint.clone(),
+                visible_fingerprint: sha256_hex(
+                    tool_result_content_text(&result.content).as_bytes(),
+                ),
                 anchor_words,
             })
-        })
-        .collect()
-}
-
-fn visible_full_file_reads_from_result(
-    result: &cersei_types::ToolResultMessage,
-) -> Vec<VisibleFullFileRead> {
-    if result.tool_name != cersei_tools::tool_names::READ_FILE {
-        return Vec::new();
-    }
-    let Some(ToolOutputProfile::FileRead(profile)) =
-        ToolOutputProfile::from_details(&result.details)
-    else {
-        return Vec::new();
-    };
-    let Some(visibility) = context_visibility_from_details(&result.details) else {
-        return Vec::new();
-    };
-    if visibility.state != super::visibility::ContextVisibilityState::Full {
-        return Vec::new();
-    }
-
-    let visible_paths = visibility
-        .source_spans
-        .iter()
-        .map(|span| span.path.as_str())
-        .collect::<HashSet<_>>();
-    profile
-        .files
-        .iter()
-        .filter(|file| {
-            file.requested_start_line.is_none()
-                && file.requested_end_line.is_none()
-                && visible_paths.contains(file.path.as_str())
-        })
-        .map(|file| VisibleFullFileRead {
-            path: file.path.clone(),
-            include_anchors: file.include_anchors,
         })
         .collect()
 }
@@ -186,6 +146,37 @@ fn visible_anchor_reads_from_file_change(
             content_fingerprint: visible_fingerprint.clone(),
             visible_fingerprint: visible_fingerprint.clone(),
             anchor_words,
+        })
+        .collect()
+}
+
+fn visible_anchor_reads_from_retrieval(
+    result: &cersei_types::ToolResultMessage,
+    profile: &RetrievalProfile,
+) -> Vec<VisibleAnchoredRead> {
+    let content = tool_result_content_text(&result.content);
+    let visible_fingerprint = sha256_hex(content.as_bytes());
+    let anchor_words_by_path = visible_anchor_words_by_path(&content);
+    let mut seen_paths = HashSet::new();
+    profile
+        .anchors
+        .iter()
+        .filter_map(|anchor| anchor.read_path.as_deref())
+        .filter_map(|path| {
+            if !seen_paths.insert(path.to_string()) {
+                return None;
+            }
+            let anchor_words = anchor_words_by_path.get(path)?.clone();
+            if anchor_words.is_empty() {
+                return None;
+            }
+            Some(VisibleAnchoredRead {
+                path: path.to_string(),
+                tool_call_id: result.tool_call_id.clone(),
+                content_fingerprint: visible_fingerprint.clone(),
+                visible_fingerprint: visible_fingerprint.clone(),
+                anchor_words,
+            })
         })
         .collect()
 }

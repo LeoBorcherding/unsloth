@@ -144,7 +144,6 @@ pub(in crate::headless) fn event_record(event: &SessionEvent, state: &RunState) 
             "output_token_estimate": snapshot.output_token_estimate,
             "context_window": snapshot.context_window,
             "tool_result_chars": snapshot.tool_result_chars,
-            "tool_result_budget": snapshot.tool_result_budget,
             "compression_level": snapshot.compression_level,
         }),
         SessionEvent::Context(ContextEvent::CompactionStarted(start)) => json!({

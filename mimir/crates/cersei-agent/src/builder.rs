@@ -38,8 +38,7 @@ struct BuilderRuntimeSettings {
     tool_runtime: cersei_tools::ToolRuntimeState,
     cancel_token: Option<tokio_util::sync::CancellationToken>,
     auto_compact: bool,
-    compact_threshold: f64,
-    tool_result_budget: usize,
+    auto_compact_threshold: f64,
     build_brainstorm_enabled: bool,
     available_skills: Vec<SkillSummary>,
     cache_environment: Vec<(String, String)>,
@@ -85,8 +84,7 @@ impl Default for AgentBuilder {
                 tool_runtime: cersei_tools::ToolRuntimeState::new(),
                 cancel_token: None,
                 auto_compact: true,
-                compact_threshold: 0.9,
-                tool_result_budget: 50_000,
+                auto_compact_threshold: 0.75,
                 build_brainstorm_enabled: false,
                 available_skills: Vec::new(),
                 cache_environment: Vec::new(),
@@ -296,14 +294,8 @@ impl AgentBuilder {
     }
 
     #[must_use]
-    pub fn compact_threshold(mut self, threshold: f64) -> Self {
-        self.runtime.compact_threshold = threshold;
-        self
-    }
-
-    #[must_use]
-    pub fn tool_result_budget(mut self, chars: usize) -> Self {
-        self.runtime.tool_result_budget = chars;
+    pub fn auto_compact_threshold(mut self, threshold: f64) -> Self {
+        self.runtime.auto_compact_threshold = threshold;
         self
     }
 
@@ -432,8 +424,7 @@ impl AgentBuilder {
                 task_store: self.runtime.task_store,
                 tool_runtime: self.runtime.tool_runtime,
                 auto_compact: self.runtime.auto_compact,
-                compact_threshold: self.runtime.compact_threshold,
-                tool_result_budget: self.runtime.tool_result_budget,
+                auto_compact_threshold: self.runtime.auto_compact_threshold,
                 cancel_token: self.runtime.cancel_token.unwrap_or_default(),
                 active_run_cancel: Arc::new(parking_lot::Mutex::new(None)),
                 mode_selection: parking_lot::Mutex::new(None),

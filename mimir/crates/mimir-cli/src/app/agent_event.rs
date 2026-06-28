@@ -388,7 +388,6 @@ mod tests {
                 output_token_estimate: 2_500,
                 context_window: 200_000,
                 tool_result_chars: 49_800,
-                tool_result_budget: 50_000,
                 compression_level: "off".to_string(),
                 tool_results_by_tool: Vec::new(),
             },
@@ -400,7 +399,6 @@ mod tests {
         assert_eq!(app.state.stats.context_message_count, 11);
         assert_eq!(app.state.stats.context_window, 200_000);
         assert_eq!(app.state.stats.tool_result_chars, 49_800);
-        assert_eq!(app.state.stats.tool_result_budget, 50_000);
         assert_eq!(app.state.stats.compression_level, "off");
     }
 
@@ -485,7 +483,6 @@ mod tests {
                 output_token_estimate: 3_000,
                 context_window: 200_000,
                 tool_result_chars: 0,
-                tool_result_budget: 50_000,
                 compression_level: "off".to_string(),
                 tool_results_by_tool: Vec::new(),
             },
@@ -548,11 +545,11 @@ mod tests {
 
         app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::ResultCompacted(
             ToolResultCompaction::new(
-                cersei_agent::events::ToolResultCompactionStage::ContextFrame,
+                cersei_agent::events::ToolResultCompactionStage::OutputCap,
                 "Read",
                 12_000,
                 1_200,
-                "structured-budget-profile",
+                "structured-cap-profile",
                 "file_read",
             )
             .with_tool_call_id("tool-1"),
@@ -562,7 +559,7 @@ mod tests {
         assert_eq!(tool.model_compactions.len(), 1);
         assert_eq!(
             tool.model_compactions[0].stage,
-            cersei_agent::events::ToolResultCompactionStage::ContextFrame
+            cersei_agent::events::ToolResultCompactionStage::OutputCap
         );
     }
 
@@ -601,6 +598,7 @@ mod tests {
             files: vec![cersei_tools::FileReadEntry {
                 path: "src/main.rs".to_string(),
                 include_anchors: false,
+                file_hash: "file-hash".to_string(),
                 start_line: Some(1),
                 end_line: Some(2),
                 total_lines: 10,

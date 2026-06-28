@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use cersei_types::{ContentBlock, Message};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,15 +33,6 @@ impl ContextToolRound {
         }
         rounds
     }
-}
-
-pub(super) fn protected_tool_round_result_indices(rounds: &[ContextToolRound]) -> HashSet<usize> {
-    rounds
-        .iter()
-        .rev()
-        .take(2)
-        .flat_map(|round| round.result_indices.iter().copied())
-        .collect()
 }
 
 fn assistant_tool_call_ids(message: &Message) -> Vec<String> {

@@ -2,8 +2,6 @@ use std::collections::HashMap;
 
 use cersei_types::Message;
 
-use crate::events::{ToolResultCompaction, ToolResultCompactionStage};
-
 use super::tool_round::assistant_tool_calls;
 
 pub(super) struct RepairOutcome {
@@ -61,15 +59,4 @@ pub(super) fn ensure_tool_results_follow_tool_use(messages: &mut Vec<Message>) -
 
     *messages = repaired_messages;
     RepairOutcome { repaired }
-}
-
-pub(super) fn repair_compaction() -> ToolResultCompaction {
-    ToolResultCompaction::new(
-        ToolResultCompactionStage::ContextFrame,
-        "context",
-        0,
-        0,
-        "tool-round-repaired",
-        "repair",
-    )
 }

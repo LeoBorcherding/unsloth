@@ -316,7 +316,6 @@ impl ToolResultCompaction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolResultCompactionStage {
     OutputCap,
-    ContextFrame,
 }
 
 impl ToolResultCompactionStage {
@@ -324,7 +323,6 @@ impl ToolResultCompactionStage {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::OutputCap => "output_cap",
-            Self::ContextFrame => "context_frame",
         }
     }
 }
@@ -372,7 +370,6 @@ pub struct ContextSnapshot {
     pub output_token_estimate: u64,
     pub context_window: u64,
     pub tool_result_chars: usize,
-    pub tool_result_budget: usize,
     pub compression_level: String,
     pub tool_results_by_tool: Vec<ToolResultStats>,
 }

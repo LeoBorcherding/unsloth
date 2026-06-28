@@ -61,7 +61,7 @@ use cersei_types::{PlanProposal, TOOL_RESULT_MODEL_GUIDANCE_KEY, ToolDefinition}
 use permissions::PermissionTarget;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -500,6 +500,7 @@ pub struct FileReadProfile {
 pub struct FileReadEntry {
     pub path: String,
     pub include_anchors: bool,
+    pub file_hash: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub start_line: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -511,12 +512,6 @@ pub struct FileReadEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub requested_end_line: Option<u64>,
     pub content_fingerprint: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct VisibleFullFileRead {
-    pub path: String,
-    pub include_anchors: bool,
 }
 
 impl FileReadProfile {
@@ -961,7 +956,6 @@ pub struct ToolRuntimeState {
     line_anchor_state: line_anchors::LineAnchorStore,
     file_context: file_context::FileContextStore,
     read_file_hashes: Arc<dashmap::DashMap<String, String>>,
-    visible_read_file_keys: Arc<dashmap::DashMap<String, HashSet<String>>>,
 }
 
 /// Background process started by an agent shell tool.
@@ -1154,43 +1148,24 @@ impl ToolRuntimeState {
         );
     }
 
-    /// Returns the previous `read_file` hash only when its content is visible.
+    /// Returns the previous `read_file` hash for this session/path/mode.
     #[must_use]
-    pub fn visible_read_file_hash(
+    pub fn read_file_hash(
         &self,
         session_id: &str,
         path: &Path,
         include_anchors: bool,
     ) -> Option<String> {
         let key = Self::read_file_cache_key(session_id, path, include_anchors);
-        if !self
-            .visible_read_file_keys
-            .get(session_id)
-            .is_some_and(|visible| visible.contains(&key))
-        {
-            return None;
-        }
         self.read_file_hashes.get(&key).map(|hash| hash.clone())
     }
 
-    /// Replaces the model-visible full-file read set for a session.
-    pub fn set_visible_full_file_reads(
-        &self,
-        session_id: &str,
-        reads: impl IntoIterator<Item = VisibleFullFileRead>,
-    ) {
-        let keys = reads
-            .into_iter()
-            .map(|read| {
-                Self::read_file_cache_key(session_id, Path::new(&read.path), read.include_anchors)
-            })
-            .collect::<HashSet<_>>();
-        if keys.is_empty() {
-            self.visible_read_file_keys.remove(session_id);
-        } else {
-            self.visible_read_file_keys
-                .insert(session_id.to_string(), keys);
-        }
+    /// Clears model-visible file state that is invalidated by context compaction.
+    pub fn clear_session_file_state(&self, session_id: &str) {
+        let prefix = format!("{session_id}\0");
+        self.read_file_hashes
+            .retain(|key, _hash| !key.starts_with(&prefix));
+        self.line_anchor_state.clear_session(session_id);
     }
 
     /// Returns the session/path/mode cache key for `read_file` hash state.

@@ -108,11 +108,11 @@ fn tool_compaction_updates_progressing_then_ready_tool_by_id() {
         ToolPresentation::default(),
     ));
     let compaction = ToolResultCompaction::new(
-        ToolResultCompactionStage::ContextFrame,
+        ToolResultCompactionStage::OutputCap,
         "Read",
         100,
         20,
-        "truncate",
+        "generic-char-cap",
         "source",
     )
     .with_tool_call_id("tool-1");

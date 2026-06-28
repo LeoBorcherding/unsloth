@@ -1,7 +1,4 @@
-use cersei_agent::events::{
-    ContextEvent, PlanEvent, RunEvent, SessionEvent, ToolEvent, ToolResultCompactionStage,
-    TurnEvent,
-};
+use cersei_agent::events::{ContextEvent, PlanEvent, RunEvent, SessionEvent, ToolEvent, TurnEvent};
 
 use super::util::evidence_anchor_count;
 
@@ -53,16 +50,8 @@ impl RunStats {
                 let saved = compaction
                     .original_bytes
                     .saturating_sub(compaction.compacted_bytes);
-                match compaction.stage {
-                    ToolResultCompactionStage::OutputCap => {
-                        self.original_tool_result_bytes =
-                            self.original_tool_result_bytes.saturating_add(saved);
-                    }
-                    ToolResultCompactionStage::ContextFrame => {
-                        self.compacted_tool_result_bytes =
-                            self.compacted_tool_result_bytes.saturating_sub(saved);
-                    }
-                }
+                self.original_tool_result_bytes =
+                    self.original_tool_result_bytes.saturating_add(saved);
             }
             SessionEvent::Plan(PlanEvent::ModeNudged(_)) => {
                 self.plan_nudge_count = self.plan_nudge_count.saturating_add(1);

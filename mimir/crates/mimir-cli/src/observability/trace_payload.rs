@@ -293,7 +293,6 @@ fn context_snapshot(snapshot: &ContextSnapshot) -> Value {
         "output_token_estimate": snapshot.output_token_estimate,
         "context_window": snapshot.context_window,
         "tool_result_chars": snapshot.tool_result_chars,
-        "tool_result_budget": snapshot.tool_result_budget,
         "compression_level": snapshot.compression_level,
         "tool_results_by_tool": snapshot
             .tool_results_by_tool

@@ -21,7 +21,7 @@ use super::{
         emit_model_response_start, emit_status, emit_turn_complete, emit_turn_start,
         record_model_response,
     },
-    context_frame::{self, ContextFrameEvents},
+    context_frame,
     guidance::GuidanceQueue,
     history,
     output::build_output,
@@ -407,10 +407,6 @@ async fn prepare_next_turn(
 }
 
 #[expect(
-    clippy::too_many_lines,
-    reason = "central turn orchestration keeps request rebuild, compaction, context events, and retry flow in one place"
-)]
-#[expect(
     clippy::too_many_arguments,
     reason = "central turn orchestration needs distinct agent, cancellation, guidance, tool-state, and mode dependencies"
 )]
@@ -428,36 +424,20 @@ async fn stream_model_turn(
     let nudge_names = nudge_trace_names(&nudges);
     let (mut request_bundle, mut analysis, mut context_outcome) =
         context_frame::build_analyzed_request(agent, &nudges, selection);
-    let _ = context_frame::emit_context_frame_compactions(
-        agent,
-        event_tx,
-        &context_outcome,
-        ContextFrameEvents::Emit,
-    )
-    .await;
     if let Some(pending_compaction) = compaction::preflight_compact_if_needed(
         agent,
         event_tx,
         turn,
-        request_bundle.request.max_tokens,
         compaction::ContextCompactionRequest::new(
             &request_bundle.model,
             &analysis,
             request_bundle.message_count,
-            &request_bundle.request.messages,
         ),
     )
     .await?
     {
         (request_bundle, analysis, context_outcome) =
             context_frame::build_analyzed_request(agent, &nudges, selection);
-        let _ = context_frame::emit_context_frame_compactions(
-            agent,
-            event_tx,
-            &context_outcome,
-            ContextFrameEvents::Emit,
-        )
-        .await;
         if !compaction::complete_preflight_compaction(
             agent,
             event_tx,
@@ -468,17 +448,9 @@ async fn stream_model_turn(
         {
             (request_bundle, analysis, context_outcome) =
                 context_frame::build_analyzed_request(agent, &nudges, selection);
-            let _ = context_frame::emit_context_frame_compactions(
-                agent,
-                event_tx,
-                &context_outcome,
-                ContextFrameEvents::Emit,
-            )
-            .await;
         }
     }
     tool_state.set_visible_anchored_reads(&context_outcome.visible_anchored_reads);
-    tool_state.set_visible_full_file_reads(&context_outcome.visible_full_file_reads);
     let context_window = agent.provider.context_window(&request_bundle.model);
     if context_window > 0 && analysis.total_tokens > context_window {
         return Err(CerseiError::ContextOverflow {

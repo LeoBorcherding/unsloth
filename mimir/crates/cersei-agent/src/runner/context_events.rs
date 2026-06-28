@@ -70,7 +70,6 @@ pub(super) async fn emit_context_snapshot(
         output_token_estimate: analysis.active_output_tokens,
         context_window: agent.provider.context_window(model),
         tool_result_chars,
-        tool_result_budget: agent.runtime.tool_result_budget,
         compression_level: "off".to_string(),
         tool_results_by_tool,
     }));

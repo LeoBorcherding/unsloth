@@ -600,6 +600,7 @@ mod tests {
                 files: vec![FileReadEntry {
                     path: "src/lib.rs".to_string(),
                     include_anchors: false,
+                    file_hash: "file-hash".to_string(),
                     start_line: Some(1),
                     end_line: Some(3_000),
                     total_lines: 3_000,

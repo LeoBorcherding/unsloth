@@ -7,9 +7,7 @@ use cersei_tools::{
 use ratatui::{style::Modifier, text::Line};
 use serde_json::json;
 
-use crate::state::{
-    ToolCall, ToolContextSourceSpan, ToolContextVisibility, ToolContextVisibilityState, ToolStatus,
-};
+use crate::state::{ToolCall, ToolContextVisibility, ToolContextVisibilityState, ToolStatus};
 
 use super::super::super::theme;
 use super::output::{FULL_MAX_CHARS, PREVIEW_MAX_CHARS};
@@ -133,6 +131,7 @@ fn file_read_entry(path: &str, start_line: u64, end_line: u64, total_lines: u64)
     FileReadEntry {
         path: path.to_string(),
         include_anchors: false,
+        file_hash: "file-hash".to_string(),
         start_line: Some(start_line),
         end_line: Some(end_line),
         total_lines,
@@ -460,66 +459,6 @@ fn hidden_read_context_visibility_suppresses_file_view_notes() {
 }
 
 #[test]
-fn preview_read_context_visibility_shows_only_visible_spans() {
-    let mut tool = tool_with_input_kind(
-        "read_file",
-        ToolDisplayKind::FileRead,
-        json!({ "paths": ["big-file.ts"], "include_anchors": true }),
-        Some("Anchor§first\n[... omitted ...]\nAnchor§last"),
-    );
-    let mut profile = file_read_profile("/abs/big-file.ts", 1, 5_000, 5_000);
-    let ToolOutputProfile::FileRead(profile) = &mut profile else {
-        panic!("fixture should be a file-read profile");
-    };
-    profile.files[0].include_anchors = true;
-    tool.output_profile = Some(ToolOutputProfile::FileRead(profile.clone()));
-    tool.context_visibility = Some(ToolContextVisibility {
-        state: ToolContextVisibilityState::Preview,
-        source_spans: vec![
-            ToolContextSourceSpan {
-                path: "/abs/big-file.ts".to_string(),
-                start_line: Some(1),
-                end_line: Some(80),
-                anchors_available: true,
-            },
-            ToolContextSourceSpan {
-                path: "/abs/big-file.ts".to_string(),
-                start_line: Some(4_921),
-                end_line: Some(5_000),
-                anchors_available: true,
-            },
-        ],
-        anchors_available: true,
-    });
-
-    let rendered = tool_lines(&tool, 100, ToolOutputMode::Full)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-
-    assert!(
-        rendered
-            .iter()
-            .any(|line| line.contains("file preview: 1 – 80 of 5,000"))
-    );
-    assert!(
-        rendered
-            .iter()
-            .any(|line| line.contains("file preview: 4,921 – 5,000 of 5,000"))
-    );
-    assert!(
-        rendered
-            .iter()
-            .any(|line| line.contains("anchored preview"))
-    );
-    assert!(
-        !rendered
-            .iter()
-            .any(|line| line.contains("file view: 1 – 5,000 of 5,000"))
-    );
-}
-
-#[test]
 fn read_file_full_output_hides_headers_hashes_and_visual_anchors() {
     let output = "\
 --- /abs/src/lib.rs ---
@@ -565,6 +504,7 @@ fn read_file_full_output_renders_empty_files_as_empty_file() {
     tool.output_profile = Some(multi_file_read_profile(vec![FileReadEntry {
         path: "/tmp/empty.txt".to_string(),
         include_anchors: false,
+        file_hash: "file-hash".to_string(),
         start_line: None,
         end_line: None,
         total_lines: 0,
@@ -634,37 +574,6 @@ fn full_output_shows_model_compaction_note() {
             .iter()
             .any(|line| line.contains("tool output capped: 12KB -> 1.2KB before model"))
     );
-}
-
-#[test]
-fn read_file_context_frame_compaction_note_explains_visibility_budget() {
-    let mut tool = tool_with_input_kind(
-        "read_file",
-        ToolDisplayKind::FileRead,
-        json!({ "paths": ["/abs/src/lib.rs"], "start_line": 20, "end_line": 35 }),
-        Some("fn main() {}"),
-    );
-    tool.output_profile = Some(file_read_profile("/abs/src/lib.rs", 20, 35, 104));
-    tool.add_model_compaction(
-        ToolResultCompaction::new(
-            ToolResultCompactionStage::ContextFrame,
-            "read_file",
-            963,
-            295,
-            "source-visible-budget",
-            "file_read",
-        )
-        .with_tool_call_id("tool-1"),
-    );
-
-    let rendered = tool_lines(&tool, 100, ToolOutputMode::Full)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-
-    assert!(rendered.iter().any(|line| {
-        line.contains("context frame hid file content: 963B -> 295B before model")
-    }));
 }
 
 #[test]

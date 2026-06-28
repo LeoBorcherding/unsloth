@@ -1557,13 +1557,12 @@ async fn investigation_nudge_does_not_deadlock_request_build() {
 }
 
 #[tokio::test]
-async fn request_pressure_compacts_unprotected_old_tool_round_before_model_call() {
+async fn request_frame_preserves_old_tool_results_before_model_call() {
     let provider = CapturingProvider::with_context_window([StopReason::EndTurn], 20_000);
     let captured = provider.clone();
     let agent = Agent::builder()
         .provider(provider)
         .auto_compact(false)
-        .tool_result_budget(200_000)
         .with_messages(vec![
             cersei_types::Message::user("inspect auto_dream.rs"),
             cersei_types::Message::assistant_blocks(vec![cersei_types::ContentBlock::ToolCall {
@@ -1654,25 +1653,20 @@ async fn request_pressure_compacts_unprotected_old_tool_round_before_model_call(
         .find(|result| result.tool_call_id == "latest_read")
         .expect("latest tool result should be present");
 
-    assert!(old_result.model_content_text().contains("chars omitted"));
+    assert!(old_result.model_content_text().contains("old source lines"));
     assert!(
         latest_result
             .model_content_text()
             .contains("latest source lines")
     );
     assert!(
-        std::iter::from_fn(|| event_rx.try_recv().ok()).any(|event| {
-            matches!(
-                event,
-                SessionEvent::Tool(ToolEvent::ResultCompacted(compaction))
-                    if compaction.tool_call_id.as_deref() == Some("old_read")
-            )
-        })
+        !std::iter::from_fn(|| event_rx.try_recv().ok())
+            .any(|event| { matches!(event, SessionEvent::Tool(ToolEvent::ResultCompacted(_))) })
     );
 }
 
 #[tokio::test]
-async fn context_frame_compaction_does_not_rewrite_persisted_history() {
+async fn request_frame_preserves_persisted_history_content() {
     let provider = CapturingProvider::with_context_window([StopReason::EndTurn], 20_000);
     let captured = provider.clone();
     let memory = cersei_memory::InMemory::new();
@@ -1733,7 +1727,6 @@ async fn context_frame_compaction_does_not_rewrite_persisted_history() {
         Agent::builder()
             .provider(provider)
             .auto_compact(false)
-            .tool_result_budget(200_000)
             .memory(memory.clone())
             .session_id("session-a")
             .build()
@@ -1760,7 +1753,7 @@ async fn context_frame_compaction_does_not_rewrite_persisted_history() {
     assert!(
         old_request_result
             .model_content_text()
-            .contains("chars omitted")
+            .contains(&old_source)
     );
 
     let stored = cersei_memory::Memory::load(&memory, "session-a")
@@ -1781,7 +1774,7 @@ async fn full_request_pressure_triggers_preflight_compaction() {
     let agent = Arc::new(
         Agent::builder()
             .provider(provider)
-            .compact_threshold(0.000_01)
+            .auto_compact_threshold(0.000_01)
             .build()
             .await
             .expect("agent should build"),
@@ -1806,7 +1799,7 @@ async fn guidance_nudges_survive_preflight_compaction() {
     let agent = Agent::builder()
         .provider(provider)
         .max_turns(3)
-        .compact_threshold(0.000_01)
+        .auto_compact_threshold(0.000_01)
         .build()
         .await
         .expect("agent should build");
@@ -1831,7 +1824,7 @@ async fn over_window_after_preflight_compaction_aborts_before_provider_call() {
     let captured = provider.clone();
     let agent = Agent::builder()
         .provider(provider)
-        .compact_threshold(0.0)
+        .auto_compact_threshold(0.0)
         .build()
         .await
         .expect("agent should build");

@@ -4,7 +4,7 @@ use std::{
     sync::Arc,
 };
 
-use cersei_tools::ToolContext;
+use cersei_tools::{ToolContext, ToolOutputProfile};
 use cersei_types::Message;
 use tokio_util::sync::CancellationToken;
 
@@ -64,12 +64,6 @@ impl ToolExecutionState {
                 .or_insert_with(|| read.anchor_words.clone());
         }
     }
-
-    pub(super) fn set_visible_full_file_reads(&self, reads: &[cersei_tools::VisibleFullFileRead]) {
-        self.tool_ctx
-            .tool_runtime
-            .set_visible_full_file_reads(&self.tool_ctx.session_id, reads.iter().cloned());
-    }
 }
 
 fn has_prior_plan_submission(messages: &[Message]) -> bool {
@@ -90,7 +84,19 @@ fn visible_anchor_words_from_history(
     let mut visible = VisibleAnchorWordsByPath::new();
     let mut seen_paths = HashSet::new();
     for result in messages.iter().filter_map(Message::as_tool_result).rev() {
-        if result.is_error || result.tool_name != cersei_tools::tool_names::READ_FILE {
+        if result.is_error {
+            continue;
+        }
+        if result.tool_name == cersei_tools::tool_names::GREP {
+            record_retrieval_anchor_words_from_history(
+                result,
+                working_dir,
+                &mut visible,
+                &mut seen_paths,
+            );
+            continue;
+        }
+        if result.tool_name != cersei_tools::tool_names::READ_FILE {
             continue;
         }
         let Some(visibility) = context_visibility_from_details(&result.details) else {
@@ -120,6 +126,38 @@ fn visible_anchor_words_from_history(
         }
     }
     visible
+}
+
+fn record_retrieval_anchor_words_from_history(
+    result: &cersei_types::ToolResultMessage,
+    working_dir: &Path,
+    visible: &mut VisibleAnchorWordsByPath,
+    seen_paths: &mut HashSet<String>,
+) {
+    let Some(ToolOutputProfile::Retrieval(profile)) =
+        ToolOutputProfile::from_details(&result.details)
+    else {
+        return;
+    };
+    let anchor_words_by_path =
+        super::context::visible_anchor_words_by_path(&result.display_content_text());
+    for read_path in profile
+        .anchors
+        .iter()
+        .filter_map(|anchor| anchor.read_path.as_deref())
+    {
+        let key = tool_path_key(read_path, working_dir);
+        if seen_paths.contains(&key) {
+            continue;
+        }
+        let Some(anchor_words) = anchor_words_by_path.get(read_path) else {
+            continue;
+        };
+        if !anchor_words.is_empty() {
+            seen_paths.insert(key.clone());
+            visible.insert(key, anchor_words.clone());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -185,6 +223,44 @@ mod tests {
         assert_eq!(
             state.visible_anchor_words.get(&key),
             Some(&HashSet::from(["New".to_string()]))
+        );
+    }
+
+    #[test]
+    fn anchored_grep_history_restores_visible_anchor_words() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let src = temp.path().join("src");
+        std::fs::create_dir(&src).expect("src dir should be created");
+        let file = src.join("lib.rs");
+        std::fs::write(&file, "fn needle() {}\n").expect("fixture should be written");
+        let mut details = serde_json::Value::Null;
+        ToolOutputProfile::Retrieval(cersei_tools::RetrievalProfile {
+            subject: "pattern=\"needle\"; path=\"src\"".to_string(),
+            total: Some(1),
+            shown: Some(1),
+            anchors: vec![cersei_tools::RetrievalAnchor {
+                label: Some("src/lib.rs:1".to_string()),
+                read_path: Some("src/lib.rs".to_string()),
+                start_line: Some(1),
+                end_line: Some(1),
+            }],
+        })
+        .write_to_details(&mut details);
+        let messages = vec![Message::tool_result_with_details(
+            "grep-1",
+            cersei_tools::tool_names::GREP,
+            cersei_types::ToolResultContent::Text(
+                "--- src/lib.rs ---\n[Lines: 1-1 of 1]\nAnchor§fn needle() {}".to_string(),
+            ),
+            false,
+            details,
+        )];
+
+        let visible = visible_anchor_words_from_history(&messages, temp.path());
+        let key = tool_path_key(file.to_string_lossy().as_ref(), temp.path());
+        assert_eq!(
+            visible.get(&key),
+            Some(&HashSet::from(["Anchor".to_string()]))
         );
     }
 }

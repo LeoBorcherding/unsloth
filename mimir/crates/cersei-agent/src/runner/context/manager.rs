@@ -1,18 +1,11 @@
 use cersei_types::Message;
 
 use crate::{
-    Agent, context_analyzer::ContextAnalysis, contract::ContractNudge,
-    events::ToolResultCompaction, turn_mode::ModeSelection,
+    Agent, context_analyzer::ContextAnalysis, contract::ContractNudge, turn_mode::ModeSelection,
 };
 
 use super::super::{context_events::request_context_analysis, request};
-use super::{
-    VisibleAnchoredRead,
-    ledger::ContextLedger,
-    pruning, repair,
-    source_visibility::SourceVisibilityPolicy,
-    tool_round::{ContextToolRound, protected_tool_round_result_indices},
-};
+use super::{VisibleAnchoredRead, ledger::ContextLedger, repair, tool_round::ContextToolRound};
 
 pub(in crate::runner) struct ContextManager<'a> {
     agent: &'a Agent,
@@ -26,9 +19,7 @@ pub(in crate::runner) struct ContextRequestFrame {
 
 #[derive(Debug, Clone, Default)]
 pub(in crate::runner) struct ContextFrameOutcome {
-    pub(in crate::runner) compactions: Vec<ToolResultCompaction>,
     pub(in crate::runner) visible_anchored_reads: Vec<VisibleAnchoredRead>,
-    pub(in crate::runner) visible_full_file_reads: Vec<cersei_tools::VisibleFullFileRead>,
     pub(in crate::runner) tool_rounds: Vec<ContextToolRound>,
 }
 
@@ -49,8 +40,7 @@ impl<'a> ContextManager<'a> {
             nudges.to_vec(),
             selection,
         );
-        let context_window = self.agent.provider.context_window(&preliminary.model);
-        let (messages, outcome) = self.frame_messages(preliminary.request.messages, context_window);
+        let (messages, outcome) = Self::frame_messages(preliminary.request.messages);
         let request_bundle = request::build_completion_request_with_nudges(
             self.agent,
             messages,
@@ -67,41 +57,21 @@ impl<'a> ContextManager<'a> {
     }
 
     pub(super) fn frame_messages(
-        &self,
         mut messages: Vec<Message>,
-        context_window: u64,
     ) -> (Vec<Message>, ContextFrameOutcome) {
         let mut outcome = ContextFrameOutcome::default();
         let mut rounds = ContextToolRound::from_messages(&messages);
         outcome.tool_rounds.clone_from(&rounds);
 
-        let protected_round_indices = protected_tool_round_result_indices(&rounds);
-        let policy = SourceVisibilityPolicy::new(context_window);
-        outcome
-            .compactions
-            .extend(policy.apply_source_visibility(&mut messages));
-
-        let ledger = ContextLedger::from_messages(&messages, &protected_round_indices);
-        outcome.compactions.extend(pruning::apply_value_pruning(
-            &mut messages,
-            &ledger,
-            context_window,
-            self.agent.runtime.tool_result_budget,
-        ));
-
         let repair = repair::ensure_tool_results_follow_tool_use(&mut messages);
-        if repair.repaired {
-            outcome.compactions.push(repair::repair_compaction());
-        }
         rounds = ContextToolRound::from_messages(&messages);
-        let final_ledger =
-            ContextLedger::from_messages(&messages, &protected_tool_round_result_indices(&rounds));
+        let mut final_ledger = ContextLedger::from_messages(&messages);
+        if repair.repaired {
+            final_ledger.visible_anchored_reads.clear();
+        }
         outcome
             .visible_anchored_reads
             .clone_from(&final_ledger.visible_anchored_reads);
-        outcome
-            .visible_full_file_reads
-            .clone_from(&final_ledger.visible_full_file_reads);
         outcome.tool_rounds = rounds;
         (messages, outcome)
     }

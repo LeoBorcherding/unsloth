@@ -90,7 +90,7 @@ impl Tool for ReadFileTool {
         crate::explicit_contract(
             self,
             "Read one or more regular text files.",
-            "Use read_file when you already have concrete regular file paths. Directory paths are not valid. The same optional inclusive start_line/end_line range is applied to every path. Omit the range to read the full file; full-file reads above 50 KiB are rejected, so use a line range for large files. Set include_anchors=true when you need full-line anchors for edit_file; anchored output uses Anchor§line. An unchanged full-file reread may return only a hash notice when the previous full content is still visible in model context.",
+            "Use read_file when you already have concrete regular file paths. Directory paths are not valid. The same optional inclusive start_line/end_line range is applied to every path. Omit the range to read the full file; full-file reads above 50 KiB are rejected, so use a line range for large files. Set include_anchors=true when you need full-line anchors for edit_file; anchored output uses Anchor§line. An unchanged full-file reread may return only a hash notice; changed content is shown normally, and compaction resets the read hash state.",
             &[
                 r#"{"paths":["crates/mimir-cli/src/app/mod.rs"],"start_line":120,"end_line":180}"#,
                 r#"{"paths":["src/lib.rs"],"include_anchors":true}"#,
@@ -235,7 +235,7 @@ async fn read_one_file(
     if full_file_read
         && let Some(last_hash) =
             ctx.tool_runtime
-                .visible_read_file_hash(&ctx.session_id, &path, input.include_anchors)
+                .read_file_hash(&ctx.session_id, &path, input.include_anchors)
         && last_hash == file_hash
     {
         let display_path = canonical_display_path(&path);
@@ -273,15 +273,18 @@ async fn read_one_file(
         &file_hash,
         &rendered,
     );
-    ctx.tool_runtime.record_read_file_hash(
-        &ctx.session_id,
-        &path,
-        input.include_anchors,
-        file_hash,
-    );
+    if full_file_read {
+        ctx.tool_runtime.record_read_file_hash(
+            &ctx.session_id,
+            &path,
+            input.include_anchors,
+            file_hash.clone(),
+        );
+    }
     let entry = FileReadEntry {
         path: display_path,
         include_anchors: input.include_anchors,
+        file_hash: file_hash.clone(),
         start_line: actual_start_line,
         end_line: actual_end_line,
         total_lines: usize_to_u64(total_lines),
@@ -510,38 +513,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unchanged_full_read_suppresses_only_when_previous_full_content_is_visible() {
+    async fn unchanged_full_read_suppresses_after_prior_full_read() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
-        let path = temp.path().join("sample.txt");
-        std::fs::write(&path, "alpha\nbeta\n").expect("fixture file should be written");
+        std::fs::write(temp.path().join("sample.txt"), "alpha\nbeta\n")
+            .expect("fixture file should be written");
         let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
 
         let first = ReadFileTool
             .execute(serde_json::json!({ "paths": ["sample.txt"] }), &ctx)
             .await;
-        let reread_without_visibility = ReadFileTool
-            .execute(serde_json::json!({ "paths": ["sample.txt"] }), &ctx)
-            .await;
-
         assert!(!first.is_error);
-        assert!(!reread_without_visibility.is_error);
-        assert!(
-            !reread_without_visibility
-                .content
-                .contains("Unchanged")
-        );
-
-        ctx.tool_runtime.set_visible_full_file_reads(
-            &ctx.session_id,
-            [crate::VisibleFullFileRead {
-                path: path
-                    .canonicalize()
-                    .expect("fixture path should canonicalize")
-                    .display()
-                    .to_string(),
-                include_anchors: false,
-            }],
-        );
         let suppressed = ReadFileTool
             .execute(serde_json::json!({ "paths": ["sample.txt"] }), &ctx)
             .await;
@@ -559,7 +540,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn changed_full_read_returns_content_after_prior_visible_hash() {
+    async fn changed_full_read_returns_content_after_prior_hash() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         let path = temp.path().join("sample.txt");
         std::fs::write(&path, "alpha\n").expect("fixture file should be written");
@@ -569,17 +550,6 @@ mod tests {
             .execute(serde_json::json!({ "paths": ["sample.txt"] }), &ctx)
             .await;
         assert!(!first.is_error);
-        ctx.tool_runtime.set_visible_full_file_reads(
-            &ctx.session_id,
-            [crate::VisibleFullFileRead {
-                path: path
-                    .canonicalize()
-                    .expect("fixture path should canonicalize")
-                    .display()
-                    .to_string(),
-                include_anchors: false,
-            }],
-        );
         std::fs::write(&path, "alpha\nbeta\n").expect("fixture file should be updated");
 
         let changed = ReadFileTool
@@ -606,17 +576,6 @@ mod tests {
             .execute(serde_json::json!({ "paths": ["sample.txt"] }), &ctx)
             .await;
         assert!(!first.is_error);
-        ctx.tool_runtime.set_visible_full_file_reads(
-            &ctx.session_id,
-            [crate::VisibleFullFileRead {
-                path: path
-                    .canonicalize()
-                    .expect("fixture path should canonicalize")
-                    .display()
-                    .to_string(),
-                include_anchors: false,
-            }],
-        );
 
         let ranged = ReadFileTool
             .execute(
@@ -631,36 +590,40 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn anchored_and_plain_full_read_hash_visibility_is_separate() {
+    async fn full_read_after_ranged_read_is_not_suppressed() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
-        let path = temp.path().join("sample.txt");
-        std::fs::write(&path, "alpha\n").expect("fixture file should be written");
+        std::fs::write(temp.path().join("sample.txt"), "alpha\nbeta\n")
+            .expect("fixture file should be written");
+        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
+
+        let ranged = ReadFileTool
+            .execute(
+                serde_json::json!({ "paths": ["sample.txt"], "start_line": 1, "end_line": 1 }),
+                &ctx,
+            )
+            .await;
+        assert!(!ranged.is_error);
+
+        let full = ReadFileTool
+            .execute(serde_json::json!({ "paths": ["sample.txt"] }), &ctx)
+            .await;
+
+        assert!(!full.is_error);
+        assert!(full.content.contains("alpha\nbeta\n"));
+        assert!(!full.content.contains("Unchanged"));
+    }
+
+    #[tokio::test]
+    async fn anchored_and_plain_full_read_hashes_are_separate() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        std::fs::write(temp.path().join("sample.txt"), "alpha\n")
+            .expect("fixture file should be written");
         let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
 
         let plain = ReadFileTool
             .execute(serde_json::json!({ "paths": ["sample.txt"] }), &ctx)
             .await;
-        let anchored = ReadFileTool
-            .execute(
-                serde_json::json!({ "paths": ["sample.txt"], "include_anchors": true }),
-                &ctx,
-            )
-            .await;
         assert!(!plain.is_error);
-        assert!(!anchored.is_error);
-
-        let visible_path = path
-            .canonicalize()
-            .expect("fixture path should canonicalize")
-            .display()
-            .to_string();
-        ctx.tool_runtime.set_visible_full_file_reads(
-            &ctx.session_id,
-            [crate::VisibleFullFileRead {
-                path: visible_path,
-                include_anchors: false,
-            }],
-        );
 
         let anchored_reread = ReadFileTool
             .execute(
@@ -693,27 +656,6 @@ mod tests {
             .execute(serde_json::json!({ "paths": ["a.txt", "b.txt"] }), &ctx)
             .await;
         assert!(!first.is_error);
-        ctx.tool_runtime.set_visible_full_file_reads(
-            &ctx.session_id,
-            [
-                crate::VisibleFullFileRead {
-                    path: a
-                        .canonicalize()
-                        .expect("fixture path should canonicalize")
-                        .display()
-                        .to_string(),
-                    include_anchors: false,
-                },
-                crate::VisibleFullFileRead {
-                    path: b
-                        .canonicalize()
-                        .expect("fixture path should canonicalize")
-                        .display()
-                        .to_string(),
-                    include_anchors: false,
-                },
-            ],
-        );
         std::fs::write(&b, "beta changed").expect("fixture file should be updated");
 
         let mixed = ReadFileTool

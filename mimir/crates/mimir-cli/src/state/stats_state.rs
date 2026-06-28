@@ -19,7 +19,6 @@ pub struct StatsState {
     pub context_message_count: usize,
     pub context_window: u64,
     pub tool_result_chars: usize,
-    pub tool_result_budget: usize,
     pub compression_level: String,
     pub turn_count: u32,
     pub tool_count: u32,
@@ -83,7 +82,6 @@ impl StatsState {
         self.context_message_count = snapshot.message_count;
         self.context_window = snapshot.context_window;
         self.tool_result_chars = snapshot.tool_result_chars;
-        self.tool_result_budget = snapshot.tool_result_budget;
         self.compression_level
             .clone_from(&snapshot.compression_level);
     }
@@ -133,7 +131,6 @@ impl Default for StatsState {
             context_message_count: 0,
             context_window: 0,
             tool_result_chars: 0,
-            tool_result_budget: 0,
             compression_level: "off".to_string(),
             turn_count: 0,
             tool_count: 0,

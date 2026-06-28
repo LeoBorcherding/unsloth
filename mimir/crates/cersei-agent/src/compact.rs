@@ -193,10 +193,10 @@ fn push_structured_summary_contract(prompt: &mut String) {
         - Preserve operational facts needed to continue the work, not a narrative transcript.\n\
         - Use `- None observed.` for any section with no relevant facts.\n\
         - Preserve verbatim file paths, symbols, line ranges, and latest-known file/code state \
-        only for source spans visible in the supplied history segment. If tool output says source \
-        was previewed, hidden, or omitted, summarize only the visible spans and explicit reread \
-        instructions; do not claim omitted ranges were inspected. Fully displayed code spans \
-        reflect the latest known version after all observed changes.\n\
+        only for source spans visible in the supplied history segment. If source is unavailable \
+        or only described by a compact tool summary, include explicit reread instructions; do not \
+        claim unavailable code was inspected. Fully displayed code spans reflect the latest known \
+        version after all observed changes.\n\
         - For commands, always enclose exact command text in backticks and summarize only the \
         observed result. For failed tests, list failing tests and the visible failure reason. For \
         installs or scripts, state success or failure plus useful version or error details.\n\
@@ -1195,6 +1195,7 @@ mod tests {
             files: vec![cersei_tools::FileReadEntry {
                 path: "crates/read.rs".to_string(),
                 include_anchors: false,
+                file_hash: "file-hash".to_string(),
                 start_line: Some(10),
                 end_line: Some(20),
                 total_lines: 100,
@@ -1300,7 +1301,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn compaction_summary_uses_framed_messages_not_raw_history() {
+    async fn compaction_summary_uses_raw_history() {
         let provider = CapturingProvider::default();
         let raw_messages = vec![
             Message::user("please inspect the file"),
@@ -1312,21 +1313,11 @@ mod tests {
             ),
             Message::user("recent request"),
         ];
-        let framed_messages = vec![
-            raw_messages[0].clone(),
-            Message::tool_result(
-                "read-1",
-                cersei_tools::tool_names::READ_FILE,
-                "VISIBLE PREVIEW\n[... source omitted for context ...]",
-                false,
-            ),
-            raw_messages[2].clone(),
-        ];
 
         compact_conversation_with_summary_messages(
             &provider,
             &raw_messages,
-            &framed_messages,
+            &raw_messages,
             "model",
             CompactBudget {
                 kept_suffix_token_budget: 1,
@@ -1342,8 +1333,8 @@ mod tests {
         let requests = provider.requests();
         assert_eq!(requests.len(), 1);
         assert!(requests[0].contains("VISIBLE PREVIEW"));
-        assert!(requests[0].contains("source omitted for context"));
-        assert!(!requests[0].contains("HIDDEN_SENTINEL_FULL_SOURCE"));
+        assert!(requests[0].contains("HIDDEN_SENTINEL_FULL_SOURCE"));
+        assert!(!requests[0].contains("source omitted for context"));
     }
 
     #[tokio::test]

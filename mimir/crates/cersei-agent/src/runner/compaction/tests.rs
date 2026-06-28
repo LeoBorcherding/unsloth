@@ -210,6 +210,7 @@ fn file_read_details(path: &str, start_line: u64, end_line: u64) -> serde_json::
         files: vec![cersei_tools::FileReadEntry {
             path: path.to_string(),
             include_anchors: false,
+            file_hash: "file-hash".to_string(),
             start_line: Some(start_line),
             end_line: Some(end_line),
             total_lines: end_line,
@@ -281,17 +282,14 @@ async fn compact_events_for_analysis(
     message_count: usize,
 ) -> Vec<SessionEvent> {
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(16);
-    let framed_messages = agent.conversation.messages.lock().clone();
     if let Some(pending) = preflight_compact_if_needed(
         agent,
         &event_tx,
         2,
-        agent.model.max_tokens,
         ContextCompactionRequest::new(
             agent.model.model.as_deref().unwrap_or("claude-sonnet-4-6"),
             &analysis,
             message_count,
-            &framed_messages,
         ),
     )
     .await
@@ -353,7 +351,7 @@ async fn manual_compaction_runs_when_auto_compact_is_disabled() {
         Agent::builder()
             .provider(provider)
             .model("custom/tiny-context")
-            .compact_threshold(0.1)
+            .auto_compact_threshold(0.1)
             .auto_compact(false)
             .with_messages(compactable_messages(20))
             .build_sync()
@@ -392,7 +390,7 @@ async fn manual_compaction_passes_custom_instructions_to_summary() {
         Agent::builder()
             .provider(provider)
             .model("custom/tiny-context")
-            .compact_threshold(0.1)
+            .auto_compact_threshold(0.1)
             .auto_compact(false)
             .with_messages(compactable_messages(20))
             .build_sync()
@@ -427,7 +425,7 @@ async fn manual_compaction_loads_persisted_history_and_persists_compaction() {
         Agent::builder()
             .provider(provider)
             .model("custom/tiny-context")
-            .compact_threshold(0.1)
+            .auto_compact_threshold(0.1)
             .auto_compact(false)
             .memory(memory)
             .session_id("manual-load")
@@ -473,7 +471,7 @@ async fn manual_compaction_checkpoints_store_only_memory() {
         Agent::builder()
             .provider(provider)
             .model("custom/tiny-context")
-            .compact_threshold(0.1)
+            .auto_compact_threshold(0.1)
             .auto_compact(false)
             .memory(memory)
             .session_id("manual-store-only")
@@ -502,7 +500,7 @@ async fn manual_compaction_emits_compaction_snapshot_then_complete() {
         Agent::builder()
             .provider(CompactingProvider::summary(10_000))
             .model("custom/tiny-context")
-            .compact_threshold(0.1)
+            .auto_compact_threshold(0.1)
             .auto_compact(false)
             .with_messages(compactable_messages(20))
             .build_sync()
@@ -565,7 +563,7 @@ async fn manual_compaction_no_safe_boundary_fails_without_mutation() {
         Agent::builder()
             .provider(provider)
             .model("custom/tiny-context")
-            .compact_threshold(0.0)
+            .auto_compact_threshold(0.0)
             .auto_compact(false)
             .with_messages(original.clone())
             .build_sync()
@@ -717,7 +715,7 @@ async fn preflight_compaction_emits_llm_summary_events() {
     let agent = Agent::builder()
         .provider(provider)
         .model("custom/tiny-context")
-        .compact_threshold(0.1)
+        .auto_compact_threshold(0.1)
         .working_dir(temp.path())
         .with_messages(compactable_messages(20))
         .build_sync()
@@ -727,11 +725,25 @@ async fn preflight_compaction_emits_llm_summary_events() {
         .expect("fixture directory should be created");
     std::fs::write(&file, "fn main() {}\n").expect("fixture should be written");
     let split = cersei_tools::line_anchors::split_file_text("fn main() {}\n");
-    let anchors_before = agent
+    agent
         .runtime
         .tool_runtime
         .reconcile_line_anchors(agent.session_id(), &file, &split.lines)
         .expect("anchors should reconcile before compaction");
+    let file_hash = cersei_tools::line_anchors::content_hash_hex("fn main() {}\n");
+    agent.runtime.tool_runtime.record_read_file_hash(
+        agent.session_id(),
+        &file,
+        false,
+        file_hash.clone(),
+    );
+    assert_eq!(
+        agent
+            .runtime
+            .tool_runtime
+            .read_file_hash(agent.session_id(), &file, false),
+        Some(file_hash)
+    );
 
     let events = compact_events(&agent).await;
     let completed = completed_compaction(&events);
@@ -759,17 +771,18 @@ async fn preflight_compaction_emits_llm_summary_events() {
     assert!(completed.tokens_after < completed.tokens_before);
     assert_eq!(agent.messages().len(), completed.messages_after);
     assert!(
-        agent
+        !agent
             .runtime
             .tool_runtime
             .has_line_anchor_state(agent.session_id(), &file)
     );
-    let anchors_after = agent
-        .runtime
-        .tool_runtime
-        .reconcile_line_anchors(agent.session_id(), &file, &split.lines)
-        .expect("anchors should reconcile after compaction");
-    assert_eq!(anchors_after, anchors_before);
+    assert!(
+        agent
+            .runtime
+            .tool_runtime
+            .read_file_hash(agent.session_id(), &file, false)
+            .is_none()
+    );
 }
 
 #[tokio::test]
@@ -779,7 +792,7 @@ async fn preflight_compaction_appends_persisted_compaction_entry() {
     let agent = Agent::builder()
         .provider(CompactingProvider::summary(10_000))
         .model("custom/tiny-context")
-        .compact_threshold(0.1)
+        .auto_compact_threshold(0.1)
         .memory(memory)
         .session_id("persist-normal")
         .with_messages(compactable_messages(20))
@@ -862,7 +875,7 @@ async fn repeated_compaction_persists_merged_file_ledger() {
     let agent = Agent::builder()
         .provider(CompactingProvider::summary(10_000))
         .model("custom/tiny-context")
-        .compact_threshold(0.1)
+        .auto_compact_threshold(0.1)
         .memory(memory)
         .session_id(session_id)
         .with_messages(messages)
@@ -900,7 +913,7 @@ async fn preflight_compaction_skips_persistence_for_search_only_memory() {
     let agent = Agent::builder()
         .provider(provider)
         .model("custom/tiny-context")
-        .compact_threshold(0.1)
+        .auto_compact_threshold(0.1)
         .memory(SearchOnlyMemory)
         .session_id("search-only")
         .with_messages(compactable_messages(20))
@@ -925,7 +938,7 @@ async fn preflight_compaction_reports_summary_failure_without_mutation() {
     let agent = Agent::builder()
         .provider(provider)
         .model("custom/tiny-context")
-        .compact_threshold(0.1)
+        .auto_compact_threshold(0.1)
         .with_messages(compactable_messages(20))
         .build_sync()
         .expect("agent should build");
@@ -952,7 +965,7 @@ async fn preflight_compaction_reports_static_overhead_failure() {
     let agent = Agent::builder()
         .provider(provider)
         .model("custom/tiny-context")
-        .compact_threshold(0.1)
+        .auto_compact_threshold(0.1)
         .with_messages(vec![Message::user("active request")])
         .build_sync()
         .expect("agent should build");
@@ -982,7 +995,7 @@ async fn preflight_compaction_reports_no_safe_boundary_for_single_active_turn() 
     let agent = Agent::builder()
         .provider(provider)
         .model("custom/tiny-context")
-        .compact_threshold(0.0)
+        .auto_compact_threshold(0.0)
         .with_messages(vec![Message::user("active request ".repeat(200))])
         .build_sync()
         .expect("agent should build");
@@ -1006,7 +1019,7 @@ async fn preflight_compaction_replaces_history_with_checkpoint() {
     let agent = Agent::builder()
         .provider(provider)
         .model("custom/tiny-context")
-        .compact_threshold(0.0)
+        .auto_compact_threshold(0.0)
         .with_messages(vec![
             Message::user("old context ".repeat(1_000)),
             Message::user("active request"),
@@ -1075,7 +1088,7 @@ async fn repeated_compaction_rejects_malformed_prior_file_ledger() {
     let agent = Agent::builder()
         .provider(provider)
         .model("custom/tiny-context")
-        .compact_threshold(0.1)
+        .auto_compact_threshold(0.1)
         .memory(memory)
         .session_id(session_id)
         .with_messages(messages)
@@ -1093,19 +1106,12 @@ async fn repeated_compaction_rejects_malformed_prior_file_ledger() {
         )
     };
     let (event_tx, _event_rx) = tokio::sync::mpsc::channel(16);
-    let framed_messages = agent.conversation.messages.lock().clone();
 
     let error = preflight_compact_if_needed(
         &agent,
         &event_tx,
         2,
-        agent.model.max_tokens,
-        ContextCompactionRequest::new(
-            "custom/tiny-context",
-            &analysis,
-            message_count,
-            &framed_messages,
-        ),
+        ContextCompactionRequest::new("custom/tiny-context", &analysis, message_count),
     )
     .await
     .expect_err("malformed prior ledger should fail as configuration");
@@ -1276,7 +1282,7 @@ async fn preflight_compaction_uses_provider_context_window() {
     let agent = Agent::builder()
         .provider(provider)
         .model("custom/huge-context")
-        .compact_threshold(0.1)
+        .auto_compact_threshold(0.1)
         .with_messages(compactable_messages(20))
         .build_sync()
         .expect("agent should build");

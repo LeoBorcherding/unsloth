@@ -1,14 +1,21 @@
 //! `search_contents_by_grep` tool: search file contents with regex.
 
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
+
 use crate::tool_primitives::search as psearch;
 use crate::{
     PermissionLevel, RetrievalAnchor, RetrievalProfile, Tool, ToolCategory, ToolContext,
     ToolDisplayKind, ToolDisplayLabels, ToolOutputProfile, ToolPresentation, ToolResult,
-    ToolUseScope,
+    ToolUseScope, line_anchors,
 };
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::Value;
+
+const MAX_GREP_CONTEXT_LINES: usize = 5;
 
 pub struct GrepTool;
 
@@ -53,7 +60,18 @@ impl Tool for GrepTool {
             "properties": {
                 "pattern": { "type": "string", "description": "Regex pattern to search for" },
                 "path": { "type": "string", "description": crate::path_guidance::SEARCH_PATH_DESCRIPTION },
-                "glob": { "type": "string", "description": "Glob pattern to filter files" }
+                "glob": { "type": "string", "description": "Glob pattern to filter files" },
+                "context_lines": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": MAX_GREP_CONTEXT_LINES,
+                    "description": "Number of surrounding lines to show around each match"
+                },
+                "include_anchors": {
+                    "type": "boolean",
+                    "description": "When true, show matched/context lines as Anchor§line output when available for edit_file",
+                    "default": false
+                }
             },
             "required": ["pattern"]
         })
@@ -63,9 +81,12 @@ impl Tool for GrepTool {
         crate::explicit_contract(
             self,
             "Search file contents with a regex.",
-            "Use search_contents_by_grep for exact strings, error messages, config keys, and other literal or regex text searches. Prefer search_code when you need semantic code discovery. Scope large searches with path or glob filters and avoid broad `.*` patterns.",
-            &[r#"{"pattern":"render_agent_contract","path":"crates","glob":"*.rs"}"#],
-            "If there are no matches, check escaping/case or broaden the path. If results are noisy, add a path or glob filter and then read_file exact returned files.",
+            "Use search_contents_by_grep for exact strings, error messages, config keys, and other literal or regex text searches. Prefer search_code when you need semantic code discovery. Scope large searches with path or glob filters and avoid broad `.*` patterns. Use context_lines for nearby code and include_anchors=true when the matched lines may be edited with edit_file.",
+            &[
+                r#"{"pattern":"render_agent_contract","path":"crates","glob":"*.rs"}"#,
+                r#"{"pattern":"fn render","path":"src","context_lines":2,"include_anchors":true}"#,
+            ],
+            "If there are no matches, check escaping/case or broaden the path. If results are noisy, add a path or glob filter. If anchors are unavailable, read_file the exact returned range with include_anchors=true before editing.",
         )
     }
 
@@ -75,6 +96,9 @@ impl Tool for GrepTool {
             pattern: String,
             path: Option<String>,
             glob: Option<String>,
+            context_lines: Option<usize>,
+            #[serde(default)]
+            include_anchors: bool,
         }
 
         let input: Input = match serde_json::from_value(input) {
@@ -117,13 +141,13 @@ impl Tool for GrepTool {
                             .with_summary(input.pattern),
                     )
                 } else {
-                    let output: Vec<String> = matches
-                        .iter()
-                        .map(|m| {
-                            format!("{}:{}:{}", m.file.display(), m.line_number, m.line_content)
-                        })
-                        .collect();
-                    ToolResult::success(output.join("\n"))
+                    let context_lines = input
+                        .context_lines
+                        .unwrap_or_default()
+                        .min(MAX_GREP_CONTEXT_LINES);
+                    let output =
+                        grep_output(&matches, ctx, context_lines, input.include_anchors).await;
+                    ToolResult::success(output)
                         .with_output_profile(grep_output_profile(
                             &input.pattern,
                             requested_path,
@@ -148,6 +172,133 @@ impl Tool for GrepTool {
                 search_path.display()
             )),
         }
+    }
+}
+
+struct GrepFileContext {
+    lines: Vec<String>,
+    anchors: Option<Vec<String>>,
+}
+
+async fn grep_output(
+    matches: &[psearch::SearchMatch],
+    ctx: &ToolContext,
+    context_lines: usize,
+    include_anchors: bool,
+) -> String {
+    if context_lines == 0 && !include_anchors {
+        return raw_grep_output(matches);
+    }
+
+    let mut files = HashMap::<PathBuf, Option<GrepFileContext>>::new();
+    let mut sections = Vec::new();
+    for search_match in matches {
+        let resolved = resolve_match_path(&search_match.file, &ctx.working_dir);
+        let file_context = match files.entry(resolved.clone()) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let loaded = load_grep_file_context(&resolved, ctx, include_anchors).await;
+                entry.insert(loaded)
+            }
+        };
+        if let Some(file_context) = file_context.as_ref() {
+            sections.push(render_context_match(
+                search_match,
+                file_context,
+                &resolved,
+                &ctx.working_dir,
+                context_lines,
+            ));
+        } else {
+            sections.push(raw_grep_line(search_match));
+        }
+    }
+    sections.join("\n")
+}
+
+fn raw_grep_output(matches: &[psearch::SearchMatch]) -> String {
+    matches
+        .iter()
+        .map(raw_grep_line)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn raw_grep_line(search_match: &psearch::SearchMatch) -> String {
+    format!(
+        "{}:{}:{}",
+        search_match.file.display(),
+        search_match.line_number,
+        search_match.line_content
+    )
+}
+
+async fn load_grep_file_context(
+    path: &Path,
+    ctx: &ToolContext,
+    include_anchors: bool,
+) -> Option<GrepFileContext> {
+    let raw = tokio::fs::read_to_string(path).await.ok()?;
+    let split = line_anchors::split_file_text(&raw);
+    let anchors = include_anchors
+        .then(|| {
+            ctx.tool_runtime
+                .reconcile_line_anchors(&ctx.session_id, path, &split.lines)
+                .ok()
+        })
+        .flatten();
+    Some(GrepFileContext {
+        lines: split.lines,
+        anchors,
+    })
+}
+
+fn render_context_match(
+    search_match: &psearch::SearchMatch,
+    file_context: &GrepFileContext,
+    resolved: &Path,
+    working_dir: &Path,
+    context_lines: usize,
+) -> String {
+    let total_lines = file_context.lines.len();
+    let start_line = search_match
+        .line_number
+        .saturating_sub(context_lines)
+        .max(1);
+    let end_line = search_match
+        .line_number
+        .saturating_add(context_lines)
+        .min(total_lines);
+    let start_index = start_line.saturating_sub(1);
+    let lines = &file_context.lines[start_index..end_line];
+    let body = file_context.anchors.as_ref().map_or_else(
+        || numbered_lines(start_line, lines),
+        |anchors| line_anchors::format_lines(lines, &anchors[start_index..end_line]),
+    );
+    format!(
+        "--- {} ---\n[Lines: {start_line}-{end_line} of {total_lines}]\n{body}",
+        display_path_hint(resolved, working_dir)
+    )
+}
+
+fn numbered_lines(start_line: usize, lines: &[String]) -> String {
+    lines
+        .iter()
+        .enumerate()
+        .map(|(offset, line)| format!("{}:{line}", start_line.saturating_add(offset)))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn resolve_match_path(path: &Path, working_dir: &Path) -> PathBuf {
+    if path.is_absolute() {
+        return path.to_path_buf();
+    }
+    let candidate = working_dir.join(path);
+    if candidate.exists() {
+        candidate
+    } else {
+        path.to_path_buf()
     }
 }
 
@@ -274,6 +425,63 @@ mod tests {
         assert_eq!(
             result.details()["output_profile"]["anchors"][0]["start_line"],
             1
+        );
+    }
+
+    #[tokio::test]
+    async fn context_lines_render_read_style_sections() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        std::fs::write(
+            temp.path().join("lib.rs"),
+            "before\nfn needle() {}\nafter\n",
+        )
+        .expect("fixture should be written");
+
+        let result = GrepTool
+            .execute(
+                serde_json::json!({
+                    "pattern": "needle",
+                    "path": "lib.rs",
+                    "context_lines": 1
+                }),
+                &crate::test_support::tool_context(temp.path().to_path_buf()),
+            )
+            .await;
+
+        assert!(!result.is_error);
+        assert!(result.content.contains("--- lib.rs ---"));
+        assert!(result.content.contains("[Lines: 1-3 of 4]"));
+        assert!(result.content.contains("1:before"));
+        assert!(result.content.contains("2:fn needle() {}"));
+        assert!(result.content.contains("3:after"));
+    }
+
+    #[tokio::test]
+    async fn anchored_search_output_reconciles_line_anchors() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let file = temp.path().join("lib.rs");
+        std::fs::write(&file, "before\nfn needle() {}\nafter\n")
+            .expect("fixture should be written");
+        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
+
+        let result = GrepTool
+            .execute(
+                serde_json::json!({
+                    "pattern": "needle",
+                    "path": "lib.rs",
+                    "context_lines": 1,
+                    "include_anchors": true
+                }),
+                &ctx,
+            )
+            .await;
+
+        assert!(!result.is_error);
+        assert!(result.content.contains("--- lib.rs ---"));
+        assert!(result.content.contains("§fn needle() {}"));
+        assert!(
+            ctx.tool_runtime
+                .has_line_anchor_state(&ctx.session_id, &file)
         );
     }
 }

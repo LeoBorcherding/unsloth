@@ -49,7 +49,6 @@ pub(super) struct ContextCompactionRequest<'a> {
     model: &'a str,
     analysis: &'a ContextAnalysis,
     message_count: usize,
-    framed_messages: &'a [Message],
 }
 
 impl<'a> ContextCompactionRequest<'a> {
@@ -57,13 +56,11 @@ impl<'a> ContextCompactionRequest<'a> {
         model: &'a str,
         analysis: &'a ContextAnalysis,
         message_count: usize,
-        framed_messages: &'a [Message],
     ) -> Self {
         Self {
             model,
             analysis,
             message_count,
-            framed_messages,
         }
     }
 }
@@ -72,7 +69,6 @@ pub(super) async fn preflight_compact_if_needed(
     agent: &Agent,
     event_tx: &mpsc::Sender<SessionEvent>,
     turn: u32,
-    max_tokens: u32,
     request: ContextCompactionRequest<'_>,
 ) -> Result<Option<PendingContextCompaction>> {
     if !agent.runtime.auto_compact {
@@ -89,8 +85,7 @@ pub(super) async fn preflight_compact_if_needed(
 
     let trigger_tokens = compaction_trigger_tokens(
         pressure.context_window,
-        u64::from(max_tokens),
-        agent.runtime.compact_threshold,
+        agent.runtime.auto_compact_threshold,
     );
     if pressure.context_window == 0 || pressure.tokens_used <= trigger_tokens {
         return Ok(None);
@@ -102,7 +97,6 @@ pub(super) async fn preflight_compact_if_needed(
         turn,
         pressure,
         None,
-        request.framed_messages,
         compact::CompactPolicy::AutoStrict,
     )
     .await
@@ -127,7 +121,6 @@ pub(super) async fn compact_context_for_request(
         turn,
         pressure,
         custom_instructions,
-        request.framed_messages,
         compact::CompactPolicy::ManualCheckpoint,
     )
     .await
@@ -158,7 +151,6 @@ async fn compact_for_pressure(
     turn: u32,
     pressure: ContextPressure,
     custom_instructions: Option<&str>,
-    framed_messages: &[Message],
     policy: compact::CompactPolicy,
 ) -> Result<Option<PendingContextCompaction>> {
     if static_overhead_from_breakdown(&pressure.before_breakdown) >= pressure.context_window {
@@ -176,14 +168,8 @@ async fn compact_for_pressure(
         return Ok(None);
     }
     emit_compaction_started(agent, event_tx, turn, &pressure).await;
-    let applied = compact_conversation_for_pressure(
-        agent,
-        &pressure,
-        custom_instructions,
-        framed_messages,
-        policy,
-    )
-    .await?;
+    let applied =
+        compact_conversation_for_pressure(agent, &pressure, custom_instructions, policy).await?;
     if !applied.applied {
         let reason = applied
             .reason
@@ -230,6 +216,12 @@ pub(super) async fn complete_preflight_compaction(
     let succeeded = status == ContextCompactionStatus::Succeeded;
     if status != ContextCompactionStatus::Succeeded {
         restore_messages(agent, pending.original_messages.clone());
+    }
+    if succeeded && let Some(session_id) = agent.conversation.session_id.as_deref() {
+        agent
+            .runtime
+            .tool_runtime
+            .clear_session_file_state(session_id);
     }
     let tokens_after = if succeeded {
         after_analysis.total_tokens
@@ -365,18 +357,12 @@ async fn emit_completed_without_mutation(
     clippy::cast_sign_loss,
     reason = "context compaction threshold is a user-facing approximate percentage"
 )]
-pub(super) fn compaction_trigger_tokens(
-    context_window: u64,
-    max_output_tokens: u64,
-    threshold: f64,
-) -> u64 {
+pub(super) fn compaction_trigger_tokens(context_window: u64, threshold: f64) -> u64 {
     if context_window == 0 {
         return 0;
     }
     let threshold = threshold.clamp(0.0, 1.0);
-    let threshold_target = (context_window as f64 * threshold) as u64;
-    let output_reserve = max_output_tokens.min(context_window / 5);
-    threshold_target.min(context_window.saturating_sub(output_reserve))
+    (context_window as f64 * threshold) as u64
 }
 
 fn compactable_tokens(breakdown: &ContextTokenBreakdown) -> u64 {
@@ -463,18 +449,16 @@ async fn compact_conversation_for_pressure(
     agent: &Agent,
     pressure: &ContextPressure,
     custom_instructions: Option<&str>,
-    framed_messages: &[Message],
     policy: compact::CompactPolicy,
 ) -> Result<AppliedCompaction> {
     let msgs_snapshot = agent.conversation.messages.lock().clone();
-    let framed_snapshot = framed_messages.to_vec();
     let mut compact_context = compact_context_for_agent(agent).await?;
     compact_context.policy = policy;
     let budget = compact_budget(agent, pressure);
     match compact::compact_conversation_with_summary_messages(
         agent.provider.as_ref(),
         &msgs_snapshot,
-        &framed_snapshot,
+        &msgs_snapshot,
         &pressure.model_name,
         budget,
         compact_context,

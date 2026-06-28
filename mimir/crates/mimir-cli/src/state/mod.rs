@@ -20,8 +20,6 @@ pub use app_state::AppState;
 pub(crate) use choice_index::{
     clamp as clamp_choice_index, next as next_choice_index, previous as previous_choice_index,
 };
-#[cfg(test)]
-pub(crate) use conversation::ToolContextSourceSpan;
 pub use conversation::{
     BashTranscript, PlanReadyPreview, ToolCall, ToolContextVisibility, ToolContextVisibilityState,
     ToolStatus, Turn, TurnPart, TurnRole,

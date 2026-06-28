@@ -7,9 +7,7 @@ use super::{
     cancel::{self, ActiveRunGuard},
     compaction,
     context_events::emit_context_snapshot,
-    context_frame,
-    context_frame::ContextFrameEvents,
-    history,
+    context_frame, history,
 };
 
 const MANUAL_COMPACTION_TURN: u32 = 0;
@@ -29,15 +27,8 @@ pub(crate) async fn compact_context_streaming(
 
     history::load_session_history_silent(agent).await?;
     let selection = context_frame::selection_for_current_session(agent);
-    let (mut request_bundle, mut analysis, mut outcome) =
+    let (mut request_bundle, mut analysis, _) =
         context_frame::build_analyzed_request(agent, &[], &selection);
-    let _ = context_frame::emit_context_frame_compactions(
-        agent,
-        &event_tx,
-        &outcome,
-        ContextFrameEvents::Suppress,
-    )
-    .await;
 
     if let Some(pending_compaction) = compaction::compact_context_for_request(
         agent,
@@ -48,20 +39,12 @@ pub(crate) async fn compact_context_streaming(
             &request_bundle.model,
             &analysis,
             request_bundle.message_count,
-            &request_bundle.request.messages,
         ),
     )
     .await?
     {
-        (request_bundle, analysis, outcome) =
+        (request_bundle, analysis, _) =
             context_frame::build_analyzed_request(agent, &[], &selection);
-        let _ = context_frame::emit_context_frame_compactions(
-            agent,
-            &event_tx,
-            &outcome,
-            ContextFrameEvents::Suppress,
-        )
-        .await;
         if !compaction::complete_preflight_compaction(
             agent,
             &event_tx,
@@ -70,26 +53,12 @@ pub(crate) async fn compact_context_streaming(
         )
         .await?
         {
-            (request_bundle, analysis, outcome) =
+            (request_bundle, analysis, _) =
                 context_frame::build_analyzed_request(agent, &[], &selection);
-            let _ = context_frame::emit_context_frame_compactions(
-                agent,
-                &event_tx,
-                &outcome,
-                ContextFrameEvents::Suppress,
-            )
-            .await;
         }
     } else {
-        (request_bundle, analysis, outcome) =
+        (request_bundle, analysis, _) =
             context_frame::build_analyzed_request(agent, &[], &selection);
-        let _ = context_frame::emit_context_frame_compactions(
-            agent,
-            &event_tx,
-            &outcome,
-            ContextFrameEvents::Suppress,
-        )
-        .await;
     }
 
     emit_context_snapshot(

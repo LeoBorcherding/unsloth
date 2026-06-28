@@ -222,6 +222,7 @@ mod tests {
             files: vec![FileReadEntry {
                 path: "src/lib.rs".to_string(),
                 include_anchors: false,
+                file_hash: "file-hash".to_string(),
                 start_line: Some(start_line),
                 end_line: Some(end_line),
                 total_lines,
@@ -307,6 +308,7 @@ mod tests {
                 files: vec![FileReadEntry {
                     path: "crates/cersei-embeddings/src/lib.rs".to_string(),
                     include_anchors: false,
+                    file_hash: "file-hash".to_string(),
                     start_line: Some(1),
                     end_line: Some(8),
                     total_lines: 8,
@@ -439,7 +441,7 @@ mod tests {
     }
 
     #[test]
-    fn full_read_file_above_500_lines_preserves_source_under_visible_budget() {
+    fn full_read_file_above_500_lines_is_not_output_capped() {
         let content = numbered_lines(501);
         let profile = full_file_read_profile(501);
 

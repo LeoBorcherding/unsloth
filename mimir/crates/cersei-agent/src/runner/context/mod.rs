@@ -1,15 +1,10 @@
 mod ledger;
 mod manager;
-mod pruning;
 mod repair;
-mod source_visibility;
 #[cfg(test)]
 mod tests;
 mod tool_round;
 mod visibility;
-
-const CHARS_PER_TOKEN: u64 = 4;
-const PERCENT_SCALE: u64 = 100;
 
 pub(super) use ledger::VisibleAnchoredRead;
 pub(super) use manager::{ContextFrameOutcome, ContextManager};

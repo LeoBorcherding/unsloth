@@ -1,11 +1,9 @@
 use std::collections::{HashMap, HashSet};
 
-use cersei_tools::{FileChangeProfile, ToolOutputProfile};
-use cersei_types::{ContentBlock, Message, ToolResultContent};
+use cersei_tools::{FileChangeProfile, FileReadEntry, FileReadProfile, ToolOutputProfile};
+use cersei_types::{ContentBlock, ToolResultContent};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-
-use super::source_visibility::{full_source_visibility, preview_source_visibility};
 
 pub(super) const CONTEXT_VISIBILITY_DETAILS_KEY: &str = "context_visibility";
 pub(super) const TRANSCRIPT_GROUP_ID_DETAILS_KEY: &str = "transcript_group_id";
@@ -15,7 +13,6 @@ pub(super) const DURATION_MS_DETAILS_KEY: &str = "duration_ms";
 #[serde(rename_all = "snake_case")]
 pub(in crate::runner) enum ContextVisibilityState {
     Full,
-    Preview,
     Hidden,
 }
 
@@ -28,8 +25,6 @@ pub(in crate::runner) struct ContextVisibility {
     pub content_fingerprint: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub visible_fingerprint: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub omitted_ranges: Vec<OmittedSourceRange>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -41,41 +36,6 @@ pub(in crate::runner) struct VisibleSourceSpan {
     pub end_line: Option<u64>,
     pub anchors_available: bool,
     pub content_fingerprint: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub(in crate::runner) struct OmittedSourceRange {
-    pub path: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub start_line: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub end_line: Option<u64>,
-}
-
-pub(super) fn tool_result_chars(messages: &[Message]) -> usize {
-    messages
-        .iter()
-        .filter_map(Message::as_tool_result)
-        .map(|result| tool_result_content_len(&result.content))
-        .sum()
-}
-
-fn tool_result_content_len(content: &ToolResultContent) -> usize {
-    match content {
-        ToolResultContent::Text(text) => text.len(),
-        ToolResultContent::Blocks(blocks) => blocks
-            .iter()
-            .map(|block| match block {
-                ContentBlock::Text { text } | ContentBlock::ModelContext { text } => text.len(),
-                ContentBlock::Image { .. }
-                | ContentBlock::ToolCall { .. }
-                | ContentBlock::Thinking { .. }
-                | ContentBlock::RedactedThinking { .. }
-                | ContentBlock::Document { .. }
-                | ContentBlock::Unknown { .. } => 0,
-            })
-            .sum(),
-    }
 }
 
 pub(super) fn tool_result_content_text(content: &ToolResultContent) -> String {
@@ -134,7 +94,7 @@ pub(in crate::runner) fn write_context_visibility_for_result(
             if sha256_hex(visible_content.as_bytes()) == profile.content_fingerprint {
                 full_source_visibility(&profile, visible_content)
             } else {
-                preview_source_visibility(&profile, visible_content)
+                hidden_context_visibility(visible_content)
             }
         }
         Some(ToolOutputProfile::FileChange(profile)) => {
@@ -180,7 +140,26 @@ fn file_change_context_visibility(
         anchors_available,
         content_fingerprint: Some(visible_fingerprint.clone()),
         visible_fingerprint: Some(visible_fingerprint),
-        omitted_ranges: Vec::new(),
+    }
+}
+
+fn full_source_visibility(profile: &FileReadProfile, visible_text: &str) -> ContextVisibility {
+    ContextVisibility {
+        state: ContextVisibilityState::Full,
+        source_spans: profile.files.iter().map(visible_span_from_entry).collect(),
+        anchors_available: profile.includes_anchors(),
+        content_fingerprint: Some(profile.content_fingerprint.clone()),
+        visible_fingerprint: Some(sha256_hex(visible_text.as_bytes())),
+    }
+}
+
+fn visible_span_from_entry(file: &FileReadEntry) -> VisibleSourceSpan {
+    VisibleSourceSpan {
+        path: file.path.clone(),
+        start_line: file.start_line,
+        end_line: file.end_line,
+        anchors_available: file.include_anchors,
+        content_fingerprint: file.content_fingerprint.clone(),
     }
 }
 
@@ -191,7 +170,6 @@ fn hidden_context_visibility(visible_content: &str) -> ContextVisibility {
         anchors_available: false,
         content_fingerprint: None,
         visible_fingerprint: Some(sha256_hex(visible_content.as_bytes())),
-        omitted_ranges: Vec::new(),
     }
 }
 

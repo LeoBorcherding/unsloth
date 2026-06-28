@@ -733,6 +733,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn anchored_grep_output_records_visible_anchor_words() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let src = temp.path().join("src");
+        std::fs::create_dir(&src).expect("src dir should be created");
+        let file = src.join("lib.rs");
+        std::fs::write(&file, "fn needle() {}\n").expect("fixture should be written");
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .working_dir(temp.path())
+            .build_sync()
+            .expect("agent should build");
+        let mut state = tool_state(&agent);
+        let visible_content = "--- src/lib.rs ---\n[Lines: 1-1 of 1]\nAnchor§fn needle() {}";
+        let result = ToolResult::success(visible_content).with_output_profile(
+            cersei_tools::ToolOutputProfile::Retrieval(cersei_tools::RetrievalProfile {
+                subject: "pattern=\"needle\"; path=\"src\"".to_string(),
+                total: Some(1),
+                shown: Some(1),
+                anchors: vec![cersei_tools::RetrievalAnchor {
+                    label: Some("src/lib.rs:1".to_string()),
+                    read_path: Some("src/lib.rs".to_string()),
+                    start_line: Some(1),
+                    end_line: Some(1),
+                }],
+            }),
+        );
+
+        record_visible_anchor_observation(
+            &mut state,
+            cersei_tools::tool_names::GREP,
+            &result,
+            visible_content,
+        );
+
+        let key = tool_path_key(file.to_string_lossy().as_ref(), &state.tool_ctx.working_dir);
+        let anchor_words = state
+            .visible_anchor_words
+            .get(&key)
+            .expect("grep anchors should be visible to edit guard");
+        assert!(anchor_words.contains("Anchor"));
+    }
+
+    #[tokio::test]
     async fn malformed_plan_mode_edit_file_reports_input_shape_error() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         let plan_path = temp.path().join(".mimir/plans/session-plan.md");

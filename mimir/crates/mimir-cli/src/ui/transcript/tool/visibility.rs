@@ -1,5 +1,4 @@
 use cersei_agent::events::ToolResultCompaction;
-use cersei_agent::events::ToolResultCompactionStage;
 use cersei_tools::ToolDisplayKind;
 
 use crate::state::{ToolCall, ToolContextVisibility, ToolContextVisibilityState, ToolStatus};
@@ -73,11 +72,7 @@ fn file_read_context_visibility_notes(
         else {
             continue;
         };
-        let base = if visibility.state == ToolContextVisibilityState::Preview {
-            "file preview"
-        } else {
-            "file view"
-        };
+        let base = "file view";
         let prefix = if multi_file {
             format!("{base}: {}", span.path)
         } else {
@@ -85,11 +80,7 @@ fn file_read_context_visibility_notes(
         };
         notes.push(format!("{prefix}: {range}"));
         if span.anchors_available {
-            let anchor_note = if visibility.state == ToolContextVisibilityState::Preview {
-                "anchored preview"
-            } else {
-                "anchored read"
-            };
+            let anchor_note = "anchored read";
             if multi_file {
                 notes.push(format!("{anchor_note}: {}", span.path));
             } else {
@@ -132,7 +123,7 @@ fn context_span_range(
 fn compaction_note(compaction: &ToolResultCompaction) -> String {
     let base = format!(
         "{}: {} -> {} before model",
-        compaction_label(compaction),
+        "tool output capped",
         compact_bytes(compaction.original_bytes),
         compact_bytes(compaction.compacted_bytes)
     );
@@ -140,23 +131,6 @@ fn compaction_note(compaction: &ToolResultCompaction) -> String {
         return format!("{base}; raw artifact saved");
     }
     base
-}
-
-fn compaction_label(compaction: &ToolResultCompaction) -> &'static str {
-    match compaction.strategy.as_str() {
-        "source-preview-cap" => "source preview capped",
-        "source-visible-budget" => "context frame hid file content",
-        "tool-round-budget" => "context frame compacted result",
-        "tool-round-repaired" => "tool result pair repaired",
-        "condense-summary" => "condense summary compacted context",
-        "structured-cap-profile" | "generic-char-cap" | "deterministic-fallback" => {
-            "tool output capped"
-        }
-        _ => match compaction.stage {
-            ToolResultCompactionStage::OutputCap => "tool output capped",
-            ToolResultCompactionStage::ContextFrame => "context frame compacted result",
-        },
-    }
 }
 
 fn compact_bytes(bytes: u64) -> String {

@@ -1,7 +1,9 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use cersei_tools::{FileChangeProfile, ToolOutputProfile, ToolResult, ToolRetryPolicy};
+use cersei_tools::{
+    FileChangeProfile, RetrievalProfile, ToolOutputProfile, ToolResult, ToolRetryPolicy,
+};
 use sha2::{Digest, Sha256};
 
 use super::tool_state::ToolExecutionState;
@@ -30,6 +32,9 @@ pub(super) fn record_visible_anchor_observation(
             if tool_name == cersei_tools::tool_names::EDIT_FILE =>
         {
             record_file_change_anchor_words(state, profile, visible_content);
+        }
+        ToolOutputProfile::Retrieval(profile) if tool_name == cersei_tools::tool_names::GREP => {
+            record_retrieval_anchor_words(state, profile, visible_content);
         }
         ToolOutputProfile::Generic
         | ToolOutputProfile::Retrieval(_)
@@ -81,6 +86,35 @@ fn record_file_change_anchor_words(
                 &state.tool_ctx.working_dir,
             ),
             anchor_words,
+        );
+    }
+}
+
+fn record_retrieval_anchor_words(
+    state: &mut ToolExecutionState,
+    profile: &RetrievalProfile,
+    visible_content: &str,
+) {
+    let anchor_words_by_path = super::context::visible_anchor_words_by_path(visible_content);
+    for read_path in profile
+        .anchors
+        .iter()
+        .filter_map(|anchor| anchor.read_path.as_deref())
+    {
+        let Some(anchor_words) = anchor_words_by_path.get(read_path) else {
+            continue;
+        };
+        if anchor_words.is_empty() {
+            continue;
+        }
+        let resolved =
+            cersei_tools::permissions::resolve_path(read_path, &state.tool_ctx.working_dir);
+        state.visible_anchor_words.insert(
+            tool_path_key(
+                resolved.to_string_lossy().as_ref(),
+                &state.tool_ctx.working_dir,
+            ),
+            anchor_words.clone(),
         );
     }
 }

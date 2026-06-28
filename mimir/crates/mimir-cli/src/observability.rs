@@ -102,13 +102,11 @@ impl AgentTraceRecorder {
 
     pub fn record_agent_rebuilt(
         &self,
-        tool_result_budget: usize,
         compression_level: &str,
         active_tools: &[String],
         available_tools: &[String],
     ) {
         let payload = json!({
-            "tool_result_budget": tool_result_budget,
             "compression_level": compression_level,
             "active_tools": active_tools,
             "available_tools": available_tools,
@@ -213,7 +211,6 @@ mod tests {
 
     fn record_trace_fixture(recorder: &AgentTraceRecorder) {
         recorder.record_agent_rebuilt(
-            50_000,
             "off",
             &[
                 cersei_tools::tool_names::READ_FILE.to_string(),
@@ -269,7 +266,6 @@ mod tests {
                 output_token_estimate: 20,
                 context_window: 200_000,
                 tool_result_chars: 32,
-                tool_result_budget: 50_000,
                 compression_level: "off".to_string(),
                 tool_results_by_tool: vec![ToolResultStats {
                     tool_name: cersei_tools::tool_names::READ_FILE.to_string(),
@@ -364,7 +360,6 @@ mod tests {
             assert_eq!(record["sequence"], u64::try_from(index + 1).unwrap());
         }
         assert_eq!(records[1]["event"], "agent_rebuilt");
-        assert_eq!(records[1]["payload"]["tool_result_budget"], 50_000);
         assert_eq!(records[1]["payload"]["compression_level"], "off");
         assert!(
             records[1]["payload"]["active_tools"]
