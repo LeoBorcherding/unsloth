@@ -96,7 +96,7 @@ impl Tool for ReadFileTool {
                 r#"{"paths":["src/lib.rs"],"include_anchors":true}"#,
                 r#"{"paths":["Cargo.toml","crates/cersei-tools/Cargo.toml"]}"#,
             ],
-            "If a path is missing, copy an exact path from search results and retry. If output is compacted or capped, rerun read_file with a narrower start_line/end_line range. To edit, read the affected range with include_anchors=true so you have current full-line anchors.",
+            "If a path is missing, copy an exact path from search results and retry. If output is compacted or capped, rerun read_file with a narrower start_line/end_line range. To edit, read the affected range with include_anchors=true so you have current full-line anchors; never invent anchor words from code text.",
         )
     }
 
@@ -232,11 +232,7 @@ async fn read_one_file(
     let file_hash = line_anchors::content_hash_hex(&raw);
     ctx.tool_runtime
         .record_file_context(&ctx.session_id, &path, &raw, FileContextSource::ReadTool);
-    if full_file_read
-        && let Some(last_hash) =
-            ctx.tool_runtime
-                .read_file_hash(&ctx.session_id, &path, input.include_anchors)
-        && last_hash == file_hash
+    if let Some(last_hash) = unchanged_full_read_hash(input, ctx, &path, full_file_read, &file_hash)
     {
         let display_path = canonical_display_path(&path);
         let section = render_unchanged_file_section(&display_path, &last_hash);
@@ -247,6 +243,8 @@ async fn read_one_file(
     }
 
     let split = line_anchors::split_file_text(&raw);
+    let anchors =
+        reconcile_read_anchors(input, ctx, &path, &split.lines).map_err(ToolResult::error)?;
     let total_lines = if raw.is_empty() && !input.include_anchors {
         0
     } else {
@@ -256,8 +254,14 @@ async fn read_one_file(
     let visible_lines = &split.lines[start_index..end_index];
     let lines_returned = visible_lines.len();
     let rendered = if input.include_anchors {
-        anchored_lines(ctx, &path, &split.lines, start_index, end_index)
-            .map_err(ToolResult::error)?
+        format_anchored_lines(
+            &split.lines,
+            anchors
+                .as_deref()
+                .expect("anchored reads should fail before rendering without anchors"),
+            start_index,
+            end_index,
+        )
     } else {
         line_anchors::join_file_text(visible_lines, split.newline)
     };
@@ -374,29 +378,70 @@ fn selected_bounds(
     }
 }
 
-fn anchored_lines(
+fn unchanged_full_read_hash(
+    input: &ReadFileInput,
     ctx: &ToolContext,
     path: &Path,
+    full_file_read: bool,
+    file_hash: &str,
+) -> Option<String> {
+    if !full_file_read {
+        return None;
+    }
+    let last_hash =
+        ctx.tool_runtime
+            .read_file_hash(&ctx.session_id, path, input.include_anchors)?;
+    if last_hash != file_hash {
+        return None;
+    }
+    if input.include_anchors
+        && !ctx
+            .tool_runtime
+            .has_line_anchor_state(&ctx.session_id, path)
+    {
+        return None;
+    }
+    Some(last_hash)
+}
+
+fn reconcile_read_anchors(
+    input: &ReadFileInput,
+    ctx: &ToolContext,
+    path: &Path,
+    lines: &[String],
+) -> Result<Option<Vec<String>>, String> {
+    match ctx
+        .tool_runtime
+        .reconcile_line_anchors(&ctx.session_id, path, lines)
+    {
+        Ok(anchors) => Ok(Some(anchors)),
+        Err(error) if input.include_anchors => Err(anchor_unavailable_message(path, error)),
+        Err(_) => Ok(None),
+    }
+}
+
+fn anchor_unavailable_message(path: &Path, error: line_anchors::AnchorStateError) -> String {
+    match error {
+        line_anchors::AnchorStateError::MassiveFile { line_count } => {
+            format!(
+                "Anchored mode is unavailable for {}: file has {line_count} lines, above the {} line limit.\nRecovery: use unanchored read_file with a narrower start_line/end_line range for inspection; edit_file anchored editing is unavailable for this file.",
+                path.display(),
+                line_anchors::MAX_TRACKED_LINES
+            )
+        }
+    }
+}
+
+fn format_anchored_lines(
     all_lines: &[String],
+    anchors: &[String],
     start_index: usize,
     end_index: usize,
-) -> Result<String, String> {
-    let anchors = ctx
-        .tool_runtime
-        .reconcile_line_anchors(&ctx.session_id, path, all_lines)
-        .map_err(|error| match error {
-            line_anchors::AnchorStateError::MassiveFile { line_count } => {
-                format!(
-                    "Anchored mode is unavailable for {}: file has {line_count} lines, above the {} line limit.\nRecovery: use unanchored read_file with a narrower start_line/end_line range for inspection; edit_file anchored editing is unavailable for this file.",
-                    path.display(),
-                    line_anchors::MAX_TRACKED_LINES
-                )
-            }
-        })?;
-    Ok(line_anchors::format_lines(
+) -> String {
+    line_anchors::format_lines(
         &all_lines[start_index..end_index],
         &anchors[start_index..end_index],
-    ))
+    )
 }
 
 fn render_file_section(
@@ -476,6 +521,7 @@ mod tests {
         assert!(contract.usage.contains("Directory paths are not valid"));
         assert!(contract.usage.contains("include_anchors=true"));
         assert!(contract.recovery.contains("read_file"));
+        assert!(contract.recovery.contains("never invent anchor words"));
     }
 
     #[tokio::test]
@@ -510,6 +556,10 @@ mod tests {
         assert_eq!(records[0].source, FileContextSource::ReadTool);
         assert!(!records[0].requires_reread);
         assert_eq!(records[0].path, temp.path().join("sample.txt"));
+        assert!(
+            ctx.tool_runtime
+                .has_line_anchor_state(&ctx.session_id, &temp.path().join("sample.txt"))
+        );
     }
 
     #[tokio::test]
@@ -587,6 +637,10 @@ mod tests {
         assert!(!ranged.is_error);
         assert!(ranged.content.contains("alpha"));
         assert!(!ranged.content.contains("Unchanged"));
+        assert!(
+            ctx.tool_runtime
+                .has_line_anchor_state(&ctx.session_id, &path)
+        );
     }
 
     #[tokio::test]
@@ -641,6 +695,50 @@ mod tests {
                 .contains("Unchanged")
         );
         assert!(plain_reread.content.contains("Unchanged"));
+    }
+
+    #[tokio::test]
+    async fn anchored_full_reread_after_anchor_eviction_returns_current_anchors() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let path = temp.path().join("sample.txt");
+        std::fs::write(&path, "alpha\n").expect("fixture file should be written");
+        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
+
+        let first = ReadFileTool
+            .execute(
+                serde_json::json!({ "paths": ["sample.txt"], "include_anchors": true }),
+                &ctx,
+            )
+            .await;
+        assert!(!first.is_error, "{}", first.content);
+        assert!(first.content.contains("§alpha"));
+
+        let lines = vec!["filler".to_string()];
+        for index in 0..=line_anchors::MAX_TRACKED_FILES_PER_SESSION {
+            let filler = temp.path().join(format!("filler-{index}.txt"));
+            ctx.tool_runtime
+                .reconcile_line_anchors(&ctx.session_id, &filler, &lines)
+                .expect("filler anchors should reconcile");
+        }
+        assert!(
+            !ctx.tool_runtime
+                .has_line_anchor_state(&ctx.session_id, &path)
+        );
+
+        let reread = ReadFileTool
+            .execute(
+                serde_json::json!({ "paths": ["sample.txt"], "include_anchors": true }),
+                &ctx,
+            )
+            .await;
+
+        assert!(!reread.is_error, "{}", reread.content);
+        assert!(!reread.content.contains("Unchanged"));
+        assert!(reread.content.contains("§alpha"));
+        assert!(
+            ctx.tool_runtime
+                .has_line_anchor_state(&ctx.session_id, &path)
+        );
     }
 
     #[tokio::test]
@@ -814,6 +912,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn plain_ranged_read_of_massive_file_succeeds_without_anchor_state() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let path = temp.path().join("massive.txt");
+        std::fs::write(
+            &path,
+            (0..=line_anchors::MAX_TRACKED_LINES)
+                .map(|index| format!("line {index}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+        .expect("fixture file should be written");
+        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
+
+        let result = ReadFileTool
+            .execute(
+                serde_json::json!({
+                    "paths": ["massive.txt"],
+                    "start_line": 1,
+                    "end_line": 2
+                }),
+                &ctx,
+            )
+            .await;
+
+        assert!(!result.is_error, "{}", result.content);
+        assert!(result.content.contains("line 0\nline 1"));
+        assert!(
+            !ctx.tool_runtime
+                .has_line_anchor_state(&ctx.session_id, &path)
+        );
+    }
+
+    #[tokio::test]
     async fn anchored_reads_produce_anchor_prefixed_lines() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         std::fs::write(temp.path().join("sample.txt"), "alpha\nbeta\ngamma")
@@ -841,6 +972,45 @@ mod tests {
         assert!(profile.files[0].include_anchors);
         assert_eq!(profile.files[0].start_line, Some(2));
         assert_eq!(profile.files[0].end_line, Some(3));
+    }
+
+    #[tokio::test]
+    async fn anchored_read_uses_plain_read_anchor_state() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let path = temp.path().join("sample.txt");
+        std::fs::write(&path, "alpha\nbeta\n").expect("fixture file should be written");
+        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
+
+        let plain = ReadFileTool
+            .execute(serde_json::json!({ "paths": ["sample.txt"] }), &ctx)
+            .await;
+        assert!(!plain.is_error);
+        assert!(
+            ctx.tool_runtime
+                .has_line_anchor_state(&ctx.session_id, &path)
+        );
+        let split = line_anchors::split_file_text("alpha\nbeta\n");
+        let anchors = ctx
+            .tool_runtime
+            .reconcile_line_anchors(&ctx.session_id, &path, &split.lines)
+            .expect("plain read should have warmed anchors");
+
+        let anchored = ReadFileTool
+            .execute(
+                serde_json::json!({
+                    "paths": ["sample.txt"],
+                    "include_anchors": true
+                }),
+                &ctx,
+            )
+            .await;
+
+        assert!(!anchored.is_error, "{}", anchored.content);
+        assert!(
+            anchored
+                .content
+                .contains(&line_anchors::format_line(&anchors[0], "alpha"))
+        );
     }
 
     #[tokio::test]

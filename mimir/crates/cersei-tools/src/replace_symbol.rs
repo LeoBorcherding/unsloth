@@ -415,6 +415,7 @@ impl ResolvedBatch {
                 .join(", ");
             lines.push(format!("  {}: {symbols}", file.display_path));
         }
+        lines.push("Any existing hash anchors for these symbols are now stale.".to_string());
         lines.join("\n")
     }
 }
@@ -458,6 +459,11 @@ mod tests {
             .await;
 
         assert!(!result.is_error, "{}", result.content);
+        assert!(
+            result
+                .content
+                .contains("Any existing hash anchors for these symbols are now stale.")
+        );
         assert_eq!(
             std::fs::read_to_string(&path).expect("fixture should be readable"),
             "fn greet() {\n    println!(\"new\");\n}\n"

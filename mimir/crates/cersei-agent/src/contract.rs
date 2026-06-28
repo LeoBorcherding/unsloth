@@ -440,7 +440,7 @@ fn tool_use_block(tools: &[ToolContract]) -> String {
     });
     if has_write && has_edit {
         text.push_str(
-            "\n- Use write_to_file for full-file creation or overwrite, edit_file for anchored targeted edits, and replace_symbol for whole-symbol replacements.",
+            "\n- Use write_to_file for new files, generated files, or deliberate full-file replacement. For existing source edits, prefer edit_file with visible anchors or replace_symbol.",
         );
     }
     if tools
@@ -452,6 +452,7 @@ fn tool_use_block(tools: &[ToolContract]) -> String {
     {
         text.push_str(
             "\n- Anchored read_file output is the control plane for edit_file. Copy current full-line anchors exactly, including the anchor word and line text.\n\
+             - Anchor words are opaque runtime tokens; never invent them from symbols, filenames, or line text. If you cannot see the exact Anchor§line now, call read_file with include_anchors=true.\n\
              - Replacement text is raw final file content; do not include anchor prefixes in replacement text.\n\
              - Reread with include_anchors=true only when anchors are stale, missing, or not visible for the affected range.\n\n\
              Anchored read example:\n\
@@ -769,7 +770,40 @@ mod tests {
         assert!(
             contract
                 .system_prompt
+                .contains("Anchor words are opaque runtime tokens")
+        );
+        assert!(
+            contract
+                .system_prompt
                 .contains("do not include anchor prefixes in replacement text")
+        );
+    }
+
+    #[test]
+    fn write_edit_contract_prefers_anchored_source_edits() {
+        let opts = AgentContractOptions {
+            mode_selection: ModeSelection::single(TurnMode::Build(BuildSubmode::Code)),
+            ..Default::default()
+        };
+
+        let contract = render_agent_contract(
+            &opts,
+            vec![
+                tool(cersei_tools::tool_names::WRITE),
+                tool(cersei_tools::tool_names::EDIT_FILE),
+                tool(cersei_tools::tool_names::REPLACE_SYMBOL),
+            ],
+        );
+
+        assert!(
+            contract
+                .system_prompt
+                .contains("Use write_to_file for new files, generated files")
+        );
+        assert!(
+            contract
+                .system_prompt
+                .contains("For existing source edits, prefer edit_file")
         );
     }
 

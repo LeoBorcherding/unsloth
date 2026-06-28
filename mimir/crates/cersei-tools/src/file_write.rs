@@ -114,8 +114,8 @@ impl Tool for FileWriteTool {
     fn contract(&self) -> crate::ToolContract {
         crate::explicit_contract(
             self,
-            "Create or completely overwrite a file with final content.",
-            "Use write_to_file when you can provide the full final content for a file. It creates missing parent directories, creates the file when missing, and overwrites an existing regular file. Do not use anchors for addressing with write_to_file; provide raw final content. Use edit_file for anchored targeted edits and replace_symbol for whole-symbol source replacements.",
+            "Create files or deliberately replace complete files.",
+            "Use write_to_file for new files, generated files, or deliberate full-file replacement when you have complete final content. It creates missing parent directories, creates the file when missing, and can overwrite an existing regular file when a full replacement is intentional. For existing source edits, prefer edit_file with visible anchors or replace_symbol. Do not use anchors for addressing with write_to_file; provide raw final content.",
             &[r##"{"path":"docs/notes.md","content":"# Notes\n\nImplementation details.\n"}"##],
             "If the target is a directory, choose a file path. If path validation fails, retry with a workspace-relative path. Use edit_file later only with visible anchors that match the current relevant lines, from an anchored read or updated edit_file context.",
         )
@@ -156,10 +156,6 @@ impl Tool for FileWriteTool {
             .begin_mimir_file_write(&ctx.session_id, &path);
         match pfs::write_file(&path, &content).await {
             Ok(()) => {
-                let split = line_anchors::split_file_text(&content);
-                let _ =
-                    ctx.tool_runtime
-                        .reconcile_line_anchors(&ctx.session_id, &path, &split.lines);
                 ctx.tool_runtime.record_file_context(
                     &ctx.session_id,
                     &path,
@@ -258,6 +254,16 @@ mod tests {
         assert!(description.contains("Workspace-relative file path preferred"));
         assert!(description.contains("Absolute paths are also accepted"));
         assert!(description.contains("copy that exact path"));
+    }
+
+    #[test]
+    fn write_contract_prefers_edit_tools_for_existing_source() {
+        let contract = FileWriteTool.contract();
+
+        assert!(contract.summary.contains("deliberately replace"));
+        assert!(contract.usage.contains("new files, generated files"));
+        assert!(contract.usage.contains("For existing source edits"));
+        assert!(contract.usage.contains("prefer edit_file"));
     }
 
     #[test]
@@ -445,7 +451,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn write_to_file_reconciles_runtime_anchors() {
+    async fn write_to_file_does_not_create_runtime_anchor_state() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         let path = temp.path().join("sample.txt");
         let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
@@ -462,8 +468,9 @@ mod tests {
 
         assert!(!result.is_error, "{}", result.content);
         assert!(
-            ctx.tool_runtime
-                .has_line_anchor_state(&ctx.session_id, &path)
+            !ctx.tool_runtime
+                .has_line_anchor_state(&ctx.session_id, &path),
+            "write_to_file should not mint model-visible anchors"
         );
     }
 }
