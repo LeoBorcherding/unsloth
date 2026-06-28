@@ -1,8 +1,10 @@
 use color_eyre::eyre::OptionExt;
 use ratatui::termina::{Event as TerminalEvent, EventReader};
-use std::{io, path::PathBuf, time::Duration};
+use std::{fmt, io, path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::mpsc;
 
+use crate::llm::connection::Connection;
+use crate::session::SessionListItem;
 use crate::state::SubmittedPrompt;
 
 const TICK_FPS: f64 = 30.0;
@@ -30,10 +32,45 @@ pub enum AppEvent {
     GitBranchResolved {
         branch: Option<String>,
     },
+    SessionsLoaded {
+        request_id: u64,
+        result: Result<Vec<SessionListItem>, String>,
+    },
+    LoginModelsFetched {
+        request_id: u64,
+        result: Result<Vec<String>, String>,
+    },
+    ProviderReachabilityResolved {
+        provider_id: String,
+        reachable: bool,
+    },
+    AgentRebuildRequested {
+        request_id: u64,
+    },
+    AgentRebuilt {
+        request_id: u64,
+        result: Box<Result<RebuiltAgent, String>>,
+    },
     NewSession,
     OpenTree,
     Cancel,
     Quit,
+}
+
+pub struct RebuiltAgent {
+    pub agent: Arc<cersei_agent::Agent>,
+    pub connection: Connection,
+    pub supports_thinking: bool,
+}
+
+impl fmt::Debug for RebuiltAgent {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("RebuiltAgent")
+            .field("connection", &self.connection)
+            .field("supports_thinking", &self.supports_thinking)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug)]

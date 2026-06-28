@@ -113,12 +113,12 @@ impl Tool for ReplaceSymbolTool {
         crate::explicit_contract(
             self,
             "Replace complete source-code symbols.",
-            "Use replace_symbol when replacing a whole function, method, class, struct, enum, module, type, interface, trait, or constant in Rust, TypeScript/JavaScript, Python, or Go. Resolve by symbol name, suffix-qualified name, or Rust :: syntax. Add type when a short name could match multiple symbol kinds. All requested symbols must resolve uniquely and without overlapping ranges before any file is written. Writes are committed atomically per file; a later file write failure is not rolled back across earlier files.",
+            "Use replace_symbol when replacing a whole function, method, class, struct, enum, module, type, interface, trait, or constant in Rust, TypeScript/JavaScript, Python, or Go. Resolve by symbol name, suffix-qualified name, or Rust :: syntax. Short names use the first compatible parser-order match; use a suffix-qualified symbol when targeting a specific nested or member symbol. Overlapping replacement ranges are rejected before any file is written. Writes are committed atomically per file; a later file write failure is not rolled back across earlier files.",
             &[
                 r#"{"replacements":[{"path":"src/lib.rs","symbol":"Config::load","type":"function","text":"pub fn load() -> Self {\n    Self::default()\n}"}]}"#,
                 r#"{"replacements":[{"path":"src/app.ts","symbol":"App.render","type":"method","text":"render() {\n  return null;\n}"}]}"#,
             ],
-            "If a symbol is missing or ambiguous, read_file the file or search_code for the exact containing symbol and retry with a suffix-qualified symbol plus type.",
+            "If a symbol is missing, read_file the file or search_code for the exact containing symbol and retry with a suffix-qualified symbol plus type.",
         )
     }
 
@@ -707,12 +707,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn replace_symbol_rejects_ambiguous_symbol() {
+    async fn replace_symbol_uses_first_matching_symbol() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         let path = temp.path().join("lib.rs");
         std::fs::write(
             &path,
-            "mod a { pub fn run() {} }\nmod b { pub fn run() {} }\n",
+            "mod a {\n    pub fn run() {}\n}\nmod b {\n    pub fn run() {}\n}\n",
         )
         .expect("fixture should be written");
         let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
@@ -723,15 +723,18 @@ mod tests {
                     "replacements": [{
                         "path": "lib.rs",
                         "symbol": "run",
-                        "text": "pub fn run() { println!(\"new\"); }\n"
+                        "text": "    pub fn run() { println!(\"new\"); }\n"
                     }]
                 }),
                 &ctx,
             )
             .await;
 
-        assert!(result.is_error);
-        assert!(result.content.contains("ambiguous"));
+        assert!(!result.is_error, "{}", result.content);
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("fixture should be readable"),
+            "mod a {\n    pub fn run() { println!(\"new\"); }\n}\nmod b {\n    pub fn run() {}\n}\n"
+        );
     }
 
     #[tokio::test]

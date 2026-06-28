@@ -1,3 +1,4 @@
+use cersei_provider::registry::ProviderRegistry;
 use color_eyre::eyre::{Result, eyre};
 
 use crate::llm::connection::{self, Connection};
@@ -131,9 +132,10 @@ impl App {
         login.open_provider_list();
         self.state.view.overlay = Overlay::Login(Box::new(login));
         self.state.set_status("Connect provider");
+        self.spawn_provider_reachability_checks();
     }
 
-    pub(super) async fn fetch_login_models(&mut self) {
+    pub(super) fn fetch_login_models(&mut self) {
         let stage = match &self.state.view.overlay {
             Overlay::Login(login) => login.stage,
             _ => return,
@@ -180,24 +182,79 @@ impl App {
             _ => return,
         };
 
+        let request_id = self.next_background_request_id();
         if let Overlay::Login(login) = &mut self.state.view.overlay {
-            login.begin_validating(login.request_id.saturating_add(1), draft.clone());
+            login.begin_validating(request_id, draft.clone());
+        } else {
+            return;
         }
+        self.state.request_redraw();
+        let sender = self.events.sender();
+        tokio::spawn(async move {
+            let result = connection::fetch_models(draft).await;
+            let _ = sender.send(crate::app::events::Event::App(
+                crate::app::events::AppEvent::LoginModelsFetched { request_id, result },
+            ));
+        });
+    }
 
-        match connection::fetch_models(draft).await {
+    pub(super) fn handle_login_models_fetched(
+        &mut self,
+        request_id: u64,
+        result: std::result::Result<Vec<String>, String>,
+    ) {
+        let Overlay::Login(login) = &mut self.state.view.overlay else {
+            return;
+        };
+        if login.request_id != request_id || login.stage != crate::state::LoginStage::Validating {
+            return;
+        }
+        match result {
             Ok(models) => {
-                if let Overlay::Login(login) = &mut self.state.view.overlay {
-                    login.show_models(models);
-                }
+                login.show_models(models);
                 self.state.set_status("Select model");
             }
             Err(error) => {
-                if let Overlay::Login(login) = &mut self.state.view.overlay {
-                    login.show_error(error);
-                }
+                login.show_error(error);
                 self.state.set_status("Provider error");
             }
         }
+    }
+
+    fn spawn_provider_reachability_checks(&self) {
+        let providers = ProviderRegistry::builtin()
+            .providers()
+            .iter()
+            .filter(|entry| !entry.requires_key())
+            .cloned()
+            .collect::<Vec<_>>();
+        if providers.is_empty() {
+            return;
+        }
+        let sender = self.events.sender();
+        tokio::task::spawn_blocking(move || {
+            for provider in providers {
+                let reachable = provider.is_reachable();
+                let _ = sender.send(crate::app::events::Event::App(
+                    crate::app::events::AppEvent::ProviderReachabilityResolved {
+                        provider_id: provider.id,
+                        reachable,
+                    },
+                ));
+            }
+        });
+    }
+
+    pub(super) fn handle_provider_reachability_resolved(
+        &mut self,
+        provider_id: &str,
+        reachable: bool,
+    ) {
+        let Overlay::Login(login) = &mut self.state.view.overlay else {
+            return;
+        };
+        login.update_provider_reachability(provider_id, reachable);
+        self.state.request_redraw();
     }
 
     pub(super) fn toggle_model_visibility(&mut self, choice: &ModelChoice) {

@@ -459,7 +459,7 @@ impl AppState {
             .update_scroll_dimensions(content_height, viewport_height);
     }
 
-    pub fn transcript_scroll_offset(&self) -> u16 {
+    pub fn transcript_scroll_offset(&self) -> usize {
         self.transcript.transcript_scroll_offset()
     }
 
@@ -467,7 +467,7 @@ impl AppState {
         &self,
         content_height: usize,
         viewport_height: u16,
-    ) -> u16 {
+    ) -> usize {
         self.transcript
             .transcript_scroll_offset_for_dimensions(content_height, viewport_height)
     }

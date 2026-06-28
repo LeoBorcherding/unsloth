@@ -19,6 +19,7 @@ pub(crate) struct TranscriptRenderCache {
     committed_preview: Option<CachedTranscriptLines>,
     committed_full: Option<CachedTranscriptLines>,
     latest_assistant: Option<CachedTranscriptLines>,
+    full_session: Option<CachedFullSessionLines>,
     progressing_preview: Option<CachedTranscriptLines>,
     progressing_full: Option<CachedTranscriptLines>,
     #[cfg(test)]
@@ -38,6 +39,20 @@ struct TranscriptLinesKey {
     width: u16,
     generation: u64,
     output_mode: ToolOutputMode,
+}
+
+#[derive(Debug, Clone)]
+struct CachedFullSessionLines {
+    key: FullSessionLinesKey,
+    lines: Arc<[Line<'static>]>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FullSessionLinesKey {
+    width: u16,
+    transcript_generation: u64,
+    progressing_generation: u64,
+    has_live_parts: bool,
 }
 
 impl TranscriptRenderCache {
@@ -114,7 +129,24 @@ impl TranscriptRenderCache {
     }
 
     pub(super) fn full_session_lines(&mut self, app: &App, width: u16) -> Arc<[Line<'static>]> {
-        shared_lines(full_session_transcript_lines(app, width, self))
+        let key = FullSessionLinesKey {
+            width,
+            transcript_generation: app.state.transcript_generation(),
+            progressing_generation: app.state.progressing_generation(),
+            has_live_parts: app.state.transcript.has_live_parts(),
+        };
+        if let Some(full_session) = &self.full_session
+            && full_session.key == key
+        {
+            return full_session.lines.clone();
+        }
+
+        let lines = shared_lines(full_session_transcript_lines(app, width, self));
+        self.full_session = Some(CachedFullSessionLines {
+            key,
+            lines: lines.clone(),
+        });
+        lines
     }
 
     pub(super) fn progressing_lines(

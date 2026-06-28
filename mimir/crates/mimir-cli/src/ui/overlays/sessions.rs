@@ -48,6 +48,7 @@ pub(super) fn render_sessions_overlay(
     let session_lines = session_lines(
         &filtered_sessions,
         layout.list.width,
+        sessions.loading,
         sessions.error.as_deref(),
     );
     render_selectable_list(
@@ -83,8 +84,16 @@ fn sessions_dialog_layout(area: Rect) -> DialogLayout {
 fn session_lines(
     sessions: &[&SessionListItem],
     row_width: u16,
+    loading: bool,
     error: Option<&str>,
 ) -> Vec<Line<'static>> {
+    if loading {
+        return vec![Line::from(Span::styled(
+            pad_to_width("Loading sessions...".to_string(), row_width),
+            Style::default().fg(SUBTLE_TEXT).bg(MODAL_BG),
+        ))];
+    }
+
     if let Some(error) = error {
         return vec![Line::from(Span::styled(
             pad_to_width(error.to_string(), row_width),

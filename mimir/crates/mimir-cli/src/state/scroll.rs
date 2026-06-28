@@ -1,8 +1,8 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TranscriptScroll {
-    offset: u16,
-    content_height: u16,
-    viewport_height: u16,
+    offset: usize,
+    content_height: usize,
+    viewport_height: usize,
     sticky_bottom: bool,
     pending_bottom: bool,
 }
@@ -18,7 +18,7 @@ impl TranscriptScroll {
         }
     }
 
-    pub const fn offset(self) -> u16 {
+    pub const fn offset(self) -> usize {
         let max_offset = self.max_offset();
         if self.sticky_bottom || self.pending_bottom {
             return max_offset;
@@ -35,8 +35,8 @@ impl TranscriptScroll {
     }
 
     pub fn update_dimensions(&mut self, content_height: usize, viewport_height: u16) {
-        self.content_height = u16::try_from(content_height).unwrap_or(u16::MAX);
-        self.viewport_height = viewport_height;
+        self.content_height = content_height;
+        self.viewport_height = usize::from(viewport_height);
         if self.sticky_bottom || self.pending_bottom {
             self.offset = self.max_offset();
             self.pending_bottom = false;
@@ -45,7 +45,7 @@ impl TranscriptScroll {
         }
     }
 
-    pub fn offset_for_dimensions(self, content_height: usize, viewport_height: u16) -> u16 {
+    pub fn offset_for_dimensions(self, content_height: usize, viewport_height: u16) -> usize {
         let mut scroll = self;
         scroll.update_dimensions(content_height, viewport_height);
         scroll.offset()
@@ -54,7 +54,7 @@ impl TranscriptScroll {
     pub fn scroll_up(&mut self, rows: u16) {
         self.sticky_bottom = false;
         self.pending_bottom = false;
-        self.offset = self.offset().saturating_sub(rows);
+        self.offset = self.offset().saturating_sub(usize::from(rows));
     }
 
     pub fn scroll_down(&mut self, rows: u16) {
@@ -62,7 +62,10 @@ impl TranscriptScroll {
             return;
         }
 
-        self.offset = self.offset().saturating_add(rows).min(self.max_offset());
+        self.offset = self
+            .offset()
+            .saturating_add(usize::from(rows))
+            .min(self.max_offset());
         if self.offset >= self.max_offset() {
             self.scroll_to_bottom();
         }
@@ -79,7 +82,7 @@ impl TranscriptScroll {
         self.pending_bottom = true;
     }
 
-    const fn max_offset(self) -> u16 {
+    const fn max_offset(self) -> usize {
         self.content_height.saturating_sub(self.viewport_height)
     }
 

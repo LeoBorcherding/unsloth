@@ -110,7 +110,7 @@ fn render_frame(
     let area = frame.area();
     let prepared = prepare_app_view(app, area, transcript_cache);
     frame.render_widget(app_view(app, prepared), area);
-    update_selection_snapshot(app, area, frame.buffer_mut());
+    update_selection_snapshot(app, frame.buffer_mut());
 }
 
 fn enable_terminal_modes(writer: &mut impl io::Write, mouse_capture: bool) -> io::Result<()> {

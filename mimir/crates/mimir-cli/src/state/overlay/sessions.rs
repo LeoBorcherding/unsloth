@@ -8,6 +8,8 @@ pub struct SessionsOverlay {
     pub sessions: Vec<SessionListItem>,
     pub selected: usize,
     pub error: Option<String>,
+    pub loading: bool,
+    pub request_id: Option<u64>,
 }
 
 impl SessionsOverlay {
@@ -17,6 +19,16 @@ impl SessionsOverlay {
             sessions,
             selected: 0,
             error: None,
+            loading: false,
+            request_id: None,
+        }
+    }
+
+    pub fn loading(request_id: u64) -> Self {
+        Self {
+            loading: true,
+            request_id: Some(request_id),
+            ..Self::new(Vec::new())
         }
     }
 
@@ -27,7 +39,34 @@ impl SessionsOverlay {
         }
     }
 
+    pub fn finish_loading(&mut self, request_id: u64, sessions: Vec<SessionListItem>) -> bool {
+        if !self.loading || self.request_id != Some(request_id) {
+            return false;
+        }
+        self.sessions = sessions;
+        self.selected = 0;
+        self.error = None;
+        self.loading = false;
+        self.request_id = None;
+        true
+    }
+
+    pub fn fail_loading(&mut self, request_id: u64, error: impl Into<String>) -> bool {
+        if !self.loading || self.request_id != Some(request_id) {
+            return false;
+        }
+        self.sessions.clear();
+        self.selected = 0;
+        self.error = Some(error.into());
+        self.loading = false;
+        self.request_id = None;
+        true
+    }
+
     pub fn filtered_sessions(&self) -> Vec<&SessionListItem> {
+        if self.loading {
+            return Vec::new();
+        }
         let filter = self.filter.text().to_lowercase();
         self.sessions
             .iter()

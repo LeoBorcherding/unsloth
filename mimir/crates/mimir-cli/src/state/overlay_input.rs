@@ -493,6 +493,8 @@ mod tests {
             sessions: vec![session.clone()],
             selected: 0,
             error: None,
+            loading: false,
+            request_id: None,
         }));
 
         let effect = overlay.handle_input(OverlayInputAction::Activate);

@@ -40,14 +40,14 @@ pub(crate) fn transcript_lines(
 
 pub(crate) fn visible_transcript_lines(
     lines: &[Line<'static>],
-    scroll_offset: u16,
+    scroll_offset: usize,
     viewport_height: u16,
 ) -> Vec<Line<'static>> {
     if viewport_height == 0 {
         return Vec::new();
     }
 
-    let start = usize::from(scroll_offset).min(lines.len());
+    let start = scroll_offset.min(lines.len());
     let visible_len = usize::from(viewport_height).saturating_add(VISIBLE_OVERSCAN_ROWS);
     let end = start.saturating_add(visible_len).min(lines.len());
     lines[start..end].to_vec()

@@ -114,8 +114,7 @@ impl App {
                 if self
                     .state
                     .view
-                    .text_selection
-                    .snapshot_area()
+                    .messages_area
                     .is_some_and(|area| area.contains(point.into()))
                 {
                     self.state.view.text_selection.begin(point);

@@ -43,10 +43,6 @@ impl SelectionSnapshot {
         Self { area, rows }
     }
 
-    pub(crate) const fn area(&self) -> Rect {
-        self.area
-    }
-
     pub(crate) fn selected_text(
         &self,
         anchor: SelectionPoint,
@@ -163,6 +159,10 @@ impl TextSelection {
         self.snapshot = Some(snapshot);
     }
 
+    pub(crate) fn clear_snapshot(&mut self) {
+        self.snapshot = None;
+    }
+
     pub(crate) fn begin(&mut self, point: SelectionPoint) {
         self.anchor = Some(point);
         self.focus = Some(point);
@@ -212,10 +212,6 @@ impl TextSelection {
         if self.dragged {
             snapshot.highlight(buffer, anchor, focus);
         }
-    }
-
-    pub(crate) fn snapshot_area(&self) -> Option<Rect> {
-        self.snapshot.as_ref().map(SelectionSnapshot::area)
     }
 }
 

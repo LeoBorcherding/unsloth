@@ -23,7 +23,7 @@ pub(super) struct PreparedPlanView {
     area: Rect,
     layout: PlanLayout,
     body_lines: Vec<Line<'static>>,
-    scroll_offset: u16,
+    scroll_offset: usize,
 }
 
 pub(super) fn prepare_plan_view(app: &mut App, area: Rect) -> PreparedPlanView {
@@ -88,7 +88,7 @@ fn render_plan_view_parts(
     area: Rect,
     layout: PlanLayout,
     body_lines: &[Line<'static>],
-    scroll_offset: u16,
+    scroll_offset: usize,
     buf: &mut Buffer,
 ) {
     buf.set_style(area, Style::default().fg(TEXT).bg(APP_BG));

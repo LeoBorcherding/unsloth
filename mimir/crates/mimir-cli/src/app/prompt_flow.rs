@@ -309,7 +309,7 @@ impl App {
         self.session.set_mode(self.session_mode());
     }
 
-    fn session_mode(&self) -> cersei_agent::SessionMode {
+    pub(super) fn session_mode(&self) -> cersei_agent::SessionMode {
         if self.state.is_plan_mode() {
             cersei_agent::SessionMode::Plan
         } else {

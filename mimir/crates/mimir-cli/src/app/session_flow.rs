@@ -3,24 +3,56 @@ use std::sync::Arc;
 use cersei_agent::TreeNavigationRequest;
 use cersei_memory::{JsonlMemory, SessionLeafTarget};
 
-use crate::llm::connection::Connection;
-use crate::session::{ModelSettings, SessionListItem, load_transcript};
+use crate::llm::connection::{self, Connection};
+use crate::session::{ModelSettings, SessionListItem, load_sessions, load_transcript};
 use crate::state::{
     Overlay, SessionsOverlay, SettingsOverlay, TreeForkSelection, TreeNavigationSelection,
     TreeOverlay,
 };
 
-use super::{App, QUIT_CONFIRM_STATUS, events::AppEvent};
+use super::{
+    AgentRebuildState, App, QUIT_CONFIRM_STATUS,
+    events::{AppEvent, RebuiltAgent},
+};
+
+const SETTINGS_REBUILD_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(250);
 
 impl App {
-    pub(super) fn open_sessions(&mut self, sessions: color_eyre::Result<Vec<SessionListItem>>) {
-        self.state.view.overlay = match sessions {
-            Ok(sessions) => Overlay::Sessions(Box::new(SessionsOverlay::new(sessions))),
-            Err(error) => {
-                Overlay::Sessions(Box::new(SessionsOverlay::with_error(error.to_string())))
-            }
-        };
+    pub(super) fn open_sessions(&mut self) {
+        let request_id = self.next_background_request_id();
+        self.pending_sessions_request = Some(request_id);
+        self.state.view.overlay = Overlay::Sessions(Box::new(SessionsOverlay::loading(request_id)));
         self.state.set_status("Sessions");
+        let dir = self.session_config.dir.clone();
+        let sender = self.events.sender();
+        tokio::spawn(async move {
+            let result = load_sessions(&dir).await.map_err(|error| error.to_string());
+            let _ = sender.send(crate::app::events::Event::App(AppEvent::SessionsLoaded {
+                request_id,
+                result,
+            }));
+        });
+    }
+
+    pub(super) fn handle_sessions_loaded(
+        &mut self,
+        request_id: u64,
+        result: Result<Vec<SessionListItem>, String>,
+    ) {
+        if self.pending_sessions_request != Some(request_id) {
+            return;
+        }
+        self.pending_sessions_request = None;
+        let Overlay::Sessions(sessions) = &mut self.state.view.overlay else {
+            return;
+        };
+        let updated = match result {
+            Ok(items) => sessions.finish_loading(request_id, items),
+            Err(error) => sessions.fail_loading(request_id, error),
+        };
+        if updated {
+            self.state.request_redraw();
+        }
     }
 
     pub(super) fn close_overlay(&mut self) {
@@ -41,20 +73,12 @@ impl App {
         self.state.set_status("Settings");
     }
 
-    pub(super) async fn set_model_settings(
-        &mut self,
-        model: ModelSettings,
-    ) -> color_eyre::Result<()> {
+    pub(super) fn set_model_settings(&mut self, model: ModelSettings) {
         self.session_config.model = model;
         let save_result = self
             .config_store
             .save_global_model_settings(&self.session_config.model);
-        if let Some(provider) = self.connected_provider.clone() {
-            let agent = self.build_agent_for_connection(&provider).await?;
-            self.session.attach_agent(Arc::new(agent));
-            self.sync_agent_mode();
-            self.sync_runtime_plan_artifact();
-        }
+        self.spawn_agent_rebuild_after_settings_change();
         if let Err(error) = save_result {
             self.state
                 .set_status(format!("Settings · save error: {error}"));
@@ -66,10 +90,155 @@ impl App {
                 model.context_window_label()
             ));
         }
+    }
+
+    fn spawn_agent_rebuild_after_settings_change(&mut self) {
+        if self.session.is_streaming() {
+            self.state.set_status("Settings · apply after current run");
+            return;
+        }
+        if self.connected_provider.is_none() {
+            return;
+        }
+
+        let request_id = self.next_background_request_id();
+        self.pending_agent_rebuild = Some(AgentRebuildState::Scheduled(request_id));
+        let sender = self.events.sender();
+        tokio::spawn(async move {
+            tokio::time::sleep(SETTINGS_REBUILD_DEBOUNCE).await;
+            let _ = sender.send(crate::app::events::Event::App(
+                AppEvent::AgentRebuildRequested { request_id },
+            ));
+        });
+    }
+
+    pub(super) fn handle_agent_rebuild_requested(
+        &mut self,
+        request_id: u64,
+    ) -> color_eyre::Result<()> {
+        if !matches!(
+            self.pending_agent_rebuild,
+            Some(AgentRebuildState::Scheduled(id)) if id == request_id
+        ) {
+            return Ok(());
+        }
+        if self.session.is_streaming() {
+            self.state.set_status("Settings · apply after current run");
+            return Ok(());
+        }
+        self.spawn_agent_rebuild_task(request_id)
+    }
+
+    fn spawn_agent_rebuild_task(&mut self, request_id: u64) -> color_eyre::Result<()> {
+        let Some(connection) = self.connected_provider.clone() else {
+            return Ok(());
+        };
+        self.pending_agent_rebuild = Some(AgentRebuildState::Running(request_id));
+        let session_config = self.session_config.clone();
+        let classifier_connection = match connection::classifier_connection(
+            &connection,
+            &self.session_config,
+            &self.provider_api_keys,
+        ) {
+            Ok(connection) => connection,
+            Err(error) => {
+                self.state
+                    .set_status(format!("Config warning: classifier disabled: {error}"));
+                None
+            }
+        };
+        let mode = self.session_mode();
+        let active_leaf = self.session_active_leaf.clone();
+        let trace_recorder = self.trace_recorder_for_current_session()?;
+        let sender = self.events.sender();
+        tokio::spawn(async move {
+            let supports_thinking = connection.model_supports_thinking();
+            let result = crate::agent::build_agent(
+                &connection,
+                classifier_connection.as_ref(),
+                &session_config,
+                mode,
+                trace_recorder,
+                true,
+                active_leaf,
+            )
+            .await
+            .map(|agent| RebuiltAgent {
+                agent: Arc::new(agent),
+                connection,
+                supports_thinking,
+            })
+            .map_err(|error| error.to_string());
+            let _ = sender.send(crate::app::events::Event::App(AppEvent::AgentRebuilt {
+                request_id,
+                result: Box::new(result),
+            }));
+        });
         Ok(())
     }
 
+    pub(super) fn handle_agent_rebuilt(
+        &mut self,
+        request_id: u64,
+        result: Result<RebuiltAgent, String>,
+    ) {
+        if !matches!(
+            self.pending_agent_rebuild,
+            Some(AgentRebuildState::Running(id)) if id == request_id
+        ) {
+            return;
+        }
+        if self.session.is_streaming() {
+            self.pending_agent_rebuild = Some(AgentRebuildState::Ready(Box::new(result)));
+            self.state.set_status("Settings · apply after current run");
+            return;
+        }
+        self.apply_agent_rebuild_result(result);
+    }
+
+    pub(super) fn flush_pending_agent_rebuild_if_idle(&mut self) -> color_eyre::Result<()> {
+        if self.session.is_streaming() {
+            return Ok(());
+        }
+        match self.pending_agent_rebuild.take() {
+            Some(AgentRebuildState::Scheduled(request_id)) => {
+                self.spawn_agent_rebuild_task(request_id)?;
+            }
+            Some(AgentRebuildState::Ready(result)) => {
+                self.apply_agent_rebuild_result(*result);
+            }
+            Some(AgentRebuildState::Running(request_id)) => {
+                self.pending_agent_rebuild = Some(AgentRebuildState::Running(request_id));
+            }
+            None => {}
+        }
+        Ok(())
+    }
+
+    fn apply_agent_rebuild_result(&mut self, result: Result<RebuiltAgent, String>) {
+        self.pending_agent_rebuild = None;
+        match result {
+            Ok(rebuilt) => {
+                self.session.attach_agent(rebuilt.agent);
+                self.sync_agent_mode();
+                self.sync_runtime_plan_artifact();
+                self.connected_provider = Some(rebuilt.connection);
+                self.connected_model_supports_thinking = rebuilt.supports_thinking;
+                self.state.set_status("Settings applied");
+            }
+            Err(error) => {
+                self.state
+                    .set_status(format!("Settings · rebuild error: {error}"));
+            }
+        }
+    }
+
+    fn cancel_pending_agent_rebuild(&mut self) {
+        self.pending_agent_rebuild = None;
+    }
+
     pub(super) async fn start_new_session(&mut self) -> color_eyre::Result<()> {
+        self.cancel_pending_agent_rebuild();
         self.session.cancel();
         self.session.clear_plan_artifact();
         self.session_config.id = cersei_memory::new_session_id();
@@ -124,8 +293,8 @@ impl App {
         }
     }
 
-    pub(super) async fn submit_login(&mut self) {
-        self.fetch_login_models().await;
+    pub(super) fn submit_login(&mut self) {
+        self.fetch_login_models();
     }
 
     pub(super) async fn connect_model(&mut self, model: &str) -> color_eyre::Result<()> {
@@ -157,6 +326,7 @@ impl App {
         &mut self,
         connection: Connection,
     ) -> color_eyre::Result<()> {
+        self.cancel_pending_agent_rebuild();
         self.session_config
             .model
             .apply_configured_context_window(connection.configured_context_window_tokens());
@@ -206,6 +376,7 @@ impl App {
         &mut self,
         session: SessionListItem,
     ) -> color_eyre::Result<()> {
+        self.cancel_pending_agent_rebuild();
         self.session.cancel();
         self.session.clear_plan_artifact();
         self.session_config.id = session.id;
@@ -273,6 +444,7 @@ impl App {
         &mut self,
         selection: TreeForkSelection,
     ) -> color_eyre::Result<()> {
+        self.cancel_pending_agent_rebuild();
         self.session.cancel();
         self.session.clear_plan_artifact();
 

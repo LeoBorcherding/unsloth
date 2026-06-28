@@ -382,6 +382,19 @@ async fn cancel_app_event_adds_operation_aborted_message() {
 }
 
 #[tokio::test]
+async fn cancel_flushes_pending_settings_rebuild_state() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.begin_stream();
+    let request_id = app.next_background_request_id();
+    app.pending_agent_rebuild = Some(AgentRebuildState::Scheduled(request_id));
+
+    app.handle_app_event(AppEvent::Cancel).await.unwrap();
+
+    assert!(!app.state.view.is_streaming);
+    assert!(app.pending_agent_rebuild.is_none());
+}
+
+#[tokio::test]
 async fn cancel_app_event_clears_active_user_request() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
@@ -773,6 +786,33 @@ async fn custom_provider_selection_persists_split_config() {
             .unwrap()
             .contains("apiKey")
     );
+}
+
+#[test]
+fn stale_login_model_fetch_result_after_reopen_is_ignored() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let mut draft_source = crate::state::LoginOverlay::new(1);
+    draft_source.open_custom_connection();
+    draft_source.name.insert_str("Local");
+    draft_source.base_url.insert_str("http://localhost:11434");
+    let draft = draft_source.custom_connection_draft().unwrap();
+
+    app.state.view.overlay = Overlay::Login(Box::new(crate::state::LoginOverlay::new(0)));
+    let stale_request_id = app.next_background_request_id();
+    app.state.view.overlay = Overlay::Login(Box::new(crate::state::LoginOverlay::new(0)));
+    let fresh_request_id = app.next_background_request_id();
+    assert_ne!(stale_request_id, fresh_request_id);
+    if let Overlay::Login(login) = &mut app.state.view.overlay {
+        login.begin_validating(fresh_request_id, draft);
+    }
+
+    app.handle_login_models_fetched(stale_request_id, Ok(vec!["stale-model".to_string()]));
+
+    let Overlay::Login(login) = &app.state.view.overlay else {
+        panic!("login overlay should remain open");
+    };
+    assert_eq!(login.stage, crate::state::LoginStage::Validating);
+    assert!(login.models.is_empty());
 }
 
 #[tokio::test]
@@ -2753,6 +2793,22 @@ fn tick_toggles_cursor_after_blink_interval() {
     assert!(!app.state.view.cursor_visible);
 }
 
+#[test]
+fn streaming_tick_requests_redraw_for_working_status() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.begin_stream();
+    app.state.mark_clean();
+
+    for _ in 0..STREAMING_STATUS_TICKS.saturating_sub(1) {
+        app.tick();
+    }
+    assert!(!app.state.view.dirty);
+
+    app.tick();
+
+    assert!(app.state.view.dirty);
+}
+
 #[tokio::test]
 async fn paste_inserts_multiline_prompt_text() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
@@ -2862,7 +2918,9 @@ async fn enter_on_session_resumes_full_transcript() {
 
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
     let sessions = load_sessions(&app.session_config.dir).await;
-    app.open_sessions(sessions);
+    app.open_sessions();
+    let request_id = app.pending_sessions_request.expect("sessions request");
+    app.handle_sessions_loaded(request_id, sessions.map_err(|error| error.to_string()));
 
     app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
         .await

@@ -205,7 +205,7 @@ impl TranscriptState {
         self.turns.iter().map(Turn::tool_count).sum()
     }
 
-    pub fn transcript_scroll_offset(&self) -> u16 {
+    pub fn transcript_scroll_offset(&self) -> usize {
         self.active_scroll().offset()
     }
 
@@ -213,7 +213,7 @@ impl TranscriptState {
         &self,
         content_height: usize,
         viewport_height: u16,
-    ) -> u16 {
+    ) -> usize {
         self.active_scroll()
             .offset_for_dimensions(content_height, viewport_height)
     }

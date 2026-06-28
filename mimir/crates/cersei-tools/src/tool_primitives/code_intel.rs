@@ -152,24 +152,20 @@ fn grammar_for_extension(ext: &str, lang: Language) -> Option<tree_sitter::Langu
 /// # Errors
 ///
 /// Returns an error when the query is empty, the type filter is unknown,
-/// no symbol matches, or multiple symbols match.
+/// or no symbol matches.
 pub fn resolve_symbol<'a>(
     symbols: &'a [Symbol],
     query: &str,
     type_filter: Option<&str>,
 ) -> Result<&'a Symbol, SymbolLookupError> {
     let matches = matching_symbols(symbols, query, type_filter)?;
-    match matches.as_slice() {
-        [symbol] => Ok(*symbol),
-        [] => Err(SymbolLookupError::NotFound {
+    matches
+        .into_iter()
+        .next()
+        .ok_or_else(|| SymbolLookupError::NotFound {
             query: query.to_string(),
             type_filter: type_filter.map(str::to_string),
-        }),
-        many => Err(SymbolLookupError::Ambiguous {
-            query: query.to_string(),
-            matches: many.iter().map(|symbol| symbol.qualified_name()).collect(),
-        }),
-    }
+        })
 }
 
 /// Returns symbols matching a query and optional type filter.
@@ -209,10 +205,6 @@ pub enum SymbolLookupError {
         query: String,
         type_filter: Option<String>,
     },
-    Ambiguous {
-        query: String,
-        matches: Vec<String>,
-    },
 }
 
 impl std::fmt::Display for SymbolLookupError {
@@ -229,13 +221,6 @@ impl std::fmt::Display for SymbolLookupError {
                 } else {
                     write!(f, "symbol `{query}` was not found")
                 }
-            }
-            Self::Ambiguous { query, matches } => {
-                write!(
-                    f,
-                    "symbol `{query}` is ambiguous; matching symbols: {}",
-                    matches.join(", ")
-                )
             }
         }
     }
@@ -759,7 +744,7 @@ func (s *Server) Start() {}
     }
 
     #[test]
-    fn symbol_matching_reports_ambiguity_and_type_filters() {
+    fn symbol_matching_uses_first_match_and_type_filters() {
         let source = r"
 pub struct Config;
 
@@ -767,11 +752,9 @@ pub fn Config() {}
 ";
         let intel = analyze_file(Path::new("test.rs"), source).unwrap();
 
-        assert!(matches!(
-            resolve_symbol(&intel.symbols, "Config", None),
-            Err(SymbolLookupError::Ambiguous { .. })
-        ));
-        let symbol = resolve_symbol(&intel.symbols, "Config", Some("struct")).unwrap();
-        assert_eq!(symbol.kind, SymbolKind::Struct);
+        let first = resolve_symbol(&intel.symbols, "Config", None).unwrap();
+        assert_eq!(first.kind, SymbolKind::Struct);
+        let function = resolve_symbol(&intel.symbols, "Config", Some("function")).unwrap();
+        assert_eq!(function.kind, SymbolKind::Function);
     }
 }

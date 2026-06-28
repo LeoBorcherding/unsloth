@@ -12,7 +12,7 @@ mod tests;
 mod ui_action;
 
 use crate::agent;
-use crate::app::events::{AppEvent, Event, EventHandler};
+use crate::app::events::{AppEvent, Event, EventHandler, RebuiltAgent};
 use crate::app::plan_watcher::PlanArtifactWatcher;
 use crate::config::ConfigStore;
 use crate::file_reference::FileReferenceSearchSession;
@@ -33,6 +33,8 @@ use std::time::{Duration, Instant};
 const MOUSE_SCROLL_ROWS: u16 = 6;
 // The event loop ticks at 30 FPS, so 15 ticks gives a steady 500 ms cursor blink.
 const CURSOR_BLINK_TICKS: u8 = 15;
+// Keep the working footer timer/animation responsive without redrawing every event-loop tick.
+const STREAMING_STATUS_TICKS: u8 = 4;
 const GIT_BRANCH_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 const QUIT_CONFIRM_STATUS: &str = "Press Ctrl-C again to quit";
 const PLAN_FORMAT_STATUS: &str = "Plan needs submit_plan";
@@ -57,7 +59,18 @@ pub struct App {
     pending_tree_restore_prompt: Option<String>,
     pub events: EventHandler,
     cursor_blink_ticks: u8,
+    streaming_status_ticks: u8,
     quit_armed: bool,
+    next_background_request_id: u64,
+    pending_sessions_request: Option<u64>,
+    pending_agent_rebuild: Option<AgentRebuildState>,
+}
+
+#[derive(Debug)]
+enum AgentRebuildState {
+    Scheduled(u64),
+    Running(u64),
+    Ready(Box<Result<RebuiltAgent, String>>),
 }
 
 impl App {
@@ -139,7 +152,11 @@ impl App {
             pending_tree_restore_prompt: None,
             events,
             cursor_blink_ticks: 0,
+            streaming_status_ticks: 0,
             quit_armed: false,
+            next_background_request_id: 0,
+            pending_sessions_request: None,
+            pending_agent_rebuild: None,
         }
     }
 
@@ -288,13 +305,8 @@ impl App {
             if self.session.is_streaming() {
                 match self.next_streaming_action().await? {
                     StreamingAction::Event(event) => {
-                        let is_tick = matches!(event, Event::Tick);
                         self.handle_event(event).await?;
-                        render_due = if is_tick && self.state.view.is_streaming {
-                            true
-                        } else {
-                            self.state.view.dirty
-                        };
+                        render_due = self.state.view.dirty;
                     }
                     StreamingAction::Agent { kind, event } => {
                         let reload_compacted = successful_context_compaction(event.as_deref());
@@ -305,6 +317,9 @@ impl App {
                         }
                         if reload_tree {
                             self.reload_history_after_tree_navigation().await?;
+                        }
+                        if !self.state.view.is_streaming {
+                            self.flush_pending_agent_rebuild_if_idle()?;
                         }
                         render_due = !self.state.view.is_streaming && self.state.view.dirty;
                     }
@@ -380,6 +395,24 @@ impl App {
                     self.state.request_redraw();
                 }
             }
+            AppEvent::SessionsLoaded { request_id, result } => {
+                self.handle_sessions_loaded(request_id, result);
+            }
+            AppEvent::LoginModelsFetched { request_id, result } => {
+                self.handle_login_models_fetched(request_id, result);
+            }
+            AppEvent::ProviderReachabilityResolved {
+                provider_id,
+                reachable,
+            } => {
+                self.handle_provider_reachability_resolved(&provider_id, reachable);
+            }
+            AppEvent::AgentRebuildRequested { request_id } => {
+                self.handle_agent_rebuild_requested(request_id)?;
+            }
+            AppEvent::AgentRebuilt { request_id, result } => {
+                self.handle_agent_rebuilt(request_id, *result);
+            }
             AppEvent::NewSession => {
                 self.disarm_quit();
                 self.start_new_session().await?;
@@ -392,10 +425,16 @@ impl App {
                 self.disarm_quit();
                 self.session.cancel();
                 self.state.cancel_stream();
+                self.flush_pending_agent_rebuild_if_idle()?;
             }
             AppEvent::Quit => self.state.quit(),
         }
         Ok(())
+    }
+
+    pub(super) fn next_background_request_id(&mut self) -> u64 {
+        self.next_background_request_id = self.next_background_request_id.saturating_add(1);
+        self.next_background_request_id
     }
 
     fn open_commands(&mut self) {
@@ -413,6 +452,7 @@ impl App {
     pub fn tick(&mut self) {
         self.cursor_blink_ticks = self.cursor_blink_ticks.saturating_add(1);
         self.refresh_git_branch_if_due();
+        self.tick_streaming_status();
         if self.cursor_blink_ticks >= CURSOR_BLINK_TICKS {
             self.cursor_blink_ticks = 0;
             self.state.toggle_cursor();
@@ -421,6 +461,18 @@ impl App {
             && let Some(snapshot) = search.drain_latest()
         {
             self.state.mentions.update_snapshot(snapshot);
+            self.state.request_redraw();
+        }
+    }
+
+    fn tick_streaming_status(&mut self) {
+        if !self.state.view.is_streaming {
+            self.streaming_status_ticks = 0;
+            return;
+        }
+        self.streaming_status_ticks = self.streaming_status_ticks.saturating_add(1);
+        if self.streaming_status_ticks >= STREAMING_STATUS_TICKS {
+            self.streaming_status_ticks = 0;
             self.state.request_redraw();
         }
     }

@@ -138,7 +138,17 @@ pub(crate) fn prepare_app_view(
     PreparedAppFrame { areas, content }
 }
 
-pub(crate) fn update_selection_snapshot(app: &mut App, area: Rect, buffer: &mut Buffer) {
+pub(crate) fn update_selection_snapshot(app: &mut App, buffer: &mut Buffer) {
+    if !app.state.view.text_selection.is_active() {
+        app.state.view.text_selection.clear_snapshot();
+        return;
+    }
+
+    let Some(area) = app.state.view.messages_area else {
+        app.state.view.text_selection.clear_snapshot();
+        return;
+    };
+
     let snapshot = SelectionSnapshot::from_buffer(buffer, area);
     app.state.view.text_selection.set_snapshot(snapshot);
     app.state.view.text_selection.highlight(buffer);

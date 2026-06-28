@@ -385,7 +385,9 @@ mod tests {
         assert!(text.contains("OpenRouter"));
         assert!(text.contains("configured"));
         assert!(text.contains("Ollama"));
-        assert!(text.contains("reachable") || text.contains("unreachable"));
+        assert!(
+            text.contains("checking") || text.contains("reachable") || text.contains("unreachable")
+        );
         assert!(text.contains('/'));
     }
 

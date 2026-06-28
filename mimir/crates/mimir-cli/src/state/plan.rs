@@ -211,11 +211,15 @@ impl PlanState {
         self.session.section_count()
     }
 
-    pub fn scroll_offset(&self) -> u16 {
+    pub fn scroll_offset(&self) -> usize {
         self.scroll.offset()
     }
 
-    pub fn scroll_offset_for_dimensions(&self, content_height: usize, viewport_height: u16) -> u16 {
+    pub fn scroll_offset_for_dimensions(
+        &self,
+        content_height: usize,
+        viewport_height: u16,
+    ) -> usize {
         self.scroll
             .offset_for_dimensions(content_height, viewport_height)
     }

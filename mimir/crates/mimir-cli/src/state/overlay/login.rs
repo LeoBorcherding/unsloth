@@ -45,12 +45,6 @@ impl LoginOverlay {
             .filter(|entry| entry.requires_key() && entry.api_key_from_env().is_some())
             .map(|entry| entry.id.clone())
             .collect();
-        let local_reachability = providers
-            .iter()
-            .filter(|entry| !entry.requires_key())
-            .map(|entry| (entry.id.clone(), entry.is_reachable()))
-            .collect();
-
         Self {
             name: TextEditor::new(),
             base_url: TextEditor::new(),
@@ -67,7 +61,7 @@ impl LoginOverlay {
             error: None,
             providers,
             env_configured,
-            local_reachability,
+            local_reachability: HashMap::new(),
         }
     }
 
@@ -267,16 +261,18 @@ impl LoginOverlay {
             } else {
                 ProviderStatus::Unconfigured
             }
-        } else if self
-            .local_reachability
-            .get(entry.id.as_str())
-            .copied()
-            .unwrap_or(false)
-        {
-            ProviderStatus::Reachable
         } else {
-            ProviderStatus::Unreachable
+            match self.local_reachability.get(entry.id.as_str()).copied() {
+                Some(true) => ProviderStatus::Reachable,
+                Some(false) => ProviderStatus::Unreachable,
+                None => ProviderStatus::Checking,
+            }
         }
+    }
+
+    pub fn update_provider_reachability(&mut self, provider_id: &str, reachable: bool) {
+        self.local_reachability
+            .insert(provider_id.to_string(), reachable);
     }
 
     pub fn provider_status_label(&self, entry: &ProviderSpec) -> &'static str {
@@ -409,6 +405,7 @@ pub enum LoginStage {
 pub enum ProviderStatus {
     Configured,
     Unconfigured,
+    Checking,
     Reachable,
     Unreachable,
 }
@@ -418,6 +415,7 @@ impl ProviderStatus {
         match self {
             Self::Configured => "configured",
             Self::Unconfigured => "unconfigured",
+            Self::Checking => "checking",
             Self::Reachable => "reachable",
             Self::Unreachable => "unreachable",
         }

@@ -1,4 +1,3 @@
-use crate::session::load_sessions;
 use crate::state::{Overlay, OverlayEffect, OverlayInputAction, SubmittedPrompt};
 
 use super::super::App;
@@ -20,8 +19,7 @@ impl App {
             OverlayEffect::Close => self.close_overlay(),
             OverlayEffect::OpenCommands => self.open_commands(),
             OverlayEffect::OpenSessions => {
-                let sessions = load_sessions(&self.session_config.dir).await;
-                self.open_sessions(sessions);
+                self.open_sessions();
             }
             OverlayEffect::OpenTree => self.open_tree().await?,
             OverlayEffect::OpenModel => self.open_model_settings(),
@@ -32,7 +30,7 @@ impl App {
             }
             OverlayEffect::ToggleModelVisibility(choice) => self.toggle_model_visibility(&choice),
             OverlayEffect::SetModelSettings(model) => {
-                self.set_model_settings(model).await?;
+                self.set_model_settings(model);
             }
             OverlayEffect::SubmitInitPrompt(focus) => {
                 self.state.view.overlay = Overlay::None;
@@ -65,7 +63,7 @@ impl App {
                 self.state.set_status("Tree action");
             }
             OverlayEffect::ShowHelp => self.show_help(),
-            OverlayEffect::SubmitLogin => self.submit_login().await,
+            OverlayEffect::SubmitLogin => self.submit_login(),
             OverlayEffect::ConnectModel(model) => self.connect_model(&model).await?,
             OverlayEffect::ResumeSession(session) => self.resume_session(session).await?,
         }

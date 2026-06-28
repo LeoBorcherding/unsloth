@@ -4,7 +4,7 @@ use notify::event::{AccessKind, AccessMode};
 use notify::{EventKind, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
@@ -38,6 +38,7 @@ pub struct FileContextStore {
 #[derive(Default)]
 struct FileContextStoreInner {
     contexts: dashmap::DashMap<String, FileContextRecord>,
+    keys_by_path: dashmap::DashMap<PathBuf, HashSet<String>>,
     pending: parking_lot::Mutex<HashMap<String, Vec<FileContextRecord>>>,
     mimir_writes: parking_lot::Mutex<HashMap<String, usize>>,
     watchers: parking_lot::Mutex<HashMap<PathBuf, notify::RecommendedWatcher>>,
@@ -122,7 +123,9 @@ impl FileContextStore {
             .map(|entry| entry.key().clone())
             .collect::<Vec<_>>();
         for key in keys {
-            self.inner.contexts.remove(&key);
+            if let Some((_, record)) = self.inner.contexts.remove(&key) {
+                self.inner.remove_path_index(&record.path, &key);
+            }
         }
         self.inner.pending.lock().remove(session_id);
 
@@ -212,9 +215,13 @@ impl FileContextStore {
                 .push(record.clone());
         }
         self.inner.ensure_watching(&record.path);
+        let key = file_context_key(session_id, &record.path);
         self.inner
-            .contexts
-            .insert(file_context_key(session_id, &record.path), record);
+            .keys_by_path
+            .entry(record.path.clone())
+            .or_default()
+            .insert(key.clone());
+        self.inner.contexts.insert(key, record);
     }
 }
 
@@ -270,14 +277,33 @@ impl FileContextStoreInner {
     }
 
     fn handle_event(&self, event: &notify::Event) {
-        let keys = self
-            .contexts
+        let keys = event
+            .paths
             .iter()
-            .filter(|entry| event_touches_path(event, &entry.value().path))
-            .map(|entry| entry.key().clone())
-            .collect::<Vec<_>>();
+            .flat_map(|path| self.keys_for_event_path(path))
+            .collect::<HashSet<_>>();
         for key in keys {
             self.mark_stale_if_changed(&key);
+        }
+    }
+
+    fn keys_for_event_path(&self, path: &Path) -> Vec<String> {
+        let path = canonical_runtime_path(path);
+        self.keys_by_path
+            .get(&path)
+            .map(|keys| keys.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    fn remove_path_index(&self, path: &Path, key: &str) {
+        let remove_path = if let Some(mut keys) = self.keys_by_path.get_mut(path) {
+            keys.remove(key);
+            keys.is_empty()
+        } else {
+            false
+        };
+        if remove_path {
+            self.keys_by_path.remove(path);
         }
     }
 
@@ -368,19 +394,6 @@ fn unreadable_fingerprint(path: &Path) -> String {
 
 fn timestamp() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
-}
-
-fn event_touches_path(event: &notify::Event, target: &Path) -> bool {
-    event.paths.iter().any(|path| {
-        path == target
-            || path
-                .canonicalize()
-                .is_ok_and(|canonical| canonical == target)
-            || (path.parent() == target.parent()
-                && path
-                    .file_name()
-                    .is_some_and(|file_name| Some(file_name) == target.file_name()))
-    })
 }
 
 fn is_file_context_change(kind: EventKind) -> bool {
