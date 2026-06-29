@@ -1,8 +1,8 @@
 use crate::{
     Tool, anchor_edit, ask_user, bash, code_search, config_tool, cron, file_read, file_write,
     glob_tool, grep_tool, intermediate_answer, notebook_edit, powershell, remote_trigger,
-    replace_symbol, send_message, sleep, status_update, submit_plan, synthetic_output, tasks,
-    web_fetch, web_search, worktree,
+    replace_symbol, send_message, sleep, status_update, submit, synthetic_output, tasks, web_fetch,
+    web_search, worktree,
 };
 
 // ─── Built-in tool sets ──────────────────────────────────────────────────────
@@ -71,12 +71,12 @@ pub fn web() -> Vec<Box<dyn Tool>> {
     ]
 }
 
-/// Planning tools: `update_status`, `submit_plan`, `intermediate_answer`.
+/// Planning tools: `update_status`, `submit`, `intermediate_answer`.
 #[must_use]
 pub fn planning() -> Vec<Box<dyn Tool>> {
     vec![
         Box::new(status_update::StatusUpdateTool),
-        Box::new(submit_plan::SubmitPlanTool),
+        Box::new(submit::SubmitTool),
         Box::new(intermediate_answer::IntermediateAnswerTool),
     ]
 }

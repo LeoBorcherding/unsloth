@@ -30,7 +30,7 @@ pub(crate) enum OverlayEffect {
     ConnectModelChoice(ModelChoice),
     ToggleModelVisibility(ModelChoice),
     SubmitInitPrompt(String),
-    SubmitPlanPrompt(String),
+    SubmitModePrompt(String),
     TogglePlanMode,
     SetModelSettings(ModelSettings),
     CompactContext,
@@ -113,7 +113,7 @@ fn handle_command_menu_key(
 fn prompt_effect_from_filter(commands: &CommandPalette) -> Option<OverlayEffect> {
     let text = commands.filter.text();
     if let Some(prompt) = slash_command_tail(&text, "/plan").filter(|prompt| !prompt.is_empty()) {
-        return Some(OverlayEffect::SubmitPlanPrompt(prompt.to_string()));
+        return Some(OverlayEffect::SubmitModePrompt(prompt.to_string()));
     }
     slash_command_tail(&text, "/init")
         .map(|focus| OverlayEffect::SubmitInitPrompt(focus.to_string()))
@@ -380,7 +380,7 @@ mod tests {
 
         assert_eq!(
             effect,
-            OverlayEffect::SubmitPlanPrompt("refactor input".to_string())
+            OverlayEffect::SubmitModePrompt("refactor input".to_string())
         );
     }
 

@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use cersei_agent::events::{ContextCompactionOutcome, ToolResultCompaction};
 use cersei_memory::SessionLeafTarget;
-use cersei_tools::{ToolDisplayKind, tool_names::SUBMIT_PLAN};
+use cersei_tools::ToolDisplayKind;
 use cersei_types::Message;
 
 use super::{
@@ -313,22 +313,7 @@ impl TranscriptState {
         changed
     }
 
-    pub(crate) fn show_plan_ready(&mut self, tool_id: &str, preview: PlanReadyPreview) {
-        if self
-            .progressing
-            .replace_submit_plan_tool(tool_id, preview.clone())
-        {
-            self.mark_progressing_changed();
-            return;
-        }
-
-        for turn in self.turns.iter_mut().rev() {
-            if replace_submit_plan_tool_part(&mut turn.parts, tool_id, preview.clone()) {
-                self.mark_transcript_changed();
-                return;
-            }
-        }
-
+    pub(crate) fn show_plan_ready(&mut self, _event_id: &str, preview: PlanReadyPreview) {
         self.push_turn(TurnRole::Assistant, vec![TurnPart::PlanReady(preview)]);
     }
 
@@ -595,10 +580,6 @@ impl ProgressingTranscript {
         true
     }
 
-    fn replace_submit_plan_tool(&mut self, tool_id: &str, preview: PlanReadyPreview) -> bool {
-        replace_submit_plan_tool_part(&mut self.parts, tool_id, preview)
-    }
-
     fn take_parts(&mut self) -> Vec<TurnPart> {
         self.ids.clear();
         std::mem::take(&mut self.parts)
@@ -608,28 +589,6 @@ impl ProgressingTranscript {
         self.parts.clear();
         self.ids.clear();
     }
-}
-
-fn replace_submit_plan_tool_part(
-    parts: &mut [TurnPart],
-    tool_id: &str,
-    preview: PlanReadyPreview,
-) -> bool {
-    if tool_id.is_empty() {
-        return false;
-    }
-
-    let Some(part) = parts.iter_mut().find(|part| {
-        matches!(
-            part,
-            TurnPart::Tool(tool) if tool.id == tool_id && tool.name == SUBMIT_PLAN
-        )
-    }) else {
-        return false;
-    };
-
-    *part = TurnPart::PlanReady(preview);
-    true
 }
 
 #[cfg(test)]

@@ -177,8 +177,7 @@ mod tests {
     use std::time::Duration;
 
     use cersei_agent::events::{
-        ContextSnapshot, PlanModeNudgeEvent, PlanModeNudgeKind, ToolResultCompaction,
-        ToolResultCompactionStage, ToolResultStats,
+        ContextSnapshot, ToolResultCompaction, ToolResultCompactionStage, ToolResultStats,
     };
 
     use super::*;
@@ -231,13 +230,6 @@ mod tests {
                 "structured-cap-profile",
                 "retrieval:search",
             )),
-        ));
-        recorder.record(&SessionEvent::Plan(
-            cersei_agent::events::PlanEvent::ModeNudged(PlanModeNudgeEvent {
-                kind: PlanModeNudgeKind::SubmitPlan,
-                count: 1,
-                max: 2,
-            }),
         ));
         recorder.record(&SessionEvent::Turn(
             cersei_agent::events::TurnEvent::ModelRequestStarted {
@@ -347,7 +339,7 @@ mod tests {
     }
 
     fn assert_trace_records(records: &[Value]) {
-        assert_eq!(records.len(), 10);
+        assert_eq!(records.len(), 9);
         assert_eq!(records[0]["event"], "trace_start");
         assert_eq!(
             records
@@ -422,23 +414,20 @@ mod tests {
         assert_eq!(records[6]["payload"]["original_bytes"], 12_000);
         assert_eq!(records[6]["payload"]["compacted_bytes"], 1_200);
         assert_eq!(records[6]["payload"]["saved_bytes"], 10_800);
-        assert_eq!(records[7]["event"], "plan_mode_nudged");
-        assert_eq!(records[7]["payload"]["kind"], "submit_plan");
-        assert_eq!(records[7]["payload"]["count"], 1);
-        assert_eq!(records[8]["event"], "model_request_start");
+        assert_eq!(records[7]["event"], "model_request_start");
+        assert_eq!(records[7]["payload"]["system_prompt_tokens"], 50);
+        assert_eq!(records[7]["payload"]["tool_definitions_tokens"], 30);
+        assert_eq!(records[7]["payload"]["conversation_history_tokens"], 25);
+        assert_eq!(records[7]["payload"]["tool_results_tokens"], 15);
+        assert_eq!(records[7]["payload"]["attachments_tokens"], 0);
+        assert_eq!(records[8]["event"], "context_snapshot");
         assert_eq!(records[8]["payload"]["system_prompt_tokens"], 50);
         assert_eq!(records[8]["payload"]["tool_definitions_tokens"], 30);
         assert_eq!(records[8]["payload"]["conversation_history_tokens"], 25);
         assert_eq!(records[8]["payload"]["tool_results_tokens"], 15);
         assert_eq!(records[8]["payload"]["attachments_tokens"], 0);
-        assert_eq!(records[9]["event"], "context_snapshot");
-        assert_eq!(records[9]["payload"]["system_prompt_tokens"], 50);
-        assert_eq!(records[9]["payload"]["tool_definitions_tokens"], 30);
-        assert_eq!(records[9]["payload"]["conversation_history_tokens"], 25);
-        assert_eq!(records[9]["payload"]["tool_results_tokens"], 15);
-        assert_eq!(records[9]["payload"]["attachments_tokens"], 0);
         assert_eq!(
-            records[9]["payload"]["tool_results_by_tool"][0]["tool_name"],
+            records[8]["payload"]["tool_results_by_tool"][0]["tool_name"],
             cersei_tools::tool_names::READ_FILE
         );
     }

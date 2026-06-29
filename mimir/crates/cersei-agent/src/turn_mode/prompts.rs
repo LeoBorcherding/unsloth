@@ -99,7 +99,7 @@ pub fn selection_contract(selection: &ModeSelection) -> String {
 pub fn plan_mode_contract() -> &'static str {
     "### PLAN MODE\n\
      You are operating in [PLAN] mode.\n\
-     Follow the planning workflow below for this request."
+     Investigate first, then finish with submit or intermediate_answer."
 }
 
 fn mode_set_list(modes: &[TurnMode]) -> String {
@@ -386,7 +386,7 @@ mod tests {
         let rendered = selection_contract(&selection);
 
         assert!(rendered.contains("You are operating in [PLAN] mode."));
-        assert!(rendered.contains("Follow the planning workflow below"));
+        assert!(rendered.contains("finish with submit or intermediate_answer"));
         assert!(!rendered.contains("selected-mode set"));
         assert!(!rendered.contains("default to `[CODE]`"));
         assert!(!rendered.contains("Decision tree"));

@@ -1,5 +1,5 @@
 use super::*;
-use cersei_types::{PlanDeliveryStage, PlanTab, ToolResultContent};
+use cersei_types::ToolResultContent;
 
 fn tool_part(part: &TurnPart) -> &ToolCall {
     match part {
@@ -14,38 +14,6 @@ fn tool_part(part: &TurnPart) -> &ToolCall {
             panic!("expected tool part");
         }
     }
-}
-
-fn submitted_plan(name: &str) -> PlanProposal {
-    PlanProposal {
-        name: name.to_string(),
-        tabs: vec![
-            PlanTab {
-                title: "Requirements".to_string(),
-                body: "Show the restored plan preview.".to_string(),
-            },
-            PlanTab {
-                title: "Testing".to_string(),
-                body: "Reload the transcript.".to_string(),
-            },
-        ],
-        delivery_steps: vec![PlanDeliveryStage {
-            title: "Replay preview".to_string(),
-            body: "Project structured history into the inline preview.".to_string(),
-        }],
-    }
-}
-
-fn submitted_plan_details(name: &str) -> Value {
-    let plan = submitted_plan(name);
-    let proposal_tabs = plan.tabs.len();
-    let delivery_stages = plan.delivery_steps.len();
-    serde_json::json!({
-        "tool": SUBMIT_PLAN,
-        "plan": plan,
-        "proposal_tabs": proposal_tabs,
-        "delivery_stages": delivery_stages
-    })
 }
 
 #[test]
@@ -226,34 +194,6 @@ fn turns_from_messages_restores_generic_output_profile() {
 
     let tool = tool_part(&turns[0].parts[0]);
     assert_eq!(tool.output_profile, Some(ToolOutputProfile::Generic));
-}
-
-#[test]
-fn turns_from_messages_projects_structured_submit_plan_to_preview() {
-    let turns = turns_from_messages(&[
-        Message::assistant_blocks(vec![ContentBlock::ToolCall {
-            id: "plan-1".to_string(),
-            name: SUBMIT_PLAN.to_string(),
-            arguments: serde_json::json!({ "name": "Reloaded plan" }),
-            provider_data: serde_json::Value::Null,
-        }]),
-        Message::tool_result_with_details(
-            "plan-1",
-            SUBMIT_PLAN,
-            ToolResultContent::Text("Plan submitted".to_string()),
-            false,
-            submitted_plan_details("Reloaded plan"),
-        ),
-    ]);
-
-    assert_eq!(turns.len(), 1);
-    assert_eq!(turns[0].parts.len(), 1);
-    let TurnPart::PlanReady(preview) = &turns[0].parts[0] else {
-        panic!("structured submit_plan history should render a plan preview");
-    };
-    assert_eq!(preview.name, "Reloaded plan");
-    assert_eq!(preview.section_title, "Delivery Plan");
-    assert!(preview.section_body.contains("1. Replay preview"));
 }
 
 #[test]

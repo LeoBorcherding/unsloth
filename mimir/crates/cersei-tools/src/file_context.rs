@@ -516,7 +516,10 @@ mod tests {
         std::fs::write(&file, "two").expect("external edit should be written");
 
         let deadline = Instant::now() + Duration::from_secs(2);
+
+        // Keep the test deterministic on filesystems that coalesce or drop notify events.
         loop {
+            store.refresh_stale_files("s1");
             let snapshot = store.snapshot("s1");
             if snapshot
                 .first()

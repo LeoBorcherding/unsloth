@@ -219,6 +219,10 @@ impl App {
             Ok(document) => {
                 let preview = PlanReadyPreview::from_document(&document);
                 self.state.plan.review_submitted_plan(document);
+                let work_duration = self.state.stream_elapsed();
+                if self.state.view.is_streaming {
+                    self.state.commit_assistant();
+                }
                 if let Some(document) = self.state.plan.document() {
                     self.persist_plan_lifecycle_for_document(
                         document,
@@ -234,14 +238,9 @@ impl App {
                 }
                 self.sync_runtime_plan_artifact();
                 self.state.transcript.show_plan_ready(tool_id, preview);
-                if self.state.view.is_streaming {
-                    let work_duration = self.state.stream_elapsed();
-                    if self.state.commit_assistant() {
-                        self.state
-                            .transcript
-                            .append_work_duration_to_latest_assistant(work_duration);
-                    }
-                }
+                self.state
+                    .transcript
+                    .append_work_duration_to_latest_assistant(work_duration);
                 self.sync_plan_artifact_watch();
                 self.refresh_status_from_session();
                 self.refresh_plan_status();
@@ -376,7 +375,8 @@ impl App {
             return;
         };
 
-        if let Err(error) = self.plan_watcher.watch(&artifact, self.events.sender()) {
+        let sender = self.events.sender();
+        if let Err(error) = self.plan_watcher.watch(&artifact, &sender) {
             self.state
                 .push_system(format!("Error watching plan: {error}"));
             self.state.set_status("Plan watch failed");

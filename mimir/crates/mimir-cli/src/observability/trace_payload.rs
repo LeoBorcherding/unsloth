@@ -110,14 +110,6 @@ fn plan_event_payload(event: &PlanEvent) -> (&'static str, Value) {
                 "plan": plan,
             }),
         ),
-        PlanEvent::ModeNudged(nudge) => (
-            "plan_mode_nudged",
-            json!({
-                "kind": nudge.kind.as_str(),
-                "count": nudge.count,
-                "max": nudge.max,
-            }),
-        ),
     }
 }
 

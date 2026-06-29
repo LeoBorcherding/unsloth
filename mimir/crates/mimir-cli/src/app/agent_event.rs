@@ -120,7 +120,6 @@ impl App {
                 session_id,
                 plan,
             } => self.handle_plan_proposal(&id, &session_id, &plan).await,
-            PlanEvent::ModeNudged(_) => {}
         }
     }
 

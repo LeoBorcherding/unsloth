@@ -1,4 +1,4 @@
-use cersei_types::{PlanProposal, TOOL_RESULT_MODEL_GUIDANCE_KEY};
+use cersei_types::TOOL_RESULT_MODEL_GUIDANCE_KEY;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -12,16 +12,8 @@ pub struct ToolResult {
     pub metadata: Option<Value>,
     pub output_profile: ToolOutputProfile,
     pub presentation: Option<ToolPresentation>,
-    pub signal: Option<ToolResultSignal>,
     pub retry_policy: ToolRetryPolicy,
     pub model_guidance: Option<String>,
-}
-
-/// A typed runtime signal produced by a tool result.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ToolResultSignal {
-    /// A plan was submitted for review.
-    PlanSubmitted(PlanProposal),
 }
 
 /// How the agent should treat a failed tool invocation.
@@ -56,7 +48,6 @@ impl ToolResult {
             metadata: None,
             output_profile: ToolOutputProfile::Generic,
             presentation: None,
-            signal: None,
             retry_policy: ToolRetryPolicy::Retryable,
             model_guidance: None,
         }
@@ -69,7 +60,6 @@ impl ToolResult {
             metadata: None,
             output_profile: ToolOutputProfile::Generic,
             presentation: None,
-            signal: None,
             retry_policy: ToolRetryPolicy::Retryable,
             model_guidance: None,
         }
@@ -92,22 +82,6 @@ impl ToolResult {
     pub fn with_presentation(mut self, presentation: ToolPresentation) -> Self {
         self.presentation = Some(presentation);
         self
-    }
-
-    /// Stores a typed runtime signal for the agent runner.
-    #[must_use]
-    pub fn with_signal(mut self, signal: ToolResultSignal) -> Self {
-        self.signal = Some(signal);
-        self
-    }
-
-    /// Returns a submitted plan carried by this result.
-    #[must_use]
-    pub fn plan_submission(&self) -> Option<&PlanProposal> {
-        match &self.signal {
-            Some(ToolResultSignal::PlanSubmitted(plan)) => Some(plan),
-            None => None,
-        }
     }
 
     /// Returns presentation metadata, defaulting to the tool catalog presentation.

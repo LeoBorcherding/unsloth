@@ -13,30 +13,33 @@ pub(super) fn plan_event_after_tool_end(
     tool_name: &str,
     tool_id: &str,
     result: &ToolResult,
+    details: &serde_json::Value,
 ) -> Option<SessionEvent> {
-    if tool_name != cersei_tools::tool_names::SUBMIT_PLAN
-        || result.is_error
-        || agent.mode() != SessionMode::Plan
-    {
+    if agent.mode() != SessionMode::Plan || result.is_error {
         return None;
     }
 
-    let plan = result.plan_submission()?.clone().normalized();
-    if !plan.is_reviewable() {
+    if tool_name == cersei_tools::tool_names::INTERMEDIATE_ANSWER {
+        state.plan_terminal_tool_seen = true;
         return None;
     }
-    let id = tool_id.to_string();
+
+    if tool_name != cersei_tools::tool_names::SUBMIT {
+        return None;
+    }
+    let plan = cersei_tools::submit::proposal_from_details(details)?;
+    state.plan_terminal_tool_seen = true;
     let session_id = state.tool_ctx.session_id.clone();
     let event = if state.plan_submitted {
         SessionEvent::Plan(PlanEvent::Updated {
-            id,
+            id: tool_id.to_string(),
             session_id,
             plan,
         })
     } else {
         state.plan_submitted = true;
         SessionEvent::Plan(PlanEvent::Submitted {
-            id,
+            id: tool_id.to_string(),
             session_id,
             plan,
         })

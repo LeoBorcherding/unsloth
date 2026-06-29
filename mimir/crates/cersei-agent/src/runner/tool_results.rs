@@ -57,9 +57,14 @@ pub(super) async fn record_tool_results(
             &transcript_group_id,
         );
         emit_tool_end(
-            agent, event_tx, state, &tool_name, &tool_id, &content, &details, &result, duration,
+            agent, event_tx, &tool_name, &tool_id, &content, &details, &result, duration,
         )
         .await;
+        if let Some(event) =
+            plan_event_after_tool_end(agent, state, &tool_name, &tool_id, &result, &details)
+        {
+            emit_agent_event(agent, event_tx, event).await;
+        }
 
         tool_calls.push(ToolCallRecord {
             name: tool_name.clone(),
@@ -100,7 +105,6 @@ fn duration_millis(duration: Duration) -> u64 {
 async fn emit_tool_end(
     agent: &Agent,
     event_tx: &mpsc::Sender<SessionEvent>,
-    state: &mut ToolExecutionState,
     tool_name: &str,
     tool_id: &str,
     result_content: &str,
@@ -119,8 +123,4 @@ async fn emit_tool_end(
         duration,
     });
     emit_agent_event(agent, event_tx, event).await;
-
-    if let Some(event) = plan_event_after_tool_end(agent, state, tool_name, tool_id, result) {
-        emit_agent_event(agent, event_tx, event).await;
-    }
 }

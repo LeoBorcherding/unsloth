@@ -4,9 +4,8 @@ use cersei_agent::{
     AgentOutput, ContextCompactionReason, ContextCompactionStatus, ContextCompactionStrategy,
     ContextTokenBreakdown, SessionMode,
     events::{
-        ContextCompactionOutcome, ContextEvent, ContextSnapshot, PlanEvent, PlanModeNudgeEvent,
-        PlanModeNudgeKind, RunEvent, SessionEvent, ToolEvent, ToolResultCompaction,
-        ToolResultCompactionStage, TurnEvent, UsageEvent,
+        ContextCompactionOutcome, ContextEvent, ContextSnapshot, RunEvent, SessionEvent, ToolEvent,
+        ToolResultCompaction, ToolResultCompactionStage, TurnEvent, UsageEvent,
     },
 };
 use cersei_provider::registry::{ApiFormat, AuthRequirement, AuthStore, ProviderSpec};
@@ -104,11 +103,6 @@ fn run_summary_exposes_behavior_metrics_from_events() {
             presentation: ToolPresentation::new(ToolDisplayKind::Shell),
             duration: Duration::from_millis(2),
         }),
-        SessionEvent::Plan(PlanEvent::ModeNudged(PlanModeNudgeEvent {
-            kind: PlanModeNudgeKind::SubmitPlan,
-            count: 1,
-            max: 2,
-        })),
         SessionEvent::Run(RunEvent::Complete(Box::new(AgentOutput {
             message: Message::assistant("final"),
             usage: Usage {
@@ -149,7 +143,6 @@ fn run_summary_exposes_behavior_metrics_from_events() {
     assert_eq!(summary["original_tool_result_bytes"], 1_011);
     assert_eq!(summary["compacted_tool_result_bytes"], 111);
     assert_eq!(summary["compaction_count"], 1);
-    assert_eq!(summary["plan_nudge_count"], 1);
     assert_eq!(summary["tool_error_count"], 1);
     assert_eq!(summary["evidence_anchor_count"], 3);
     assert_eq!(
@@ -352,7 +345,7 @@ fn run_summary_uses_observed_metrics_when_run_errors_before_complete() {
             duration: Duration::from_millis(1),
         }),
         SessionEvent::Run(RunEvent::Error(
-            "Plan Mode stopped without SubmitPlan".to_string(),
+            "provider failed before completion".to_string(),
         )),
     ] {
         state
@@ -373,5 +366,5 @@ fn run_summary_uses_observed_metrics_when_run_errors_before_complete() {
     assert_eq!(summary["usage"]["input_tokens"], 104_000);
     assert_eq!(summary["usage"]["output_tokens"], 3_300);
     assert_eq!(summary["usage"]["total_tokens"], 107_300);
-    assert_eq!(summary["error"], "Plan Mode stopped without SubmitPlan");
+    assert_eq!(summary["error"], "provider failed before completion");
 }

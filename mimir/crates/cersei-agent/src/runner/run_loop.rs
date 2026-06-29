@@ -30,7 +30,7 @@ use super::{
     history,
     output::build_output,
     reference_context, request,
-    stop::{EndTurnContext, StopDecision, StopPolicy, TerminalStopContext},
+    stop::{StopDecision, StopPolicy},
     tool_pipeline,
     tool_state::ToolExecutionState,
 };
@@ -121,7 +121,6 @@ pub async fn run_agent_streaming(
             )
             .await?;
             let cumulative = record_model_turn(agent, &event_tx, turn, &response).await?;
-
             match handle_stop_reason(agent, &event_tx, &mut state, turn, &response, &cumulative)
                 .await?
             {
@@ -821,7 +820,13 @@ async fn record_completed_model_turn(
     response: &CompletionResponse,
 ) -> Result<Usage> {
     let model = agent.model.model.as_deref().unwrap_or("claude-sonnet-4-6");
-    let cumulative = record_model_response(agent, event_tx, model, response).await;
+    let cumulative = if agent.mode() == SessionMode::Plan {
+        // Plan submissions and intermediate answers should remain visible as separate
+        // assistant turns in the transcript.
+        record_model_response_as_distinct_turn(agent, event_tx, model, response).await
+    } else {
+        record_model_response(agent, event_tx, model, response).await
+    };
     emit_turn_complete(
         agent,
         event_tx,
@@ -845,16 +850,7 @@ async fn handle_stop_reason(
 
     match response.stop_reason {
         StopReason::EndTurn => {
-            let action = match state
-                .stop_policy
-                .handle_end_turn(EndTurnContext {
-                    agent,
-                    tool_calls: &state.tool_calls,
-                    event_tx,
-                    guidance: &mut state.guidance,
-                })
-                .await
-            {
+            let action = match StopPolicy::handle_end_turn() {
                 StopDecision::Continue => TurnAction::ContinueImmediately,
                 StopDecision::Break => TurnAction::Break,
             };
@@ -877,10 +873,10 @@ async fn handle_stop_reason(
             )
             .await;
             history::checkpoint_session_history(agent).await?;
-            if state.stop_policy.handle_after_tool_use(
+            if StopPolicy::handle_after_tool_use(
                 agent,
                 &state.tool_calls,
-                &mut state.guidance,
+                state.tool_state.plan_terminal_tool_seen,
             ) == StopDecision::Break
             {
                 return Ok(TurnAction::Break);
@@ -893,13 +889,11 @@ async fn handle_stop_reason(
         }
         StopReason::MaxTokens => {
             if state.stop_policy.handle_max_tokens(&mut state.guidance) == StopDecision::Break {
-                return handle_terminal_stop(agent, event_tx, state).await;
+                return handle_terminal_stop(agent).await;
             }
             Ok(TurnAction::ContinueAfterCompact)
         }
-        StopReason::StopSequence | StopReason::ContentFilter => {
-            handle_terminal_stop(agent, event_tx, state).await
-        }
+        StopReason::StopSequence | StopReason::ContentFilter => handle_terminal_stop(agent).await,
         StopReason::Cancelled => {
             history::checkpoint_session_history(agent).await?;
             Ok(TurnAction::Break)
@@ -907,21 +901,8 @@ async fn handle_stop_reason(
     }
 }
 
-async fn handle_terminal_stop(
-    agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
-    state: &mut StreamingRunState,
-) -> Result<TurnAction> {
-    let action = match state
-        .stop_policy
-        .handle_terminal_stop(TerminalStopContext {
-            agent,
-            tool_calls: &state.tool_calls,
-            event_tx,
-            guidance: &mut state.guidance,
-        })
-        .await
-    {
+async fn handle_terminal_stop(agent: &Agent) -> Result<TurnAction> {
+    let action = match StopPolicy::handle_terminal_stop() {
         StopDecision::Continue => TurnAction::ContinueImmediately,
         StopDecision::Break => TurnAction::Break,
     };

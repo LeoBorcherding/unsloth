@@ -618,7 +618,6 @@ fn investigation_progress_nudge(agent: &Agent, selection: &ModeSelection) -> Opt
     }
 
     match selection.session_mode() {
-        SessionMode::Plan => Some(ContractNudge::InvestigationProgressPlan),
         SessionMode::Build
             if selection.contains(TurnMode::Build(BuildSubmode::Brainstorm))
                 || selection.contains(TurnMode::Build(BuildSubmode::Code))
@@ -627,7 +626,7 @@ fn investigation_progress_nudge(agent: &Agent, selection: &ModeSelection) -> Opt
         {
             Some(ContractNudge::InvestigationProgressBuild)
         }
-        SessionMode::Build => None,
+        SessionMode::Plan | SessionMode::Build => None,
     }
 }
 
@@ -1056,19 +1055,20 @@ mod tests {
     }
 
     #[test]
-    fn build_mode_request_excludes_submit_plan_and_plan_instructions() {
+    fn build_mode_request_excludes_plan_only_tools_and_plan_instructions() {
         let agent = planning_agent();
 
         let request = request_for(&agent);
         let system = request.system.as_deref().unwrap_or_default();
 
-        assert!(!has_tool(&request, cersei_tools::tool_names::SUBMIT_PLAN));
+        assert!(!has_tool(&request, "submit_plan"));
+        assert!(!has_tool(&request, cersei_tools::tool_names::SUBMIT));
         assert!(!has_tool(
             &request,
             cersei_tools::tool_names::INTERMEDIATE_ANSWER
         ));
         assert!(!system.contains("Planning only"));
-        assert!(!system.contains("call submit_plan"));
+        assert!(!system.contains("call submit"));
     }
 
     #[test]
@@ -1152,7 +1152,7 @@ mod tests {
     }
 
     #[test]
-    fn plan_session_request_includes_submit_plan_and_plan_instructions() {
+    fn plan_session_request_exposes_submit_and_intermediate_answer() {
         let agent = planning_agent();
         agent.set_mode(crate::SessionMode::Plan);
 
@@ -1162,22 +1162,22 @@ mod tests {
             .as_deref()
             .expect("plan mode should add system instructions");
 
-        assert!(has_tool(&request, cersei_tools::tool_names::SUBMIT_PLAN));
+        assert!(!has_tool(&request, "submit_plan"));
+        assert!(has_tool(&request, cersei_tools::tool_names::SUBMIT));
         assert!(has_tool(
             &request,
             cersei_tools::tool_names::INTERMEDIATE_ANSWER
         ));
-        assert!(has_tool(&request, cersei_tools::tool_names::UPDATE_STATUS));
+        assert!(!has_tool(&request, cersei_tools::tool_names::UPDATE_STATUS));
         assert!(system.contains("## Mode Contract"));
         assert!(!system.contains("<mode_contract>"));
-        assert!(system.contains("Planning only"));
-        assert!(system.contains("call submit_plan"));
-        assert!(system.contains("intermediate_answer"));
-        assert!(system.contains("delivery_plan is required"));
+        assert!(system.contains("You are operating in [PLAN] mode."));
+        assert!(system.contains("Use the submit tool to submit the `name`"));
+        assert!(!system.contains("submit_plan"));
     }
 
     #[test]
-    fn existing_plan_request_uses_artifact_prompt_and_empty_submit_schema() {
+    fn existing_plan_request_uses_artifact_prompt_with_empty_submit_schema() {
         let agent = planning_agent();
         agent.set_mode(crate::SessionMode::Plan);
         agent.runtime.tool_runtime.set_plan_file(
@@ -1193,26 +1193,20 @@ mod tests {
             .system
             .as_deref()
             .expect("plan mode should add system instructions");
-        let submit_plan = request
+
+        assert!(system.contains("## EXISTING PLAN"));
+        assert!(system.contains("/repo/.mimir/plans/session-plan.md"));
+        assert!(system.contains("call the submit tool **without any parameters**"));
+        assert!(!system.contains("submit_plan"));
+        assert!(!has_tool(&request, "submit_plan"));
+        let submit = request
             .tools
             .iter()
-            .find(|tool| tool.name == cersei_tools::tool_names::SUBMIT_PLAN)
-            .expect("submit_plan should be visible");
-
-        assert!(system.contains("## Existing Plan"));
-        assert!(system.contains("/repo/.mimir/plans/session-plan.md"));
-        assert!(system.contains("call submit_plan with no arguments"));
+            .find(|tool| tool.name == cersei_tools::tool_names::SUBMIT)
+            .expect("existing plan request should expose submit");
         assert_eq!(
-            submit_plan.input_schema["properties"]
-                .as_object()
-                .expect("submit_plan schema should have properties")
-                .len(),
-            0
-        );
-        assert!(
-            submit_plan
-                .description
-                .contains("Finalize the edited saved plan")
+            submit.input_schema,
+            cersei_tools::submit::existing_plan_submit_schema()
         );
     }
 
@@ -1262,7 +1256,7 @@ mod tests {
     }
 
     #[test]
-    fn plan_request_nudges_after_five_investigation_tools() {
+    fn plan_request_does_not_nudge_after_five_investigation_tools() {
         let agent = planning_agent();
         agent.set_mode(crate::SessionMode::Plan);
         for index in 0..5 {
@@ -1276,7 +1270,9 @@ mod tests {
         let request = request_for(&agent);
         let system = request.system.as_deref().unwrap_or_default();
 
-        assert!(system.contains("call submit_plan if enough context exists"));
+        assert!(!system.contains("last five successful tool calls"));
+        assert!(!system.contains("Consolidate findings now"));
+        assert!(!system.contains("submit_plan"));
     }
 
     #[test]

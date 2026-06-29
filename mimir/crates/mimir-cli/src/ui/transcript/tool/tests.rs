@@ -253,61 +253,6 @@ fn update_status_completed_output_is_compact() {
 }
 
 #[test]
-fn failed_submit_plan_uses_error_label_and_output() {
-    let mut tool = tool_with_input_presentation(
-        "submit_plan",
-        RuntimeToolPresentation::new(ToolDisplayKind::Plan).with_labels(
-            ToolDisplayLabels::new()
-                .success("Submitted plan")
-                .error("Plan submit failed"),
-        ),
-        json!({
-            "name": "Structured plan",
-            "proposal": [{"body": "Missing a title"}],
-            "delivery_plan": [{"title": "Verify", "body": "Run tests"}]
-        }),
-        Some("Invalid submit_plan input: missing field `title`"),
-    );
-    tool.status = ToolStatus::Error;
-
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-
-    assert_eq!(rendered[0], "● Plan submit failed: Structured plan");
-    assert!(
-        rendered
-            .iter()
-            .any(|line| line.contains("Invalid submit_plan input"))
-    );
-    assert!(!rendered.iter().any(|line| line.contains("Submitted plan")));
-}
-
-#[test]
-fn successful_submit_plan_suppresses_tool_body() {
-    let tool = tool_with_input_presentation(
-        "submit_plan",
-        RuntimeToolPresentation::new(ToolDisplayKind::Plan)
-            .with_labels(ToolDisplayLabels::new().success("Submitted plan")),
-        json!({
-            "name": "Structured plan",
-            "proposal": [{"title": "Scope", "body": "Keep UI stable"}],
-            "delivery_plan": [{"title": "Verify", "body": "Run tests"}]
-        }),
-        Some("Plan submitted successfully."),
-    );
-
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-
-    assert_eq!(rendered, vec!["● Submitted plan: Structured plan"]);
-    assert!(!rendered.iter().any(|line| line.contains("Plan submitted")));
-}
-
-#[test]
 fn read_file_full_output_preserves_plain_text_and_highlighting() {
     let mut tool = tool_with_input_kind(
         "read_file",

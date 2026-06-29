@@ -75,20 +75,6 @@ Keep submitted-plan sections stable after reload.";
 }
 
 #[test]
-fn normalize_keeps_proposed_plan_text_literal() {
-    let normalized = normalize_markdown(
-        "session-a",
-        PlanStatus::ReviewPending,
-        "Intro\n<proposed_plan>\n# Requirements\nShip it\n</proposed_plan>\nOutro",
-    );
-
-    assert!(normalized.contains("Intro"));
-    assert!(normalized.contains("<proposed_plan>"));
-    assert!(normalized.contains("# Requirements\nShip it"));
-    assert!(normalized.contains("Outro"));
-}
-
-#[test]
 fn plain_section_labels_remain_one_plan_body() {
     let plan = r"• Prior answer
 

@@ -24,7 +24,7 @@ pub(crate) fn mimir_toolset(session: &SessionConfig, interactive: bool) -> Mimir
         Box::new(cersei_tools::web_fetch::WebFetchTool),
         Box::new(cersei_tools::web_search::WebSearchTool),
         Box::new(cersei_tools::status_update::StatusUpdateTool),
-        Box::new(cersei_tools::submit_plan::SubmitPlanTool),
+        Box::new(cersei_tools::submit::SubmitTool),
         Box::new(cersei_tools::intermediate_answer::IntermediateAnswerTool),
     ];
     if interactive {

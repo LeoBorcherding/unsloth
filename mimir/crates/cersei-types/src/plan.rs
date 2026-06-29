@@ -2,6 +2,7 @@
 
 use crate::mode::ModeSelection;
 use serde::{Deserialize, Serialize};
+
 use std::path::PathBuf;
 
 // ─── Plan proposals ─────────────────────────────────────────────────────────

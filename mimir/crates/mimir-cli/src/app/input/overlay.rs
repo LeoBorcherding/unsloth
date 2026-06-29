@@ -36,7 +36,7 @@ impl App {
                 self.state.view.overlay = Overlay::None;
                 self.submit_init_prompt(&focus);
             }
-            OverlayEffect::SubmitPlanPrompt(prompt) => {
+            OverlayEffect::SubmitModePrompt(prompt) => {
                 self.state.view.overlay = Overlay::None;
                 self.submit_prompt(SubmittedPrompt::new(
                     format!("/plan {prompt}"),

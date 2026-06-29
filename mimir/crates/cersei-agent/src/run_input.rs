@@ -71,9 +71,8 @@ const FRESH_SESSION_ACCEPTED_PLAN_PREFIX: &str = concat!(
 const FRESH_SESSION_PLAN_HEADER: &str = "[FRESH_SESSION_PLAN]";
 const PLAN_REFINEMENT_PREFIX: &str = concat!(
     "[system] The visible user turn is feedback on the current saved plan. ",
-    "Revise the plan in place: preserve valid decisions, apply the feedback, ",
-    "edit the current plan file when one is provided, then call submit_plan. ",
-    "If no plan file is provided, call submit_plan with one complete replacement plan."
+    "Revise the active plan artifact if needed, preserve valid decisions, ",
+    "apply the feedback, and finish by calling submit without parameters."
 );
 const ACCEPTED_PLAN_EXECUTION_RULES: &str = r"
 
@@ -86,7 +85,7 @@ Treat the accepted plan file as the primary execution guide.
 - Before starting the first stage, mark it `[*]`.
 - After finishing a stage, edit the file once to mark the current stage `[x]` or `[!]` and the next stage `[*]`.
 - Never batch-mark multiple stages done.
-- Do not call submit_plan during implementation unless the user explicitly asks to revise the plan.";
+- Do not revise the accepted plan content during implementation unless the user explicitly asks.";
 
 impl RunInput {
     /// Visible user text persisted when a saved plan is accepted.
@@ -675,7 +674,7 @@ mod tests {
 
         assert!(guidance.contains("[ACCEPTED_PLAN_FILE]\n/repo/.mimir/plans/session-plan.md"));
         assert!(guidance.contains("Status markers are: `[ ]` pending, `[*]` in progress"));
-        assert!(guidance.contains("Do not call submit_plan during implementation"));
+        assert!(guidance.contains("Do not revise the accepted plan content during implementation"));
     }
 
     #[test]

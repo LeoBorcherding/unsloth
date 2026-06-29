@@ -19,14 +19,20 @@ pub(super) struct ToolExecutionState {
     pub(super) visible_anchor_words: VisibleAnchorWordsByPath,
     pub(super) tool_error_counts: HashMap<String, u32>,
     pub(super) plan_submitted: bool,
+    pub(super) plan_terminal_tool_seen: bool,
 }
 
 impl ToolExecutionState {
     pub(super) fn new(agent: &Agent, cancel_token: CancellationToken) -> Self {
         let working_dir = agent.runtime.working_dir.clone();
         let messages = agent.conversation.messages.lock();
-        let plan_submitted = has_prior_plan_submission(&messages);
         let visible_anchor_words = visible_anchor_words_from_history(&messages, &working_dir);
+        let plan_submitted = has_prior_plan_submission(&messages)
+            || agent
+                .runtime
+                .tool_runtime
+                .plan_file(agent.session_id())
+                .is_some();
         drop(messages);
 
         Self {
@@ -48,6 +54,7 @@ impl ToolExecutionState {
             visible_anchor_words,
             tool_error_counts: HashMap::new(),
             plan_submitted,
+            plan_terminal_tool_seen: false,
         }
     }
 
@@ -67,9 +74,9 @@ fn has_prior_plan_submission(messages: &[Message]) -> bool {
         .iter()
         .filter_map(Message::as_tool_result)
         .any(|result| {
-            result.tool_name == cersei_tools::tool_names::SUBMIT_PLAN
+            result.tool_name == cersei_tools::tool_names::SUBMIT
                 && !result.is_error
-                && cersei_tools::submit_plan::proposal_from_details(&result.details).is_some()
+                && cersei_tools::submit::proposal_from_details(&result.details).is_some()
         })
 }
 

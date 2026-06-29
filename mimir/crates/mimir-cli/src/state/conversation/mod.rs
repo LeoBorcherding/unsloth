@@ -6,12 +6,11 @@ use cersei_agent::events::{ContextCompactionOutcome, ToolResultCompaction};
 use cersei_memory::{SessionCompaction, SessionEntry, SessionLeafTarget, SessionTranscript};
 use cersei_tools::ask_user::AskUserQuestion;
 use cersei_tools::status_update::StatusItem;
-use cersei_tools::tool_names::SUBMIT_PLAN;
 use cersei_tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
-use cersei_types::{ContentBlock, Message, PlanProposal, Role};
+use cersei_types::{ContentBlock, Message, Role};
 use serde_json::Value;
 
-use crate::plan::{PlanDocument, sections_from_proposal};
+use crate::plan::PlanDocument;
 
 mod tool_input;
 
@@ -55,8 +54,13 @@ pub struct BashTranscript {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlanReadyPreview {
     pub name: String,
-    pub section_title: String,
-    pub section_body: String,
+    pub section: PlanPreviewSection,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanPreviewSection {
+    pub title: String,
+    pub body: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -178,39 +182,34 @@ impl Turn {
 
 impl PlanReadyPreview {
     pub(crate) fn from_document(document: &PlanDocument) -> Self {
-        let Some(section) = document.final_section() else {
-            return Self {
-                name: document.display_name(),
-                section_title: "Plan".to_string(),
-                section_body: document.markdown.clone(),
-            };
-        };
+        let section = document
+            .sections
+            .iter()
+            .find(|section| is_delivery_preview_section(&section.title))
+            .or_else(|| document.final_section())
+            .map_or_else(
+                || PlanPreviewSection {
+                    title: "Plan".to_string(),
+                    body: document.markdown.clone(),
+                },
+                |section| PlanPreviewSection {
+                    title: section.title.clone(),
+                    body: section.body.clone(),
+                },
+            );
 
         Self {
             name: document.display_name(),
-            section_title: section.title.clone(),
-            section_body: section.body.clone(),
+            section,
         }
     }
+}
 
-    pub(crate) fn from_proposal(proposal: &PlanProposal) -> Self {
-        let name = proposal.name.trim();
-        let name = if name.is_empty() { "plan" } else { name }.to_string();
-        let sections = sections_from_proposal(proposal);
-        let Some(section) = sections.last() else {
-            return Self {
-                name,
-                section_title: "Plan".to_string(),
-                section_body: String::new(),
-            };
-        };
-
-        Self {
-            name,
-            section_title: section.title.clone(),
-            section_body: section.body.clone(),
-        }
-    }
+fn is_delivery_preview_section(title: &str) -> bool {
+    matches!(
+        title.trim().to_ascii_lowercase().as_str(),
+        "delivery plan" | "delivery steps" | "delivery_plan"
+    )
 }
 
 impl ToolCall {
@@ -712,28 +711,6 @@ fn apply_tool_result_message(
         return;
     };
 
-    let preview = match part {
-        TurnPart::Tool(tool)
-            if tool.name == SUBMIT_PLAN
-                && tool_result.tool_name == SUBMIT_PLAN
-                && !tool_result.is_error =>
-        {
-            plan_ready_preview_from_details(&tool_result.details)
-        }
-        TurnPart::Tool(_) => None,
-        TurnPart::Text(_)
-        | TurnPart::Thinking(_)
-        | TurnPart::PlanReady(_)
-        | TurnPart::WorkDuration(_)
-        | TurnPart::Bash(_)
-        | TurnPart::Compaction(_)
-        | TurnPart::BranchSummary(_) => return,
-    };
-    if let Some(preview) = preview {
-        *part = TurnPart::PlanReady(preview);
-        return;
-    }
-
     let TurnPart::Tool(tool) = part else {
         return;
     };
@@ -754,11 +731,6 @@ fn apply_tool_result_message(
         transcript_group_id: transcript_group_id_from_details(&tool_result.details),
         context_visibility: context_visibility_from_details(&tool_result.details),
     });
-}
-
-fn plan_ready_preview_from_details(details: &Value) -> Option<PlanReadyPreview> {
-    cersei_tools::submit_plan::proposal_from_details(details)
-        .map(|proposal| PlanReadyPreview::from_proposal(&proposal))
 }
 
 fn duration_ms_from_details(details: &Value) -> Option<u64> {

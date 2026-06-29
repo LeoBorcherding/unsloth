@@ -242,7 +242,7 @@ async fn built_mimir_agent_traces_the_output_settings() {
 }
 
 #[test]
-fn tools_include_skill_status_submit_plan_and_intermediate_answer() {
+fn tools_include_skill_status_and_submit_but_exclude_legacy_plan_tool() {
     let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
     let tools = mimir_tools(&session);
 
@@ -259,13 +259,14 @@ fn tools_include_skill_status_submit_plan_and_intermediate_answer() {
     assert!(
         tools
             .iter()
-            .any(|tool| tool.name() == cersei_tools::tool_names::SUBMIT_PLAN)
+            .any(|tool| tool.name() == cersei_tools::tool_names::SUBMIT)
     );
     assert!(
         tools
             .iter()
-            .any(|tool| { tool.name() == cersei_tools::tool_names::INTERMEDIATE_ANSWER })
+            .any(|tool| tool.name() == cersei_tools::tool_names::INTERMEDIATE_ANSWER)
     );
+    assert!(!tools.iter().any(|tool| tool.name() == "submit_plan"));
     assert!(
         !tools
             .iter()
@@ -313,7 +314,9 @@ fn plan_mode_trace_available_tools_include_shell_tools() {
     let available_tools = model_visible_tool_names(cersei_agent::SessionMode::Plan, &toolset.tools);
 
     assert!(available_tools.contains(&cersei_tools::tool_names::READ_FILE.to_string()));
-    assert!(available_tools.contains(&cersei_tools::tool_names::SUBMIT_PLAN.to_string()));
+    assert!(!available_tools.contains(&"submit_plan".to_string()));
+    assert!(available_tools.contains(&cersei_tools::tool_names::SUBMIT.to_string()));
+    assert!(available_tools.contains(&cersei_tools::tool_names::INTERMEDIATE_ANSWER.to_string()));
     assert!(available_tools.contains(&cersei_tools::tool_names::BASH.to_string()));
     assert_eq!(
         available_tools.contains(&cersei_tools::tool_names::POWERSHELL.to_string()),
@@ -398,7 +401,7 @@ fn mimir_tool_catalog_names_match_product_contract() {
         cersei_tools::tool_names::WEB_FETCH,
         cersei_tools::tool_names::WEB_SEARCH,
         cersei_tools::tool_names::UPDATE_STATUS,
-        cersei_tools::tool_names::SUBMIT_PLAN,
+        cersei_tools::tool_names::SUBMIT,
         cersei_tools::tool_names::INTERMEDIATE_ANSWER,
         cersei_tools::tool_names::ASK_USER,
         cersei_tools::tool_names::SKILL,

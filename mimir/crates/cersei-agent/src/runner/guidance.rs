@@ -1,4 +1,4 @@
-use crate::{RunInput, contract::ContractNudge, plan_worker::PlanModeNudge};
+use crate::{RunInput, contract::ContractNudge};
 
 #[derive(Debug, Default)]
 pub(super) struct GuidanceQueue {
@@ -16,14 +16,6 @@ impl GuidanceQueue {
 
     pub(super) fn push_max_tokens_continuation(&mut self) {
         self.push(ContractNudge::MaxTokenContinuation);
-    }
-
-    pub(super) fn push_plan_nudge(&mut self, nudge: PlanModeNudge) {
-        match nudge {
-            PlanModeNudge::Submit => self.push(ContractNudge::MissingPlanSubmission),
-            PlanModeNudge::PartialRefresh => self.push(ContractNudge::PlanPartialRefresh),
-            PlanModeNudge::FullRefresh => self.push(ContractNudge::PlanFullRefresh),
-        }
     }
 
     pub(super) fn push_plan_intent(&mut self, input: &RunInput) {

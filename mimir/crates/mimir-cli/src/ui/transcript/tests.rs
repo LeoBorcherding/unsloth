@@ -134,14 +134,16 @@ fn with_transcript_group_id(mut tool: ToolCall, group_id: &str) -> ToolCall {
     tool
 }
 
-fn plan_tool(id: &str) -> ToolCall {
+fn standalone_request_tool(id: &str) -> ToolCall {
     finished_presented_tool(
         id,
-        "submit_plan",
-        &serde_json::json!({ "name": "Implementation plan" }),
-        "Plan submitted successfully.",
-        ToolPresentation::new(ToolDisplayKind::Plan)
-            .with_labels(ToolDisplayLabels::new().success("Submitted plan")),
+        "ask_user",
+        &serde_json::json!({
+            "questions": [{"id": "choice", "prompt": "Choose an option"}]
+        }),
+        "Question answered.",
+        ToolPresentation::new(ToolDisplayKind::UserRequest)
+            .with_labels(ToolDisplayLabels::new().success("Question answered")),
         ToolOutputProfile::default(),
     )
 }
@@ -650,7 +652,7 @@ fn standalone_tools_break_exploration_groups() {
         role: TurnRole::Assistant,
         parts: vec![
             TurnPart::Tool(file_read_tool("read-1", "src/a.rs", 1, 2, "a")),
-            TurnPart::Tool(plan_tool("plan-1")),
+            TurnPart::Tool(standalone_request_tool("ask-1")),
             TurnPart::Tool(file_read_tool("read-2", "src/b.rs", 3, 3, "b")),
         ],
     };
@@ -667,9 +669,13 @@ fn standalone_tools_break_exploration_groups() {
     assert!(
         rendered
             .iter()
-            .any(|line| line == "● Submitted plan: Implementation plan")
+            .any(|line| line == "● Question answered: Choose an option")
     );
-    assert!(!rendered.iter().any(|line| line.contains("Plan submitted")));
+    assert!(
+        !rendered
+            .iter()
+            .any(|line| line.contains("Question answered."))
+    );
 }
 
 #[test]

@@ -9,10 +9,7 @@ use cersei_agent::events::{
 };
 use cersei_agent::{ContextCompactionStatus, ContextCompactionStrategy, ContextTokenBreakdown};
 use cersei_tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
-use cersei_types::{
-    ContentBlock, Message, PlanDeliveryStage, PlanProposal, PlanTab, StopReason, ToolResultContent,
-    Usage,
-};
+use cersei_types::{Message, PlanDeliveryStage, PlanProposal, PlanTab, StopReason, Usage};
 use ratatui::termina::{
     Event as TerminalEvent, WindowSize,
     event::{
@@ -71,7 +68,8 @@ fn submitted_plan(name: &str) -> PlanProposal {
             },
             PlanTab {
                 title: "Technical Design".to_string(),
-                body: "Wire `SubmitPlanTool` through crates/mimir-cli/src/app/mod.rs.".to_string(),
+                body: "Wire submitted plan proposals through crates/mimir-cli/src/app/mod.rs."
+                    .to_string(),
             },
             PlanTab {
                 title: "Testing".to_string(),
@@ -89,16 +87,6 @@ fn submitted_plan(name: &str) -> PlanProposal {
             },
         ],
     }
-}
-
-fn submitted_plan_details(name: &str) -> serde_json::Value {
-    let plan = submitted_plan(name);
-    json!({
-        "tool": cersei_tools::tool_names::SUBMIT_PLAN,
-        "plan": plan,
-        "proposal_tabs": plan.tabs.len(),
-        "delivery_stages": plan.delivery_steps.len()
-    })
 }
 
 fn in_progress_status(step: &str) -> cersei_tools::status_update::StatusItem {
@@ -233,40 +221,6 @@ fn restore_without_plan_lifecycle(app: &mut App) -> color_eyre::Result<()> {
         &cersei_memory::SessionTranscript::default(),
         &cersei_memory::SessionLeafTarget::Default,
     )
-}
-
-fn printed_submit_plan_text() -> String {
-    r#"Here is the plan.
-
-<submit_plan
-  name="printed-submit-plan"
-  proposal="[
-    {
-      \"title\": \"Requirements\",
-      \"body\": \"Ignore a printed submit_plan payload.\"
-    },
-    {
-      \"title\": \"Technical Design\",
-      \"body\": \"Update `crates/mimir-cli/src/plan.rs` and `crates/mimir-cli/src/app/mod.rs`.\"
-    },
-    {
-      \"title\": \"Testing\",
-      \"body\": \"Cover live completion and resume restore.\"
-    }
-  ]"
-  delivery_plan="[
-    {
-      \"title\": \"Recover\",
-      \"body\": \"Leave the printed payload as transcript text only.\"
-    },
-    {
-      \"title\": \"Verify\",
-      \"body\": \"Run focused tests.\"
-    }
-  ]"
-/>
-"#
-    .to_string()
 }
 
 fn open_plan_review(app: &mut App) {
@@ -1277,57 +1231,6 @@ fn plan_progress_update_does_not_open_actions_or_save_plan() {
     assert!(!tmp.path().join(".mimir/plans/progress.md").exists());
 }
 
-#[test]
-fn proposed_plan_text_does_not_save_or_open_actions() {
-    let tmp = tempfile::tempdir().unwrap();
-    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
-    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
-    app.state.set_input_mode(crate::state::InputMode::Plan);
-    app.state.transcript.turns.push(crate::state::Turn {
-        role: crate::state::TurnRole::Assistant,
-        parts: vec![crate::state::TurnPart::Text(
-            "<proposed_plan>\n# Requirements\nNeed it\n# Testing\nRun tests\n</proposed_plan>"
-                .to_string(),
-        )],
-    });
-
-    app.handle_assistant_completion();
-
-    assert!(app.state.plan.document().is_none());
-    assert!(!app.state.plan.is_view_open());
-    assert!(!app.state.plan.review_is_pending());
-    assert_eq!(app.state.view.status, PLAN_FORMAT_STATUS);
-    assert!(!tmp.path().join(".mimir/plans/ship-feature.md").exists());
-}
-
-#[tokio::test]
-async fn raw_submit_plan_tool_end_does_not_save_or_open_actions() {
-    let tmp = tempfile::tempdir().unwrap();
-    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
-    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
-    app.state.set_input_mode(crate::state::InputMode::Plan);
-
-    app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Finished {
-        name: cersei_tools::tool_names::SUBMIT_PLAN.to_string(),
-        id: "plan-1".to_string(),
-        result: "Plan submitted".to_string(),
-        is_error: false,
-        details: submitted_plan_details("Structured plan"),
-        output_profile: ToolOutputProfile::default(),
-        presentation: cersei_tools::ToolPresentation::new(cersei_tools::ToolDisplayKind::Plan),
-        duration: Duration::from_millis(25),
-    })));
-
-    assert!(app.state.plan.document().is_none());
-    assert!(!app.state.plan.is_view_open());
-    assert!(!app.state.plan.review_is_pending());
-    assert!(
-        !tmp.path()
-            .join(".mimir/plans/session-a-structured-plan.md")
-            .exists()
-    );
-}
-
 #[tokio::test]
 async fn plan_submitted_event_saves_and_shows_inline_review() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1337,22 +1240,30 @@ async fn plan_submitted_event_saves_and_shows_inline_review() {
     app.state
         .set_status_items(vec![in_progress_status("Draft plan")]);
 
+    app.handle_agent_event(Some(SessionEvent::Stream(StreamEvent::TextDelta(
+        "draft text that stays transcript text".to_string(),
+    ))));
     app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
-        name: cersei_tools::tool_names::SUBMIT_PLAN.to_string(),
-        id: "plan-1".to_string(),
-        input: json!({}),
-        presentation: cersei_tools::ToolPresentation::new(cersei_tools::ToolDisplayKind::Plan),
+        name: "read_file".to_string(),
+        id: "tool-1".to_string(),
+        input: json!({ "path": "crates/mimir-cli/src/app/plan_flow.rs" }),
+        presentation: ToolPresentation::new(ToolDisplayKind::FileRead),
     })));
     app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Finished {
-        name: cersei_tools::tool_names::SUBMIT_PLAN.to_string(),
-        id: "plan-1".to_string(),
-        result: "Plan submitted".to_string(),
+        name: "read_file".to_string(),
+        id: "tool-1".to_string(),
+        result: "plan flow contents".to_string(),
         is_error: false,
-        details: submitted_plan_details("Structured plan"),
+        details: serde_json::Value::Null,
         output_profile: ToolOutputProfile::default(),
-        presentation: cersei_tools::ToolPresentation::new(cersei_tools::ToolDisplayKind::Plan),
-        duration: Duration::from_millis(25),
+        presentation: ToolPresentation::new(ToolDisplayKind::FileRead),
+        duration: Duration::from_millis(12),
     })));
+    assert!(app.state.view.is_streaming);
+    assert!(app.state.transcript.progressing_parts().iter().any(
+        |part| matches!(part, crate::state::TurnPart::Text(text) if text.contains("draft text"))
+    ));
+
     app.handle_agent_event(Some(SessionEvent::Plan(PlanEvent::Submitted {
         id: "plan-1".to_string(),
         session_id: "session-a".to_string(),
@@ -1415,12 +1326,30 @@ async fn plan_submitted_event_saves_and_shows_inline_review() {
         })
         .expect("plan-ready preview should be shown inline");
     assert_eq!(preview.name, "Structured plan");
-    assert_eq!(preview.section_title, "Delivery Plan");
-    assert!(preview.section_body.contains("Tool metadata"));
+    assert_eq!(preview.section.title, "Delivery Plan");
+    assert!(preview.section.body.contains("Tool metadata"));
+    assert!(!preview.section.body.contains("Ship the structured plan"));
+    assert!(transcript_parts.iter().any(|part| matches!(
+        part,
+        crate::state::TurnPart::Text(text)
+            if text.contains("draft text that stays transcript text")
+    )));
+    assert!(transcript_parts.iter().any(|part| matches!(
+        part,
+        crate::state::TurnPart::Tool(tool)
+            if tool.id == "tool-1"
+                && tool.name == "read_file"
+                && tool.status == crate::state::ToolStatus::Done
+    )));
+    assert!(!transcript_parts.iter().any(|part| matches!(
+        part,
+        crate::state::TurnPart::Text(text)
+            if text.contains("draft text that should be discarded")
+    )));
     assert!(!transcript_parts.iter().any(|part| matches!(
         part,
         crate::state::TurnPart::Tool(tool)
-            if tool.name == cersei_tools::tool_names::SUBMIT_PLAN
+            if tool.name == "plan_ready"
     )));
     assert!(
         tmp.path()
@@ -1443,12 +1372,7 @@ async fn plan_submitted_event_commits_work_duration_footer() {
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
     app.state.set_input_mode(crate::state::InputMode::Plan);
 
-    app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
-        name: cersei_tools::tool_names::SUBMIT_PLAN.to_string(),
-        id: "plan-1".to_string(),
-        input: json!({}),
-        presentation: cersei_tools::ToolPresentation::new(cersei_tools::ToolDisplayKind::Plan),
-    })));
+    app.state.push_text_delta("draft plan text");
     app.state.view.stream_started_at = Instant::now().checked_sub(Duration::from_secs(121));
     app.handle_agent_event(Some(SessionEvent::Plan(PlanEvent::Submitted {
         id: "plan-1".to_string(),
@@ -1584,125 +1508,6 @@ fn plan_submitted_event_for_other_session_is_ignored() {
     assert!(
         !tmp.path()
             .join(".mimir/plans/session-a-structured-plan.md")
-            .exists()
-    );
-}
-
-#[test]
-fn printed_submit_plan_text_does_not_save_or_open_actions() {
-    let tmp = tempfile::tempdir().unwrap();
-    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
-    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
-    app.state.set_input_mode(crate::state::InputMode::Plan);
-    app.state.transcript.turns.push(crate::state::Turn {
-        role: crate::state::TurnRole::Assistant,
-        parts: vec![crate::state::TurnPart::Text(printed_submit_plan_text())],
-    });
-
-    app.handle_assistant_completion();
-
-    assert!(app.state.plan.document().is_none());
-    assert!(!app.state.plan.is_view_open());
-    assert!(!app.state.plan.review_is_pending());
-    assert_eq!(app.state.view.status, PLAN_FORMAT_STATUS);
-    assert!(
-        !tmp.path()
-            .join(".mimir/plans/printed-submit-plan.md")
-            .exists()
-    );
-}
-
-#[test]
-fn restore_without_lifecycle_ignores_tagged_proposals() {
-    let tmp = tempfile::tempdir().unwrap();
-    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
-    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
-    let messages = vec![
-        Message::user("Add configurable formatting"),
-        Message::assistant("<proposed_plan>\n# Requirements\nOld plan\n</proposed_plan>"),
-        Message::assistant(
-            "<proposed_plan>\n# Requirements\nLatest plan\n# Testing\nRun tests\n</proposed_plan>",
-        ),
-    ];
-
-    app.state.replace_history(&messages);
-    restore_without_plan_lifecycle(&mut app).expect("tagged proposal history should not fail");
-
-    assert!(app.state.plan.document().is_none());
-    assert!(!app.state.plan.is_view_open());
-    assert!(!app.state.plan.review_is_pending());
-    assert!(
-        !tmp.path()
-            .join(".mimir/plans/add-configurable-formatting.md")
-            .exists()
-    );
-}
-
-#[test]
-fn restore_without_lifecycle_ignores_printed_submit_plan_text() {
-    let tmp = tempfile::tempdir().unwrap();
-    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
-    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
-    let messages = vec![
-        Message::user("Add configurable formatting"),
-        Message::assistant(printed_submit_plan_text()),
-    ];
-
-    app.state.replace_history(&messages);
-    restore_without_plan_lifecycle(&mut app)
-        .expect("printed submit_plan history should be ignored");
-
-    assert!(app.state.plan.document().is_none());
-    assert!(!app.state.plan.is_view_open());
-    assert!(!app.state.plan.review_is_pending());
-    assert!(
-        !tmp.path()
-            .join(".mimir/plans/printed-submit-plan.md")
-            .exists()
-    );
-}
-
-#[test]
-fn restore_plan_for_session_keeps_structured_submit_plan_history_display_only() {
-    let tmp = tempfile::tempdir().unwrap();
-    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
-    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
-    let messages = vec![
-        Message::user("Add structured plan submission"),
-        Message::assistant_blocks(vec![ContentBlock::ToolCall {
-            id: "plan-1".to_string(),
-            name: cersei_tools::tool_names::SUBMIT_PLAN.to_string(),
-            arguments: json!({ "name": "Structured restored plan" }),
-            provider_data: serde_json::Value::Null,
-        }]),
-        Message::tool_result_with_details(
-            "plan-1",
-            cersei_tools::tool_names::SUBMIT_PLAN,
-            ToolResultContent::Text("Plan submitted".to_string()),
-            false,
-            submitted_plan_details("Structured restored plan"),
-        ),
-    ];
-
-    app.state.replace_history(&messages);
-    restore_without_plan_lifecycle(&mut app)
-        .expect("structured tool-result history should not restore plan state");
-
-    assert!(app.state.plan.document().is_none());
-    assert!(!app.state.plan.is_view_open());
-    assert!(!app.state.plan.review_is_pending());
-    assert!(
-        matches!(
-            app.state.transcript.turns[1].parts.as_slice(),
-            [crate::state::TurnPart::PlanReady(preview)]
-                if preview.name == "Structured restored plan"
-                    && preview.section_title == "Delivery Plan"
-        ),
-        "structured submit_plan history should render inline without restoring plan state"
-    );
-    assert!(
-        !tmp.path()
-            .join(".mimir/plans/session-a-structured-restored-plan.md")
             .exists()
     );
 }

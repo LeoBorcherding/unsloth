@@ -1,51 +1,25 @@
 //! Owns the Mimir runtime plan-mode contract.
 //!
 //! Plan mode is intentionally opinionated: the model may investigate with
-//! read-only tools, maintain structured planning status, and must finish by
-//! invoking `submit_plan`, except for side questions answered with
-//! `intermediate_answer`.
+//! read-only tools and must finish with a plan terminal tool call.
 
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unnecessary_literal_bound)]
 
     use async_trait::async_trait;
-    use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
     use cersei_tools::permissions::{AllowAll, PermissionRequest, PermissionTarget};
     use cersei_tools::{Extensions, PermissionLevel, Tool, ToolCategory, ToolContext, ToolResult};
     use serde_json::json;
     use std::sync::Arc;
-    use std::time::Duration;
 
-    use crate::plan_worker::{PlanModeStopAction, PlanWorker};
-    use crate::{Agent, SessionMode, ToolCallRecord};
+    use crate::plan_worker::PlanWorker;
 
-    struct NoopProvider;
     struct TestReadTool;
     struct TestWriteTool;
     struct TestDefaultOnlyTool;
     struct TestPlanOnlyTool;
-
-    #[async_trait]
-    impl Provider for NoopProvider {
-        fn name(&self) -> &str {
-            "noop"
-        }
-
-        fn context_window(&self, _: &str) -> u64 {
-            4096
-        }
-
-        fn capabilities(&self, _: &str) -> ProviderCapabilities {
-            ProviderCapabilities::default()
-        }
-
-        async fn complete(&self, _: CompletionRequest) -> cersei_types::Result<CompletionStream> {
-            Err(cersei_types::CerseiError::Provider(
-                "noop provider should not run".to_string(),
-            ))
-        }
-    }
+    use crate::SessionMode;
 
     #[async_trait]
     impl Tool for TestReadTool {
@@ -163,39 +137,6 @@ mod tests {
         }
     }
 
-    fn plan_agent() -> Agent {
-        plan_agent_in(std::env::temp_dir())
-    }
-
-    fn plan_agent_in(cwd: impl Into<std::path::PathBuf>) -> Agent {
-        let agent = Agent::builder()
-            .provider(NoopProvider)
-            .tool(cersei_tools::submit_plan::SubmitPlanTool)
-            .working_dir(cwd)
-            .session_id("plan-session")
-            .auto_compact(false)
-            .build_sync()
-            .expect("agent should build");
-        agent.set_mode(SessionMode::Plan);
-        agent
-    }
-
-    fn tool_call(name: &str, is_error: bool) -> ToolCallRecord {
-        ToolCallRecord {
-            name: name.to_string(),
-            id: format!("{name}-1"),
-            input: serde_json::Value::Null,
-            result: String::new(),
-            is_error,
-            details: serde_json::Value::Null,
-            output_profile: cersei_tools::ToolOutputProfile::default(),
-            presentation: cersei_tools::ToolPresentation::new(
-                cersei_tools::ToolDisplayKind::Generic,
-            ),
-            duration: Duration::ZERO,
-        }
-    }
-
     fn plan_mode_ctx() -> ToolContext {
         let tool_runtime = cersei_tools::ToolRuntimeState::new();
         tool_runtime.set_plan_mode("plan-session", true);
@@ -230,7 +171,7 @@ mod tests {
     #[test]
     fn plan_contract_filters_visible_tools_by_mode() {
         let bash = cersei_tools::bash::BashTool;
-        let intermediate_answer = cersei_tools::intermediate_answer::IntermediateAnswerTool;
+        let status_update = cersei_tools::status_update::StatusUpdateTool;
 
         assert!(PlanWorker::tool_visible(
             SessionMode::Build,
@@ -247,11 +188,6 @@ mod tests {
             &TestPlanOnlyTool,
             false
         ));
-        assert!(!PlanWorker::tool_visible(
-            SessionMode::Build,
-            &intermediate_answer,
-            false
-        ));
         assert!(PlanWorker::tool_visible(
             SessionMode::Plan,
             &TestReadTool,
@@ -262,9 +198,9 @@ mod tests {
             &TestPlanOnlyTool,
             false
         ));
-        assert!(PlanWorker::tool_visible(
+        assert!(!PlanWorker::tool_visible(
             SessionMode::Plan,
-            &intermediate_answer,
+            &status_update,
             false
         ));
         assert!(!PlanWorker::tool_visible(
@@ -285,19 +221,9 @@ mod tests {
     }
 
     #[test]
-    fn plan_contract_denies_model_write_but_allows_internal_state_tools() {
+    fn plan_contract_denies_model_write_and_status_tool() {
         let ctx = plan_mode_ctx();
 
-        assert!(
-            PlanWorker::model_tool_denial(
-                &ctx,
-                &permission_request_for(
-                    cersei_tools::tool_names::SUBMIT_PLAN,
-                    PermissionLevel::None,
-                ),
-            )
-            .is_none()
-        );
         assert!(
             PlanWorker::model_tool_denial(
                 &ctx,
@@ -306,7 +232,7 @@ mod tests {
                     PermissionLevel::None,
                 ),
             )
-            .is_none()
+            .is_some()
         );
         assert!(
             PlanWorker::model_tool_denial(
@@ -328,61 +254,5 @@ mod tests {
             )
             .is_none()
         );
-    }
-
-    #[test]
-    fn plan_contract_nudges_submit_on_model_stop_without_submit_plan() {
-        let agent = plan_agent();
-        let tool_calls = vec![tool_call(cersei_tools::tool_names::READ_FILE, false)];
-
-        let action = PlanWorker::stop_action(&agent, &tool_calls);
-        assert_eq!(action, Some(PlanModeStopAction::Continue));
-
-        let action = PlanWorker::stop_action(&agent, &tool_calls);
-        assert_eq!(action, Some(PlanModeStopAction::Continue));
-    }
-
-    #[test]
-    fn plan_contract_continues_after_tool_activity() {
-        let agent = plan_agent();
-        let tool_calls = (0..30)
-            .map(|_| tool_call(cersei_tools::tool_names::READ_FILE, false))
-            .collect::<Vec<_>>();
-
-        let action = PlanWorker::after_tool_use_action(&agent, &tool_calls);
-        assert_eq!(action, Some(PlanModeStopAction::Continue));
-    }
-
-    #[test]
-    fn plan_contract_breaks_after_successful_submit_plan() {
-        let agent = plan_agent();
-        let tool_calls = vec![tool_call(cersei_tools::tool_names::SUBMIT_PLAN, false)];
-
-        let action = PlanWorker::stop_action(&agent, &tool_calls);
-
-        assert_eq!(action, Some(PlanModeStopAction::Break));
-    }
-
-    #[test]
-    fn plan_contract_breaks_after_successful_submit_plan_tool_use() {
-        let agent = plan_agent();
-        let tool_calls = vec![tool_call(cersei_tools::tool_names::SUBMIT_PLAN, false)];
-
-        let action = PlanWorker::after_tool_use_action(&agent, &tool_calls);
-
-        assert_eq!(action, Some(PlanModeStopAction::Break));
-    }
-
-    #[test]
-    fn plan_contract_breaks_after_successful_intermediate_answer() {
-        let agent = plan_agent();
-        let tool_calls = vec![tool_call(
-            cersei_tools::tool_names::INTERMEDIATE_ANSWER,
-            false,
-        )];
-
-        let action = PlanWorker::after_tool_use_action(&agent, &tool_calls);
-
-        assert_eq!(action, Some(PlanModeStopAction::Break));
     }
 }

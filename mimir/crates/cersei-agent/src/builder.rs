@@ -82,7 +82,7 @@ impl Default for AgentBuilder {
                 tool_runtime: cersei_tools::ToolRuntimeState::new(),
                 cancel_token: None,
                 auto_compact: true,
-                auto_compact_threshold: 0.75,
+                auto_compact_threshold: 0.90,
                 build_brainstorm_enabled: false,
                 available_skills: Vec::new(),
                 cache_environment: Vec::new(),

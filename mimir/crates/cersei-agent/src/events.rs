@@ -118,7 +118,6 @@ pub enum PlanEvent {
         session_id: String,
         plan: PlanProposal,
     },
-    ModeNudged(PlanModeNudgeEvent),
 }
 
 impl PlanEvent {
@@ -127,7 +126,6 @@ impl PlanEvent {
         match self {
             Self::Submitted { .. } => "plan_submitted",
             Self::Updated { .. } => "plan_updated",
-            Self::ModeNudged(_) => "plan_mode_nudged",
         }
     }
 }
@@ -324,31 +322,6 @@ impl ToolResultCompactionStage {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::OutputCap => "output_cap",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PlanModeNudgeEvent {
-    pub kind: PlanModeNudgeKind,
-    pub count: u32,
-    pub max: u32,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PlanModeNudgeKind {
-    SubmitPlan,
-    PartialRefresh,
-    FullRefresh,
-}
-
-impl PlanModeNudgeKind {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::SubmitPlan => "submit_plan",
-            Self::PartialRefresh => "partial_refresh",
-            Self::FullRefresh => "full_refresh",
         }
     }
 }

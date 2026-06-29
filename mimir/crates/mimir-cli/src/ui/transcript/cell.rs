@@ -89,6 +89,7 @@ fn plan_ready_lines(preview: &PlanReadyPreview, width: u16) -> Vec<Line<'static>
         return vec![Line::from(Span::styled("●", theme::running_style()))];
     };
     let content_width_u16 = usize_to_u16_saturating(content_width);
+    let section = &preview.section;
     let mut lines = vec![
         Line::from(vec![
             Span::styled("● ", theme::running_style()),
@@ -107,16 +108,13 @@ fn plan_ready_lines(preview: &PlanReadyPreview, width: u16) -> Vec<Line<'static>
         ),
         prefixed_line(
             Span::styled(ASSISTANT_CONTINUATION_MARKER, theme::block_border_style()),
-            Line::from(Span::styled(
-                preview.section_title.clone(),
-                theme::heading_style(2),
-            )),
+            Line::from(Span::styled(section.title.clone(), theme::heading_style(2))),
         ),
     ];
 
-    if !preview.section_body.trim().is_empty() {
+    if !section.body.trim().is_empty() {
         lines.extend(
-            markdown::render_markdown(&preview.section_body, content_width_u16)
+            markdown::render_markdown(&section.body, content_width_u16)
                 .into_iter()
                 .map(|line| {
                     prefixed_line(
@@ -126,6 +124,13 @@ fn plan_ready_lines(preview: &PlanReadyPreview, width: u16) -> Vec<Line<'static>
                 }),
         );
     }
+    lines.push(prefixed_line(
+        Span::styled(ASSISTANT_CONTINUATION_MARKER, theme::block_border_style()),
+        Line::from(Span::styled(
+            "Press Ctrl+P to view the full plan.",
+            theme::muted_style(),
+        )),
+    ));
     lines
 }
 
@@ -611,39 +616,13 @@ mod tests {
     }
 
     #[test]
-    fn assistant_message_keeps_printed_submit_plan_payload() {
-        let content = r#"Before
-<submit_plan
-  name="Printed plan"
-  proposal="[
-    { \"title\": \"Requirements\", \"body\": \"Ship it\" },
-    { \"title\": \"Technical Design\", \"body\": \"Update `src/lib.rs`.\" }
-  ]"
-  delivery_plan="[
-    { \"title\": \"Build\", \"body\": \"Implement it\" },
-    { \"title\": \"Verify\", \"body\": \"Run tests\" }
-  ]"
-/>
-After"#;
-
-        let rendered = assistant_message_lines(content, 100, true)
-            .iter()
-            .map(line_text)
-            .collect::<Vec<_>>();
-
-        assert!(rendered.iter().any(|line| line.contains("Before")));
-        assert!(rendered.iter().any(|line| line.contains("<submit_plan")));
-        assert!(rendered.iter().any(|line| line.contains("After")));
-        assert!(rendered.iter().any(|line| line.contains("proposal=")));
-        assert!(rendered.iter().any(|line| line.contains("delivery_plan=")));
-    }
-
-    #[test]
     fn plan_ready_preview_renders_final_section() {
         let preview = PlanReadyPreview {
             name: "Structured plan".to_string(),
-            section_title: "Delivery Plan".to_string(),
-            section_body: "1. Implement the tool\n2. Verify the flow".to_string(),
+            section: crate::state::PlanPreviewSection {
+                title: "Delivery Plan".to_string(),
+                body: "1. Implement the tool\n2. Verify the flow".to_string(),
+            },
         };
 
         let rendered = plan_ready_lines(&preview, 80)
@@ -658,6 +637,8 @@ After"#;
                 .iter()
                 .any(|line| line.contains("Implement the tool"))
         );
+
+        assert!(rendered.iter().any(|line| line.contains("Press Ctrl+P")));
         assert!(!rendered.iter().any(|line| line.contains("Submitted plan")));
     }
 

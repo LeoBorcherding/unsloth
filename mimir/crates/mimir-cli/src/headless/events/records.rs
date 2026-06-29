@@ -74,12 +74,6 @@ pub(in crate::headless) fn event_record(event: &SessionEvent, state: &RunState) 
             "name": &plan.name,
             "plan_path": state.plan_path.as_ref().map(path_string),
         }),
-        SessionEvent::Plan(PlanEvent::ModeNudged(nudge)) => json!({
-            "event": "plan_mode_nudged",
-            "kind": nudge.kind.as_str(),
-            "count": nudge.count,
-            "max": nudge.max,
-        }),
         SessionEvent::Turn(TurnEvent::ModeSelected {
             mode_selection,
             origin,
@@ -238,7 +232,6 @@ pub(in crate::headless) fn summary_record(
         "original_tool_result_bytes": run_stats.original_tool_result_bytes,
         "compacted_tool_result_bytes": run_stats.compacted_tool_result_bytes,
         "compaction_count": run_stats.compaction_count,
-        "plan_nudge_count": run_stats.plan_nudge_count,
         "tool_error_count": run_stats.tool_error_count,
         "evidence_anchor_count": run_stats.evidence_anchor_count,
         "largest_tool_result": run_stats.largest_tool_result.as_ref().map(largest_tool_result),

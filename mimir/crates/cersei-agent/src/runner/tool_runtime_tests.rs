@@ -1,12 +1,8 @@
-use crate::{
-    Agent,
-    events::{PlanEvent, SessionEvent},
-};
+use crate::Agent;
 
 use super::{
     tool_hooks::run_post_tool_batch_hooks,
     tool_invocation::{ToolBatchMetadata, run_tools_parallel},
-    tool_plan_events::plan_event_after_tool_end,
     tool_policy::ToolInvocationOrigin,
     tool_result_guards::{
         annotate_tool_error_counts, record_visible_anchor_observation, tool_path_key,
@@ -20,7 +16,6 @@ mod tests {
     use cersei_hooks::{Hook, HookAction, HookContext, HookEvent};
     use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
     use cersei_tools::{PermissionLevel, Tool, ToolContext, ToolResult, ToolRetryPolicy};
-    use cersei_types::PlanProposal;
     use serde_json::json;
     use std::{
         collections::HashSet,
@@ -76,32 +71,6 @@ mod tests {
             origin,
             mode_selection,
         }
-    }
-
-    fn plan_mode_agent() -> Agent {
-        let agent = Agent::builder()
-            .provider(NoopProvider)
-            .session_id("plan-session")
-            .auto_compact(false)
-            .build_sync()
-            .expect("agent should build");
-        agent.set_mode(crate::SessionMode::Plan);
-        agent
-    }
-
-    fn submit_plan_event_from_plan(plan: PlanProposal) -> Option<SessionEvent> {
-        let agent = plan_mode_agent();
-        let mut state = tool_state(&agent);
-        let result = ToolResult::success("Plan submitted")
-            .with_signal(cersei_tools::ToolResultSignal::PlanSubmitted(plan));
-
-        plan_event_after_tool_end(
-            &agent,
-            &mut state,
-            cersei_tools::tool_names::SUBMIT_PLAN,
-            "plan-1",
-            &result,
-        )
     }
 
     #[async_trait]
@@ -602,73 +571,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn plan_mode_edit_file_allows_active_plan_artifact() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        let plan_dir = temp.path().join(".mimir/plans");
-        std::fs::create_dir_all(&plan_dir).expect("plan dir should be created");
-        let plan_path = plan_dir.join("session-plan.md");
-        std::fs::write(&plan_path, "# Requirements\nOld\n").expect("plan should be written");
-
-        let agent = Agent::builder()
-            .provider(NoopProvider)
-            .tool(cersei_tools::anchor_edit::EditFileTool)
-            .working_dir(temp.path())
-            .session_id("plan-session")
-            .auto_compact(false)
-            .build_sync()
-            .expect("agent should build");
-        agent.set_mode(crate::SessionMode::Plan);
-        agent.set_plan_file_artifact(cersei_tools::PlanFileArtifact::new(
-            plan_path.clone(),
-            Some("session-plan".into()),
-        ));
-        let mut state = tool_state(&agent);
-        let split = cersei_tools::line_anchors::split_file_text("# Requirements\nOld\n");
-        let anchors = state
-            .tool_ctx
-            .tool_runtime
-            .reconcile_line_anchors(&state.tool_ctx.session_id, &plan_path, &split.lines)
-            .expect("anchors should reconcile");
-        state.visible_anchor_words.insert(
-            tool_path_key(
-                plan_path.to_string_lossy().as_ref(),
-                &state.tool_ctx.working_dir,
-            ),
-            std::collections::HashSet::from([anchors[1].clone()]),
-        );
-        let blocks = vec![(
-            "tool-1".to_string(),
-            cersei_tools::tool_names::EDIT_FILE.to_string(),
-            json!({
-                "files": [{
-                    "path": ".mimir/plans/session-plan.md",
-                    "edits": [{
-                        "edit_type": "replace",
-                        "anchor": cersei_tools::line_anchors::format_line(&anchors[1], "Old"),
-                        "end_anchor": cersei_tools::line_anchors::format_line(&anchors[1], "Old"),
-                        "text": "New"
-                    }]
-                }]
-            }),
-        )];
-
-        let results = run_tools_parallel(
-            &agent,
-            &state.tool_ctx,
-            &blocks,
-            tool_batch_metadata(&state, ToolInvocationOrigin::Model),
-        )
-        .await;
-
-        assert_eq!(results.len(), 1);
-        assert!(!results[0].3.is_error);
-        assert_eq!(
-            std::fs::read_to_string(&plan_path).expect("plan should be readable"),
-            "# Requirements\nNew\n"
-        );
-    }
-
-    #[tokio::test]
     async fn successful_edit_file_refreshes_visible_anchor_words() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         let src = temp.path().join("src");
@@ -773,105 +675,6 @@ mod tests {
             .get(&key)
             .expect("grep anchors should be visible to edit guard");
         assert!(anchor_words.contains("Anchor"));
-    }
-
-    #[tokio::test]
-    async fn malformed_plan_mode_edit_file_reports_input_shape_error() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        let plan_path = temp.path().join(".mimir/plans/session-plan.md");
-        let agent = Agent::builder()
-            .provider(NoopProvider)
-            .tool(cersei_tools::anchor_edit::EditFileTool)
-            .working_dir(temp.path())
-            .session_id("plan-session")
-            .auto_compact(false)
-            .build_sync()
-            .expect("agent should build");
-        agent.set_mode(crate::SessionMode::Plan);
-        agent.set_plan_file_artifact(cersei_tools::PlanFileArtifact::new(
-            plan_path,
-            Some("session-plan".into()),
-        ));
-        let state = tool_state(&agent);
-        let blocks = vec![(
-            "tool-1".to_string(),
-            cersei_tools::tool_names::EDIT_FILE.to_string(),
-            json!({ "files": ".mimir/plans/session-plan.md" }),
-        )];
-
-        let results = run_tools_parallel(
-            &agent,
-            &state.tool_ctx,
-            &blocks,
-            tool_batch_metadata(&state, ToolInvocationOrigin::Model),
-        )
-        .await;
-
-        let result = &results[0].3;
-        assert!(result.is_error);
-        assert!(result.content.contains("Invalid input"));
-        assert!(result.content.contains("invalid type: string"));
-        assert!(!result.content.contains("requires Write permission"));
-        assert!(matches!(
-            result.retry_policy,
-            ToolRetryPolicy::ContractRejected
-        ));
-    }
-
-    #[tokio::test]
-    async fn plan_mode_edit_file_blocks_project_source_paths() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        let src = temp.path().join("src");
-        std::fs::create_dir(&src).expect("src dir should be created");
-        let source_path = src.join("lib.rs");
-        std::fs::write(&source_path, "fn main() {}\n").expect("source should be written");
-        let plan_path = temp.path().join(".mimir/plans/session-plan.md");
-
-        let agent = Agent::builder()
-            .provider(NoopProvider)
-            .tool(cersei_tools::anchor_edit::EditFileTool)
-            .working_dir(temp.path())
-            .session_id("plan-session")
-            .auto_compact(false)
-            .build_sync()
-            .expect("agent should build");
-        agent.set_mode(crate::SessionMode::Plan);
-        agent.set_plan_file_artifact(cersei_tools::PlanFileArtifact::new(
-            plan_path,
-            Some("session-plan".into()),
-        ));
-        let state = tool_state(&agent);
-        let blocks = vec![(
-            "tool-1".to_string(),
-            cersei_tools::tool_names::EDIT_FILE.to_string(),
-            json!({
-                "files": [{
-                    "path": "src/lib.rs",
-                    "edits": [{
-                        "edit_type": "replace",
-                        "anchor": "Apple§fn main() {}",
-                        "end_anchor": "Apple§fn main() {}",
-                        "text": "fn changed() {}"
-                    }]
-                }]
-            }),
-        )];
-
-        let results = run_tools_parallel(
-            &agent,
-            &state.tool_ctx,
-            &blocks,
-            tool_batch_metadata(&state, ToolInvocationOrigin::Model),
-        )
-        .await;
-
-        let result = &results[0].3;
-        assert!(result.is_error);
-        assert!(result.content.contains("requires Write permission"));
-        assert_eq!(
-            std::fs::read_to_string(&source_path).expect("source should be readable"),
-            "fn main() {}\n"
-        );
     }
 
     #[tokio::test]
@@ -1042,76 +845,5 @@ mod tests {
         assert_eq!(post_calls.load(Ordering::SeqCst), 2);
         assert_eq!(batch_calls.load(Ordering::SeqCst), 1);
         assert_eq!(batch_items.load(Ordering::SeqCst), 2);
-    }
-
-    #[test]
-    fn unreviewable_submit_plan_signal_emits_no_plan_event() {
-        let event = submit_plan_event_from_plan(PlanProposal {
-            name: "Unreviewable".to_string(),
-            tabs: vec![cersei_types::PlanTab {
-                title: "---".to_string(),
-                body: "Need it.".to_string(),
-            }],
-            delivery_steps: vec![cersei_types::PlanDeliveryStage {
-                title: "Verify".to_string(),
-                body: "Run tests.".to_string(),
-            }],
-        });
-
-        assert!(event.is_none());
-    }
-
-    #[test]
-    fn submit_plan_signal_is_normalized_before_event() {
-        let event = submit_plan_event_from_plan(PlanProposal {
-            name: " Review plan ".to_string(),
-            tabs: vec![cersei_types::PlanTab {
-                title: "- [x] 1. Requirements".to_string(),
-                body: " Need it. ".to_string(),
-            }],
-            delivery_steps: vec![cersei_types::PlanDeliveryStage {
-                title: "(2) Verify".to_string(),
-                body: " Run tests. ".to_string(),
-            }],
-        });
-
-        let Some(SessionEvent::Plan(PlanEvent::Submitted { plan, .. })) = event else {
-            panic!("expected normalized Plan(Submitted) event");
-        };
-
-        assert_eq!(plan.name, "Review plan");
-        assert_eq!(plan.tabs[0].title, "Requirements");
-        assert_eq!(plan.tabs[0].body, "Need it.");
-        assert_eq!(plan.delivery_steps[0].title, "Verify");
-        assert_eq!(plan.delivery_steps[0].body, "Run tests.");
-    }
-
-    #[test]
-    fn submit_plan_tool_error_emits_no_plan_event() {
-        let agent = Agent::builder()
-            .provider(NoopProvider)
-            .session_id("plan-session")
-            .auto_compact(false)
-            .build_sync()
-            .expect("agent should build");
-        agent.set_mode(crate::SessionMode::Plan);
-        let mut state = tool_state(&agent);
-        let result = ToolResult::error("invalid plan").with_signal(
-            cersei_tools::ToolResultSignal::PlanSubmitted(PlanProposal {
-                name: "Ignored".to_string(),
-                tabs: Vec::new(),
-                delivery_steps: Vec::new(),
-            }),
-        );
-
-        let event = plan_event_after_tool_end(
-            &agent,
-            &mut state,
-            cersei_tools::tool_names::SUBMIT_PLAN,
-            "plan-1",
-            &result,
-        );
-
-        assert!(event.is_none());
     }
 }

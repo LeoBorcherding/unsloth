@@ -50,15 +50,11 @@ impl ContractBlock {
 #[serde(rename_all = "snake_case")]
 pub enum ContractNudge {
     StaleStatus,
-    MissingPlanSubmission,
     RepeatedToolErrors,
     MaxTokenContinuation,
     PreCompactionStatusRefresh,
     InvestigationProgressBuild,
-    InvestigationProgressPlan,
     PlanIntent(String),
-    PlanPartialRefresh,
-    PlanFullRefresh,
     FileContextChanged(Vec<String>),
     Custom(String),
 }
@@ -69,15 +65,11 @@ impl ContractNudge {
     pub fn trace_name(&self) -> &'static str {
         match self {
             Self::StaleStatus => "stale_status",
-            Self::MissingPlanSubmission => "missing_plan_submission",
             Self::RepeatedToolErrors => "repeated_tool_errors",
             Self::MaxTokenContinuation => "max_token_continuation",
             Self::PreCompactionStatusRefresh => "pre_compaction_status_refresh",
             Self::InvestigationProgressBuild => "investigation_progress_build",
-            Self::InvestigationProgressPlan => "investigation_progress_plan",
             Self::PlanIntent(_) => "plan_intent",
-            Self::PlanPartialRefresh => "plan_partial_refresh",
-            Self::PlanFullRefresh => "plan_full_refresh",
             Self::FileContextChanged(_) => "file_context_changed",
             Self::Custom(_) => "custom",
         }
@@ -88,11 +80,7 @@ impl ContractNudge {
     pub fn render(&self) -> String {
         match self {
             Self::StaleStatus => {
-                "If the mode contract you choose allows status updates, refresh update_status if it is stale, keeping exactly one active item."
-                    .to_string()
-            }
-            Self::MissingPlanSubmission => {
-                "Plan Mode requires a tool result now: call submit_plan for plan content, or intermediate_answer for a side question that does not require plan changes. Do not answer with prose only."
+                "If the selected mode allows status updates, refresh update_status if it is stale, keeping exactly one active item."
                     .to_string()
             }
             Self::RepeatedToolErrors => {
@@ -106,18 +94,6 @@ impl ContractNudge {
             }
             Self::InvestigationProgressBuild => {
                 "The last five successful tool calls were investigation-only. Consolidate findings now and either proceed to edit/answer, or if the mode contract you choose allows status updates, record update_status before one more targeted read_file/search."
-                    .to_string()
-            }
-            Self::InvestigationProgressPlan => {
-                "The last five successful tool calls were investigation-only. Consolidate findings now and call submit_plan if enough context exists; otherwise run one targeted remaining read_file/search."
-                    .to_string()
-            }
-            Self::PlanPartialRefresh => {
-                "Refresh the plan before the next response. Briefly consolidate the latest findings and update the affected proposal sections or current delivery stage. If enough context exists, finalize with submit_plan."
-                    .to_string()
-            }
-            Self::PlanFullRefresh => {
-                "Fully consolidate the plan before the next response. Incorporate all discovered evidence and user feedback, update the saved plan file if one exists, and finalize with submit_plan. Do not continue exploratory work unless a concrete blocker remains."
                     .to_string()
             }
             Self::FileContextChanged(paths) => file_context_changed_nudge(paths),
@@ -646,7 +622,7 @@ fn response_format_block(_opts: &AgentContractOptions, selection: &ModeSelection
             }
         }
         SessionMode::Plan => {
-            "Do not finish Plan Mode with prose-only plans. Use submit_plan with proposal tabs and delivery_plan, or intermediate_answer for side questions that do not require plan changes.".to_string()
+            "Finish with a Plan Mode terminal tool: call `submit` with a structured plan, call `submit` without parameters for an active edited plan artifact, or call `intermediate_answer` for a side question that does not change the plan.".to_string()
         }
     }
 }
@@ -883,7 +859,7 @@ mod tests {
         assert!(
             contract
                 .system_prompt
-                .contains("If the mode contract you choose allows status updates")
+                .contains("If the selected mode allows status updates")
         );
         assert!(
             contract
@@ -914,15 +890,12 @@ mod tests {
         assert!(
             contract
                 .system_prompt
-                .contains("Follow the planning workflow below")
-        );
-        assert!(
-            contract
-                .system_prompt
                 .contains("You are operating in [PLAN] mode.")
         );
         assert!(!contract.system_prompt.contains("default to `[CODE]`"));
-        assert!(contract.system_prompt.contains("## Objective"));
+        assert!(contract.system_prompt.contains("## OBJECTIVE"));
+        assert!(contract.system_prompt.contains("Use the submit tool"));
+        assert!(!contract.system_prompt.contains("submit_plan"));
     }
 
     #[test]

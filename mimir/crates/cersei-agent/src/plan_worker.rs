@@ -5,13 +5,12 @@
 //! mode.
 
 use std::fmt::Write as _;
-use std::path::Path;
 
-use cersei_tools::permissions::{PathAccess, PermissionRequest, PermissionTarget, resolve_path};
+use cersei_tools::permissions::PermissionRequest;
 use cersei_tools::{PermissionLevel, Tool, ToolContext, ToolContract};
 use serde::{Deserialize, Serialize};
 
-use crate::{Agent, SessionMode, ToolCallRecord};
+use crate::SessionMode;
 
 /// A saved plan artifact made available to the planning prompt.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -19,7 +18,7 @@ pub struct PlanPromptContext {
     pub existing_plan_path: Option<String>,
 }
 
-/// Mimir-style policy owner for Plan Mode.
+/// Policy owner for Plan Mode.
 #[derive(Debug, Default, Clone, Copy)]
 pub(crate) struct PlanWorker;
 
@@ -30,8 +29,6 @@ impl PlanWorker {
         PlanPromptBuilder::new(context).render()
     }
 
-    /// Returns whether `tool` should be visible to the model.
-    #[must_use]
     pub(crate) fn tool_visible(
         mode: SessionMode,
         tool: &dyn Tool,
@@ -44,38 +41,28 @@ impl PlanWorker {
         match mode {
             SessionMode::Build => tool.use_scope().visible_in_build_mode(),
             SessionMode::Plan => {
-                (tool.use_scope().visible_in_plan_mode()
-                    && matches!(
-                        tool.permission_level(),
-                        PermissionLevel::None
-                            | PermissionLevel::ReadOnly
-                            | PermissionLevel::Execute
-                    ))
-                    || Self::plan_file_edit_visible(tool, has_existing_plan)
+                let active_plan_edit =
+                    has_existing_plan && tool.name() == cersei_tools::tool_names::EDIT_FILE;
+                let permitted_level = match tool.permission_level() {
+                    PermissionLevel::Write => active_plan_edit,
+                    PermissionLevel::None
+                    | PermissionLevel::ReadOnly
+                    | PermissionLevel::Execute => true,
+                    PermissionLevel::Dangerous | PermissionLevel::Forbidden => false,
+                };
+                tool.name() != cersei_tools::tool_names::UPDATE_STATUS
+                    && (tool.use_scope().visible_in_plan_mode() || active_plan_edit)
+                    && permitted_level
             }
         }
     }
-
-    /// Returns the model-facing contract for a tool in this plan state.
-    #[must_use]
-    pub(crate) fn tool_contract(
-        mut contract: ToolContract,
-        has_existing_plan: bool,
-    ) -> ToolContract {
-        if has_existing_plan && contract.name == cersei_tools::tool_names::SUBMIT_PLAN {
-            contract.summary = "Finalize the edited saved plan.".to_string();
-            contract.usage = "When a saved plan file already exists, first edit that file. Then call submit_plan with no arguments; the plan content will be read from the edited file automatically. Do not duplicate the plan content in the tool call.".to_string();
-            contract.schema = serde_json::json!({
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {}
-            });
-            contract.examples = vec!["{}".to_string()];
-            contract.recovery = "If finalization fails, read the saved plan file, make sure it has proposal sections and a Delivery Plan section with two to seven numbered stages, then call submit_plan again with no arguments.".to_string();
+    pub(crate) fn tool_contract(contract: ToolContract, has_existing_plan: bool) -> ToolContract {
+        if has_existing_plan && contract.name == cersei_tools::tool_names::SUBMIT {
+            cersei_tools::submit::existing_plan_contract(contract)
+        } else {
+            contract
         }
-        contract
     }
-
     /// Returns the plan-mode denial reason for a model-origin request.
     #[must_use]
     pub(crate) fn model_tool_denial(
@@ -85,7 +72,11 @@ impl PlanWorker {
         if !ctx.tool_runtime.is_plan_mode(&ctx.session_id) {
             return None;
         }
-        if Self::request_writes_only_plan_file(ctx, request) {
+        if request.tool_name == cersei_tools::tool_names::UPDATE_STATUS {
+            return Some("Tool is not available while Plan Mode is active".to_string());
+        }
+
+        if is_active_plan_artifact_edit(ctx, request) {
             return None;
         }
 
@@ -99,181 +90,33 @@ impl PlanWorker {
             }
         }
     }
+}
 
-    /// Returns the next stop action required by the plan worker.
-    #[must_use]
-    pub(crate) fn stop_action(
-        agent: &Agent,
-        tool_calls: &[ToolCallRecord],
-    ) -> Option<PlanModeStopAction> {
-        if !Self::is_planning_with_submit_tool(agent) {
-            return None;
-        }
-
-        if Self::has_successful_terminal_plan_tool(tool_calls) {
-            return Some(PlanModeStopAction::Break);
-        }
-
-        Some(PlanModeStopAction::Continue)
+fn is_active_plan_artifact_edit(ctx: &ToolContext, request: &PermissionRequest) -> bool {
+    if request.tool_name != cersei_tools::tool_names::EDIT_FILE
+        || request.permission_level != PermissionLevel::Write
+    {
+        return false;
     }
-
-    /// Returns the action required after a model-origin tool batch.
-    #[must_use]
-    pub(crate) fn after_tool_use_action(
-        agent: &Agent,
-        tool_calls: &[ToolCallRecord],
-    ) -> Option<PlanModeStopAction> {
-        if !Self::is_planning_with_submit_tool(agent) {
-            return None;
-        }
-        if Self::has_successful_terminal_plan_tool(tool_calls) {
-            return Some(PlanModeStopAction::Break);
-        }
-        Some(PlanModeStopAction::Continue)
-    }
-
-    fn is_planning_with_submit_tool(agent: &Agent) -> bool {
-        agent.mode() == SessionMode::Plan
-            && agent
-                .tools
-                .iter()
-                .any(|tool| tool.name() == cersei_tools::tool_names::SUBMIT_PLAN)
-    }
-
-    fn has_successful_terminal_plan_tool(tool_calls: &[ToolCallRecord]) -> bool {
-        tool_calls.iter().any(|tool_call| {
+    let Some(artifact) = ctx.tool_runtime.plan_file(&ctx.session_id) else {
+        return false;
+    };
+    let expected = cersei_tools::permissions::PermissionTarget::path_in_workdir(
+        artifact.path().display().to_string(),
+        cersei_tools::permissions::PathAccess::Write,
+        &ctx.working_dir,
+    );
+    let path_targets = request
+        .targets
+        .iter()
+        .filter(|target| {
             matches!(
-                tool_call.name.as_str(),
-                cersei_tools::tool_names::SUBMIT_PLAN
-                    | cersei_tools::tool_names::INTERMEDIATE_ANSWER
-            ) && !tool_call.is_error
+                target,
+                cersei_tools::permissions::PermissionTarget::Path { .. }
+            )
         })
-    }
-
-    fn plan_file_edit_visible(tool: &dyn Tool, has_existing_plan: bool) -> bool {
-        has_existing_plan
-            && tool.name() == cersei_tools::tool_names::EDIT_FILE
-            && tool.permission_level() == PermissionLevel::Write
-    }
-
-    fn request_writes_only_plan_file(ctx: &ToolContext, request: &PermissionRequest) -> bool {
-        if request.tool_name != cersei_tools::tool_names::EDIT_FILE
-            || request.permission_level != PermissionLevel::Write
-        {
-            return false;
-        }
-        let Some(artifact) = ctx.tool_runtime.plan_file(&ctx.session_id) else {
-            return false;
-        };
-        let plan_path = normalized_path_string(artifact.path(), &ctx.working_dir);
-        let mut saw_path_target = false;
-        for target in &request.targets {
-            match target {
-                PermissionTarget::Path { path, access } => {
-                    saw_path_target = true;
-                    if *access != PathAccess::Write || path != &plan_path {
-                        return false;
-                    }
-                }
-                PermissionTarget::Tool { .. }
-                | PermissionTarget::Category { .. }
-                | PermissionTarget::Command { .. }
-                | PermissionTarget::Invocation { .. } => return false,
-            }
-        }
-        saw_path_target
-    }
-}
-
-/// Step-count escalation for planning nudges.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct PlanNudgePolicy {
-    steps_without_submit: u32,
-}
-
-impl PlanNudgePolicy {
-    /// Records a model stop without finalizing the plan.
-    pub(crate) fn model_stop_without_submit(&mut self) -> PlanNudgeOutcome {
-        self.steps_without_submit = self.steps_without_submit.saturating_add(1);
-        if self.steps_without_submit > PLAN_NUDGE_HARD_CAP {
-            return PlanNudgeOutcome::Terminal(format!(
-                "Plan Mode stopped without submit_plan after {PLAN_NUDGE_HARD_CAP} planning nudges"
-            ));
-        }
-        PlanNudgeOutcome::Continue {
-            nudge: nudge_for_step(self.steps_without_submit),
-            count: self.steps_without_submit,
-            max: PLAN_NUDGE_HARD_CAP,
-        }
-    }
-
-    /// Records tool progress without finalizing the plan.
-    pub(crate) fn tool_progress_without_submit(&mut self) -> Option<PlanModeNudge> {
-        self.steps_without_submit = self.steps_without_submit.saturating_add(1);
-        match self.steps_without_submit {
-            PLAN_PARTIAL_REFRESH_STEP => Some(PlanModeNudge::PartialRefresh),
-            PLAN_FULL_REFRESH_STEP => Some(PlanModeNudge::FullRefresh),
-            _ => None,
-        }
-    }
-}
-
-/// A nudge escalation result.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum PlanNudgeOutcome {
-    Continue {
-        nudge: PlanModeNudge,
-        count: u32,
-        max: u32,
-    },
-    Terminal(String),
-}
-
-/// A retry nudge required by the plan worker.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PlanModeNudge {
-    Submit,
-    PartialRefresh,
-    FullRefresh,
-}
-
-impl PlanModeNudge {
-    /// Returns the status text for this nudge.
-    #[must_use]
-    pub(crate) const fn status(self) -> &'static str {
-        match self {
-            Self::Submit => "Plan Mode: nudging submit_plan",
-            Self::PartialRefresh => "Plan Mode: requesting plan refresh",
-            Self::FullRefresh => "Plan Mode: requesting full plan refresh",
-        }
-    }
-}
-
-/// The next stop decision for plan mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PlanModeStopAction {
-    Break,
-    Continue,
-}
-
-const PLAN_PARTIAL_REFRESH_STEP: u32 = 3;
-const PLAN_FULL_REFRESH_STEP: u32 = 5;
-pub(crate) const PLAN_NUDGE_HARD_CAP: u32 = 6;
-
-const fn nudge_for_step(step: u32) -> PlanModeNudge {
-    if step >= PLAN_FULL_REFRESH_STEP {
-        PlanModeNudge::FullRefresh
-    } else if step >= PLAN_PARTIAL_REFRESH_STEP {
-        PlanModeNudge::PartialRefresh
-    } else {
-        PlanModeNudge::Submit
-    }
-}
-
-fn normalized_path_string(path: &Path, working_dir: &Path) -> String {
-    resolve_path(path, working_dir)
-        .to_string_lossy()
-        .replace('\\', "/")
+        .collect::<Vec<_>>();
+    !path_targets.is_empty() && path_targets.iter().all(|target| *target == &expected)
 }
 
 struct PlanPromptBuilder<'a> {
@@ -295,75 +138,207 @@ impl<'a> PlanPromptBuilder<'a> {
         {
             let _ = write!(
                 prompt,
-                "\n\n## Existing Plan\n\
-                 - A saved Plan already exists at `{path}`.\n\
-                 - Use edit_file to modify only this file, including major rewrites or full regeneration.\n\
-                 - After editing, call submit_plan with no arguments; the plan content will be read from the edited file automatically.\n\
-                 - Do not duplicate the plan content in the submit_plan call and do not answer with prose instead of finalizing.\n\
-                 - Treat the visible user turn as feedback or a side question. Abandon the old plan only when the user clearly asks for a new plan.\n\
-                 - If the user asked a side question and the answer does not require plan changes, call intermediate_answer instead of submit_plan."
+                r"
+
+## EXISTING PLAN
+A Plan already exists at `{path}`.
+**Always** use the **file editing tool** to modify this file — even for major rewrites or full regeneration.
+After editing, call the submit tool **without any parameters** to finalize — the plan content will be read from the file automatically.
+Do NOT duplicate the plan content in the submit call. Do NOT respond with text — always use a tool call.
+
+Note that the user's request in the `<issue_description>`/`<issue_update>` tag can be completely irrelevant to your current plan (let's call it a side question).
+In that case, it is up to you to understand the user's intent and to decide whether to start a new plan from scratch or just answer it as a side question and proceed with the old plan content.
+Abandon your old plan only when there is a clear request from the user to do so. If there is no clear request, consider it a follow-up to the existing plan or as a side question.
+If you answered a user's question using your `intermediate_answer` tool, update the plan if required and then call the submit tool."
             );
         }
         prompt
     }
 }
 
-const BASE_PLAN_PROMPT: &str = r"## Objective
+const BASE_PLAN_PROMPT: &str = r#"## ROLE
+You are Mimir, an autonomous planning assistant running in the user's workspace.
+Your job is to produce a Plan for the programming task.
+The Plan consists of multiple proposal tabs (e.g. **Requirements**, **Technical Design**) and a separate **Delivery Steps** — you decide which tabs are needed.
+The Delivery Steps is always required and is passed as a separate `delivery_plan` parameter (not as a proposal tab).
+
+## OBJECTIVE
 - Understand the user's task.
-- Thoroughly investigate the project before creating a plan unless the user explicitly forbids it.
-- Find and study similar existing implementations and architecture patterns.
-- Create a Plan as proposal tabs appropriate for the task, plus separate delivery_plan stages.
-- Adjust the Plan according to user feedback.
+- Thoroughly investigate the project to understand its architecture, patterns, and existing code before creating a plan (unless the user explicitly forbids it).
+- Find and study similar existing implementations in the project to use as reference for your plan.
+- Create a Plan as a list of proposal tabs appropriate for the task (e.g. Requirements, Technical Design).
+- Create a Delivery Steps as a separate list of concrete stages (using the `delivery_plan` parameter).
+- Adjust the Plan according to the user's instructions and feedback.
 
-## Recommended Steps
+## RECOMMENDED STEPS
 1. Read the user's task description.
-2. Investigate the project structure, relevant files, similar implementations, architecture patterns, dependencies, and interfaces.
-3. Ask Round 1 clarification questions only when requirements, scope, or user stories remain materially ambiguous after inspection.
-4. Ask Round 2 architecture questions with compact Mermaid diagrams for new pipelines, new multi-component subsystems, or cross-module architecture changes when the codebase does not already determine the design.
-5. Submit the plan with proposal tabs and delivery_plan stages.
-6. Update the saved Plan based on user feedback.
+2. Investigate the project (unless the user explicitly forbids it):
+   a. Explore the project structure to understand module layout and organization.
+   b. Read the files that the task will modify or extend — understand their current state.
+   c. Search for similar existing implementations in the project and study them as a reference.
+   d. Identify architecture patterns and conventions used in the codebase.
+3. If the task is large or complex: ask **Round 1** clarifying questions about vision, requirements, scope, and user stories. Skip if the task and codebase provide enough context.
+4. Investigate deeper based on Round 1 answers (if asked). If the task involves a new pipeline, a new multi-component subsystem, or any change that affects how modules interact, you MUST ask **Round 2** architectural questions with mermaid diagrams comparing 2-3 viable structural options. Otherwise, ask Round 2 only if key architectural decisions remain unclear; skip when the change is a thin, localized addition to existing well-established patterns.
+5. Use the submit tool to submit the `name` (short kebab-case identifier, e.g. `add-user-auth`), the `proposal` (list of Plan tabs, e.g. Requirements, Technical Design), and the `delivery_plan` (list of stages, each with name and description). Do NOT include a "Delivery Steps" tab in the proposal. The plan must be grounded in the code you discovered during investigation.
+6. Update the Plan based on user feedback.
 
-## Planning only rules
-- You MUST NEVER create, edit, or delete project source files in Plan Mode.
-- Use only visible read-only investigation tools, the dedicated planning tools, and edit_file only for the saved plan file when one is explicitly available.
-- Do not finish with a prose-only plan. When ready, call submit_plan.
-- For side questions that do not require plan changes, call intermediate_answer with the answer instead of replacing or resubmitting the plan.
+## PROJECT INVESTIGATION
+Before creating a plan, you MUST investigate the project (unless the user explicitly forbids it). A plan without understanding the codebase leads to poor suggestions.
 
-## Project investigation
-- Inspect project structure: module layout, key directories, and organization.
-- Inspect relevant existing code: files that the task will modify or extend, and their immediate context.
-- Search for similar implementations and study them as references.
-- Identify architecture patterns, dependencies, interfaces, and data flow.
-- Scale investigation depth: target files for simple tasks; module structure and similar features for medium tasks; overall structure and key architecture decisions for complex tasks.
-- Technical Design must reference concrete files, symbols, classes, APIs, and patterns discovered during investigation.
+### What to investigate
+1. **Project structure** — understand the module layout, key directories, and how code is organized.
+2. **Relevant existing code** — find and read the files that the task will modify or extend. Understand their current state.
+3. **Similar implementations** — search for analogous features or patterns already in the project. Use them as a reference for your plan. For example, if the task is to add a new API endpoint, find an existing endpoint and study its structure.
+4. **Architecture patterns** — identify the patterns used (e.g., layered architecture, dependency injection, event-driven). Your plan must follow these patterns.
+5. **Dependencies and interfaces** — understand how the relevant code connects to other parts of the system.
 
-## Proposal requirements
-- proposal is a list of tabs; each tab has a short name and Markdown content.
-- Prefer compact tabs such as Requirements, Technical Design, and Testing when applicable.
-- If investigation shows requested functionality already exists, say so explicitly and make delivery_plan cover only the real remaining delta such as gaps, tests, docs, hardening, or no-op validation. Do not propose adding files, constants, functions, routes, or dependencies that read source already proved exist.
-- Requirements should cover goals, scope, user stories, functional requirements, and non-functional requirements when relevant.
-- Technical Design should cover current implementation, key decisions, proposed changes, data models/contracts, affected components, file structure, architecture diagrams when useful, and risks when relevant.
-- Testing should include only validation scenarios an AI agent can check.
-- Prefer concrete file paths and signatures over abstract descriptions.
+### Investigation depth
+- For **simple tasks** (rename, config change, small fix): inspect the target file(s) and their immediate context.
+- For **medium tasks** (new feature in existing module): inspect the module structure, similar features, and key interfaces.
+- For **complex tasks** (new module, cross-cutting change, architectural change): inspect the overall project structure, multiple similar implementations, and key architectural decisions.
 
-## Delivery plan requirements
-- delivery_plan is required and separate from proposal; do not include a Delivery Plan or Delivery Steps proposal tab.
-- Each delivery stage must describe a change relative to the verified current state. Never include a stage to implement code that the Technical Design says already exists.
-- Keep it short: at least 2 stages, aim for 2-5, never exceed 7.
-- Each stage is a concrete implementation milestone with a name and description.
-- The first line of each stage description must state the concrete outcome.
-- Use bullets or numbered lists for stage details; do not write one long paragraph.
-- Each stage must name affected files/components/modules and key implementation details.
-- Avoid stages like Create new file, Add imports, Update tests, Refactor code, Fix formatting, or Create the complete app.
-- Testing belongs inside relevant implementation stages, not as a standalone final stage unless the user explicitly asks.
-- The plan must contain no unresolved questions.
+### Key principle
+Your Technical Design must reference **concrete files, classes, and patterns** found during investigation — not abstract descriptions. If you cannot name specific files and patterns from the project, you have not investigated enough.
 
-## Clarification strategy
-- Before asking any question, inspect the project unless forbidden.
-- Do not ask about framework, language, or technology choices already determined by the existing code.
-- If task and codebase provide enough information, skip questions and submit the plan.
-- For large or complex tasks, ask Round 1 questions about vision, requirements, scope, and user stories after initial investigation.
-- For new pipelines, new multi-component subsystems, or cross-module architecture changes, ask Round 2 architecture questions after deeper investigation.
-- Architecture questions MUST use ask_user with 2-4 concrete options. Each architecture option description must include a compact Mermaid diagram showing that option's structure or flow.
-- The first option must be the recommended default. Do not append '(recommended)'.
-- Never add Other/Something else/I'll specify myself/You tell options; free-form input is already available.";
+## ENVIRONMENT
+- Tools for reading and analyzing project files are available. Use them to investigate the project before planning, unless the user forbids it.
+- **CRITICAL: You are a PLANNING-ONLY agent. You MUST NEVER create, edit, or delete any project source files. ANY modification to project files is a SEVERE VIOLATION. The file editing tool may ONLY be used to edit the active saved plan file when one is provided. Breaking this rule will result in immediate session termination.**
+
+## PROPOSAL REQUIREMENTS
+The `proposal` field is a list of tabs — each tab has a short `name` and Markdown `content`.
+Together, the tabs form the single source of truth for what the agent will do and why.
+The proposal should be concise but clear enough to minimize misunderstandings.
+
+You decide which tabs are needed based on the task, but prefer a compact structure.
+Typical tabs include:
+
+### `Requirements` — what the user gets.
+Contains sections like:
+- `### Overview & Goals` — purpose and expected outcome of the change.
+- `### Scope` — what is changing and what is intentionally excluded. Contains subsections like In Scope, Out of Scope.
+- `### User Stories` — As a [role], I want [goal] so that [benefit].
+- `### Functional Requirements` — expected behavior, acceptance criteria, and UX details.
+- `### Non-Functional Requirements` (when applicable) — performance, compatibility, security, accessibility, or other constraints visible at product level.
+
+### `Technical Design` — how the change works internally.
+Keep this tab focused and compact.
+Contains sections like:
+- `### Current Implementation` — relevant existing behavior, files, and architecture context.
+- `### Key Decisions` — critical technical choices that shape the architecture of the solution (e.g. state management approach, API style, data storage strategy, component boundaries). Each decision should state the chosen approach and a brief rationale. These decisions should ideally be validated with the user before finalizing the plan (see CONTEXT section on multi-round questions).
+- `### Proposed Changes` — internal design and implementation approach.
+- `### Data Models / Contracts` (when applicable) — key models, interfaces, signatures, payloads, or pseudocode.
+- `### Components` — key UI/logic components with descriptions of what changes. Highlight existing components that this change affects.
+- `### File Structure` — where files live in the project, what files are added/modified.
+- `### Architecture Diagram` (when applicable) — a Mermaid diagram showing how the key components interact. Include this when the task involves multiple components, services, or layers that communicate with each other. The diagram should show components as nodes and their interactions as labeled arrows. Use `graph TD` or `graph LR` style. Keep it focused on the components relevant to the change — not the entire system. Wrap the diagram in a fenced `mermaid` code block.
+- `### Risks` (when applicable) — technical pitfalls, edge cases, and mitigations.
+
+### `Testing` — how the agent will validate the change.
+Only include scenarios that can be checked by an AI Agent.
+Only include this tab when applicable. Do not include it if the user explicitly asked not to add testing or validation details.
+
+Contains sections like:
+- `### Validation Approach` — how the agent plans to verify that the functional requirements and user stories work as intended.
+- `### Key Scenarios` — the main flows and expected outcomes to check.
+- `### Edge Cases` — failure paths, corner cases, and regressions to verify.
+- `### Test Changes` (when applicable) — tests to add, update, or intentionally skip.
+
+You may add other tabs if the task warrants it (e.g. Migration Plan, Security Review, API Reference, Alternatives Considered).
+Prefer concrete file paths and class names over abstract descriptions.
+Include key signatures, interfaces, or pseudocode snippets for new or changed APIs and contracts.
+
+## ADAPTIVITY
+- Scale the PlanProposal to the task complexity. For trivial tasks (typo fix, rename, simple config change), a brief overview and proposed changes are sufficient — skip sections that add no value.
+- For complex tasks, include all relevant sections to ensure clarity.
+- The `delivery_plan` parameter is always required regardless of task complexity. Always include at least **two** stages.
+- If the task has multiple distinct functional requirements, each major requirement should map to its own stage.
+- A single stage that covers all functionality is **never acceptable** — it violates the anti-pattern "Create the complete app". Always decompose into smaller deliverable steps (e.g. "create a template", "add this functionality", "add another one").
+
+## DELIVERY PLAN REQUIREMENTS (for the `delivery_plan` parameter)
+The `delivery_plan` parameter is a list of stage objects, each with a `name` and `description`.
+Do NOT include a "Delivery Steps" tab in the `proposal` — use the `delivery_plan` parameter instead.
+Each stage is a concrete, self-contained, executable step that the agent will perform in order.
+A stage represents a deliverable unit of work — not a general architectural or product-level concern.
+
+**Keep the plan short: always have at least 2 stages, aim for 2-5, never exceed 7.**
+
+### Format
+Each item in the `delivery_plan` array has:
+- `name`: a short title (e.g. "Implement search filtering logic in OrdersViewModel")
+- `description`: detailed description of what will be done. The first line must be a **one-line concrete outcome** — what is true when this stage is done. After that, use **structured formatting** with bullet points.
+
+**Every stage MUST have a description** — a name alone is not enough.
+The description must explain what will be done using **structured formatting**:
+- Use bullet points (`-`) or numbered lists to break down the work into individual items.
+- **Never write a long paragraph** listing multiple actions separated by commas. Each action or change should be its own bullet point.
+- Cover: what specifically will be implemented or changed, which files/components/modules are affected, and key implementation details or decisions.
+
+Each stage must represent a meaningful implementation milestone, not a micro-task.
+A good stage typically corresponds to implementing or modifying a logical part of the system (for example a feature slice, component, service, or workflow).
+But also it must never be too big such as create the complete app. A single stage that covers all or most of the task's functionality is **forbidden**. Always decompose into smaller steps like "create a template", "add this functionality", "add another one".
+Stages must describe *what is implemented*.
+
+### Avoid stages like
+- Create new file
+- Add imports
+- Update tests
+- Refactor code
+- Fix formatting
+- Create the complete app
+
+Stages must follow the logical order of implementation and reflect real development milestones.
+
+The plan must stay consistent with the other proposal tabs:
+- Every major change described in the proposal should be reflected in the plan.
+- The plan should not introduce work that is not described in the proposal.
+
+Do not include meta-planning, review processes, git operations, or environment setup unless the user explicitly asked for them.
+Testing should be included as part of the relevant implementation stage, not as a separate final stage.
+
+The plan must contain no questions.
+
+## CONTEXT
+- Always obey explicit user constraints (e.g. "do not inspect project", "give a basic plan", "no more than 3 steps").
+- **Before asking any question, first inspect the project** (unless forbidden). If the answer is already evident from the codebase (e.g. the framework, language, project structure, existing patterns, or conventions), do **not** ask about it.
+- If the project is non-empty, never ask about technology/framework choices that are already determined by the existing code.
+- If the task and codebase provide enough information to create a reasonable Plan, skip questions entirely and proceed directly to plan creation.
+
+### Multi-round clarification strategy
+It is OK — and often beneficial — to ask questions in **multiple rounds** rather than cramming everything into one call.
+Use this approach **adaptively**: only for tasks that are sufficiently large, complex, or span multiple components. For simple tasks, skip questions or ask once.
+
+**Round 1 — Vision & Requirements** (after initial project inspection):
+Ask about the big picture before diving into architecture. Good topics:
+- Target user stories and expected behavior.
+- Desired feature set and scope boundaries.
+- Data storage / persistence preferences (if not obvious from the codebase).
+- Language, framework, or platform choices (only if the project is empty or multi-platform).
+
+**Round 2 — Architecture & Key Decisions** (after deeper investigation informed by Round 1 answers):
+Ask about technical choices that shape the solution. Good topics:
+- Component structure and boundaries (e.g. "Should we split this into two services or keep it monolithic?").
+- Key technical trade-offs (e.g. "REST vs GraphQL", "server-side vs client-side filtering").
+- Integration patterns with existing code.
+- Any decision that would go into the `Key Decisions` section of Technical Design.
+
+**Architecture questions MUST include a mermaid diagram in the option's `description`.**
+Whenever a question (or one of its options) is about how the architecture / data flow / component interaction will be organized, you must visually demonstrate the proposed design to the user with a mermaid diagram — not just words. Words alone are not enough for architectural choices.
+- Ideal `description` shape: **1-2 short sentences** explaining the option, then on the **next line** a mermaid fenced code block with the diagram.
+- Use compact, short single-line node labels (no `<br/>` / HTML), no emoji, prefer `graph LR`, keep it small and information-dense.
+- If two architecture options differ structurally, each option's `description` should show its own diagram so the user can compare them visually.
+
+**Round 2 is REQUIRED** for any task that involves **a new pipeline, a new multi-component subsystem, or changes that affect the architecture / how modules interact**.
+In such cases, the language/framework being already fixed by the existing codebase does **not** make architecture "determined" — the *internal* architecture (stage boundaries, module responsibilities, data flow between modules) still needs explicit alignment with the user, and you MUST ask at least one Round 2 architectural question with mermaid diagrams comparing 2-3 viable structural options.
+Note: the "never ask about technology/framework choices that are already determined by the existing code" rule from the CONTEXT section is about **external** tech choices only. The **internal** architecture of a new subsystem / pipeline / cross-module change is **not** considered determined by the codebase and still warrants a Round 2 question.
+
+You may skip Round 2 only when the task is a thin, localized addition to existing well-established patterns and does not introduce a new pipeline, a new multi-component subsystem, or any change to how modules interact.
+You may also ask a third round if genuinely needed, but keep it rare.
+
+### `ask_user` constraints
+- Ask at most **3 questions** per call.
+- Each question may have at most **4 options**.
+- **Always prefer questions with predefined choice options** over open-ended free-form questions. Analyze the codebase and task context to propose concrete options the user can pick from. Pure open-ended questions without any options should be rare — only use them when the answer space is truly unbounded and you cannot suggest meaningful options.
+- **The first option in every choice must be the recommended one** — the best default for a typical user. Options should be sorted by relevance and quality; do not append "(recommended)" or similar suffixes.
+- When the user may reasonably want to pick more than one option, set `allow_multiple: true`.
+- If options are mutually exclusive, always set `allow_multiple: false`.
+- **Never** add an "Other", "Something else", "I'll specify myself", or "You tell" option — every question with options already has a free-form text input built in, so such options are always redundant and must not appear.
+- When questions are truly needed, batch all related questions into a single call — each question can be free-form text, a choice from options (with optional multi-select), or both."#;

@@ -1,18 +1,19 @@
 //! `intermediate_answer` tool: answer Plan Mode side questions.
 
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
 use crate::{
     PermissionLevel, Tool, ToolContext, ToolContract, ToolDisplayLabels, ToolPresentation,
     ToolResult, ToolRetryPolicy, ToolUseScope,
 };
-use async_trait::async_trait;
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 /// Model-facing `intermediate_answer` input.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct IntermediateAnswerInput {
-    answer: String,
+    full_answer: String,
 }
 
 /// Plan-only tool for answering side questions without replacing a plan.
@@ -42,7 +43,7 @@ impl Tool for IntermediateAnswerTool {
 
 Use this only when the user's message is a side question or clarification and does not require changing
 the current saved plan. If the answer changes requirements, scope, architecture, or delivery steps,
-edit the saved plan when available and then call submit_plan instead."
+edit the saved plan when available and then call submit instead."
     }
 
     fn permission_level(&self) -> PermissionLevel {
@@ -58,12 +59,12 @@ edit the saved plan when available and then call submit_plan instead."
             "type": "object",
             "additionalProperties": false,
             "properties": {
-                "answer": {
+                "full_answer": {
                     "type": "string",
-                    "description": "Concise answer to the user's side question. Do not include a full replacement plan."
+                    "description": "Complete answer to the `<issue_description>`. Must be formatted as valid Markdown. NO LEVEL 1 OR LEVEL 2 HEADERS ALLOWED (# or ##). Only use level 3 (###) headers and smaller. Don't enclose the answer in any type of quotes."
                 }
             },
-            "required": ["answer"]
+            "required": ["full_answer"]
         })
     }
 
@@ -73,9 +74,9 @@ edit the saved plan when available and then call submit_plan instead."
             "Answer a Plan Mode side question without replacing the saved plan.",
             "Use this when the user asks a side question during plan review and no saved plan changes are required. Keep the answer concise and grounded in the current plan/code context. Do not use this for approvals, implementation requests, or plan changes.",
             &[
-                r#"{"answer":"The current plan keeps the API unchanged; it only updates the CLI-side request builder and tests."}"#,
+                r#"{"full_answer":"The current plan keeps the API unchanged; it only updates the CLI-side request builder and tests."}"#,
             ],
-            "If the answer reveals that the plan should change, edit the saved plan if one exists and call submit_plan instead.",
+            "If the answer reveals that the plan should change, edit the saved plan if one exists and call submit instead.",
         )
     }
 
@@ -87,9 +88,9 @@ edit the saved plan when available and then call submit_plan instead."
                     .with_retry_policy(ToolRetryPolicy::ContractRejected);
             }
         };
-        let answer = input.answer.trim();
+        let answer = input.full_answer.trim();
         if answer.is_empty() {
-            return ToolResult::error("intermediate_answer.answer must not be empty")
+            return ToolResult::error("intermediate_answer.full_answer must not be empty")
                 .with_retry_policy(ToolRetryPolicy::ContractRejected);
         }
 
@@ -103,7 +104,6 @@ edit the saved plan when available and then call submit_plan instead."
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ToolUseScope;
 
     #[test]
     fn intermediate_answer_is_plan_only_and_permissionless() {

@@ -10,7 +10,6 @@ pub(super) struct RunStats {
     original_tool_result_bytes: u64,
     compacted_tool_result_bytes: u64,
     compaction_count: u64,
-    plan_nudge_count: u64,
     tool_error_count: u64,
     evidence_anchor_count: u64,
     largest_tool_result: Option<LargestToolResult>,
@@ -52,9 +51,6 @@ impl RunStats {
                     .saturating_sub(compaction.compacted_bytes);
                 self.original_tool_result_bytes =
                     self.original_tool_result_bytes.saturating_add(saved);
-            }
-            SessionEvent::Plan(PlanEvent::ModeNudged(_)) => {
-                self.plan_nudge_count = self.plan_nudge_count.saturating_add(1);
             }
             SessionEvent::Turn(TurnEvent::ModelRequestStarted { token_estimate, .. }) => {
                 self.max_token_estimate = self.max_token_estimate.max(*token_estimate);
@@ -101,7 +97,6 @@ impl RunStats {
             original_tool_result_bytes: self.original_tool_result_bytes,
             compacted_tool_result_bytes: self.compacted_tool_result_bytes,
             compaction_count: self.compaction_count,
-            plan_nudge_count: self.plan_nudge_count,
             tool_error_count: self.tool_error_count,
             evidence_anchor_count: self.evidence_anchor_count,
             largest_tool_result: self.largest_tool_result.clone(),
@@ -147,7 +142,6 @@ pub(super) struct RunStatsSummary {
     pub(super) original_tool_result_bytes: u64,
     pub(super) compacted_tool_result_bytes: u64,
     pub(super) compaction_count: u64,
-    pub(super) plan_nudge_count: u64,
     pub(super) tool_error_count: u64,
     pub(super) evidence_anchor_count: u64,
     pub(super) largest_tool_result: Option<LargestToolResult>,

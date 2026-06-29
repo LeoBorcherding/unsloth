@@ -48,7 +48,7 @@ pub mod skill_tool;
 pub mod skills;
 pub mod sleep;
 pub mod status_update;
-pub mod submit_plan;
+pub mod submit;
 pub mod synthetic_output;
 pub mod tasks;
 #[cfg(test)]
@@ -78,7 +78,7 @@ pub use registry::{
     all, coding, filesystem, none, orchestration, planning, scheduling, shell, web,
 };
 #[doc(inline)]
-pub use result::{ToolResult, ToolResultSignal, ToolRetryPolicy};
+pub use result::{ToolResult, ToolRetryPolicy};
 #[doc(inline)]
 pub use runtime_state::{BackgroundProcess, PlanFileArtifact, ShellState, ToolRuntimeState};
 #[doc(inline)]

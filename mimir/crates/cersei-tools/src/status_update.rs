@@ -66,9 +66,9 @@ pub fn latest_status_from_messages(messages: &[Message]) -> Option<StatusSnapsho
         let Some(tool_result) = message.as_tool_result() else {
             continue;
         };
-        if tool_result.tool_name == crate::tool_names::SUBMIT_PLAN
+        if tool_result.tool_name == crate::tool_names::SUBMIT
             && !tool_result.is_error
-            && crate::submit_plan::proposal_from_details(&tool_result.details).is_some()
+            && crate::submit::proposal_from_details(&tool_result.details).is_some()
         {
             latest = None;
             continue;
@@ -474,7 +474,7 @@ mod tests {
     }
 
     #[test]
-    fn latest_status_from_messages_clears_after_structured_submit_plan() {
+    fn latest_status_from_messages_clears_after_structured_submit() {
         let messages = vec![
             Message::tool_result_with_details(
                 "status-1",
@@ -491,11 +491,11 @@ mod tests {
             ),
             Message::tool_result_with_details(
                 "plan-1",
-                crate::tool_names::SUBMIT_PLAN,
+                crate::tool_names::SUBMIT,
                 ToolResultContent::Text("Plan submitted".to_string()),
                 false,
                 serde_json::json!({
-                    "tool": crate::tool_names::SUBMIT_PLAN,
+                    "tool": crate::tool_names::SUBMIT,
                     "plan": {
                         "name": "structured-plan",
                         "tabs": [

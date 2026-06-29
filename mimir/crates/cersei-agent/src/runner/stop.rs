@@ -1,12 +1,4 @@
-use tokio::sync::mpsc;
-
-use crate::{
-    Agent, ToolCallRecord,
-    events::{PlanModeNudgeEvent, PlanModeNudgeKind, SessionEvent},
-    plan_worker::{
-        PlanModeNudge, PlanModeStopAction, PlanNudgeOutcome, PlanNudgePolicy, PlanWorker,
-    },
-};
+use crate::{Agent, ToolCallRecord};
 
 use super::guidance::GuidanceQueue;
 
@@ -28,22 +20,7 @@ pub(super) enum StopDecision {
 #[derive(Debug, Default)]
 pub(super) struct StopPolicy {
     max_tokens_retries: u32,
-    plan_nudges: PlanNudgePolicy,
     doom_loop_warned: bool,
-}
-
-pub(super) struct EndTurnContext<'a> {
-    pub(super) agent: &'a Agent,
-    pub(super) tool_calls: &'a [ToolCallRecord],
-    pub(super) event_tx: &'a mpsc::Sender<SessionEvent>,
-    pub(super) guidance: &'a mut GuidanceQueue,
-}
-
-pub(super) struct TerminalStopContext<'a> {
-    pub(super) agent: &'a Agent,
-    pub(super) tool_calls: &'a [ToolCallRecord],
-    pub(super) event_tx: &'a mpsc::Sender<SessionEvent>,
-    pub(super) guidance: &'a mut GuidanceQueue,
 }
 
 impl StopPolicy {
@@ -55,52 +32,29 @@ impl StopPolicy {
         self.max_tokens_retries = 0;
     }
 
-    pub(super) async fn handle_end_turn(&mut self, context: EndTurnContext<'_>) -> StopDecision {
-        if let Some(decision) = self
-            .handle_plan_stop(
-                context.agent,
-                context.tool_calls,
-                context.event_tx,
-                context.guidance,
-            )
-            .await
-        {
-            return decision;
-        }
-
+    pub(super) const fn handle_end_turn() -> StopDecision {
         StopDecision::Break
     }
 
-    pub(super) async fn handle_terminal_stop(
-        &mut self,
-        context: TerminalStopContext<'_>,
-    ) -> StopDecision {
-        self.handle_plan_stop(
-            context.agent,
-            context.tool_calls,
-            context.event_tx,
-            context.guidance,
-        )
-        .await
-        .unwrap_or(StopDecision::Break)
+    pub(super) const fn handle_terminal_stop() -> StopDecision {
+        StopDecision::Break
     }
 
     pub(super) fn handle_after_tool_use(
-        &mut self,
         agent: &Agent,
         tool_calls: &[ToolCallRecord],
-        guidance: &mut GuidanceQueue,
+        plan_terminal_tool_seen: bool,
     ) -> StopDecision {
-        match PlanWorker::after_tool_use_action(agent, tool_calls) {
-            Some(PlanModeStopAction::Break) => StopDecision::Break,
-            Some(PlanModeStopAction::Continue) => {
-                if let Some(nudge) = self.plan_nudges.tool_progress_without_submit() {
-                    guidance.push_plan_nudge(nudge);
-                }
-                StopDecision::Continue
-            }
-            None => StopDecision::Continue,
+        if agent.mode() != crate::SessionMode::Plan {
+            return StopDecision::Continue;
         }
+        if plan_terminal_tool_seen {
+            return StopDecision::Break;
+        }
+        if tool_calls.is_empty() {
+            return StopDecision::Continue;
+        }
+        StopDecision::Continue
     }
 
     pub(super) fn handle_max_tokens(&mut self, guidance: &mut GuidanceQueue) -> StopDecision {
@@ -141,30 +95,6 @@ impl StopPolicy {
         }
 
         false
-    }
-
-    async fn handle_plan_stop(
-        &mut self,
-        agent: &Agent,
-        tool_calls: &[ToolCallRecord],
-        event_tx: &mpsc::Sender<SessionEvent>,
-        guidance: &mut GuidanceQueue,
-    ) -> Option<StopDecision> {
-        match PlanWorker::stop_action(agent, tool_calls)? {
-            PlanModeStopAction::Break => Some(StopDecision::Break),
-            PlanModeStopAction::Continue => match self.plan_nudges.model_stop_without_submit() {
-                PlanNudgeOutcome::Continue { nudge, count, max } => {
-                    guidance.push_plan_nudge(nudge);
-                    send_plan_nudge(agent, event_tx, nudge, count, max).await;
-                    send_status(agent, event_tx, nudge.status()).await;
-                    Some(StopDecision::Continue)
-                }
-                PlanNudgeOutcome::Terminal(message) => {
-                    send_plan_error(agent, event_tx, message).await;
-                    Some(StopDecision::Break)
-                }
-            },
-        }
     }
 }
 
@@ -250,56 +180,6 @@ fn append_canonical_object(map: &serde_json::Map<String, serde_json::Value>, out
     out.push('}');
 }
 
-pub(super) async fn send_status(
-    agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
-    status: &str,
-) {
-    send_event(
-        agent,
-        event_tx,
-        SessionEvent::Run(crate::events::RunEvent::Status(status.to_string())),
-    )
-    .await;
-}
-
-async fn send_plan_nudge(
-    agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
-    nudge: PlanModeNudge,
-    count: u32,
-    max: u32,
-) {
-    let event = SessionEvent::Plan(crate::events::PlanEvent::ModeNudged(PlanModeNudgeEvent {
-        kind: nudge_kind(nudge),
-        count,
-        max,
-    }));
-    send_event(agent, event_tx, event).await;
-}
-
-const fn nudge_kind(nudge: PlanModeNudge) -> PlanModeNudgeKind {
-    match nudge {
-        PlanModeNudge::Submit => PlanModeNudgeKind::SubmitPlan,
-        PlanModeNudge::PartialRefresh => PlanModeNudgeKind::PartialRefresh,
-        PlanModeNudge::FullRefresh => PlanModeNudgeKind::FullRefresh,
-    }
-}
-
-async fn send_plan_error(agent: &Agent, event_tx: &mpsc::Sender<SessionEvent>, message: String) {
-    send_event(
-        agent,
-        event_tx,
-        SessionEvent::Run(crate::events::RunEvent::Error(message)),
-    )
-    .await;
-}
-
-async fn send_event(agent: &Agent, event_tx: &mpsc::Sender<SessionEvent>, event: SessionEvent) {
-    let _ = event_tx.send(event.clone()).await;
-    agent.emit(&event);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -346,19 +226,6 @@ mod tests {
             nudges
                 .iter()
                 .any(|nudge| matches!(nudge, ContractNudge::MaxTokenContinuation))
-        );
-    }
-
-    #[test]
-    fn plan_nudge_event_kinds_serialize_expected_names() {
-        assert_eq!(nudge_kind(PlanModeNudge::Submit).as_str(), "submit_plan");
-        assert_eq!(
-            nudge_kind(PlanModeNudge::PartialRefresh).as_str(),
-            "partial_refresh"
-        );
-        assert_eq!(
-            nudge_kind(PlanModeNudge::FullRefresh).as_str(),
-            "full_refresh"
         );
     }
 

@@ -170,7 +170,7 @@ mod tests {
     }
 
     #[test]
-    fn plan_mode_allows_status_update_submit_plan_and_execute_tools() {
+    fn plan_mode_denies_status_update_and_allows_execute_tools() {
         let ctx = plan_mode_ctx();
 
         assert!(
@@ -181,17 +181,7 @@ mod tests {
                     PermissionLevel::None,
                 )
             )
-            .is_none()
-        );
-        assert!(
-            plan_mode_denial(
-                &ctx,
-                &permission_request_for(
-                    cersei_tools::tool_names::SUBMIT_PLAN,
-                    PermissionLevel::None,
-                )
-            )
-            .is_none()
+            .is_some()
         );
         assert!(
             plan_mode_denial(
@@ -232,29 +222,28 @@ mod tests {
         let edit = cersei_tools::anchor_edit::EditFileTool;
 
         assert!(
-            availability_denial(&selection, &edit, ToolInvocationOrigin::Model, &ctx,).is_none()
+            availability_denial(&selection, &edit, ToolInvocationOrigin::Model, &ctx).is_none()
         );
 
-        let allowed =
+        let mut request =
             permission_request_for(cersei_tools::tool_names::EDIT_FILE, PermissionLevel::Write)
                 .with_normalized_targets();
-        let mut allowed = allowed;
-        allowed.targets = vec![PermissionTarget::path_in_workdir(
+        request.targets = vec![PermissionTarget::path_in_workdir(
             plan_path.display().to_string(),
             cersei_tools::permissions::PathAccess::Write,
             &ctx.working_dir,
         )];
-        allowed.normalize_targets();
-        assert!(plan_mode_denial(&ctx, &allowed).is_none());
+        request.normalize_targets();
+        assert!(plan_mode_denial(&ctx, &request).is_none());
 
-        let mut denied = allowed;
-        denied.targets = vec![PermissionTarget::path_in_workdir(
-            "src/lib.rs",
+        let other_path = ctx.working_dir.join(".mimir/plans/other.md");
+        request.targets = vec![PermissionTarget::path_in_workdir(
+            other_path.display().to_string(),
             cersei_tools::permissions::PathAccess::Write,
             &ctx.working_dir,
         )];
-        denied.normalize_targets();
-        assert!(plan_mode_denial(&ctx, &denied).is_some());
+        request.normalize_targets();
+        assert!(plan_mode_denial(&ctx, &request).is_some());
     }
 
     #[test]
