@@ -5,7 +5,6 @@ use serde_json::Value;
 use std::fmt::Write as _;
 
 use crate::context::ToolContext;
-use crate::output::PermissionPreview;
 use crate::permissions::PermissionTarget;
 use crate::result::ToolResult;
 use crate::tool_presentation::{ToolDisplayKind, ToolPresentation};
@@ -130,11 +129,6 @@ pub trait Tool: Send + Sync {
             PermissionTarget::tool(self.name()),
             PermissionTarget::category(self.category()),
         ]
-    }
-
-    /// Builds transient preview metadata for a permission prompt.
-    fn permission_preview(&self, _input: &Value, _ctx: &ToolContext) -> Option<PermissionPreview> {
-        None
     }
 
     /// Execute the tool with the given JSON input.

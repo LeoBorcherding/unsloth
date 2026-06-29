@@ -34,7 +34,7 @@ use cersei_memory::{
 };
 use cersei_provider::Provider;
 use cersei_tools::Tool;
-use cersei_tools::permissions::{PermissionGrantStore, PermissionPolicy};
+use cersei_tools::permissions::PermissionPolicy;
 use cersei_tools::status_update::StatusItem;
 use cersei_types::{CerseiError, Message, ModeSelection, Usage};
 use std::path::PathBuf;
@@ -103,7 +103,6 @@ struct RuntimeSettings {
     working_dir: PathBuf,
     tool_output_artifact_dir: Option<PathBuf>,
     permission_policy: Arc<dyn PermissionPolicy>,
-    permission_grants: PermissionGrantStore,
     permission_scope_id: String,
     task_store: cersei_tools::tasks::TaskStore,
     tool_runtime: cersei_tools::ToolRuntimeState,

@@ -14,7 +14,6 @@ pub struct ToolContext {
     pub permission_scope_id: String,
     pub cancel_token: tokio_util::sync::CancellationToken,
     pub permissions: Arc<dyn permissions::PermissionPolicy>,
-    pub permission_grants: permissions::PermissionGrantStore,
     pub task_store: tasks::TaskStore,
     pub tool_runtime: ToolRuntimeState,
     pub mcp_manager: Option<Arc<McpManager>>,

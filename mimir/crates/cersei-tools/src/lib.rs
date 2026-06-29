@@ -72,8 +72,8 @@ pub use file_context::{FileContextRecord, FileContextSource};
 #[doc(inline)]
 pub use output::{
     FileChangeFile, FileChangeHunk, FileChangeLine, FileChangeLineKind, FileChangeProfile,
-    FileChangeStatus, FileReadEntry, FileReadProfile, PermissionPreview, RetrievalAnchor,
-    RetrievalProfile, ToolOutputProfile,
+    FileChangeStatus, FileReadEntry, FileReadProfile, RetrievalAnchor, RetrievalProfile,
+    ToolOutputProfile,
 };
 #[doc(inline)]
 pub use registry::{

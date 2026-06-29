@@ -1,10 +1,10 @@
 //! Full-file write tool.
 
 use crate::{
-    FileChangeFile, FileChangeProfile, FileChangeStatus, FileContextSource, PermissionLevel,
-    PermissionPreview, Tool, ToolCategory, ToolContext, ToolDisplayKind, ToolDisplayLabels,
-    ToolOutputProfile, ToolPresentation, ToolPreviewPolicy, ToolResult, ToolRetryPolicy,
-    line_anchors, tool_primitives::fs as pfs,
+    FileChangeFile, FileChangeProfile, FileChangeStatus, FileContextSource, PermissionLevel, Tool,
+    ToolCategory, ToolContext, ToolDisplayKind, ToolDisplayLabels, ToolOutputProfile,
+    ToolPresentation, ToolPreviewPolicy, ToolResult, ToolRetryPolicy, line_anchors,
+    tool_primitives::fs as pfs,
 };
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -13,10 +13,6 @@ use serde_json::Value;
 pub struct FileWriteTool;
 
 const FILE_CHANGE_CONTEXT_LINES: usize = 3;
-// Permission prompts should show enough proposed content to identify the write
-// while staying bounded in the live message area.
-const PROPOSED_PREVIEW_MAX_LINES: usize = 80;
-const PROPOSED_PREVIEW_MAX_CHARS: usize = 4_000;
 
 #[async_trait]
 impl Tool for FileWriteTool {
@@ -68,35 +64,6 @@ impl Tool for FileWriteTool {
                 )]
             },
         )
-    }
-
-    fn permission_preview(&self, input: &Value, ctx: &ToolContext) -> Option<PermissionPreview> {
-        let requested_path = input.get("path")?.as_str()?;
-        let content = line_anchors::strip_anchor_prefixes(input.get("content")?.as_str()?);
-        let path = crate::permissions::resolve_path(requested_path, &ctx.working_dir);
-
-        let (status, before) = match std::fs::read_to_string(&path) {
-            Ok(before) => (FileChangeStatus::Updated, before),
-            Err(_) if path.exists() => {
-                return proposed_content_preview(
-                    requested_path,
-                    FileChangeStatus::Updated,
-                    &content,
-                );
-            }
-            Err(_) => (FileChangeStatus::Created, String::new()),
-        };
-
-        Some(PermissionPreview::FileChange(FileChangeProfile::single(
-            FileChangeFile::from_text_diff(
-                requested_path,
-                status,
-                &before,
-                &content,
-                None,
-                FILE_CHANGE_CONTEXT_LINES,
-            ),
-        )))
     }
 
     fn input_schema(&self) -> Value {
@@ -200,46 +167,6 @@ impl Tool for FileWriteTool {
     }
 }
 
-fn proposed_content_preview(
-    path: &str,
-    status: FileChangeStatus,
-    content: &str,
-) -> Option<PermissionPreview> {
-    let compact = compact_preview_text(content);
-    (!compact.is_empty()).then(|| {
-        PermissionPreview::FileChange(FileChangeProfile::single(FileChangeFile::from_text_diff(
-            path,
-            status,
-            "",
-            &compact,
-            None,
-            FILE_CHANGE_CONTEXT_LINES,
-        )))
-    })
-}
-
-fn compact_preview_text(content: &str) -> String {
-    let mut compact = String::new();
-    let mut chars = 0usize;
-    for (line_index, line) in content.lines().enumerate() {
-        if line_index >= PROPOSED_PREVIEW_MAX_LINES || chars >= PROPOSED_PREVIEW_MAX_CHARS {
-            break;
-        }
-        if line_index > 0 {
-            compact.push('\n');
-            chars = chars.saturating_add(1);
-        }
-        for ch in line.chars() {
-            if chars >= PROPOSED_PREVIEW_MAX_CHARS {
-                break;
-            }
-            compact.push(ch);
-            chars = chars.saturating_add(1);
-        }
-    }
-    compact
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,60 +191,6 @@ mod tests {
         assert!(contract.usage.contains("new files, generated files"));
         assert!(contract.usage.contains("For existing source edits"));
         assert!(contract.usage.contains("prefer edit_file"));
-    }
-
-    #[test]
-    fn write_permission_preview_uses_updated_file_diff() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        let path = temp.path().join("sample.txt");
-        std::fs::write(&path, "old\nsame\n").expect("fixture should be written");
-        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
-
-        let preview = FileWriteTool
-            .permission_preview(
-                &serde_json::json!({
-                    "path": "sample.txt",
-                    "content": "new\nsame\n"
-                }),
-                &ctx,
-            )
-            .expect("write preview should be generated");
-
-        let crate::PermissionPreview::FileChange(profile) = preview;
-        let file = profile
-            .files
-            .first()
-            .expect("preview should include changed file");
-        assert_eq!(file.path, "sample.txt");
-        assert_eq!(file.status, FileChangeStatus::Updated);
-        assert_eq!(file.additions, 1);
-        assert_eq!(file.deletions, 1);
-    }
-
-    #[test]
-    fn write_permission_preview_uses_created_file_diff() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
-
-        let preview = FileWriteTool
-            .permission_preview(
-                &serde_json::json!({
-                    "path": "nested/sample.txt",
-                    "content": "new\nfile\n"
-                }),
-                &ctx,
-            )
-            .expect("write preview should be generated");
-
-        let crate::PermissionPreview::FileChange(profile) = preview;
-        let file = profile
-            .files
-            .first()
-            .expect("preview should include changed file");
-        assert_eq!(file.path, "nested/sample.txt");
-        assert_eq!(file.status, FileChangeStatus::Created);
-        assert_eq!(file.additions, 2);
-        assert_eq!(file.deletions, 0);
     }
 
     #[tokio::test]

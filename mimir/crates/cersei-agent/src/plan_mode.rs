@@ -11,9 +11,7 @@ mod tests {
 
     use async_trait::async_trait;
     use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
-    use cersei_tools::permissions::{
-        AllowAll, PermissionGrantStore, PermissionRequest, PermissionTarget,
-    };
+    use cersei_tools::permissions::{AllowAll, PermissionRequest, PermissionTarget};
     use cersei_tools::{Extensions, PermissionLevel, Tool, ToolCategory, ToolContext, ToolResult};
     use serde_json::json;
     use std::sync::Arc;
@@ -207,7 +205,6 @@ mod tests {
             permission_scope_id: "plan-scope".into(),
             cancel_token: tokio_util::sync::CancellationToken::new(),
             permissions: Arc::new(AllowAll),
-            permission_grants: PermissionGrantStore::new(),
             task_store: cersei_tools::tasks::TaskStore::new(),
             tool_runtime,
             mcp_manager: None,
@@ -226,7 +223,6 @@ mod tests {
             permission_level: level,
             tool_input: serde_json::Value::Null,
             targets: vec![PermissionTarget::tool(tool_name)],
-            preview: None,
             description: tool_name.into(),
         }
     }

@@ -1,9 +1,6 @@
 use cersei_agent::turn_mode::{BuildSubmode, ModeSelection, TurnMode};
 use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
-use cersei_tools::permissions::{
-    PathAccess, PermissionDecision, PermissionRequest, PermissionTarget,
-};
-use cersei_tools::{PermissionLevel, ToolCategory, ToolUseScope};
+use cersei_tools::ToolUseScope;
 use std::collections::{HashMap, HashSet};
 
 use cersei_provider::registry::{ApiFormat, AuthRequirement, ModelSpec, ProviderSpec};
@@ -13,7 +10,7 @@ use crate::observability::AgentTraceRecorder;
 use crate::session::{SessionConfig, ThinkingEffort};
 
 use super::{
-    build_agent, permission_policy_for_session,
+    build_agent,
     provider::{MimirContextWindowProvider, provider_for_session},
     thinking_budget_for_capabilities,
     tools::{mimir_tool_visible, mimir_toolset, model_visible_tool_names},
@@ -336,59 +333,6 @@ fn build_mode_visible_tools_include_source_edit_tools() {
     assert!(available_tools.contains(&cersei_tools::tool_names::WRITE.to_string()));
     assert!(available_tools.contains(&cersei_tools::tool_names::EDIT_FILE.to_string()));
     assert!(available_tools.contains(&cersei_tools::tool_names::REPLACE_SYMBOL.to_string()));
-}
-
-#[tokio::test]
-async fn session_permission_policy_uses_allow_all_when_trusted() {
-    let mut session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
-    session.project_trusted = true;
-    let policy = permission_policy_for_session(&session);
-    let request = write_permission_request();
-
-    assert!(matches!(
-        policy.check(&request).await,
-        PermissionDecision::Allow
-    ));
-}
-
-#[tokio::test]
-async fn session_permission_policy_uses_read_only_when_untrusted() {
-    let mut session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
-    session.project_trusted = false;
-    let policy = permission_policy_for_session(&session);
-
-    assert!(matches!(
-        policy.check(&write_permission_request()).await,
-        PermissionDecision::Deny { .. }
-    ));
-}
-
-#[tokio::test]
-async fn session_permission_policy_uses_allow_all_in_yolo() {
-    let mut session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
-    session.yolo = true;
-    let policy = permission_policy_for_session(&session);
-
-    assert!(matches!(
-        policy.check(&write_permission_request()).await,
-        PermissionDecision::Allow
-    ));
-}
-
-fn write_permission_request() -> PermissionRequest {
-    PermissionRequest {
-        id: "call-1".to_string(),
-        session_id: "session-a".to_string(),
-        permission_scope_id: "scope-a".to_string(),
-        working_dir: std::env::current_dir().unwrap_or_default(),
-        tool_name: "edit_file".to_string(),
-        tool_category: ToolCategory::FileSystem,
-        permission_level: PermissionLevel::Write,
-        tool_input: serde_json::json!({ "file_path": "sample.txt" }),
-        targets: vec![PermissionTarget::path("sample.txt", PathAccess::Write)],
-        preview: None,
-        description: "edit file".to_string(),
-    }
 }
 
 #[test]

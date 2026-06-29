@@ -22,9 +22,11 @@ mod ui;
 #[tokio::main]
 async fn main() -> color_eyre::Result<()> {
     match headless::parse_env()? {
-        headless::Command::Tui { yolo } => {
+        headless::Command::Tui {
+            project_trust_override,
+        } => {
             color_eyre::install()?;
-            Box::pin(run_tui(yolo)).await
+            Box::pin(run_tui(project_trust_override)).await
         }
         headless::Command::Help => {
             print!("{}", headless::usage());
@@ -35,11 +37,11 @@ async fn main() -> color_eyre::Result<()> {
     }
 }
 
-async fn run_tui(yolo: bool) -> color_eyre::Result<()> {
+async fn run_tui(project_trust_override: Option<bool>) -> color_eyre::Result<()> {
     let config_store = crate::config::ConfigStore::from_env();
     let (session_config, warnings) = crate::session::SessionConfig::new_with_launch_options(
         &config_store,
-        yolo,
+        project_trust_override,
         crate::trust::ProjectTrustInteraction::Prompt,
     );
     let mut terminal = TerminalHost::start()?;

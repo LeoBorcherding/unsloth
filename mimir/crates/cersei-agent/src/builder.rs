@@ -6,7 +6,7 @@ use cersei_hooks::Hook;
 use cersei_mcp::McpServerConfig;
 use cersei_memory::Memory;
 use cersei_provider::Provider;
-use cersei_tools::permissions::{AllowAll, PermissionGrantStore, PermissionPolicy};
+use cersei_tools::permissions::{AllowAll, PermissionPolicy};
 use cersei_tools::{Tool, ToolContext, ToolResult};
 use cersei_types::{CerseiError, Message, ToolDefinition, Usage};
 use tokio::sync::broadcast;
@@ -32,7 +32,6 @@ struct BuilderRuntimeSettings {
     working_dir: Option<PathBuf>,
     tool_output_artifact_dir: Option<PathBuf>,
     permission_policy: Option<Arc<dyn PermissionPolicy>>,
-    permission_grants: PermissionGrantStore,
     permission_scope_id: Option<String>,
     task_store: cersei_tools::tasks::TaskStore,
     tool_runtime: cersei_tools::ToolRuntimeState,
@@ -78,7 +77,6 @@ impl Default for AgentBuilder {
                 working_dir: None,
                 tool_output_artifact_dir: None,
                 permission_policy: None,
-                permission_grants: PermissionGrantStore::new(),
                 permission_scope_id: None,
                 task_store: cersei_tools::tasks::TaskStore::new(),
                 tool_runtime: cersei_tools::ToolRuntimeState::new(),
@@ -214,12 +212,6 @@ impl AgentBuilder {
     #[must_use]
     pub fn inherited_tool_runtime(mut self, state: cersei_tools::ToolRuntimeState) -> Self {
         self.runtime.tool_runtime = state;
-        self
-    }
-
-    #[must_use]
-    pub fn inherited_permission_grants(mut self, grants: PermissionGrantStore) -> Self {
-        self.runtime.permission_grants = grants;
         self
     }
 
@@ -419,7 +411,6 @@ impl AgentBuilder {
                     .runtime
                     .permission_policy
                     .unwrap_or_else(|| Arc::new(AllowAll)),
-                permission_grants: self.runtime.permission_grants,
                 permission_scope_id,
                 task_store: self.runtime.task_store,
                 tool_runtime: self.runtime.tool_runtime,

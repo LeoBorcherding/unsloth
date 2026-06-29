@@ -1,8 +1,5 @@
-use std::{
-    collections::{HashMap, HashSet},
-    path::Path,
-    sync::Arc,
-};
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 use cersei_tools::{ToolContext, ToolOutputProfile};
 use cersei_types::Message;
@@ -42,8 +39,7 @@ impl ToolExecutionState {
                     .expect("agent session id is assigned during build"),
                 permission_scope_id: agent.runtime.permission_scope_id.clone(),
                 cancel_token,
-                permissions: Arc::clone(&agent.runtime.permission_policy),
-                permission_grants: agent.runtime.permission_grants.clone(),
+                permissions: agent.runtime.permission_policy.clone(),
                 task_store: agent.runtime.task_store.clone(),
                 tool_runtime: agent.runtime.tool_runtime.clone(),
                 mcp_manager: agent.integrations.mcp_manager.clone(),

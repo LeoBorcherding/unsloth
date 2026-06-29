@@ -82,27 +82,7 @@ struct QueuedFollowUp {
 impl App {
     #[cfg(test)]
     pub fn new() -> Self {
-        Self::new_with_yolo(false, EventHandler::new_for_test())
-    }
-
-    pub fn new_with_yolo(yolo: bool, events: EventHandler) -> Self {
-        #[cfg(test)]
-        {
-            let mut app = Self::new_with_events(events);
-            app.session_config.yolo = yolo;
-            app.session_config.project_trusted = yolo || app.session_config.project_trusted;
-            app
-        }
-        #[cfg(not(test))]
-        {
-            let config_store = ConfigStore::from_env();
-            let (session_config, warnings) = SessionConfig::new_with_launch_options(
-                &config_store,
-                yolo,
-                crate::trust::ProjectTrustInteraction::Headless,
-            );
-            Self::new_with_config_store(events, session_config, config_store, warnings)
-        }
+        Self::new_with_events(EventHandler::new_for_test())
     }
 
     pub(crate) fn new_with_config_store(

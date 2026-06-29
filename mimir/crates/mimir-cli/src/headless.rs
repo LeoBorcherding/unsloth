@@ -28,14 +28,16 @@ use events::{RunState, event_record, summary_record};
 
 const USAGE: &str = "\
 Usage:
-  mimir [--yolo]
-  mimir run [--yolo] [--mode build|plan] [--output text|json|jsonl] [--trace-dir <path>] [PROMPT|-]
+  mimir [--approve|--no-approve]
+  mimir run [--approve|--no-approve] [--mode build|plan] [--output text|json|jsonl] [--trace-dir <path>] [PROMPT|-]
   mimir contract dump --mode build|plan [--submode chat|advanced-chat|brainstorm|fast-code|code|run-verify|setup|niche] --provider <provider> [--interactive|--headless] --format json|markdown
 ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Command {
-    Tui { yolo: bool },
+    Tui {
+        project_trust_override: Option<bool>,
+    },
     Help,
     Run(RunArgs),
     ContractDump(ContractDumpArgs),
@@ -45,7 +47,7 @@ pub(crate) enum Command {
 pub(crate) struct RunArgs {
     prompt: PromptSource,
     mode: SessionMode,
-    yolo: bool,
+    project_trust_override: Option<bool>,
     output: OutputFormat,
     trace_dir: Option<PathBuf>,
 }
@@ -91,7 +93,7 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
     let config_store = crate::config::ConfigStore::from_env();
     let (mut session_config, _) = SessionConfig::new_with_launch_options(
         &config_store,
-        args.yolo,
+        args.project_trust_override,
         crate::trust::ProjectTrustInteraction::Headless,
     );
     session_config.trace.enabled = true;
@@ -170,18 +172,22 @@ where
         .into_iter();
     let _binary = args.next();
     let Some(command) = args.next() else {
-        return Ok(Command::Tui { yolo: false });
+        return Ok(Command::Tui {
+            project_trust_override: None,
+        });
     };
 
     match command.as_str() {
         "-h" | "--help" => Ok(Command::Help),
-        "--yolo" => {
+        "--approve" | "--no-approve" => {
             if let Some(extra) = args.next() {
                 return Err(eyre!(
-                    "unexpected argument after --yolo: {extra}\n\n{USAGE}"
+                    "unexpected argument after {command}: {extra}\n\n{USAGE}"
                 ));
             }
-            Ok(Command::Tui { yolo: true })
+            Ok(Command::Tui {
+                project_trust_override: Some(command == "--approve"),
+            })
         }
         "run" => {
             let args = args.collect::<Vec<_>>();
@@ -259,7 +265,7 @@ fn parse_contract_args(args: &[String]) -> Result<Command> {
 
 fn parse_run_args(args: &[String]) -> Result<Command> {
     let mut mode = SessionMode::Build;
-    let mut yolo = false;
+    let mut project_trust_override = None;
     let mut output = OutputFormat::Text;
     let mut trace_dir = None;
     let mut prompt_parts = Vec::new();
@@ -274,7 +280,12 @@ fn parse_run_args(args: &[String]) -> Result<Command> {
                 index += 1;
                 mode = parse_mode(required_value(args, index, "--mode")?)?;
             }
-            "--yolo" => yolo = true,
+            "--approve" => {
+                set_project_trust_override(&mut project_trust_override, true, "--approve")?;
+            }
+            "--no-approve" => {
+                set_project_trust_override(&mut project_trust_override, false, "--no-approve")?;
+            }
             "--output" => {
                 index += 1;
                 output = parse_output(required_value(args, index, "--output")?)?;
@@ -307,10 +318,18 @@ fn parse_run_args(args: &[String]) -> Result<Command> {
     Ok(Command::Run(RunArgs {
         prompt,
         mode,
-        yolo,
+        project_trust_override,
         output,
         trace_dir,
     }))
+}
+
+fn set_project_trust_override(current: &mut Option<bool>, trusted: bool, flag: &str) -> Result<()> {
+    if current.is_some_and(|existing| existing != trusted) {
+        return Err(eyre!("conflicting project trust flags: {flag}\n\n{USAGE}"));
+    }
+    *current = Some(trusted);
+    Ok(())
 }
 
 fn required_value<'a>(args: &'a [String], index: usize, flag: &str) -> Result<&'a str> {
@@ -367,7 +386,7 @@ pub(crate) fn dump_contract(args: &ContractDumpArgs) -> Result<()> {
     let (session_config, _) = SessionConfig::for_cwd_with_launch_options(
         &config_store,
         cwd,
-        false,
+        None,
         crate::trust::ProjectTrustInteraction::Headless,
     );
     let tools = contract_dump_tools(&session_config, args.interactive);
@@ -600,15 +619,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_tui_defaults_yolo_false() {
-        assert_eq!(parse_args(["mimir"]).unwrap(), Command::Tui { yolo: false });
+    fn parse_tui_defaults_to_no_project_trust_override() {
+        assert_eq!(
+            parse_args(["mimir"]).unwrap(),
+            Command::Tui {
+                project_trust_override: None
+            }
+        );
     }
 
     #[test]
-    fn parse_tui_supports_yolo() {
+    fn parse_tui_supports_project_trust_overrides() {
         assert_eq!(
-            parse_args(["mimir", "--yolo"]).unwrap(),
-            Command::Tui { yolo: true }
+            parse_args(["mimir", "--approve"]).unwrap(),
+            Command::Tui {
+                project_trust_override: Some(true)
+            }
+        );
+        assert_eq!(
+            parse_args(["mimir", "--no-approve"]).unwrap(),
+            Command::Tui {
+                project_trust_override: Some(false)
+            }
         );
     }
 
@@ -621,7 +653,7 @@ mod tests {
         };
         assert_eq!(args.prompt, PromptSource::Text("hello".to_string()));
         assert_eq!(args.mode, SessionMode::Build);
-        assert!(!args.yolo);
+        assert_eq!(args.project_trust_override, None);
         assert_eq!(args.output, OutputFormat::Text);
         assert_eq!(args.trace_dir, None);
     }
@@ -646,19 +678,31 @@ mod tests {
         };
         assert_eq!(args.prompt, PromptSource::Stdin);
         assert_eq!(args.mode, SessionMode::Plan);
-        assert!(!args.yolo);
+        assert_eq!(args.project_trust_override, None);
         assert_eq!(args.output, OutputFormat::Jsonl);
         assert_eq!(args.trace_dir, Some(PathBuf::from("/tmp/traces")));
     }
 
     #[test]
-    fn parse_run_supports_yolo() {
-        let command = parse_args(["mimir", "run", "--yolo", "hello"]).unwrap();
+    fn parse_run_supports_project_trust_overrides() {
+        let command = parse_args(["mimir", "run", "--approve", "hello"]).unwrap();
 
         let Command::Run(args) = command else {
             panic!("expected run command");
         };
-        assert!(args.yolo);
+        assert_eq!(args.project_trust_override, Some(true));
+
+        let command = parse_args(["mimir", "run", "--no-approve", "hello"]).unwrap();
+
+        let Command::Run(args) = command else {
+            panic!("expected run command");
+        };
+        assert_eq!(args.project_trust_override, Some(false));
+    }
+
+    #[test]
+    fn parse_run_rejects_conflicting_project_trust_overrides() {
+        assert!(parse_args(["mimir", "run", "--approve", "--no-approve", "hello"]).is_err());
     }
 
     #[test]

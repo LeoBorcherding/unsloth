@@ -2986,7 +2986,6 @@ async fn inline_sessions_command_opens_sessions_overlay() {
         default_project_trust: crate::trust::DefaultProjectTrust::Ask,
         project_trusted: true,
         trace: crate::observability::AgentTraceSettings::disabled(),
-        yolo: false,
     };
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
 
@@ -3284,7 +3283,6 @@ async fn enter_on_session_resumes_full_transcript() {
         default_project_trust: crate::trust::DefaultProjectTrust::Ask,
         project_trusted: true,
         trace: crate::observability::AgentTraceSettings::disabled(),
-        yolo: false,
     };
     let content = [
         json!({
@@ -3417,7 +3415,6 @@ async fn context_compaction_reload_rebuilds_visible_projection() {
         default_project_trust: crate::trust::DefaultProjectTrust::Ask,
         project_trusted: true,
         trace: crate::observability::AgentTraceSettings::disabled(),
-        yolo: false,
     };
     let memory =
         cersei_memory::JsonlMemory::with_cwd(session_config.dir.clone(), &session_config.cwd);

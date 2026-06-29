@@ -3,9 +3,9 @@
 use crate::permissions::{PathAccess, PermissionTarget};
 use crate::tool_primitives::code_intel::{self, SymbolLookupError};
 use crate::{
-    FileChangeFile, FileChangeProfile, FileChangeStatus, FileContextSource, PermissionLevel,
-    PermissionPreview, Tool, ToolCategory, ToolContext, ToolDisplayKind, ToolDisplayLabels,
-    ToolOutputProfile, ToolPresentation, ToolResult, ToolRetryPolicy,
+    FileChangeFile, FileChangeProfile, FileChangeStatus, FileContextSource, PermissionLevel, Tool,
+    ToolCategory, ToolContext, ToolDisplayKind, ToolDisplayLabels, ToolOutputProfile,
+    ToolPresentation, ToolResult, ToolRetryPolicy,
 };
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -66,13 +66,6 @@ impl Tool for ReplaceSymbolTool {
         } else {
             targets
         }
-    }
-
-    fn permission_preview(&self, input: &Value, ctx: &ToolContext) -> Option<PermissionPreview> {
-        let request = parse_input(input.clone()).ok()?;
-        let batch = resolve_batch(request, ctx).ok()?;
-        let profile = batch.file_change_profile();
-        (!profile.files.is_empty()).then_some(PermissionPreview::FileChange(profile))
     }
 
     fn input_schema(&self) -> Value {
@@ -769,36 +762,5 @@ mod tests {
 
         assert!(result.is_error);
         assert!(result.content.contains("Overlapping replacements"));
-    }
-
-    #[test]
-    fn replace_symbol_permission_preview_renders_diff() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        let path = temp.path().join("lib.rs");
-        std::fs::write(&path, "fn greet() {\n    println!(\"old\");\n}\n")
-            .expect("fixture should be written");
-        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
-
-        let preview = ReplaceSymbolTool
-            .permission_preview(
-                &serde_json::json!({
-                    "replacements": [{
-                        "path": "lib.rs",
-                        "symbol": "greet",
-                        "text": "fn greet() {\n    println!(\"new\");\n}\n"
-                    }]
-                }),
-                &ctx,
-            )
-            .expect("preview should be generated");
-
-        let PermissionPreview::FileChange(profile) = preview;
-        let file = profile
-            .files
-            .first()
-            .expect("profile should include a file");
-        assert_eq!(file.path, "lib.rs");
-        assert_eq!(file.additions, 1);
-        assert_eq!(file.deletions, 1);
     }
 }

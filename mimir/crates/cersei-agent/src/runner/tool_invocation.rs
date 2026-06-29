@@ -179,19 +179,11 @@ async fn invoke_permitted_tool(
         return ToolResult::error(format!("Permission denied: {reason}"))
             .with_retry_policy(ToolRetryPolicy::PolicyDenied);
     }
-    let decision = tool_policy::permission_decision(
-        &perm_req,
-        &agent.runtime.permission_grants,
-        &agent.runtime.permission_policy,
-    )
-    .await;
+    let decision =
+        tool_policy::permission_decision(&perm_req, &agent.runtime.permission_policy).await;
 
     match decision {
         PermissionDecision::Allow => {
-            execute_with_cancel(tool, final_input, &request.tool_ctx).await
-        }
-        PermissionDecision::AllowForSession => {
-            agent.runtime.permission_grants.grant(&perm_req);
             execute_with_cancel(tool, final_input, &request.tool_ctx).await
         }
         PermissionDecision::Deny { reason } => {

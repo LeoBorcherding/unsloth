@@ -152,7 +152,6 @@ pub struct SessionConfig {
     pub default_project_trust: DefaultProjectTrust,
     pub project_trusted: bool,
     pub trace: AgentTraceSettings,
-    pub yolo: bool,
 }
 
 impl SessionConfig {
@@ -165,16 +164,16 @@ impl SessionConfig {
     pub fn new_with_config_warnings() -> (Self, Vec<String>) {
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let store = ConfigStore::from_env();
-        Self::for_cwd_with_launch_options(&store, cwd, false, ProjectTrustInteraction::Headless)
+        Self::for_cwd_with_launch_options(&store, cwd, None, ProjectTrustInteraction::Headless)
     }
 
     pub fn new_with_launch_options(
         store: &ConfigStore,
-        yolo: bool,
+        project_trust_override: Option<bool>,
         interaction: ProjectTrustInteraction,
     ) -> (Self, Vec<String>) {
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        Self::for_cwd_with_launch_options(store, cwd, yolo, interaction)
+        Self::for_cwd_with_launch_options(store, cwd, project_trust_override, interaction)
     }
 
     /// Creates a fresh session for `cwd`.
@@ -187,18 +186,17 @@ impl SessionConfig {
     #[cfg(test)]
     pub fn for_cwd_with_config_warnings(cwd: impl Into<PathBuf>) -> (Self, Vec<String>) {
         let store = ConfigStore::from_env();
-        Self::for_cwd_with_launch_options(&store, cwd, false, ProjectTrustInteraction::Headless)
+        Self::for_cwd_with_launch_options(&store, cwd, None, ProjectTrustInteraction::Headless)
     }
 
     pub fn for_cwd_with_launch_options(
         store: &ConfigStore,
         cwd: impl Into<PathBuf>,
-        yolo: bool,
+        project_trust_override: Option<bool>,
         interaction: ProjectTrustInteraction,
     ) -> (Self, Vec<String>) {
         let cwd = cwd.into();
         let mut config = Self::with_id(&cwd, cersei_memory::new_session_id());
-        config.yolo = yolo;
 
         let (mut settings, mut warnings) = store.load_global_settings();
         let trust_store = ProjectTrustStore::new(store.agent_dir());
@@ -206,7 +204,7 @@ impl SessionConfig {
             &cwd,
             &trust_store,
             settings.default_project_trust,
-            yolo.then_some(true),
+            project_trust_override,
             interaction,
         );
         warnings.extend(trust_warnings);
@@ -237,7 +235,6 @@ impl SessionConfig {
             default_project_trust: DefaultProjectTrust::default(),
             project_trusted: true,
             trace: AgentTraceSettings::from_env(),
-            yolo: false,
         }
     }
 
@@ -280,7 +277,7 @@ impl Default for SessionConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
+    use std::{fs, path::Path};
 
     #[test]
     fn config_uses_cwd_folder_under_mimir_root() {
@@ -288,7 +285,6 @@ mod tests {
 
         assert_eq!(config.id, "session-a");
         assert_eq!(config.model, ModelSettings::default());
-        assert!(!config.yolo);
         assert!(config.dir.ends_with(Path::new(
             ".mimir/agent/sessions/--home-alice-code-unsloth--"
         )));
@@ -309,6 +305,54 @@ mod tests {
             config.trace_path(),
             PathBuf::from("/tmp/mimir-traces/session-a.trace.jsonl")
         );
+    }
+
+    #[test]
+    fn approve_override_loads_project_settings_for_one_session() {
+        let tempdir = tempfile::tempdir().expect("tempdir should be created");
+        let cwd = tempdir.path().join("repo");
+        fs::create_dir_all(cwd.join(".mimir")).expect("project config dir should be created");
+        fs::write(
+            cwd.join(".mimir").join("settings.json"),
+            r#"{"model":{"thinkingEffort":"low"}}"#,
+        )
+        .expect("project settings should be written");
+        let store = ConfigStore::from_agent_dir(tempdir.path().join("agent"));
+
+        let (config, warnings) = SessionConfig::for_cwd_with_launch_options(
+            &store,
+            &cwd,
+            Some(true),
+            ProjectTrustInteraction::Headless,
+        );
+
+        assert!(warnings.is_empty());
+        assert!(config.project_trusted);
+        assert_eq!(config.model.thinking_effort, ThinkingEffort::Low);
+    }
+
+    #[test]
+    fn no_approve_override_skips_project_settings_for_one_session() {
+        let tempdir = tempfile::tempdir().expect("tempdir should be created");
+        let cwd = tempdir.path().join("repo");
+        fs::create_dir_all(cwd.join(".mimir")).expect("project config dir should be created");
+        fs::write(
+            cwd.join(".mimir").join("settings.json"),
+            r#"{"model":{"thinkingEffort":"low"}}"#,
+        )
+        .expect("project settings should be written");
+        let store = ConfigStore::from_agent_dir(tempdir.path().join("agent"));
+
+        let (config, warnings) = SessionConfig::for_cwd_with_launch_options(
+            &store,
+            &cwd,
+            Some(false),
+            ProjectTrustInteraction::Headless,
+        );
+
+        assert!(warnings.is_empty());
+        assert!(!config.project_trusted);
+        assert_eq!(config.model.thinking_effort, ThinkingEffort::High);
     }
 
     #[test]

@@ -70,14 +70,6 @@ impl FileChangeProfile {
     }
 }
 
-/// Transient metadata shown before a permission decision.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "preview", rename_all = "snake_case")]
-pub enum PermissionPreview {
-    /// Preview of proposed file changes.
-    FileChange(FileChangeProfile),
-}
-
 /// Structured summary of one changed file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileChangeFile {

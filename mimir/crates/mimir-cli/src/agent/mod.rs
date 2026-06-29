@@ -4,15 +4,13 @@ pub(crate) mod tools;
 #[cfg(test)]
 mod tests;
 
-use std::sync::Arc;
-
 use crate::llm::connection::Connection;
 use crate::observability::AgentTraceRecorder;
 use crate::session::SessionConfig;
 use cersei_agent::SessionMode;
 use cersei_memory::SessionLeafTarget;
 use cersei_provider::ProviderCapabilities;
-use cersei_tools::permissions::{AllowAll, AllowReadOnly, PermissionPolicy};
+use cersei_tools::permissions::AllowAll;
 
 use self::provider::provider_for_session;
 use self::tools::{mimir_toolset, model_visible_tool_names};
@@ -55,7 +53,7 @@ pub async fn build_agent(
         .model(model)
         .tools(toolset.tools)
         .system_prompt(guideline_context)
-        .permission_policy_arc(permission_policy_for_session(session))
+        .permission_policy(AllowAll)
         .working_dir(session.cwd.clone())
         .memory(memory)
         .inherited_tool_runtime(tool_runtime)
@@ -69,8 +67,7 @@ pub async fn build_agent(
             classifier_router.is_some().to_string(),
         )
         .cache_environment_bit("brainstorm_enabled", brainstorm_mode_enabled.to_string())
-        .cache_environment_bit("project_trusted", session.project_trusted.to_string())
-        .cache_environment_bit("yolo", session.yolo.to_string());
+        .cache_environment_bit("project_trusted", session.project_trusted.to_string());
 
     if let Some((classifier_connection, classifier_provider)) = classifier_router {
         builder = builder
@@ -118,13 +115,5 @@ fn thinking_budget_for_capabilities(
         effort.thinking_budget_tokens()
     } else {
         None
-    }
-}
-
-fn permission_policy_for_session(session: &SessionConfig) -> Arc<dyn PermissionPolicy> {
-    if session.project_trusted || session.yolo {
-        Arc::new(AllowAll)
-    } else {
-        Arc::new(AllowReadOnly)
     }
 }

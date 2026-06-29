@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::permissions::{AllowAll, PermissionGrantStore};
+use crate::permissions::AllowAll;
 use crate::{Extensions, ToolContext, ToolRuntimeState, tasks::TaskStore};
 
 pub(crate) fn tool_context(working_dir: impl Into<PathBuf>) -> ToolContext {
@@ -18,7 +18,6 @@ pub(crate) fn tool_context_with_session(
         permission_scope_id: "test-scope".to_string(),
         cancel_token: tokio_util::sync::CancellationToken::new(),
         permissions: Arc::new(AllowAll),
-        permission_grants: PermissionGrantStore::new(),
         task_store: TaskStore::new(),
         tool_runtime: ToolRuntimeState::new(),
         mcp_manager: None,

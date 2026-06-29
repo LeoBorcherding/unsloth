@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use cersei_tools::{
     Tool, ToolContext,
-    permissions::{PermissionDecision, PermissionGrantStore, PermissionPolicy, PermissionRequest},
+    permissions::{PermissionDecision, PermissionPolicy, PermissionRequest},
 };
 
 use crate::plan_worker::PlanWorker;
@@ -21,7 +21,6 @@ pub(super) fn permission_request(
     tool_input: serde_json::Value,
     tool_ctx: &ToolContext,
 ) -> PermissionRequest {
-    let preview = tool.permission_preview(&tool_input, tool_ctx);
     PermissionRequest {
         id: id.to_string(),
         session_id: tool_ctx.session_id.clone(),
@@ -32,7 +31,6 @@ pub(super) fn permission_request(
         permission_level: tool.permission_level(),
         targets: tool.permission_targets(&tool_input, tool_ctx),
         tool_input,
-        preview,
         description: format!("Execute tool '{tool_name}'"),
     }
     .with_normalized_targets()
@@ -99,14 +97,9 @@ pub(super) fn model_plan_mode_input_error(
 
 pub(super) async fn permission_decision(
     request: &PermissionRequest,
-    permission_grants: &PermissionGrantStore,
     permission_policy: &Arc<dyn PermissionPolicy>,
 ) -> PermissionDecision {
-    if permission_grants.allows(request) {
-        PermissionDecision::Allow
-    } else {
-        permission_policy.check(request).await
-    }
+    permission_policy.check(request).await
 }
 
 fn plan_mode_denial(ctx: &ToolContext, request: &PermissionRequest) -> Option<String> {
@@ -131,7 +124,6 @@ mod tests {
             permission_scope_id: "plan-scope".into(),
             cancel_token: tokio_util::sync::CancellationToken::new(),
             permissions: Arc::new(AllowAll),
-            permission_grants: PermissionGrantStore::new(),
             task_store: cersei_tools::tasks::TaskStore::new(),
             tool_runtime,
             mcp_manager: None,
@@ -150,7 +142,6 @@ mod tests {
             permission_level: level,
             tool_input: serde_json::Value::Null,
             targets: vec![PermissionTarget::tool(tool_name)],
-            preview: None,
             description: tool_name.into(),
         }
     }
@@ -176,36 +167,6 @@ mod tests {
         assert_eq!(inspect.permission_level, PermissionLevel::Execute);
         assert_eq!(write.permission_level, PermissionLevel::Execute);
         assert_eq!(cleanup.permission_level, PermissionLevel::Execute);
-    }
-
-    #[test]
-    fn permission_request_includes_tool_preview() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        std::fs::write(temp.path().join("sample.rs"), "fn sample() -> i32 { 1 }\n")
-            .expect("fixture should be written");
-        let mut ctx = plan_mode_ctx();
-        ctx.working_dir = temp.path().to_path_buf();
-        let tool = cersei_tools::replace_symbol::ReplaceSymbolTool;
-
-        let request = permission_request(
-            "edit-1",
-            &tool,
-            cersei_tools::tool_names::REPLACE_SYMBOL,
-            serde_json::json!({
-                "replacements": [{
-                    "path": "sample.rs",
-                    "symbol": "sample",
-                    "type": "function",
-                    "text": "fn sample() -> i32 { 2 }\n"
-                }]
-            }),
-            &ctx,
-        );
-
-        assert!(matches!(
-            request.preview,
-            Some(cersei_tools::PermissionPreview::FileChange(_))
-        ));
     }
 
     #[test]
