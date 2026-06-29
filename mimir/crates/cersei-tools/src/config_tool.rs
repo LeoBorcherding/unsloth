@@ -1,7 +1,10 @@
 //! ConfigTool: read and modify agent configuration.
 
-use super::*;
+use async_trait::async_trait;
 use serde::Deserialize;
+use serde_json::Value;
+
+use crate::{PermissionLevel, Tool, ToolCategory, ToolContext, ToolDisplayKind, ToolResult};
 
 /// In-memory config store (session-scoped).
 static CONFIG_STORE: once_cell::sync::Lazy<dashmap::DashMap<String, serde_json::Value>> =

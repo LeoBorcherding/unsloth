@@ -1,8 +1,11 @@
 //! Worktree tools: create/exit isolated git worktrees for parallel work.
 
-use super::*;
+use async_trait::async_trait;
 use serde::Deserialize;
+use serde_json::Value;
 use std::process::Stdio;
+
+use crate::{PermissionLevel, Tool, ToolCategory, ToolContext, ToolDisplayKind, ToolResult};
 
 pub struct EnterWorktreeTool;
 

@@ -1,7 +1,13 @@
 //! `web_search` tool backed by Exa or a Brave-compatible search API.
 
-use super::*;
+use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::{
+    PermissionLevel, Tool, ToolCategory, ToolContext, ToolContract, ToolDisplayKind,
+    ToolDisplayLabels, ToolPresentation, ToolResult,
+};
 
 /// Environment variable for the preferred Exa API key.
 const EXA_API_KEY_ENV: &str = "EXA_API_KEY";

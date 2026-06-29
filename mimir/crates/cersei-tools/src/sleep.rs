@@ -1,7 +1,10 @@
 //! Sleep tool: delay execution for a specified duration.
 
-use super::*;
+use async_trait::async_trait;
 use serde::Deserialize;
+use serde_json::Value;
+
+use crate::{PermissionLevel, Tool, ToolContext, ToolDisplayKind, ToolResult};
 
 pub struct SleepTool;
 

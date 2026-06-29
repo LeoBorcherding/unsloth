@@ -1,7 +1,12 @@
 //! `send_message` tool: inter-agent message passing.
 
-use super::*;
+use async_trait::async_trait;
 use serde::Deserialize;
+use serde_json::Value;
+
+use crate::{
+    PermissionLevel, Tool, ToolCategory, ToolContext, ToolDisplayKind, ToolResult, ToolRuntimeState,
+};
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct InboxMessage {

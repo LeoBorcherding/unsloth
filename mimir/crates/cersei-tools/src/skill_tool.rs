@@ -1,10 +1,15 @@
 //! Skill tool: list and read skill documentation.
 
-use super::*;
-use crate::skills::discovery;
+use async_trait::async_trait;
 use serde::Deserialize;
+use serde_json::Value;
 use std::path::{Component, Path, PathBuf};
 
+use crate::skills::discovery;
+use crate::{
+    PermissionLevel, Tool, ToolCategory, ToolContext, ToolContract, ToolDisplayKind,
+    ToolDisplayLabels, ToolPresentation, ToolPreviewPolicy, ToolResult,
+};
 pub struct SkillTool {
     /// Project root for skill discovery.
     project_root: Option<std::path::PathBuf>,

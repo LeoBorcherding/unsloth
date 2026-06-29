@@ -1,7 +1,12 @@
 //! `edit_notebook` tool: edit Jupyter/IPython notebook cells.
 
-use super::*;
+use async_trait::async_trait;
 use serde::Deserialize;
+use serde_json::Value;
+
+use crate::{
+    PermissionLevel, Tool, ToolCategory, ToolContext, ToolContract, ToolDisplayKind, ToolResult,
+};
 
 pub struct NotebookEditTool;
 

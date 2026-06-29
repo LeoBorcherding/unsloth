@@ -1,0 +1,235 @@
+use async_trait::async_trait;
+use cersei_types::ToolDefinition;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::fmt::Write as _;
+
+use crate::context::ToolContext;
+use crate::output::PermissionPreview;
+use crate::permissions::PermissionTarget;
+use crate::result::ToolResult;
+use crate::tool_presentation::{ToolDisplayKind, ToolPresentation};
+
+// ─── Model-facing tool contracts ────────────────────────────────────────────
+
+/// Model-facing contract for one exposed tool.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolContract {
+    pub name: String,
+    pub summary: String,
+    pub usage: String,
+    pub schema: Value,
+    pub permission_level: PermissionLevel,
+    pub mode_scope: ToolUseScope,
+    pub examples: Vec<String>,
+    pub recovery: String,
+}
+
+impl ToolContract {
+    /// Converts this contract to the provider request shape.
+    #[must_use]
+    pub fn to_definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: self.name.clone(),
+            description: self.render_provider_description(),
+            input_schema: self.schema.clone(),
+        }
+    }
+
+    fn render_provider_description(&self) -> String {
+        let mut text = String::new();
+        self.write_description_examples_and_recovery(&mut text);
+        text.trim().to_string()
+    }
+
+    fn write_description_examples_and_recovery(&self, text: &mut String) {
+        text.push_str("\nDescription:\n");
+        text.push_str(self.summary.trim());
+        if self.usage.trim() != self.summary.trim() && !self.usage.trim().is_empty() {
+            text.push('\n');
+            text.push_str(self.usage.trim());
+        }
+        if !self.examples.is_empty() {
+            text.push_str("\n\nExamples:\n");
+            for example in &self.examples {
+                let _ = writeln!(text, "- `{example}`");
+            }
+        }
+        if !self.recovery.trim().is_empty() {
+            let _ = write!(text, "\nRecovery: {}", self.recovery.trim());
+        }
+    }
+}
+
+pub(crate) fn explicit_contract<T: Tool + ?Sized>(
+    tool: &T,
+    summary: impl Into<String>,
+    usage: impl Into<String>,
+    examples: &[&str],
+    recovery: impl Into<String>,
+) -> ToolContract {
+    ToolContract {
+        name: tool.name().to_string(),
+        summary: summary.into(),
+        usage: usage.into(),
+        schema: tool.input_schema(),
+        permission_level: tool.permission_level(),
+        mode_scope: tool.use_scope(),
+        examples: examples
+            .iter()
+            .map(|example| (*example).to_string())
+            .collect(),
+        recovery: recovery.into(),
+    }
+}
+
+// ─── Tool trait ──────────────────────────────────────────────────────────────
+
+#[async_trait]
+pub trait Tool: Send + Sync {
+    /// Tool name (used by the model to invoke it).
+    fn name(&self) -> &str;
+
+    /// Mimir-facing display category for transcript rendering.
+    fn display_kind(&self) -> ToolDisplayKind;
+
+    /// Mimir-facing presentation metadata for transcript rendering.
+    fn presentation(&self) -> ToolPresentation {
+        ToolPresentation::new(self.display_kind())
+    }
+
+    /// Human-readable description shown to the model.
+    fn description(&self) -> &str;
+
+    /// JSON Schema for the tool's input parameters.
+    fn input_schema(&self) -> Value;
+
+    /// Permission level required for this tool.
+    fn permission_level(&self) -> PermissionLevel {
+        PermissionLevel::None
+    }
+
+    /// Returns which session modes may expose this tool to the model.
+    fn use_scope(&self) -> ToolUseScope {
+        ToolUseScope::AllModes
+    }
+
+    /// Returns whether this tool can be used in the current environment.
+    fn is_available(&self) -> bool {
+        true
+    }
+
+    /// Category for grouping in tool listings.
+    fn category(&self) -> ToolCategory {
+        ToolCategory::Custom
+    }
+
+    /// Permission targets affected by this invocation.
+    fn permission_targets(&self, _input: &Value, _ctx: &ToolContext) -> Vec<PermissionTarget> {
+        vec![
+            PermissionTarget::tool(self.name()),
+            PermissionTarget::category(self.category()),
+        ]
+    }
+
+    /// Builds transient preview metadata for a permission prompt.
+    fn permission_preview(&self, _input: &Value, _ctx: &ToolContext) -> Option<PermissionPreview> {
+        None
+    }
+
+    /// Execute the tool with the given JSON input.
+    async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult;
+
+    /// Convert to a structured model-facing tool contract.
+    fn contract(&self) -> ToolContract {
+        ToolContract {
+            name: self.name().to_string(),
+            summary: self
+                .description()
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .to_string(),
+            usage: self.description().to_string(),
+            schema: self.input_schema(),
+            permission_level: self.permission_level(),
+            mode_scope: self.use_scope(),
+            examples: Vec::new(),
+            recovery: String::new(),
+        }
+    }
+
+    /// Convert to a `ToolDefinition` for the provider.
+    fn to_definition(&self) -> ToolDefinition {
+        self.contract().to_definition()
+    }
+}
+
+/// Typed tool execution trait — used with `#[derive(Tool)]`.
+#[async_trait]
+pub trait ToolExecute: Send + Sync {
+    type Input: serde::de::DeserializeOwned + schemars::JsonSchema;
+
+    async fn run(&self, input: Self::Input, ctx: &ToolContext) -> ToolResult;
+}
+
+// ─── Permission levels ───────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionLevel {
+    None,
+    ReadOnly,
+    Write,
+    Execute,
+    Dangerous,
+    Forbidden,
+}
+
+// ─── Tool use scopes ────────────────────────────────────────────────────────
+
+/// Declares which session modes may expose a tool to the model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolUseScope {
+    /// Visible in default toolsets.
+    AllModes,
+    /// Visible only in the default built-in toolset.
+    DefaultModeOnly,
+    /// The tool is only visible while plan mode is active.
+    PlanOnly,
+}
+
+impl ToolUseScope {
+    /// Returns whether this scope can be exposed during normal build turns.
+    #[must_use]
+    pub const fn visible_in_build_mode(self) -> bool {
+        !matches!(self, Self::PlanOnly)
+    }
+
+    /// Returns whether this scope can be exposed during plan turns.
+    #[must_use]
+    pub const fn visible_in_plan_mode(self) -> bool {
+        matches!(self, Self::AllModes | Self::PlanOnly)
+    }
+
+    /// Returns whether this scope belongs in the default Mimir toolset.
+    #[must_use]
+    pub const fn visible_in_default_mode(self) -> bool {
+        matches!(self, Self::AllModes | Self::DefaultModeOnly)
+    }
+}
+
+// ─── Tool categories ─────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolCategory {
+    FileSystem,
+    Shell,
+    Web,
+    Memory,
+    Orchestration,
+    Mcp,
+    Custom,
+}

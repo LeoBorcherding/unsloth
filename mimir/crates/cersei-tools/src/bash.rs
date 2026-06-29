@@ -3,15 +3,21 @@
 //! Uses sentinel markers to capture pwd after each command execution,
 //! persisting the working directory across calls.
 
-use super::*;
 use crate::tool_primitives::process::{self as pproc, ExecOptions, ExecOutput, Shell};
+use async_trait::async_trait;
 use serde::Deserialize;
+use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::fs::OpenOptions;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use crate::{
+    PermissionLevel, ShellState, Tool, ToolCategory, ToolContext, ToolContract, ToolDisplayKind,
+    ToolDisplayLabels, ToolPresentation, ToolResult,
+};
 
 const SENTINEL: &str = "__CERSEI_STATE_7f2a9b__";
 const ENV_SENTINEL: &str = "__CERSEI_ENV_7f2a9b__";

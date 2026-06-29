@@ -1,8 +1,14 @@
 //! `fetch_url` tool: fetch and parse web page content.
 
-use super::*;
 use crate::tool_primitives::http as phttp;
+use async_trait::async_trait;
 use serde::Deserialize;
+use serde_json::Value;
+
+use crate::{
+    PermissionLevel, Tool, ToolCategory, ToolContext, ToolContract, ToolDisplayKind,
+    ToolDisplayLabels, ToolPresentation, ToolResult,
+};
 
 pub struct WebFetchTool;
 

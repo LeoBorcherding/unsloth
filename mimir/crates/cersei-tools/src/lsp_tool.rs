@@ -7,12 +7,14 @@
 //! - `symbols`: List all symbols in a file (outline)
 //! - `diagnostics`: Get compiler errors/warnings for a file
 
-use super::*;
+use async_trait::async_trait;
 use cersei_lsp::{LspManager, LspServerConfig};
 use serde::Deserialize;
 use std::path::Path;
 use std::sync::Arc;
 use tokio::sync::Mutex;
+
+use crate::{PermissionLevel, Tool, ToolCategory, ToolContext, ToolDisplayKind, ToolResult};
 
 pub struct LspTool {
     manager: Arc<Mutex<LspManager>>,
