@@ -29,7 +29,6 @@ const AGENT_DIR_ENV: &str = "MIMIR_CODING_AGENT_DIR";
 #[derive(Debug, Clone, PartialEq)]
 pub struct MimirSettings {
     pub model: ModelSettings,
-    pub session_dir: Option<PathBuf>,
     pub default_provider: Option<String>,
     pub default_model: Option<String>,
     pub classifier: Option<ClassifierSettings>,
@@ -43,7 +42,6 @@ impl Default for MimirSettings {
     fn default() -> Self {
         Self {
             model: ModelSettings::default(),
-            session_dir: None,
             default_provider: None,
             default_model: None,
             classifier: None,

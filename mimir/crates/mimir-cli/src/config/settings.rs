@@ -1,4 +1,4 @@
-use std::{collections::HashMap, path::Path, path::PathBuf};
+use std::{collections::HashMap, path::Path};
 
 use serde_json::{Map, Value};
 
@@ -36,9 +36,6 @@ fn apply_settings_json(settings: &mut MimirSettings, value: &Value, warnings: &m
         .and_then(ThinkingEffort::parse)
     {
         settings.model.thinking_effort = effort;
-    }
-    if let Some(session_dir) = value.pointer("/sessionDir").and_then(Value::as_str) {
-        settings.session_dir = Some(PathBuf::from(session_dir));
     }
     if let Some(default_provider) = value.get("defaultProvider") {
         settings.default_provider = non_empty_string(default_provider);

@@ -5,8 +5,7 @@ use std::sync::Arc;
 
 use crate::file_context::{FileContextRecord, FileContextSource};
 use crate::{
-    ask_user, cron, file_context, file_snapshot, line_anchors, remote_trigger, send_message,
-    status_update,
+    ask_user, cron, file_context, line_anchors, remote_trigger, send_message, status_update,
 };
 
 // ─── Runtime state ───────────────────────────────────────────────────────────
@@ -26,8 +25,6 @@ pub struct ToolRuntimeState {
     crons: Arc<dashmap::DashMap<String, cron::CronEntry>>,
     shell_state: Arc<dashmap::DashMap<String, Arc<parking_lot::Mutex<ShellState>>>>,
     background_processes: Arc<dashmap::DashMap<String, Vec<BackgroundProcess>>>,
-    snapshots:
-        Arc<dashmap::DashMap<String, Arc<parking_lot::Mutex<file_snapshot::SnapshotManager>>>>,
     ask_user_requests: Arc<dashmap::DashMap<String, Arc<AskUserPending>>>,
     line_anchor_state: line_anchors::LineAnchorStore,
     file_context: file_context::FileContextStore,
@@ -443,22 +440,6 @@ impl ToolRuntimeState {
         if let Some((_, processes)) = self.background_processes.remove(session_id) {
             cleanup_background_processes(&processes);
         }
-    }
-
-    /// Returns snapshot state for a session.
-    #[must_use]
-    pub fn session_snapshots(
-        &self,
-        session_id: &str,
-    ) -> Arc<parking_lot::Mutex<file_snapshot::SnapshotManager>> {
-        self.snapshots
-            .entry(session_id.to_string())
-            .or_insert_with(|| {
-                Arc::new(parking_lot::Mutex::new(
-                    file_snapshot::SnapshotManager::new(),
-                ))
-            })
-            .clone()
     }
 }
 

@@ -762,12 +762,6 @@ pub(super) async fn wait_before_provider_retry(
         ),
     )
     .await;
-    agent.emit(&SessionEvent::Run(crate::events::RunEvent::Status(
-        format!(
-            "Retrying in {:.1}s ({retry_count}/{PROVIDER_MAX_RETRIES})",
-            delay.as_secs_f64()
-        ),
-    )));
     tokio::select! {
         () = tokio::time::sleep(delay) => Ok(()),
         () = agent.runtime.cancel_token.cancelled() => {

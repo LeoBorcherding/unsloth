@@ -262,9 +262,6 @@ impl SessionConfig {
         self.hidden_models = settings.hidden_models;
         self.custom_providers = settings.custom_providers;
         self.default_project_trust = settings.default_project_trust;
-        if let Some(session_dir) = settings.session_dir {
-            self.dir = session_dir;
-        }
     }
 }
 

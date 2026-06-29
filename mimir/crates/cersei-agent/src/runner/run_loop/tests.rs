@@ -2083,10 +2083,19 @@ async fn over_window_after_preflight_compaction_aborts_before_provider_call() {
 async fn retryable_stream_error_before_model_progress_retries_model_turn() {
     let provider = RetryableStreamErrorProvider::default();
     let captured = provider.clone();
+    let handler_statuses = Arc::new(Mutex::new(Vec::new()));
+    let recorded_statuses = Arc::clone(&handler_statuses);
     let agent = Arc::new(
         Agent::builder()
             .provider(provider)
             .auto_compact(false)
+            .on_event(move |event| {
+                if let SessionEvent::Run(RunEvent::Status(status)) = event
+                    && status.contains("Retrying")
+                {
+                    recorded_statuses.lock().unwrap().push(status.clone());
+                }
+            })
             .build()
             .await
             .expect("agent should build"),
@@ -2102,6 +2111,9 @@ async fn retryable_stream_error_before_model_progress_retries_model_turn() {
                 if status.starts_with("Provider error. Retrying in ")
         )
     }));
+    let statuses = handler_statuses.lock().unwrap();
+    assert_eq!(statuses.len(), 1);
+    assert!(statuses[0].starts_with("Provider error. Retrying in "));
     assert!(events.iter().any(|event| {
         matches!(
             event,
