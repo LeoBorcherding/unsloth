@@ -176,6 +176,28 @@ impl MimirSession {
         Ok(())
     }
 
+    pub async fn append_prompt_command(
+        &self,
+        command: cersei_memory::SessionPromptCommand,
+    ) -> Result<String> {
+        let agent = self
+            .agent
+            .as_ref()
+            .ok_or_else(|| eyre!("no Mimir session agent is attached"))?;
+        Ok(agent.append_prompt_command(command).await?)
+    }
+
+    pub async fn append_plan_lifecycle(
+        &self,
+        lifecycle: cersei_memory::SessionPlanLifecycle,
+    ) -> Result<String> {
+        let agent = self
+            .agent
+            .as_ref()
+            .ok_or_else(|| eyre!("no Mimir session agent is attached"))?;
+        Ok(agent.append_plan_lifecycle(lifecycle).await?)
+    }
+
     pub async fn execute_tool_once(
         &self,
         tool_name: impl Into<String>,

@@ -15,7 +15,7 @@ impl App {
         }
     }
 
-    pub(super) fn handle_plan_review_action(&mut self, action: PlanReviewInputAction) {
+    pub(super) async fn handle_plan_review_action(&mut self, action: PlanReviewInputAction) {
         if !self.state.plan.review_is_pending() {
             return;
         }
@@ -43,7 +43,7 @@ impl App {
                 let Some(selected) = self.state.plan.selected_review_action() else {
                     return;
                 };
-                self.handle_plan_action(selected);
+                self.handle_plan_action(selected).await;
             }
         }
     }

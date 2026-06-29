@@ -69,10 +69,6 @@ impl PlanState {
         self.protocol.mark_submit_pending();
     }
 
-    pub fn mark_accepted(&mut self, action: PlanAction) {
-        self.protocol.mark_accepted(action);
-    }
-
     pub fn mark_implementing(&mut self) {
         self.protocol.mark_implementing();
     }
@@ -309,7 +305,7 @@ mod tests {
     }
 
     #[test]
-    fn review_transitions_track_acceptance() {
+    fn review_transitions_track_implementation() {
         let mut state = PlanState::new();
         state.review_submitted_plan(PlanDocument::new(
             "session-a".to_string(),
@@ -319,12 +315,10 @@ mod tests {
             "# One\nA".to_string(),
         ));
 
-        state.mark_accepted(PlanAction::Implement);
+        state.mark_implementing();
         assert!(matches!(
             state.protocol_state(),
-            PlanProtocolState::Accepted {
-                action: PlanAction::Implement
-            }
+            PlanProtocolState::Implementing
         ));
     }
 

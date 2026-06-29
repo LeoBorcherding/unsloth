@@ -1,9 +1,4 @@
-use ratatui::{
-    buffer::Buffer,
-    layout::Rect,
-    text::Span,
-    widgets::{Paragraph, Widget},
-};
+use ratatui::{buffer::Buffer, layout::Rect};
 
 use crate::{app::App, state::Overlay};
 
@@ -17,7 +12,6 @@ use super::{
     layout::{prompt_content_gutter_width, prompt_gutter_width},
     prompt_layout_with_gutter,
 };
-use crate::ui::theme::prompt_style;
 
 pub(super) fn render_prompt_input(app: &App, area: Rect, buf: &mut Buffer) {
     render_prompt_input_with_cursor(app, area, app.state.view.cursor_visible, buf);
@@ -59,11 +53,6 @@ pub(super) fn render_prompt_input_with_cursor(
     }
 
     let answering_user_request = !app.state.transcript.active_requests().is_empty();
-    if app.state.view.is_streaming && !answering_user_request {
-        Paragraph::new(Span::styled("Ctrl-C to cancel", prompt_style())).render(editor_area, buf);
-        return;
-    }
-
     if let Overlay::CommandMenu(commands) = &app.state.view.overlay {
         render_text_editor(&commands.filter, editor_area, cursor_blink_visible, buf);
         return;

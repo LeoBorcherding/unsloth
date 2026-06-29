@@ -25,6 +25,8 @@ impl App {
                 self.state.push_user(prompt.text());
                 self.state.set_status("Sent response");
                 self.state.scroll_to_bottom();
+            } else if self.session.is_streaming() {
+                self.enqueue_realtime_follow_up(prompt).await;
             } else {
                 self.events.send(AppEvent::SubmitInput(prompt));
             }
@@ -283,10 +285,6 @@ impl DispatchState {
         }
     }
 
-    const fn can_edit_prompt(self) -> bool {
-        matches!(self.activity, Activity::Idle)
-    }
-
     const fn prompt_is_empty(self) -> bool {
         matches!(self.text, PromptText::Empty)
     }
@@ -299,10 +297,12 @@ impl DispatchState {
         matches!(self.mode, InputMode::Bash)
     }
 
-    const fn can_exit_mode(self) -> bool {
+    const fn is_idle(self) -> bool {
         matches!(self.activity, Activity::Idle)
-            && self.prompt_is_empty()
-            && !matches!(self.mode, InputMode::Chat)
+    }
+
+    const fn can_exit_mode(self) -> bool {
+        self.is_idle() && self.prompt_is_empty() && !matches!(self.mode, InputMode::Chat)
     }
 
     const fn can_browse_history(self) -> bool {
@@ -379,18 +379,14 @@ fn prompt_effect(state: DispatchState, action: PromptInputAction) -> Effect {
         PromptInputAction::Interrupt if state.prompt_is_empty() => Effect::ArmQuit,
         PromptInputAction::Interrupt | PromptInputAction::ClearInput => Effect::ClearInput,
         PromptInputAction::OpenLatestTranscript => Effect::OpenLatestTranscript,
-        PromptInputAction::InsertNewline if state.can_edit_prompt() => Effect::InsertNewline,
-        PromptInputAction::Submit if state.can_edit_prompt() => Effect::Submit,
-        PromptInputAction::Previous if state.can_edit_prompt() && state.can_browse_history() => {
-            Effect::HistoryPrevious
-        }
-        PromptInputAction::Next if state.can_edit_prompt() && state.is_browsing_history() => {
-            Effect::HistoryNext
-        }
-        PromptInputAction::Previous if state.can_edit_prompt() && state.prompt_has_text() => {
+        PromptInputAction::InsertNewline => Effect::InsertNewline,
+        PromptInputAction::Submit => Effect::Submit,
+        PromptInputAction::Previous if state.can_browse_history() => Effect::HistoryPrevious,
+        PromptInputAction::Next if state.is_browsing_history() => Effect::HistoryNext,
+        PromptInputAction::Previous if state.prompt_has_text() => {
             Effect::ApplyEdit(TextEdit::plain_up())
         }
-        PromptInputAction::Next if state.can_edit_prompt() && state.prompt_has_text() => {
+        PromptInputAction::Next if state.prompt_has_text() => {
             Effect::ApplyEdit(TextEdit::plain_down())
         }
         PromptInputAction::Previous if state.scrolls_with_line_navigation() => Effect::ScrollUp(1),
@@ -399,15 +395,15 @@ fn prompt_effect(state: DispatchState, action: PromptInputAction) -> Effect {
         PromptInputAction::PageDown => Effect::ScrollDown(10),
         PromptInputAction::Home => Effect::ScrollToTop,
         PromptInputAction::End => Effect::ScrollToBottom,
-        PromptInputAction::BackTab if state.can_edit_prompt() => Effect::BackTab,
-        PromptInputAction::EditText(edit) if state.can_edit_prompt() => Effect::ApplyEdit(edit),
-        PromptInputAction::Back if state.can_edit_prompt() => Effect::DisarmQuit,
+        PromptInputAction::BackTab => Effect::BackTab,
+        PromptInputAction::EditText(edit) => Effect::ApplyEdit(edit),
+        PromptInputAction::Back => Effect::DisarmQuit,
         _ => Effect::Ignore,
     }
 }
 
 fn command_menu_effect(state: DispatchState) -> Effect {
-    if !state.can_edit_prompt() {
+    if !state.is_idle() {
         return Effect::Ignore;
     }
     if state.prompt_is_empty() {
@@ -418,7 +414,7 @@ fn command_menu_effect(state: DispatchState) -> Effect {
 }
 
 fn bash_mode_effect(state: DispatchState) -> Effect {
-    if !state.can_edit_prompt() {
+    if !state.is_idle() {
         return Effect::Ignore;
     }
     if state.prompt_is_empty() && !state.is_bash_mode() {
@@ -595,17 +591,17 @@ mod tests {
     }
 
     #[test]
-    fn prompt_edits_and_submit_are_ignored_while_streaming() {
+    fn prompt_edits_and_submit_are_allowed_while_streaming() {
         assert_eq!(
             prompt_effect(streaming_empty(), PromptInputAction::Submit),
-            Effect::Ignore
+            Effect::Submit
         );
         assert_eq!(
             prompt_effect(
                 streaming_empty(),
                 PromptInputAction::EditText(TextEdit::plain_char('x')),
             ),
-            Effect::Ignore
+            Effect::ApplyEdit(TextEdit::plain_char('x'))
         );
     }
 }

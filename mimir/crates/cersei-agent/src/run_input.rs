@@ -2,7 +2,12 @@
 
 use std::{fmt, fmt::Write as _, path::PathBuf, str::FromStr};
 
-use cersei_types::ModeSelection;
+use cersei_memory::{PromptCommandStatus, SessionPromptCommand};
+use cersei_types::{
+    AcceptedPlanContext, ModeSelection, PlanArtifactRef, PromptCommandLineRange,
+    PromptCommandReference, PromptCommandReferenceKind, PromptCommandSkill, PromptIntent,
+    TaskIntent,
+};
 
 /// Input for one agent run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -10,21 +15,10 @@ pub struct RunInput {
     visible_text: String,
     references: Vec<RunReference>,
     skills: Vec<RunSkill>,
-    plan_intent: Option<PlanRunIntent>,
-    routing: RunRouting,
-}
-
-/// Mode-routing behavior for one agent run.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RunRouting {
-    /// Route this request as a fresh user turn.
-    Fresh,
-    /// Use the provided selected-mode set for this request.
-    Requested(ModeSelection),
-    /// Use chat-answer modes for this request.
-    Ask,
-    /// Continue the active task with the persisted selected-mode set.
-    Continue,
+    prompt_intent: PromptIntent,
+    task_intent: TaskIntent,
+    plan_markdown: Option<String>,
+    prompt_command_id: Option<String>,
 }
 
 /// A selected prompt reference resolved as model-only context.
@@ -63,33 +57,6 @@ pub struct LineRange {
 /// Error returned when parsing a line range from prompt text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ParseLineRangeError;
-
-/// Context for an accepted plan implementation run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AcceptedPlanContext {
-    /// Implement the accepted plan in the current conversation.
-    CurrentSession,
-    /// Implement the accepted plan after the caller has reset conversation context.
-    FreshSession,
-}
-
-/// Plan-specific intent attached to one agent run.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PlanRunIntent {
-    /// Revise the current saved plan using the visible user feedback.
-    Refine {
-        current_plan_markdown: String,
-        plan_artifact_path: Option<PathBuf>,
-        plan_name: Option<String>,
-    },
-    /// Implement the accepted plan.
-    Implement {
-        plan_markdown: String,
-        context: AcceptedPlanContext,
-        plan_artifact_path: Option<PathBuf>,
-        plan_name: Option<String>,
-    },
-}
 
 const IMPLEMENT_ACCEPTED_PLAN_USER_TURN: &str = "Implement the suggested plan";
 const CURRENT_SESSION_ACCEPTED_PLAN_PREFIX: &str =
@@ -132,8 +99,10 @@ impl RunInput {
             visible_text: visible_text.into(),
             references: Vec::new(),
             skills: Vec::new(),
-            plan_intent: None,
-            routing: RunRouting::Fresh,
+            prompt_intent: PromptIntent::Fresh,
+            task_intent: TaskIntent::AutoRoute,
+            plan_markdown: None,
+            prompt_command_id: None,
         }
     }
 
@@ -165,43 +134,52 @@ impl RunInput {
         self
     }
 
-    /// Adds a typed plan intent to this run.
+    /// Sets the prompt intent for this run.
     #[must_use]
-    pub fn with_plan_intent(mut self, intent: PlanRunIntent) -> Self {
-        self.plan_intent = Some(intent);
+    pub fn with_prompt_intent(mut self, intent: PromptIntent) -> Self {
+        self.prompt_intent = intent;
         self
     }
 
-    /// Sets request-local mode routing behavior.
+    /// Sets the task intent for this run.
     #[must_use]
-    pub fn with_routing(mut self, routing: RunRouting) -> Self {
-        self.routing = routing;
+    pub fn with_task_intent(mut self, intent: TaskIntent) -> Self {
+        self.task_intent = intent;
+        self
+    }
+
+    /// Adds the plan markdown used for request-local plan guidance.
+    #[must_use]
+    pub fn with_plan_markdown(mut self, markdown: impl Into<String>) -> Self {
+        self.plan_markdown = Some(markdown.into());
+        self
+    }
+
+    /// Uses an already-persisted prompt command id for this run.
+    #[must_use]
+    pub fn with_prompt_command_id(mut self, command_id: impl Into<String>) -> Self {
+        self.prompt_command_id = Some(command_id.into());
         self
     }
 
     /// Creates a request that should answer in chat modes.
     #[must_use]
     pub fn ask_mode(visible_text: impl Into<String>) -> Self {
-        Self::new(visible_text).with_routing(RunRouting::Ask)
+        Self::new(visible_text).with_prompt_intent(PromptIntent::Ask)
     }
 
     /// Creates a request that continues the active task.
     #[must_use]
     pub fn continue_task(visible_text: impl Into<String>) -> Self {
-        Self::new(visible_text).with_routing(RunRouting::Continue)
+        Self::new(visible_text).with_prompt_intent(PromptIntent::Continue)
     }
 
     /// Creates a request for Mimir's default code-task mode selection.
     #[must_use]
     pub fn code_task(visible_text: impl Into<String>) -> Self {
-        Self::new(visible_text).with_routing(RunRouting::Requested(ModeSelection::code_task()))
-    }
-
-    /// Creates run input for implementing an accepted plan.
-    #[must_use]
-    pub fn accepted_plan(plan_markdown: impl Into<String>, context: AcceptedPlanContext) -> Self {
-        Self::new(IMPLEMENT_ACCEPTED_PLAN_USER_TURN)
-            .with_plan_intent(PlanRunIntent::accepted(plan_markdown, context))
+        Self::new(visible_text).with_task_intent(TaskIntent::Mode {
+            selection: ModeSelection::code_task(),
+        })
     }
 
     /// Creates run input for implementing an accepted plan artifact.
@@ -212,9 +190,33 @@ impl RunInput {
         plan_artifact_path: impl Into<PathBuf>,
         plan_name: Option<String>,
     ) -> Self {
-        Self::new(IMPLEMENT_ACCEPTED_PLAN_USER_TURN).with_plan_intent(
-            PlanRunIntent::accepted_artifact(plan_markdown, context, plan_artifact_path, plan_name),
+        let path = plan_artifact_path.into();
+        let display_name = plan_name.unwrap_or_else(|| plan_name_from_path(&path));
+        let artifact = PlanArtifactRef::new(
+            display_name.clone(),
+            path,
+            display_name.clone(),
+            display_name,
+        );
+        Self::plan_implementation_artifact(
+            IMPLEMENT_ACCEPTED_PLAN_USER_TURN,
+            plan_markdown,
+            context,
+            artifact,
         )
+    }
+
+    /// Creates run input for steering an accepted plan implementation.
+    #[must_use]
+    pub fn plan_implementation_artifact(
+        visible_text: impl Into<String>,
+        plan_markdown: impl Into<String>,
+        context: AcceptedPlanContext,
+        artifact: PlanArtifactRef,
+    ) -> Self {
+        Self::new(visible_text)
+            .with_task_intent(TaskIntent::PlanImplement { artifact, context })
+            .with_plan_markdown(plan_markdown)
     }
 
     /// Creates run input for refining the current saved plan from user-visible feedback.
@@ -223,7 +225,26 @@ impl RunInput {
         visible_text: impl Into<String>,
         current_plan_markdown: impl Into<String>,
     ) -> Self {
-        Self::new(visible_text).with_plan_intent(PlanRunIntent::refinement(current_plan_markdown))
+        Self::new(visible_text).with_plan_markdown(current_plan_markdown)
+    }
+
+    /// Creates run input for refining the current saved plan artifact.
+    #[must_use]
+    pub fn plan_refinement_artifact(
+        visible_text: impl Into<String>,
+        current_plan_markdown: impl Into<String>,
+        artifact: PlanArtifactRef,
+    ) -> Self {
+        Self::new(visible_text)
+            .with_task_intent(TaskIntent::PlanRefine { artifact })
+            .with_plan_markdown(current_plan_markdown)
+    }
+
+    /// Creates a realtime follow-up request from another input.
+    #[must_use]
+    pub fn realtime_follow_up(mut self) -> Self {
+        self.prompt_intent = PromptIntent::RealtimeFollowUp;
+        self
     }
 
     /// Returns the user-visible text persisted as the user turn.
@@ -244,16 +265,83 @@ impl RunInput {
         &self.skills
     }
 
-    /// Returns the plan intent attached to this run.
+    /// Returns the prompt intent attached to this run.
     #[must_use]
-    pub fn plan_intent(&self) -> Option<&PlanRunIntent> {
-        self.plan_intent.as_ref()
+    pub const fn prompt_intent(&self) -> PromptIntent {
+        self.prompt_intent
     }
 
-    /// Returns request-local routing behavior.
+    /// Returns the task intent attached to this run.
     #[must_use]
-    pub fn routing(&self) -> &RunRouting {
-        &self.routing
+    pub const fn task_intent(&self) -> &TaskIntent {
+        &self.task_intent
+    }
+
+    /// Returns plan guidance text when this run is plan-specific.
+    #[must_use]
+    pub(crate) fn plan_guidance(&self) -> Option<String> {
+        plan_guidance(&self.task_intent, self.plan_markdown.as_deref())
+    }
+
+    #[must_use]
+    pub(crate) fn model_text(&self) -> String {
+        match self.prompt_intent {
+            PromptIntent::RealtimeFollowUp => realtime_follow_up_text(&self.visible_text),
+            PromptIntent::Fresh | PromptIntent::Ask | PromptIntent::Continue => {
+                self.visible_text.clone()
+            }
+        }
+    }
+
+    /// Returns the persisted prompt command id supplied by the caller.
+    #[must_use]
+    pub fn prompt_command_id(&self) -> Option<&str> {
+        self.prompt_command_id.as_deref()
+    }
+
+    /// Builds the persisted prompt command lifecycle entry for this input.
+    #[must_use]
+    pub fn prompt_command(
+        &self,
+        command_id: impl Into<String>,
+        status: PromptCommandStatus,
+    ) -> SessionPromptCommand {
+        SessionPromptCommand {
+            command_id: command_id.into(),
+            status,
+            text: self.visible_text().to_string(),
+            references: self
+                .references()
+                .iter()
+                .map(PromptCommandReference::from)
+                .collect(),
+            skills: self.skills().iter().map(PromptCommandSkill::from).collect(),
+            prompt_intent: self.prompt_intent(),
+            task_intent: self.task_intent().clone(),
+        }
+    }
+
+    /// Hydrates run input from a persisted prompt command.
+    #[must_use]
+    pub fn from_prompt_command(command: SessionPromptCommand) -> Self {
+        let SessionPromptCommand {
+            command_id,
+            text,
+            references,
+            skills,
+            prompt_intent,
+            task_intent,
+            ..
+        } = command;
+        Self {
+            visible_text: text,
+            references: references.into_iter().map(RunReference::from).collect(),
+            skills: skills.into_iter().map(RunSkill::from).collect(),
+            prompt_intent,
+            task_intent,
+            plan_markdown: None,
+            prompt_command_id: Some(command_id),
+        }
     }
 
     #[must_use]
@@ -367,6 +455,80 @@ impl LineRange {
     }
 }
 
+impl From<&RunReference> for PromptCommandReference {
+    fn from(reference: &RunReference) -> Self {
+        Self {
+            visible_text: reference.visible_text().to_string(),
+            path: reference.path().to_path_buf(),
+            kind: PromptCommandReferenceKind::from(reference.kind()),
+            line_range: reference.line_range().map(PromptCommandLineRange::from),
+        }
+    }
+}
+
+impl From<PromptCommandReference> for RunReference {
+    fn from(reference: PromptCommandReference) -> Self {
+        let mut run_reference = Self::new(
+            reference.visible_text,
+            reference.path,
+            reference.kind.into(),
+        );
+        if let Some(line_range) = reference.line_range {
+            run_reference = run_reference.with_line_range(line_range.into());
+        }
+        run_reference
+    }
+}
+
+impl From<RunReferenceKind> for PromptCommandReferenceKind {
+    fn from(kind: RunReferenceKind) -> Self {
+        match kind {
+            RunReferenceKind::File => Self::File,
+            RunReferenceKind::Directory => Self::Directory,
+        }
+    }
+}
+
+impl From<PromptCommandReferenceKind> for RunReferenceKind {
+    fn from(kind: PromptCommandReferenceKind) -> Self {
+        match kind {
+            PromptCommandReferenceKind::File => Self::File,
+            PromptCommandReferenceKind::Directory => Self::Directory,
+        }
+    }
+}
+
+impl From<LineRange> for PromptCommandLineRange {
+    fn from(range: LineRange) -> Self {
+        Self {
+            start: range.start(),
+            end: range.end(),
+        }
+    }
+}
+
+impl From<PromptCommandLineRange> for LineRange {
+    fn from(range: PromptCommandLineRange) -> Self {
+        Self::new(range.start, range.end)
+    }
+}
+
+impl From<&RunSkill> for PromptCommandSkill {
+    fn from(skill: &RunSkill) -> Self {
+        Self {
+            visible_text: skill.visible_text().to_string(),
+            name: skill.name().to_string(),
+            path: skill.path().map(std::path::Path::to_path_buf),
+        }
+    }
+}
+
+impl From<PromptCommandSkill> for RunSkill {
+    fn from(skill: PromptCommandSkill) -> Self {
+        Self::new(skill.visible_text, skill.name, skill.path)
+    }
+}
+
 impl FromStr for LineRange {
     type Err = ParseLineRangeError;
 
@@ -394,120 +556,56 @@ impl fmt::Display for ParseLineRangeError {
 
 impl std::error::Error for ParseLineRangeError {}
 
-impl PlanRunIntent {
-    /// Creates intent for implementing an accepted plan.
-    #[must_use]
-    pub fn accepted(plan_markdown: impl Into<String>, context: AcceptedPlanContext) -> Self {
-        Self::Implement {
-            plan_markdown: plan_markdown.into(),
-            context,
-            plan_artifact_path: None,
-            plan_name: None,
+fn plan_guidance(intent: &TaskIntent, plan_markdown: Option<&str>) -> Option<String> {
+    match intent {
+        TaskIntent::PlanRefine { artifact } => {
+            let current_plan_markdown = plan_markdown.unwrap_or_default();
+            let mut guidance = String::from(PLAN_REFINEMENT_PREFIX);
+            let _ = write!(
+                guidance,
+                "\n\nCurrent plan file: {}",
+                artifact.path.display()
+            );
+            let _ = write!(guidance, "\n\nCurrent saved plan:\n{current_plan_markdown}");
+            Some(guidance)
         }
+        TaskIntent::PlanImplement { artifact, context } => {
+            let plan_markdown = plan_markdown.unwrap_or_default();
+            let (prefix, header) = match context {
+                AcceptedPlanContext::CurrentSession => (
+                    CURRENT_SESSION_ACCEPTED_PLAN_PREFIX,
+                    CURRENT_SESSION_PLAN_HEADER,
+                ),
+                AcceptedPlanContext::FreshSession => (
+                    FRESH_SESSION_ACCEPTED_PLAN_PREFIX,
+                    FRESH_SESSION_PLAN_HEADER,
+                ),
+            };
+            let mut guidance = format!("{prefix}\n\n{header}\n{plan_markdown}");
+            let _ = write!(
+                guidance,
+                "\n\n[ACCEPTED_PLAN_FILE]\n{}",
+                artifact.path.display()
+            );
+            guidance.push_str(ACCEPTED_PLAN_EXECUTION_RULES);
+            Some(guidance)
+        }
+        TaskIntent::AutoRoute | TaskIntent::Mode { .. } | TaskIntent::PlanDraft => None,
     }
+}
 
-    /// Creates intent for implementing an accepted plan artifact.
-    #[must_use]
-    pub fn accepted_artifact(
-        plan_markdown: impl Into<String>,
-        context: AcceptedPlanContext,
-        plan_artifact_path: impl Into<PathBuf>,
-        plan_name: Option<String>,
-    ) -> Self {
-        Self::Implement {
-            plan_markdown: plan_markdown.into(),
-            context,
-            plan_artifact_path: Some(plan_artifact_path.into()),
-            plan_name,
-        }
-    }
+fn plan_name_from_path(path: &std::path::Path) -> String {
+    path.file_stem()
+        .and_then(|stem| stem.to_str())
+        .filter(|stem| !stem.trim().is_empty())
+        .map_or_else(|| "plan".to_string(), ToString::to_string)
+}
 
-    /// Creates intent for refining the current saved plan.
-    #[must_use]
-    pub fn refinement(current_plan_markdown: impl Into<String>) -> Self {
-        Self::Refine {
-            current_plan_markdown: current_plan_markdown.into(),
-            plan_artifact_path: None,
-            plan_name: None,
-        }
-    }
-
-    /// Creates intent for refining the current saved plan artifact.
-    #[must_use]
-    pub fn refinement_artifact(
-        current_plan_markdown: impl Into<String>,
-        plan_artifact_path: impl Into<PathBuf>,
-        plan_name: Option<String>,
-    ) -> Self {
-        Self::Refine {
-            current_plan_markdown: current_plan_markdown.into(),
-            plan_artifact_path: Some(plan_artifact_path.into()),
-            plan_name,
-        }
-    }
-
-    /// Returns the saved plan artifact path for refinement, when present.
-    #[must_use]
-    pub fn plan_artifact_path(&self) -> Option<&std::path::Path> {
-        match self {
-            Self::Refine {
-                plan_artifact_path, ..
-            }
-            | Self::Implement {
-                plan_artifact_path, ..
-            } => plan_artifact_path.as_deref(),
-        }
-    }
-
-    /// Returns the saved plan display name for refinement, when present.
-    #[must_use]
-    pub fn plan_name(&self) -> Option<&str> {
-        match self {
-            Self::Refine { plan_name, .. } | Self::Implement { plan_name, .. } => {
-                plan_name.as_deref()
-            }
-        }
-    }
-
-    pub(crate) fn system_guidance(&self) -> String {
-        match self {
-            Self::Refine {
-                current_plan_markdown,
-                plan_artifact_path,
-                ..
-            } => {
-                let mut guidance = String::from(PLAN_REFINEMENT_PREFIX);
-                if let Some(path) = plan_artifact_path {
-                    let _ = write!(guidance, "\n\nCurrent plan file: {}", path.display());
-                }
-                let _ = write!(guidance, "\n\nCurrent saved plan:\n{current_plan_markdown}");
-                guidance
-            }
-            Self::Implement {
-                plan_markdown,
-                context,
-                plan_artifact_path,
-                ..
-            } => {
-                let (prefix, header) = match context {
-                    AcceptedPlanContext::CurrentSession => (
-                        CURRENT_SESSION_ACCEPTED_PLAN_PREFIX,
-                        CURRENT_SESSION_PLAN_HEADER,
-                    ),
-                    AcceptedPlanContext::FreshSession => (
-                        FRESH_SESSION_ACCEPTED_PLAN_PREFIX,
-                        FRESH_SESSION_PLAN_HEADER,
-                    ),
-                };
-                let mut guidance = format!("{prefix}\n\n{header}\n{plan_markdown}");
-                if let Some(path) = plan_artifact_path {
-                    let _ = write!(guidance, "\n\n[ACCEPTED_PLAN_FILE]\n{}", path.display());
-                    guidance.push_str(ACCEPTED_PLAN_EXECUTION_RULES);
-                }
-                guidance
-            }
-        }
-    }
+fn realtime_follow_up_text(text: &str) -> String {
+    format!(
+        "<real_time_follow_up>\n{}\n</real_time_follow_up>",
+        text.trim()
+    )
 }
 
 #[cfg(test)]
@@ -515,26 +613,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn accepted_plan_input_records_typed_plan_intent() {
-        let input = RunInput::accepted_plan(
-            "# Requirements\nShip the state machine",
-            AcceptedPlanContext::CurrentSession,
-        );
-
-        assert_eq!(input.visible_text(), "Implement the suggested plan");
-        assert_eq!(
-            input.plan_intent(),
-            Some(&PlanRunIntent::Implement {
-                plan_markdown: "# Requirements\nShip the state machine".to_string(),
-                context: AcceptedPlanContext::CurrentSession,
-                plan_artifact_path: None,
-                plan_name: None,
-            })
-        );
-    }
-
-    #[test]
-    fn accepted_plan_artifact_records_plan_path() {
+    fn accepted_plan_artifact_records_plan_task_intent() {
         let input = RunInput::accepted_plan_artifact(
             "# Requirements\nShip the state machine",
             AcceptedPlanContext::CurrentSession,
@@ -543,30 +622,42 @@ mod tests {
         );
 
         assert_eq!(
-            input
-                .plan_intent()
-                .and_then(PlanRunIntent::plan_artifact_path),
-            Some(std::path::Path::new("/repo/.mimir/plans/session-plan.md"))
-        );
-        assert_eq!(
-            input.plan_intent().and_then(PlanRunIntent::plan_name),
-            Some("session-plan")
+            input.task_intent(),
+            &TaskIntent::PlanImplement {
+                artifact: PlanArtifactRef::new(
+                    "session-plan",
+                    "/repo/.mimir/plans/session-plan.md",
+                    "session-plan",
+                    "session-plan"
+                ),
+                context: AcceptedPlanContext::CurrentSession,
+            }
         );
     }
 
     #[test]
-    fn accepted_plan_intent_renders_fresh_context_guidance() {
-        let intent = PlanRunIntent::accepted("Plan body", AcceptedPlanContext::FreshSession);
-        let guidance = intent.system_guidance();
+    fn accepted_plan_task_renders_fresh_context_guidance() {
+        let input = RunInput::accepted_plan_artifact(
+            "Plan body",
+            AcceptedPlanContext::FreshSession,
+            "/repo/.mimir/plans/session-plan.md",
+            None,
+        );
+        let guidance = input.plan_guidance().expect("plan guidance");
 
         assert!(guidance.contains("Implement the plan in a fresh context"));
         assert!(guidance.contains("[FRESH_SESSION_PLAN]\nPlan body"));
     }
 
     #[test]
-    fn accepted_plan_intent_renders_current_session_guidance() {
-        let intent = PlanRunIntent::accepted("Plan body", AcceptedPlanContext::CurrentSession);
-        let guidance = intent.system_guidance();
+    fn accepted_plan_task_renders_current_session_guidance() {
+        let input = RunInput::accepted_plan_artifact(
+            "Plan body",
+            AcceptedPlanContext::CurrentSession,
+            "/repo/.mimir/plans/session-plan.md",
+            None,
+        );
+        let guidance = input.plan_guidance().expect("plan guidance");
 
         assert!(guidance.contains("The user accepted the saved plan"));
         assert!(guidance.contains("[CURRENT_SESSION_PLAN]\nPlan body"));
@@ -574,13 +665,13 @@ mod tests {
 
     #[test]
     fn accepted_plan_artifact_guidance_requires_delivery_status_tracking() {
-        let intent = PlanRunIntent::accepted_artifact(
+        let input = RunInput::accepted_plan_artifact(
             "Plan body",
             AcceptedPlanContext::CurrentSession,
             "/repo/.mimir/plans/session-plan.md",
             None,
         );
-        let guidance = intent.system_guidance();
+        let guidance = input.plan_guidance().expect("plan guidance");
 
         assert!(guidance.contains("[ACCEPTED_PLAN_FILE]\n/repo/.mimir/plans/session-plan.md"));
         assert!(guidance.contains("Status markers are: `[ ]` pending, `[*]` in progress"));
@@ -588,85 +679,118 @@ mod tests {
     }
 
     #[test]
-    fn plan_refinement_input_records_typed_plan_intent() {
-        let input = RunInput::plan_refinement("tighten the tests", "# Testing\nRun cargo test");
+    fn plan_refinement_input_records_typed_task_intent() {
+        let artifact = PlanArtifactRef::new(
+            "plan-1",
+            "/repo/.mimir/plans/session-plan.md",
+            "session-plan",
+            "session plan",
+        );
+        let input = RunInput::plan_refinement_artifact(
+            "tighten the tests",
+            "# Testing\nRun cargo test",
+            artifact.clone(),
+        );
 
         assert_eq!(input.visible_text(), "tighten the tests");
-        assert_eq!(
-            input.plan_intent(),
-            Some(&PlanRunIntent::Refine {
-                current_plan_markdown: "# Testing\nRun cargo test".to_string(),
-                plan_artifact_path: None,
-                plan_name: None,
-            })
-        );
+        assert_eq!(input.task_intent(), &TaskIntent::PlanRefine { artifact });
     }
 
     #[test]
-    fn plan_refinement_intent_renders_saved_plan_guidance() {
-        let intent = PlanRunIntent::refinement("# Testing\nRun cargo test");
-        let guidance = intent.system_guidance();
+    fn plan_refinement_task_renders_saved_plan_guidance() {
+        let input = RunInput::plan_refinement_artifact(
+            "tighten the tests",
+            "# Testing\nRun cargo test",
+            PlanArtifactRef::new(
+                "plan-1",
+                "/repo/.mimir/plans/session-plan.md",
+                "session-plan",
+                "session plan",
+            ),
+        );
+        let guidance = input.plan_guidance().expect("plan guidance");
 
         assert!(guidance.contains("feedback on the current saved plan"));
+        assert!(guidance.contains("Current plan file: /repo/.mimir/plans/session-plan.md"));
         assert!(guidance.contains("Current saved plan:\n# Testing\nRun cargo test"));
     }
 
     #[test]
-    fn plan_refinement_artifact_records_path_and_name() {
-        let intent = PlanRunIntent::refinement_artifact(
-            "# Requirements\nShip it",
-            "/repo/.mimir/plans/session-plan.md",
-            Some("session-plan".to_string()),
-        );
-
-        assert_eq!(
-            intent.plan_artifact_path(),
-            Some(std::path::Path::new("/repo/.mimir/plans/session-plan.md"))
-        );
-        assert_eq!(intent.plan_name(), Some("session-plan"));
-        assert!(
-            intent
-                .system_guidance()
-                .contains("Current plan file: /repo/.mimir/plans/session-plan.md")
-        );
-    }
-
-    #[test]
-    fn plain_input_has_no_plan_intent() {
+    fn plain_input_uses_fresh_autoroute_intent() {
         let input = RunInput::new("explain the diff");
 
         assert_eq!(input.visible_text(), "explain the diff");
         assert!(input.references().is_empty());
         assert!(input.skills().is_empty());
-        assert_eq!(input.plan_intent(), None);
-        assert_eq!(input.routing(), &RunRouting::Fresh);
+        assert_eq!(input.prompt_intent(), PromptIntent::Fresh);
+        assert_eq!(input.task_intent(), &TaskIntent::AutoRoute);
     }
 
     #[test]
-    fn code_task_input_records_requested_routing() {
+    fn code_task_input_records_mode_task_intent() {
         let input = RunInput::code_task("initialize the repo");
 
         assert_eq!(input.visible_text(), "initialize the repo");
         assert_eq!(
-            input.routing(),
-            &RunRouting::Requested(ModeSelection::code_task())
+            input.task_intent(),
+            &TaskIntent::Mode {
+                selection: ModeSelection::code_task()
+            }
         );
     }
 
     #[test]
-    fn ask_mode_input_records_ask_routing() {
+    fn ask_mode_input_records_ask_prompt_intent() {
         let input = RunInput::ask_mode("what changed?");
 
         assert_eq!(input.visible_text(), "what changed?");
-        assert_eq!(input.routing(), &RunRouting::Ask);
+        assert_eq!(input.prompt_intent(), PromptIntent::Ask);
     }
 
     #[test]
-    fn continue_task_input_records_continue_routing() {
+    fn continue_task_input_records_continue_prompt_intent() {
         let input = RunInput::continue_task("");
 
         assert_eq!(input.visible_text(), "");
-        assert_eq!(input.routing(), &RunRouting::Continue);
+        assert_eq!(input.prompt_intent(), PromptIntent::Continue);
+    }
+
+    #[test]
+    fn realtime_follow_up_wraps_model_text_latest_first() {
+        let input = RunInput::new("steer this").realtime_follow_up();
+
+        assert_eq!(input.prompt_intent(), PromptIntent::RealtimeFollowUp);
+        assert_eq!(input.visible_text(), "steer this");
+        assert_eq!(
+            input.model_text(),
+            "<real_time_follow_up>\nsteer this\n</real_time_follow_up>"
+        );
+    }
+
+    #[test]
+    fn prompt_command_round_trips_structured_attachments() {
+        let reference = RunReference::new("@src/lib.rs:3-5", "src/lib.rs", RunReferenceKind::File)
+            .with_line_range(LineRange::new(3, 5));
+        let skill = RunSkill::new(
+            "@deploy",
+            "deploy",
+            Some(PathBuf::from("/skills/deploy/SKILL.md")),
+        );
+        let input = RunInput::new("ship it")
+            .with_reference(reference.clone())
+            .with_skill(skill.clone())
+            .realtime_follow_up()
+            .with_prompt_command_id("prompt-1");
+
+        let restored = RunInput::from_prompt_command(
+            input.prompt_command("prompt-1", PromptCommandStatus::Queued),
+        );
+
+        assert_eq!(restored.visible_text(), "ship it");
+        assert_eq!(restored.prompt_command_id(), Some("prompt-1"));
+        assert_eq!(restored.prompt_intent(), PromptIntent::RealtimeFollowUp);
+        assert_eq!(restored.references(), &[reference]);
+        assert_eq!(restored.skills(), &[skill]);
     }
 
     #[test]

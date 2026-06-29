@@ -49,6 +49,7 @@ pub(super) fn assistant_tool_calls(message: &Message) -> Vec<(String, String)> {
         .filter_map(|block| match block {
             ContentBlock::ToolCall { id, name, .. } => Some((id.clone(), name.clone())),
             ContentBlock::Text { .. }
+            | ContentBlock::DisplayText { .. }
             | ContentBlock::ModelContext { .. }
             | ContentBlock::Image { .. }
             | ContentBlock::Thinking { .. }

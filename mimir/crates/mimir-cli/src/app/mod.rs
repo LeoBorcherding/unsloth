@@ -25,7 +25,7 @@ use crate::ui::terminal::TerminalHost;
 use cersei_agent::events::SessionEvent;
 use cersei_memory::SessionLeafTarget;
 use ratatui::termina::event::KeyEventKind;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -57,6 +57,7 @@ pub struct App {
     trace_recorder: Option<AgentTraceRecorder>,
     session_active_leaf: SessionLeafTarget,
     pending_tree_restore_prompt: Option<String>,
+    pending_follow_ups: VecDeque<QueuedFollowUp>,
     pub events: EventHandler,
     cursor_blink_ticks: u8,
     streaming_status_ticks: u8,
@@ -71,6 +72,11 @@ enum AgentRebuildState {
     Scheduled(u64),
     Running(u64),
     Ready(Box<Result<RebuiltAgent, String>>),
+}
+
+#[derive(Debug)]
+struct QueuedFollowUp {
+    input: cersei_agent::RunInput,
 }
 
 impl App {
@@ -150,6 +156,7 @@ impl App {
             trace_recorder: None,
             session_active_leaf: SessionLeafTarget::Default,
             pending_tree_restore_prompt: None,
+            pending_follow_ups: VecDeque::new(),
             events,
             cursor_blink_ticks: 0,
             streaming_status_ticks: 0,
@@ -311,7 +318,8 @@ impl App {
                     StreamingAction::Agent { kind, event } => {
                         let reload_compacted = successful_context_compaction(event.as_deref());
                         let reload_tree = successful_tree_navigation(kind, event.as_deref());
-                        self.handle_agent_event_for_stream(kind, event.map(|event| *event));
+                        self.handle_agent_event_for_stream(kind, event.map(|event| *event))
+                            .await;
                         if reload_compacted {
                             self.reload_history_after_context_compaction().await?;
                         }
@@ -320,6 +328,9 @@ impl App {
                         }
                         if !self.state.view.is_streaming {
                             self.flush_pending_agent_rebuild_if_idle()?;
+                        }
+                        if !self.state.view.is_streaming && self.pending_agent_rebuild.is_none() {
+                            self.start_next_follow_up_if_idle();
                         }
                         render_due = !self.state.view.is_streaming && self.state.view.dirty;
                     }
@@ -356,7 +367,7 @@ impl App {
                 {
                     self.handle_key_events(key_event).await?;
                 }
-                ratatui::termina::Event::Paste(text) if !self.state.view.is_streaming => {
+                ratatui::termina::Event::Paste(text) => {
                     self.handle_paste(&text);
                 }
                 ratatui::termina::Event::Mouse(mouse_event) => {
@@ -412,6 +423,9 @@ impl App {
             }
             AppEvent::AgentRebuilt { request_id, result } => {
                 self.handle_agent_rebuilt(request_id, *result);
+                if !self.session.is_streaming() && self.pending_agent_rebuild.is_none() {
+                    self.start_next_follow_up_if_idle();
+                }
             }
             AppEvent::NewSession => {
                 self.disarm_quit();
@@ -424,6 +438,7 @@ impl App {
             AppEvent::Cancel => {
                 self.disarm_quit();
                 if self.session.is_streaming() && self.state.view.is_cancelling_stream() {
+                    self.cancel_pending_follow_ups().await;
                     self.session.hard_cancel();
                     self.state.abort_stream();
                 } else {

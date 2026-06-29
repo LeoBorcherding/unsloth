@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use cersei_types::{CerseiError, ContentBlock, Message, Result};
+use cersei_types::{CerseiError, ContentBlock, Message, PromptIntent, Result};
 
 use crate::{LineRange, RunInput, RunReference, RunReferenceKind, RunSkill};
 
@@ -25,22 +25,38 @@ const MAX_DIRECTORY_DEPTH: usize = 3;
 
 pub(super) fn user_message_for_input(agent: &crate::Agent, input: &RunInput) -> Result<Message> {
     if input.references().is_empty() && input.skills().is_empty() {
-        return Ok(Message::user(input.visible_text()));
+        return Ok(user_message_with_model_context(input, String::new()));
     }
 
     let model_context = resolve_model_context(agent, input)?;
-    if model_context.is_empty() {
-        return Ok(Message::user(input.visible_text()));
+    Ok(user_message_with_model_context(input, model_context))
+}
+
+fn user_message_with_model_context(input: &RunInput, model_context: String) -> Message {
+    if input.prompt_intent() == PromptIntent::RealtimeFollowUp {
+        let mut text = input.model_text();
+        if !model_context.is_empty() {
+            text.push('\n');
+            text.push_str(&model_context);
+        }
+        return Message::user_blocks(vec![
+            ContentBlock::DisplayText {
+                text: input.visible_text().to_string(),
+            },
+            ContentBlock::ModelContext { text },
+        ]);
     }
 
-    Ok(Message::user_blocks(vec![
-        ContentBlock::Text {
-            text: input.visible_text().to_string(),
-        },
+    let text = input.model_text();
+    if model_context.is_empty() {
+        return Message::user(text);
+    }
+    Message::user_blocks(vec![
+        ContentBlock::Text { text },
         ContentBlock::ModelContext {
             text: model_context,
         },
-    ]))
+    ])
 }
 
 fn resolve_model_context(agent: &crate::Agent, input: &RunInput) -> Result<String> {
@@ -503,6 +519,19 @@ mod tests {
 
         assert_eq!(message.display_text(), "@sample.txt whats in this file?");
         assert!(message.model_text().contains("hello"));
+    }
+
+    #[test]
+    fn realtime_follow_up_tags_are_hidden_from_display_text() {
+        let input = RunInput::new("about sun actually").realtime_follow_up();
+
+        let message = user_message_with_model_context(&input, String::new());
+
+        assert_eq!(message.display_text(), "about sun actually");
+        assert_eq!(
+            message.model_text(),
+            "<real_time_follow_up>\nabout sun actually\n</real_time_follow_up>"
+        );
     }
 
     #[test]

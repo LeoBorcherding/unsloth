@@ -5,7 +5,7 @@ use crate::commands::slash_command_tail;
 use crate::plan::{PlanDocument, PlanStatus};
 use crate::state::{InputMode, PlanAction, PlanControlFocus, PlanProtocolState, SubmittedPrompt};
 
-use super::App;
+use super::{App, QueuedFollowUp};
 
 const INIT_PROMPT: &str = r#"## [INIT] Project Guidelines
 
@@ -79,6 +79,69 @@ impl App {
         self.state.begin_stream();
     }
 
+    pub(super) async fn enqueue_realtime_follow_up(&mut self, prompt: SubmittedPrompt) {
+        let command_id = format!("prompt-{}", self.next_background_request_id());
+        let input = self
+            .agent_input_for_current_mode(prompt)
+            .realtime_follow_up()
+            .with_prompt_command_id(command_id.clone());
+        if let Err(error) = self
+            .session
+            .append_prompt_command(
+                input.prompt_command(command_id, cersei_memory::PromptCommandStatus::Queued),
+            )
+            .await
+        {
+            self.state
+                .push_system(format!("Error saving follow-up prompt: {error}"));
+            self.state.set_status("Follow-up not saved");
+            return;
+        }
+        self.pending_follow_ups.push_back(QueuedFollowUp { input });
+        self.session.cancel();
+        self.state.cancel_stream();
+        self.state.set_status("Follow-up queued");
+    }
+
+    pub(super) async fn cancel_pending_follow_ups(&mut self) {
+        let queued: Vec<_> = self.pending_follow_ups.drain(..).collect();
+        for follow_up in queued {
+            let Some(command_id) = follow_up.input.prompt_command_id().map(ToOwned::to_owned)
+            else {
+                continue;
+            };
+            let command = follow_up
+                .input
+                .prompt_command(command_id, cersei_memory::PromptCommandStatus::Cancelled);
+            let result = if self.session.has_agent() {
+                self.session.append_prompt_command(command).await
+            } else {
+                cersei_memory::JsonlMemory::with_cwd(
+                    self.session_config.dir.clone(),
+                    &self.session_config.cwd,
+                )
+                .append_prompt_command(&self.session_config.id, command)
+                .await
+                .map_err(color_eyre::Report::from)
+            };
+            if let Err(error) = result {
+                self.state
+                    .push_system(format!("Error cancelling follow-up prompt: {error}"));
+                self.state.set_status("Follow-up cancel not saved");
+            }
+        }
+    }
+
+    pub(super) fn start_next_follow_up_if_idle(&mut self) {
+        if self.session.is_streaming() || !self.session.has_agent() {
+            return;
+        }
+        let Some(follow_up) = self.pending_follow_ups.pop_front() else {
+            return;
+        };
+        self.start_agent_input(follow_up.input);
+    }
+
     pub(super) fn start_context_compaction(&mut self) {
         if !self.session.has_agent() {
             self.state
@@ -121,14 +184,6 @@ impl App {
                 .expect("writing to String should not fail");
                 writeln!(&mut context, "- Current focus: {focus}.")
                     .expect("writing to String should not fail");
-            }
-            PlanProtocolState::Accepted { action } => {
-                let action = plan_action_label(*action);
-                writeln!(
-                    &mut context,
-                    "- State: user accepted the `{action}` plan action before compaction."
-                )
-                .expect("writing to String should not fail");
             }
             PlanProtocolState::Implementing => {
                 context
@@ -177,7 +232,7 @@ impl App {
         }
         if let Some(plan) = plan {
             context.push_str(
-                "- Future behavior: choosing Implement must attach the full plan via accepted-plan run intent; refinement feedback must attach the full plan via refinement run intent.\n",
+                "- Plan routing: implementation follow-ups attach the full accepted plan; refinement feedback attaches the current plan.\n",
             );
             writeln!(&mut context, "- Plan name: {}", plan.display_name())
                 .expect("writing to String should not fail");
@@ -198,17 +253,6 @@ impl App {
             return Some(plan.clone());
         }
 
-        if matches!(
-            self.state.plan.protocol_state(),
-            PlanProtocolState::Implementing
-        ) {
-            return self
-                .plan_store
-                .latest_accepted_for_session(&self.session_config.id)
-                .ok()
-                .flatten();
-        }
-
         None
     }
 
@@ -217,15 +261,33 @@ impl App {
         let Some(plan) = self.state.plan.document() else {
             return input;
         };
-        if !self.state.is_plan_mode() {
-            return input;
-        }
+        let visible_text = input.visible_text().to_string();
+        let references = input.references().to_vec();
+        let skills = input.skills().to_vec();
 
-        input.with_plan_intent(cersei_agent::PlanRunIntent::refinement_artifact(
-            plan.markdown.as_str(),
+        let artifact = cersei_agent::PlanArtifactRef::new(
+            plan.slug.clone(),
             plan.path.clone(),
-            Some(plan.display_name()),
-        ))
+            plan.slug.clone(),
+            plan.display_name(),
+        );
+        let input = match self.state.plan.protocol_state() {
+            PlanProtocolState::Implementing => {
+                cersei_agent::RunInput::plan_implementation_artifact(
+                    visible_text,
+                    plan.markdown.as_str(),
+                    cersei_agent::AcceptedPlanContext::CurrentSession,
+                    artifact,
+                )
+            }
+            _ if self.state.is_plan_mode() => cersei_agent::RunInput::plan_refinement_artifact(
+                visible_text,
+                plan.markdown.as_str(),
+                artifact,
+            ),
+            _ => return input,
+        };
+        input.with_references(references).with_skills(skills)
     }
 
     fn handle_inline_command(&mut self, prompt: &str) -> bool {

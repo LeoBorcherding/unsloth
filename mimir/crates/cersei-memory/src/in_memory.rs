@@ -2,7 +2,8 @@
 
 use crate::{
     Memory, SessionBranchSummary, SessionCompaction, SessionEntry, SessionFileContextRecord,
-    SessionLeafTarget, SessionTranscript,
+    SessionLeafTarget, SessionPlanLifecycle, SessionPromptCommand, SessionRunLifecycle,
+    SessionTranscript,
 };
 use async_trait::async_trait;
 use cersei_types::{CerseiError, MemoryEntry, Message, ModeSelection, Result, Role, SessionInfo};
@@ -250,6 +251,117 @@ impl Memory for InMemory {
             parent_id,
             timestamp(),
             selection,
+        ));
+        self.active
+            .lock()
+            .insert(session_id.to_string(), SessionLeafTarget::Entry(id.clone()));
+        Ok(id)
+    }
+
+    async fn append_prompt_command(
+        &self,
+        session_id: &str,
+        command: SessionPromptCommand,
+    ) -> Result<String> {
+        if command.command_id.trim().is_empty() || command.text.trim().is_empty() {
+            return Err(CerseiError::Config(
+                "Prompt command id and text cannot be empty".to_string(),
+            ));
+        }
+
+        let mut store = self.store.lock();
+        let transcript = store.entry(session_id.to_string()).or_default();
+        let active_leaf = self
+            .active
+            .lock()
+            .get(session_id)
+            .cloned()
+            .unwrap_or_default();
+        let parent_id = active_leaf.entry_id_or_else(|| transcript.default_leaf_id());
+        if let Some(parent_id) = parent_id.as_deref() {
+            transcript.active_path_entries(&SessionLeafTarget::entry(parent_id))?;
+        }
+
+        let id = in_memory_entry_id(transcript.entries.len());
+        transcript.entries.push(SessionEntry::new_prompt_command(
+            id.clone(),
+            parent_id,
+            timestamp(),
+            command,
+        ));
+        self.active
+            .lock()
+            .insert(session_id.to_string(), SessionLeafTarget::Entry(id.clone()));
+        Ok(id)
+    }
+
+    async fn append_run_lifecycle(
+        &self,
+        session_id: &str,
+        lifecycle: SessionRunLifecycle,
+    ) -> Result<String> {
+        if lifecycle.run_id.trim().is_empty() {
+            return Err(CerseiError::Config(
+                "Run lifecycle id cannot be empty".to_string(),
+            ));
+        }
+
+        let mut store = self.store.lock();
+        let transcript = store.entry(session_id.to_string()).or_default();
+        let active_leaf = self
+            .active
+            .lock()
+            .get(session_id)
+            .cloned()
+            .unwrap_or_default();
+        let parent_id = active_leaf.entry_id_or_else(|| transcript.default_leaf_id());
+        if let Some(parent_id) = parent_id.as_deref() {
+            transcript.active_path_entries(&SessionLeafTarget::entry(parent_id))?;
+        }
+
+        let id = in_memory_entry_id(transcript.entries.len());
+        transcript.entries.push(SessionEntry::new_run_lifecycle(
+            id.clone(),
+            parent_id,
+            timestamp(),
+            lifecycle,
+        ));
+        self.active
+            .lock()
+            .insert(session_id.to_string(), SessionLeafTarget::Entry(id.clone()));
+        Ok(id)
+    }
+
+    async fn append_plan_lifecycle(
+        &self,
+        session_id: &str,
+        lifecycle: SessionPlanLifecycle,
+    ) -> Result<String> {
+        if lifecycle.artifact.plan_id.trim().is_empty() {
+            return Err(CerseiError::Config(
+                "Plan lifecycle artifact id cannot be empty".to_string(),
+            ));
+        }
+
+        let mut store = self.store.lock();
+        let transcript = store.entry(session_id.to_string()).or_default();
+        let active_leaf = self
+            .active
+            .lock()
+            .get(session_id)
+            .cloned()
+            .unwrap_or_default();
+        let parent_id = active_leaf.entry_id_or_else(|| transcript.default_leaf_id());
+        if let Some(parent_id) = parent_id.as_deref() {
+            transcript.active_path_entries(&SessionLeafTarget::entry(parent_id))?;
+        }
+
+        let id = in_memory_entry_id(transcript.entries.len());
+        transcript.entries.push(SessionEntry::new_plan_lifecycle(
+            id.clone(),
+            parent_id,
+            timestamp(),
+            lifecycle,
         ));
         self.active
             .lock()

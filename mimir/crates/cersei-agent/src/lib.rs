@@ -21,15 +21,17 @@ pub mod session_memory;
 pub mod turn_mode;
 
 // Re-export runner utilities
+pub use cersei_types::{AcceptedPlanContext, PlanArtifactRef, PromptIntent, TaskIntent};
 pub use effort::EffortLevel;
 pub use output::{AgentOutput, ToolCallRecord};
 pub use run_input::{
-    AcceptedPlanContext, LineRange, ParseLineRangeError, PlanRunIntent, RunInput, RunReference,
-    RunReferenceKind, RunRouting, RunSkill,
+    LineRange, ParseLineRangeError, RunInput, RunReference, RunReferenceKind, RunSkill,
 };
 
 use cersei_hooks::Hook;
-use cersei_memory::{Memory, SessionLeafTarget};
+use cersei_memory::{
+    Memory, SessionLeafTarget, SessionPlanLifecycle, SessionPromptCommand, SessionRunLifecycle,
+};
 use cersei_provider::Provider;
 use cersei_tools::Tool;
 use cersei_tools::permissions::{PermissionGrantStore, PermissionPolicy};
@@ -372,6 +374,58 @@ impl Agent {
             ));
         };
         memory.active_leaf_target(session_id).await
+    }
+
+    /// Append a prompt command lifecycle entry to the current session.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when this agent has no ordered session memory or
+    /// persistence fails.
+    pub async fn append_prompt_command(
+        &self,
+        command: SessionPromptCommand,
+    ) -> cersei_types::Result<String> {
+        let (Some(memory), Some(session_id)) =
+            (&self.integrations.memory, &self.conversation.session_id)
+        else {
+            return Err(CerseiError::Config(
+                "Prompt lifecycle requires ordered session memory".to_string(),
+            ));
+        };
+        memory.append_prompt_command(session_id, command).await
+    }
+
+    /// Append a plan lifecycle entry to the current session.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when this agent has no ordered session memory or
+    /// persistence fails.
+    pub async fn append_plan_lifecycle(
+        &self,
+        lifecycle: SessionPlanLifecycle,
+    ) -> cersei_types::Result<String> {
+        let (Some(memory), Some(session_id)) =
+            (&self.integrations.memory, &self.conversation.session_id)
+        else {
+            return Err(CerseiError::Config(
+                "Plan lifecycle requires ordered session memory".to_string(),
+            ));
+        };
+        memory.append_plan_lifecycle(session_id, lifecycle).await
+    }
+
+    pub(crate) async fn append_run_lifecycle(
+        &self,
+        lifecycle: SessionRunLifecycle,
+    ) -> cersei_types::Result<String> {
+        let (Some(memory), Some(session_id)) =
+            (&self.integrations.memory, &self.conversation.session_id)
+        else {
+            return Ok(String::new());
+        };
+        memory.append_run_lifecycle(session_id, lifecycle).await
     }
 
     /// Append a caller-supplied message to the active conversation.

@@ -364,6 +364,7 @@ fn anthropic_content_block(block: &ContentBlock) -> Option<serde_json::Value> {
             "type": "image",
             "source": source,
         })),
+        ContentBlock::DisplayText { .. } => None,
         ContentBlock::Document {
             source,
             title,

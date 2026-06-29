@@ -46,7 +46,7 @@ impl App {
                 self.handle_tree_action(action).await?;
             }
             UiAction::PlanReview(action) => {
-                self.handle_plan_review_action(action);
+                self.handle_plan_review_action(action).await;
             }
             UiAction::PlanView(action) => {
                 self.handle_plan_view_action(action);

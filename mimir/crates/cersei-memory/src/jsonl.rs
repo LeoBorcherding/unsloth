@@ -2,8 +2,8 @@
 
 use crate::session_tree::{
     ProjectedMessage, SessionBranchSummary, SessionCompaction, SessionEntry,
-    SessionFileContextRecord, SessionHeader, SessionLeafTarget, SessionTranscript,
-    TREE_SESSION_VERSION, parse_tree,
+    SessionFileContextRecord, SessionHeader, SessionLeafTarget, SessionPlanLifecycle,
+    SessionPromptCommand, SessionRunLifecycle, SessionTranscript, TREE_SESSION_VERSION, parse_tree,
 };
 use crate::{Memory, is_valid_session_id};
 use async_trait::async_trait;
@@ -307,6 +307,42 @@ impl JsonlMemory {
         Ok(id)
     }
 
+    async fn append_stored_prompt_command(
+        &self,
+        session_id: &str,
+        command: SessionPromptCommand,
+        parent_id: Option<String>,
+    ) -> Result<String> {
+        let id = uuid::Uuid::new_v4().to_string();
+        let entry = SessionEntry::new_prompt_command(id.clone(), parent_id, timestamp(), command);
+        self.append_entry(session_id, &entry).await?;
+        Ok(id)
+    }
+
+    async fn append_stored_run_lifecycle(
+        &self,
+        session_id: &str,
+        lifecycle: SessionRunLifecycle,
+        parent_id: Option<String>,
+    ) -> Result<String> {
+        let id = uuid::Uuid::new_v4().to_string();
+        let entry = SessionEntry::new_run_lifecycle(id.clone(), parent_id, timestamp(), lifecycle);
+        self.append_entry(session_id, &entry).await?;
+        Ok(id)
+    }
+
+    async fn append_stored_plan_lifecycle(
+        &self,
+        session_id: &str,
+        lifecycle: SessionPlanLifecycle,
+        parent_id: Option<String>,
+    ) -> Result<String> {
+        let id = uuid::Uuid::new_v4().to_string();
+        let entry = SessionEntry::new_plan_lifecycle(id.clone(), parent_id, timestamp(), lifecycle);
+        self.append_entry(session_id, &entry).await?;
+        Ok(id)
+    }
+
     async fn append_stored_active_leaf(
         &self,
         session_id: &str,
@@ -528,6 +564,114 @@ impl JsonlMemory {
 
         Ok(id)
     }
+
+    /// Append one prompt command lifecycle entry to a session transcript.
+    ///
+    /// # Errors
+    /// Returns an error if the transcript cannot be read, validated, or written.
+    pub async fn append_prompt_command(
+        &self,
+        session_id: &str,
+        command: SessionPromptCommand,
+    ) -> Result<String> {
+        validate_prompt_command(&command)?;
+        let state = self.load_append_state(session_id).await?;
+        let active_leaf = self
+            .persisted
+            .lock()
+            .get(session_id)
+            .map(|session| session.active_leaf.clone())
+            .unwrap_or_default();
+        let parent_id = active_leaf.entry_id_or_else(|| state.leaf_id.clone());
+        if let Some(parent_id) = parent_id.as_deref() {
+            self.load_tree(session_id)
+                .await?
+                .active_path_entries(&SessionLeafTarget::entry(parent_id))?;
+        }
+        self.ensure_header(session_id, state.header_present).await?;
+        let id = self
+            .append_stored_prompt_command(session_id, command, parent_id)
+            .await?;
+        self.persisted.lock().insert(
+            session_id.to_string(),
+            PersistedSession {
+                active_leaf: SessionLeafTarget::Entry(id.clone()),
+            },
+        );
+        Ok(id)
+    }
+
+    /// Append one run lifecycle entry to a session transcript.
+    ///
+    /// # Errors
+    /// Returns an error if the transcript cannot be read, validated, or written.
+    pub async fn append_run_lifecycle(
+        &self,
+        session_id: &str,
+        lifecycle: SessionRunLifecycle,
+    ) -> Result<String> {
+        validate_run_lifecycle(&lifecycle)?;
+        let state = self.load_append_state(session_id).await?;
+        let active_leaf = self
+            .persisted
+            .lock()
+            .get(session_id)
+            .map(|session| session.active_leaf.clone())
+            .unwrap_or_default();
+        let parent_id = active_leaf.entry_id_or_else(|| state.leaf_id.clone());
+        if let Some(parent_id) = parent_id.as_deref() {
+            self.load_tree(session_id)
+                .await?
+                .active_path_entries(&SessionLeafTarget::entry(parent_id))?;
+        }
+        self.ensure_header(session_id, state.header_present).await?;
+        let id = self
+            .append_stored_run_lifecycle(session_id, lifecycle, parent_id)
+            .await?;
+        self.persisted.lock().insert(
+            session_id.to_string(),
+            PersistedSession {
+                active_leaf: SessionLeafTarget::Entry(id.clone()),
+            },
+        );
+        Ok(id)
+    }
+
+    /// Append one plan lifecycle entry to a session transcript.
+    ///
+    /// # Errors
+    /// Returns an error if the transcript cannot be read, validated, or written.
+    pub async fn append_plan_lifecycle(
+        &self,
+        session_id: &str,
+        lifecycle: SessionPlanLifecycle,
+    ) -> Result<String> {
+        validate_plan_lifecycle(&lifecycle)?;
+        let state = self.load_append_state(session_id).await?;
+        let active_leaf = self
+            .persisted
+            .lock()
+            .get(session_id)
+            .map(|session| session.active_leaf.clone())
+            .unwrap_or_default();
+        let parent_id = active_leaf.entry_id_or_else(|| state.leaf_id.clone());
+        if let Some(parent_id) = parent_id.as_deref() {
+            self.load_tree(session_id)
+                .await?
+                .active_path_entries(&SessionLeafTarget::entry(parent_id))?;
+        }
+        self.ensure_header(session_id, state.header_present).await?;
+        let id = self
+            .append_stored_plan_lifecycle(session_id, lifecycle, parent_id)
+            .await?;
+        self.persisted.lock().insert(
+            session_id.to_string(),
+            PersistedSession {
+                active_leaf: SessionLeafTarget::Entry(id.clone()),
+            },
+        );
+        Ok(id)
+    }
 }
 
 #[async_trait]
@@ -633,6 +777,30 @@ impl Memory for JsonlMemory {
         selection: ModeSelection,
     ) -> Result<String> {
         JsonlMemory::append_mode_selection(self, session_id, selection).await
+    }
+
+    async fn append_prompt_command(
+        &self,
+        session_id: &str,
+        command: SessionPromptCommand,
+    ) -> Result<String> {
+        JsonlMemory::append_prompt_command(self, session_id, command).await
+    }
+
+    async fn append_run_lifecycle(
+        &self,
+        session_id: &str,
+        lifecycle: SessionRunLifecycle,
+    ) -> Result<String> {
+        JsonlMemory::append_run_lifecycle(self, session_id, lifecycle).await
+    }
+
+    async fn append_plan_lifecycle(
+        &self,
+        session_id: &str,
+        lifecycle: SessionPlanLifecycle,
+    ) -> Result<String> {
+        JsonlMemory::append_plan_lifecycle(self, session_id, lifecycle).await
     }
 
     async fn active_leaf_target(&self, session_id: &str) -> Result<SessionLeafTarget> {
@@ -814,6 +982,53 @@ fn validate_file_context_record(context: &SessionFileContextRecord) -> Result<()
     if context.observed_at.trim().is_empty() {
         return Err(CerseiError::Config(
             "File context observed timestamp cannot be empty".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_prompt_command(command: &SessionPromptCommand) -> Result<()> {
+    if command.command_id.trim().is_empty() {
+        return Err(CerseiError::Config(
+            "Prompt command id cannot be empty".to_string(),
+        ));
+    }
+    if command.text.trim().is_empty() {
+        return Err(CerseiError::Config(
+            "Prompt command text cannot be empty".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_run_lifecycle(lifecycle: &SessionRunLifecycle) -> Result<()> {
+    if lifecycle.run_id.trim().is_empty() {
+        return Err(CerseiError::Config(
+            "Run lifecycle id cannot be empty".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_plan_lifecycle(lifecycle: &SessionPlanLifecycle) -> Result<()> {
+    if lifecycle.artifact.plan_id.trim().is_empty() {
+        return Err(CerseiError::Config(
+            "Plan lifecycle artifact id cannot be empty".to_string(),
+        ));
+    }
+    if lifecycle.artifact.path.as_os_str().is_empty() {
+        return Err(CerseiError::Config(
+            "Plan lifecycle artifact path cannot be empty".to_string(),
+        ));
+    }
+    if lifecycle.artifact.slug.trim().is_empty() {
+        return Err(CerseiError::Config(
+            "Plan lifecycle artifact slug cannot be empty".to_string(),
+        ));
+    }
+    if lifecycle.artifact.display_name.trim().is_empty() {
+        return Err(CerseiError::Config(
+            "Plan lifecycle artifact display name cannot be empty".to_string(),
         ));
     }
     Ok(())

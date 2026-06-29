@@ -11,10 +11,12 @@ use crate::state::{CumulativeUsage, InputMode, ToolFinishedUpdate, ToolStartedUp
 impl App {
     #[cfg(test)]
     pub(super) fn handle_agent_event(&mut self, event: Option<SessionEvent>) {
-        self.handle_agent_event_for_stream(Some(ActiveStreamKind::AgentTurn), event);
+        block_on_ready(
+            self.handle_agent_event_for_stream(Some(ActiveStreamKind::AgentTurn), event),
+        );
     }
 
-    pub(super) fn handle_agent_event_for_stream(
+    pub(super) async fn handle_agent_event_for_stream(
         &mut self,
         stream_kind: Option<ActiveStreamKind>,
         event: Option<SessionEvent>,
@@ -27,11 +29,11 @@ impl App {
         match event {
             SessionEvent::Stream(event) => self.handle_stream_event(event),
             SessionEvent::Tool(event) => self.handle_tool_event(event),
-            SessionEvent::Plan(event) => self.handle_plan_event(event),
+            SessionEvent::Plan(event) => self.handle_plan_event(event).await,
             SessionEvent::Turn(event) => self.handle_turn_event(event),
             SessionEvent::Context(event) => self.handle_context_event(event),
             SessionEvent::Usage(event) => self.handle_usage_event(&event),
-            SessionEvent::Run(event) => self.handle_run_event(stream_kind, event),
+            SessionEvent::Run(event) => self.handle_run_event(stream_kind, event).await,
             SessionEvent::Lifecycle(
                 LifecycleEvent::Loaded { .. } | LifecycleEvent::Saved { .. },
             ) => {}
@@ -106,7 +108,7 @@ impl App {
         }
     }
 
-    fn handle_plan_event(&mut self, event: PlanEvent) {
+    async fn handle_plan_event(&mut self, event: PlanEvent) {
         match event {
             PlanEvent::Submitted {
                 id,
@@ -117,7 +119,7 @@ impl App {
                 id,
                 session_id,
                 plan,
-            } => self.handle_plan_proposal(&id, &session_id, &plan),
+            } => self.handle_plan_proposal(&id, &session_id, &plan).await,
             PlanEvent::ModeNudged(_) => {}
         }
     }
@@ -200,14 +202,19 @@ impl App {
         }
     }
 
-    fn handle_run_event(&mut self, stream_kind: Option<ActiveStreamKind>, event: RunEvent) {
+    async fn handle_run_event(&mut self, stream_kind: Option<ActiveStreamKind>, event: RunEvent) {
         match event {
             RunEvent::Status(status) => self.state.set_status(status),
-            RunEvent::Error(message) => self.state.fail_stream(message),
+            RunEvent::Error(message) => {
+                self.state.fail_stream(message);
+            }
             RunEvent::Complete(output) => {
                 match stream_kind.unwrap_or(ActiveStreamKind::AgentTurn) {
                     ActiveStreamKind::AgentTurn => {
                         let cancelled = output.stop_reason == cersei_types::StopReason::Cancelled;
+                        if output.stop_reason == cersei_types::StopReason::EndTurn {
+                            self.complete_implementing_plan().await;
+                        }
                         self.finish_agent_turn();
                         if cancelled {
                             self.state.set_status("Operation aborted");
@@ -251,6 +258,29 @@ fn tokens_per_second(output_tokens: u64, elapsed: Option<std::time::Duration>) -
     let nanos = elapsed.as_nanos();
     let rounded = ((u128::from(output_tokens) * 1_000_000_000) + (nanos / 2)) / nanos;
     Some(u64::try_from(rounded).unwrap_or(u64::MAX))
+}
+
+#[cfg(test)]
+fn block_on_ready<F>(future: F) -> F::Output
+where
+    F: std::future::Future,
+{
+    use std::sync::Arc;
+    use std::task::{Context, Poll, Wake, Waker};
+
+    struct NoopWake;
+
+    impl Wake for NoopWake {
+        fn wake(self: Arc<Self>) {}
+    }
+
+    let waker = Waker::from(Arc::new(NoopWake));
+    let mut context = Context::from_waker(&waker);
+    let mut future = std::pin::pin!(future);
+    match future.as_mut().poll(&mut context) {
+        Poll::Ready(output) => output,
+        Poll::Pending => panic!("test event handler future unexpectedly yielded"),
+    }
 }
 
 #[cfg(test)]

@@ -63,6 +63,36 @@ async fn wait_for_stream_completion(stream: &mut crate::AgentStream, context: &s
     }
 }
 
+#[test]
+fn prompt_command_terminal_status_matches_run_result() {
+    let output = AgentOutput {
+        message: Message::assistant("done"),
+        usage: Usage::default(),
+        stop_reason: StopReason::EndTurn,
+        turns: 1,
+        tool_calls: Vec::new(),
+    };
+    assert_eq!(
+        prompt_command_terminal_status(&Ok(output.clone())),
+        PromptCommandStatus::Completed
+    );
+
+    let mut cancelled = output;
+    cancelled.stop_reason = StopReason::Cancelled;
+    assert_eq!(
+        prompt_command_terminal_status(&Ok(cancelled)),
+        PromptCommandStatus::Cancelled
+    );
+    assert_eq!(
+        prompt_command_terminal_status(&Err(CerseiError::Cancelled)),
+        PromptCommandStatus::Cancelled
+    );
+    assert_eq!(
+        prompt_command_terminal_status(&Err(CerseiError::Tool("failed".to_string()))),
+        PromptCommandStatus::Errored
+    );
+}
+
 #[derive(Clone)]
 struct CapturingProvider {
     requests: Arc<Mutex<Vec<CompletionRequest>>>,
@@ -1102,9 +1132,11 @@ async fn accepted_plan_intent_is_request_local_system_text() {
 
     run_agent(
         &agent,
-        RunInput::accepted_plan(
+        RunInput::accepted_plan_artifact(
             "# Plan\nShip the typed plan protocol",
             crate::AcceptedPlanContext::CurrentSession,
+            ".mimir/plans/typed-plan.md",
+            Some("typed-plan".to_string()),
         ),
     )
     .await
@@ -2669,9 +2701,11 @@ async fn cancellation_after_accepted_plan_start_preserves_user_turn() {
     let run = tokio::spawn(async move {
         run_agent(
             &running_agent,
-            RunInput::accepted_plan(
+            RunInput::accepted_plan_artifact(
                 "# Requirements\nImplement it",
                 crate::AcceptedPlanContext::CurrentSession,
+                ".mimir/plans/accepted-plan.md",
+                Some("accepted-plan".to_string()),
             ),
         )
         .await

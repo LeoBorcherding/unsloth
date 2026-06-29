@@ -575,8 +575,12 @@ mod tests {
         assert!(!row_text(&buffer, area, prepared.areas.status.y).contains("Working"));
         assert!(row_text(&buffer, area, prepared.areas.status.y).contains("no model"));
         assert!(
-            (prepared.areas.input.y..prepared.areas.input.bottom())
+            !(prepared.areas.input.y..prepared.areas.input.bottom())
                 .any(|row| row_text(&buffer, area, row).contains("Ctrl-C to cancel"))
+        );
+        assert!(
+            (prepared.areas.input.y..prepared.areas.input.bottom())
+                .any(|row| row_text(&buffer, area, row).contains("Type a prompt"))
         );
     }
 

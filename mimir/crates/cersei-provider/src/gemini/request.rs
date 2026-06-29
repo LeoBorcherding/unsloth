@@ -155,6 +155,7 @@ fn push_assistant(message: &Message, contents: &mut Vec<serde_json::Value>) {
                 ContentBlock::ModelContext { text } => {
                     parts.push(serde_json::json!({ "text": text }));
                 }
+                ContentBlock::DisplayText { .. } => {}
                 ContentBlock::ToolCall {
                     name,
                     arguments,

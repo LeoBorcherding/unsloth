@@ -1,10 +1,13 @@
+use cersei_memory::{
+    PromptCommandStatus, RunLifecycleStatus, SessionPromptCommand, SessionRunLifecycle,
+};
 use cersei_provider::CompletionResponse;
 use cersei_types::{CerseiError, Result, Role, StopReason, Usage};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Agent, AgentOutput, PlanRunIntent, RunInput, RunRouting, SessionMode, ToolCallRecord,
+    Agent, AgentOutput, RunInput, SessionMode, ToolCallRecord,
     contract::ContractNudge,
     events::{AgentControl, RunEvent, SessionEvent},
     turn_mode::{
@@ -12,6 +15,7 @@ use crate::{
         default_selection_for_session_mode,
     },
 };
+use cersei_types::{PromptIntent, TaskIntent};
 
 use super::{
     cancel::{self, ActiveRunGuard},
@@ -70,66 +74,169 @@ pub async fn run_agent_streaming(
     let _active_run = ActiveRunGuard::new(agent);
     let requested_mode = agent.mode();
     let input = load_context_for_run(agent, &event_tx, input).await?;
-    if agent.runtime.cancel_token.is_cancelled() || run_cancel.is_cancelled() {
-        return Err(CerseiError::Cancelled);
-    }
+    let lifecycle = RunLifecycleScope::start(agent, &input).await?;
+    let result = async {
+        if agent.runtime.cancel_token.is_cancelled() || run_cancel.is_cancelled() {
+            return Err(CerseiError::Cancelled);
+        }
 
-    if graceful_cancel.is_cancelled() {
-        return complete_cancelled_before_turn(agent, &event_tx, &input).await;
-    }
-
-    let selection = tokio::select! {
-        result = select_mode_for_run(agent, &event_tx, &input, requested_mode) => result?,
-        () = graceful_cancel.cancelled() => {
+        if graceful_cancel.is_cancelled() {
             return complete_cancelled_before_turn(agent, &event_tx, &input).await;
         }
-        () = agent.runtime.cancel_token.cancelled() => return Err(CerseiError::Cancelled),
-        () = run_cancel.cancelled() => return Err(CerseiError::Cancelled),
-    };
-    let mut state = StreamingRunState::new(agent, &input, tool_cancel, selection);
 
-    loop {
-        let Some(turn) = prepare_next_turn(
-            agent,
-            &event_tx,
-            &mut control_rx,
-            &run_cancel,
-            &graceful_cancel,
-            &mut state,
-        )
-        .await?
-        else {
-            break;
+        let selection = tokio::select! {
+            result = select_mode_for_run(agent, &event_tx, &input, requested_mode) => result?,
+            () = graceful_cancel.cancelled() => {
+                return complete_cancelled_before_turn(agent, &event_tx, &input).await;
+            }
+            () = agent.runtime.cancel_token.cancelled() => return Err(CerseiError::Cancelled),
+            () = run_cancel.cancelled() => return Err(CerseiError::Cancelled),
         };
+        let mut state = StreamingRunState::new(agent, &input, tool_cancel, selection);
 
-        let response = stream_model_turn(
-            agent,
-            &event_tx,
-            &mut control_rx,
-            &run_cancel,
-            turn,
-            &mut state.guidance,
-            &mut state.tool_state,
-            &state.selection,
-            &graceful_cancel,
-        )
-        .await?;
-        let cumulative = record_model_turn(agent, &event_tx, turn, &response).await?;
+        loop {
+            let Some(turn) = prepare_next_turn(
+                agent,
+                &event_tx,
+                &mut control_rx,
+                &run_cancel,
+                &graceful_cancel,
+                &mut state,
+            )
+            .await?
+            else {
+                break;
+            };
 
-        match handle_stop_reason(agent, &event_tx, &mut state, turn, &response, &cumulative).await?
-        {
-            TurnAction::ContinueImmediately | TurnAction::ContinueAfterCompact => {}
-            TurnAction::Break => break,
+            let response = stream_model_turn(
+                agent,
+                &event_tx,
+                &mut control_rx,
+                &run_cancel,
+                turn,
+                &mut state.guidance,
+                &mut state.tool_state,
+                &state.selection,
+                &graceful_cancel,
+            )
+            .await?;
+            let cumulative = record_model_turn(agent, &event_tx, turn, &response).await?;
+
+            match handle_stop_reason(agent, &event_tx, &mut state, turn, &response, &cumulative)
+                .await?
+            {
+                TurnAction::ContinueImmediately | TurnAction::ContinueAfterCompact => {}
+                TurnAction::Break => break,
+            }
         }
+
+        history::persist_session_history(agent, &event_tx).await?;
+        Ok(build_output(
+            agent,
+            state.last_stop_reason,
+            state.turn,
+            state.tool_calls,
+        ))
+    }
+    .await;
+    lifecycle.finish(agent, &result).await?;
+    result
+}
+
+struct RunLifecycleScope {
+    prompt_command_id: String,
+    run_id: String,
+    prompt: SessionPromptCommand,
+}
+
+impl RunLifecycleScope {
+    async fn start(agent: &Agent, input: &RunInput) -> Result<Self> {
+        let command_id = input.prompt_command_id().map_or_else(
+            || format!("prompt-{}", uuid::Uuid::new_v4()),
+            ToOwned::to_owned,
+        );
+        let run_id = format!("run-{}", uuid::Uuid::new_v4());
+        let prompt = input.prompt_command(command_id.clone(), PromptCommandStatus::Started);
+        append_prompt_command_if_supported(agent, prompt.clone()).await?;
+        agent
+            .append_run_lifecycle(run_lifecycle_record(
+                run_id.clone(),
+                RunLifecycleStatus::Started,
+                command_id.clone(),
+            ))
+            .await?;
+        Ok(Self {
+            prompt_command_id: command_id,
+            run_id,
+            prompt,
+        })
     }
 
-    history::persist_session_history(agent, &event_tx).await?;
-    Ok(build_output(
-        agent,
-        state.last_stop_reason,
-        state.turn,
-        state.tool_calls,
-    ))
+    async fn finish(&self, agent: &Agent, result: &Result<AgentOutput>) -> Result<()> {
+        let status = run_lifecycle_status(result);
+        agent
+            .append_run_lifecycle(run_lifecycle_record(
+                self.run_id.clone(),
+                status,
+                self.prompt_command_id.clone(),
+            ))
+            .await?;
+        let mut prompt = self.prompt.clone();
+        prompt.status = prompt_command_terminal_status(result);
+        append_prompt_command_if_supported(agent, prompt).await?;
+        Ok(())
+    }
+}
+
+async fn append_prompt_command_if_supported(
+    agent: &Agent,
+    command: SessionPromptCommand,
+) -> Result<()> {
+    let (Some(memory), Some(session_id)) =
+        (&agent.integrations.memory, &agent.conversation.session_id)
+    else {
+        return Ok(());
+    };
+    memory.append_prompt_command(session_id, command).await?;
+    Ok(())
+}
+
+fn run_lifecycle_record(
+    run_id: String,
+    status: RunLifecycleStatus,
+    prompt_command_id: String,
+) -> SessionRunLifecycle {
+    let timestamp = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    SessionRunLifecycle {
+        run_id,
+        status,
+        prompt_command_id: Some(prompt_command_id),
+        started_at: (status == RunLifecycleStatus::Started).then(|| timestamp.clone()),
+        cancelled_at: (status == RunLifecycleStatus::Cancelled).then(|| timestamp.clone()),
+        completed_at: matches!(
+            status,
+            RunLifecycleStatus::Completed | RunLifecycleStatus::Errored
+        )
+        .then_some(timestamp),
+    }
+}
+
+fn run_lifecycle_status(result: &Result<AgentOutput>) -> RunLifecycleStatus {
+    match result {
+        Ok(output) if output.stop_reason == StopReason::Cancelled => RunLifecycleStatus::Cancelled,
+        Ok(_) => RunLifecycleStatus::Completed,
+        Err(CerseiError::Cancelled) => RunLifecycleStatus::Cancelled,
+        Err(_) => RunLifecycleStatus::Errored,
+    }
+}
+
+fn prompt_command_terminal_status(result: &Result<AgentOutput>) -> PromptCommandStatus {
+    match result {
+        Ok(output) if output.stop_reason == StopReason::Cancelled => PromptCommandStatus::Cancelled,
+        Ok(_) => PromptCommandStatus::Completed,
+        Err(CerseiError::Cancelled) => PromptCommandStatus::Cancelled,
+        Err(_) => PromptCommandStatus::Errored,
+    }
 }
 
 async fn complete_cancelled_before_turn(
@@ -170,9 +277,7 @@ impl StreamingRunState {
     ) -> Self {
         configure_plan_artifact_for_run(agent, input);
         let mut guidance = GuidanceQueue::new();
-        if let Some(plan_intent) = input.plan_intent() {
-            guidance.push_plan_intent(plan_intent);
-        }
+        guidance.push_plan_intent(input);
 
         Self {
             guidance,
@@ -200,20 +305,19 @@ impl StreamingRunState {
 
 fn configure_plan_artifact_for_run(agent: &Agent, input: &RunInput) {
     let session_id = agent.session_id();
-    let Some(plan_intent) = input.plan_intent() else {
-        return;
-    };
-
-    if let Some(path) = plan_intent.plan_artifact_path() {
-        agent.runtime.tool_runtime.set_plan_file(
-            session_id,
-            cersei_tools::PlanFileArtifact::new(
-                path.to_path_buf(),
-                plan_intent.plan_name().map(ToString::to_string),
-            ),
-        );
-    } else {
-        agent.runtime.tool_runtime.clear_plan_file(session_id);
+    match input.task_intent() {
+        TaskIntent::PlanRefine { artifact } | TaskIntent::PlanImplement { artifact, .. } => {
+            agent.runtime.tool_runtime.set_plan_file(
+                session_id,
+                cersei_tools::PlanFileArtifact::new(
+                    artifact.path.clone(),
+                    Some(artifact.display_name.clone()),
+                ),
+            );
+        }
+        TaskIntent::AutoRoute | TaskIntent::Mode { .. } | TaskIntent::PlanDraft => {
+            agent.runtime.tool_runtime.clear_plan_file(session_id);
+        }
     }
 }
 
@@ -300,31 +404,29 @@ fn request_local_mode_selection(
     input: &RunInput,
     requested_mode: SessionMode,
 ) -> Option<(ModeSelection, ModeSelectionOrigin)> {
-    match input.plan_intent() {
-        Some(PlanRunIntent::Refine { .. }) => Some((
+    match input.task_intent() {
+        TaskIntent::PlanDraft | TaskIntent::PlanRefine { .. } => Some((
             default_selection_for_session_mode(SessionMode::Plan),
             ModeSelectionOrigin::Requested,
         )),
-        Some(PlanRunIntent::Implement { .. }) => {
+        TaskIntent::PlanImplement { .. } => {
             Some((ModeSelection::code_task(), ModeSelectionOrigin::Requested))
         }
-        None if requested_mode == SessionMode::Plan => Some((
+        TaskIntent::Mode { selection } => Some((selection.clone(), ModeSelectionOrigin::Requested)),
+        TaskIntent::AutoRoute if requested_mode == SessionMode::Plan => Some((
             default_selection_for_session_mode(SessionMode::Plan),
             ModeSelectionOrigin::Requested,
         )),
-        None => match input.routing() {
-            RunRouting::Fresh => None,
-            RunRouting::Requested(selection) => {
-                Some((selection.clone(), ModeSelectionOrigin::Requested))
-            }
-            RunRouting::Ask => Some((
+        TaskIntent::AutoRoute => match input.prompt_intent() {
+            PromptIntent::Fresh | PromptIntent::RealtimeFollowUp => None,
+            PromptIntent::Ask => Some((
                 ModeSelection::new(vec![
                     TurnMode::Build(BuildSubmode::Chat),
                     TurnMode::Build(BuildSubmode::AdvancedChat),
                 ]),
                 ModeSelectionOrigin::Requested,
             )),
-            RunRouting::Continue => Some(continued_mode_selection(agent, requested_mode)),
+            PromptIntent::Continue => Some(continued_mode_selection(agent, requested_mode)),
         },
     }
 }
@@ -349,8 +451,8 @@ fn continued_mode_selection(
 const CONTINUE_TASK_FALLBACK: &str = "Continue the previous task.";
 
 fn effective_input_for_run(agent: &Agent, input: RunInput) -> RunInput {
-    match input.routing() {
-        RunRouting::Continue if input.visible_text().trim().is_empty() => {
+    match input.prompt_intent() {
+        PromptIntent::Continue if input.visible_text().trim().is_empty() => {
             input.with_effective_visible_text(continuation_visible_text(agent))
         }
         _ => input,

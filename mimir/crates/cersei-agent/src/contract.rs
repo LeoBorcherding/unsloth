@@ -377,7 +377,12 @@ fn effective_request_block(request: Option<&str>) -> String {
          3. Context folding: use older messages only to clarify the latest request when they do not contradict it; otherwise ignore them.\n\n\
          Your obligations:\n\
          - Base analysis, plans, tool calls, and outputs on the effective request.\n\
-         - Ensure final answers address the effective request, not only the initial message.",
+         - Ensure final answers address the effective request, not only the initial message.\n\n\
+         Real-time follow-ups:\n\
+         - A user update may appear inside <real_time_follow_up>...</real_time_follow_up>.\n\
+         - Treat it as the latest user instruction and decide whether it changes, clarifies, or adds to the active task.\n\
+         - If it introduces a new task, reconcile it with the interrupted work and address both where possible.\n\
+         - Apply the follow-up while preserving valid completed work and the current plan/task context.",
     );
     if let Some(request) = request.filter(|request| !request.trim().is_empty()) {
         let _ = write!(text, "\n\nCurrent request:\n{request}");
@@ -734,6 +739,7 @@ mod tests {
         assert!(contract.system_prompt.contains("[CODE]"));
         assert!(contract.system_prompt.contains("Selected-mode set: code"));
         assert!(contract.system_prompt.contains("## Tool Use"));
+        assert!(contract.system_prompt.contains("<real_time_follow_up>"));
         assert!(contract.system_prompt.contains("Provider tool schemas"));
         assert!(!contract.system_prompt.contains("### read_file"));
         assert!(!contract.system_prompt.contains("Signature: `read_file("));

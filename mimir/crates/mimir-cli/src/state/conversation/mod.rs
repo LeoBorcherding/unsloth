@@ -444,6 +444,9 @@ fn transcript_item_from_entry(entry: &SessionEntry) -> Option<TranscriptItem> {
         ))),
         SessionEntry::FileContext { .. }
         | SessionEntry::ModeSelection { .. }
+        | SessionEntry::PromptCommand { .. }
+        | SessionEntry::RunLifecycle { .. }
+        | SessionEntry::PlanLifecycle { .. }
         | SessionEntry::ActiveLeaf { .. } => None,
     }
 }
@@ -681,6 +684,7 @@ fn assistant_parts_from_message(message: &Message) -> Vec<TurnPart> {
                 ToolPresentation::default(),
             ))),
             ContentBlock::Image { .. }
+            | ContentBlock::DisplayText { .. }
             | ContentBlock::ModelContext { .. }
             | ContentBlock::RedactedThinking { .. }
             | ContentBlock::Document { .. }

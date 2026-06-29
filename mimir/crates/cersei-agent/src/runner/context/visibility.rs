@@ -44,9 +44,9 @@ pub(super) fn tool_result_content_text(content: &ToolResultContent) -> String {
         ToolResultContent::Blocks(blocks) => blocks
             .iter()
             .filter_map(|block| match block {
-                ContentBlock::Text { text } | ContentBlock::ModelContext { text } => {
-                    Some(text.as_str())
-                }
+                ContentBlock::Text { text }
+                | ContentBlock::DisplayText { text }
+                | ContentBlock::ModelContext { text } => Some(text.as_str()),
                 ContentBlock::Image { .. }
                 | ContentBlock::ToolCall { .. }
                 | ContentBlock::Thinking { .. }

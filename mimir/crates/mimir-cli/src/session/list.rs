@@ -43,7 +43,7 @@ mod tests {
         [
             json!({
                 "type": "session",
-                "version": 4,
+                "version": 5,
                 "id": id,
                 "timestamp": timestamp,
                 "cwd": "/tmp",
@@ -72,7 +72,7 @@ mod tests {
             [
                 json!({
                     "type": "session",
-                    "version": 4,
+                    "version": 5,
                     "id": "session-a",
                     "timestamp": "2026-06-08T10:00:00Z",
                     "cwd": "/tmp",

@@ -11,7 +11,7 @@ use crate::state::{
 };
 
 use super::{
-    AgentRebuildState, App, QUIT_CONFIRM_STATUS,
+    AgentRebuildState, App, QUIT_CONFIRM_STATUS, QueuedFollowUp,
     events::{AppEvent, RebuiltAgent},
 };
 
@@ -238,6 +238,7 @@ impl App {
     }
 
     pub(super) async fn start_new_session(&mut self) -> color_eyre::Result<()> {
+        self.cancel_pending_follow_ups().await;
         self.cancel_pending_agent_rebuild();
         self.session.hard_cancel();
         self.session.clear_plan_artifact();
@@ -319,6 +320,7 @@ impl App {
         self.attach_connection(connection.clone()).await?;
         self.state.view.overlay = Overlay::None;
         self.set_default_connection(&connection, custom_provider_id.as_deref());
+        self.start_next_follow_up_if_idle();
         Ok(())
     }
 
@@ -376,6 +378,7 @@ impl App {
         &mut self,
         session: SessionListItem,
     ) -> color_eyre::Result<()> {
+        self.cancel_pending_follow_ups().await;
         self.cancel_pending_agent_rebuild();
         self.session.hard_cancel();
         self.session.clear_plan_artifact();
@@ -385,7 +388,8 @@ impl App {
         let messages = self.state.replace_history_transcript(&transcript)?;
         self.session_active_leaf = concrete_loaded_target(SessionLeafTarget::Default, &transcript);
         self.pending_tree_restore_prompt = None;
-        self.restore_plan_for_session_with_messages(&messages)?;
+        self.restore_plan_for_session(&transcript, &self.session_active_leaf.clone())?;
+        self.restore_pending_follow_ups(&transcript, &self.session_active_leaf.clone())?;
 
         let status = if let Some(provider) = &self.connected_provider {
             let provider = provider.clone();
@@ -397,6 +401,7 @@ impl App {
             self.session.attach_agent(Arc::new(agent));
             self.sync_agent_mode();
             self.sync_runtime_plan_artifact();
+            self.start_next_follow_up_if_idle();
             "Session resumed"
         } else {
             "Session selected · connect a model"
@@ -444,6 +449,7 @@ impl App {
         &mut self,
         selection: TreeForkSelection,
     ) -> color_eyre::Result<()> {
+        self.cancel_pending_follow_ups().await;
         self.cancel_pending_agent_rebuild();
         self.session.hard_cancel();
         self.session.clear_plan_artifact();
@@ -468,7 +474,8 @@ impl App {
             .state
             .replace_history_transcript_target(&transcript, &target)?;
         self.session_active_leaf = target;
-        self.restore_plan_for_session_with_messages(&messages)?;
+        self.restore_plan_for_session(&transcript, &self.session_active_leaf.clone())?;
+        self.restore_pending_follow_ups(&transcript, &self.session_active_leaf.clone())?;
 
         let status = if let Some(provider) = self.connected_provider.clone() {
             self.session_config
@@ -479,6 +486,7 @@ impl App {
             self.session.attach_agent(Arc::new(agent));
             self.sync_agent_mode();
             self.sync_runtime_plan_artifact();
+            self.start_next_follow_up_if_idle();
             "Forked session"
         } else {
             self.session.detach_agent();
@@ -502,6 +510,8 @@ impl App {
             .state
             .replace_history_transcript_target(&transcript, &target)?;
         self.session_active_leaf = concrete_loaded_target(target, &transcript);
+        self.restore_plan_for_session(&transcript, &self.session_active_leaf.clone())?;
+        self.restore_pending_follow_ups(&transcript, &self.session_active_leaf.clone())?;
         if let Some(agent) = self.session.agent() {
             agent.restore_session_messages(&messages);
         }
@@ -516,7 +526,8 @@ impl App {
             .state
             .replace_history_transcript_target(&transcript, &target)?;
         self.session_active_leaf = concrete_loaded_target(target, &transcript);
-        self.restore_plan_for_session_with_messages(&messages)?;
+        self.restore_plan_for_session(&transcript, &self.session_active_leaf.clone())?;
+        self.restore_pending_follow_ups(&transcript, &self.session_active_leaf.clone())?;
         if let Some(agent) = self.session.agent() {
             agent.restore_session_messages(&messages);
         }
@@ -536,6 +547,41 @@ impl App {
             .active_leaf_target()
             .await
             .unwrap_or_else(|_| self.session_active_leaf.clone())
+    }
+
+    pub(super) fn restore_pending_follow_ups(
+        &mut self,
+        transcript: &cersei_memory::SessionTranscript,
+        target: &SessionLeafTarget,
+    ) -> color_eyre::Result<()> {
+        self.pending_follow_ups = transcript
+            .pending_prompt_commands(target)?
+            .into_iter()
+            .map(|command| QueuedFollowUp {
+                input: self.hydrate_restored_follow_up(
+                    cersei_agent::RunInput::from_prompt_command(command),
+                ),
+            })
+            .collect();
+        Ok(())
+    }
+
+    fn hydrate_restored_follow_up(&self, input: cersei_agent::RunInput) -> cersei_agent::RunInput {
+        let Some(plan) = self.state.plan.document() else {
+            return input;
+        };
+        let matches_plan = match input.task_intent() {
+            cersei_agent::TaskIntent::PlanRefine { artifact }
+            | cersei_agent::TaskIntent::PlanImplement { artifact, .. } => {
+                artifact.slug == plan.slug && artifact.path == plan.path
+            }
+            _ => false,
+        };
+        if matches_plan {
+            input.with_plan_markdown(plan.markdown.clone())
+        } else {
+            input
+        }
     }
 }
 

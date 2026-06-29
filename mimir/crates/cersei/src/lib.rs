@@ -14,8 +14,8 @@ pub use cersei_agent::events::{
 };
 pub use cersei_agent::{
     AcceptedPlanContext, Agent, AgentBuilder, AgentOutput, LineRange,
-    ParseLineRangeError, PlanRunIntent, RunInput, RunReference, RunReferenceKind, RunSkill,
-    SessionMode, ToolCallRecord, TreeNavigationRequest, TreeSummaryMode,
+    ParseLineRangeError, PlanArtifactRef, PromptIntent, RunInput, RunReference, RunReferenceKind,
+    RunSkill, SessionMode, TaskIntent, ToolCallRecord, TreeNavigationRequest, TreeSummaryMode,
     persisted_usage_from_messages,
 };
 pub use cersei_agent::{contract, turn_mode};

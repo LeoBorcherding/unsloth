@@ -1,4 +1,4 @@
-use crate::{PlanRunIntent, contract::ContractNudge, plan_worker::PlanModeNudge};
+use crate::{RunInput, contract::ContractNudge, plan_worker::PlanModeNudge};
 
 #[derive(Debug, Default)]
 pub(super) struct GuidanceQueue {
@@ -26,8 +26,10 @@ impl GuidanceQueue {
         }
     }
 
-    pub(super) fn push_plan_intent(&mut self, intent: &PlanRunIntent) {
-        self.push(ContractNudge::PlanIntent(intent.system_guidance()));
+    pub(super) fn push_plan_intent(&mut self, input: &RunInput) {
+        if let Some(guidance) = input.plan_guidance() {
+            self.push(ContractNudge::PlanIntent(guidance));
+        }
     }
 
     pub(super) fn drain_nudges(&mut self) -> Vec<ContractNudge> {

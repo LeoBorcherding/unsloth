@@ -24,9 +24,11 @@ impl App {
         };
 
         match self.attach_connection(connection.clone()).await {
-            Ok(()) => self
-                .state
-                .set_status(format!("Connected · {}", connection.display_label())),
+            Ok(()) => {
+                self.state
+                    .set_status(format!("Connected · {}", connection.display_label()));
+                self.start_next_follow_up_if_idle();
+            }
             Err(error) => self
                 .state
                 .set_status(format!("Saved model unavailable: {error}")),
@@ -62,6 +64,7 @@ impl App {
         self.attach_connection(connection.clone()).await?;
         self.state.view.overlay = Overlay::None;
         self.save_default_choice(&choice, &connection);
+        self.start_next_follow_up_if_idle();
         Ok(())
     }
 

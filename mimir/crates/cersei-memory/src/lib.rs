@@ -24,10 +24,12 @@ pub use paths::{
 };
 #[doc(inline)]
 pub use session_tree::{
-    ProjectedCompaction, ProjectedMessage, ProjectedSessionEntry, SessionBranchSummary,
-    SessionBranchSummaryRef, SessionCompaction, SessionCompactionDetails, SessionCompactionRef,
-    SessionEntry, SessionFileContextRecord, SessionFileContextSource, SessionHeader,
-    SessionLeafTarget, SessionTranscript, SessionTreeRow, SessionTreeRowKind,
+    PlanLifecycleStatus, ProjectedCompaction, ProjectedMessage, ProjectedSessionEntry,
+    PromptCommandStatus, RunLifecycleStatus, SessionBranchSummary, SessionBranchSummaryRef,
+    SessionCompaction, SessionCompactionDetails, SessionCompactionRef, SessionEntry,
+    SessionFileContextRecord, SessionFileContextSource, SessionHeader, SessionLeafTarget,
+    SessionPlanLifecycle, SessionPromptCommand, SessionRunLifecycle, SessionTranscript,
+    SessionTreeRow, SessionTreeRowKind,
 };
 #[doc(inline)]
 pub use stack::MemoryStack;
@@ -100,6 +102,39 @@ pub trait Memory: Send + Sync {
     ) -> Result<String> {
         Err(cersei_types::CerseiError::Config(
             "Memory backend does not support ordered mode selections".to_string(),
+        ))
+    }
+
+    /// Append a typed prompt command lifecycle entry for a session.
+    async fn append_prompt_command(
+        &self,
+        _session_id: &str,
+        _command: SessionPromptCommand,
+    ) -> Result<String> {
+        Err(cersei_types::CerseiError::Config(
+            "Memory backend does not support prompt command lifecycle".to_string(),
+        ))
+    }
+
+    /// Append a typed run lifecycle entry for a session.
+    async fn append_run_lifecycle(
+        &self,
+        _session_id: &str,
+        _lifecycle: SessionRunLifecycle,
+    ) -> Result<String> {
+        Err(cersei_types::CerseiError::Config(
+            "Memory backend does not support run lifecycle".to_string(),
+        ))
+    }
+
+    /// Append a typed plan lifecycle entry for a session.
+    async fn append_plan_lifecycle(
+        &self,
+        _session_id: &str,
+        _lifecycle: SessionPlanLifecycle,
+    ) -> Result<String> {
+        Err(cersei_types::CerseiError::Config(
+            "Memory backend does not support plan lifecycle".to_string(),
         ))
     }
 

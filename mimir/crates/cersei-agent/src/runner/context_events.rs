@@ -122,6 +122,7 @@ fn tool_result_chars(content: &ToolResultContent) -> usize {
             .iter()
             .map(|block| match block {
                 cersei_types::ContentBlock::Text { text }
+                | cersei_types::ContentBlock::DisplayText { text }
                 | cersei_types::ContentBlock::ModelContext { text } => text.len(),
                 cersei_types::ContentBlock::Image { .. }
                 | cersei_types::ContentBlock::ToolCall { .. }

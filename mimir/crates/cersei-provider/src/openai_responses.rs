@@ -322,6 +322,7 @@ fn assistant_block_item(block: &ContentBlock) -> Option<serde_json::Value> {
             provider_data,
         } => Some(tool_call_item(id, name, arguments, provider_data)),
         ContentBlock::ModelContext { .. }
+        | ContentBlock::DisplayText { .. }
         | ContentBlock::Image { .. }
         | ContentBlock::RedactedThinking { .. }
         | ContentBlock::Document { .. }

@@ -7,9 +7,6 @@ pub enum PlanProtocolState {
     ReviewPending {
         chooser: PlanActionChooser,
     },
-    Accepted {
-        action: PlanAction,
-    },
     Implementing,
 }
 
@@ -44,10 +41,6 @@ impl PlanProtocolState {
         *self = Self::SubmitPending;
     }
 
-    pub(super) fn mark_accepted(&mut self, action: PlanAction) {
-        *self = Self::Accepted { action };
-    }
-
     pub(super) fn mark_implementing(&mut self) {
         *self = Self::Implementing;
     }
@@ -65,22 +58,14 @@ impl PlanProtocolState {
     pub(super) fn review_action(&self) -> Option<&PlanActionChooser> {
         match self {
             Self::ReviewPending { chooser } => Some(chooser),
-            Self::Idle
-            | Self::Planning
-            | Self::SubmitPending
-            | Self::Accepted { .. }
-            | Self::Implementing => None,
+            Self::Idle | Self::Planning | Self::SubmitPending | Self::Implementing => None,
         }
     }
 
     pub(super) fn review_action_mut(&mut self) -> Option<&mut PlanActionChooser> {
         match self {
             Self::ReviewPending { chooser } => Some(chooser),
-            Self::Idle
-            | Self::Planning
-            | Self::SubmitPending
-            | Self::Accepted { .. }
-            | Self::Implementing => None,
+            Self::Idle | Self::Planning | Self::SubmitPending | Self::Implementing => None,
         }
     }
 }
