@@ -54,6 +54,7 @@ impl App {
             self.state.set_status("Plan lifecycle save failed");
             return;
         }
+        self.state.plan.mark_accepted();
         if let Err(error) = self
             .persist_plan_lifecycle_for_document(
                 &document,
@@ -67,8 +68,8 @@ impl App {
             self.state.set_status("Plan lifecycle save failed");
             return;
         }
-        self.set_input_mode(InputMode::Chat);
         self.state.plan.mark_implementing();
+        self.set_input_mode(InputMode::Chat);
         self.state.request_redraw();
         self.start_agent_input(cersei_agent::RunInput::accepted_plan_artifact(
             document.markdown,
@@ -140,10 +141,7 @@ impl App {
     }
 
     pub(super) async fn complete_implementing_plan(&mut self) {
-        if !matches!(
-            self.state.plan.protocol_state(),
-            crate::state::PlanProtocolState::Implementing
-        ) {
+        if !self.state.plan.is_implementing() {
             return;
         }
         let Some(document) = self.state.plan.document().cloned() else {
@@ -163,6 +161,7 @@ impl App {
             self.state.set_status("Plan lifecycle save failed");
             return;
         }
+        self.state.plan.mark_completed();
         self.state.plan.finish_planning();
         self.clear_current_plan();
     }
@@ -224,17 +223,13 @@ impl App {
                     self.state.commit_assistant();
                 }
                 if let Some(document) = self.state.plan.document() {
-                    self.persist_plan_lifecycle_for_document(
-                        document,
-                        cersei_memory::PlanLifecycleStatus::ReviewPending,
-                        Some(tool_id),
-                    )
-                    .await
-                    .unwrap_or_else(|error| {
-                        self.state
-                            .push_system(format!("Error saving plan lifecycle: {error}"));
-                        self.state.set_status("Plan lifecycle save failed");
-                    });
+                    self.persist_plan_workflow_for_document(document, Some(tool_id))
+                        .await
+                        .unwrap_or_else(|error| {
+                            self.state
+                                .push_system(format!("Error saving plan lifecycle: {error}"));
+                            self.state.set_status("Plan lifecycle save failed");
+                        });
                 }
                 self.sync_runtime_plan_artifact();
                 self.state.transcript.show_plan_ready(tool_id, preview);
@@ -277,14 +272,13 @@ impl App {
         }
         self.state.plan.close_view();
         self.state.request_redraw();
-        match lifecycle.status {
-            cersei_memory::PlanLifecycleStatus::Drafting => self.state.plan.begin_planning(),
-            cersei_memory::PlanLifecycleStatus::ReviewPending
-            | cersei_memory::PlanLifecycleStatus::Accepted => self.state.plan.mark_review_pending(),
-            cersei_memory::PlanLifecycleStatus::SavedStopped => self.state.plan.finish_planning(),
-            cersei_memory::PlanLifecycleStatus::Implementing => self.state.plan.mark_implementing(),
+        self.state.plan.restore_lifecycle(lifecycle.status);
+        if matches!(
+            lifecycle.status,
             cersei_memory::PlanLifecycleStatus::Completed
-            | cersei_memory::PlanLifecycleStatus::Abandoned => self.clear_current_plan(),
+                | cersei_memory::PlanLifecycleStatus::Abandoned
+        ) {
+            self.clear_current_plan();
         }
         self.sync_runtime_plan_artifact();
         self.sync_plan_artifact_watch();
@@ -332,17 +326,13 @@ impl App {
         self.set_input_mode(InputMode::Chat);
         self.state.set_status(format!("Plan saved · {path}"));
         if let Some(document) = self.state.plan.document() {
-            self.persist_plan_lifecycle_for_document(
-                document,
-                cersei_memory::PlanLifecycleStatus::SavedStopped,
-                None,
-            )
-            .await
-            .unwrap_or_else(|error| {
-                self.state
-                    .push_system(format!("Error saving plan lifecycle: {error}"));
-                self.state.set_status("Plan lifecycle save failed");
-            });
+            self.persist_plan_workflow_for_document(document, None)
+                .await
+                .unwrap_or_else(|error| {
+                    self.state
+                        .push_system(format!("Error saving plan lifecycle: {error}"));
+                    self.state.set_status("Plan lifecycle save failed");
+                });
         }
     }
 
@@ -398,6 +388,19 @@ impl App {
                 document.path.clone(),
                 Some(document.display_name()),
             ));
+    }
+
+    async fn persist_plan_workflow_for_document(
+        &self,
+        document: &crate::plan::PlanDocument,
+        source_tool_id: Option<&str>,
+    ) -> color_eyre::Result<()> {
+        self.persist_plan_lifecycle_for_document(
+            document,
+            self.state.plan.workflow().lifecycle_status(),
+            source_tool_id,
+        )
+        .await
     }
 
     async fn persist_plan_lifecycle_for_document(

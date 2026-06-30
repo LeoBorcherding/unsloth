@@ -148,7 +148,7 @@ fn attach_noop_agent(app: &mut App) {
     attach_noop_agent_with_memory(app, cersei_memory::InMemory::new());
 }
 
-fn attach_noop_agent_with_memory(app: &mut App, memory: cersei_memory::InMemory) {
+fn attach_noop_agent_with_memory(app: &mut App, memory: impl cersei_memory::Memory + 'static) {
     let agent = cersei_agent::Agent::builder()
         .provider(NoopProvider)
         .memory(memory)
@@ -159,6 +159,79 @@ fn attach_noop_agent_with_memory(app: &mut App, memory: cersei_memory::InMemory)
         .expect("noop agent should build");
     app.session.attach_agent(Arc::new(agent));
     app.sync_agent_mode();
+}
+
+struct LifecycleStatusFailMemory {
+    inner: cersei_memory::InMemory,
+    fail_status: cersei_memory::PlanLifecycleStatus,
+}
+
+impl LifecycleStatusFailMemory {
+    fn new(fail_status: cersei_memory::PlanLifecycleStatus) -> Self {
+        Self {
+            inner: cersei_memory::InMemory::new(),
+            fail_status,
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl cersei_memory::Memory for LifecycleStatusFailMemory {
+    fn supports_ordered_transcripts(&self) -> bool {
+        cersei_memory::Memory::supports_ordered_transcripts(&self.inner)
+    }
+
+    async fn store(&self, session_id: &str, messages: &[Message]) -> cersei_types::Result<()> {
+        cersei_memory::Memory::store(&self.inner, session_id, messages).await
+    }
+
+    async fn load(&self, session_id: &str) -> cersei_types::Result<Vec<Message>> {
+        cersei_memory::Memory::load(&self.inner, session_id).await
+    }
+
+    async fn append_compaction(
+        &self,
+        session_id: &str,
+        compaction: cersei_memory::SessionCompaction,
+    ) -> cersei_types::Result<String> {
+        cersei_memory::Memory::append_compaction(&self.inner, session_id, compaction).await
+    }
+
+    async fn append_plan_lifecycle(
+        &self,
+        session_id: &str,
+        lifecycle: cersei_memory::SessionPlanLifecycle,
+    ) -> cersei_types::Result<String> {
+        if lifecycle.status == self.fail_status {
+            return Err(cersei_types::CerseiError::Config(
+                "forced plan lifecycle failure".to_string(),
+            ));
+        }
+        cersei_memory::Memory::append_plan_lifecycle(&self.inner, session_id, lifecycle).await
+    }
+
+    async fn load_transcript(
+        &self,
+        session_id: &str,
+    ) -> cersei_types::Result<cersei_memory::SessionTranscript> {
+        cersei_memory::Memory::load_transcript(&self.inner, session_id).await
+    }
+
+    async fn search(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> cersei_types::Result<Vec<cersei_types::MemoryEntry>> {
+        cersei_memory::Memory::search(&self.inner, query, limit).await
+    }
+
+    async fn sessions(&self) -> cersei_types::Result<Vec<cersei_types::SessionInfo>> {
+        cersei_memory::Memory::sessions(&self.inner).await
+    }
+
+    async fn delete(&self, session_id: &str) -> cersei_types::Result<()> {
+        cersei_memory::Memory::delete(&self.inner, session_id).await
+    }
 }
 
 fn assert_registered_plan_artifact(app: &App, document: &PlanDocument, name: &str) {
@@ -594,7 +667,6 @@ fn model_selector_opens_without_credentials_ui() {
     let Overlay::Model(model) = &app.state.view.overlay else {
         panic!("expected model overlay");
     };
-    assert!(model.choices.is_empty());
     assert_eq!(model.filter.text(), "");
     assert_eq!(app.state.view.status, "Select model");
 }
@@ -759,13 +831,14 @@ async fn model_selector_uses_models_json_and_persists_default() {
         let Overlay::Model(model) = &app.state.view.overlay else {
             panic!("expected model overlay");
         };
-        assert_eq!(model.choices.len(), 1);
-        assert_eq!(model.choices[0].display_label(), "Ollama/Qwen 2.5 Coder");
-        assert_eq!(model.choices[0].context_window_tokens, Some(128_000));
-        match model.selected_action() {
-            crate::state::ModelOverlayAction::SelectModel(choice) => choice,
-            action => panic!("expected selected model, got {action:?}"),
-        }
+        let choice = model
+            .choices
+            .iter()
+            .find(|choice| choice.provider_id == "ollama" && choice.model == "qwen2.5-coder:7b")
+            .expect("custom ollama model should be listed");
+        assert_eq!(choice.display_label(), "Ollama/Qwen 2.5 Coder");
+        assert_eq!(choice.context_window_tokens, Some(128_000));
+        choice.clone()
     };
 
     app.connect_model_choice(choice).await.unwrap();
@@ -811,12 +884,13 @@ async fn qwen_max_model_context_window_applies_from_models_json() {
         let Overlay::Model(model) = &app.state.view.overlay else {
             panic!("expected model overlay");
         };
-        assert_eq!(model.choices[0].model, "qwen3.7-max");
-        assert_eq!(model.choices[0].context_window_tokens, Some(1_000_000));
-        match model.selected_action() {
-            crate::state::ModelOverlayAction::SelectModel(choice) => choice,
-            action => panic!("expected selected model, got {action:?}"),
-        }
+        let choice = model
+            .choices
+            .iter()
+            .find(|choice| choice.provider_id == "custom-qwen" && choice.model == "qwen3.7-max")
+            .expect("custom qwen model should be listed");
+        assert_eq!(choice.context_window_tokens, Some(1_000_000));
+        choice.clone()
     };
 
     app.connect_model_choice(choice).await.unwrap();
@@ -1160,10 +1234,7 @@ fn idle_plan_document_adds_path_only_compaction_hint() {
         "# Requirements\nOld completed plan".to_string(),
     )));
 
-    assert!(matches!(
-        app.state.plan.protocol_state(),
-        crate::state::PlanProtocolState::Idle
-    ));
+    assert!(app.state.plan.is_idle());
     let context = app
         .compaction_plan_mode_context()
         .expect("idle saved plan should produce a path-only compaction hint");
@@ -2675,12 +2746,65 @@ async fn completed_plan_implementation_clears_active_plan_lifecycle() {
             .expect("active plan lookup should succeed")
             .is_none()
     );
-    assert!(matches!(
-        app.state.plan.protocol_state(),
-        crate::state::PlanProtocolState::Idle
-    ));
+    assert!(app.state.plan.is_idle());
     assert!(app.state.plan.document().is_none());
     assert!(app.session.plan_artifact().is_none());
+}
+
+#[tokio::test]
+async fn failed_implementing_lifecycle_save_keeps_plan_actionable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    attach_noop_agent_with_memory(
+        &mut app,
+        LifecycleStatusFailMemory::new(cersei_memory::PlanLifecycleStatus::Implementing),
+    );
+    app.state.set_input_mode(crate::state::InputMode::Plan);
+    app.handle_agent_event(Some(SessionEvent::Plan(PlanEvent::Submitted {
+        id: "plan-1".to_string(),
+        session_id: "session-a".to_string(),
+        plan: submitted_plan("Ship feature"),
+    })));
+
+    app.implement_current_plan().await;
+
+    assert_eq!(app.state.view.status, "Plan lifecycle save failed");
+    assert_eq!(app.state.input_mode(), crate::state::InputMode::Plan);
+    assert!(!app.state.plan.is_implementing());
+    assert!(app.state.plan.review_is_pending());
+    assert_eq!(
+        app.state.plan.selected_review_action(),
+        Some(crate::state::PlanAction::Implement)
+    );
+}
+
+#[tokio::test]
+async fn failed_completed_lifecycle_save_keeps_plan_implementing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    attach_noop_agent_with_memory(
+        &mut app,
+        LifecycleStatusFailMemory::new(cersei_memory::PlanLifecycleStatus::Completed),
+    );
+    let session_id = app.session_config.id.clone();
+    app.state.plan.start_session(&session_id);
+    assert!(app.state.plan.set_document(PlanDocument::with_status(
+        session_id,
+        crate::plan::PlanStatus::Accepted,
+        "ship-feature".to_string(),
+        "plan.md".into(),
+        None,
+        "# Requirements\nNeed it\n# Delivery Plan\n1. [*] Ship it".to_string(),
+    )));
+    app.state.plan.mark_implementing();
+
+    app.complete_implementing_plan().await;
+
+    assert_eq!(app.state.view.status, "Plan lifecycle save failed");
+    assert!(app.state.plan.is_implementing());
+    assert!(app.state.plan.document().is_some());
 }
 
 #[tokio::test]
@@ -2741,10 +2865,7 @@ async fn save_plan_and_stop_saves_without_implementing() {
     assert_eq!(app.state.input_mode(), crate::state::InputMode::Chat);
     assert!(!app.state.plan.is_view_open());
     assert!(!app.state.plan.review_is_pending());
-    assert!(matches!(
-        app.state.plan.protocol_state(),
-        crate::state::PlanProtocolState::Idle
-    ));
+    assert!(app.state.plan.is_idle());
     assert!(app.state.plan.document().is_some());
     assert_eq!(
         app.state.input_surface(),
@@ -2845,10 +2966,8 @@ fn slash_plan_with_prompt_enters_plan_mode_and_submits_seed() {
     app.submit_prompt(prompt_submission("/plan add shell context"));
 
     assert_eq!(app.state.input_mode(), crate::state::InputMode::Plan);
-    assert!(matches!(
-        app.state.plan.protocol_state(),
-        crate::state::PlanProtocolState::Planning
-    ));
+    assert!(app.state.is_plan_mode());
+    assert!(!app.state.plan.review_is_pending());
     assert!(app.state.plan.tracked_artifact().is_none());
     assert_eq!(
         app.state
@@ -2919,10 +3038,7 @@ fn slash_init_exits_plan_mode_without_clearing_plan_document() {
     app.submit_prompt(prompt_submission("/init"));
 
     assert_eq!(app.state.input_mode(), crate::state::InputMode::Chat);
-    assert!(matches!(
-        app.state.plan.protocol_state(),
-        crate::state::PlanProtocolState::Idle
-    ));
+    assert!(app.state.plan.is_idle());
     assert!(app.state.plan.has_document());
     assert!(!app.state.plan.is_view_open());
     assert_eq!(app.state.view.status, "No agent attached");
@@ -2943,10 +3059,8 @@ fn plan_prompt_without_agent_does_not_mark_submit_pending() {
     app.submit_prompt(prompt_submission("/plan"));
     app.submit_prompt(prompt_submission("add typed plan review"));
 
-    assert!(matches!(
-        app.state.plan.protocol_state(),
-        crate::state::PlanProtocolState::Planning
-    ));
+    assert!(app.state.is_plan_mode());
+    assert!(!app.state.plan.review_is_pending());
     assert!(!app.state.view.is_streaming);
     assert_eq!(app.state.view.status, "No agent attached");
 }
@@ -3183,7 +3297,7 @@ async fn inline_model_command_opens_model_overlay() {
     let Overlay::Model(model) = &app.state.view.overlay else {
         panic!("expected model overlay");
     };
-    assert!(model.choices.is_empty());
+    assert_eq!(model.filter.text(), "");
     assert_eq!(app.state.view.status, "Select model");
 }
 

@@ -36,7 +36,8 @@ pub use overlay::{
     TreeForkSelection, TreeNavigationSelection, TreeOverlay,
 };
 pub(crate) use overlay_input::{OverlayEffect, OverlayInputAction};
-pub use plan::{PlanAction, PlanActionChooser, PlanControlFocus, PlanProtocolState, PlanState};
+pub(crate) use plan::PlanCompactionState;
+pub use plan::{PlanAction, PlanActionChooser, PlanControlFocus, PlanState};
 #[cfg(test)]
 pub(crate) use prompt::LARGE_PASTE_CHAR_THRESHOLD;
 pub use prompt::PromptComposer;

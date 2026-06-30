@@ -1,10 +1,12 @@
-mod protocol;
 mod session;
+mod workflow;
 
 use crate::plan::PlanDocument;
 
-pub use self::protocol::{PlanAction, PlanActionChooser, PlanProtocolState};
 use self::session::PlanSessionState;
+pub(crate) use self::workflow::PlanCompactionState;
+use self::workflow::PlanWorkflow;
+pub use self::workflow::{PlanAction, PlanActionChooser};
 use crate::plan::PlanArtifactSnapshot;
 
 use super::scroll::TranscriptScroll;
@@ -23,7 +25,7 @@ pub struct PlanState {
     control_focus: PlanControlFocus,
     selected_tab: usize,
     scroll: TranscriptScroll,
-    protocol: PlanProtocolState,
+    workflow: PlanWorkflow,
 }
 
 impl PlanState {
@@ -34,12 +36,12 @@ impl PlanState {
             control_focus: PlanControlFocus::Actions,
             selected_tab: 0,
             scroll: TranscriptScroll::new(),
-            protocol: PlanProtocolState::Idle,
+            workflow: PlanWorkflow::new(),
         }
     }
 
-    pub const fn protocol_state(&self) -> &PlanProtocolState {
-        &self.protocol
+    pub const fn workflow(&self) -> &PlanWorkflow {
+        &self.workflow
     }
 
     pub fn start_session(&mut self, session_id: &str) {
@@ -48,7 +50,7 @@ impl PlanState {
             self.control_focus = PlanControlFocus::Actions;
             self.selected_tab = 0;
             self.scroll.scroll_to_top();
-            self.protocol.finish_planning();
+            self.workflow.finish_planning();
         }
     }
 
@@ -58,19 +60,45 @@ impl PlanState {
     }
 
     pub fn begin_planning(&mut self) {
-        self.protocol.begin_planning();
+        self.workflow.begin_drafting();
     }
 
     pub fn finish_planning(&mut self) {
-        self.protocol.finish_planning();
+        self.workflow.finish_planning();
     }
 
     pub fn mark_submit_pending(&mut self) {
-        self.protocol.mark_submit_pending();
+        self.workflow.mark_submit_pending();
+    }
+
+    pub fn mark_accepted(&mut self) {
+        self.control_focus = PlanControlFocus::Actions;
+        self.workflow.mark_accepted();
     }
 
     pub fn mark_implementing(&mut self) {
-        self.protocol.mark_implementing();
+        self.workflow.mark_implementing();
+    }
+
+    pub fn mark_completed(&mut self) {
+        self.workflow.mark_completed();
+    }
+
+    pub fn mark_abandoned(&mut self) {
+        self.workflow.mark_abandoned();
+    }
+
+    pub fn restore_lifecycle(&mut self, status: cersei_memory::PlanLifecycleStatus) {
+        self.control_focus = PlanControlFocus::Actions;
+        self.workflow.restore_lifecycle(status);
+    }
+
+    pub fn is_implementing(&self) -> bool {
+        self.workflow.is_implementing()
+    }
+
+    pub fn is_idle(&self) -> bool {
+        self.workflow.is_idle()
     }
 
     pub fn review_submitted_plan(&mut self, document: PlanDocument) {
@@ -82,19 +110,19 @@ impl PlanState {
 
     pub fn mark_review_pending(&mut self) {
         self.control_focus = PlanControlFocus::Actions;
-        self.protocol.mark_review_pending();
+        self.workflow.mark_review_pending();
     }
 
     pub fn review_is_pending(&self) -> bool {
-        self.protocol.review_is_pending()
+        self.workflow.review_is_pending()
     }
 
     pub fn review_action(&self) -> Option<&PlanActionChooser> {
-        self.protocol.review_action()
+        self.workflow.review_action()
     }
 
     pub fn review_action_mut(&mut self) -> Option<&mut PlanActionChooser> {
-        self.protocol.review_action_mut()
+        self.workflow.review_action_mut()
     }
 
     pub fn selected_review_action(&self) -> Option<PlanAction> {
@@ -139,7 +167,7 @@ impl PlanState {
             self.control_focus = PlanControlFocus::Actions;
             self.selected_tab = 0;
             self.scroll.scroll_to_top();
-            self.protocol.finish_planning();
+            self.workflow.finish_planning();
             return false;
         }
         self.selected_tab = self.selected_tab.min(self.max_tab_index());
@@ -153,7 +181,7 @@ impl PlanState {
         self.control_focus = PlanControlFocus::Actions;
         self.selected_tab = 0;
         self.scroll.scroll_to_top();
-        self.protocol.finish_planning();
+        self.workflow.finish_planning();
     }
 
     pub fn open_view(&mut self) {
@@ -316,10 +344,8 @@ mod tests {
         ));
 
         state.mark_implementing();
-        assert!(matches!(
-            state.protocol_state(),
-            PlanProtocolState::Implementing
-        ));
+        assert!(state.is_implementing());
+        assert!(!state.review_is_pending());
     }
 
     #[test]
@@ -344,7 +370,7 @@ mod tests {
         state.clear_document();
 
         assert!(state.tracked_artifact().is_none());
-        assert!(matches!(state.protocol_state(), PlanProtocolState::Idle));
+        assert!(state.is_idle());
     }
 
     #[test]
@@ -365,7 +391,7 @@ mod tests {
         assert!(state.document().is_none());
         assert!(state.tracked_artifact().is_none());
         assert!(!state.is_view_open());
-        assert!(matches!(state.protocol_state(), PlanProtocolState::Idle));
+        assert!(state.is_idle());
     }
 
     #[test]

@@ -2,8 +2,8 @@ use std::fmt::Write as _;
 
 use crate::app::events::AppEvent;
 use crate::commands::slash_command_tail;
-use crate::plan::{PlanDocument, PlanStatus};
-use crate::state::{InputMode, PlanAction, PlanControlFocus, PlanProtocolState, SubmittedPrompt};
+use crate::plan::PlanDocument;
+use crate::state::{InputMode, PlanAction, PlanCompactionState, PlanControlFocus, SubmittedPrompt};
 
 use crate::session::{QueuedFollowUp, QueuedFollowUpPersistence};
 
@@ -263,8 +263,8 @@ impl App {
     pub(super) fn compaction_plan_mode_context(&self) -> Option<String> {
         let plan = self.compaction_plan_document();
         let mut context = String::from("[CURRENT_PLAN_MODE_STATE]\n");
-        match self.state.plan.protocol_state() {
-            PlanProtocolState::ReviewPending { chooser } => {
+        match self.state.plan.workflow().compaction_state(plan.as_ref()) {
+            PlanCompactionState::ReviewPending { chooser, .. } => {
                 let selected_action = plan_action_label(chooser.selected_action());
                 let focus = match self.state.plan.control_focus() {
                     PlanControlFocus::Actions => {
@@ -284,37 +284,50 @@ impl App {
                 writeln!(&mut context, "- Current focus: {focus}.")
                     .expect("writing to String should not fail");
             }
-            PlanProtocolState::Implementing => {
+            PlanCompactionState::Accepted { document, .. } => {
+                let plan = document?;
+                context.push_str(
+                    "- State: accepted plan file is present, but no plan implementation stream is active.\n",
+                );
+                writeln!(&mut context, "- Plan name: {}", plan.display_name())
+                    .expect("writing to String should not fail");
+                writeln!(
+                    &mut context,
+                    "- Plan artifact path: {}",
+                    plan.path.display()
+                )
+                .expect("writing to String should not fail");
+                context.push_str(
+                    "- Plan body omitted because this is not an active plan review or accepted implementation.\n",
+                );
+                return Some(context);
+            }
+
+            PlanCompactionState::Implementing { document } => {
                 context
                     .push_str("- State: plan implementation has started after user acceptance.\n");
-                if plan.is_none() {
+                if document.is_none() {
                     context.push_str(
                         "- Accepted plan file was not available for compaction context.\n",
                     );
                 }
             }
-            PlanProtocolState::Planning => {
+            PlanCompactionState::Drafting => {
                 context.push_str(
                     "- State: plan mode is still drafting; no plan action has been accepted.\n",
                 );
             }
-            PlanProtocolState::SubmitPending => {
+            PlanCompactionState::SubmitPending => {
                 context.push_str(
                     "- State: plan submission is in progress; no plan action has been accepted.\n",
                 );
             }
-            PlanProtocolState::Idle => {
-                let plan = plan?;
-                if plan.status == PlanStatus::Accepted {
-                    context.push_str(
-                        "- State: accepted plan file is present, but no plan implementation stream is active.\n",
-                    );
-                } else {
-                    context.push_str(
-                        "- State: saved plan is present, but plan mode is idle and chat is active.\n",
-                    );
-                    context.push_str("- The user has not accepted this plan for implementation.\n");
-                }
+            PlanCompactionState::Idle { document } => {
+                let plan = document?;
+                context.push_str(
+                    "- State: saved plan is present, but plan mode is idle and chat is active.\n",
+                );
+                context.push_str("- The user has not accepted this plan for implementation.\n");
                 writeln!(&mut context, "- Plan name: {}", plan.display_name())
                     .expect("writing to String should not fail");
                 writeln!(
@@ -370,21 +383,21 @@ impl App {
             plan.slug.clone(),
             plan.display_name(),
         );
-        let input = match self.state.plan.protocol_state() {
-            PlanProtocolState::Implementing => {
-                cersei_agent::RunInput::plan_implementation_artifact(
-                    visible_text,
-                    plan.markdown.as_str(),
-                    cersei_agent::AcceptedPlanContext::CurrentSession,
-                    artifact,
-                )
-            }
-            _ if self.state.is_plan_mode() => cersei_agent::RunInput::plan_refinement_artifact(
+        let input = if self.state.plan.is_implementing() {
+            cersei_agent::RunInput::plan_implementation_artifact(
+                visible_text,
+                plan.markdown.as_str(),
+                cersei_agent::AcceptedPlanContext::CurrentSession,
+                artifact,
+            )
+        } else if self.state.is_plan_mode() {
+            cersei_agent::RunInput::plan_refinement_artifact(
                 visible_text,
                 plan.markdown.as_str(),
                 artifact,
-            ),
-            _ => return input,
+            )
+        } else {
+            return input;
         };
         input.with_references(references).with_skills(skills)
     }
