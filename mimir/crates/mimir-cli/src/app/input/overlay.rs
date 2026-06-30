@@ -32,6 +32,9 @@ impl App {
             OverlayEffect::SetModelSettings(model) => {
                 self.set_model_settings(model);
             }
+            OverlayEffect::SetWebSearchProvider(provider) => {
+                self.set_web_search_provider(provider);
+            }
             OverlayEffect::SubmitInitPrompt(focus) => {
                 self.state.view.overlay = Overlay::None;
                 self.submit_init_prompt(&focus);

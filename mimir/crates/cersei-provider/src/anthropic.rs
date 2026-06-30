@@ -351,6 +351,7 @@ fn anthropic_content_block(block: &ContentBlock) -> Option<serde_json::Value> {
         ContentBlock::Thinking {
             thinking,
             signature,
+            ..
         } => Some(serde_json::json!({
             "type": "thinking",
             "thinking": thinking,
@@ -448,6 +449,7 @@ fn parse_sse_event(raw: &str) -> Option<StreamEvent> {
                 "thinking_delta" => Some(StreamEvent::ThinkingDelta {
                     index,
                     thinking: delta["thinking"].as_str().unwrap_or("").to_string(),
+                    kind: ThinkingKind::Hidden,
                 }),
                 "signature_delta" => Some(StreamEvent::ThinkingSignatureDelta {
                     index,

@@ -2,8 +2,10 @@ use crate::commands::{CommandId, CommandPalette, slash_command_tail};
 use crate::session::{ModelSettings, SessionListItem};
 use crate::state::{
     LoginOverlay, LoginStage, ModelChoice, ModelOverlay, ModelOverlayAction, ModelOverlayMode,
-    Overlay, SessionsOverlay, SettingsOverlay, TextEdit, TreeActionTarget, TreeOverlay,
+    Overlay, SessionsOverlay, SettingsChange, SettingsOverlay, TextEdit, TreeActionTarget,
+    TreeOverlay,
 };
+use cersei_tools::web_search::WebSearchProvider;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OverlayInputAction {
@@ -33,6 +35,7 @@ pub(crate) enum OverlayEffect {
     SubmitModePrompt(String),
     TogglePlanMode,
     SetModelSettings(ModelSettings),
+    SetWebSearchProvider(WebSearchProvider),
     CompactContext,
     NewSession,
     Quit,
@@ -176,14 +179,24 @@ fn handle_settings_key(
             OverlayEffect::None
         }
         OverlayInputAction::MoveLeft => {
-            settings.decrease_selected();
-            OverlayEffect::SetModelSettings(settings.model.clone())
+            let change = settings.decrease_selected();
+            settings_effect(settings, change)
         }
         OverlayInputAction::MoveRight | OverlayInputAction::Activate => {
-            settings.increase_selected();
-            OverlayEffect::SetModelSettings(settings.model.clone())
+            let change = settings.increase_selected();
+            settings_effect(settings, change)
         }
         OverlayInputAction::EditText(_) => OverlayEffect::None,
+    }
+}
+
+fn settings_effect(settings: &SettingsOverlay, change: Option<SettingsChange>) -> OverlayEffect {
+    match change {
+        Some(SettingsChange::Model) => OverlayEffect::SetModelSettings(settings.model.clone()),
+        Some(SettingsChange::WebSearchProvider) => {
+            OverlayEffect::SetWebSearchProvider(settings.web_search_provider)
+        }
+        None => OverlayEffect::None,
     }
 }
 
@@ -429,10 +442,13 @@ mod tests {
 
     #[test]
     fn settings_adjusts_thinking_effort_with_arrows() {
-        let mut overlay = Overlay::Settings(Box::new(SettingsOverlay::new(ModelSettings {
-            thinking_effort: crate::session::ThinkingEffort::High,
-            ..ModelSettings::default()
-        })));
+        let mut overlay = Overlay::Settings(Box::new(SettingsOverlay::new(
+            ModelSettings {
+                thinking_effort: crate::session::ThinkingEffort::High,
+                ..ModelSettings::default()
+            },
+            WebSearchProvider::Auto,
+        )));
 
         let effect = overlay.handle_input(OverlayInputAction::MoveRight);
         assert_eq!(
@@ -455,8 +471,10 @@ mod tests {
 
     #[test]
     fn settings_adjusts_context_window_on_selected_row() {
-        let mut overlay =
-            Overlay::Settings(Box::new(SettingsOverlay::new(ModelSettings::default())));
+        let mut overlay = Overlay::Settings(Box::new(SettingsOverlay::new(
+            ModelSettings::default(),
+            WebSearchProvider::Auto,
+        )));
 
         assert_eq!(
             overlay.handle_input(OverlayInputAction::Next),
@@ -470,6 +488,31 @@ mod tests {
                 context_window_tokens_manual: true,
                 ..ModelSettings::default()
             })
+        );
+    }
+
+    #[test]
+    fn settings_adjusts_web_search_provider_on_runtime_row() {
+        let mut overlay = Overlay::Settings(Box::new(SettingsOverlay::new(
+            ModelSettings::default(),
+            WebSearchProvider::Auto,
+        )));
+
+        assert_eq!(
+            overlay.handle_input(OverlayInputAction::Next),
+            OverlayEffect::None
+        );
+        assert_eq!(
+            overlay.handle_input(OverlayInputAction::Next),
+            OverlayEffect::None
+        );
+        assert_eq!(
+            overlay.handle_input(OverlayInputAction::MoveRight),
+            OverlayEffect::SetWebSearchProvider(WebSearchProvider::Perplexity)
+        );
+        assert_eq!(
+            overlay.handle_input(OverlayInputAction::MoveLeft),
+            OverlayEffect::SetWebSearchProvider(WebSearchProvider::Auto)
         );
     }
 

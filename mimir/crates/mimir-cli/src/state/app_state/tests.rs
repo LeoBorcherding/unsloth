@@ -5,12 +5,12 @@ use cersei_memory::{
 };
 use cersei_tools::{ToolOutputProfile, ToolPresentation};
 use cersei_types::{
-    ContentBlock, Message, MessageContent, MessageMetadata, ToolResultContent, Usage,
+    ContentBlock, Message, MessageContent, MessageMetadata, ThinkingKind, ToolResultContent, Usage,
 };
 
 use super::AppState;
 use crate::state::{
-    CumulativeUsage, InputSurface, SubmittedPrompt, ToolCall, ToolFinishedUpdate,
+    CumulativeUsage, InputSurface, SubmittedPrompt, ThinkingPart, ToolCall, ToolFinishedUpdate,
     ToolStartedUpdate, ToolStatus, TranscriptExpansion, TreeActionTarget, TurnPart, TurnRole,
 };
 
@@ -73,7 +73,7 @@ fn streaming_text_commits_to_assistant_turn() {
     let mut state = AppState::new();
 
     state.push_text_delta("hello");
-    state.push_thinking_delta("thinking");
+    state.push_thinking_delta("thinking", ThinkingKind::Hidden);
     state.commit_assistant();
 
     assert!(!state.view.is_streaming);
@@ -83,7 +83,7 @@ fn streaming_text_commits_to_assistant_turn() {
         state.transcript.turns[0].parts,
         vec![
             TurnPart::Text("hello".to_string()),
-            TurnPart::Thinking("thinking".to_string())
+            TurnPart::Thinking(ThinkingPart::hidden("thinking"))
         ]
     );
     assert!(state.transcript.progressing_parts().is_empty());

@@ -1,3 +1,4 @@
+use cersei_types::ThinkingKind;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use std::ops::Range;
@@ -59,6 +60,7 @@ pub(super) enum TranscriptCell<'a> {
         content: &'a str,
         state: ThinkingState,
         expanded: bool,
+        kind: ThinkingKind,
     },
 }
 
@@ -79,7 +81,8 @@ impl TranscriptCell<'_> {
                 content,
                 state,
                 expanded,
-            } => thinking_lines(content, width, *state, *expanded),
+                kind,
+            } => thinking_lines(content, width, *state, *expanded, *kind),
         }
     }
 }
@@ -382,8 +385,9 @@ fn thinking_lines(
     width: u16,
     state: ThinkingState,
     expanded: bool,
+    kind: ThinkingKind,
 ) -> Vec<Line<'static>> {
-    if matches!(state, ThinkingState::Complete) {
+    if matches!(state, ThinkingState::Complete) && kind != ThinkingKind::Summary {
         return Vec::new();
     }
 
@@ -392,6 +396,8 @@ fn thinking_lines(
         return Vec::new();
     }
 
+    let expanded =
+        expanded || (matches!(state, ThinkingState::Complete) && kind == ThinkingKind::Summary);
     let mut lines = thinking_header_lines(summary.title, width, expanded);
     if !expanded || summary.body.trim().is_empty() {
         return lines;
@@ -649,6 +655,7 @@ mod tests {
             80,
             ThinkingState::Streaming,
             false,
+            ThinkingKind::Hidden,
         );
         let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
@@ -664,10 +671,35 @@ mod tests {
 
     #[test]
     fn completed_thinking_is_hidden() {
-        let lines = thinking_lines("checked the plan", 80, ThinkingState::Complete, false);
+        let lines = thinking_lines(
+            "checked the plan",
+            80,
+            ThinkingState::Complete,
+            false,
+            ThinkingKind::Hidden,
+        );
         let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
         assert!(rendered.is_empty());
+    }
+
+    #[test]
+    fn completed_summary_thinking_is_rendered() {
+        let lines = thinking_lines(
+            "**Inspecting context**\n\nchecked the plan",
+            80,
+            ThinkingState::Complete,
+            false,
+            ThinkingKind::Summary,
+        );
+        let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+
+        assert_eq!(rendered[0], "- Thinking: Inspecting context");
+        assert!(
+            rendered
+                .iter()
+                .any(|line| line.contains("checked the plan"))
+        );
     }
 
     #[test]
@@ -677,6 +709,7 @@ mod tests {
             80,
             ThinkingState::Streaming,
             false,
+            ThinkingKind::Hidden,
         );
         let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
@@ -691,6 +724,7 @@ mod tests {
             80,
             ThinkingState::Streaming,
             true,
+            ThinkingKind::Hidden,
         );
         let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 

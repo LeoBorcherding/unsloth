@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use cersei_agent::TreeNavigationRequest;
 use cersei_memory::{JsonlMemory, SessionLeafTarget};
+use cersei_tools::web_search::WebSearchProvider;
 
 use crate::llm::connection::{self, Connection};
 use crate::session::{ModelSettings, SessionListItem, load_sessions, load_transcript};
@@ -69,6 +70,7 @@ impl App {
     pub(super) fn open_settings(&mut self) {
         self.state.view.overlay = Overlay::Settings(Box::new(SettingsOverlay::new(
             self.session_config.model.clone(),
+            self.session_config.web_search_provider,
         )));
         self.state.set_status("Settings");
     }
@@ -89,6 +91,19 @@ impl App {
                 model.thinking_effort.as_str(),
                 model.context_window_label()
             ));
+        }
+    }
+
+    pub(super) fn set_web_search_provider(&mut self, provider: WebSearchProvider) {
+        self.session_config.web_search_provider = provider;
+        let save_result = self.config_store.save_global_web_search_provider(provider);
+        self.spawn_agent_rebuild_after_settings_change();
+        if let Err(error) = save_result {
+            self.state
+                .set_status(format!("Settings · save error: {error}"));
+        } else {
+            self.state
+                .set_status(format!("Settings · web search {provider}"));
         }
     }
 
@@ -389,7 +404,7 @@ impl App {
             target_session_id: session.id.clone(),
         });
         let mut session_config = self.session_config.clone();
-        session_config.id = session.id.clone();
+        session_config.id.clone_from(&session.id);
         self.state.view.overlay = Overlay::None;
         self.state.set_status("Resuming session...");
 

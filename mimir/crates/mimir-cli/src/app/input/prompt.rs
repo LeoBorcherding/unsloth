@@ -30,7 +30,7 @@ impl App {
                 self.state.set_status("Sent response");
                 self.state.scroll_to_bottom();
             } else if self.session.is_streaming() {
-                self.enqueue_realtime_follow_up(prompt).await;
+                self.enqueue_realtime_follow_up(prompt);
             } else {
                 self.events.send(AppEvent::SubmitInput(prompt));
             }

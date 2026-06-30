@@ -972,7 +972,7 @@ fn session_info_from_jsonl(
     let model = projected
         .iter()
         .filter_map(|projection| projection.model())
-        .last();
+        .next_back();
     let cwd = (!header.cwd.trim().is_empty()).then(|| PathBuf::from(header.cwd.trim()));
 
     Ok(SessionInfo {

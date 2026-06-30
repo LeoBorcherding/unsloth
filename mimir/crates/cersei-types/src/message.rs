@@ -41,6 +41,7 @@ pub enum ContentBlock {
     Thinking {
         thinking: String,
         signature: String,
+        kind: ThinkingKind,
     },
     RedactedThinking {
         data: String,
@@ -56,6 +57,14 @@ pub enum ContentBlock {
         block_type: String,
         data: Map<String, Value>,
     },
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ThinkingKind {
+    #[default]
+    Hidden,
+    Summary,
 }
 
 impl Serialize for ContentBlock {
@@ -101,9 +110,16 @@ impl Serialize for ContentBlock {
             Self::Thinking {
                 thinking,
                 signature,
+                kind,
             } => {
                 map.insert("type".into(), Value::String("thinking".into()));
                 map.insert("thinking".into(), Value::String(thinking.clone()));
+                if *kind != ThinkingKind::Hidden {
+                    map.insert(
+                        "kind".into(),
+                        serde_json::to_value(kind).map_err(serde::ser::Error::custom)?,
+                    );
+                }
                 if !signature.is_empty() {
                     map.insert("signature".into(), Value::String(signature.clone()));
                 }
@@ -177,6 +193,7 @@ impl<'de> Deserialize<'de> for ContentBlock {
             }),
             "thinking" => Ok(Self::Thinking {
                 thinking: take_string(&mut map, "thinking")?,
+                kind: optional_value(&mut map, "kind")?.unwrap_or_default(),
                 signature: map
                     .remove("signature")
                     .and_then(|value| value.as_str().map(ToString::to_string))
@@ -227,6 +244,20 @@ where
         .transpose()
         .map_err(E::custom)?
         .ok_or_else(|| E::custom(format!("missing field `{key}`")))
+}
+
+fn optional_value<T, E>(
+    map: &mut Map<String, Value>,
+    key: &str,
+) -> std::result::Result<Option<T>, E>
+where
+    T: for<'de> Deserialize<'de>,
+    E: serde::de::Error,
+{
+    map.remove(key)
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(E::custom)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

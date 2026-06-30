@@ -1,5 +1,5 @@
 use super::*;
-use cersei_types::ToolResultContent;
+use cersei_types::{ThinkingKind, ToolResultContent};
 
 fn tool_part(part: &TurnPart) -> &ToolCall {
     match part {
@@ -57,6 +57,7 @@ fn turns_from_messages_keeps_signed_hidden_thinking_as_group_boundary() {
         },
         ContentBlock::Thinking {
             thinking: String::new(),
+            kind: ThinkingKind::Hidden,
             signature: serde_json::json!({
                 "type": "reasoning",
                 "id": "rs_1",
@@ -75,8 +76,29 @@ fn turns_from_messages_keeps_signed_hidden_thinking_as_group_boundary() {
     assert_eq!(turns.len(), 1);
     assert_eq!(turns[0].parts.len(), 3);
     assert!(matches!(turns[0].parts[0], TurnPart::Tool(_)));
-    assert!(matches!(turns[0].parts[1], TurnPart::Thinking(ref text) if text.is_empty()));
+    assert!(matches!(
+        turns[0].parts[1],
+        TurnPart::Thinking(ref thinking)
+            if thinking.content.is_empty() && thinking.kind == ThinkingKind::Hidden
+    ));
     assert!(matches!(turns[0].parts[2], TurnPart::Tool(_)));
+}
+
+#[test]
+fn turns_from_messages_preserves_summary_thinking_kind() {
+    let turns = turns_from_messages(&[Message::assistant_blocks(vec![ContentBlock::Thinking {
+        thinking: "**Need another lookup**\n\nNeed the second file.".to_string(),
+        kind: ThinkingKind::Summary,
+        signature: String::new(),
+    }])]);
+
+    assert_eq!(turns.len(), 1);
+    assert!(matches!(
+        turns[0].parts[0],
+        TurnPart::Thinking(ref thinking)
+            if thinking.content.contains("Need the second file.")
+                && thinking.kind == ThinkingKind::Summary
+    ));
 }
 
 #[test]

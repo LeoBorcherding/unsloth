@@ -388,11 +388,14 @@ async fn process_stream_event(
             .await;
             Ok(())
         }
-        StreamEvent::ThinkingDelta { thinking, .. } => {
+        StreamEvent::ThinkingDelta { thinking, kind, .. } => {
             emit_session_stream_event(
                 agent,
                 event_tx,
-                crate::events::StreamEvent::ThinkingDelta(thinking.clone()),
+                crate::events::StreamEvent::ThinkingDelta {
+                    text: thinking.clone(),
+                    kind: *kind,
+                },
             )
             .await;
             Ok(())

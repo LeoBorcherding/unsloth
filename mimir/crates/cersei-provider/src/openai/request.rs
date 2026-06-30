@@ -252,6 +252,7 @@ fn assistant_reasoning(content: &MessageContent) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cersei_types::ThinkingKind;
 
     #[test]
     fn replay_reasoning_content_when_enabled() {
@@ -260,6 +261,7 @@ mod tests {
             ContentBlock::Thinking {
                 thinking: "thinking".to_string(),
                 signature: String::new(),
+                kind: ThinkingKind::Hidden,
             },
             ContentBlock::Text {
                 text: "Hello".to_string(),
@@ -279,6 +281,7 @@ mod tests {
             ContentBlock::Thinking {
                 thinking: "thinking".to_string(),
                 signature: String::new(),
+                kind: ThinkingKind::Hidden,
             },
             ContentBlock::Text {
                 text: "Hello".to_string(),

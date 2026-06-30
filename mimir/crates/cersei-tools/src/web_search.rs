@@ -1,4 +1,4 @@
-//! `web_search` tool backed by Exa or a Brave-compatible search API.
+//! `web_search` tool backed by Perplexity, Exa, or a Brave-compatible API.
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -9,6 +9,8 @@ use crate::{
     ToolDisplayLabels, ToolPresentation, ToolResult,
 };
 
+/// Environment variable for the Perplexity Search API key.
+const PERPLEXITY_API_KEY_ENV: &str = "PERPLEXITY_API_KEY";
 /// Environment variable for the preferred Exa API key.
 const EXA_API_KEY_ENV: &str = "EXA_API_KEY";
 /// Environment variable for the fallback Brave-compatible API key.
@@ -17,6 +19,8 @@ const SEARCH_API_KEY_ENV: &str = "CERSEI_SEARCH_API_KEY";
 const SEARCH_API_URL_ENV: &str = "CERSEI_SEARCH_API_URL";
 /// Default fallback search endpoint.
 const DEFAULT_SEARCH_URL: &str = "https://api.search.brave.com/res/v1/web/search";
+/// Perplexity Search API endpoint.
+const PERPLEXITY_SEARCH_URL: &str = "https://api.perplexity.ai/search";
 /// Exa search endpoint.
 const EXA_API_SEARCH_URL: &str = "https://api.exa.ai/search";
 /// Default result count.
@@ -24,7 +28,94 @@ const DEFAULT_NUM_RESULTS: usize = 5;
 /// Model-facing maximum result count.
 const MAX_NUM_RESULTS: usize = 10;
 
-pub struct WebSearchTool;
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum WebSearchProvider {
+    #[default]
+    Auto,
+    Perplexity,
+    Exa,
+    Brave,
+}
+
+impl WebSearchProvider {
+    const VALUES: [Self; 4] = [Self::Auto, Self::Perplexity, Self::Exa, Self::Brave];
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Perplexity => "perplexity",
+            Self::Exa => "exa",
+            Self::Brave => "brave",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "perplexity" => Some(Self::Perplexity),
+            "exa" => Some(Self::Exa),
+            "brave" => Some(Self::Brave),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn previous(self) -> Self {
+        let index = Self::VALUES
+            .iter()
+            .position(|provider| *provider == self)
+            .unwrap_or_default();
+        let previous = index.checked_sub(1).unwrap_or(Self::VALUES.len() - 1);
+        Self::VALUES[previous]
+    }
+
+    #[must_use]
+    pub fn next(self) -> Self {
+        let index = Self::VALUES
+            .iter()
+            .position(|provider| *provider == self)
+            .unwrap_or_default();
+        Self::VALUES[(index + 1) % Self::VALUES.len()]
+    }
+}
+
+impl std::fmt::Display for WebSearchProvider {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WebSearchTool {
+    provider: WebSearchProvider,
+}
+
+impl WebSearchTool {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            provider: WebSearchProvider::Auto,
+        }
+    }
+
+    #[must_use]
+    pub const fn with_provider(provider: WebSearchProvider) -> Self {
+        Self { provider }
+    }
+
+    #[must_use]
+    pub const fn provider(&self) -> WebSearchProvider {
+        self.provider
+    }
+}
+
+impl Default for WebSearchTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -87,7 +178,7 @@ impl Tool for WebSearchTool {
     }
 
     fn description(&self) -> &str {
-        "Search the web through Exa when EXA_API_KEY is set, otherwise through the configured Brave-compatible search API."
+        "Search the web through the configured Perplexity, Exa, or Brave-compatible provider."
     }
 
     fn permission_level(&self) -> PermissionLevel {
@@ -95,7 +186,7 @@ impl Tool for WebSearchTool {
     }
 
     fn is_available(&self) -> bool {
-        exa_api_key_from_env().is_some() || search_api_key_from_env().is_some()
+        resolve_provider(self.provider).is_ok()
     }
 
     fn category(&self) -> ToolCategory {
@@ -134,7 +225,7 @@ impl Tool for WebSearchTool {
             "Search the web.",
             "Use web_search when current public information is needed. Keep queries specific, set mode=\"recent\" only for news or fresh updates, and keep num_results at the smallest useful count.",
             &[r#"{"query":"Rust async cancellation best practices","num_results":5}"#],
-            "If unavailable, neither EXA_API_KEY nor CERSEI_SEARCH_API_KEY is configured; explain that limitation or use fetch_url when the user supplied a URL.",
+            "If unavailable, no configured web search provider has an API key; explain that limitation or use fetch_url when the user supplied a URL.",
         )
     }
 
@@ -148,17 +239,156 @@ impl Tool for WebSearchTool {
             Err(error) => return ToolResult::error(format!("Invalid input: {error}")),
         };
 
-        if let Some(api_key) = exa_api_key_from_env() {
-            return execute_exa_provider(&request, &api_key).await;
+        match resolve_provider(self.provider) {
+            Ok(ResolvedSearchProvider::Perplexity(api_key)) => {
+                execute_perplexity_search(&request, &api_key).await
+            }
+            Ok(ResolvedSearchProvider::Exa(api_key)) => {
+                execute_exa_provider(&request, &api_key).await
+            }
+            Ok(ResolvedSearchProvider::Brave(api_key)) => {
+                execute_brave_search(&request, &api_key).await
+            }
+            Err(error) => ToolResult::error(error.message()),
         }
-        if let Some(api_key) = search_api_key_from_env() {
-            return execute_brave_search(&request, &api_key).await;
-        }
-
-        ToolResult::error(format!(
-            "web_search requires either {EXA_API_KEY_ENV} or {SEARCH_API_KEY_ENV}."
-        ))
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ResolvedSearchProvider {
+    Perplexity(String),
+    Exa(String),
+    Brave(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProviderResolveError {
+    NoAutoProvider,
+    MissingKey {
+        provider: WebSearchProvider,
+        env_var: &'static str,
+    },
+}
+
+impl ProviderResolveError {
+    fn message(self) -> String {
+        match self {
+            Self::NoAutoProvider => format!(
+                "web_search requires one of {PERPLEXITY_API_KEY_ENV}, {EXA_API_KEY_ENV}, or {SEARCH_API_KEY_ENV}."
+            ),
+            Self::MissingKey { provider, env_var } => format!(
+                "web_search provider \"{provider}\" requires {env_var}. Change /settings to another provider or set the key."
+            ),
+        }
+    }
+}
+
+fn resolve_provider(
+    provider: WebSearchProvider,
+) -> Result<ResolvedSearchProvider, ProviderResolveError> {
+    match provider {
+        WebSearchProvider::Auto => {
+            if let Some(api_key) = perplexity_api_key_from_env() {
+                return Ok(ResolvedSearchProvider::Perplexity(api_key));
+            }
+            if let Some(api_key) = exa_api_key_from_env() {
+                return Ok(ResolvedSearchProvider::Exa(api_key));
+            }
+            if let Some(api_key) = search_api_key_from_env() {
+                return Ok(ResolvedSearchProvider::Brave(api_key));
+            }
+            Err(ProviderResolveError::NoAutoProvider)
+        }
+        WebSearchProvider::Perplexity => perplexity_api_key_from_env()
+            .map(ResolvedSearchProvider::Perplexity)
+            .ok_or(ProviderResolveError::MissingKey {
+                provider,
+                env_var: PERPLEXITY_API_KEY_ENV,
+            }),
+        WebSearchProvider::Exa => exa_api_key_from_env()
+            .map(ResolvedSearchProvider::Exa)
+            .ok_or(ProviderResolveError::MissingKey {
+                provider,
+                env_var: EXA_API_KEY_ENV,
+            }),
+        WebSearchProvider::Brave => search_api_key_from_env()
+            .map(ResolvedSearchProvider::Brave)
+            .ok_or(ProviderResolveError::MissingKey {
+                provider,
+                env_var: SEARCH_API_KEY_ENV,
+            }),
+    }
+}
+
+#[derive(Serialize)]
+struct PerplexitySearchRequest {
+    query: String,
+    max_results: usize,
+}
+
+#[derive(Deserialize)]
+struct PerplexitySearchResponse {
+    results: Vec<PerplexityResult>,
+}
+
+#[derive(Deserialize)]
+struct PerplexityResult {
+    title: Option<String>,
+    url: String,
+    snippet: Option<String>,
+    date: Option<String>,
+    last_updated: Option<String>,
+}
+
+fn perplexity_request_body(request: &SearchRequest) -> PerplexitySearchRequest {
+    PerplexitySearchRequest {
+        query: request.query.clone(),
+        max_results: request.num_results,
+    }
+}
+
+async fn execute_perplexity_search(request: &SearchRequest, api_key: &str) -> ToolResult {
+    let request_body = perplexity_request_body(request);
+    let client = match reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+    {
+        Ok(client) => client,
+        Err(error) => return ToolResult::error(format!("HTTP client error: {error}")),
+    };
+
+    let response = match client
+        .post(PERPLEXITY_SEARCH_URL)
+        .bearer_auth(api_key)
+        .header("Content-Type", "application/json")
+        .json(&request_body)
+        .send()
+        .await
+    {
+        Ok(response) => response,
+        Err(error) => {
+            return ToolResult::error(format!("Perplexity search request failed: {error}"));
+        }
+    };
+
+    if !response.status().is_success() {
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        return ToolResult::error(format!("Perplexity API error ({status}): {body}"));
+    }
+
+    let search_response: PerplexitySearchResponse = match response.json().await {
+        Ok(response) => response,
+        Err(error) => {
+            return ToolResult::error(format!("Failed to parse Perplexity response: {error}"));
+        }
+    };
+
+    finish_results(
+        &request.query,
+        format_perplexity_results(&search_response.results, request.num_results),
+        None,
+    )
 }
 
 #[derive(Serialize)]
@@ -357,6 +587,42 @@ fn format_brave_results(json: &Value, limit: usize) -> String {
     output
 }
 
+fn format_perplexity_results(results: &[PerplexityResult], limit: usize) -> String {
+    let mut output = String::new();
+    for (index, result) in results.iter().enumerate().take(limit) {
+        let title = result.title.as_deref().unwrap_or("(no title)");
+        output.push_str(&format!("{}. **{}**\n", index + 1, title));
+        output.push_str(&format!("   {}\n", result.url));
+
+        if let Some(date) = &result.date
+            && !date.is_empty()
+        {
+            output.push_str(&format!("   Date: {date}\n"));
+        }
+        if let Some(updated) = &result.last_updated
+            && !updated.is_empty()
+        {
+            output.push_str(&format!("   Updated: {updated}\n"));
+        }
+        if let Some(snippet) = &result.snippet
+            && !snippet.is_empty()
+        {
+            output.push_str("   Snippet:\n");
+            push_indented_lines(&mut output, snippet, "     ");
+        }
+        output.push('\n');
+    }
+    output
+}
+
+fn push_indented_lines(output: &mut String, text: &str, indent: &str) {
+    for line in text.lines() {
+        output.push_str(indent);
+        output.push_str(line);
+        output.push('\n');
+    }
+}
+
 fn format_exa_results(results: &[ExaResult], limit: usize) -> String {
     let mut output = String::new();
     for (index, result) in results.iter().enumerate().take(limit) {
@@ -409,16 +675,20 @@ fn exa_snippet(result: &ExaResult) -> String {
     String::new()
 }
 
+fn perplexity_api_key_from_env() -> Option<String> {
+    env_api_key(PERPLEXITY_API_KEY_ENV)
+}
+
 fn exa_api_key_from_env() -> Option<String> {
-    std::env::var(EXA_API_KEY_ENV)
-        .ok()
-        .filter(|key| !key.is_empty())
+    env_api_key(EXA_API_KEY_ENV)
 }
 
 fn search_api_key_from_env() -> Option<String> {
-    std::env::var(SEARCH_API_KEY_ENV)
-        .ok()
-        .filter(|key| !key.is_empty())
+    env_api_key(SEARCH_API_KEY_ENV)
+}
+
+fn env_api_key(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|key| !key.is_empty())
 }
 
 #[cfg(test)]
@@ -431,7 +701,7 @@ mod tests {
 
     #[test]
     fn schema_is_minimal() {
-        let tool = WebSearchTool;
+        let tool = WebSearchTool::default();
         let schema = tool.input_schema();
         assert!(schema["properties"]["query"].is_object());
         assert_eq!(schema["additionalProperties"].as_bool(), Some(false));
@@ -472,6 +742,51 @@ mod tests {
         .expect("request should parse");
         assert_eq!(request.num_results, 1);
         assert_eq!(request.mode, SearchMode::Recent);
+    }
+
+    #[test]
+    fn provider_values_cycle_and_parse() {
+        assert_eq!(
+            WebSearchProvider::parse(" Perplexity "),
+            Some(WebSearchProvider::Perplexity)
+        );
+        assert_eq!(WebSearchProvider::parse("missing"), None);
+        assert_eq!(
+            WebSearchProvider::Auto.next(),
+            WebSearchProvider::Perplexity
+        );
+        assert_eq!(WebSearchProvider::Auto.previous(), WebSearchProvider::Brave);
+        assert_eq!(WebSearchProvider::Brave.to_string(), "brave");
+    }
+
+    #[test]
+    fn perplexity_adapter_uses_minimal_search_body_for_recent_mode() {
+        let request = SearchRequest {
+            query: "ai regulation".to_string(),
+            num_results: 4,
+            mode: SearchMode::Recent,
+        };
+        let body =
+            serde_json::to_value(perplexity_request_body(&request)).expect("body serializes");
+
+        assert_eq!(body["query"].as_str(), Some("ai regulation"));
+        assert_eq!(body["max_results"].as_u64(), Some(4));
+        assert!(body.get("search_context_size").is_none());
+        assert!(body.get("search_recency_filter").is_none());
+    }
+
+    #[test]
+    fn perplexity_adapter_uses_minimal_search_body_for_general_mode() {
+        let request = SearchRequest {
+            query: "rust async".to_string(),
+            num_results: 5,
+            mode: SearchMode::General,
+        };
+        let body =
+            serde_json::to_value(perplexity_request_body(&request)).expect("body serializes");
+
+        assert!(body.get("search_recency_filter").is_none());
+        assert!(body.get("search_context_size").is_none());
     }
 
     #[test]
@@ -532,6 +847,40 @@ mod tests {
     }
 
     #[test]
+    fn perplexity_results_keep_standard_heading_shape() {
+        let results = vec![
+            PerplexityResult {
+                title: Some("Rust async cancellation".to_string()),
+                url: "https://example.com/rust".to_string(),
+                snippet: Some(
+                    "### Day by day forecast\n4. **Nested heading from source**\n|Time|Weather|"
+                        .to_string(),
+                ),
+                date: Some("2026-06-30".to_string()),
+                last_updated: None,
+            },
+            PerplexityResult {
+                title: None,
+                url: "https://example.com/untitled".to_string(),
+                snippet: None,
+                date: None,
+                last_updated: Some("2026-06-29".to_string()),
+            },
+        ];
+
+        let output = format_perplexity_results(&results, 10);
+
+        assert!(output.contains("1. **Rust async cancellation**"));
+        assert!(output.contains("https://example.com/rust"));
+        assert!(output.contains("Date: 2026-06-30"));
+        assert!(output.contains("Snippet:\n     ### Day by day forecast"));
+        assert!(output.contains("     4. **Nested heading from source**"));
+        assert!(output.contains("     |Time|Weather|"));
+        assert!(output.contains("2. **(no title)**"));
+        assert!(output.contains("Updated: 2026-06-29"));
+    }
+
+    #[test]
     fn exa_snippet_truncates_on_char_boundaries() {
         let result = ExaResult {
             title: None,
@@ -552,17 +901,23 @@ mod tests {
     #[test]
     fn availability_tracks_either_api_key() {
         let _guard = ENV_LOCK.lock().expect("env lock should not be poisoned");
+        let previous_perplexity = std::env::var_os(PERPLEXITY_API_KEY_ENV);
         let previous_exa = std::env::var_os(EXA_API_KEY_ENV);
         let previous_search = std::env::var_os(SEARCH_API_KEY_ENV);
-        let tool = WebSearchTool;
+        let tool = WebSearchTool::default();
 
         // SAFETY: This test serializes environment mutation and restores the
         // original values before releasing the lock.
         unsafe {
+            std::env::remove_var(PERPLEXITY_API_KEY_ENV);
             std::env::remove_var(EXA_API_KEY_ENV);
             std::env::remove_var(SEARCH_API_KEY_ENV);
             assert!(!tool.is_available());
 
+            std::env::set_var(PERPLEXITY_API_KEY_ENV, "perplexity-key");
+            assert!(tool.is_available());
+
+            std::env::remove_var(PERPLEXITY_API_KEY_ENV);
             std::env::set_var(EXA_API_KEY_ENV, "exa-key");
             assert!(tool.is_available());
 
@@ -570,6 +925,36 @@ mod tests {
             std::env::set_var(SEARCH_API_KEY_ENV, "search-key");
             assert!(tool.is_available());
 
+            restore_env(PERPLEXITY_API_KEY_ENV, previous_perplexity);
+            restore_env(EXA_API_KEY_ENV, previous_exa);
+            restore_env(SEARCH_API_KEY_ENV, previous_search);
+        }
+    }
+
+    #[test]
+    fn explicit_provider_requires_its_own_key() {
+        let _guard = ENV_LOCK.lock().expect("env lock should not be poisoned");
+        let previous_perplexity = std::env::var_os(PERPLEXITY_API_KEY_ENV);
+        let previous_exa = std::env::var_os(EXA_API_KEY_ENV);
+        let previous_search = std::env::var_os(SEARCH_API_KEY_ENV);
+
+        // SAFETY: This test serializes environment mutation and restores the
+        // original values before releasing the lock.
+        unsafe {
+            std::env::remove_var(PERPLEXITY_API_KEY_ENV);
+            std::env::remove_var(EXA_API_KEY_ENV);
+            std::env::set_var(SEARCH_API_KEY_ENV, "search-key");
+
+            assert!(WebSearchTool::with_provider(WebSearchProvider::Brave).is_available());
+            assert!(!WebSearchTool::with_provider(WebSearchProvider::Perplexity).is_available());
+            assert_eq!(
+                resolve_provider(WebSearchProvider::Perplexity)
+                    .expect_err("missing key should be reported")
+                    .message(),
+                "web_search provider \"perplexity\" requires PERPLEXITY_API_KEY. Change /settings to another provider or set the key."
+            );
+
+            restore_env(PERPLEXITY_API_KEY_ENV, previous_perplexity);
             restore_env(EXA_API_KEY_ENV, previous_exa);
             restore_env(SEARCH_API_KEY_ENV, previous_search);
         }

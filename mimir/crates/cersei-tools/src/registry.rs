@@ -67,7 +67,7 @@ pub fn shell() -> Vec<Box<dyn Tool>> {
 pub fn web() -> Vec<Box<dyn Tool>> {
     vec![
         Box::new(web_fetch::WebFetchTool),
-        Box::new(web_search::WebSearchTool),
+        Box::new(web_search::WebSearchTool::default()),
     ]
 }
 

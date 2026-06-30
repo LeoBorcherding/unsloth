@@ -111,11 +111,11 @@ impl AppState {
         self.view.dirty = true;
     }
 
-    pub fn push_thinking_delta(&mut self, text: &str) {
+    pub fn push_thinking_delta(&mut self, text: &str, kind: cersei_types::ThinkingKind) {
         if !self.view.is_streaming {
             self.begin_stream();
         }
-        self.transcript.push_thinking_delta(text);
+        self.transcript.push_thinking_delta(text, kind);
         self.view.dirty = true;
     }
 

@@ -2,7 +2,8 @@
 
 use crate::tool_args::parse_tool_arguments;
 use cersei_types::{
-    ContentBlock, Message, MessageContent, MessageMetadata, Result, StopReason, StreamEvent, Usage,
+    ContentBlock, Message, MessageContent, MessageMetadata, Result, StopReason, StreamEvent,
+    ThinkingKind, Usage,
 };
 use std::{
     collections::{BTreeSet, HashMap},
@@ -18,6 +19,7 @@ pub struct StreamAccumulator {
     partial_text: HashMap<usize, String>,
     partial_json: HashMap<usize, String>,
     partial_thinking: HashMap<usize, String>,
+    partial_thinking_kinds: HashMap<usize, ThinkingKind>,
     partial_thinking_signatures: HashMap<usize, String>,
     block_types: HashMap<usize, String>,
     tool_call_ids: HashMap<usize, String>,
@@ -37,6 +39,7 @@ impl StreamAccumulator {
             partial_text: HashMap::new(),
             partial_json: HashMap::new(),
             partial_thinking: HashMap::new(),
+            partial_thinking_kinds: HashMap::new(),
             partial_thinking_signatures: HashMap::new(),
             block_types: HashMap::new(),
             tool_call_ids: HashMap::new(),
@@ -85,12 +88,11 @@ impl StreamAccumulator {
                     .or_default()
                     .push_str(&partial_json);
             }
-            StreamEvent::ThinkingDelta { index, thinking } => {
-                self.partial_thinking
-                    .entry(index)
-                    .or_default()
-                    .push_str(&thinking);
-            }
+            StreamEvent::ThinkingDelta {
+                index,
+                thinking,
+                kind,
+            } => self.push_thinking(index, &thinking, kind),
             StreamEvent::ThinkingSignatureDelta { index, signature } => {
                 self.partial_thinking_signatures
                     .entry(index)
@@ -118,6 +120,23 @@ impl StreamAccumulator {
         }
     }
 
+    fn push_thinking(&mut self, index: usize, thinking: &str, kind: ThinkingKind) {
+        match self.partial_thinking_kinds.get(&index).copied() {
+            Some(ThinkingKind::Summary) if kind == ThinkingKind::Hidden => {}
+            Some(ThinkingKind::Hidden) if kind == ThinkingKind::Summary => {
+                self.partial_thinking.insert(index, thinking.to_string());
+                self.partial_thinking_kinds.insert(index, kind);
+            }
+            _ => {
+                self.partial_thinking
+                    .entry(index)
+                    .or_default()
+                    .push_str(thinking);
+                self.partial_thinking_kinds.entry(index).or_insert(kind);
+            }
+        }
+    }
+
     fn finish_content_block(&mut self, index: usize) -> ContentBlock {
         let block_type = self.block_types.get(&index).cloned().unwrap_or_default();
         match block_type.as_str() {
@@ -141,6 +160,10 @@ impl StreamAccumulator {
                 thinking: self.partial_thinking.remove(&index).unwrap_or_default(),
                 signature: self
                     .partial_thinking_signatures
+                    .remove(&index)
+                    .unwrap_or_default(),
+                kind: self
+                    .partial_thinking_kinds
                     .remove(&index)
                     .unwrap_or_default(),
             },
@@ -426,6 +449,7 @@ mod tests {
         accumulator.process_event(StreamEvent::ThinkingDelta {
             index: 0,
             thinking: "reasoning".into(),
+            kind: ThinkingKind::Hidden,
         });
         accumulator.process_event(StreamEvent::ThinkingSignatureDelta {
             index: 0,
@@ -442,7 +466,47 @@ mod tests {
             ContentBlock::Thinking {
                 thinking,
                 signature,
-            } if thinking == "reasoning" && signature == "sig-1"
+                kind,
+            } if thinking == "reasoning" && signature == "sig-1" && *kind == ThinkingKind::Hidden
+        ));
+    }
+
+    #[test]
+    fn summary_thinking_replaces_hidden_reasoning_for_same_block() {
+        let mut accumulator = StreamAccumulator::new();
+        accumulator.process_event(StreamEvent::ContentBlockStart {
+            index: 0,
+            block_type: "thinking".into(),
+            id: None,
+            name: None,
+            provider_data: serde_json::Value::Null,
+        });
+        accumulator.process_event(StreamEvent::ThinkingDelta {
+            index: 0,
+            thinking: "raw hidden chain".into(),
+            kind: ThinkingKind::Hidden,
+        });
+        accumulator.process_event(StreamEvent::ThinkingDelta {
+            index: 0,
+            thinking: "**Looking up context**\n\nNeed the second file.".into(),
+            kind: ThinkingKind::Summary,
+        });
+        accumulator.process_event(StreamEvent::ThinkingDelta {
+            index: 0,
+            thinking: " more raw hidden chain".into(),
+            kind: ThinkingKind::Hidden,
+        });
+        accumulator.process_event(StreamEvent::ContentBlockStop { index: 0 });
+
+        let response = accumulator.into_response().unwrap();
+        let MessageContent::Blocks(blocks) = response.message.content().unwrap() else {
+            panic!("expected block content");
+        };
+        assert!(matches!(
+            &blocks[0],
+            ContentBlock::Thinking { thinking, kind, .. }
+                if thinking == "**Looking up context**\n\nNeed the second file."
+                    && *kind == ThinkingKind::Summary
         ));
     }
 

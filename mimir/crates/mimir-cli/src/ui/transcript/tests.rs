@@ -2,6 +2,8 @@ use std::time::{Duration, Instant};
 
 use ratatui::text::Line;
 
+use cersei_types::ThinkingKind;
+
 use cersei_agent::{
     ContextCompactionStatus, ContextCompactionStrategy, ContextTokenBreakdown,
     events::ContextCompactionOutcome,
@@ -13,7 +15,9 @@ use cersei_tools::{
 
 use crate::{
     app::App,
-    state::{ToolCall, ToolFinishedUpdate, ToolStartedUpdate, Turn, TurnPart, TurnRole},
+    state::{
+        ThinkingPart, ToolCall, ToolFinishedUpdate, ToolStartedUpdate, Turn, TurnPart, TurnRole,
+    },
 };
 
 use super::{
@@ -253,7 +257,8 @@ async fn transcript_lines_render_streaming_thinking_disclosure() {
     let mut app = App::new();
     let mut cache = TranscriptRenderCache::default();
 
-    app.state.push_thinking_delta("checking context");
+    app.state
+        .push_thinking_delta("checking context", ThinkingKind::Hidden);
     let rendered = transcript_lines(&app, 80, &mut cache)
         .iter()
         .map(line_text)
@@ -332,7 +337,7 @@ fn turn_lines_hide_committed_thinking() {
     let turn = Turn {
         role: TurnRole::Assistant,
         parts: vec![
-            TurnPart::Thinking("checking context".to_string()),
+            TurnPart::Thinking(ThinkingPart::hidden("checking context")),
             TurnPart::Text("done".to_string()),
         ],
     };
@@ -357,7 +362,7 @@ fn turn_lines_drop_committed_thinking_between_text_parts() {
         role: TurnRole::Assistant,
         parts: vec![
             TurnPart::Text("before".to_string()),
-            TurnPart::Thinking("checking context".to_string()),
+            TurnPart::Thinking(ThinkingPart::hidden("checking context")),
             TurnPart::Text("after".to_string()),
         ],
     };
@@ -375,9 +380,9 @@ fn turn_lines_drop_committed_thinking_between_text_parts() {
 #[test]
 fn live_turn_lines_only_show_trailing_active_thinking() {
     let parts = vec![
-        TurnPart::Thinking("**Old thought**\n\nchecking context".to_string()),
+        TurnPart::Thinking(ThinkingPart::hidden("**Old thought**\n\nchecking context")),
         TurnPart::Text("after old".to_string()),
-        TurnPart::Thinking("**Active thought**\n\nstill checking".to_string()),
+        TurnPart::Thinking(ThinkingPart::hidden("**Active thought**\n\nstill checking")),
     ];
 
     let rendered = render_live_parts(
@@ -623,7 +628,7 @@ fn hidden_thinking_between_exploration_tools_breaks_groups() {
         role: TurnRole::Assistant,
         parts: vec![
             TurnPart::Tool(file_read_tool("read-1", "src/a.rs", 1, 1, "a")),
-            TurnPart::Thinking(String::new()),
+            TurnPart::Thinking(ThinkingPart::hidden(String::new())),
             TurnPart::Tool(search_tool("search-1", "needle", "src")),
         ],
     };
@@ -644,6 +649,45 @@ fn hidden_thinking_between_exploration_tools_breaks_groups() {
             .any(|line| line == "│ └ Search needle in src")
     );
     assert!(!rendered.iter().any(|line| line.contains("Thought")));
+}
+
+#[test]
+fn summary_thinking_between_exploration_tools_is_visible() {
+    let turn = Turn {
+        role: TurnRole::Assistant,
+        parts: vec![
+            TurnPart::Tool(file_read_tool("read-1", "src/a.rs", 1, 1, "a")),
+            TurnPart::Thinking(ThinkingPart::summary(
+                "**Need another lookup**\n\nNeed the second file.",
+            )),
+            TurnPart::Tool(search_tool("search-1", "needle", "src")),
+        ],
+    };
+
+    let rendered = turn_lines(&turn, 100)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    let first_group = rendered
+        .iter()
+        .position(|line| line == "│ └ Read src/a.rs:1")
+        .expect("first exploration group should render");
+    let summary = rendered
+        .iter()
+        .position(|line| line.contains("Need the second file."))
+        .expect("summary should render between groups");
+    let second_group = rendered
+        .iter()
+        .position(|line| line == "│ └ Search needle in src")
+        .expect("second exploration group should render");
+
+    assert!(first_group < summary);
+    assert!(summary < second_group);
+    assert_eq!(
+        rendered.iter().filter(|line| line == &"● Explored").count(),
+        2
+    );
 }
 
 #[test]

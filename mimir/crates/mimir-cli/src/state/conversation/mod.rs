@@ -10,7 +10,7 @@ use cersei_memory::{
 use cersei_tools::ask_user::AskUserQuestion;
 use cersei_tools::status_update::StatusItem;
 use cersei_tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
-use cersei_types::{ContentBlock, Message, Role};
+use cersei_types::{ContentBlock, Message, Role, ThinkingKind};
 use serde_json::Value;
 
 use crate::plan::{PlanArtifactSnapshot, PlanDocument, PlanStore};
@@ -30,13 +30,36 @@ pub struct Turn {
 )]
 pub enum TurnPart {
     Text(String),
-    Thinking(String),
+    Thinking(ThinkingPart),
     Tool(ToolCall),
     PlanReady(PlanReadyPreview),
     WorkDuration(Duration),
     Bash(BashTranscript),
     Compaction(ContextCompactionOutcome),
     BranchSummary(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThinkingPart {
+    pub content: String,
+    pub kind: ThinkingKind,
+}
+
+impl ThinkingPart {
+    pub fn new(content: impl Into<String>, kind: ThinkingKind) -> Self {
+        Self {
+            content: content.into(),
+            kind,
+        }
+    }
+
+    pub fn hidden(content: impl Into<String>) -> Self {
+        Self::new(content, ThinkingKind::Hidden)
+    }
+
+    pub fn summary(content: impl Into<String>) -> Self {
+        Self::new(content, ThinkingKind::Summary)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -584,15 +607,18 @@ pub(crate) fn push_text_part(parts: &mut Vec<TurnPart>, text: &str) {
     }
 }
 
-pub(crate) fn push_thinking_part(parts: &mut Vec<TurnPart>, text: &str) {
+pub(crate) fn push_thinking_part(parts: &mut Vec<TurnPart>, text: &str, kind: ThinkingKind) {
     if text.is_empty() {
         return;
     }
 
     match parts.last_mut() {
-        Some(TurnPart::Thinking(existing)) => existing.push_str(text),
+        Some(TurnPart::Thinking(existing)) if existing.kind == kind => {
+            existing.content.push_str(text);
+        }
         Some(
-            TurnPart::Text(_)
+            TurnPart::Thinking(_)
+            | TurnPart::Text(_)
             | TurnPart::Tool(_)
             | TurnPart::PlanReady(_)
             | TurnPart::WorkDuration(_)
@@ -601,7 +627,7 @@ pub(crate) fn push_thinking_part(parts: &mut Vec<TurnPart>, text: &str) {
             | TurnPart::BranchSummary(_),
         )
         | None => {
-            parts.push(TurnPart::Thinking(text.to_string()));
+            parts.push(TurnPart::Thinking(ThinkingPart::new(text, kind)));
         }
     }
 }
@@ -702,11 +728,12 @@ fn assistant_parts_from_message(message: &Message) -> Vec<TurnPart> {
             ContentBlock::Thinking {
                 thinking,
                 signature,
+                kind,
             } => {
                 if thinking.is_empty() && !signature.is_empty() {
-                    parts.push(TurnPart::Thinking(String::new()));
+                    parts.push(TurnPart::Thinking(ThinkingPart::new(String::new(), kind)));
                 } else {
-                    push_thinking_part(&mut parts, &thinking);
+                    push_thinking_part(&mut parts, &thinking, kind);
                 }
             }
             ContentBlock::ToolCall {

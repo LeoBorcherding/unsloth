@@ -1,6 +1,7 @@
 use std::{collections::HashMap, path::PathBuf};
 
 use cersei_provider::registry::ProviderSpec;
+use cersei_tools::web_search::WebSearchProvider;
 
 use crate::config::ConfigStore;
 use crate::observability::AgentTraceSettings;
@@ -150,6 +151,7 @@ pub struct SessionConfig {
     pub hidden_models: HashMap<String, Vec<String>>,
     pub custom_providers: HashMap<String, ProviderSpec>,
     pub default_project_trust: DefaultProjectTrust,
+    pub web_search_provider: WebSearchProvider,
     pub project_trusted: bool,
     pub trace: AgentTraceSettings,
 }
@@ -233,6 +235,7 @@ impl SessionConfig {
             hidden_models: HashMap::new(),
             custom_providers: HashMap::new(),
             default_project_trust: DefaultProjectTrust::default(),
+            web_search_provider: WebSearchProvider::default(),
             project_trusted: true,
             trace: AgentTraceSettings::from_env(),
         }
@@ -262,6 +265,7 @@ impl SessionConfig {
         self.hidden_models = settings.hidden_models;
         self.custom_providers = settings.custom_providers;
         self.default_project_trust = settings.default_project_trust;
+        self.web_search_provider = settings.web_search_provider;
     }
 }
 

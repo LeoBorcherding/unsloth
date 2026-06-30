@@ -90,7 +90,7 @@ impl App {
         self.state.begin_stream();
     }
 
-    pub(super) async fn enqueue_realtime_follow_up(&mut self, prompt: SubmittedPrompt) {
+    pub(super) fn enqueue_realtime_follow_up(&mut self, prompt: SubmittedPrompt) {
         let command_id = format!("prompt-{}", self.next_background_request_id());
         let input = self
             .agent_input_for_current_mode(prompt)

@@ -5,6 +5,7 @@ use std::{
 };
 
 use cersei_provider::registry::{ApiFormat, AuthRequirement, ProviderSpec};
+use cersei_tools::web_search::WebSearchProvider;
 use serde_json::{Map, Value, json};
 
 use crate::{
@@ -36,6 +37,7 @@ pub struct MimirSettings {
     pub hidden_models: HashMap<String, Vec<String>>,
     pub custom_providers: HashMap<String, ProviderSpec>,
     pub default_project_trust: DefaultProjectTrust,
+    pub web_search_provider: WebSearchProvider,
 }
 
 impl Default for MimirSettings {
@@ -49,6 +51,7 @@ impl Default for MimirSettings {
             hidden_models: HashMap::new(),
             custom_providers: HashMap::new(),
             default_project_trust: DefaultProjectTrust::default(),
+            web_search_provider: WebSearchProvider::default(),
         }
     }
 }
@@ -135,6 +138,16 @@ impl ConfigStore {
             model_json.insert(
                 "thinkingEffort".to_string(),
                 Value::String(model.thinking_effort.as_str().to_string()),
+            );
+        })
+    }
+
+    pub fn save_global_web_search_provider(&self, provider: WebSearchProvider) -> io::Result<()> {
+        self.update_global_settings(|root| {
+            let runtime_json = object_field(root, "runtime");
+            runtime_json.insert(
+                "webSearchProvider".to_string(),
+                Value::String(provider.as_str().to_string()),
             );
         })
     }

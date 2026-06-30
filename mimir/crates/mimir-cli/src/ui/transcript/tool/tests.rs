@@ -1624,7 +1624,7 @@ fn web_tools_get_specific_titles() {
         json!({ "url": "https://example.com" }),
         Some("Example"),
     );
-    let web_search = cersei_tools::web_search::WebSearchTool;
+    let web_search = cersei_tools::web_search::WebSearchTool::default();
     let search = tool_with_input_presentation(
         web_search.name(),
         web_search.presentation(),
@@ -1709,7 +1709,7 @@ fn read_skill_uses_semantic_label_and_compact_preview() {
 
 #[test]
 fn web_search_no_results_preview_keeps_semantic_lead() {
-    let web_search = cersei_tools::web_search::WebSearchTool;
+    let web_search = cersei_tools::web_search::WebSearchTool::default();
     let search = tool_with_input_presentation(
         web_search.name(),
         web_search.presentation(),

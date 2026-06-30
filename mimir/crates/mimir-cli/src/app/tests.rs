@@ -1232,6 +1232,10 @@ fn plan_progress_update_does_not_open_actions_or_save_plan() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Integration-style regression covers plan persistence and inline review state in one flow."
+)]
 async fn plan_submitted_event_saves_and_shows_inline_review() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
@@ -1410,6 +1414,7 @@ async fn resumed_submitted_plan_replays_inline_delivery_preview() {
         custom_providers: std::collections::HashMap::new(),
         default_project_trust: crate::trust::DefaultProjectTrust::Ask,
         project_trusted: true,
+        web_search_provider: cersei_tools::web_search::WebSearchProvider::default(),
         trace: crate::observability::AgentTraceSettings::disabled(),
     };
     let memory =
@@ -2236,8 +2241,7 @@ async fn realtime_follow_up_during_plan_implementation_keeps_plan_intent() {
     app.state.plan.mark_implementing();
     app.set_input_mode(crate::state::InputMode::Chat);
 
-    app.enqueue_realtime_follow_up(prompt_submission("tighten scope"))
-        .await;
+    app.enqueue_realtime_follow_up(prompt_submission("tighten scope"));
     assert_eq!(
         app.state
             .transcript
@@ -2273,8 +2277,7 @@ async fn realtime_follow_up_waits_for_persistence_before_starting() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent_with_memory(&mut app, memory);
 
-    app.enqueue_realtime_follow_up(prompt_submission("continue"))
-        .await;
+    app.enqueue_realtime_follow_up(prompt_submission("continue"));
     assert_eq!(app.pending_follow_ups.len(), 1);
 
     app.start_next_follow_up_if_idle();
@@ -2308,8 +2311,7 @@ async fn late_follow_up_persistence_waits_during_session_resume() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent_with_memory(&mut app, memory);
 
-    app.enqueue_realtime_follow_up(prompt_submission("continue"))
-        .await;
+    app.enqueue_realtime_follow_up(prompt_submission("continue"));
     app.pending_session_resume = Some(PendingSessionResume {
         request_id: 1,
         target_session_id: "next-session".to_string(),
@@ -2450,8 +2452,7 @@ async fn cancelling_pending_follow_up_persists_cancelled_lifecycle() {
 
     app.state.begin_stream();
 
-    app.enqueue_realtime_follow_up(prompt_submission("ignore this"))
-        .await;
+    app.enqueue_realtime_follow_up(prompt_submission("ignore this"));
     assert_eq!(app.pending_follow_ups.len(), 1);
     let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
         .await
@@ -2484,8 +2485,7 @@ async fn cancelling_unpersisted_follow_up_cancels_after_late_persistence() {
     attach_noop_agent_with_memory(&mut app, memory.clone());
     let session_id = app.session_config.id.clone();
 
-    app.enqueue_realtime_follow_up(prompt_submission("ignore this"))
-        .await;
+    app.enqueue_realtime_follow_up(prompt_submission("ignore this"));
     app.cancel_pending_follow_ups().await;
     assert!(app.state.transcript.optimistic_user_turns().is_empty());
 
@@ -3009,6 +3009,7 @@ async fn inline_sessions_command_opens_sessions_overlay() {
         custom_providers: std::collections::HashMap::new(),
         default_project_trust: crate::trust::DefaultProjectTrust::Ask,
         project_trusted: true,
+        web_search_provider: cersei_tools::web_search::WebSearchProvider::default(),
         trace: crate::observability::AgentTraceSettings::disabled(),
     };
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
@@ -3306,6 +3307,7 @@ async fn enter_on_session_resumes_full_transcript() {
         custom_providers: std::collections::HashMap::new(),
         default_project_trust: crate::trust::DefaultProjectTrust::Ask,
         project_trusted: true,
+        web_search_provider: cersei_tools::web_search::WebSearchProvider::default(),
         trace: crate::observability::AgentTraceSettings::disabled(),
     };
     let content = [
@@ -3394,6 +3396,7 @@ async fn failed_background_session_resume_keeps_current_session_and_prompt() {
         custom_providers: std::collections::HashMap::new(),
         default_project_trust: crate::trust::DefaultProjectTrust::Ask,
         project_trusted: true,
+        web_search_provider: cersei_tools::web_search::WebSearchProvider::default(),
         trace: crate::observability::AgentTraceSettings::disabled(),
     };
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
@@ -3521,6 +3524,7 @@ async fn context_compaction_reload_rebuilds_visible_projection() {
         custom_providers: std::collections::HashMap::new(),
         default_project_trust: crate::trust::DefaultProjectTrust::Ask,
         project_trusted: true,
+        web_search_provider: cersei_tools::web_search::WebSearchProvider::default(),
         trace: crate::observability::AgentTraceSettings::disabled(),
     };
     let memory =

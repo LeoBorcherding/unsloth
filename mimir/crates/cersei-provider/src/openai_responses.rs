@@ -494,6 +494,7 @@ struct ResponsesOutputSlot {
     name: String,
     item_id: String,
     text: String,
+    thinking_kind: Option<ThinkingKind>,
     args: String,
 }
 
@@ -535,6 +536,7 @@ impl ResponsesStreamState {
                 name: String::new(),
                 item_id: String::new(),
                 text: String::new(),
+                thinking_kind: None,
                 args: String::new(),
             },
         );
@@ -588,15 +590,27 @@ async fn handle_event(
             }
             false
         }
-        "response.reasoning_text.delta" | "response.reasoning_summary_text.delta" => {
+        "response.reasoning_text.delta" => {
             if let Some(delta) = non_empty_str(&json["delta"]) {
-                send_thinking_delta(tx, state, json, delta).await;
+                send_thinking_delta(tx, state, json, delta, ThinkingKind::Hidden).await;
             }
             false
         }
-        "response.reasoning_text.done" | "response.reasoning_summary_text.done" => {
+        "response.reasoning_summary_text.delta" => {
+            if let Some(delta) = non_empty_str(&json["delta"]) {
+                send_thinking_delta(tx, state, json, delta, ThinkingKind::Summary).await;
+            }
+            false
+        }
+        "response.reasoning_text.done" => {
             if let Some(text) = final_text_from_event(json) {
-                send_thinking_done(tx, state, json, text).await;
+                send_thinking_done(tx, state, json, text, ThinkingKind::Hidden).await;
+            }
+            false
+        }
+        "response.reasoning_summary_text.done" => {
+            if let Some(text) = final_text_from_event(json) {
+                send_thinking_done(tx, state, json, text, ThinkingKind::Summary).await;
             }
             false
         }
@@ -608,9 +622,9 @@ async fn handle_event(
         }
         "response.reasoning_summary_part.done" => {
             if let Some(text) = json["part"]["text"].as_str() {
-                send_thinking_done(tx, state, json, text).await;
+                send_thinking_done(tx, state, json, text, ThinkingKind::Summary).await;
             } else {
-                send_thinking_delta(tx, state, json, "\n\n").await;
+                send_thinking_delta(tx, state, json, "\n\n", ThinkingKind::Summary).await;
             }
             false
         }
@@ -716,19 +730,20 @@ async fn send_thinking_delta(
     state: &mut ResponsesStreamState,
     json: &serde_json::Value,
     thinking: &str,
+    kind: ThinkingKind,
 ) {
     let keys = event_slot_keys(json);
     let key = state.ensure_slot(ResponsesSlotKind::Thinking, &keys);
     start_slot(tx, state, &key).await;
-    let index = {
-        let slot = state.slot_mut(&key);
-        slot.text.push_str(thinking);
-        slot.block_index
+    let Some(delta) = append_thinking_delta(state.slot_mut(&key), thinking, kind) else {
+        return;
     };
+    let index = state.slot_mut(&key).block_index;
     let _ = tx
         .send(StreamEvent::ThinkingDelta {
             index,
-            thinking: thinking.to_string(),
+            thinking: delta,
+            kind,
         })
         .await;
 }
@@ -738,11 +753,12 @@ async fn send_thinking_done(
     state: &mut ResponsesStreamState,
     json: &serde_json::Value,
     thinking: &str,
+    kind: ThinkingKind,
 ) {
     let keys = event_slot_keys(json);
     let key = state.ensure_slot(ResponsesSlotKind::Thinking, &keys);
     start_slot(tx, state, &key).await;
-    send_final_thinking_delta(tx, state, &key, thinking).await;
+    send_final_thinking_delta(tx, state, &key, thinking, kind).await;
 }
 
 async fn handle_output_item(
@@ -785,8 +801,8 @@ async fn handle_reasoning_item(
     let key = state.ensure_slot(ResponsesSlotKind::Thinking, &keys);
     start_slot(tx, state, &key).await;
     if json["type"].as_str() == Some("response.output_item.done") {
-        let final_text = reasoning_item_text(item);
-        send_final_thinking_delta(tx, state, &key, &final_text).await;
+        let (final_text, kind) = reasoning_item_text(item);
+        send_final_thinking_delta(tx, state, &key, &final_text, kind).await;
         let index = state.slot_mut(&key).block_index;
         let _ = tx
             .send(StreamEvent::ThinkingSignatureDelta {
@@ -951,6 +967,56 @@ fn final_text_delta(slot: &mut ResponsesOutputSlot, final_text: &str) -> Option<
     (!delta.is_empty()).then_some(delta)
 }
 
+fn append_thinking_delta(
+    slot: &mut ResponsesOutputSlot,
+    thinking: &str,
+    kind: ThinkingKind,
+) -> Option<String> {
+    if slot.stopped || thinking.is_empty() {
+        return None;
+    }
+    match slot.thinking_kind {
+        Some(ThinkingKind::Summary) if kind == ThinkingKind::Hidden => None,
+        Some(ThinkingKind::Hidden) if kind == ThinkingKind::Summary => {
+            slot.text = thinking.to_string();
+            slot.thinking_kind = Some(kind);
+            Some(thinking.to_string())
+        }
+        _ => {
+            slot.text.push_str(thinking);
+            slot.thinking_kind.get_or_insert(kind);
+            Some(thinking.to_string())
+        }
+    }
+}
+
+fn final_thinking_delta(
+    slot: &mut ResponsesOutputSlot,
+    final_text: &str,
+    kind: ThinkingKind,
+) -> Option<String> {
+    if slot.stopped || final_text.is_empty() || slot.text == final_text {
+        return None;
+    }
+    match slot.thinking_kind {
+        Some(ThinkingKind::Summary) if kind == ThinkingKind::Hidden => None,
+        Some(ThinkingKind::Hidden) if kind == ThinkingKind::Summary => {
+            slot.text = final_text.to_string();
+            slot.thinking_kind = Some(kind);
+            Some(final_text.to_string())
+        }
+        _ => {
+            let delta = final_text
+                .strip_prefix(&slot.text)
+                .unwrap_or(final_text)
+                .to_string();
+            slot.text = final_text.to_string();
+            slot.thinking_kind.get_or_insert(kind);
+            (!delta.is_empty()).then_some(delta)
+        }
+    }
+}
+
 async fn send_final_text_delta(
     tx: &mpsc::Sender<StreamEvent>,
     state: &mut ResponsesStreamState,
@@ -968,13 +1034,15 @@ async fn send_final_thinking_delta(
     state: &mut ResponsesStreamState,
     key: &str,
     final_text: &str,
+    kind: ThinkingKind,
 ) {
-    if let Some(delta) = final_text_delta(state.slot_mut(key), final_text) {
+    if let Some(delta) = final_thinking_delta(state.slot_mut(key), final_text, kind) {
         let index = state.slot_mut(key).block_index;
         let _ = tx
             .send(StreamEvent::ThinkingDelta {
                 index,
                 thinking: delta,
+                kind,
             })
             .await;
     }
@@ -997,12 +1065,12 @@ fn message_item_text(item: &serde_json::Value) -> String {
         .collect()
 }
 
-fn reasoning_item_text(item: &serde_json::Value) -> String {
+fn reasoning_item_text(item: &serde_json::Value) -> (String, ThinkingKind) {
     let summary = text_array_field(item, "summary");
     if summary.is_empty() {
-        text_array_field(item, "content")
+        (text_array_field(item, "content"), ThinkingKind::Hidden)
     } else {
-        summary
+        (summary, ThinkingKind::Summary)
     }
 }
 
@@ -1286,6 +1354,7 @@ mod tests {
             ContentBlock::Thinking {
                 thinking: "Need another lookup.".to_string(),
                 signature: reasoning_item.to_string(),
+                kind: ThinkingKind::Summary,
             },
             ContentBlock::ToolCall {
                 id: "call-2".to_string(),
@@ -1382,7 +1451,8 @@ mod tests {
         };
         assert!(matches!(
             &blocks[0],
-            ContentBlock::Thinking { thinking, .. } if thinking == "Need a tool."
+            ContentBlock::Thinking { thinking, kind, .. }
+                if thinking == "Need a tool." && *kind == ThinkingKind::Hidden
         ));
         assert!(matches!(
             &blocks[1],
@@ -1448,6 +1518,11 @@ mod tests {
                 }
             }),
             serde_json::json!({
+                "type": "response.reasoning_text.delta",
+                "output_index": 1,
+                "delta": "raw hidden chain"
+            }),
+            serde_json::json!({
                 "type": "response.reasoning_summary_text.delta",
                 "output_index": 1,
                 "delta": "Need the second file."
@@ -1508,9 +1583,14 @@ mod tests {
         ));
         assert!(matches!(
             &blocks[1],
-            ContentBlock::Thinking { thinking, signature }
+            ContentBlock::Thinking {
+                thinking,
+                signature,
+                kind,
+            }
                 if thinking == "Need the second file."
                     && signature.contains("\"encrypted_content\":\"encrypted\"")
+                    && *kind == ThinkingKind::Summary
         ));
         assert!(matches!(
             &blocks[2],

@@ -313,8 +313,8 @@ impl TranscriptState {
         self.mark_progressing_changed();
     }
 
-    pub(crate) fn push_thinking_delta(&mut self, text: &str) {
-        self.progressing.push_thinking_delta(text);
+    pub(crate) fn push_thinking_delta(&mut self, text: &str, kind: cersei_types::ThinkingKind) {
+        self.progressing.push_thinking_delta(text, kind);
         self.mark_progressing_changed();
     }
 
@@ -577,8 +577,8 @@ impl ProgressingTranscript {
         push_text_part(&mut self.parts, text);
     }
 
-    fn push_thinking_delta(&mut self, text: &str) {
-        push_thinking_part(&mut self.parts, text);
+    fn push_thinking_delta(&mut self, text: &str, kind: cersei_types::ThinkingKind) {
+        push_thinking_part(&mut self.parts, text, kind);
     }
 
     fn start_tool(&mut self, update: ToolStartedUpdate) -> bool {

@@ -23,8 +23,9 @@ pub(in crate::headless) fn event_record(event: &SessionEvent, state: &RunState) 
             "event": "text_delta",
             "text": text,
         }),
-        SessionEvent::Stream(StreamEvent::ThinkingDelta(text)) => json!({
+        SessionEvent::Stream(StreamEvent::ThinkingDelta { text, kind }) => json!({
             "event": "thinking_delta",
+            "kind": kind,
             "bytes": text.len(),
             "preview": preview(text),
         }),

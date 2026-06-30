@@ -29,7 +29,13 @@ pub(super) fn event_payload(event: &SessionEvent) -> (&'static str, Value) {
 fn stream_event_payload(event: &StreamEvent) -> (&'static str, Value) {
     match event {
         StreamEvent::TextDelta(text) => ("text_delta", text_capture(text)),
-        StreamEvent::ThinkingDelta(text) => ("thinking_delta", text_capture(text)),
+        StreamEvent::ThinkingDelta { text, kind } => {
+            let mut payload = text_capture(text);
+            if let Value::Object(fields) = &mut payload {
+                fields.insert("kind".to_string(), json!(kind));
+            }
+            ("thinking_delta", payload)
+        }
     }
 }
 
@@ -569,6 +575,22 @@ mod tests {
     fn text_preview_keeps_utf8_boundary() {
         assert_eq!(text_preview("abc", 8), "abc");
         assert_eq!(text_preview("aéb", 2), "a");
+    }
+
+    #[test]
+    fn thinking_delta_payload_keeps_text_capture_shape() {
+        let event = SessionEvent::Stream(StreamEvent::ThinkingDelta {
+            text: "summary".to_string(),
+            kind: cersei_types::ThinkingKind::Summary,
+        });
+
+        let (name, payload) = event_payload(&event);
+
+        assert_eq!(name, "thinking_delta");
+        assert_eq!(payload["bytes"], 7);
+        assert_eq!(payload["preview"], "summary");
+        assert_eq!(payload["kind"], "summary");
+        assert!(payload.get("text").is_none());
     }
 
     #[test]

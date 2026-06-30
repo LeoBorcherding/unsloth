@@ -1,5 +1,6 @@
 use std::{collections::HashMap, path::Path};
 
+use cersei_tools::web_search::WebSearchProvider;
 use serde_json::{Map, Value};
 
 use crate::{
@@ -58,6 +59,19 @@ fn apply_settings_json(settings: &mut MimirSettings, value: &Value, warnings: &m
     }
     if let Some(enabled) = value.get("brainstormModeEnabled").and_then(Value::as_bool) {
         settings.brainstorm_mode_enabled = enabled;
+    }
+    if let Some(provider) = value
+        .pointer("/runtime/webSearchProvider")
+        .and_then(Value::as_str)
+        .map(str::trim)
+    {
+        if let Some(provider) = WebSearchProvider::parse(provider) {
+            settings.web_search_provider = provider;
+        } else {
+            warnings.push(format!(
+                "Ignoring runtime.webSearchProvider: unknown provider {provider:?}"
+            ));
+        }
     }
 }
 

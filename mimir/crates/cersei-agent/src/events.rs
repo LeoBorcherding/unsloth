@@ -3,7 +3,7 @@
 use cersei_tools::{ToolOutputProfile, ToolPresentation};
 use cersei_types::{
     CerseiError, ContextCompactionReason, ContextCompactionStatus, ContextCompactionStrategy,
-    ContextTokenBreakdown, PlanProposal, StopReason, Usage,
+    ContextTokenBreakdown, PlanProposal, StopReason, ThinkingKind, Usage,
 };
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -61,7 +61,7 @@ impl SessionEvent {
 #[derive(Debug, Clone)]
 pub enum StreamEvent {
     TextDelta(String),
-    ThinkingDelta(String),
+    ThinkingDelta { text: String, kind: ThinkingKind },
 }
 
 impl StreamEvent {
@@ -69,7 +69,7 @@ impl StreamEvent {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::TextDelta(_) => "text_delta",
-            Self::ThinkingDelta(_) => "thinking_delta",
+            Self::ThinkingDelta { .. } => "thinking_delta",
         }
     }
 }

@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use cersei_types::ThinkingKind;
 use ratatui::text::{Line, Span};
 
 use crate::{
@@ -162,12 +163,17 @@ pub(super) fn render_parts(
                 show_marker: true,
             }
             .display_lines(width),
-            TurnPart::Thinking(content) if render_active_thinking => TranscriptCell::Thinking {
-                content,
-                state: thinking_state,
-                expanded: false,
+            TurnPart::Thinking(thinking)
+                if render_active_thinking || thinking.kind == ThinkingKind::Summary =>
+            {
+                TranscriptCell::Thinking {
+                    content: &thinking.content,
+                    state: thinking_state,
+                    expanded: !render_active_thinking && thinking.kind == ThinkingKind::Summary,
+                    kind: thinking.kind,
+                }
+                .display_lines(width)
             }
-            .display_lines(width),
             TurnPart::Tool(tool) => TranscriptCell::Tool { tool, output_mode }.display_lines(width),
             TurnPart::PlanReady(preview) => {
                 TranscriptCell::PlanReady { preview }.display_lines(width)

@@ -57,7 +57,9 @@ impl App {
     fn handle_stream_event(&mut self, event: StreamEvent) {
         match event {
             StreamEvent::TextDelta(text) => self.state.push_text_delta(&text),
-            StreamEvent::ThinkingDelta(text) => self.state.push_thinking_delta(&text),
+            StreamEvent::ThinkingDelta { text, kind } => {
+                self.state.push_thinking_delta(&text, kind);
+            }
         }
     }
 

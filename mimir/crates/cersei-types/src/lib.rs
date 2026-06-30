@@ -27,7 +27,7 @@ pub use error::{
 pub use message::{
     AssistantMessage, CitationsConfig, ContentBlock, DocumentSource, ImageSource, Message,
     MessageContent, MessageMetadata, Role, SystemMessage, TOOL_RESULT_MODEL_GUIDANCE_KEY,
-    ToolResultContent, ToolResultMessage, UserMessage,
+    ThinkingKind, ToolResultContent, ToolResultMessage, UserMessage,
 };
 #[doc(inline)]
 pub use mode::{BuildSubmode, ModeSelection, ModeSelectionOrigin, SessionMode, TurnMode};
@@ -117,6 +117,43 @@ mod tests {
         assert_eq!(value["content"][1]["type"], "toolCall");
         assert_eq!(value["content"][1]["arguments"]["command"], "ls");
         assert!(value["content"][1].get("providerData").is_none());
+    }
+
+    #[test]
+    fn thinking_kind_defaults_hidden_and_serializes_summary() {
+        let message = Message::assistant_blocks(vec![
+            ContentBlock::Thinking {
+                thinking: "raw".to_string(),
+                signature: String::new(),
+                kind: ThinkingKind::Hidden,
+            },
+            ContentBlock::Thinking {
+                thinking: "summary".to_string(),
+                signature: String::new(),
+                kind: ThinkingKind::Summary,
+            },
+        ]);
+
+        let value = serde_json::to_value(&message).expect("message should serialize");
+        assert!(value["content"][0].get("kind").is_none());
+        assert_eq!(value["content"][1]["kind"], "summary");
+
+        let legacy = json!({
+            "role": "assistant",
+            "content": [{
+                "type": "thinking",
+                "thinking": "legacy",
+            }]
+        });
+        let restored: Message = serde_json::from_value(legacy).expect("message should deserialize");
+        let MessageContent::Blocks(blocks) = restored.content().expect("assistant has content")
+        else {
+            panic!("expected block content");
+        };
+        assert!(matches!(
+            &blocks[0],
+            ContentBlock::Thinking { kind, .. } if *kind == ThinkingKind::Hidden
+        ));
     }
 
     #[test]

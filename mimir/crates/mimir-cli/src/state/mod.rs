@@ -22,6 +22,8 @@ pub(crate) use choice_index::{
 };
 #[cfg(test)]
 pub(crate) use conversation::PlanPreviewSection;
+#[cfg(test)]
+pub(crate) use conversation::ThinkingPart;
 pub use conversation::{
     BashTranscript, PlanReadyPreview, ToolCall, ToolContextVisibility, ToolContextVisibilityState,
     ToolStatus, Turn, TurnPart, TurnRole,
@@ -30,7 +32,7 @@ pub(crate) use conversation::{ToolFinishedUpdate, ToolStartedUpdate};
 pub use input_mode::InputMode;
 pub use overlay::{
     LoginField, LoginOverlay, LoginStage, ModelChoice, ModelOverlay, ModelOverlayAction,
-    ModelOverlayMode, Overlay, SessionsOverlay, SettingsOverlay, TreeActionTarget,
+    ModelOverlayMode, Overlay, SessionsOverlay, SettingsChange, SettingsOverlay, TreeActionTarget,
     TreeForkSelection, TreeNavigationSelection, TreeOverlay,
 };
 pub(crate) use overlay_input::{OverlayEffect, OverlayInputAction};

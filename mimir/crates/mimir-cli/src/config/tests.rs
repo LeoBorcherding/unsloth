@@ -1,4 +1,5 @@
 use super::*;
+use cersei_tools::web_search::WebSearchProvider;
 use std::{fs, sync::Mutex};
 
 use crate::session::ThinkingEffort;
@@ -87,12 +88,12 @@ fn project_settings_override_global_settings() {
 
     fs::write(
         ConfigStore::from_env().settings_path(),
-        r#"{"model":{"contextWindowTokens":64000}}"#,
+        r#"{"model":{"contextWindowTokens":64000},"runtime":{"webSearchProvider":"exa"}}"#,
     )
     .expect("global settings should be written");
     fs::write(
         project_settings_path(&cwd),
-        r#"{"model":{"thinkingEffort":"low"}}"#,
+        r#"{"model":{"thinkingEffort":"low"},"runtime":{"webSearchProvider":"perplexity"}}"#,
     )
     .expect("project settings should be written");
 
@@ -101,6 +102,28 @@ fn project_settings_override_global_settings() {
     assert!(warnings.is_empty());
     assert_eq!(settings.model.context_window_tokens, Some(64_000));
     assert_eq!(settings.model.thinking_effort, ThinkingEffort::Low);
+    assert_eq!(settings.web_search_provider, WebSearchProvider::Perplexity);
+}
+
+#[test]
+fn saved_web_search_provider_applies_to_session_config() {
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let cwd = tempdir.path().join("repo");
+    fs::create_dir_all(&cwd).expect("repo should be created");
+    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+    let store = ConfigStore::from_env();
+
+    store
+        .save_global_web_search_provider(WebSearchProvider::Brave)
+        .expect("settings should be saved");
+
+    let (settings, warnings) = load_trusted_settings_for_test(&cwd);
+    let session = crate::session::SessionConfig::for_cwd(&cwd);
+
+    assert!(warnings.is_empty());
+    assert_eq!(settings.web_search_provider, WebSearchProvider::Brave);
+    assert_eq!(session.web_search_provider, WebSearchProvider::Brave);
 }
 
 #[test]

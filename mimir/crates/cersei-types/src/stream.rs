@@ -1,6 +1,6 @@
 //! Provider stream and request-facing types.
 
-use crate::usage::Usage;
+use crate::{message::ThinkingKind, usage::Usage};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::time::Duration;
@@ -56,6 +56,7 @@ pub enum StreamEvent {
     ThinkingDelta {
         index: usize,
         thinking: String,
+        kind: ThinkingKind,
     },
     ThinkingSignatureDelta {
         index: usize,

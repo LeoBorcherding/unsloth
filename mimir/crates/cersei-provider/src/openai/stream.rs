@@ -5,7 +5,8 @@ use crate::{
     tool_names::ProviderToolNameMapper,
 };
 use cersei_types::{
-    StopReason, StreamEvent, Usage, is_retryable_provider_status, retry_after_from_headers,
+    StopReason, StreamEvent, ThinkingKind, Usage, is_retryable_provider_status,
+    retry_after_from_headers,
 };
 use std::{collections::HashMap, time::Duration};
 use tokio::sync::mpsc;
@@ -220,6 +221,7 @@ async fn handle_chunk(
             .send(StreamEvent::ThinkingDelta {
                 index,
                 thinking: thinking.to_string(),
+                kind: ThinkingKind::Hidden,
             })
             .await;
     }

@@ -22,7 +22,9 @@ pub(crate) fn mimir_toolset(session: &SessionConfig, interactive: bool) -> Mimir
         Box::new(cersei_tools::bash::BashTool),
         Box::new(cersei_tools::powershell::PowerShellTool),
         Box::new(cersei_tools::web_fetch::WebFetchTool),
-        Box::new(cersei_tools::web_search::WebSearchTool),
+        Box::new(cersei_tools::web_search::WebSearchTool::with_provider(
+            session.web_search_provider,
+        )),
         Box::new(cersei_tools::status_update::StatusUpdateTool),
         Box::new(cersei_tools::submit::SubmitTool),
         Box::new(cersei_tools::intermediate_answer::IntermediateAnswerTool),
