@@ -1330,6 +1330,32 @@ async fn ctrl_t_transcript_expands_latest_assistant_after_compaction() {
 }
 
 #[tokio::test]
+async fn ctrl_t_transcript_expands_latest_compaction_without_new_assistant() {
+    let mut app = App::new();
+    let mut cache = TranscriptRenderCache::default();
+    app.state.transcript.turns.push(Turn {
+        role: TurnRole::Assistant,
+        parts: vec![TurnPart::Text("old answer".to_string())],
+    });
+    app.state.transcript.turns.push(Turn {
+        role: TurnRole::System,
+        parts: vec![TurnPart::Compaction(compaction_outcome())],
+    });
+
+    let normal = rendered_text(&transcript_lines(&app, 100, &mut cache));
+    assert!(normal.contains("● Compacted context: 233,509 -> 21,004 tokens"));
+    assert!(!normal.contains("strategy:"));
+
+    app.state.open_latest_assistant_transcript();
+    let expanded = rendered_text(&transcript_lines(&app, 100, &mut cache));
+
+    assert!(!expanded.contains("old answer"));
+    assert!(expanded.contains("status: succeeded"));
+    assert!(expanded.contains("strategy: llm_summary"));
+    assert!(expanded.contains("Preserved repository findings"));
+}
+
+#[tokio::test]
 async fn full_session_transcript_includes_previous_turns() {
     let mut app = App::new();
     let mut cache = TranscriptRenderCache::default();

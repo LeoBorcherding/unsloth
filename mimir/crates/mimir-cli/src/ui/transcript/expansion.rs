@@ -15,27 +15,33 @@ use super::{
 pub(super) fn latest_assistant_transcript_lines(app: &App, width: u16) -> Vec<Line<'static>> {
     let mut lines = transcript_mode_header(
         "Transcript for the latest response",
-        "Showing latest assistant response • Ctrl+N show more",
+        "Showing latest response • Ctrl+N show more",
         width,
     );
     lines.push(Line::default());
 
-    if let Some(turn) = app
-        .state
-        .transcript
-        .turns
-        .iter()
-        .rev()
-        .find(|turn| turn.role == TurnRole::Assistant)
-    {
-        lines.extend(turn_lines_with_mode(turn, width, ToolOutputMode::Full));
+    if let Some(response_lines) = latest_response_lines(app, width) {
+        lines.extend(response_lines);
     } else {
         lines.push(Line::from(Span::styled(
-            "No assistant transcript yet",
+            "No response transcript yet",
             theme::muted_style(),
         )));
     }
     lines
+}
+
+fn latest_response_lines(app: &App, width: u16) -> Option<Vec<Line<'static>>> {
+    app.state
+        .transcript
+        .turns
+        .iter()
+        .rev()
+        .filter(|turn| turn.role != TurnRole::User)
+        .find_map(|turn| {
+            let lines = turn_lines_with_mode(turn, width, ToolOutputMode::Full);
+            (!lines.is_empty()).then_some(lines)
+        })
 }
 
 pub(super) fn latest_assistant_progressing_lines(
@@ -45,7 +51,7 @@ pub(super) fn latest_assistant_progressing_lines(
 ) -> Vec<Line<'static>> {
     let mut lines = transcript_mode_header(
         "Transcript for the latest response",
-        "Showing latest assistant response • Ctrl+N show more",
+        "Showing latest response • Ctrl+N show more",
         width,
     );
     lines.push(Line::default());
