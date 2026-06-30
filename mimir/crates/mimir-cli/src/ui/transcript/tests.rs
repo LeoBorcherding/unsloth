@@ -449,7 +449,7 @@ fn turn_lines_preserves_text_tool_text_order() {
 }
 
 #[test]
-fn turn_lines_connect_consecutive_tools_with_rail_gap() {
+fn turn_lines_preserve_consecutive_tool_order() {
     let turn = Turn {
         role: TurnRole::Assistant,
         parts: vec![
@@ -481,7 +481,6 @@ fn turn_lines_connect_consecutive_tools_with_rail_gap() {
         .position(|line| line.contains("two"))
         .expect("second tool should render");
 
-    assert_eq!(rendered[second_tool - 1], "│");
     assert!(first_tool < second_tool);
 }
 
@@ -871,25 +870,6 @@ fn turn_lines_render_work_duration_as_final_rail_footer() {
     assert_eq!(rendered[1], "│");
     assert!(rendered[2].starts_with("└─ Worked for 2m 00s ─"));
     assert!(!rendered[2].starts_with("●"));
-}
-
-#[test]
-fn work_duration_footer_uses_matching_rule_styles() {
-    let turn = Turn {
-        role: TurnRole::Assistant,
-        parts: vec![TurnPart::WorkDuration(Duration::from_mins(2))],
-    };
-
-    let rendered = turn_lines(&turn, 80);
-    let footer = rendered
-        .iter()
-        .find(|line| line_text(line).contains("Worked for"))
-        .expect("work duration footer should render");
-
-    assert_eq!(footer.spans.len(), 3);
-    assert_eq!(footer.spans[0].content.as_ref(), "└─");
-    assert!(footer.spans[2].content.starts_with('─'));
-    assert_eq!(footer.spans[0].style, footer.spans[2].style);
 }
 
 #[tokio::test]

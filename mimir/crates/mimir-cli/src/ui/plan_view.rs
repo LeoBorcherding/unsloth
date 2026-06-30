@@ -259,10 +259,7 @@ fn render_footer(area: Rect, buf: &mut Buffer) {
 
 #[cfg(test)]
 mod tests {
-    use ratatui::{
-        buffer::{Buffer, CellWidth},
-        layout::Rect,
-    };
+    use ratatui::{buffer::Buffer, layout::Rect};
 
     use crate::{app::App, plan::PlanDocument};
 
@@ -306,40 +303,6 @@ mod tests {
         assert_eq!(buffer[(16, 1)].bg, APP_BG);
         assert!(!row_text(&buffer, area, 10).contains("Back to the chat Ctrl+P"));
         assert!(row_text(&buffer, area, 11).contains("Back to the chat Ctrl+P"));
-    }
-
-    #[tokio::test]
-    async fn plan_view_centers_clean_scoped_slug_title() {
-        let mut app = App::new();
-        let session_id = "2026-06-22T12:28:22.812Z-e64c2f61-f332-494a-8a50-14ad3832d1d6";
-        app.state.plan.start_session(session_id);
-        app.state.plan.set_document(PlanDocument::new(
-            session_id.to_string(),
-            "2026-06-22t12-28-22-812z-e64c2f61-f332-494a-8a50-14ad3832d1d6-mimir-subagents"
-                .to_string(),
-            "plan.md".into(),
-            None,
-            "# Requirements\nNeed it".to_string(),
-        ));
-        app.state.plan.open_view();
-        let area = Rect::new(0, 0, 80, 12);
-        let mut buffer = Buffer::empty(area);
-
-        let prepared = prepare_plan_view(&mut app, area);
-        render_plan_view(&app, &prepared, &mut buffer);
-
-        let title = "Plan · mimir-subagents";
-        let title_row = row_text(&buffer, area, 0);
-        let start = title_row
-            .find(title)
-            .expect("clean plan title should render");
-
-        assert_eq!(
-            start,
-            (usize::from(area.width).saturating_sub(usize::from(title.cell_width()))) / 2
-        );
-        assert!(!title_row.contains("2026"));
-        assert!(!title_row.contains("e64c2f61"));
     }
 
     #[tokio::test]

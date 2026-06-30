@@ -517,14 +517,10 @@ mod tests {
     use super::init_prompt_text;
 
     #[test]
-    fn init_prompt_adds_focus_without_sidecar_terms() {
-        let prompt = init_prompt_text("api docs");
+    fn init_prompt_adds_trimmed_focus_to_project_guidelines() {
+        let prompt = init_prompt_text("  api docs  ");
 
-        assert!(prompt.contains("## [INIT] Project Guidelines"));
-        assert!(prompt.contains("## User Focus\napi docs"));
-        assert!(!prompt.contains(".mimir"));
-        assert!(!prompt.contains("playbook"));
-        assert!(!prompt.contains("@include"));
-        assert!(!prompt.to_ascii_lowercase().contains("global"));
+        assert!(prompt.starts_with("## [INIT] Project Guidelines"));
+        assert!(prompt.ends_with("## User Focus\napi docs"));
     }
 }

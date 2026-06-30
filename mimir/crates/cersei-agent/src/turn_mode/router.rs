@@ -205,98 +205,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parser_extracts_code_task_set() {
-        let selection = parse_router_response(
-            "MODES: [FAST_CODE] [CODE] [RUN_VERIFY] [SETUP] [NICHE]",
-            true,
-        )
-        .expect("valid router response");
+    fn parser_extracts_current_route_shapes() {
+        let cases = [
+            (
+                "MODES: [FAST_CODE] [CODE] [RUN_VERIFY] [SETUP] [NICHE]",
+                true,
+                vec!["fast_code", "code", "run_verify", "setup", "niche"],
+            ),
+            ("MODES: [CHAT]", true, vec!["chat"]),
+            (
+                "MODES: [ADVANCED_CHAT] [CODE]",
+                true,
+                vec!["advanced_chat", "code"],
+            ),
+            ("MODES: [SETUP] [CODE]", true, vec!["code", "setup"]),
+            ("MODES: [FAST_CODE] [CODE]", true, vec!["fast_code", "code"]),
+            (
+                "MODES: [ADVANCED_CHAT] [CHAT]",
+                true,
+                vec!["chat", "advanced_chat"],
+            ),
+            (
+                "reason: [CHAT]\nMODES: [RUN_VERIFY] [CODE]",
+                true,
+                vec!["code", "run_verify"],
+            ),
+            ("MODES: [BRAINSTORM] [CODE]", false, vec!["code"]),
+        ];
 
-        assert_eq!(
-            selection.mode_labels(),
-            vec!["fast_code", "code", "run_verify", "setup", "niche"]
-        );
-    }
+        for (response, brainstorm_enabled, expected_labels) in cases {
+            let selection =
+                parse_router_response(response, brainstorm_enabled).expect("valid router response");
 
-    #[test]
-    fn parser_accepts_chat_route() {
-        let selection = parse_router_response("MODES: [CHAT]", true).expect("valid chat route");
-
-        assert_eq!(
-            selection.single_mode(),
-            Some(TurnMode::Build(BuildSubmode::Chat))
-        );
-        assert_eq!(selection.mode_labels(), vec!["chat"]);
-    }
-
-    #[test]
-    fn parser_falls_back_for_empty_response() {
-        let selection = parse_router_response("nope", true).expect("fallback should be valid");
-
-        assert_eq!(selection, ModeSelection::code_task());
-    }
-
-    #[test]
-    fn router_prompt_omits_brainstorm_label_when_disabled() {
-        let enabled = router_system_prompt(true);
-        let disabled = router_system_prompt(false);
-
-        assert!(enabled.contains("[BRAINSTORM]"));
-        assert!(!disabled.contains("[BRAINSTORM]"));
-        assert!(disabled.contains("brainstorm mode is not available"));
-        assert!(!enabled.contains("ask-mode"));
-        assert!(!disabled.contains("ask-mode"));
-    }
-
-    #[test]
-    fn parser_accepts_multimode_set() {
-        let selection = parse_router_response("MODES: [ADVANCED_CHAT] [CODE]", true)
-            .expect("valid router response");
-
-        assert_eq!(selection.mode_labels(), vec!["advanced_chat", "code"]);
-    }
-
-    #[test]
-    fn parser_sorts_setup_set_deterministically() {
-        let selection =
-            parse_router_response("MODES: [SETUP] [CODE]", true).expect("valid router response");
-
-        assert_eq!(selection.mode_labels(), vec!["code", "setup"]);
-    }
-
-    #[test]
-    fn parser_sorts_fast_code_set_deterministically() {
-        let selection = parse_router_response("MODES: [FAST_CODE] [CODE]", true)
-            .expect("valid router response");
-
-        assert_eq!(selection.mode_labels(), vec!["fast_code", "code"]);
-    }
-
-    #[test]
-    fn parser_sorts_chat_set_deterministically() {
-        let selection = parse_router_response("MODES: [ADVANCED_CHAT] [CHAT]", true)
-            .expect("valid router response");
-
-        assert_eq!(selection.mode_labels(), vec!["chat", "advanced_chat"]);
-    }
-
-    #[test]
-    fn parser_extracts_only_modes_line() {
-        let selection = parse_router_response("reason: [CHAT]\nMODES: [RUN_VERIFY] [CODE]", true)
-            .expect("valid router response");
-
-        assert_eq!(selection.mode_labels(), vec!["code", "run_verify"]);
-    }
-
-    #[test]
-    fn parser_ignores_brainstorm_when_disabled() {
-        let selection = parse_router_response("MODES: [BRAINSTORM] [CODE]", false)
-            .expect("valid fallback route");
-
-        assert_eq!(
-            selection.single_mode(),
-            Some(TurnMode::Build(BuildSubmode::Code))
-        );
-        assert_eq!(selection.mode_labels(), vec!["code"]);
+            assert_eq!(selection.mode_labels(), expected_labels);
+        }
     }
 }

@@ -171,34 +171,11 @@ impl PlanDocument {
         let session_prefix = slug_for_prompt(&self.session_id);
         let scoped_prefix = format!("{session_prefix}-");
         let slug = self.slug.strip_prefix(&scoped_prefix).unwrap_or(&self.slug);
-        let slug = strip_leading_noise_tokens(slug).trim_matches('-');
+        let slug = slug.trim_matches('-');
         if slug.is_empty() {
             "plan".to_string()
         } else {
             slug.to_string()
         }
     }
-}
-
-fn strip_leading_noise_tokens(slug: &str) -> &str {
-    let mut start = 0usize;
-    for token in slug.split('-') {
-        if token.is_empty() {
-            start = start.saturating_add(1);
-            continue;
-        }
-        if !is_noise_slug_token(token) {
-            break;
-        }
-        start = start.saturating_add(token.len()).saturating_add(1);
-    }
-    slug.get(start.min(slug.len())..).unwrap_or(slug)
-}
-
-fn is_noise_slug_token(token: &str) -> bool {
-    let has_digit = token.chars().any(|ch| ch.is_ascii_digit());
-    has_digit
-        && token
-            .chars()
-            .all(|ch| ch.is_ascii_hexdigit() || matches!(ch, 't' | 'z'))
 }

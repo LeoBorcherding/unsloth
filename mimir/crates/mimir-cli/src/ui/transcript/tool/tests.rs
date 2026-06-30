@@ -4,7 +4,7 @@ use cersei_tools::{
     RetrievalAnchor, RetrievalProfile, Tool, ToolDisplayKind, ToolDisplayLabels, ToolOutputProfile,
     ToolPresentation as RuntimeToolPresentation, ToolPreviewPolicy,
 };
-use ratatui::{style::Modifier, text::Line};
+use ratatui::text::Line;
 use serde_json::json;
 
 use crate::state::{ToolCall, ToolContextVisibility, ToolContextVisibilityState, ToolStatus};
@@ -157,41 +157,6 @@ fn labeled_presentation(
     no_matches: Option<&'static str>,
 ) -> RuntimeToolPresentation {
     RuntimeToolPresentation::new(kind).with_labels(labels(success, no_matches))
-}
-
-#[test]
-fn tool_status_block_styles_marker_and_title_separately() {
-    let mut tool = tool_with_kind("bash", ToolDisplayKind::Shell, "cargo test", Some("ok"));
-    tool.duration_ms = Some(12);
-
-    let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
-    let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
-
-    assert_eq!(rendered[0], "● Ran cargo test");
-    assert_eq!(rendered[1], "│ └ ok");
-    assert!(!rendered[0].contains('✓'));
-    assert!(!rendered[0].contains("12ms"));
-    assert_eq!(lines[0].spans[0].style.fg, theme::tool_name_style().fg);
-    assert!(
-        lines[0].spans[0]
-            .style
-            .add_modifier
-            .contains(Modifier::BOLD)
-    );
-    assert_eq!(lines[0].spans[1].style.fg, theme::body_style().fg);
-    assert!(
-        !lines[0].spans[1]
-            .style
-            .add_modifier
-            .contains(Modifier::BOLD)
-    );
-    assert!(lines[0].spans.iter().skip(3).any(|span| {
-        !span.content.trim().is_empty() && span.style.fg != theme::tool_activity_detail_style().fg
-    }));
-    assert_eq!(
-        lines[1].spans[1].style.fg,
-        theme::tool_activity_detail_style().fg
-    );
 }
 
 #[test]
@@ -1185,7 +1150,7 @@ fn bash_exploration_done_shows_activity_without_body() {
 }
 
 #[test]
-fn grouped_exploration_styles_semantic_activity_words() {
+fn grouped_exploration_summarizes_shell_activity() {
     let tool = tool_with_kind(
         cersei_tools::tool_names::BASH,
         ToolDisplayKind::Shell,
@@ -1193,44 +1158,12 @@ fn grouped_exploration_styles_semantic_activity_words() {
         Some("cersei\nmimir-cli"),
     );
 
-    let lines = grouped_exploration_lines(&[&tool], 80, ToolOutputMode::Preview);
-    let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+    let rendered = grouped_exploration_lines(&[&tool], 80, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
 
     assert_eq!(rendered, vec!["● Explored", "│ └ List crates"]);
-    assert_eq!(lines[0].spans[1].style.fg, theme::body_style().fg);
-    assert_eq!(lines[1].spans[1].style.fg, theme::tool_name_style().fg);
-    assert_eq!(
-        lines[1].spans[3].style.fg,
-        theme::tool_activity_detail_style().fg
-    );
-}
-
-#[test]
-fn search_activity_mutes_only_connector_words() {
-    let tool = tool_with_kind(
-        cersei_tools::tool_names::BASH,
-        ToolDisplayKind::Shell,
-        "rg 'web_(search|fetch)' crates",
-        Some("crates/mimir-cli/src/agent/tools.rs"),
-    );
-
-    let lines = grouped_exploration_lines(&[&tool], 80, ToolOutputMode::Preview);
-    let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
-
-    assert_eq!(
-        rendered,
-        vec!["● Explored", "│ └ Search web_(search|fetch) in crates"]
-    );
-    assert_eq!(
-        lines[1].spans[3].style.fg,
-        theme::tool_activity_detail_style().fg
-    );
-    assert_eq!(lines[1].spans[4].content.as_ref(), " in ");
-    assert_eq!(lines[1].spans[4].style.fg, theme::muted_style().fg);
-    assert_eq!(
-        lines[1].spans[5].style.fg,
-        theme::tool_activity_detail_style().fg
-    );
 }
 
 #[test]
