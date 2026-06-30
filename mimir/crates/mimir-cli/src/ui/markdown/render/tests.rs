@@ -35,32 +35,32 @@ fn renders_heading_as_styled_line() {
 }
 
 #[test]
-fn renders_no_blank_line_after_heading_before_body() {
+fn renders_blank_line_after_heading_before_body() {
     let lines = render_markdown("## Section\nBody text", 80);
+    let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
-    assert_eq!(lines[0].spans[0].content.as_ref(), "Section");
-    assert_eq!(lines[1].spans[0].content.as_ref(), "Body text");
+    assert_eq!(rendered, ["Section", "", "Body text"]);
 }
 
 #[test]
-fn paragraph_before_explicit_heading_has_one_section_gap() {
+fn paragraph_and_body_around_explicit_heading_get_readable_gaps() {
     let lines = render_markdown("Prior paragraph.\n### Summary table\nMore detail.", 80);
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
     assert_eq!(
         rendered,
-        ["Prior paragraph.", "", "Summary table", "More detail."]
+        ["Prior paragraph.", "", "Summary table", "", "More detail."]
     );
 }
 
 #[test]
-fn list_before_explicit_heading_has_one_section_gap() {
+fn list_and_body_around_explicit_heading_get_readable_gaps() {
     let lines = render_markdown("- Prior item\n## Next Heading\nMore detail.", 80);
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
     assert_eq!(
         rendered,
-        ["• Prior item", "", "Next Heading", "More detail."]
+        ["• Prior item", "", "Next Heading", "", "More detail."]
     );
 }
 
@@ -78,6 +78,7 @@ fn table_before_explicit_heading_has_one_section_gap() {
 
     assert_eq!(rendered[heading_index.saturating_sub(1)], "");
     assert!(rendered[heading_index.saturating_sub(2)].starts_with('╰'));
+    assert_eq!(rendered.get(heading_index.saturating_add(1)), None);
 }
 
 #[test]
@@ -167,11 +168,66 @@ fn ordered_list_items_remain_tight() {
 }
 
 #[test]
+fn unordered_list_items_remain_tight() {
+    let lines = render_markdown("- Edit File\n- Replace Symbol", 80);
+    let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+
+    assert_eq!(rendered, ["• Edit File", "• Replace Symbol"]);
+}
+
+#[test]
 fn tight_numbered_sections_do_not_get_extra_spacing() {
     let lines = render_markdown("1. State Setup\n2. State Management", 80);
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
     assert_eq!(rendered, ["1. State Setup", "2. State Management"]);
+}
+
+#[test]
+fn wrapped_unordered_list_continuation_aligns_under_item_text() {
+    let lines = render_markdown("- alpha beta gamma delta epsilon", 16);
+    let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+
+    assert_eq!(rendered, ["• alpha beta", "  gamma delta", "  epsilon"]);
+}
+
+#[test]
+fn wrapped_ordered_list_item_is_separated_from_next_sibling() {
+    let lines = render_markdown(
+        "1. This item wraps onto another visible rendered line\n2. Next item",
+        24,
+    );
+    let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+
+    assert_eq!(
+        rendered,
+        [
+            "1. This item wraps",
+            "   onto another visible",
+            "   rendered line",
+            "",
+            "2. Next item"
+        ]
+    );
+}
+
+#[test]
+fn nested_wrapped_list_does_not_add_outer_sibling_gap() {
+    let lines = render_markdown(
+        "- Parent\n  - Nested item wraps across a few words\n- Next",
+        22,
+    );
+    let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+
+    assert_eq!(
+        rendered,
+        [
+            "• Parent",
+            "  • Nested item wraps",
+            "    across a few words",
+            "• Next"
+        ]
+    );
 }
 
 #[test]

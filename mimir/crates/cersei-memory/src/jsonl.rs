@@ -908,14 +908,14 @@ async fn session_info_from_file(
     file_updated_at: Option<chrono::DateTime<chrono::Utc>>,
 ) -> Result<SessionInfo> {
     let content = tokio::fs::read_to_string(path).await?;
-    match session_info_from_jsonl(&id, path, &content, file_created_at, file_updated_at) {
-        Ok(info) => Ok(info),
-        Err(_) => {
-            let transcript = parse_tree(&content)?;
-            validate_header_session_id(&transcript, &id)?;
-            session_info_from_transcript(id, path, &transcript, file_created_at, file_updated_at)
-        }
+    if let Ok(info) = session_info_from_jsonl(&id, path, &content, file_created_at, file_updated_at)
+    {
+        return Ok(info);
     }
+
+    let transcript = parse_tree(&content)?;
+    validate_header_session_id(&transcript, &id)?;
+    session_info_from_transcript(id, path, &transcript, file_created_at, file_updated_at)
 }
 
 #[derive(Debug)]
@@ -1019,13 +1019,13 @@ fn parse_session_summary_entries(
                 header = Some(parsed);
             }
             Some("active_leaf") => {}
-            Some("message") => entries.push(summary_message_entry(value)?),
-            Some("compaction") => entries.push(summary_compaction_entry(value)?),
-            Some("branch_summary") => entries.push(summary_branch_summary_entry(value)?),
+            Some("message") => entries.push(summary_message_entry(&value)?),
+            Some("compaction") => entries.push(summary_compaction_entry(&value)?),
+            Some("branch_summary") => entries.push(summary_branch_summary_entry(&value)?),
             Some(
                 "file_context" | "mode_selection" | "prompt_command" | "run_lifecycle"
                 | "plan_lifecycle",
-            ) => entries.push(summary_non_projected_entry(value)?),
+            ) => entries.push(summary_non_projected_entry(&value)?),
             Some(entry_type) => {
                 return Err(CerseiError::Config(format!(
                     "Session transcript line {} has unsupported entry type '{entry_type}'",
@@ -1047,10 +1047,10 @@ fn parse_session_summary_entries(
     Ok((header, entries))
 }
 
-fn summary_message_entry(value: serde_json::Value) -> Result<SessionSummaryEntry> {
-    let id = required_json_string(&value, "id")?;
-    let parent_id = optional_json_string(&value, "parentId");
-    let timestamp = required_json_string(&value, "timestamp")?;
+fn summary_message_entry(value: &serde_json::Value) -> Result<SessionSummaryEntry> {
+    let id = required_json_string(value, "id")?;
+    let parent_id = optional_json_string(value, "parentId");
+    let timestamp = required_json_string(value, "timestamp")?;
     let message = serde_json::from_value(
         value
             .get("message")
@@ -1065,34 +1065,34 @@ fn summary_message_entry(value: serde_json::Value) -> Result<SessionSummaryEntry
     })
 }
 
-fn summary_compaction_entry(value: serde_json::Value) -> Result<SessionSummaryEntry> {
+fn summary_compaction_entry(value: &serde_json::Value) -> Result<SessionSummaryEntry> {
     Ok(SessionSummaryEntry {
-        id: required_json_string(&value, "id")?,
-        parent_id: optional_json_string(&value, "parentId"),
-        timestamp: required_json_string(&value, "timestamp")?,
+        id: required_json_string(value, "id")?,
+        parent_id: optional_json_string(value, "parentId"),
+        timestamp: required_json_string(value, "timestamp")?,
         projection: Some(SessionSummaryProjection::Compaction {
-            summary: required_json_string(&value, "summary")?,
-            first_kept_entry_id: optional_json_string(&value, "firstKeptEntryId"),
+            summary: required_json_string(value, "summary")?,
+            first_kept_entry_id: optional_json_string(value, "firstKeptEntryId"),
         }),
     })
 }
 
-fn summary_branch_summary_entry(value: serde_json::Value) -> Result<SessionSummaryEntry> {
+fn summary_branch_summary_entry(value: &serde_json::Value) -> Result<SessionSummaryEntry> {
     Ok(SessionSummaryEntry {
-        id: required_json_string(&value, "id")?,
-        parent_id: optional_json_string(&value, "parentId"),
-        timestamp: required_json_string(&value, "timestamp")?,
+        id: required_json_string(value, "id")?,
+        parent_id: optional_json_string(value, "parentId"),
+        timestamp: required_json_string(value, "timestamp")?,
         projection: Some(SessionSummaryProjection::UserSummary(required_json_string(
-            &value, "summary",
+            value, "summary",
         )?)),
     })
 }
 
-fn summary_non_projected_entry(value: serde_json::Value) -> Result<SessionSummaryEntry> {
+fn summary_non_projected_entry(value: &serde_json::Value) -> Result<SessionSummaryEntry> {
     Ok(SessionSummaryEntry {
-        id: required_json_string(&value, "id")?,
-        parent_id: optional_json_string(&value, "parentId"),
-        timestamp: required_json_string(&value, "timestamp")?,
+        id: required_json_string(value, "id")?,
+        parent_id: optional_json_string(value, "parentId"),
+        timestamp: required_json_string(value, "timestamp")?,
         projection: None,
     })
 }

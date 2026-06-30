@@ -79,7 +79,7 @@ fn file_change_summary_line(
     status_display: FileChangeStatusDisplay,
     base_style: Style,
 ) -> Line<'static> {
-    let mut spans = vec![Span::styled(file.path.clone(), base_style)];
+    let mut spans = vec![Span::styled(file.path.clone(), theme::body_style())];
     if let Some(status) = file_change_status_label(file.status, status_display) {
         push_separator(&mut spans, base_style);
         spans.push(Span::styled(status, base_style));

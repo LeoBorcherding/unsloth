@@ -75,9 +75,12 @@ pub(super) fn render_body(
 
     Ok(rendered
         .lines()
-        .map(|line| MarkdownLine {
-            line: Line::from(Span::styled(line.to_owned(), style)),
-            kind: MarkdownLineKind::Preformatted,
+        .map(|line| {
+            MarkdownLine::new(
+                Line::from(Span::styled(line.to_owned(), style)),
+                MarkdownLineKind::Preformatted,
+                None,
+            )
         })
         .collect())
 }

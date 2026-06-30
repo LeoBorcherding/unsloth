@@ -700,6 +700,65 @@ fn edit_profile_uses_semantic_diff_styles() {
 }
 
 #[test]
+fn multi_file_change_rows_keep_paths_readable() {
+    let mut tool = tool_with_input_kind(
+        "edit_file",
+        ToolDisplayKind::FileChange,
+        json!({ "files": ["src/main.rs", "src/lib.rs"] }),
+        Some("Edited files."),
+    );
+    tool.output_profile = Some(ToolOutputProfile::FileChange(FileChangeProfile {
+        files: vec![
+            FileChangeFile::from_text_diff(
+                "src/main.rs",
+                FileChangeStatus::Updated,
+                "old\n",
+                "new\n",
+                Some(1),
+                3,
+            ),
+            FileChangeFile::from_text_diff(
+                "src/lib.rs",
+                FileChangeStatus::Updated,
+                "old\n",
+                "new\n",
+                Some(1),
+                3,
+            ),
+        ],
+    }));
+
+    let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
+    let summary = lines
+        .iter()
+        .find(|line| line_text(line).contains("src/main.rs · updated"))
+        .expect("multi-file summary row should render");
+
+    assert_eq!(span_fg(summary, "src/main.rs"), theme::body_style().fg);
+    assert_eq!(span_fg(summary, "updated"), theme::muted_style().fg);
+}
+
+#[test]
+fn file_change_context_lines_use_syntax_highlighting() {
+    let tool = edit_tool_with_file_change_profile(
+        "src/main.rs",
+        "fn main() {\n    let value = 1;\n    removed();\n}\n",
+        "fn main() {\n    let value = 1;\n    added();\n}\n",
+        1,
+    );
+
+    let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
+    let context = lines
+        .iter()
+        .find(|line| line_text(line).contains("let value = 1;"))
+        .expect("unchanged context line should render");
+
+    assert!(context.spans.iter().skip(2).any(|span| {
+        !span.content.trim().is_empty() && span.style.fg != theme::body_style().fg
+    }));
+}
+
+#[test]
 fn wrapped_diff_rows_paint_continuation_indent_background() {
     let long_line = "Cersei is a Cargo workspace of Rust runtime crates that back Mimir sessions, permissions, tools, and transcript rendering.\n";
     let tool = edit_tool_with_file_change_profile("src/main.rs", "", long_line, 1);

@@ -55,6 +55,17 @@ impl Default for MarkdownStyles {
 struct MarkdownLine {
     line: Line<'static>,
     kind: MarkdownLineKind,
+    list_item: Option<ListItemLine>,
+}
+
+impl MarkdownLine {
+    fn new(line: Line<'static>, kind: MarkdownLineKind, list_item: Option<ListItemLine>) -> Self {
+        Self {
+            line,
+            kind,
+            list_item,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,9 +79,18 @@ enum MarkdownLineKind {
     Blank,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ListItemLine {
+    id: usize,
+    depth: usize,
+    continuation_indent: usize,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct ListFrame {
     next_ordered: Option<u64>,
+    current_item_id: Option<usize>,
+    current_continuation_indent: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -96,6 +116,7 @@ struct RenderState {
     strike: bool,
     heading_level: u8,
     list_stack: Vec<ListFrame>,
+    next_list_item_id: usize,
     link_stack: Vec<LinkFrame>,
     quote_depth: usize,
     table: Option<table::TableBuilder>,
@@ -115,6 +136,7 @@ impl RenderState {
             strike: false,
             heading_level: 0,
             list_stack: Vec::new(),
+            next_list_item_id: 0,
             link_stack: Vec::new(),
             quote_depth: 0,
             table: None,
@@ -123,25 +145,29 @@ impl RenderState {
 
     fn flush_line(&mut self) {
         if !self.spans.is_empty() {
-            self.lines.push(MarkdownLine {
-                line: Line::from(std::mem::take(&mut self.spans)),
-                kind: self.current_line_kind(),
-            });
+            let line = Line::from(std::mem::take(&mut self.spans));
+            self.push_markdown_line(line, self.current_line_kind());
         }
     }
 
     fn push_blank_line(&mut self) {
-        self.lines.push(MarkdownLine {
-            line: Line::default(),
-            kind: MarkdownLineKind::Blank,
-        });
+        if self
+            .lines
+            .last()
+            .is_some_and(|line| line.kind == MarkdownLineKind::Blank)
+        {
+            return;
+        }
+        self.push_markdown_line(Line::default(), MarkdownLineKind::Blank);
     }
 
     fn push_preformatted(&mut self, line: Line<'static>) {
-        self.lines.push(MarkdownLine {
-            line,
-            kind: MarkdownLineKind::Preformatted,
-        });
+        self.push_markdown_line(line, MarkdownLineKind::Preformatted);
+    }
+
+    fn push_markdown_line(&mut self, line: Line<'static>, kind: MarkdownLineKind) {
+        self.lines
+            .push(MarkdownLine::new(line, kind, self.current_list_item()));
     }
 
     fn push_text(&mut self, text: &str) {
@@ -203,6 +229,7 @@ impl RenderState {
         };
         self.spans.push(Span::styled(text, style));
         self.flush_line();
+        self.push_blank_line();
         self.heading_level = 0;
     }
 
@@ -254,19 +281,23 @@ impl RenderState {
     }
 
     fn push_highlighted_code_body(&mut self) {
+        let list_item = self.current_list_item();
         self.lines.extend(
             highlight::highlight_code_to_lines(&self.code_buffer, &self.code_lang)
                 .into_iter()
-                .map(|line| MarkdownLine {
-                    line,
-                    kind: MarkdownLineKind::Preformatted,
-                }),
+                .map(|line| MarkdownLine::new(line, MarkdownLineKind::Preformatted, list_item)),
         );
     }
 
     fn push_mermaid_body(&mut self, width: u16) {
         match mermaid::render_body(&self.code_buffer, width, self.styles.body) {
-            Ok(lines) => self.lines.extend(lines),
+            Ok(lines) => {
+                let list_item = self.current_list_item();
+                self.lines.extend(lines.into_iter().map(|mut line| {
+                    line.list_item = list_item;
+                    line
+                }));
+            }
             Err(error) => {
                 self.push_preformatted(Line::from(Span::styled(
                     format!("Mermaid diagram unavailable: {error}"),
@@ -275,6 +306,20 @@ impl RenderState {
                 self.push_highlighted_code_body();
             }
         }
+    }
+
+    fn current_list_item(&self) -> Option<ListItemLine> {
+        self.list_stack
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(index, frame)| {
+                Some(ListItemLine {
+                    id: frame.current_item_id?,
+                    depth: index.saturating_add(1),
+                    continuation_indent: frame.current_continuation_indent,
+                })
+            })
     }
 
     fn current_line_kind(&self) -> MarkdownLineKind {
@@ -296,7 +341,9 @@ impl RenderState {
     }
 
     fn push_list_marker(&mut self) {
-        let indent = "  ".repeat(self.list_depth().saturating_sub(1));
+        let depth = self.list_depth();
+        let indent_width = depth.saturating_sub(1).saturating_mul(2);
+        let indent = "  ".repeat(depth.saturating_sub(1));
         self.spans.push(Span::raw(indent));
         let marker = self
             .list_stack
@@ -308,6 +355,10 @@ impl RenderState {
                 Some(marker)
             })
             .unwrap_or_else(|| "• ".to_string());
+        let continuation_indent = indent_width.saturating_add(marker.chars().count());
+        if let Some(frame) = self.list_stack.last_mut() {
+            frame.current_continuation_indent = continuation_indent;
+        }
         self.spans
             .push(Span::styled(marker, self.styles.list_marker));
     }
@@ -322,13 +373,11 @@ impl RenderState {
             return;
         };
         self.spans.clear();
+        let list_item = self.current_list_item();
         self.lines.extend(
             table::render(&table.finish(), width)
                 .into_iter()
-                .map(|line| MarkdownLine {
-                    line,
-                    kind: MarkdownLineKind::Table,
-                }),
+                .map(|line| MarkdownLine::new(line, MarkdownLineKind::Table, list_item)),
         );
         self.push_blank_line();
     }
@@ -381,10 +430,18 @@ impl RenderState {
             Tag::List(start) => {
                 self.list_stack.push(ListFrame {
                     next_ordered: start,
+                    current_item_id: None,
+                    current_continuation_indent: 0,
                 });
             }
             Tag::Item => {
                 self.flush_line();
+                let item_id = self.next_list_item_id;
+                self.next_list_item_id = self.next_list_item_id.saturating_add(1);
+                if let Some(frame) = self.list_stack.last_mut() {
+                    frame.current_item_id = Some(item_id);
+                    frame.current_continuation_indent = 0;
+                }
                 self.push_quote_prefix();
                 self.push_list_marker();
             }
@@ -423,7 +480,13 @@ impl RenderState {
                     self.push_blank_line();
                 }
             }
-            TagEnd::Item => self.flush_line(),
+            TagEnd::Item => {
+                self.flush_line();
+                if let Some(frame) = self.list_stack.last_mut() {
+                    frame.current_item_id = None;
+                    frame.current_continuation_indent = 0;
+                }
+            }
             TagEnd::BlockQuote(_) => {
                 self.flush_line();
                 self.quote_depth = self.quote_depth.saturating_sub(1);
@@ -493,21 +556,78 @@ fn render_markdown_uncached(text: &str, width: u16) -> Vec<Line<'static>> {
 fn wrap_markdown_lines(lines: Vec<MarkdownLine>, width: u16) -> Vec<Line<'static>> {
     let width = usize::from(width.max(1));
     let mut wrapped = Vec::with_capacity(lines.len());
+    let mut current_list_item = None;
     for line in lines {
+        let line_list_item = line.list_item;
+        if let Some(list_item) = line_list_item {
+            push_list_separator_if_needed(&mut wrapped, current_list_item, list_item);
+        }
+        let before = wrapped.len();
         if matches!(
             line.kind,
             MarkdownLineKind::Preformatted | MarkdownLineKind::Table
         ) {
             wrapped.push(line.line);
         } else {
-            let continuation_indent = wrap::leading_whitespace(&line.line);
+            let continuation_indent = line_list_item.map_or_else(
+                || wrap::leading_whitespace(&line.line),
+                list_continuation_indent,
+            );
             wrapped.extend(wrap::adaptive_wrap_line(
                 &line.line,
                 &wrap::WrapOptions::new(width).subsequent_indent(continuation_indent),
             ));
         }
+        current_list_item = current_list_item_after_line(
+            current_list_item,
+            line_list_item,
+            wrapped.len().saturating_sub(before),
+        );
     }
     wrapped
+}
+
+#[derive(Clone, Copy, Debug)]
+struct WrappedListItem {
+    info: ListItemLine,
+    line_count: usize,
+}
+
+fn push_list_separator_if_needed(
+    lines: &mut Vec<Line<'static>>,
+    current: Option<WrappedListItem>,
+    next: ListItemLine,
+) {
+    let Some(current) = current else {
+        return;
+    };
+    if current.info.id == next.id
+        || current.info.depth != next.depth
+        || current.line_count <= 1
+        || lines.last().is_some_and(|line| line.spans.is_empty())
+    {
+        return;
+    }
+    lines.push(Line::default());
+}
+
+fn current_list_item_after_line(
+    current: Option<WrappedListItem>,
+    line_item: Option<ListItemLine>,
+    line_count: usize,
+) -> Option<WrappedListItem> {
+    let info = line_item?;
+    match current {
+        Some(mut current) if current.info.id == info.id => {
+            current.line_count = current.line_count.saturating_add(line_count);
+            Some(current)
+        }
+        _ => Some(WrappedListItem { info, line_count }),
+    }
+}
+
+fn list_continuation_indent(info: ListItemLine) -> String {
+    " ".repeat(info.continuation_indent)
 }
 
 fn trim_trailing_blank_lines(lines: &mut Vec<MarkdownLine>) {

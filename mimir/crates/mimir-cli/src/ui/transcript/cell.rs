@@ -544,6 +544,14 @@ mod tests {
     }
 
     #[test]
+    fn assistant_message_keeps_rail_on_markdown_blank_rows() {
+        let lines = assistant_message_lines("## Section\nBody text", 40, true);
+        let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+
+        assert_eq!(rendered, ["● Section", "│ ", "│ Body text"]);
+    }
+
+    #[test]
     fn user_message_uses_success_marker_without_background() {
         let lines = user_message_lines("hello", 40);
 

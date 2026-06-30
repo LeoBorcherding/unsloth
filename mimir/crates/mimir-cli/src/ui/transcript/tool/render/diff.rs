@@ -34,11 +34,17 @@ pub(super) fn render_diff_lines(
 ) -> Vec<Line<'static>> {
     let gutter_width = diff_line_number_width(lines);
     let show_gutter = gutter_width > 0 && width >= DIFF_GUTTER_MIN_WIDTH;
+    let highlighted = highlighted_diff_lines(lines, lang);
 
     lines
         .iter()
-        .flat_map(|line| {
-            let rendered = diff_line(line, lang, gutter_width, show_gutter);
+        .enumerate()
+        .flat_map(|(index, line)| {
+            let highlighted_line = highlighted
+                .as_ref()
+                .and_then(|lines| lines.get(index))
+                .and_then(Option::as_deref);
+            let rendered = diff_line(line, highlighted_line, gutter_width, show_gutter);
             let continuation_indent =
                 diff_render_continuation_indent(line, gutter_width, show_gutter);
             styled_diff_body_lines(&rendered, width, Some(continuation_indent), line.kind)
@@ -131,7 +137,7 @@ fn decimal_width(mut value: usize) -> usize {
 
 fn diff_line(
     line: &DiffRenderLine,
-    lang: Option<&str>,
+    highlighted: Option<&[Span<'static>]>,
     gutter_width: usize,
     show_gutter: bool,
 ) -> Line<'static> {
@@ -146,19 +152,11 @@ fn diff_line(
     match line.kind {
         DiffLineKind::Insert | DiffLineKind::Delete if show_gutter => {
             let content = line.text.get(1..).unwrap_or_default();
-            let style = diff_line_style(line.kind);
-            if let Some(highlighted) = highlighted_single_line(content, lang) {
-                spans.extend(with_diff_background(highlighted, line.kind));
-            } else if !content.is_empty() {
-                spans.push(Span::styled(content.to_string(), style));
-            }
+            push_diff_content(&mut spans, content, line.kind, highlighted, false);
         }
         DiffLineKind::Context if show_gutter => {
             let content = line.text.strip_prefix(' ').unwrap_or(&line.text);
-            spans.push(Span::styled(
-                content.to_string(),
-                diff_line_style(line.kind),
-            ));
+            push_diff_content(&mut spans, content, line.kind, highlighted, true);
         }
         DiffLineKind::Insert | DiffLineKind::Delete if line.text.len() > 1 => {
             let style = diff_line_style(line.kind);
@@ -168,16 +166,39 @@ fn diff_line(
                 style.add_modifier(Modifier::BOLD),
             ));
             spans.push(Span::styled(" ", style));
-            if let Some(highlighted) = highlighted_single_line(content, lang) {
-                spans.extend(with_diff_background(highlighted, line.kind));
-            } else {
-                spans.push(Span::styled(content.to_string(), style));
-            }
+            push_diff_content(&mut spans, content, line.kind, highlighted, true);
+        }
+        DiffLineKind::Context if line.text.starts_with(' ') => {
+            let content = line.text.strip_prefix(' ').unwrap_or(&line.text);
+            spans.push(Span::styled(" ", diff_line_style(line.kind)));
+            push_diff_content(&mut spans, content, line.kind, highlighted, true);
+        }
+        DiffLineKind::Plain => {
+            push_diff_content(&mut spans, &line.text, line.kind, highlighted, true);
         }
         kind => spans.push(Span::styled(line.text.clone(), diff_line_style(kind))),
     }
 
     Line::from(spans)
+}
+
+fn push_diff_content(
+    spans: &mut Vec<Span<'static>>,
+    content: &str,
+    kind: DiffLineKind,
+    highlighted: Option<&[Span<'static>]>,
+    keep_empty: bool,
+) {
+    if let Some(highlighted) = highlighted {
+        spans.extend(
+            highlighted
+                .iter()
+                .cloned()
+                .map(|span| with_diff_background(span, kind)),
+        );
+    } else if keep_empty || !content.is_empty() {
+        spans.push(Span::styled(content.to_string(), diff_line_style(kind)));
+    }
 }
 
 fn styled_diff_body_lines(
@@ -245,11 +266,37 @@ fn diff_gutter_width(line_number_width: usize) -> usize {
     line_number_width.saturating_add(3)
 }
 
-fn highlighted_single_line(code: &str, lang: Option<&str>) -> Option<Vec<Span<'static>>> {
+fn highlighted_diff_lines(
+    lines: &[DiffRenderLine],
+    lang: Option<&str>,
+) -> Option<Vec<Option<Vec<Span<'static>>>>> {
     let lang = lang?;
-    highlight::highlight_code_to_styled_spans(code, lang)?
-        .into_iter()
-        .next()
+    let contents = lines.iter().map(diff_code_content).collect::<Vec<_>>();
+    if !contents.iter().any(Option::is_some) {
+        return None;
+    }
+    let code = contents
+        .iter()
+        .map(|content| content.unwrap_or_default())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let highlighted = highlight::highlight_code_to_styled_spans(&code, lang)?;
+    Some(
+        contents
+            .into_iter()
+            .enumerate()
+            .map(|(index, content)| content.and_then(|_| highlighted.get(index).cloned()))
+            .collect(),
+    )
+}
+
+fn diff_code_content(line: &DiffRenderLine) -> Option<&str> {
+    match line.kind {
+        DiffLineKind::Insert | DiffLineKind::Delete => Some(line.text.get(1..).unwrap_or_default()),
+        DiffLineKind::Context => Some(line.text.strip_prefix(' ').unwrap_or(&line.text)),
+        DiffLineKind::Plain => Some(&line.text),
+        DiffLineKind::Header | DiffLineKind::Hunk => None,
+    }
 }
 
 fn diff_line_style(kind: DiffLineKind) -> Style {
@@ -273,17 +320,11 @@ fn diff_gutter_style(kind: DiffLineKind) -> Style {
     }
 }
 
-fn with_diff_background(spans: Vec<Span<'static>>, kind: DiffLineKind) -> Vec<Span<'static>> {
-    let Some(background) = diff_line_background(kind) else {
-        return spans;
-    };
-    spans
-        .into_iter()
-        .map(|mut span| {
-            span.style = span.style.bg(background);
-            span
-        })
-        .collect()
+fn with_diff_background(mut span: Span<'static>, kind: DiffLineKind) -> Span<'static> {
+    if let Some(background) = diff_line_background(kind) {
+        span.style = span.style.bg(background);
+    }
+    span
 }
 
 fn diff_line_background(kind: DiffLineKind) -> Option<Color> {
