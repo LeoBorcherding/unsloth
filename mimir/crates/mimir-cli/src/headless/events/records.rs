@@ -1,58 +1,50 @@
-use cersei_agent::{
-    SessionMode,
-    events::{ContextEvent, PlanEvent, RunEvent, SessionEvent, StreamEvent, ToolEvent, TurnEvent},
-};
+use cersei_agent::SessionMode;
 use serde_json::{Value, json};
 
-use crate::{llm::connection::Connection, session::SessionConfig};
+use crate::{
+    events::{EventOutcome, EventToolSummary, LargestToolResult, evidence_anchor_count},
+    llm::connection::Connection,
+    session::SessionConfig,
+};
 
 use super::super::{mode_name, path_string};
-use super::{
-    state::{RunState, ToolSummary},
-    stats::LargestToolResult,
-    util::{evidence_anchor_count, millis_u64},
-};
+use super::state::RunState;
 
 #[expect(
     clippy::too_many_lines,
     reason = "keeping the event-to-json schema in one exhaustive match is easier to audit"
 )]
-pub(in crate::headless) fn event_record(event: &SessionEvent, state: &RunState) -> Value {
-    match event {
-        SessionEvent::Stream(StreamEvent::TextDelta(text)) => json!({
+pub(in crate::headless) fn event_record(
+    event: &cersei_agent::events::SessionEvent,
+    state: &RunState,
+) -> Value {
+    match EventOutcome::from_event(event) {
+        EventOutcome::TextDelta(text) => json!({
             "event": "text_delta",
             "text": text,
         }),
-        SessionEvent::Stream(StreamEvent::ThinkingDelta { text, kind }) => json!({
+        EventOutcome::ThinkingDelta { text, kind } => json!({
             "event": "thinking_delta",
             "kind": kind,
             "bytes": text.len(),
             "preview": preview(text),
         }),
-        SessionEvent::Tool(ToolEvent::Started { name, id, .. }) => json!({
+        EventOutcome::ToolStarted(tool) => json!({
             "event": "tool_start",
-            "name": name,
-            "id": id,
+            "name": tool.name,
+            "id": tool.id,
         }),
-        SessionEvent::Tool(ToolEvent::Finished {
-            name,
-            id,
-            result,
-            is_error,
-            details,
-            duration,
-            ..
-        }) => json!({
+        EventOutcome::ToolFinished(tool) => json!({
             "event": "tool_end",
-            "name": name,
-            "id": id,
-            "is_error": is_error,
-            "duration_ms": millis_u64(duration.as_millis()),
-            "result_bytes": result.len(),
-            "evidence_anchor_count": evidence_anchor_count(details),
-            "result_preview": preview(result),
+            "name": tool.name,
+            "id": tool.id,
+            "is_error": tool.is_error,
+            "duration_ms": tool.duration_ms(),
+            "result_bytes": tool.result_bytes(),
+            "evidence_anchor_count": evidence_anchor_count(tool.details),
+            "result_preview": preview(tool.result),
         }),
-        SessionEvent::Tool(ToolEvent::ResultCompacted(compaction)) => json!({
+        EventOutcome::ToolResultCompacted(compaction) => json!({
             "event": "tool_result_compacted",
             "stage": compaction.stage.as_str(),
             "tool_name": &compaction.tool_name,
@@ -65,67 +57,57 @@ pub(in crate::headless) fn event_record(event: &SessionEvent, state: &RunState) 
             "artifact_path": &compaction.artifact_path,
             "artifact_strategy": &compaction.artifact_strategy,
         }),
-        SessionEvent::Plan(PlanEvent::Submitted { plan, .. }) => json!({
+        EventOutcome::PlanSubmitted(plan) => json!({
             "event": "plan_submitted",
-            "name": &plan.name,
-            "plan_path": state.plan_path.as_ref().map(path_string),
+            "name": &plan.plan.name,
+            "plan_path": state.plan_path().map(path_string),
         }),
-        SessionEvent::Plan(PlanEvent::Updated { plan, .. }) => json!({
+        EventOutcome::PlanUpdated(plan) => json!({
             "event": "plan_updated",
-            "name": &plan.name,
-            "plan_path": state.plan_path.as_ref().map(path_string),
+            "name": &plan.plan.name,
+            "plan_path": state.plan_path().map(path_string),
         }),
-        SessionEvent::Turn(TurnEvent::ModeSelected {
+        EventOutcome::ModeSelected {
             mode_selection,
             origin,
-        }) => json!({
+        } => json!({
             "event": "mode_selected",
             "mode": mode_name(mode_selection.session_mode()),
             "modes": mode_selection.mode_labels(),
             "origin": origin.as_str(),
         }),
-        SessionEvent::Turn(TurnEvent::Started { turn }) => json!({
+        EventOutcome::TurnStarted { turn } => json!({
             "event": "turn_start",
             "turn": turn,
         }),
-        SessionEvent::Turn(TurnEvent::Completed {
+        EventOutcome::TurnCompleted {
             turn,
             stop_reason,
             usage,
-        }) => json!({
+        } => json!({
             "event": "turn_complete",
             "turn": turn,
             "stop_reason": stop_reason,
             "usage": usage,
         }),
-        SessionEvent::Turn(TurnEvent::ModelRequestStarted {
-            turn,
-            message_count,
-            token_estimate,
-            system_prompt_tokens,
-            tool_definitions_tokens,
-            conversation_history_tokens,
-            tool_results_tokens,
-            attachments_tokens,
-            request_local_guidance,
-        }) => json!({
+        EventOutcome::ModelRequestStarted(request) => json!({
             "event": "model_request_start",
-            "turn": turn,
-            "message_count": message_count,
-            "token_estimate": token_estimate,
-            "system_prompt_tokens": system_prompt_tokens,
-            "tool_definitions_tokens": tool_definitions_tokens,
-            "conversation_history_tokens": conversation_history_tokens,
-            "tool_results_tokens": tool_results_tokens,
-            "attachments_tokens": attachments_tokens,
-            "request_local_guidance": request_local_guidance,
+            "turn": request.turn,
+            "message_count": request.message_count,
+            "token_estimate": request.token_estimate,
+            "system_prompt_tokens": request.system_prompt_tokens,
+            "tool_definitions_tokens": request.tool_definitions_tokens,
+            "conversation_history_tokens": request.conversation_history_tokens,
+            "tool_results_tokens": request.tool_results_tokens,
+            "attachments_tokens": request.attachments_tokens,
+            "request_local_guidance": request.request_local_guidance,
         }),
-        SessionEvent::Turn(TurnEvent::ModelResponseStarted { turn, model }) => json!({
+        EventOutcome::ModelResponseStarted { turn, model } => json!({
             "event": "model_response_start",
             "turn": turn,
             "model": model,
         }),
-        SessionEvent::Context(ContextEvent::Snapshot(snapshot)) => json!({
+        EventOutcome::ContextSnapshot(snapshot) => json!({
             "event": "context_snapshot",
             "turn": snapshot.turn,
             "message_count": snapshot.message_count,
@@ -141,14 +123,14 @@ pub(in crate::headless) fn event_record(event: &SessionEvent, state: &RunState) 
             "tool_result_chars": snapshot.tool_result_chars,
             "compression_level": snapshot.compression_level,
         }),
-        SessionEvent::Context(ContextEvent::CompactionStarted(start)) => json!({
+        EventOutcome::ContextCompactionStarted(start) => json!({
             "event": "context_compaction_started",
             "turn": start.turn,
             "tokens_before": start.tokens_before,
             "messages_before": start.messages_before,
             "context_window": start.context_window,
         }),
-        SessionEvent::Context(ContextEvent::CompactionCompleted(outcome)) => json!({
+        EventOutcome::ContextCompactionCompleted(outcome) => json!({
             "event": "context_compaction_completed",
             "turn": outcome.turn,
             "tokens_before": outcome.tokens_before,
@@ -167,24 +149,24 @@ pub(in crate::headless) fn event_record(event: &SessionEvent, state: &RunState) 
             "after_breakdown": outcome.after_breakdown,
             "summary_preview": preview(&outcome.summary),
         }),
-        SessionEvent::Run(RunEvent::Status(status)) => json!({
+        EventOutcome::RunStatus(status) => json!({
             "event": "status",
             "status": status,
         }),
-        SessionEvent::Run(RunEvent::Error(message)) => json!({
+        EventOutcome::RunError(message) => json!({
             "event": "error",
             "message": message,
         }),
-        SessionEvent::Run(RunEvent::Complete(output)) => json!({
+        EventOutcome::RunComplete(output) => json!({
             "event": "complete",
             "turns": output.turns,
             "stop_reason": &output.stop_reason,
             "usage": &output.usage,
             "tool_calls": output.tool_calls.len(),
         }),
-        SessionEvent::Context(ContextEvent::TokenWarning { .. })
-        | SessionEvent::Usage(_)
-        | SessionEvent::Lifecycle(_) => json!({
+        EventOutcome::TokenWarning
+        | EventOutcome::CumulativeUsage(_)
+        | EventOutcome::Lifecycle(_) => json!({
             "event": "diagnostic",
             "kind": format!("{event:?}"),
         }),
@@ -200,18 +182,17 @@ pub(in crate::headless) fn summary_record(
 ) -> Value {
     let mode = state.mode().unwrap_or(initial_mode);
     let final_text = state.final_text();
-    let run_stats = state.stats.finish(&final_text);
-    let turns = state
-        .output
-        .as_ref()
+    let run_stats = state.stats_summary(&final_text);
+    let output = state.output();
+    let turns = output
         .map(|output| {
             run_stats
                 .observed_turns
                 .map_or(output.turns, |turns| output.turns.max(turns))
         })
         .or(run_stats.observed_turns);
-    let tool_call_count = state.output.as_ref().map_or(state.tools.len(), |output| {
-        output.tool_calls.len().max(state.tools.len())
+    let tool_call_count = output.map_or(state.tools().len(), |output| {
+        output.tool_calls.len().max(state.tools().len())
     });
     json!({
         "schema": "mimir.run.v2",
@@ -220,14 +201,14 @@ pub(in crate::headless) fn summary_record(
         "mode": mode_name(mode),
         "provider": connection.display_label(),
         "trace_path": path_string(session.trace_path()),
-        "plan_path": state.plan_path.as_ref().map(path_string),
-        "plan": &state.plan,
+        "plan_path": state.plan_path().map(path_string),
+        "plan": state.plan(),
         "output_text": final_text,
-        "usage": &state.usage,
+        "usage": state.usage(),
         "turns": turns,
-        "stop_reason": state.output.as_ref().map(|output| &output.stop_reason),
+        "stop_reason": output.map(|output| &output.stop_reason),
         "tool_calls": tool_call_count,
-        "tools": state.tools.iter().map(tool_summary).collect::<Vec<_>>(),
+        "tools": state.tools().iter().map(tool_summary).collect::<Vec<_>>(),
         "max_token_estimate": run_stats.max_token_estimate,
         "observed_tool_result_bytes": run_stats.observed_tool_result_bytes,
         "original_tool_result_bytes": run_stats.original_tool_result_bytes,
@@ -237,11 +218,11 @@ pub(in crate::headless) fn summary_record(
         "evidence_anchor_count": run_stats.evidence_anchor_count,
         "largest_tool_result": run_stats.largest_tool_result.as_ref().map(largest_tool_result),
         "final_output_length": run_stats.final_output_length,
-        "error": state.error.as_deref(),
+        "error": state.error(),
     })
 }
 
-fn tool_summary(tool: &ToolSummary) -> Value {
+fn tool_summary(tool: &EventToolSummary) -> Value {
     json!({
         "name": &tool.name,
         "is_error": tool.is_error,

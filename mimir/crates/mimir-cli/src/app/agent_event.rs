@@ -1,10 +1,10 @@
-use cersei_agent::events::{
-    ContextEvent, LifecycleEvent, PlanEvent, RunEvent, SessionEvent, StreamEvent, ToolEvent,
-    TurnEvent, UsageEvent,
-};
+use cersei_agent::events::{LifecycleEvent, SessionEvent};
 use cersei_tools::ToolDisplayKind;
 
 use super::App;
+use crate::events::{
+    CumulativeUsage as EventCumulativeUsage, EventOutcome, ToolFinished, ToolStarted,
+};
 use crate::session::ActiveStreamKind;
 use crate::state::{CumulativeUsage, InputMode, ToolFinishedUpdate, ToolStartedUpdate};
 
@@ -26,18 +26,8 @@ impl App {
             return;
         };
 
-        match event {
-            SessionEvent::Stream(event) => self.handle_stream_event(event),
-            SessionEvent::Tool(event) => self.handle_tool_event(event),
-            SessionEvent::Plan(event) => self.handle_plan_event(event).await,
-            SessionEvent::Turn(event) => self.handle_turn_event(event),
-            SessionEvent::Context(event) => self.handle_context_event(event),
-            SessionEvent::Usage(event) => self.handle_usage_event(&event),
-            SessionEvent::Run(event) => self.handle_run_event(stream_kind, event).await,
-            SessionEvent::Lifecycle(
-                LifecycleEvent::Loaded { .. } | LifecycleEvent::Saved { .. },
-            ) => {}
-        }
+        self.handle_event_outcome(stream_kind, EventOutcome::from_event(&event))
+            .await;
     }
 
     fn handle_agent_stream_closed(&mut self, stream_kind: Option<ActiveStreamKind>) {
@@ -54,96 +44,77 @@ impl App {
         }
     }
 
-    fn handle_stream_event(&mut self, event: StreamEvent) {
-        match event {
-            StreamEvent::TextDelta(text) => self.state.push_text_delta(&text),
-            StreamEvent::ThinkingDelta { text, kind } => {
-                self.state.push_thinking_delta(&text, kind);
+    async fn handle_event_outcome(
+        &mut self,
+        stream_kind: Option<ActiveStreamKind>,
+        outcome: EventOutcome<'_>,
+    ) {
+        match outcome {
+            EventOutcome::TextDelta(text) => self.state.push_text_delta(text),
+            EventOutcome::ThinkingDelta { text, kind } => {
+                self.state.push_thinking_delta(text, kind);
             }
-        }
-    }
-
-    fn handle_tool_event(&mut self, event: ToolEvent) {
-        match event {
-            ToolEvent::Started {
-                name,
-                id,
-                input,
-                presentation,
-            } => {
-                self.state.start_tool(ToolStartedUpdate::from_arguments(
-                    id,
-                    name,
-                    &input,
-                    presentation,
-                ));
+            EventOutcome::ToolStarted(tool) => self.handle_tool_started(tool),
+            EventOutcome::ToolFinished(tool) => self.handle_tool_finished(tool),
+            EventOutcome::ToolResultCompacted(compaction) => {
+                self.state.apply_tool_result_compaction(compaction.clone());
             }
-            ToolEvent::Finished {
-                name,
-                id,
-                result,
-                is_error,
-                details,
-                output_profile,
-                presentation,
-                duration,
-            } => {
-                let refresh_status = presentation.display_kind == ToolDisplayKind::Status;
-                let update = ToolFinishedUpdate::from_event(
-                    id,
-                    name,
-                    result,
-                    is_error,
-                    output_profile,
-                    presentation,
-                    Some(duration),
-                )
-                .with_persisted_details(&details);
-                self.state.finish_tool(&update);
-                if refresh_status {
-                    self.refresh_status_from_session();
-                }
+            EventOutcome::PlanSubmitted(plan) | EventOutcome::PlanUpdated(plan) => {
+                self.handle_plan_proposal(plan.id, plan.session_id, plan.plan)
+                    .await;
             }
-            ToolEvent::ResultCompacted(compaction) => {
-                self.state.apply_tool_result_compaction(compaction);
-            }
-        }
-    }
-
-    async fn handle_plan_event(&mut self, event: PlanEvent) {
-        match event {
-            PlanEvent::Submitted {
-                id,
-                session_id,
-                plan,
-            }
-            | PlanEvent::Updated {
-                id,
-                session_id,
-                plan,
-            } => self.handle_plan_proposal(&id, &session_id, &plan).await,
-        }
-    }
-
-    fn handle_turn_event(&mut self, event: TurnEvent) {
-        match event {
-            TurnEvent::ModeSelected { mode_selection, .. } => {
+            EventOutcome::ModeSelected { mode_selection, .. } => {
                 self.sync_input_mode_to_session_mode(mode_selection.session_mode());
             }
-            TurnEvent::Completed { usage, .. } => {
-                let tokens_per_second =
-                    tokens_per_second(usage.output_tokens, self.state.stream_elapsed());
-                self.state
-                    .stats
-                    .update_last_turn_usage(usage.input_tokens, usage.output_tokens);
-                self.state
-                    .stats
-                    .update_last_tokens_per_second(tokens_per_second);
+            EventOutcome::TurnCompleted { usage, .. } => self.handle_turn_completed(usage),
+            EventOutcome::ContextSnapshot(snapshot) => {
+                self.state.stats.update_context_snapshot(snapshot);
                 self.state.request_redraw();
             }
-            TurnEvent::Started { .. }
-            | TurnEvent::ModelRequestStarted { .. }
-            | TurnEvent::ModelResponseStarted { .. } => {}
+            EventOutcome::ContextCompactionStarted(_) => self.state.begin_context_compaction(),
+            EventOutcome::ContextCompactionCompleted(outcome) => {
+                self.state.complete_context_compaction(outcome.clone());
+            }
+            EventOutcome::CumulativeUsage(usage) => self.handle_cumulative_usage(usage),
+            EventOutcome::RunStatus(status) => self.state.set_status(status),
+            EventOutcome::RunError(message) => self.state.fail_stream(message),
+            EventOutcome::RunComplete(output) => {
+                self.handle_run_complete(stream_kind, output).await;
+            }
+            EventOutcome::TurnStarted { .. }
+            | EventOutcome::ModelRequestStarted(_)
+            | EventOutcome::ModelResponseStarted { .. }
+            | EventOutcome::TokenWarning
+            | EventOutcome::Lifecycle(
+                LifecycleEvent::Loaded { .. } | LifecycleEvent::Saved { .. },
+            ) => {}
+        }
+    }
+
+    fn handle_tool_started(&mut self, tool: ToolStarted<'_>) {
+        self.state.start_tool(ToolStartedUpdate::from_arguments(
+            tool.id,
+            tool.name,
+            tool.input,
+            tool.presentation.clone(),
+        ));
+    }
+
+    fn handle_tool_finished(&mut self, tool: ToolFinished<'_>) {
+        let refresh_status = tool.presentation.display_kind == ToolDisplayKind::Status;
+        let update = ToolFinishedUpdate::from_event(
+            tool.id,
+            tool.name,
+            tool.result,
+            tool.is_error,
+            tool.output_profile.clone(),
+            tool.presentation.clone(),
+            Some(tool.duration),
+        )
+        .with_persisted_details(tool.details);
+        self.state.finish_tool(&update);
+        if refresh_status {
+            self.refresh_status_from_session();
         }
     }
 
@@ -163,71 +134,51 @@ impl App {
         }
     }
 
-    fn handle_context_event(&mut self, event: ContextEvent) {
-        match event {
-            ContextEvent::Snapshot(snapshot) => {
-                self.state.stats.update_context_snapshot(&snapshot);
-                self.state.request_redraw();
-            }
-            ContextEvent::CompactionStarted(_) => self.state.begin_context_compaction(),
-            ContextEvent::CompactionCompleted(outcome) => {
-                self.state.complete_context_compaction(outcome);
-            }
-            ContextEvent::TokenWarning { .. } => {}
-        }
+    fn handle_turn_completed(&mut self, usage: &cersei_types::Usage) {
+        let tokens_per_second = tokens_per_second(usage.output_tokens, self.state.stream_elapsed());
+        self.state
+            .stats
+            .update_last_turn_usage(usage.input_tokens, usage.output_tokens);
+        self.state
+            .stats
+            .update_last_tokens_per_second(tokens_per_second);
+        self.state.request_redraw();
     }
 
-    fn handle_usage_event(&mut self, event: &UsageEvent) {
-        match event {
-            UsageEvent::Cumulative {
-                cumulative_cost,
-                input_tokens,
-                output_tokens,
-                reasoning_tokens,
-                cache_read_tokens,
-                cache_write_tokens,
-                cache_prompt_tokens,
-                ..
-            } => {
-                self.state.stats.update_cumulative_usage(CumulativeUsage {
-                    input_tokens: *input_tokens,
-                    output_tokens: *output_tokens,
-                    reasoning_tokens: *reasoning_tokens,
-                    cache_read_tokens: *cache_read_tokens,
-                    cache_write_tokens: *cache_write_tokens,
-                    cache_prompt_tokens: *cache_prompt_tokens,
-                    cost_usd: *cumulative_cost,
-                });
-                self.state.request_redraw();
-            }
-        }
+    fn handle_cumulative_usage(&mut self, usage: EventCumulativeUsage) {
+        self.state.stats.update_cumulative_usage(CumulativeUsage {
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+            reasoning_tokens: usage.reasoning_tokens,
+            cache_read_tokens: usage.cache_read_tokens,
+            cache_write_tokens: usage.cache_write_tokens,
+            cache_prompt_tokens: usage.cache_prompt_tokens,
+            cost_usd: usage.cumulative_cost,
+        });
+        self.state.request_redraw();
     }
 
-    async fn handle_run_event(&mut self, stream_kind: Option<ActiveStreamKind>, event: RunEvent) {
-        match event {
-            RunEvent::Status(status) => self.state.set_status(status),
-            RunEvent::Error(message) => {
-                self.state.fail_stream(message);
+    async fn handle_run_complete(
+        &mut self,
+        stream_kind: Option<ActiveStreamKind>,
+        output: &cersei_agent::AgentOutput,
+    ) {
+        match stream_kind.unwrap_or(ActiveStreamKind::AgentTurn) {
+            ActiveStreamKind::AgentTurn => {
+                let cancelled = output.stop_reason == cersei_types::StopReason::Cancelled;
+                if output.stop_reason == cersei_types::StopReason::EndTurn {
+                    self.complete_implementing_plan().await;
+                }
+                self.finish_agent_turn();
+                if cancelled {
+                    self.state.set_status("Operation aborted");
+                }
             }
-            RunEvent::Complete(output) => {
-                match stream_kind.unwrap_or(ActiveStreamKind::AgentTurn) {
-                    ActiveStreamKind::AgentTurn => {
-                        let cancelled = output.stop_reason == cersei_types::StopReason::Cancelled;
-                        if output.stop_reason == cersei_types::StopReason::EndTurn {
-                            self.complete_implementing_plan().await;
-                        }
-                        self.finish_agent_turn();
-                        if cancelled {
-                            self.state.set_status("Operation aborted");
-                        }
-                    }
-                    ActiveStreamKind::ContextCompaction | ActiveStreamKind::TreeNavigation => {
-                        if output.stop_reason == cersei_types::StopReason::Cancelled {
-                            self.state.view.finish_stream("Operation aborted");
-                        } else {
-                            self.state.view.finish_stream("Ready");
-                        }
-                    }
+            ActiveStreamKind::ContextCompaction | ActiveStreamKind::TreeNavigation => {
+                if output.stop_reason == cersei_types::StopReason::Cancelled {
+                    self.state.view.finish_stream("Operation aborted");
+                } else {
+                    self.state.view.finish_stream("Ready");
                 }
             }
         }

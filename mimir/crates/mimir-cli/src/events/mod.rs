@@ -1,0 +1,745 @@
+use std::{path::PathBuf, time::Duration};
+
+use cersei_agent::{
+    AgentOutput, SessionMode,
+    events::{
+        ContextCompactionOutcome, ContextCompactionStart, ContextEvent, ContextSnapshot,
+        LifecycleEvent, PlanEvent, RunEvent, SessionEvent, StreamEvent, ToolEvent,
+        ToolResultCompaction, TurnEvent, UsageEvent,
+    },
+    turn_mode::{ModeSelection, ModeSelectionOrigin},
+};
+use cersei_tools::{ToolOutputProfile, ToolPresentation};
+use cersei_types::{PlanProposal, StopReason, ThinkingKind, Usage};
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum EventOutcome<'a> {
+    TextDelta(&'a str),
+    ThinkingDelta {
+        text: &'a str,
+        kind: ThinkingKind,
+    },
+    ToolStarted(ToolStarted<'a>),
+    ToolFinished(ToolFinished<'a>),
+    ToolResultCompacted(&'a ToolResultCompaction),
+    PlanSubmitted(PlanUpdate<'a>),
+    PlanUpdated(PlanUpdate<'a>),
+    ModeSelected {
+        mode_selection: &'a ModeSelection,
+        origin: ModeSelectionOrigin,
+    },
+    TurnStarted {
+        turn: u32,
+    },
+    TurnCompleted {
+        turn: u32,
+        stop_reason: &'a StopReason,
+        usage: &'a Usage,
+    },
+    ModelRequestStarted(ModelRequestStarted<'a>),
+    ModelResponseStarted {
+        turn: u32,
+        model: &'a str,
+    },
+    ContextSnapshot(&'a ContextSnapshot),
+    ContextCompactionStarted(&'a ContextCompactionStart),
+    ContextCompactionCompleted(&'a ContextCompactionOutcome),
+    TokenWarning,
+    CumulativeUsage(CumulativeUsage),
+    RunStatus(&'a str),
+    RunError(&'a str),
+    RunComplete(&'a AgentOutput),
+    Lifecycle(&'a LifecycleEvent),
+}
+
+impl<'a> EventOutcome<'a> {
+    #[must_use]
+    pub(crate) fn from_event(event: &'a SessionEvent) -> Self {
+        match event {
+            SessionEvent::Stream(event) => Self::from_stream(event),
+            SessionEvent::Tool(event) => Self::from_tool(event),
+            SessionEvent::Plan(event) => Self::from_plan(event),
+            SessionEvent::Turn(event) => Self::from_turn(event),
+            SessionEvent::Context(event) => Self::from_context(event),
+            SessionEvent::Usage(event) => Self::from_usage(event),
+            SessionEvent::Lifecycle(event) => Self::Lifecycle(event),
+            SessionEvent::Run(event) => Self::from_run(event),
+        }
+    }
+
+    fn from_stream(event: &'a StreamEvent) -> Self {
+        match event {
+            StreamEvent::TextDelta(text) => Self::TextDelta(text),
+            StreamEvent::ThinkingDelta { text, kind } => Self::ThinkingDelta { text, kind: *kind },
+        }
+    }
+
+    fn from_tool(event: &'a ToolEvent) -> Self {
+        match event {
+            ToolEvent::Started {
+                name,
+                id,
+                input,
+                presentation,
+            } => Self::ToolStarted(ToolStarted {
+                name,
+                id,
+                input,
+                presentation,
+            }),
+            ToolEvent::Finished {
+                name,
+                id,
+                result,
+                is_error,
+                details,
+                output_profile,
+                presentation,
+                duration,
+            } => Self::ToolFinished(ToolFinished {
+                name,
+                id,
+                result,
+                is_error: *is_error,
+                details,
+                output_profile,
+                presentation,
+                duration: *duration,
+            }),
+            ToolEvent::ResultCompacted(compaction) => Self::ToolResultCompacted(compaction),
+        }
+    }
+
+    fn from_plan(event: &'a PlanEvent) -> Self {
+        match event {
+            PlanEvent::Submitted {
+                id,
+                session_id,
+                plan,
+            } => Self::PlanSubmitted(PlanUpdate {
+                id,
+                session_id,
+                plan,
+            }),
+            PlanEvent::Updated {
+                id,
+                session_id,
+                plan,
+            } => Self::PlanUpdated(PlanUpdate {
+                id,
+                session_id,
+                plan,
+            }),
+        }
+    }
+
+    fn from_turn(event: &'a TurnEvent) -> Self {
+        match event {
+            TurnEvent::ModeSelected {
+                mode_selection,
+                origin,
+            } => Self::ModeSelected {
+                mode_selection,
+                origin: *origin,
+            },
+            TurnEvent::Started { turn } => Self::TurnStarted { turn: *turn },
+            TurnEvent::Completed {
+                turn,
+                stop_reason,
+                usage,
+            } => Self::TurnCompleted {
+                turn: *turn,
+                stop_reason,
+                usage,
+            },
+            TurnEvent::ModelRequestStarted {
+                turn,
+                message_count,
+                token_estimate,
+                system_prompt_tokens,
+                tool_definitions_tokens,
+                conversation_history_tokens,
+                tool_results_tokens,
+                attachments_tokens,
+                request_local_guidance,
+            } => Self::ModelRequestStarted(ModelRequestStarted {
+                turn: *turn,
+                message_count: *message_count,
+                token_estimate: *token_estimate,
+                system_prompt_tokens: *system_prompt_tokens,
+                tool_definitions_tokens: *tool_definitions_tokens,
+                conversation_history_tokens: *conversation_history_tokens,
+                tool_results_tokens: *tool_results_tokens,
+                attachments_tokens: *attachments_tokens,
+                request_local_guidance,
+            }),
+            TurnEvent::ModelResponseStarted { turn, model } => {
+                Self::ModelResponseStarted { turn: *turn, model }
+            }
+        }
+    }
+
+    fn from_context(event: &'a ContextEvent) -> Self {
+        match event {
+            ContextEvent::Snapshot(snapshot) => Self::ContextSnapshot(snapshot),
+            ContextEvent::CompactionStarted(start) => Self::ContextCompactionStarted(start),
+            ContextEvent::CompactionCompleted(outcome) => Self::ContextCompactionCompleted(outcome),
+            ContextEvent::TokenWarning { .. } => Self::TokenWarning,
+        }
+    }
+
+    fn from_usage(event: &UsageEvent) -> Self {
+        match event {
+            UsageEvent::Cumulative {
+                cumulative_cost,
+                input_tokens,
+                output_tokens,
+                reasoning_tokens,
+                cache_read_tokens,
+                cache_write_tokens,
+                cache_prompt_tokens,
+                ..
+            } => Self::CumulativeUsage(CumulativeUsage {
+                cumulative_cost: *cumulative_cost,
+                input_tokens: *input_tokens,
+                output_tokens: *output_tokens,
+                reasoning_tokens: *reasoning_tokens,
+                cache_read_tokens: *cache_read_tokens,
+                cache_write_tokens: *cache_write_tokens,
+                cache_prompt_tokens: *cache_prompt_tokens,
+            }),
+        }
+    }
+
+    fn from_run(event: &'a RunEvent) -> Self {
+        match event {
+            RunEvent::Status(status) => Self::RunStatus(status),
+            RunEvent::Error(message) => Self::RunError(message),
+            RunEvent::Complete(output) => Self::RunComplete(output),
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn turn(self) -> Option<u32> {
+        match self {
+            Self::TurnStarted { turn }
+            | Self::TurnCompleted { turn, .. }
+            | Self::ModelRequestStarted(ModelRequestStarted { turn, .. })
+            | Self::ModelResponseStarted { turn, .. } => Some(turn),
+            Self::ContextSnapshot(snapshot) => Some(snapshot.turn),
+            Self::ContextCompactionStarted(start) => Some(start.turn),
+            Self::ContextCompactionCompleted(outcome) => Some(outcome.turn),
+            Self::RunComplete(output) => Some(output.turns),
+            Self::TextDelta(_)
+            | Self::ThinkingDelta { .. }
+            | Self::ToolStarted(_)
+            | Self::ToolFinished(_)
+            | Self::ToolResultCompacted(_)
+            | Self::PlanSubmitted(_)
+            | Self::PlanUpdated(_)
+            | Self::ModeSelected { .. }
+            | Self::TokenWarning
+            | Self::CumulativeUsage(_)
+            | Self::RunStatus(_)
+            | Self::RunError(_)
+            | Self::Lifecycle(_) => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ToolStarted<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) id: &'a str,
+    pub(crate) input: &'a serde_json::Value,
+    pub(crate) presentation: &'a ToolPresentation,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ToolFinished<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) id: &'a str,
+    pub(crate) result: &'a str,
+    pub(crate) is_error: bool,
+    pub(crate) details: &'a serde_json::Value,
+    pub(crate) output_profile: &'a ToolOutputProfile,
+    pub(crate) presentation: &'a ToolPresentation,
+    pub(crate) duration: Duration,
+}
+
+impl ToolFinished<'_> {
+    #[must_use]
+    pub(crate) fn duration_ms(self) -> u64 {
+        millis_u64(self.duration.as_millis())
+    }
+
+    #[must_use]
+    pub(crate) fn result_bytes(self) -> usize {
+        self.result.len()
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PlanUpdate<'a> {
+    pub(crate) id: &'a str,
+    pub(crate) session_id: &'a str,
+    pub(crate) plan: &'a PlanProposal,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ModelRequestStarted<'a> {
+    pub(crate) turn: u32,
+    pub(crate) message_count: usize,
+    pub(crate) token_estimate: u64,
+    pub(crate) system_prompt_tokens: u64,
+    pub(crate) tool_definitions_tokens: u64,
+    pub(crate) conversation_history_tokens: u64,
+    pub(crate) tool_results_tokens: u64,
+    pub(crate) attachments_tokens: u64,
+    pub(crate) request_local_guidance: &'a [String],
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CumulativeUsage {
+    pub(crate) cumulative_cost: f64,
+    pub(crate) input_tokens: u64,
+    pub(crate) output_tokens: u64,
+    pub(crate) reasoning_tokens: u64,
+    pub(crate) cache_read_tokens: u64,
+    pub(crate) cache_write_tokens: u64,
+    pub(crate) cache_prompt_tokens: u64,
+}
+
+impl CumulativeUsage {
+    #[must_use]
+    pub(crate) fn to_usage(self) -> Usage {
+        Usage {
+            input_tokens: self.input_tokens,
+            output_tokens: self.output_tokens,
+            reasoning_tokens: self.reasoning_tokens,
+            total_tokens: self.input_tokens.saturating_add(self.output_tokens),
+            cost_usd: Some(self.cumulative_cost),
+            provider_usage: serde_json::json!({
+                "cache_read_tokens": self.cache_read_tokens,
+                "cache_write_tokens": self.cache_write_tokens,
+                "cache_prompt_tokens": self.cache_prompt_tokens,
+            }),
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct EventRunState {
+    text: String,
+    output: Option<AgentOutput>,
+    usage: Option<Usage>,
+    error: Option<String>,
+    mode: Option<SessionMode>,
+    tools: Vec<EventToolSummary>,
+    stats: EventRunStats,
+}
+
+impl EventRunState {
+    #[must_use]
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn record_outcome(&mut self, outcome: EventOutcome<'_>, initial_mode: SessionMode) {
+        if self.mode.is_none() {
+            self.mode = Some(initial_mode);
+        }
+        self.stats.record_outcome(outcome);
+        match outcome {
+            EventOutcome::TextDelta(text) => self.text.push_str(text),
+            EventOutcome::ToolFinished(tool) => self.tools.push(EventToolSummary {
+                name: tool.name.to_string(),
+                is_error: tool.is_error,
+                duration_ms: tool.duration_ms(),
+                result_bytes: tool.result_bytes(),
+            }),
+            EventOutcome::ModeSelected { mode_selection, .. } => {
+                self.mode = Some(mode_selection.session_mode());
+            }
+            EventOutcome::TurnCompleted { usage, .. } => {
+                self.usage.get_or_insert_with(|| usage.clone());
+            }
+            EventOutcome::CumulativeUsage(usage) => {
+                self.usage = Some(usage.to_usage());
+            }
+            EventOutcome::RunError(message) => self.error = Some(message.to_string()),
+            EventOutcome::RunComplete(output) => {
+                self.usage = Some(output.usage.clone());
+                self.output = Some(output.clone());
+            }
+            EventOutcome::ThinkingDelta { .. }
+            | EventOutcome::ToolStarted(_)
+            | EventOutcome::ToolResultCompacted(_)
+            | EventOutcome::PlanSubmitted(_)
+            | EventOutcome::PlanUpdated(_)
+            | EventOutcome::TurnStarted { .. }
+            | EventOutcome::ModelRequestStarted(_)
+            | EventOutcome::ModelResponseStarted { .. }
+            | EventOutcome::ContextSnapshot(_)
+            | EventOutcome::ContextCompactionStarted(_)
+            | EventOutcome::ContextCompactionCompleted(_)
+            | EventOutcome::TokenWarning
+            | EventOutcome::RunStatus(_)
+            | EventOutcome::Lifecycle(_) => {}
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn final_text(&self) -> String {
+        self.output
+            .as_ref()
+            .map_or_else(|| self.text.clone(), |output| output.text().to_string())
+    }
+
+    #[must_use]
+    pub(crate) fn streamed_text(&self) -> &str {
+        self.text.as_str()
+    }
+
+    #[must_use]
+    pub(crate) const fn output(&self) -> Option<&AgentOutput> {
+        self.output.as_ref()
+    }
+
+    #[must_use]
+    pub(crate) const fn usage(&self) -> Option<&Usage> {
+        self.usage.as_ref()
+    }
+
+    #[must_use]
+    pub(crate) fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    #[must_use]
+    pub(crate) const fn mode(&self) -> Option<SessionMode> {
+        self.mode
+    }
+
+    #[must_use]
+    pub(crate) fn tools(&self) -> &[EventToolSummary] {
+        &self.tools
+    }
+
+    #[must_use]
+    pub(crate) const fn stats(&self) -> &EventRunStats {
+        &self.stats
+    }
+
+    #[must_use]
+    pub(crate) const fn is_complete(&self) -> bool {
+        self.output.is_some()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct EventToolSummary {
+    pub(crate) name: String,
+    pub(crate) is_error: bool,
+    pub(crate) duration_ms: u64,
+    pub(crate) result_bytes: usize,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct EventRunStats {
+    observed_turns: Option<u32>,
+    max_token_estimate: u64,
+    observed_tool_result_bytes: u64,
+    original_tool_result_bytes: u64,
+    compacted_tool_result_bytes: u64,
+    compaction_count: u64,
+    tool_error_count: u64,
+    evidence_anchor_count: u64,
+    largest_tool_result: Option<LargestToolResult>,
+    final_output_length: usize,
+}
+
+impl EventRunStats {
+    pub(crate) fn record_outcome(&mut self, outcome: EventOutcome<'_>) {
+        match outcome {
+            EventOutcome::ToolFinished(tool) => {
+                let bytes = tool.result_bytes();
+                self.observed_tool_result_bytes = self
+                    .observed_tool_result_bytes
+                    .saturating_add(usize_to_u64(bytes));
+                self.original_tool_result_bytes = self
+                    .original_tool_result_bytes
+                    .saturating_add(usize_to_u64(bytes));
+                self.compacted_tool_result_bytes = self
+                    .compacted_tool_result_bytes
+                    .saturating_add(usize_to_u64(bytes));
+                self.record_largest_tool_result(tool.name, bytes);
+                if tool.is_error {
+                    self.tool_error_count = self.tool_error_count.saturating_add(1);
+                }
+                self.evidence_anchor_count = self
+                    .evidence_anchor_count
+                    .saturating_add(evidence_anchor_count(tool.details));
+            }
+            EventOutcome::ToolResultCompacted(compaction) => {
+                self.compaction_count = self.compaction_count.saturating_add(1);
+                let saved = compaction
+                    .original_bytes
+                    .saturating_sub(compaction.compacted_bytes);
+                self.original_tool_result_bytes =
+                    self.original_tool_result_bytes.saturating_add(saved);
+            }
+            EventOutcome::ModelRequestStarted(request) => {
+                self.max_token_estimate = self.max_token_estimate.max(request.token_estimate);
+                self.record_turn(Some(request.turn));
+            }
+            EventOutcome::ContextSnapshot(snapshot) => {
+                self.max_token_estimate = self.max_token_estimate.max(snapshot.token_estimate);
+                self.record_turn(Some(snapshot.turn));
+            }
+            EventOutcome::ContextCompactionStarted(start) => {
+                self.max_token_estimate = self.max_token_estimate.max(start.tokens_before);
+                self.record_turn(Some(start.turn));
+            }
+            EventOutcome::ContextCompactionCompleted(outcome) => {
+                self.max_token_estimate = self.max_token_estimate.max(outcome.tokens_before);
+                self.record_turn(Some(outcome.turn));
+            }
+            EventOutcome::RunComplete(output) => {
+                self.final_output_length = output.text().len();
+                self.record_turn(Some(output.turns));
+            }
+            EventOutcome::TextDelta(_)
+            | EventOutcome::ThinkingDelta { .. }
+            | EventOutcome::ToolStarted(_)
+            | EventOutcome::PlanSubmitted(_)
+            | EventOutcome::PlanUpdated(_)
+            | EventOutcome::ModeSelected { .. }
+            | EventOutcome::TurnStarted { .. }
+            | EventOutcome::TurnCompleted { .. }
+            | EventOutcome::ModelResponseStarted { .. }
+            | EventOutcome::TokenWarning
+            | EventOutcome::CumulativeUsage(_)
+            | EventOutcome::RunStatus(_)
+            | EventOutcome::RunError(_)
+            | EventOutcome::Lifecycle(_) => {
+                self.record_turn(outcome.turn());
+            }
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn finish(&self, final_text: &str) -> EventRunStatsSummary {
+        EventRunStatsSummary {
+            max_token_estimate: self.max_token_estimate,
+            observed_tool_result_bytes: self.observed_tool_result_bytes,
+            original_tool_result_bytes: self.original_tool_result_bytes,
+            compacted_tool_result_bytes: self.compacted_tool_result_bytes,
+            compaction_count: self.compaction_count,
+            tool_error_count: self.tool_error_count,
+            evidence_anchor_count: self.evidence_anchor_count,
+            largest_tool_result: self.largest_tool_result.clone(),
+            final_output_length: self.final_output_length.max(final_text.len()),
+            observed_turns: self.observed_turns,
+        }
+    }
+
+    fn record_turn(&mut self, turn: Option<u32>) {
+        if let Some(turn) = turn {
+            self.observed_turns = Some(self.observed_turns.map_or(turn, |last| last.max(turn)));
+        }
+    }
+
+    fn record_largest_tool_result(&mut self, name: &str, bytes: usize) {
+        let bytes = usize_to_u64(bytes);
+        if self
+            .largest_tool_result
+            .as_ref()
+            .is_some_and(|largest| largest.bytes >= bytes)
+        {
+            return;
+        }
+
+        self.largest_tool_result = Some(LargestToolResult {
+            name: name.to_string(),
+            bytes,
+        });
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct LargestToolResult {
+    pub(crate) name: String,
+    pub(crate) bytes: u64,
+}
+
+#[derive(Debug)]
+pub(crate) struct EventRunStatsSummary {
+    pub(crate) observed_turns: Option<u32>,
+    pub(crate) max_token_estimate: u64,
+    pub(crate) observed_tool_result_bytes: u64,
+    pub(crate) original_tool_result_bytes: u64,
+    pub(crate) compacted_tool_result_bytes: u64,
+    pub(crate) compaction_count: u64,
+    pub(crate) tool_error_count: u64,
+    pub(crate) evidence_anchor_count: u64,
+    pub(crate) largest_tool_result: Option<LargestToolResult>,
+    pub(crate) final_output_length: usize,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct PlanEventState {
+    plan: Option<PlanProposal>,
+    plan_path: Option<PathBuf>,
+}
+
+impl PlanEventState {
+    #[must_use]
+    pub(crate) const fn plan(&self) -> Option<&PlanProposal> {
+        self.plan.as_ref()
+    }
+
+    #[must_use]
+    pub(crate) const fn plan_path(&self) -> Option<&PathBuf> {
+        self.plan_path.as_ref()
+    }
+
+    pub(crate) fn update(&mut self, plan: &PlanProposal, path: PathBuf) {
+        self.plan = Some(plan.clone());
+        self.plan_path = Some(path);
+    }
+}
+
+#[must_use]
+pub(crate) fn millis_u64(value: u128) -> u64 {
+    u64::try_from(value).unwrap_or(u64::MAX)
+}
+
+#[must_use]
+pub(crate) fn evidence_anchor_count(details: &serde_json::Value) -> u64 {
+    details
+        .get("anchor_count")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0)
+}
+
+fn usize_to_u64(value: usize) -> u64 {
+    u64::try_from(value).unwrap_or(u64::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use cersei_agent::{
+        AgentOutput,
+        events::{PlanEvent, RunEvent, SessionEvent, StreamEvent, ToolEvent, UsageEvent},
+    };
+    use cersei_tools::{ToolOutputProfile, ToolPresentation};
+    use cersei_types::{Message, PlanDeliveryStage, PlanProposal, PlanTab, StopReason, Usage};
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    #[test]
+    fn reducer_records_text_tool_plan_usage_and_completion_sequence() {
+        let mut run_state = EventRunState::new();
+        let mut plan_state = PlanEventState::default();
+        let plan = PlanProposal {
+            name: "Cleanup".to_string(),
+            tabs: vec![PlanTab {
+                title: "Context".to_string(),
+                body: "Share event handling".to_string(),
+            }],
+            delivery_steps: vec![PlanDeliveryStage {
+                title: "Reducer".to_string(),
+                body: "Add reducer".to_string(),
+            }],
+        };
+        let events = vec![
+            SessionEvent::Stream(StreamEvent::TextDelta("hello ".to_string())),
+            SessionEvent::Tool(ToolEvent::Started {
+                name: "read_file".to_string(),
+                id: "tool-1".to_string(),
+                input: json!({ "paths": ["src/main.rs"] }),
+                presentation: ToolPresentation::default(),
+            }),
+            SessionEvent::Tool(ToolEvent::Finished {
+                name: "read_file".to_string(),
+                id: "tool-1".to_string(),
+                result: "content".to_string(),
+                is_error: false,
+                details: json!({ "anchor_count": 2 }),
+                output_profile: ToolOutputProfile::default(),
+                presentation: ToolPresentation::default(),
+                duration: Duration::from_millis(15),
+            }),
+            SessionEvent::Plan(PlanEvent::Submitted {
+                id: "plan-tool".to_string(),
+                session_id: "session-a".to_string(),
+                plan,
+            }),
+            SessionEvent::Usage(UsageEvent::Cumulative {
+                turn_cost: 0.1,
+                cumulative_cost: 0.2,
+                input_tokens: 10,
+                output_tokens: 5,
+                reasoning_tokens: 1,
+                cache_read_tokens: 2,
+                cache_write_tokens: 3,
+                cache_prompt_tokens: 4,
+            }),
+            SessionEvent::Run(RunEvent::Complete(Box::new(AgentOutput {
+                message: Message::assistant("final"),
+                usage: Usage {
+                    input_tokens: 11,
+                    output_tokens: 7,
+                    reasoning_tokens: 0,
+                    total_tokens: 18,
+                    cost_usd: None,
+                    provider_usage: Value::Null,
+                },
+                stop_reason: StopReason::EndTurn,
+                turns: 1,
+                tool_calls: Vec::new(),
+            }))),
+        ];
+
+        let mut saw_plan = false;
+        for event in &events {
+            let outcome = EventOutcome::from_event(event);
+            run_state.record_outcome(outcome, SessionMode::Plan);
+            if let EventOutcome::PlanSubmitted(update) = outcome {
+                saw_plan = true;
+                plan_state.update(update.plan, PathBuf::from(".mimir/plans/cleanup.md"));
+            }
+        }
+
+        assert!(saw_plan);
+        assert_eq!(run_state.streamed_text(), "hello ");
+        assert_eq!(run_state.final_text(), "final");
+        assert_eq!(run_state.tools().len(), 1);
+        assert_eq!(run_state.tools()[0].name, "read_file");
+        assert_eq!(run_state.tools()[0].duration_ms, 15);
+        assert_eq!(
+            plan_state.plan().expect("plan should be stored").name,
+            "Cleanup"
+        );
+        assert_eq!(
+            plan_state.plan_path().expect("plan path should be stored"),
+            &PathBuf::from(".mimir/plans/cleanup.md")
+        );
+        assert_eq!(
+            run_state
+                .usage()
+                .expect("completion usage should win")
+                .total_tokens,
+            18
+        );
+        assert!(run_state.is_complete());
+        let summary = run_state.stats().finish(&run_state.final_text());
+        assert_eq!(summary.observed_tool_result_bytes, 7);
+        assert_eq!(summary.evidence_anchor_count, 2);
+        assert_eq!(summary.observed_turns, Some(1));
+    }
+}

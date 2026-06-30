@@ -8,6 +8,7 @@ mod agent;
 mod app;
 mod commands;
 mod config;
+mod events;
 mod file_reference;
 mod headless;
 mod llm;

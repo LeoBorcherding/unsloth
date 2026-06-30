@@ -1,7 +1,5 @@
 mod records;
 mod state;
-mod stats;
-mod util;
 
 #[cfg(test)]
 mod tests;
