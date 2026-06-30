@@ -237,6 +237,7 @@ impl StreamAccumulator {
         fallback_model: &str,
     ) -> Result<super::CompletionResponse> {
         self.finish_open_blocks();
+        self.discard_tool_call_blocks();
         if self.model.is_none() && !fallback_model.is_empty() {
             self.model = Some(fallback_model.to_string());
         }
@@ -276,6 +277,11 @@ impl StreamAccumulator {
             }
             self.content_blocks[index] = block;
         }
+    }
+
+    fn discard_tool_call_blocks(&mut self) {
+        self.content_blocks
+            .retain(|block| !matches!(block, ContentBlock::ToolCall { .. }));
     }
 
     fn unknown_block_data(&mut self, index: usize) -> serde_json::Map<String, serde_json::Value> {
@@ -384,6 +390,41 @@ mod tests {
         let arguments = tool_call_arguments_from("{");
 
         assert_eq!(arguments, serde_json::json!({}));
+    }
+
+    #[test]
+    fn cancelled_response_drops_unexecuted_tool_calls() {
+        let mut accumulator = StreamAccumulator::new();
+        accumulator.process_event(StreamEvent::ContentBlockStart {
+            index: 0,
+            block_type: "text".into(),
+            id: None,
+            name: None,
+            provider_data: serde_json::Value::Null,
+        });
+        accumulator.process_event(StreamEvent::TextDelta {
+            index: 0,
+            text: "before tool".into(),
+        });
+        accumulator.process_event(StreamEvent::ContentBlockStop { index: 0 });
+        accumulator.process_event(StreamEvent::ContentBlockStart {
+            index: 1,
+            block_type: "tool_use".into(),
+            id: Some("call-1".into()),
+            name: Some("submit".into()),
+            provider_data: serde_json::Value::Null,
+        });
+        accumulator.process_event(StreamEvent::InputJsonDelta {
+            index: 1,
+            partial_json: "{}".into(),
+        });
+        accumulator.process_event(StreamEvent::ContentBlockStop { index: 1 });
+
+        let response = accumulator.into_cancelled_response("test-model").unwrap();
+
+        assert_eq!(response.stop_reason, StopReason::Cancelled);
+        assert_eq!(response.message.display_text(), "before tool");
+        assert!(!response.message.has_tool_call());
     }
 
     fn tool_call_arguments_from(partial_json: &str) -> serde_json::Value {

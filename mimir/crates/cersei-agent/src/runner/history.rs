@@ -43,12 +43,13 @@ async fn load_persisted_session_history(agent: &Agent) -> Result<Option<(String,
         return Ok(None);
     };
 
-    let history = memory.load(session_id).await?;
+    let mut history = memory.load(session_id).await?;
     if history.is_empty() {
         restore_persisted_mode_selection(agent).await?;
         return Ok(None);
     }
 
+    crate::conversation::normalize_cancelled_tool_call_artifacts(&mut history);
     let count = history.len();
     agent.restore_status_state(&history);
     *agent.conversation.cumulative_usage.lock() =

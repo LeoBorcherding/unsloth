@@ -1,4 +1,4 @@
-use cersei_types::{AssistantMessage, ContentBlock, Message, MessageContent, Usage};
+use cersei_types::{AssistantMessage, ContentBlock, Message, MessageContent, StopReason, Usage};
 
 #[must_use]
 pub fn persisted_usage_from_messages(messages: &[Message]) -> Usage {
@@ -26,6 +26,24 @@ pub(crate) fn push_message(messages: &mut Vec<Message>, message: Message) {
         merge_assistant_content(existing, incoming);
     } else {
         messages.push(message);
+    }
+}
+
+pub(crate) fn normalize_cancelled_tool_call_artifacts(messages: &mut [Message]) {
+    for message in messages {
+        let Message::Assistant(assistant) = message else {
+            continue;
+        };
+        if assistant.stop_reason != Some(StopReason::Cancelled) {
+            continue;
+        }
+        let MessageContent::Blocks(blocks) = &mut assistant.content else {
+            continue;
+        };
+        blocks.retain(|block| !matches!(block, ContentBlock::ToolCall { .. }));
+        if blocks.is_empty() {
+            assistant.content = MessageContent::Text(String::new());
+        }
     }
 }
 
@@ -148,5 +166,46 @@ mod tests {
         assert_eq!(usage.output_tokens, 8);
         assert_eq!(usage.reasoning_tokens, 2);
         assert!((usage.cost_usd.unwrap_or_default() - 0.500_105).abs() < 1e-12);
+    }
+
+    #[test]
+    fn normalization_drops_tool_calls_from_cancelled_assistants() {
+        let mut messages = vec![
+            Message::assistant_with_metadata(
+                MessageContent::Blocks(vec![
+                    ContentBlock::Text {
+                        text: "partial".to_string(),
+                    },
+                    ContentBlock::ToolCall {
+                        id: "call-1".to_string(),
+                        name: "submit".to_string(),
+                        arguments: serde_json::json!({}),
+                        provider_data: serde_json::Value::Null,
+                    },
+                ]),
+                MessageMetadata {
+                    stop_reason: Some(StopReason::Cancelled),
+                    ..Default::default()
+                },
+            ),
+            Message::assistant_with_metadata(
+                MessageContent::Blocks(vec![ContentBlock::ToolCall {
+                    id: "call-2".to_string(),
+                    name: "submit".to_string(),
+                    arguments: serde_json::json!({}),
+                    provider_data: serde_json::Value::Null,
+                }]),
+                MessageMetadata {
+                    stop_reason: Some(StopReason::ToolUse),
+                    ..Default::default()
+                },
+            ),
+        ];
+
+        normalize_cancelled_tool_call_artifacts(&mut messages);
+
+        assert_eq!(messages[0].display_text(), "partial");
+        assert!(!messages[0].has_tool_call());
+        assert!(messages[1].has_tool_call());
     }
 }

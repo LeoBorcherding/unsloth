@@ -252,12 +252,16 @@ async fn record_model_response_with_mode(
 
     let cumulative = agent.conversation.cumulative_usage.lock().clone();
     emit_cost_update(agent, event_tx, &turn_usage, &cumulative).await;
+    let mut message = response.message.clone();
+    crate::conversation::normalize_cancelled_tool_call_artifacts(std::slice::from_mut(
+        &mut message,
+    ));
     let mut messages = agent.conversation.messages.lock();
     match mode {
         AssistantRecordMode::MergeAdjacent => {
-            crate::conversation::push_message(&mut messages, response.message.clone());
+            crate::conversation::push_message(&mut messages, message);
         }
-        AssistantRecordMode::DistinctTurn => messages.push(response.message.clone()),
+        AssistantRecordMode::DistinctTurn => messages.push(message),
     }
     cumulative
 }
