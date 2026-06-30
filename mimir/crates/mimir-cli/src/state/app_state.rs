@@ -59,6 +59,27 @@ impl AppState {
         self.view.dirty = true;
     }
 
+    pub fn push_optimistic_user(&mut self, content: impl Into<String>) {
+        self.transcript.push_optimistic_user(content);
+        self.view.dirty = true;
+    }
+
+    pub fn promote_optimistic_user(&mut self, content: &str) -> bool {
+        let changed = self.transcript.promote_optimistic_user(content);
+        if changed {
+            self.view.dirty = true;
+        }
+        changed
+    }
+
+    pub fn discard_optimistic_user(&mut self, content: &str) -> bool {
+        let changed = self.transcript.discard_optimistic_user(content);
+        if changed {
+            self.view.dirty = true;
+        }
+        changed
+    }
+
     pub fn push_system(&mut self, content: impl Into<String>) {
         self.transcript.push_system(content);
         self.view.dirty = true;

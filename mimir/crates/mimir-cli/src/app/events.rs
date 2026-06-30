@@ -36,6 +36,15 @@ pub enum AppEvent {
         request_id: u64,
         result: Result<Vec<SessionListItem>, String>,
     },
+    FollowUpPromptPersisted {
+        command_id: String,
+        result: Result<(), String>,
+    },
+    SessionResumed {
+        request_id: u64,
+        session: SessionListItem,
+        result: Box<Result<cersei_memory::SessionTranscript, String>>,
+    },
     LoginModelsFetched {
         request_id: u64,
         result: Result<Vec<String>, String>,

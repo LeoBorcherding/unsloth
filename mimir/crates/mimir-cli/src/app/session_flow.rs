@@ -11,7 +11,7 @@ use crate::state::{
 };
 
 use super::{
-    AgentRebuildState, App, QUIT_CONFIRM_STATUS, QueuedFollowUp,
+    AgentRebuildState, App, PendingSessionResume, QUIT_CONFIRM_STATUS, QueuedFollowUp,
     events::{AppEvent, RebuiltAgent},
 };
 
@@ -382,17 +382,66 @@ impl App {
         self.cancel_pending_agent_rebuild();
         self.session.hard_cancel();
         self.session.clear_plan_artifact();
-        self.session_config.id = session.id;
+
+        let request_id = self.next_background_request_id();
+        self.pending_session_resume = Some(PendingSessionResume {
+            request_id,
+            target_session_id: session.id.clone(),
+        });
+        let mut session_config = self.session_config.clone();
+        session_config.id = session.id.clone();
+        self.state.view.overlay = Overlay::None;
+        self.state.set_status("Resuming session...");
+
+        let sender = self.events.sender();
+        tokio::spawn(async move {
+            let result = load_transcript(&session_config)
+                .await
+                .map_err(|error| error.to_string());
+            let _ = sender.send(crate::app::events::Event::App(AppEvent::SessionResumed {
+                request_id,
+                session,
+                result: Box::new(result),
+            }));
+        });
+        Ok(())
+    }
+
+    pub(super) async fn handle_session_resumed(
+        &mut self,
+        request_id: u64,
+        session: SessionListItem,
+        result: Result<cersei_memory::SessionTranscript, String>,
+    ) -> color_eyre::Result<()> {
+        if !matches!(
+            self.pending_session_resume.as_ref(),
+            Some(pending)
+                if pending.request_id == request_id && pending.target_session_id == session.id
+        ) {
+            return Ok(());
+        }
+
+        let transcript = match result {
+            Ok(transcript) => transcript,
+            Err(error) => {
+                self.pending_session_resume = None;
+                self.state
+                    .push_system(format!("Error resuming session: {error}"));
+                self.state.set_status("Session resume failed");
+                return Ok(());
+            }
+        };
+
+        self.pending_session_resume = None;
+        self.session_config.id.clone_from(&session.id);
         self.state.plan.start_session(&self.session_config.id);
-        let transcript = load_transcript(&self.session_config).await?;
         let messages = self.state.replace_history_transcript(&transcript)?;
         self.session_active_leaf = concrete_loaded_target(SessionLeafTarget::Default, &transcript);
         self.pending_tree_restore_prompt = None;
         self.restore_plan_for_session(&transcript, &self.session_active_leaf.clone())?;
         self.restore_pending_follow_ups(&transcript, &self.session_active_leaf.clone())?;
 
-        let status = if let Some(provider) = &self.connected_provider {
-            let provider = provider.clone();
+        let status = if let Some(provider) = self.connected_provider.clone() {
             self.session_config
                 .model
                 .apply_configured_context_window(provider.configured_context_window_tokens());
@@ -407,7 +456,6 @@ impl App {
             "Session selected · connect a model"
         };
 
-        self.state.view.overlay = Overlay::None;
         self.state.set_status(status);
         Ok(())
     }
@@ -558,6 +606,11 @@ impl App {
             .pending_prompt_commands(target)?
             .into_iter()
             .map(|command| QueuedFollowUp {
+                session_id: self.session_config.id.clone(),
+                persisted: true,
+                displayed: false,
+                cancel_requested: false,
+
                 input: self.hydrate_restored_follow_up(
                     cersei_agent::RunInput::from_prompt_command(command),
                 ),

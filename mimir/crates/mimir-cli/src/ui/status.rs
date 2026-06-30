@@ -3,11 +3,10 @@ use std::time::Duration;
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
-    style::{Modifier, Style},
+    style::Style,
     text::{Line, Span},
     widgets::{Paragraph, Widget},
 };
-use tui_shimmer::shimmer_spans_with_style;
 
 use crate::app::App;
 
@@ -15,8 +14,8 @@ use super::theme::{
     ACCENT, APP_BG, ERROR, INFO, INFO_HIGHLIGHT, MUTED_TEXT, SUCCESS, TEXT, WARNING,
 };
 
-const RUNE_FRAMES: [&str; 6] = ["ᚠ ᚱ ᛟ", "ᛉ ᚨ ᚢ", "ᚦ ᛜ ᚲ", "ᛏ ᚹ ᛇ", "ᚺ ᛒ ᛞ", "ᚾ ᛟ ᛋ"];
-const RUNE_FRAME_MS: u128 = 140;
+const SPINNER_FRAMES: [&str; 4] = ["-", "\\", "|", "/"];
+const SPINNER_FRAME_MS: u128 = 120;
 // Nerd Font Octicon renders tighter than the Powerline branch glyph near text.
 const GIT_BRANCH_ICON: &str = "";
 
@@ -51,33 +50,26 @@ fn footer_line(app: &App, width: u16) -> Line<'static> {
 }
 
 fn working_line(app: &App) -> Line<'static> {
-    if app.state.view.compacting_context {
-        return Line::from(shimmer_spans_with_style(
-            "Compacting context... (Esc to cancel)",
-            Style::default().fg(TEXT),
-        ));
-    }
-
     let elapsed = app.state.stream_elapsed().unwrap_or_default();
     let seconds = elapsed.as_secs().max(1);
-    let mut spans = vec![
-        Span::styled(
-            rune_frame(elapsed),
-            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
-        ),
+    let message = if app.state.view.compacting_context {
+        "Compacting context... (Esc to cancel)".to_string()
+    } else {
+        format!("Working ({seconds}s - esc to interrupt)")
+    };
+
+    Line::from(vec![
+        Span::styled(spinner_frame(elapsed), Style::default().fg(ACCENT)),
         Span::raw("  "),
-    ];
-    spans.extend(shimmer_spans_with_style(
-        &format!("Working ({seconds}s • esc to interrupt)"),
-        Style::default().fg(TEXT),
-    ));
-    Line::from(spans)
+        Span::styled(message, Style::default().fg(TEXT)),
+    ])
 }
 
-fn rune_frame(elapsed: Duration) -> &'static str {
-    let frame_count = u128::try_from(RUNE_FRAMES.len()).unwrap_or(1);
-    let index = usize::try_from((elapsed.as_millis() / RUNE_FRAME_MS) % frame_count).unwrap_or(0);
-    RUNE_FRAMES[index]
+fn spinner_frame(elapsed: Duration) -> &'static str {
+    let frame_count = u128::try_from(SPINNER_FRAMES.len()).unwrap_or(1);
+    let index =
+        usize::try_from((elapsed.as_millis() / SPINNER_FRAME_MS) % frame_count).unwrap_or(0);
+    SPINNER_FRAMES[index]
 }
 
 fn footer_left_spans(app: &App) -> Vec<Span<'static>> {
@@ -488,7 +480,7 @@ mod tests {
 
         let text = line_text(&working_line(&app));
 
-        assert!(RUNE_FRAMES.iter().any(|frame| text.starts_with(frame)));
+        assert!(SPINNER_FRAMES.iter().any(|frame| text.starts_with(frame)));
         assert!(text.contains("Working ("));
         assert!(text.contains("esc to interrupt"));
         assert!(!text.contains("ᛗᛁᛗᛁᚱ"));
@@ -501,7 +493,8 @@ mod tests {
 
         let text = line_text(&working_line(&app));
 
-        assert_eq!(text, "Compacting context... (Esc to cancel)");
+        assert!(SPINNER_FRAMES.iter().any(|frame| text.starts_with(frame)));
+        assert!(text.contains("Compacting context... (Esc to cancel)"));
     }
 
     #[test]

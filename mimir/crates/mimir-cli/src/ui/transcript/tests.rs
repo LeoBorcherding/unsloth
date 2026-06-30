@@ -1055,6 +1055,51 @@ async fn progressing_lines_preserve_tool_call_location() {
 }
 
 #[tokio::test]
+async fn optimistic_user_turn_renders_after_live_progress() {
+    let mut app = App::new();
+    let mut cache = TranscriptRenderCache::default();
+
+    app.state.push_user("make a plan");
+    app.state.push_text_delta("before");
+    app.state.start_tool(started(
+        "tool-1",
+        "bash",
+        &serde_json::json!({ "command": "echo ok" }),
+        cersei_tools::ToolPresentation::default(),
+    ));
+    app.state.finish_tool(&finished(
+        "tool-1",
+        "bash",
+        "ok",
+        false,
+        cersei_tools::ToolPresentation::default(),
+    ));
+    app.state
+        .push_optimistic_user("steer with DRY and Rust idioms");
+
+    let rendered = transcript_lines(&app, 80, &mut cache)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    let before = rendered
+        .iter()
+        .position(|line| line.contains("before"))
+        .expect("live assistant text should render");
+    let tool = rendered
+        .iter()
+        .position(|line| line.contains("echo ok"))
+        .expect("live tool should render");
+    let steering = rendered
+        .iter()
+        .position(|line| line.contains("steer with DRY and Rust idioms"))
+        .expect("optimistic steering prompt should render");
+
+    assert!(before < tool);
+    assert!(tool < steering);
+    assert_eq!(rendered[steering - 1], "");
+}
+
+#[tokio::test]
 async fn latest_assistant_transcript_expands_tool_output_inline() {
     let mut app = App::new();
     let mut cache = TranscriptRenderCache::default();

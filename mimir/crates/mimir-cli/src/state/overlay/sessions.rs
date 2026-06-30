@@ -10,18 +10,24 @@ pub struct SessionsOverlay {
     pub error: Option<String>,
     pub loading: bool,
     pub request_id: Option<u64>,
+    filtered_sessions: Vec<usize>,
+    filter_key: String,
 }
 
 impl SessionsOverlay {
     pub fn new(sessions: Vec<SessionListItem>) -> Self {
-        Self {
+        let mut overlay = Self {
             filter: TextEditor::new(),
             sessions,
             selected: 0,
             error: None,
             loading: false,
             request_id: None,
-        }
+            filtered_sessions: Vec::new(),
+            filter_key: String::new(),
+        };
+        overlay.rebuild_filter_cache();
+        overlay
     }
 
     pub fn loading(request_id: u64) -> Self {
@@ -48,6 +54,7 @@ impl SessionsOverlay {
         self.error = None;
         self.loading = false;
         self.request_id = None;
+        self.rebuild_filter_cache();
         true
     }
 
@@ -60,6 +67,7 @@ impl SessionsOverlay {
         self.error = Some(error.into());
         self.loading = false;
         self.request_id = None;
+        self.rebuild_filter_cache();
         true
     }
 
@@ -67,35 +75,67 @@ impl SessionsOverlay {
         if self.loading {
             return Vec::new();
         }
-        let filter = self.filter.text().to_lowercase();
-        self.sessions
+        self.filtered_sessions
             .iter()
-            .filter(|session| {
-                filter.trim().is_empty()
-                    || session.title.to_lowercase().contains(&filter)
-                    || session.id.to_lowercase().contains(&filter)
-            })
+            .filter_map(|index| self.sessions.get(*index))
             .collect()
     }
 
     pub fn selected_session(&self) -> Option<SessionListItem> {
-        self.filtered_sessions()
+        self.filtered_sessions
             .get(self.selected)
-            .map(|session| (*session).clone())
+            .and_then(|index| self.sessions.get(*index))
+            .cloned()
     }
 
     pub fn select_previous(&mut self) {
-        let len = self.filtered_sessions().len();
+        let len = self.filtered_len();
         self.selected = choice_index::previous(self.selected, len);
     }
 
     pub fn select_next(&mut self) {
-        let len = self.filtered_sessions().len();
+        let len = self.filtered_len();
         self.selected = choice_index::next(self.selected, len);
     }
 
     pub fn clamp_selection(&mut self) {
-        let len = self.filtered_sessions().len();
+        self.refresh_filter_cache();
+        let len = self.filtered_sessions.len();
         self.selected = choice_index::clamp(self.selected, len);
     }
+
+    fn filtered_len(&mut self) -> usize {
+        self.refresh_filter_cache();
+        self.filtered_sessions.len()
+    }
+
+    fn refresh_filter_cache(&mut self) {
+        let filter_key = normalized_filter(&self.filter.text());
+        if filter_key != self.filter_key {
+            self.rebuild_filter_cache();
+        }
+    }
+
+    fn rebuild_filter_cache(&mut self) {
+        self.filter_key = normalized_filter(&self.filter.text());
+        self.filtered_sessions = self
+            .sessions
+            .iter()
+            .enumerate()
+            .filter_map(|(index, session)| {
+                session_matches_filter(session, &self.filter_key).then_some(index)
+            })
+            .collect();
+        self.selected = choice_index::clamp(self.selected, self.filtered_sessions.len());
+    }
+}
+
+fn normalized_filter(filter: &str) -> String {
+    filter.trim().to_lowercase()
+}
+
+fn session_matches_filter(session: &SessionListItem, filter: &str) -> bool {
+    filter.is_empty()
+        || session.title.to_lowercase().contains(filter)
+        || session.id.to_lowercase().contains(filter)
 }

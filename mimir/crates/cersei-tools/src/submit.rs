@@ -4,7 +4,7 @@ use std::path::Path;
 
 use async_trait::async_trait;
 use cersei_types::{PlanDeliveryStage, PlanProposal, PlanTab};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::{
@@ -13,28 +13,28 @@ use crate::{
 };
 
 /// Model-facing `submit` input.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Deserialize)]
 struct SubmitInput {
-    pub name: String,
-    #[serde(rename = "proposal")]
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default, rename = "proposal")]
     pub proposal: Vec<SubmitTab>,
-    #[serde(rename = "delivery_plan")]
+    #[serde(default, rename = "delivery_plan")]
     pub delivery_plan: Vec<SubmitStage>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Deserialize)]
 struct SubmitTab {
     pub name: String,
     pub content: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Deserialize)]
 struct SubmitStage {
-    pub name: String,
-    pub description: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
 }
 
 pub struct SubmitTool;
@@ -63,13 +63,13 @@ impl Tool for SubmitTool {
 
 Use this after enough read-only exploration to produce a useful plan. The submitted plan
 replaces any previous plan proposal in this session. The proposal tabs are separate from
-delivery_plan; never include a Delivery Plan or Delivery Steps tab. The plan name must be
-kebab-case and the delivery_plan must contain executable stages. Stages must be meaningful
-implementation milestones, not micro-tasks or a final generic testing chore. For codebase tasks,
-cite concrete files, symbols, APIs, and test/verification strategy from the investigation. If
-investigation proved requested functionality already exists, submit only the real remaining delta
-(tests, docs, hardening, validation, or no code change), and do not include stages that add
-already-existing files, constants, functions, routes, or dependencies."
+delivery_plan; misplaced delivery sections in proposal are repaired. The plan name is normalized
+to a kebab-case identifier. The submitted plan must contain executable stages. Stages must be
+meaningful implementation milestones, not micro-tasks or a final generic testing chore. For
+codebase tasks, cite concrete files, symbols, APIs, and test/verification strategy from the
+investigation. If investigation proved requested functionality already exists, submit only the
+real remaining delta (tests, docs, hardening, validation, or no code change), and do not include
+stages that add already-existing files, constants, functions, routes, or dependencies."
     }
 
     fn permission_level(&self) -> PermissionLevel {
@@ -88,11 +88,11 @@ already-existing files, constants, functions, routes, or dependencies."
         crate::explicit_contract(
             self,
             "Submit a complete structured implementation plan.",
-            "Use submit in Plan Mode after enough read-only investigation. Submit one complete replacement plan with proposal tabs and a separate delivery_plan. The name must be kebab-case. For codebase tasks, include concrete files/symbols and a validation strategy. Stages should be real implementation milestones, not micro-tasks or a final generic testing chore; generic low-evidence plans are not ready. If investigation proved requested functionality already exists, the plan must cover only the remaining delta and must not add already-existing code.",
+            "Use submit in Plan Mode after enough read-only investigation. Submit one complete replacement plan with proposal tabs and delivery stages, preferably in a separate delivery_plan. The name is optional and will be normalized to kebab-case. For codebase tasks, include concrete files/symbols and a validation strategy. Stages should be real implementation milestones, not micro-tasks or a final generic testing chore; generic low-evidence plans are not ready. If investigation proved requested functionality already exists, the plan must cover only the remaining delta and must not add already-existing code.",
             &[
                 r#"{"name":"contract-cleanup","proposal":[{"name":"Requirements","content":"Evidence-backed requirements and scope."},{"name":"Technical Design","content":"Update crates/cersei-agent/src/contract.rs and crates/cersei-tools/src/submit.rs; preserve Plan Mode read-only policy."},{"name":"Testing","content":"Run focused contract/tool tests plus formatting."}],"delivery_plan":[{"name":"Patch plan contracts","description":"Plan contracts expose concrete evidence requirements.\n- Update the model-facing contract text.\n- Keep delivery_plan separate from proposal."},{"name":"Verify plan behavior","description":"Focused tests pass for contract rendering and submit validation.\n- Run cargo test filters for contract and submit.\n- Run cargo fmt and diff checks."}]}"#,
             ],
-            "If validation fails, keep delivery_plan separate from proposal, use kebab-case name, include non-empty tab content, and provide concrete delivery stages with files/components and validation notes.",
+            "If validation fails, include non-empty proposal tab content and provide concrete delivery stages with files/components and validation notes. Prefer a separate delivery_plan and a kebab-case name.",
         )
     }
 
@@ -123,19 +123,17 @@ already-existing files, constants, functions, routes, or dependencies."
 pub fn structured_submit_schema() -> Value {
     serde_json::json!({
         "type": "object",
-        "additionalProperties": false,
         "properties": {
             "name": {
                 "type": "string",
-                "description": "Short kebab-case identifier for the plan (e.g. 'add-user-auth')."
+                "description": "Optional short identifier for the plan. Non-kebab names are normalized."
             },
             "proposal": {
                 "type": "array",
-                "description": "PlanProposal: list of tabs, each with a short name and Markdown content. Do NOT include the Delivery Plan tab here — use the 'delivery_plan' parameter instead.",
+                "description": "PlanProposal: list of tabs, each with a short name and Markdown content. Prefer putting delivery stages in 'delivery_plan'; common misplaced Delivery Plan tabs are repaired.",
                 "items": {
                     "type": "object",
                     "description": "A single proposal tab",
-                    "additionalProperties": false,
                     "properties": {
                         "name": {
                             "type": "string",
@@ -151,26 +149,24 @@ pub fn structured_submit_schema() -> Value {
             },
             "delivery_plan": {
                 "type": "array",
-                "description": "Delivery Plan: ordered list of concrete stages. Each stage has a name and description.",
+                "description": "Optional ordered list of concrete stages. If omitted or malformed, delivery steps may be derived from proposal content.",
                 "items": {
                     "type": "object",
                     "description": "A single delivery plan stage",
-                    "additionalProperties": false,
                     "properties": {
                         "name": {
                             "type": "string",
-                            "description": "Short stage title, e.g. 'Implement search filtering logic'"
+                            "description": "Optional stage title, e.g. 'Implement search filtering logic'"
                         },
                         "description": {
                             "type": "string",
-                            "description": "Detailed description of what will be done in this stage. Use Markdown formatting with bullet points."
+                            "description": "Optional detailed description. If name is missing, the first reviewable line may become the stage title."
                         }
-                    },
-                    "required": ["name", "description"]
+                    }
                 }
             }
         },
-        "required": ["name", "proposal", "delivery_plan"]
+        "required": ["proposal"]
     })
 }
 
@@ -197,28 +193,46 @@ pub fn existing_plan_contract(mut contract: ToolContract) -> ToolContract {
     contract
 }
 
-impl From<SubmitInput> for PlanProposal {
-    fn from(input: SubmitInput) -> Self {
-        Self {
-            name: input.name,
-            tabs: input
-                .proposal
-                .into_iter()
-                .map(|tab| PlanTab {
-                    title: tab.name,
-                    body: tab.content,
-                })
-                .collect(),
-            delivery_steps: input
-                .delivery_plan
-                .into_iter()
-                .map(|stage| PlanDeliveryStage {
-                    title: stage.name,
-                    body: stage.description,
-                })
-                .collect(),
-        }
-    }
+fn plan_from_structured_submit(input: Value) -> std::result::Result<PlanProposal, String> {
+    let input = serde_json::from_value::<SubmitInput>(input)
+        .map_err(|error| format!("Invalid submit input: {error}"))?;
+    let mut plan = PlanProposal {
+        name: submit_plan_name(input.name),
+        tabs: input
+            .proposal
+            .into_iter()
+            .map(|tab| PlanTab {
+                title: tab.name,
+                body: tab.content,
+            })
+            .collect(),
+        delivery_steps: input
+            .delivery_plan
+            .into_iter()
+            .filter_map(delivery_stage_from_submit)
+            .collect(),
+    };
+    repair_delivery_steps(&mut plan);
+    Ok(plan.normalized())
+}
+
+fn submit_plan_name(name: Option<String>) -> String {
+    name.as_deref().map_or_else(
+        || "submitted-plan".to_string(),
+        |name| kebab_name_or_default(name, "submitted-plan"),
+    )
+}
+
+fn delivery_stage_from_submit(stage: SubmitStage) -> Option<PlanDeliveryStage> {
+    let body = stage.description.filter(|body| has_reviewable_text(body));
+    let title = stage
+        .name
+        .filter(|name| has_reviewable_text(name))
+        .or_else(|| body.as_deref().and_then(first_line_title))?;
+    Some(PlanDeliveryStage {
+        body: body.unwrap_or_else(|| title.clone()),
+        title,
+    })
 }
 
 fn plan_from_submit_input(
@@ -245,13 +259,100 @@ fn plan_from_submit_input(
         return Err("No proposal provided and no existing plan found".to_string());
     }
 
-    serde_json::from_value::<SubmitInput>(input)
-        .map(|input| PlanProposal::from(input).normalized())
-        .map_err(|error| format!("Invalid submit input: {error}"))
+    plan_from_structured_submit(input)
 }
 
 fn empty_submit_input(input: &Value) -> bool {
     input.is_null() || input.as_object().is_some_and(serde_json::Map::is_empty)
+}
+
+fn repair_delivery_steps(plan: &mut PlanProposal) {
+    let mut retained_tabs = Vec::with_capacity(plan.tabs.len());
+    let mut delivery_tabs = Vec::new();
+    for tab in plan.tabs.drain(..) {
+        if is_delivery_plan_tab(&tab.title) {
+            delivery_tabs.push(tab);
+        } else {
+            retained_tabs.push(tab);
+        }
+    }
+
+    if plan.delivery_steps.is_empty() {
+        for tab in &delivery_tabs {
+            plan.delivery_steps
+                .extend(delivery_steps_from_section(&tab.title, &tab.body));
+        }
+    }
+
+    if !delivery_tabs.is_empty() && !retained_tabs.is_empty() {
+        plan.tabs = retained_tabs;
+    } else {
+        retained_tabs.extend(delivery_tabs);
+        plan.tabs = retained_tabs;
+    }
+
+    if plan.delivery_steps.is_empty()
+        && let Some(section) = last_heading_section_from_tabs(&plan.tabs)
+    {
+        plan.delivery_steps = delivery_steps_from_section(&section.title, &section.body);
+    }
+
+    if plan.delivery_steps.is_empty()
+        && let Some(tab) = plan
+            .tabs
+            .iter()
+            .rev()
+            .find(|tab| has_reviewable_text(&tab.body))
+    {
+        plan.delivery_steps.push(PlanDeliveryStage {
+            title: tab.title.clone(),
+            body: tab.body.clone(),
+        });
+    }
+}
+
+fn delivery_steps_from_section(title: &str, body: &str) -> Vec<PlanDeliveryStage> {
+    let parsed = parse_delivery_stages(body);
+    if !parsed.is_empty() {
+        return parsed;
+    }
+    if !has_reviewable_text(body) {
+        return Vec::new();
+    }
+    vec![PlanDeliveryStage {
+        title: if is_delivery_plan_tab(title) {
+            "Delivery".to_string()
+        } else {
+            title.trim().to_string()
+        },
+        body: body.trim().to_string(),
+    }]
+}
+
+fn last_heading_section_from_tabs(tabs: &[PlanTab]) -> Option<MarkdownSection> {
+    tabs.iter().rev().find_map(|tab| {
+        let mut sections = parse_heading_sections(&tab.body, true);
+        sections.pop()
+    })
+}
+
+fn markdown_heading_title(line: &str) -> Option<String> {
+    let line = line.trim_start();
+    let marker_count = line.chars().take_while(|ch| *ch == '#').count();
+    if !(1..=6).contains(&marker_count) {
+        return None;
+    }
+    let rest = line.get(marker_count..)?.trim_start();
+    has_reviewable_text(rest).then(|| rest.to_string())
+}
+
+fn first_line_title(text: &str) -> Option<String> {
+    text.lines()
+        .map(str::trim)
+        .find(|line| has_reviewable_text(line))
+        .map(|line| line.trim_matches(['-', '*', '+', ':', '.']).trim())
+        .filter(|line| has_reviewable_text(line))
+        .map(ToString::to_string)
 }
 
 /// Extracts a reviewable submitted plan from tool result metadata.
@@ -285,19 +386,17 @@ pub fn proposal_from_markdown(markdown: &str, fallback_name: &str) -> Option<Pla
         }
     }
 
-    let plan = PlanProposal {
+    let mut plan = PlanProposal {
         name: kebab_name_or_fallback(fallback_name),
         tabs,
         delivery_steps,
-    }
-    .normalized();
+    };
+    repair_delivery_steps(&mut plan);
+    let plan = plan.normalized();
     plan.is_reviewable().then_some(plan)
 }
 
 fn validate_plan(plan: &PlanProposal) -> std::result::Result<(), String> {
-    if !is_kebab_case_name(&plan.name) {
-        return Err("submit requires a kebab-case name".to_string());
-    }
     if plan.tabs.is_empty() {
         return Err("submit requires at least one proposal tab".to_string());
     }
@@ -306,12 +405,6 @@ fn validate_plan(plan: &PlanProposal) -> std::result::Result<(), String> {
     }
 
     for tab in &plan.tabs {
-        if is_delivery_plan_tab(&tab.title) {
-            return Err(
-                "submit proposal must not include a Delivery Plan or Delivery Steps tab"
-                    .to_string(),
-            );
-        }
         if !has_reviewable_text(&tab.title) || !has_reviewable_text(&tab.body) {
             return Err("submit proposal tabs require name and content text".to_string());
         }
@@ -329,18 +422,6 @@ fn validate_plan(plan: &PlanProposal) -> std::result::Result<(), String> {
 
 fn has_reviewable_text(value: &str) -> bool {
     value.chars().any(char::is_alphanumeric)
-}
-
-fn is_kebab_case_name(value: &str) -> bool {
-    let value = value.trim();
-    !value.is_empty()
-        && value
-            .chars()
-            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-')
-        && value.chars().any(|ch| ch.is_ascii_lowercase())
-        && !value.starts_with('-')
-        && !value.ends_with('-')
-        && !value.contains("--")
 }
 
 fn is_delivery_plan_tab(title: &str) -> bool {
@@ -368,13 +449,23 @@ fn strip_frontmatter(markdown: &str) -> &str {
 }
 
 fn parse_top_level_sections(markdown: &str) -> Vec<MarkdownSection> {
+    parse_heading_sections(markdown, false)
+}
+
+fn parse_heading_sections(markdown: &str, all_heading_levels: bool) -> Vec<MarkdownSection> {
     let mut sections = Vec::new();
     let mut current_title: Option<String> = None;
     let mut current_body = Vec::new();
 
     for line in markdown.lines() {
-        if let Some(title) = line.strip_prefix("# ").map(str::trim) {
-            if let Some(previous_title) = current_title.replace(title.to_string()) {
+        let heading = if all_heading_levels {
+            markdown_heading_title(line)
+        } else {
+            line.strip_prefix("# ")
+                .map(|title| title.trim().to_string())
+        };
+        if let Some(title) = heading {
+            if let Some(previous_title) = current_title.replace(title) {
                 push_markdown_section(&mut sections, &previous_title, &current_body);
                 current_body.clear();
             }
@@ -430,21 +521,17 @@ fn delivery_stage_title(line: &str) -> Option<String> {
         return None;
     }
 
-    if let Some(heading) = line
-        .strip_prefix("### ")
-        .or_else(|| line.strip_prefix("## "))
-    {
-        let heading = heading.trim();
+    if let Some(heading) = markdown_heading_title(line) {
         if let Some((prefix, title)) = heading.split_once(':')
             && prefix.trim().to_ascii_lowercase().starts_with("stage")
         {
             let title = title.trim();
             return has_reviewable_text(title).then(|| title.to_string());
         }
-        return has_reviewable_text(heading).then(|| heading.to_string());
+        return has_reviewable_text(&heading).then(|| heading.clone());
     }
 
-    ordered_list_title(line)
+    ordered_list_title(line).or_else(|| unordered_list_title(line))
 }
 
 fn ordered_list_title(line: &str) -> Option<String> {
@@ -461,6 +548,15 @@ fn ordered_list_title(line: &str) -> Option<String> {
     }
     let rest = line[digit_end..].trim_start();
     let rest = rest.strip_prefix('.').or_else(|| rest.strip_prefix(')'))?;
+    let title = strip_delivery_status_marker(rest.trim());
+    has_reviewable_text(title).then(|| title.to_string())
+}
+
+fn unordered_list_title(line: &str) -> Option<String> {
+    let rest = line
+        .strip_prefix("- ")
+        .or_else(|| line.strip_prefix("* "))
+        .or_else(|| line.strip_prefix("+ "))?;
     let title = strip_delivery_status_marker(rest.trim());
     has_reviewable_text(title).then(|| title.to_string())
 }
@@ -486,6 +582,10 @@ fn plan_name_from_path(path: &Path) -> String {
 }
 
 fn kebab_name_or_fallback(value: &str) -> String {
+    kebab_name_or_default(value, "saved-plan")
+}
+
+fn kebab_name_or_default(value: &str, fallback: &str) -> String {
     let mut out = String::new();
     let mut previous_dash = false;
     for ch in value.trim().chars().flat_map(char::to_lowercase) {
@@ -503,7 +603,7 @@ fn kebab_name_or_fallback(value: &str) -> String {
     if out.chars().any(|ch| ch.is_ascii_lowercase()) {
         out
     } else {
-        "saved-plan".to_string()
+        fallback.to_string()
     }
 }
 
@@ -578,6 +678,29 @@ mod tests {
         assert_eq!(contract.name, crate::tool_names::SUBMIT);
         assert_eq!(contract.schema, existing_plan_submit_schema());
         assert!(contract.examples.is_empty());
+    }
+
+    #[test]
+    fn structured_submit_schema_allows_runtime_repairs() {
+        let schema = structured_submit_schema();
+
+        assert_eq!(schema["required"], serde_json::json!(["proposal"]));
+        assert!(schema.get("additionalProperties").is_none());
+        assert!(
+            schema["properties"]["proposal"]["items"]
+                .get("additionalProperties")
+                .is_none()
+        );
+        assert!(
+            schema["properties"]["delivery_plan"]["items"]
+                .get("required")
+                .is_none()
+        );
+        assert!(
+            schema["properties"]["delivery_plan"]["items"]
+                .get("additionalProperties")
+                .is_none()
+        );
     }
 
     #[tokio::test]
@@ -720,15 +843,86 @@ The submit tool reads the edited artifact.
     }
 
     #[tokio::test]
-    async fn submit_rejects_unknown_input_fields() {
+    async fn submit_repairs_name_and_ignores_unknown_fields() {
         let tool = SubmitTool;
-        let mut input = valid_plan_json("structured-plan");
+        let mut input = valid_plan_json("Add User Auth!!");
         input["tabs"] = serde_json::json!([]);
+
+        let result = tool.execute(input.clone(), &test_ctx()).await;
+
+        assert!(!result.is_error, "{}", result.content);
+        let metadata = result.metadata.expect("submit should include metadata");
+        assert_eq!(metadata["plan"]["name"], "add-user-auth");
+
+        input
+            .as_object_mut()
+            .expect("input should be an object")
+            .remove("name");
+        let result = tool.execute(input, &test_ctx()).await;
+
+        assert!(!result.is_error, "{}", result.content);
+        let metadata = result.metadata.expect("submit should include metadata");
+        assert_eq!(metadata["plan"]["name"], "submitted-plan");
+    }
+
+    #[tokio::test]
+    async fn submit_derives_delivery_steps_from_proposal_delivery_tab() {
+        let tool = SubmitTool;
+        let input = serde_json::json!({
+            "name": "tabbed-plan",
+            "proposal": [
+                {
+                    "name": "Requirements",
+                    "content": "Ship a plan even when the delivery list is in the wrong field."
+                },
+                {
+                    "name": "Delivery Plan",
+                    "content": "- Patch submit parsing\nAccept common weak-model submit shapes.\n- Verify relaxed behavior\nRun focused submit tests."
+                }
+            ]
+        });
 
         let result = tool.execute(input, &test_ctx()).await;
 
-        assert!(result.is_error);
-        assert!(result.content.contains("Invalid submit input"));
+        assert!(!result.is_error, "{}", result.content);
+        let metadata = result.metadata.expect("submit should include metadata");
+        assert_eq!(metadata["proposal_tabs"], 1);
+        assert_eq!(
+            metadata["plan"]["delivery_steps"][0]["title"],
+            "Patch submit parsing"
+        );
+        assert_eq!(
+            metadata["plan"]["delivery_steps"][1]["title"],
+            "Verify relaxed behavior"
+        );
+    }
+
+    #[tokio::test]
+    async fn submit_uses_last_heading_when_delivery_plan_is_broken() {
+        let tool = SubmitTool;
+        let input = serde_json::json!({
+            "name": "broken-delivery-plan",
+            "proposal": [
+                {
+                    "name": "Technical Design",
+                    "content": "## Scope\nKeep the relaxed submit schema.\n\n## Implementation\n- Repair submit input\nUse the last proposal section as the delivery fallback."
+                }
+            ],
+            "delivery_plan": [{}]
+        });
+
+        let result = tool.execute(input, &test_ctx()).await;
+
+        assert!(!result.is_error, "{}", result.content);
+        let metadata = result.metadata.expect("submit should include metadata");
+        assert_eq!(
+            metadata["plan"]["delivery_steps"][0]["title"],
+            "Repair submit input"
+        );
+        assert_eq!(
+            metadata["plan"]["delivery_steps"][0]["body"],
+            "Use the last proposal section as the delivery fallback."
+        );
     }
 
     #[tokio::test]

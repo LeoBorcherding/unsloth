@@ -18,6 +18,10 @@ impl App {
 
     async fn submit_current_input(&mut self) {
         self.disarm_quit();
+        if self.pending_session_resume.is_some() {
+            self.state.set_status("Resuming session...");
+            return;
+        }
         if let Some(prompt) = self.state.submit_input() {
             if self.state.is_bash_mode() {
                 self.run_user_bash(prompt.text()).await;

@@ -3,14 +3,17 @@ use std::time::Duration;
 
 use cersei_agent::ContextCompactionStatus;
 use cersei_agent::events::{ContextCompactionOutcome, ToolResultCompaction};
-use cersei_memory::{SessionCompaction, SessionEntry, SessionLeafTarget, SessionTranscript};
+use cersei_memory::{
+    PlanLifecycleStatus, SessionCompaction, SessionEntry, SessionLeafTarget, SessionPlanLifecycle,
+    SessionTranscript,
+};
 use cersei_tools::ask_user::AskUserQuestion;
 use cersei_tools::status_update::StatusItem;
 use cersei_tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
 use cersei_types::{ContentBlock, Message, Role};
 use serde_json::Value;
 
-use crate::plan::PlanDocument;
+use crate::plan::{PlanArtifactSnapshot, PlanDocument, PlanStore};
 
 mod tool_input;
 
@@ -374,6 +377,7 @@ pub(crate) fn turns_from_transcript_target(
 #[derive(Debug, Clone)]
 enum TranscriptItem {
     Message(Message),
+    PlanReady(PlanReadyPreview),
     Compaction(ContextCompactionOutcome),
     BranchSummary(String),
 }
@@ -391,9 +395,10 @@ fn display_transcript_items(
         transcript.active_projected_entries(target)?;
     }
     let start_index = latest_compaction_display_start(&path);
+    let session_id = transcript.header.as_ref().map(|header| header.id.as_str());
     Ok(path[start_index..]
         .iter()
-        .filter_map(|entry| transcript_item_from_entry(entry))
+        .filter_map(|entry| transcript_item_from_entry(entry, session_id))
         .collect())
 }
 
@@ -421,11 +426,17 @@ fn latest_compaction_display_start(path: &[&SessionEntry]) -> usize {
         .unwrap_or(0)
 }
 
-fn transcript_item_from_entry(entry: &SessionEntry) -> Option<TranscriptItem> {
+fn transcript_item_from_entry(
+    entry: &SessionEntry,
+    session_id: Option<&str>,
+) -> Option<TranscriptItem> {
     match entry {
         SessionEntry::Message { message, .. } => Some(TranscriptItem::Message(message.clone())),
         SessionEntry::BranchSummary { summary, .. } => {
             Some(TranscriptItem::BranchSummary(summary.clone()))
+        }
+        SessionEntry::PlanLifecycle { lifecycle, .. } => {
+            plan_ready_preview_from_lifecycle(session_id?, lifecycle).map(TranscriptItem::PlanReady)
         }
         SessionEntry::Compaction {
             summary,
@@ -445,9 +456,28 @@ fn transcript_item_from_entry(entry: &SessionEntry) -> Option<TranscriptItem> {
         | SessionEntry::ModeSelection { .. }
         | SessionEntry::PromptCommand { .. }
         | SessionEntry::RunLifecycle { .. }
-        | SessionEntry::PlanLifecycle { .. }
         | SessionEntry::ActiveLeaf { .. } => None,
     }
+}
+
+fn plan_ready_preview_from_lifecycle(
+    session_id: &str,
+    lifecycle: &SessionPlanLifecycle,
+) -> Option<PlanReadyPreview> {
+    if lifecycle.status != PlanLifecycleStatus::ReviewPending {
+        return None;
+    }
+    let snapshot = PlanArtifactSnapshot::from_artifact_ref(session_id, &lifecycle.artifact);
+    PlanStore::load_artifact(&snapshot)
+        .ok()
+        .flatten()
+        .map(|document| {
+            let mut preview = PlanReadyPreview::from_document(&document);
+            if !lifecycle.artifact.display_name.trim().is_empty() {
+                preview.name.clone_from(&lifecycle.artifact.display_name);
+            }
+            preview
+        })
 }
 
 fn turns_from_transcript_items(items: &[TranscriptItem]) -> Vec<Turn> {
@@ -457,6 +487,14 @@ fn turns_from_transcript_items(items: &[TranscriptItem]) -> Vec<Turn> {
     for item in items {
         match item {
             TranscriptItem::Message(message) => messages.push(message.clone()),
+            TranscriptItem::PlanReady(preview) => {
+                turns.extend(turns_from_messages(&messages));
+                messages.clear();
+                turns.push(Turn {
+                    role: TurnRole::Assistant,
+                    parts: vec![TurnPart::PlanReady(preview.clone())],
+                });
+            }
             TranscriptItem::Compaction(outcome) => {
                 turns.extend(turns_from_messages(&messages));
                 messages.clear();

@@ -65,6 +65,7 @@ pub struct App {
     next_background_request_id: u64,
     pending_sessions_request: Option<u64>,
     pending_agent_rebuild: Option<AgentRebuildState>,
+    pending_session_resume: Option<PendingSessionResume>,
 }
 
 #[derive(Debug)]
@@ -76,7 +77,17 @@ enum AgentRebuildState {
 
 #[derive(Debug)]
 struct QueuedFollowUp {
+    session_id: String,
     input: cersei_agent::RunInput,
+    persisted: bool,
+    displayed: bool,
+    cancel_requested: bool,
+}
+
+#[derive(Debug)]
+struct PendingSessionResume {
+    request_id: u64,
+    target_session_id: String,
 }
 
 impl App {
@@ -144,6 +155,7 @@ impl App {
             next_background_request_id: 0,
             pending_sessions_request: None,
             pending_agent_rebuild: None,
+            pending_session_resume: None,
         }
     }
 
@@ -293,7 +305,6 @@ impl App {
                 match self.next_streaming_action().await? {
                     StreamingAction::Event(event) => {
                         self.handle_event(event).await?;
-                        render_due = self.state.view.dirty;
                     }
                     StreamingAction::Agent { kind, event } => {
                         let reload_compacted = successful_context_compaction(event.as_deref());
@@ -312,14 +323,14 @@ impl App {
                         if !self.state.view.is_streaming && self.pending_agent_rebuild.is_none() {
                             self.start_next_follow_up_if_idle();
                         }
-                        render_due = !self.state.view.is_streaming && self.state.view.dirty;
                     }
                 }
             } else {
                 let event = self.events.next().await?;
                 self.handle_event(event).await?;
-                render_due = self.state.view.dirty;
             }
+
+            render_due = self.state.view.dirty;
         }
         Ok(())
     }
@@ -389,6 +400,19 @@ impl App {
             AppEvent::SessionsLoaded { request_id, result } => {
                 self.handle_sessions_loaded(request_id, result);
             }
+            AppEvent::FollowUpPromptPersisted { command_id, result } => {
+                self.handle_follow_up_prompt_persisted(&command_id, result)
+                    .await;
+            }
+            AppEvent::SessionResumed {
+                request_id,
+                session,
+                result,
+            } => {
+                self.handle_session_resumed(request_id, session, *result)
+                    .await?;
+            }
+
             AppEvent::LoginModelsFetched { request_id, result } => {
                 self.handle_login_models_fetched(request_id, result);
             }

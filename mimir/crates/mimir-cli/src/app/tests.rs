@@ -1394,6 +1394,81 @@ async fn plan_submitted_event_commits_work_duration_footer() {
     )));
 }
 
+#[tokio::test]
+async fn resumed_submitted_plan_replays_inline_delivery_preview() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session_config = SessionConfig {
+        id: "session-a".to_string(),
+        dir: tmp.path().join("sessions"),
+        cwd: tmp.path().join("workspace"),
+        model: crate::session::ModelSettings::default(),
+        classifier: None,
+        brainstorm_mode_enabled: true,
+        default_provider: None,
+        default_model: None,
+        hidden_models: std::collections::HashMap::new(),
+        custom_providers: std::collections::HashMap::new(),
+        default_project_trust: crate::trust::DefaultProjectTrust::Ask,
+        project_trusted: true,
+        trace: crate::observability::AgentTraceSettings::disabled(),
+    };
+    let memory =
+        cersei_memory::JsonlMemory::with_cwd(session_config.dir.clone(), &session_config.cwd);
+    let document = crate::plan::PlanStore::for_cwd(&session_config.cwd)
+        .save_submitted("session-a", &submitted_plan("Structured plan"))
+        .expect("submitted plan should save");
+
+    cersei_memory::Memory::store(&memory, "session-a", &[Message::user("make a plan")])
+        .await
+        .expect("session should store");
+    cersei_memory::Memory::append_plan_lifecycle(
+        &memory,
+        "session-a",
+        cersei_memory::SessionPlanLifecycle {
+            artifact: cersei_agent::PlanArtifactRef::new(
+                document.slug.clone(),
+                document.path.clone(),
+                document.slug.clone(),
+                document.display_name(),
+            ),
+            status: cersei_memory::PlanLifecycleStatus::ReviewPending,
+            source_tool_id: Some("plan-1".to_string()),
+        },
+    )
+    .await
+    .expect("plan lifecycle should store");
+
+    let transcript = cersei_memory::Memory::load_transcript(&memory, "session-a")
+        .await
+        .expect("transcript should load");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    app.state
+        .replace_history_transcript(&transcript)
+        .expect("transcript should project");
+
+    let preview = app
+        .state
+        .transcript
+        .turns
+        .iter()
+        .flat_map(|turn| turn.parts.iter())
+        .find_map(|part| match part {
+            crate::state::TurnPart::PlanReady(preview) => Some(preview),
+            crate::state::TurnPart::Text(_)
+            | crate::state::TurnPart::Thinking(_)
+            | crate::state::TurnPart::Tool(_)
+            | crate::state::TurnPart::WorkDuration(_)
+            | crate::state::TurnPart::Bash(_)
+            | crate::state::TurnPart::Compaction(_)
+            | crate::state::TurnPart::BranchSummary(_) => None,
+        })
+        .expect("submitted plan preview should replay inline");
+
+    assert_eq!(preview.name, "Structured plan");
+    assert_eq!(preview.section.title, "Delivery Plan");
+    assert!(preview.section.body.contains("Tool metadata"));
+}
+
 #[test]
 fn plan_submitted_event_registers_runtime_plan_artifact() {
     let tmp = tempfile::tempdir().unwrap();
@@ -2163,6 +2238,16 @@ async fn realtime_follow_up_during_plan_implementation_keeps_plan_intent() {
 
     app.enqueue_realtime_follow_up(prompt_submission("tighten scope"))
         .await;
+    assert_eq!(
+        app.state
+            .transcript
+            .optimistic_user_turns()
+            .last()
+            .map(crate::state::Turn::text_content),
+        Some("tighten scope".to_string())
+    );
+    assert!(app.state.transcript.turns.is_empty());
+    assert!(app.state.view.dirty);
 
     let follow_up = app
         .pending_follow_ups
@@ -2180,6 +2265,93 @@ async fn realtime_follow_up_during_plan_implementation_keeps_plan_intent() {
         }
         other => panic!("expected plan implementation intent, got {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn realtime_follow_up_waits_for_persistence_before_starting() {
+    let memory = cersei_memory::InMemory::new();
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_noop_agent_with_memory(&mut app, memory);
+
+    app.enqueue_realtime_follow_up(prompt_submission("continue"))
+        .await;
+    assert_eq!(app.pending_follow_ups.len(), 1);
+
+    app.start_next_follow_up_if_idle();
+
+    assert_eq!(app.pending_follow_ups.len(), 1);
+    assert!(!app.session.is_streaming());
+
+    let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
+        .await
+        .expect("persistence event should arrive")
+        .expect("event channel should stay open");
+    app.handle_event(event).await.unwrap();
+
+    assert!(app.pending_follow_ups.is_empty());
+    assert!(app.state.transcript.optimistic_user_turns().is_empty());
+    assert_eq!(
+        app.state
+            .transcript
+            .turns
+            .last()
+            .map(crate::state::Turn::text_content),
+        Some("continue".to_string())
+    );
+    assert!(app.session.is_streaming());
+    assert!(app.state.view.is_streaming);
+}
+
+#[tokio::test]
+async fn late_follow_up_persistence_waits_during_session_resume() {
+    let memory = cersei_memory::InMemory::new();
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_noop_agent_with_memory(&mut app, memory);
+
+    app.enqueue_realtime_follow_up(prompt_submission("continue"))
+        .await;
+    app.pending_session_resume = Some(PendingSessionResume {
+        request_id: 1,
+        target_session_id: "next-session".to_string(),
+    });
+
+    let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
+        .await
+        .expect("persistence event should arrive")
+        .expect("event channel should stay open");
+    app.handle_event(event).await.unwrap();
+
+    assert_eq!(app.pending_follow_ups.len(), 1);
+    assert!(
+        app.pending_follow_ups
+            .front()
+            .is_some_and(|follow_up| follow_up.persisted)
+    );
+    assert_eq!(
+        app.state
+            .transcript
+            .optimistic_user_turns()
+            .last()
+            .map(crate::state::Turn::text_content),
+        Some("continue".to_string())
+    );
+    assert!(!app.session.is_streaming());
+    assert!(!app.state.view.is_streaming);
+
+    app.pending_session_resume = None;
+    app.start_next_follow_up_if_idle();
+
+    assert!(app.pending_follow_ups.is_empty());
+    assert!(app.state.transcript.optimistic_user_turns().is_empty());
+    assert_eq!(
+        app.state
+            .transcript
+            .turns
+            .last()
+            .map(crate::state::Turn::text_content),
+        Some("continue".to_string())
+    );
+    assert!(app.session.is_streaming());
 }
 
 #[test]
@@ -2276,11 +2448,58 @@ async fn cancelling_pending_follow_up_persists_cancelled_lifecycle() {
     attach_noop_agent_with_memory(&mut app, memory.clone());
     let session_id = app.session_config.id.clone();
 
+    app.state.begin_stream();
+
     app.enqueue_realtime_follow_up(prompt_submission("ignore this"))
         .await;
     assert_eq!(app.pending_follow_ups.len(), 1);
+    let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
+        .await
+        .expect("persistence event should arrive")
+        .expect("event channel should stay open");
+    app.handle_event(event).await.unwrap();
+    assert!(
+        app.pending_follow_ups
+            .front()
+            .is_some_and(|follow_up| follow_up.persisted)
+    );
 
     app.cancel_pending_follow_ups().await;
+    assert!(app.state.transcript.optimistic_user_turns().is_empty());
+
+    let transcript = cersei_memory::Memory::load_transcript(&memory, &session_id)
+        .await
+        .expect("transcript should load");
+    let pending = transcript
+        .pending_prompt_commands(&cersei_memory::SessionLeafTarget::Default)
+        .expect("pending command reducer should run");
+    assert!(pending.is_empty());
+    assert!(app.pending_follow_ups.is_empty());
+}
+
+#[tokio::test]
+async fn cancelling_unpersisted_follow_up_cancels_after_late_persistence() {
+    let memory = cersei_memory::InMemory::new();
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_noop_agent_with_memory(&mut app, memory.clone());
+    let session_id = app.session_config.id.clone();
+
+    app.enqueue_realtime_follow_up(prompt_submission("ignore this"))
+        .await;
+    app.cancel_pending_follow_ups().await;
+    assert!(app.state.transcript.optimistic_user_turns().is_empty());
+
+    assert!(
+        app.pending_follow_ups
+            .front()
+            .is_some_and(|follow_up| follow_up.cancel_requested)
+    );
+
+    let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
+        .await
+        .expect("persistence event should arrive")
+        .expect("event channel should stay open");
+    app.handle_event(event).await.unwrap();
 
     let transcript = cersei_memory::Memory::load_transcript(&memory, &session_id)
         .await
@@ -3138,6 +3357,12 @@ async fn enter_on_session_resumes_full_transcript() {
     app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
         .await
         .unwrap();
+    assert_eq!(app.state.view.status, "Resuming session...");
+    let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
+        .await
+        .expect("resume event should arrive")
+        .expect("event channel should stay open");
+    app.handle_event(event).await.unwrap();
 
     assert_eq!(app.session_config.id, "session-a");
     assert!(matches!(app.state.view.overlay, Overlay::None));
@@ -3151,6 +3376,83 @@ async fn enter_on_session_resumes_full_transcript() {
     assert_eq!(contents, ["root prompt", "new answer"]);
     assert_eq!(app.state.plan.session_id(), Some("session-a"));
     assert_eq!(app.state.view.status, "Session selected · connect a model");
+}
+
+#[tokio::test]
+async fn failed_background_session_resume_keeps_current_session_and_prompt() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let session_config = SessionConfig {
+        id: "current-session".to_string(),
+        dir: tempdir.path().to_path_buf(),
+        cwd: PathBuf::from("/workspace/app"),
+        model: crate::session::ModelSettings::default(),
+        classifier: None,
+        brainstorm_mode_enabled: true,
+        default_provider: None,
+        default_model: None,
+        hidden_models: std::collections::HashMap::new(),
+        custom_providers: std::collections::HashMap::new(),
+        default_project_trust: crate::trust::DefaultProjectTrust::Ask,
+        project_trusted: true,
+        trace: crate::observability::AgentTraceSettings::disabled(),
+    };
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    assert!(app.state.plan.set_document(PlanDocument::with_status(
+        "current-session".to_string(),
+        crate::plan::PlanStatus::Accepted,
+        "current-plan".to_string(),
+        "plan.md".into(),
+        None,
+        "# Requirements\nKeep current plan".to_string(),
+    )));
+    std::fs::write(
+        tempdir.path().join("broken-session.jsonl"),
+        format!(
+            "{}\n",
+            json!({
+                "type": "session",
+                "version": 5,
+                "id": "other-session",
+                "timestamp": "2026-06-08T10:00:00Z",
+                "cwd": "/workspace/app"
+            })
+        ),
+    )
+    .expect("broken session file should be written");
+
+    app.resume_session(cersei_types::SessionInfo {
+        id: "broken-session".to_string(),
+        path: Some(tempdir.path().join("broken-session.jsonl")),
+        cwd: Some(PathBuf::from("/workspace/app")),
+        created_at: chrono::Utc::now(),
+        updated_at: chrono::Utc::now(),
+        title: "Missing".to_string(),
+        message_count: 0,
+        model: None,
+    })
+    .await
+    .unwrap();
+    assert_eq!(app.session_config.id, "current-session");
+    assert_eq!(app.state.plan.session_id(), Some("current-session"));
+
+    app.state.insert_str("keep this draft");
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    assert_eq!(app.state.prompt.text(), "keep this draft");
+    assert_eq!(app.state.view.status, "Resuming session...");
+
+    let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
+        .await
+        .expect("resume event should arrive")
+        .expect("event channel should stay open");
+    app.handle_event(event).await.unwrap();
+
+    assert_eq!(app.session_config.id, "current-session");
+    assert_eq!(app.state.plan.session_id(), Some("current-session"));
+    assert!(app.state.plan.document().is_some());
+    assert_eq!(app.state.prompt.text(), "keep this draft");
+    assert_eq!(app.state.view.status, "Session resume failed");
 }
 
 #[tokio::test]

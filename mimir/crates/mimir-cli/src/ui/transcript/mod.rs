@@ -19,7 +19,7 @@ use crate::state::TranscriptExpansion;
 pub(crate) use self::cache::TranscriptRenderCache;
 use self::cache::shared_lines;
 use self::tool::ToolOutputMode;
-use self::turn::separator_before_live_turn;
+use self::turn::{separator_before_live_turn, turn_lines_with_mode};
 use super::splash::startup_splash_transcript_lines;
 
 // A small forward overscan keeps wrapped lines stable when the user scrolls one row.
@@ -65,15 +65,41 @@ fn normal_transcript_lines(
     }
 
     let progressing = cache.progressing_lines(app, width, ToolOutputMode::Preview);
-    let mut lines = Vec::with_capacity(committed.len().saturating_add(progressing.len()));
+    let optimistic = optimistic_user_lines(app, width, ToolOutputMode::Preview);
+    let mut lines = Vec::with_capacity(
+        committed
+            .len()
+            .saturating_add(progressing.len())
+            .saturating_add(optimistic.len()),
+    );
     lines.extend(committed.iter().cloned());
-    if !committed.is_empty() && !progressing.is_empty() {
-        lines.push(separator_before_live_turn(
-            app.state.transcript.turns.last(),
-        ));
+    if !committed.is_empty() && (!progressing.is_empty() || !optimistic.is_empty()) {
+        if progressing.is_empty() {
+            lines.push(Line::default());
+        } else {
+            lines.push(separator_before_live_turn(
+                app.state.transcript.turns.last(),
+            ));
+        }
     }
     lines.extend(progressing.iter().cloned());
+    if !progressing.is_empty() && !optimistic.is_empty() {
+        lines.push(Line::default());
+    }
+    lines.extend(optimistic);
     with_startup_splash(app, lines)
+}
+
+fn optimistic_user_lines(app: &App, width: u16, output_mode: ToolOutputMode) -> Vec<Line<'static>> {
+    let turns = app.state.transcript.optimistic_user_turns();
+    let mut lines = Vec::new();
+    for (index, turn) in turns.iter().enumerate() {
+        lines.extend(turn_lines_with_mode(turn, width, output_mode));
+        if index + 1 < turns.len() {
+            lines.push(Line::default());
+        }
+    }
+    lines
 }
 
 fn with_startup_splash(

@@ -7,6 +7,7 @@ use crate::{app::App, state::TurnRole, ui::theme};
 
 use super::{
     cache::TranscriptRenderCache,
+    optimistic_user_lines,
     tool::ToolOutputMode,
     turn::{separator_before_live_turn, turn_lines_with_mode},
 };
@@ -74,12 +75,21 @@ pub(super) fn full_session_transcript_lines(
     lines.extend(committed.iter().cloned());
     if app.state.transcript.has_live_parts() {
         let progressing = cache.progressing_lines(app, width, ToolOutputMode::Full);
-        if !committed_is_empty && !progressing.is_empty() {
-            lines.push(separator_before_live_turn(
-                app.state.transcript.turns.last(),
-            ));
+        let optimistic = optimistic_user_lines(app, width, ToolOutputMode::Full);
+        if !committed_is_empty && (!progressing.is_empty() || !optimistic.is_empty()) {
+            if progressing.is_empty() {
+                lines.push(Line::default());
+            } else {
+                lines.push(separator_before_live_turn(
+                    app.state.transcript.turns.last(),
+                ));
+            }
         }
         lines.extend(progressing.iter().cloned());
+        if !progressing.is_empty() && !optimistic.is_empty() {
+            lines.push(Line::default());
+        }
+        lines.extend(optimistic);
     }
     lines
 }

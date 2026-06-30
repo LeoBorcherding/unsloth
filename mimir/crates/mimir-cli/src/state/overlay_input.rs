@@ -366,8 +366,6 @@ mod tests {
     use cersei_memory::{SessionEntry, SessionLeafTarget, SessionTranscript};
     use cersei_types::Message;
 
-    use crate::state::TextEditor;
-
     use super::*;
 
     #[test]
@@ -488,14 +486,7 @@ mod tests {
             message_count: 1,
             model: None,
         };
-        let mut overlay = Overlay::Sessions(Box::new(SessionsOverlay {
-            filter: TextEditor::new(),
-            sessions: vec![session.clone()],
-            selected: 0,
-            error: None,
-            loading: false,
-            request_id: None,
-        }));
+        let mut overlay = Overlay::Sessions(Box::new(SessionsOverlay::new(vec![session.clone()])));
 
         let effect = overlay.handle_input(OverlayInputAction::Activate);
 

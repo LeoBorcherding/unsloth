@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use cersei_types::{CerseiError, MemoryEntry, Message, ModeSelection, Result, Role, SessionInfo};
 use parking_lot::Mutex;
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::io::AsyncWriteExt;
@@ -845,6 +845,7 @@ impl Memory for JsonlMemory {
                 let created_at = metadata.created().ok().and_then(system_time_to_utc);
                 let modified_at = metadata.modified().ok().and_then(system_time_to_utc);
                 sessions.push(session_info_from_file(id, &path, created_at, modified_at).await?);
+                tokio::task::yield_now().await;
             }
         }
         sessions.sort_by_key(|session| std::cmp::Reverse(session.updated_at));
@@ -907,8 +908,334 @@ async fn session_info_from_file(
     file_updated_at: Option<chrono::DateTime<chrono::Utc>>,
 ) -> Result<SessionInfo> {
     let content = tokio::fs::read_to_string(path).await?;
-    let transcript = parse_tree(&content)?;
-    validate_header_session_id(&transcript, &id)?;
+    match session_info_from_jsonl(&id, path, &content, file_created_at, file_updated_at) {
+        Ok(info) => Ok(info),
+        Err(_) => {
+            let transcript = parse_tree(&content)?;
+            validate_header_session_id(&transcript, &id)?;
+            session_info_from_transcript(id, path, &transcript, file_created_at, file_updated_at)
+        }
+    }
+}
+
+#[derive(Debug)]
+struct SessionSummaryEntry {
+    id: String,
+    parent_id: Option<String>,
+    timestamp: String,
+    projection: Option<SessionSummaryProjection>,
+}
+
+#[derive(Debug)]
+enum SessionSummaryProjection {
+    Message(Message),
+    UserSummary(String),
+    Compaction {
+        summary: String,
+        first_kept_entry_id: Option<String>,
+    },
+}
+
+fn session_info_from_jsonl(
+    id: &str,
+    path: &Path,
+    content: &str,
+    file_created_at: Option<chrono::DateTime<chrono::Utc>>,
+    file_updated_at: Option<chrono::DateTime<chrono::Utc>>,
+) -> Result<SessionInfo> {
+    let (header, entries) = parse_session_summary_entries(content)?;
+    if header.id != id {
+        return Err(CerseiError::Config(format!(
+            "Session transcript header id '{}' does not match session id '{id}'",
+            header.id
+        )));
+    }
+
+    let active_path = active_summary_path(&entries)?;
+    let projected = projected_summary_entries(&active_path)?;
+    let header_created_at = parse_timestamp(&header.timestamp);
+    let created_at = header_created_at
+        .or(file_created_at)
+        .unwrap_or_else(chrono::Utc::now);
+    let latest_entry_at = active_path
+        .iter()
+        .filter_map(|entry| parse_timestamp(&entry.timestamp))
+        .max();
+    let updated_at = latest_entry_at
+        .or(header_created_at)
+        .or(file_updated_at)
+        .unwrap_or(created_at);
+    let title = projected
+        .iter()
+        .find_map(|projection| projection.title())
+        .unwrap_or_else(|| "Untitled session".to_string());
+    let model = projected
+        .iter()
+        .filter_map(|projection| projection.model())
+        .last();
+    let cwd = (!header.cwd.trim().is_empty()).then(|| PathBuf::from(header.cwd.trim()));
+
+    Ok(SessionInfo {
+        id: id.to_string(),
+        path: Some(path.to_path_buf()),
+        cwd,
+        created_at,
+        updated_at,
+        title,
+        message_count: projected.len(),
+        model,
+    })
+}
+
+fn parse_session_summary_entries(
+    content: &str,
+) -> Result<(SessionHeader, Vec<SessionSummaryEntry>)> {
+    let mut header = None;
+    let mut entries = Vec::new();
+    let mut non_empty_line_count = 0usize;
+
+    for (line_number, line) in content
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| !line.trim().is_empty())
+    {
+        non_empty_line_count = non_empty_line_count.saturating_add(1);
+        let value: serde_json::Value = serde_json::from_str(line)?;
+        match value.get("type").and_then(serde_json::Value::as_str) {
+            Some("session") => {
+                if header.is_some() || non_empty_line_count != 1 {
+                    return Err(CerseiError::Config(format!(
+                        "Session transcript line {} has an invalid session header",
+                        line_number.saturating_add(1)
+                    )));
+                }
+                let parsed: SessionHeader = serde_json::from_value(value)?;
+                if parsed.version != TREE_SESSION_VERSION {
+                    return Err(CerseiError::Config(format!(
+                        "Session transcript version {} is not supported",
+                        parsed.version
+                    )));
+                }
+                header = Some(parsed);
+            }
+            Some("active_leaf") => {}
+            Some("message") => entries.push(summary_message_entry(value)?),
+            Some("compaction") => entries.push(summary_compaction_entry(value)?),
+            Some("branch_summary") => entries.push(summary_branch_summary_entry(value)?),
+            Some(
+                "file_context" | "mode_selection" | "prompt_command" | "run_lifecycle"
+                | "plan_lifecycle",
+            ) => entries.push(summary_non_projected_entry(value)?),
+            Some(entry_type) => {
+                return Err(CerseiError::Config(format!(
+                    "Session transcript line {} has unsupported entry type '{entry_type}'",
+                    line_number.saturating_add(1)
+                )));
+            }
+            None => {
+                return Err(CerseiError::Config(format!(
+                    "Session transcript line {} is missing a typed entry kind",
+                    line_number.saturating_add(1)
+                )));
+            }
+        }
+    }
+
+    let header = header.ok_or_else(|| {
+        CerseiError::Config("Session transcript entries require a session header".to_string())
+    })?;
+    Ok((header, entries))
+}
+
+fn summary_message_entry(value: serde_json::Value) -> Result<SessionSummaryEntry> {
+    let id = required_json_string(&value, "id")?;
+    let parent_id = optional_json_string(&value, "parentId");
+    let timestamp = required_json_string(&value, "timestamp")?;
+    let message = serde_json::from_value(
+        value
+            .get("message")
+            .cloned()
+            .ok_or_else(|| CerseiError::Config("Message entry missing message".to_string()))?,
+    )?;
+    Ok(SessionSummaryEntry {
+        id,
+        parent_id,
+        timestamp,
+        projection: Some(SessionSummaryProjection::Message(message)),
+    })
+}
+
+fn summary_compaction_entry(value: serde_json::Value) -> Result<SessionSummaryEntry> {
+    Ok(SessionSummaryEntry {
+        id: required_json_string(&value, "id")?,
+        parent_id: optional_json_string(&value, "parentId"),
+        timestamp: required_json_string(&value, "timestamp")?,
+        projection: Some(SessionSummaryProjection::Compaction {
+            summary: required_json_string(&value, "summary")?,
+            first_kept_entry_id: optional_json_string(&value, "firstKeptEntryId"),
+        }),
+    })
+}
+
+fn summary_branch_summary_entry(value: serde_json::Value) -> Result<SessionSummaryEntry> {
+    Ok(SessionSummaryEntry {
+        id: required_json_string(&value, "id")?,
+        parent_id: optional_json_string(&value, "parentId"),
+        timestamp: required_json_string(&value, "timestamp")?,
+        projection: Some(SessionSummaryProjection::UserSummary(required_json_string(
+            &value, "summary",
+        )?)),
+    })
+}
+
+fn summary_non_projected_entry(value: serde_json::Value) -> Result<SessionSummaryEntry> {
+    Ok(SessionSummaryEntry {
+        id: required_json_string(&value, "id")?,
+        parent_id: optional_json_string(&value, "parentId"),
+        timestamp: required_json_string(&value, "timestamp")?,
+        projection: None,
+    })
+}
+
+fn required_json_string(value: &serde_json::Value, key: &str) -> Result<String> {
+    value
+        .get(key)
+        .and_then(serde_json::Value::as_str)
+        .filter(|text| !text.trim().is_empty())
+        .map(ToString::to_string)
+        .ok_or_else(|| CerseiError::Config(format!("Session entry missing {key}")))
+}
+
+fn optional_json_string(value: &serde_json::Value, key: &str) -> Option<String> {
+    value
+        .get(key)
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(ToString::to_string)
+}
+
+fn active_summary_path(entries: &[SessionSummaryEntry]) -> Result<Vec<&SessionSummaryEntry>> {
+    let Some(leaf) = entries.last() else {
+        return Ok(Vec::new());
+    };
+    let mut by_id = HashMap::new();
+    for entry in entries {
+        if by_id.insert(entry.id.as_str(), entry).is_some() {
+            return Err(CerseiError::Config(format!(
+                "Session transcript contains duplicate entry id '{}'",
+                entry.id
+            )));
+        }
+    }
+
+    let mut path = Vec::new();
+    let mut current_id = Some(leaf.id.as_str());
+    let mut seen = HashSet::new();
+    while let Some(id) = current_id {
+        if !seen.insert(id.to_string()) {
+            return Err(CerseiError::Config(format!(
+                "Session branch contains a parent cycle at '{id}'"
+            )));
+        }
+        let entry = by_id.get(id).copied().ok_or_else(|| {
+            CerseiError::Config(format!("Session branch references missing entry '{id}'"))
+        })?;
+        path.push(entry);
+        current_id = entry.parent_id.as_deref();
+    }
+    path.reverse();
+    Ok(path)
+}
+
+fn projected_summary_entries<'a>(
+    path: &'a [&'a SessionSummaryEntry],
+) -> Result<Vec<&'a SessionSummaryProjection>> {
+    let Some((compaction_index, compaction)) =
+        path.iter().enumerate().rev().find_map(|(index, entry)| {
+            match entry.projection.as_ref()? {
+                projection @ SessionSummaryProjection::Compaction { .. } => {
+                    Some((index, projection))
+                }
+                SessionSummaryProjection::Message(_) | SessionSummaryProjection::UserSummary(_) => {
+                    None
+                }
+            }
+        })
+    else {
+        return Ok(path
+            .iter()
+            .filter_map(|entry| entry.projection.as_ref())
+            .collect());
+    };
+
+    let mut projected = vec![compaction];
+    let first_kept_entry_id = match compaction {
+        SessionSummaryProjection::Compaction {
+            first_kept_entry_id,
+            ..
+        } => first_kept_entry_id.as_deref(),
+        SessionSummaryProjection::Message(_) | SessionSummaryProjection::UserSummary(_) => None,
+    };
+    let start_index = if let Some(first_kept_entry_id) = first_kept_entry_id {
+        path.iter()
+            .position(|entry| entry.id == first_kept_entry_id)
+            .ok_or_else(|| {
+                CerseiError::Config(format!(
+                    "Compaction references missing firstKeptEntryId '{first_kept_entry_id}'"
+                ))
+            })?
+    } else {
+        compaction_index.saturating_add(1)
+    };
+
+    if start_index < compaction_index {
+        projected.extend(
+            path[start_index..compaction_index]
+                .iter()
+                .filter_map(|entry| entry.projection.as_ref())
+                .filter(|projection| {
+                    !matches!(projection, SessionSummaryProjection::Compaction { .. })
+                }),
+        );
+    }
+    projected.extend(
+        path[compaction_index.saturating_add(1)..]
+            .iter()
+            .filter_map(|entry| entry.projection.as_ref())
+            .filter(|projection| {
+                !matches!(projection, SessionSummaryProjection::Compaction { .. })
+            }),
+    );
+    Ok(projected)
+}
+
+impl SessionSummaryProjection {
+    fn title(&self) -> Option<String> {
+        match self {
+            Self::Message(message) => title_from_message(message),
+            Self::UserSummary(summary) | Self::Compaction { summary, .. } => {
+                let title = summary.split_whitespace().collect::<Vec<_>>().join(" ");
+                (!title.is_empty()).then_some(title)
+            }
+        }
+    }
+
+    fn model(&self) -> Option<String> {
+        match self {
+            Self::Message(message) => message.metadata().and_then(|metadata| metadata.model),
+            Self::UserSummary(_) | Self::Compaction { .. } => None,
+        }
+    }
+}
+
+fn session_info_from_transcript(
+    id: String,
+    path: &Path,
+    transcript: &SessionTranscript,
+    file_created_at: Option<chrono::DateTime<chrono::Utc>>,
+    file_updated_at: Option<chrono::DateTime<chrono::Utc>>,
+) -> Result<SessionInfo> {
     let active_path = transcript.active_path_entries(&SessionLeafTarget::Default)?;
     let projected = transcript.active_model_messages(&SessionLeafTarget::Default)?;
     let header_created_at = transcript

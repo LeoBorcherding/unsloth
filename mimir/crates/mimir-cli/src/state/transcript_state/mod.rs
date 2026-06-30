@@ -28,6 +28,7 @@ const WORK_DURATION_LABEL_THRESHOLD_SECS: u64 = 60;
 pub struct TranscriptState {
     pub turns: Vec<Turn>,
     progressing: ProgressingTranscript,
+    optimistic_user_turns: Vec<Turn>,
     active_requests: ActiveRequests,
     pub(crate) transcript_scroll: TranscriptScroll,
     latest_transcript_scroll: TranscriptScroll,
@@ -73,11 +74,17 @@ impl TranscriptState {
     }
 
     pub fn has_live_parts(&self) -> bool {
-        self.has_progressing_parts() || !self.active_requests.is_empty()
+        self.has_progressing_parts()
+            || !self.optimistic_user_turns.is_empty()
+            || !self.active_requests.is_empty()
     }
 
     pub fn progressing_parts(&self) -> &[TurnPart] {
         self.progressing.parts()
+    }
+
+    pub fn optimistic_user_turns(&self) -> &[Turn] {
+        &self.optimistic_user_turns
     }
 
     pub fn active_requests(&self) -> &[ActiveRequest] {
@@ -251,6 +258,34 @@ impl TranscriptState {
         }
     }
 
+    pub(crate) fn push_optimistic_user(&mut self, content: impl Into<String>) {
+        self.optimistic_user_turns.push(Turn {
+            role: TurnRole::User,
+            parts: vec![TurnPart::Text(content.into())],
+        });
+        self.mark_progressing_changed();
+    }
+
+    pub(crate) fn promote_optimistic_user(&mut self, content: &str) -> bool {
+        let Some(index) = self.optimistic_user_index(content) else {
+            return false;
+        };
+        let turn = self.optimistic_user_turns.remove(index);
+        self.turns.push(turn);
+        self.mark_transcript_changed();
+        self.mark_progressing_changed();
+        true
+    }
+
+    pub(crate) fn discard_optimistic_user(&mut self, content: &str) -> bool {
+        let Some(index) = self.optimistic_user_index(content) else {
+            return false;
+        };
+        self.optimistic_user_turns.remove(index);
+        self.mark_progressing_changed();
+        true
+    }
+
     pub(crate) fn push_system(&mut self, content: impl Into<String>) {
         self.push_turn(TurnRole::System, vec![TurnPart::Text(content.into())]);
     }
@@ -401,6 +436,7 @@ impl TranscriptState {
     pub(crate) fn replace_history(&mut self, messages: &[Message]) {
         self.turns = turns_from_messages(messages);
         self.progressing.clear();
+        self.optimistic_user_turns.clear();
         self.active_requests.clear();
         self.mark_transcript_changed();
         self.mark_progressing_changed();
@@ -415,6 +451,7 @@ impl TranscriptState {
     ) -> cersei_types::Result<()> {
         self.turns = turns_from_transcript_target(transcript, target)?;
         self.progressing.clear();
+        self.optimistic_user_turns.clear();
         self.active_requests.clear();
         self.mark_transcript_changed();
         self.mark_progressing_changed();
@@ -485,6 +522,17 @@ impl TranscriptState {
         self.turns.push(Turn { role, parts });
         self.mark_transcript_changed();
     }
+
+    fn optimistic_user_index(&self, content: &str) -> Option<usize> {
+        self.optimistic_user_turns
+            .iter()
+            .position(|turn| user_text_matches(turn, content))
+    }
+}
+
+fn user_text_matches(turn: &Turn, content: &str) -> bool {
+    turn.role == TurnRole::User
+        && matches!(turn.parts.as_slice(), [TurnPart::Text(text)] if text == content)
 }
 
 fn assistant_turn_has_visible_part(turn: &Turn) -> bool {
@@ -504,6 +552,7 @@ impl Default for TranscriptState {
         Self {
             turns: Vec::new(),
             progressing: ProgressingTranscript::default(),
+            optimistic_user_turns: Vec::new(),
             active_requests: ActiveRequests::default(),
             transcript_scroll: TranscriptScroll::new(),
             latest_transcript_scroll: TranscriptScroll::new(),
