@@ -6,27 +6,28 @@ use std::{
 
 use cersei_provider::{CompletionRequest, CompletionResponse, PromptCacheHints, StreamAccumulator};
 use cersei_types::{
-    CerseiError, ContentBlock, Message, MessageContent, MessageMetadata, StopReason, StreamEvent,
-    Usage,
+    CerseiError, Message, MessageContent, MessageMetadata, StopReason, StreamEvent, Usage,
 };
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Agent, SessionMode,
+    Agent,
     contract::{
         AgentContractOptions, ContractBlock, ContractNudge, StatusItem, StatusItemState,
         StatusUpdate, render_agent_contract,
     },
     events::{AgentControl, SessionEvent},
     plan_worker::{PlanPromptContext, PlanWorker},
-    turn_mode::{BuildSubmode, ModeSelection, TurnMode, tool_policy as turn_tool_policy},
+    turn_mode::{ModeSelection, tool_policy as turn_tool_policy},
 };
 
 #[cfg(test)]
 use super::guidance::GuidanceQueue;
 use super::{cancel, context_events::emit_agent_event};
+#[cfg(test)]
+use crate::turn_mode::{BuildSubmode, TurnMode};
 
 const PROVIDER_MAX_RETRIES: u32 = 5;
 const PROVIDER_MAX_RETRY_AFTER: Duration = Duration::from_mins(1);
@@ -537,9 +538,6 @@ pub(super) fn request_local_nudges(
     if let Some(nudge) = stale_status_nudge(agent, turn, selection) {
         nudges.push(nudge);
     }
-    if let Some(nudge) = investigation_progress_nudge(agent, selection) {
-        nudges.push(nudge);
-    }
     nudges
 }
 
@@ -595,6 +593,14 @@ fn stale_status_nudge(
         .session_id
         .as_deref()
         .expect("agent session id is assigned during build");
+    let has_existing_plan = agent.runtime.tool_runtime.plan_file(session_id).is_some();
+    let update_status_visible = agent.tools.iter().any(|tool| {
+        tool.name() == cersei_tools::tool_names::UPDATE_STATUS
+            && model_visible_tool(selection, tool.as_ref(), has_existing_plan)
+    });
+    if !update_status_visible {
+        return None;
+    }
     agent
         .runtime
         .tool_runtime
@@ -603,84 +609,6 @@ fn stale_status_nudge(
         .iter()
         .any(|item| !item.status.is_terminal())
         .then_some(ContractNudge::StaleStatus)
-}
-
-fn investigation_progress_nudge(agent: &Agent, selection: &ModeSelection) -> Option<ContractNudge> {
-    const INVESTIGATION_WINDOW: usize = 5;
-
-    let messages = agent.conversation.messages.lock();
-    let tool_names = recent_completed_tool_result_names(&messages, INVESTIGATION_WINDOW);
-
-    if tool_names.len() < INVESTIGATION_WINDOW
-        || !tool_names.iter().all(|name| is_investigation_tool(name))
-    {
-        return None;
-    }
-
-    match selection.session_mode() {
-        SessionMode::Build
-            if selection.contains(TurnMode::Build(BuildSubmode::Brainstorm))
-                || selection.contains(TurnMode::Build(BuildSubmode::Code))
-                || selection.contains(TurnMode::Build(BuildSubmode::Setup))
-                || selection.contains(TurnMode::Build(BuildSubmode::Niche)) =>
-        {
-            Some(ContractNudge::InvestigationProgressBuild)
-        }
-        SessionMode::Plan | SessionMode::Build => None,
-    }
-}
-
-fn recent_completed_tool_result_names(messages: &[Message], limit: usize) -> Vec<&str> {
-    let mut names = Vec::new();
-    for (index, message) in messages.iter().enumerate().rev() {
-        let Message::ToolResult(result) = message else {
-            continue;
-        };
-        if result.is_error || !tool_result_has_tool_use(messages, index, &result.tool_call_id) {
-            continue;
-        }
-        names.push(result.tool_name.as_str());
-        if names.len() >= limit {
-            break;
-        }
-    }
-    names
-}
-
-fn tool_result_has_tool_use(messages: &[Message], result_index: usize, tool_call_id: &str) -> bool {
-    let mut assistant_index = result_index;
-    while assistant_index > 0
-        && matches!(
-            messages.get(assistant_index - 1),
-            Some(Message::ToolResult(_))
-        )
-    {
-        assistant_index -= 1;
-    }
-    assistant_index
-        .checked_sub(1)
-        .and_then(|index| messages.get(index))
-        .and_then(Message::content)
-        .is_some_and(|content| match content {
-            MessageContent::Blocks(blocks) => blocks.iter().any(
-                |block| matches!(block, ContentBlock::ToolCall { id, .. } if id == tool_call_id),
-            ),
-            MessageContent::Text(_) => false,
-        })
-}
-
-fn is_investigation_tool(name: &str) -> bool {
-    [
-        cersei_tools::tool_names::READ_FILE,
-        cersei_tools::tool_names::CODE_SEARCH,
-        cersei_tools::tool_names::GREP,
-        cersei_tools::tool_names::GLOB,
-        cersei_tools::tool_names::LSP,
-        cersei_tools::tool_names::SKILL,
-        cersei_tools::tool_names::WEB_FETCH,
-        cersei_tools::tool_names::WEB_SEARCH,
-    ]
-    .contains(&name)
 }
 
 fn status_update(agent: &Agent, session_id: &str) -> Option<StatusUpdate> {
@@ -925,25 +853,6 @@ mod tests {
         request.tools.iter().any(|tool| tool.name == name)
     }
 
-    fn push_successful_tool_result(agent: &Agent, id: &str, tool_name: &str) {
-        agent
-            .conversation
-            .messages
-            .lock()
-            .push(Message::tool_result(id, tool_name, "ok", false));
-    }
-
-    fn push_successful_tool_pair(agent: &Agent, id: &str, tool_name: &str) {
-        let mut messages = agent.conversation.messages.lock();
-        messages.push(Message::assistant_blocks(vec![ContentBlock::ToolCall {
-            id: id.to_string(),
-            name: tool_name.to_string(),
-            arguments: serde_json::json!({}),
-            provider_data: serde_json::Value::Null,
-        }]));
-        messages.push(Message::tool_result(id, tool_name, "ok", false));
-    }
-
     fn cache_family_for(agent: &Agent, turn_mode: TurnMode) -> String {
         let mut guidance = GuidanceQueue::new();
         let selection = selection_for(turn_mode);
@@ -1069,6 +978,9 @@ mod tests {
         ));
         assert!(!system.contains("Planning only"));
         assert!(!system.contains("call submit"));
+        assert!(system.contains("### INTERACTION MODES & WORKFLOW"));
+        assert!(!system.contains("<COMMAND>"));
+        assert!(!system.contains("<UPDATE>"));
     }
 
     #[test]
@@ -1102,8 +1014,8 @@ mod tests {
         assert!(has_tool(&request, cersei_tools::tool_names::BASH));
         assert!(has_tool(&request, cersei_tools::tool_names::EDIT_FILE));
         assert!(has_tool(&request, cersei_tools::tool_names::UPDATE_STATUS));
-        assert!(system.contains("## Tool Use"));
-        assert!(system.contains("Use web lookup only"));
+        assert!(system.contains("### TOOL USAGE RULES"));
+        assert!(system.contains("Immediately answer in the final assistant response"));
         assert!(system.contains("[CHAT]"));
     }
 
@@ -1237,45 +1149,6 @@ mod tests {
     }
 
     #[test]
-    fn build_request_nudges_after_five_investigation_tools() {
-        let agent = planning_agent();
-        for index in 0..5 {
-            push_successful_tool_pair(
-                &agent,
-                &format!("read-{index}"),
-                cersei_tools::tool_names::READ_FILE,
-            );
-        }
-
-        let request = request_for(&agent);
-        let system = request.system.as_deref().unwrap_or_default();
-
-        assert!(system.contains("<request_local_guidance>"));
-        assert!(system.contains("last five successful tool calls"));
-        assert!(system.contains("proceed to edit/answer"));
-    }
-
-    #[test]
-    fn plan_request_does_not_nudge_after_five_investigation_tools() {
-        let agent = planning_agent();
-        agent.set_mode(crate::SessionMode::Plan);
-        for index in 0..5 {
-            push_successful_tool_pair(
-                &agent,
-                &format!("read-{index}"),
-                cersei_tools::tool_names::READ_FILE,
-            );
-        }
-
-        let request = request_for(&agent);
-        let system = request.system.as_deref().unwrap_or_default();
-
-        assert!(!system.contains("last five successful tool calls"));
-        assert!(!system.contains("Consolidate findings now"));
-        assert!(!system.contains("submit_plan"));
-    }
-
-    #[test]
     fn request_warns_when_tracked_file_changed_outside_mimir() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         let file = temp.path().join("sample.txt");
@@ -1359,41 +1232,6 @@ mod tests {
                     && context.requires_reread
             })
         }));
-    }
-
-    #[test]
-    fn request_does_not_nudge_when_status_update_interrupts_investigation_run() {
-        let agent = planning_agent();
-        for index in 0..4 {
-            push_successful_tool_pair(
-                &agent,
-                &format!("read-{index}"),
-                cersei_tools::tool_names::READ_FILE,
-            );
-        }
-        push_successful_tool_pair(&agent, "status-1", cersei_tools::tool_names::UPDATE_STATUS);
-
-        let request = request_for(&agent);
-        let system = request.system.as_deref().unwrap_or_default();
-
-        assert!(!system.contains("last five successful tool calls"));
-    }
-
-    #[test]
-    fn request_does_not_nudge_from_orphan_investigation_results() {
-        let agent = planning_agent();
-        for index in 0..5 {
-            push_successful_tool_result(
-                &agent,
-                &format!("read-{index}"),
-                cersei_tools::tool_names::READ_FILE,
-            );
-        }
-
-        let request = request_for(&agent);
-        let system = request.system.as_deref().unwrap_or_default();
-
-        assert!(!system.contains("last five successful tool calls"));
     }
 
     #[test]

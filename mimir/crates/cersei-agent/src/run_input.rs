@@ -286,9 +286,8 @@ impl RunInput {
     pub(crate) fn model_text(&self) -> String {
         match self.prompt_intent {
             PromptIntent::RealtimeFollowUp => realtime_follow_up_text(&self.visible_text),
-            PromptIntent::Fresh | PromptIntent::Ask | PromptIntent::Continue => {
-                self.visible_text.clone()
-            }
+            PromptIntent::Continue => issue_update_text(&self.visible_text),
+            PromptIntent::Fresh | PromptIntent::Ask => issue_description_text(&self.visible_text),
         }
     }
 
@@ -600,9 +599,17 @@ fn plan_name_from_path(path: &std::path::Path) -> String {
         .map_or_else(|| "plan".to_string(), ToString::to_string)
 }
 
+fn issue_description_text(text: &str) -> String {
+    format!("<issue_description>\n{}\n</issue_description>", text.trim())
+}
+
+fn issue_update_text(text: &str) -> String {
+    format!("<issue_update>\n{}\n</issue_update>", text.trim())
+}
+
 fn realtime_follow_up_text(text: &str) -> String {
     format!(
-        "<real_time_follow_up>\n{}\n</real_time_follow_up>",
+        "<issue_update>\n<real_time_follow_up>\n{}\n</real_time_follow_up>\n</issue_update>",
         text.trim()
     )
 }
@@ -723,6 +730,10 @@ mod tests {
         assert!(input.skills().is_empty());
         assert_eq!(input.prompt_intent(), PromptIntent::Fresh);
         assert_eq!(input.task_intent(), &TaskIntent::AutoRoute);
+        assert_eq!(
+            input.model_text(),
+            "<issue_description>\nexplain the diff\n</issue_description>"
+        );
     }
 
     #[test]
@@ -744,6 +755,10 @@ mod tests {
 
         assert_eq!(input.visible_text(), "what changed?");
         assert_eq!(input.prompt_intent(), PromptIntent::Ask);
+        assert_eq!(
+            input.model_text(),
+            "<issue_description>\nwhat changed?\n</issue_description>"
+        );
     }
 
     #[test]
@@ -752,6 +767,7 @@ mod tests {
 
         assert_eq!(input.visible_text(), "");
         assert_eq!(input.prompt_intent(), PromptIntent::Continue);
+        assert_eq!(input.model_text(), "<issue_update>\n\n</issue_update>");
     }
 
     #[test]
@@ -762,7 +778,7 @@ mod tests {
         assert_eq!(input.visible_text(), "steer this");
         assert_eq!(
             input.model_text(),
-            "<real_time_follow_up>\nsteer this\n</real_time_follow_up>"
+            "<issue_update>\n<real_time_follow_up>\nsteer this\n</real_time_follow_up>\n</issue_update>"
         );
     }
 

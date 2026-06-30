@@ -11,7 +11,10 @@ use sha2::{Digest, Sha256};
 use crate::turn_mode::BuildSubmode;
 use crate::{
     plan_worker::PlanPromptContext,
-    turn_mode::{ModeSelection, TurnMode, prompts as turn_mode_prompts},
+    turn_mode::{
+        ModeSelection, TurnMode,
+        prompts::{self as turn_mode_prompts, BuildPromptContext},
+    },
 };
 
 /// Keeps the available-skill list scannable while still preserving intent.
@@ -53,7 +56,6 @@ pub enum ContractNudge {
     RepeatedToolErrors,
     MaxTokenContinuation,
     PreCompactionStatusRefresh,
-    InvestigationProgressBuild,
     PlanIntent(String),
     FileContextChanged(Vec<String>),
     Custom(String),
@@ -68,7 +70,6 @@ impl ContractNudge {
             Self::RepeatedToolErrors => "repeated_tool_errors",
             Self::MaxTokenContinuation => "max_token_continuation",
             Self::PreCompactionStatusRefresh => "pre_compaction_status_refresh",
-            Self::InvestigationProgressBuild => "investigation_progress_build",
             Self::PlanIntent(_) => "plan_intent",
             Self::FileContextChanged(_) => "file_context_changed",
             Self::Custom(_) => "custom",
@@ -78,23 +79,26 @@ impl ContractNudge {
     /// Renders the nudge as a request-local system block.
     #[must_use]
     pub fn render(&self) -> String {
+        self.render_for_prompt(true)
+    }
+
+    fn render_for_prompt(&self, update_status_available: bool) -> String {
         match self {
-            Self::StaleStatus => {
-                "If the selected mode allows status updates, refresh update_status if it is stale, keeping exactly one active item."
-                    .to_string()
+            Self::StaleStatus if update_status_available => {
+                "Refresh update_status if it is stale, keeping exactly one active item.".to_string()
             }
+            Self::StaleStatus => String::new(),
             Self::RepeatedToolErrors => {
                 "Recent tool calls repeated a failing pattern. Use the error evidence to choose a different approach, different arguments, or a different tool."
                     .to_string()
             }
             Self::MaxTokenContinuation => "Continue from exactly where you stopped.".to_string(),
-            Self::PreCompactionStatusRefresh => {
-                "Before context compaction, record any important current state with update_status when the mode contract allows it, or with concise text."
+            Self::PreCompactionStatusRefresh if update_status_available => {
+                "Before context compaction, record any important current state with update_status."
                     .to_string()
             }
-            Self::InvestigationProgressBuild => {
-                "The last five successful tool calls were investigation-only. Consolidate findings now and either proceed to edit/answer, or if the mode contract you choose allows status updates, record update_status before one more targeted read_file/search."
-                    .to_string()
+            Self::PreCompactionStatusRefresh => {
+                "Before context compaction, preserve important current state in concise text.".to_string()
             }
             Self::FileContextChanged(paths) => file_context_changed_nudge(paths),
             Self::PlanIntent(text) | Self::Custom(text) => text.clone(),
@@ -240,6 +244,16 @@ fn render_system_prompt(
     opts: &AgentContractOptions,
     tools: &[ToolContract],
 ) -> RenderedSystemPrompt {
+    if opts.mode_selection.session_mode() == SessionMode::Build {
+        return render_build_system_prompt(opts, tools);
+    }
+    render_plan_system_prompt(opts, tools)
+}
+
+fn render_plan_system_prompt(
+    opts: &AgentContractOptions,
+    tools: &[ToolContract],
+) -> RenderedSystemPrompt {
     let mut stable_blocks = Vec::new();
     let mut dynamic_blocks = Vec::new();
     let selection = opts.mode_selection.clone();
@@ -257,7 +271,7 @@ fn render_system_prompt(
     push_markdown_section(
         &mut stable_blocks,
         "Mode Contract",
-        &mode_contract(opts, &selection),
+        &mode_contract(opts, &selection, BuildPromptContext::default()),
     );
     if !tools.is_empty() {
         push_markdown_section(&mut stable_blocks, "Tool Use", &tool_use_block(tools));
@@ -269,31 +283,17 @@ fn render_system_prompt(
         push_markdown_section(&mut stable_blocks, "Skills", &skills_block(opts));
     }
     push_markdown_section(&mut stable_blocks, "Git Cleanup", &git_cleanup_block());
-    if selection.allows_status_updates() {
-        push_markdown_section(
-            &mut stable_blocks,
-            "Status Updates",
-            &status_updates_block(),
-        );
-    }
     push_markdown_section(
         &mut stable_blocks,
         "Response Format",
-        &response_format_block(opts, &selection),
+        &response_format_block(opts, &selection, BuildPromptContext::default()),
     );
-    if selection.allows_status_updates() {
-        push_xml_block(
-            &mut dynamic_blocks,
-            "current_status",
-            &current_status_block(opts),
-        );
-    }
     push_markdown_section(&mut dynamic_blocks, "Git Status", &git_status_block(opts));
     if !opts.nudges.is_empty() {
         push_xml_block(
             &mut dynamic_blocks,
             "request_local_guidance",
-            &nudges_block(opts),
+            &nudges_block(opts, false),
         );
     }
     push_xml_block(
@@ -314,6 +314,156 @@ fn render_system_prompt(
         full_prompt: blocks.join("\n\n"),
         stable_prefix,
     }
+}
+
+fn render_build_system_prompt(
+    opts: &AgentContractOptions,
+    tools: &[ToolContract],
+) -> RenderedSystemPrompt {
+    let selection = opts.mode_selection.clone();
+    let build_context = build_prompt_context(tools);
+    let stable_blocks = build_stable_prompt_blocks(opts, tools, &selection, build_context);
+    let dynamic_blocks = build_dynamic_prompt_blocks(opts, &selection, build_context);
+
+    let stable_prefix = stable_blocks.join("\n\n");
+    let mut blocks = stable_blocks;
+    blocks.extend(dynamic_blocks);
+    RenderedSystemPrompt {
+        full_prompt: blocks.join("\n\n"),
+        stable_prefix,
+    }
+}
+
+fn build_stable_prompt_blocks(
+    opts: &AgentContractOptions,
+    tools: &[ToolContract],
+    selection: &ModeSelection,
+    build_context: BuildPromptContext,
+) -> Vec<String> {
+    let mut stable_blocks = Vec::new();
+    push_prompt_block(
+        &mut stable_blocks,
+        &format!(
+            "## ENVIRONMENT\n{}",
+            build_environment_block(opts, selection)
+        ),
+    );
+    push_prompt_block(
+        &mut stable_blocks,
+        &format!("### PRIMARY OBJECTIVE\n{}", primary_objective_block()),
+    );
+    push_prompt_block(
+        &mut stable_blocks,
+        &format!("### TASK INTERPRETATION\n{}", task_interpretation_block()),
+    );
+    push_prompt_block(
+        &mut stable_blocks,
+        &guidelines_section_block(&static_guidelines_block(opts)),
+    );
+    push_prompt_block(
+        &mut stable_blocks,
+        &turn_mode_prompts::selection_contract(selection),
+    );
+    push_prompt_block(
+        &mut stable_blocks,
+        &turn_mode_prompts::build_interaction_modes_contract(
+            selection,
+            opts.brainstorm_spec_path.as_deref(),
+            build_context,
+        ),
+    );
+    push_prompt_block(&mut stable_blocks, general_workflow_block());
+    if !tools.is_empty() {
+        push_prompt_block(
+            &mut stable_blocks,
+            &format!("### TOOL USAGE RULES\n{}", tool_use_block(tools)),
+        );
+    }
+    if tools
+        .iter()
+        .any(|tool| tool.name == cersei_tools::tool_names::SKILL)
+    {
+        push_prompt_block(
+            &mut stable_blocks,
+            &format!("### SKILLS\n{}", skills_block(opts)),
+        );
+    }
+    push_prompt_block(
+        &mut stable_blocks,
+        &format!("### GIT CLEANUP\n{}", git_cleanup_block()),
+    );
+    if build_status_updates_allowed(selection, build_context) {
+        push_prompt_block(
+            &mut stable_blocks,
+            &format!("## STATUS UPDATES\n{}", status_updates_block()),
+        );
+    }
+    push_prompt_block(
+        &mut stable_blocks,
+        &format!(
+            "## RESPONSE FORMAT\n{}",
+            response_format_block(opts, selection, build_context)
+        ),
+    );
+    stable_blocks
+}
+
+fn build_dynamic_prompt_blocks(
+    opts: &AgentContractOptions,
+    selection: &ModeSelection,
+    build_context: BuildPromptContext,
+) -> Vec<String> {
+    let mut dynamic_blocks = Vec::new();
+
+    let status_updates_allowed = build_status_updates_allowed(selection, build_context);
+    if status_updates_allowed {
+        push_xml_block(
+            &mut dynamic_blocks,
+            "current_status",
+            &current_status_block(opts),
+        );
+    }
+    push_prompt_block(
+        &mut dynamic_blocks,
+        &git_status_section_block(&git_status_block(opts)),
+    );
+    if !opts.nudges.is_empty() {
+        push_xml_block(
+            &mut dynamic_blocks,
+            "request_local_guidance",
+            &nudges_block(opts, status_updates_allowed),
+        );
+    }
+    push_xml_block(
+        &mut dynamic_blocks,
+        "dynamic_context",
+        &dynamic_context_block(opts),
+    );
+    push_xml_block(
+        &mut dynamic_blocks,
+        "effective_request",
+        &effective_request_block(opts.effective_request.as_deref()),
+    );
+    dynamic_blocks
+}
+
+fn build_prompt_context(tools: &[ToolContract]) -> BuildPromptContext {
+    BuildPromptContext {
+        update_status_available: tools
+            .iter()
+            .any(|tool| tool.name == cersei_tools::tool_names::UPDATE_STATUS),
+    }
+}
+
+fn build_status_updates_allowed(selection: &ModeSelection, context: BuildPromptContext) -> bool {
+    context.update_status_available && selection.allows_status_updates()
+}
+
+fn push_prompt_block(blocks: &mut Vec<String>, content: &str) {
+    if content.trim().is_empty() {
+        return;
+    }
+    blocks.push(content.trim().to_string());
 }
 
 fn push_xml_block(blocks: &mut Vec<String>, name: &str, content: &str) {
@@ -366,6 +516,74 @@ fn effective_request_block(request: Option<&str>) -> String {
     text
 }
 
+fn build_environment_block(opts: &AgentContractOptions, selection: &ModeSelection) -> String {
+    let mut text = String::from(
+        "You are Mimir, an autonomous programmer running in the user's workspace. You are working with a special interface.\n\
+         This message starts the session, and only the messages that follow are part of the current session.",
+    );
+    if let Some(provider) = &opts.provider {
+        let _ = write!(text, "\n- Provider: {provider}");
+    }
+    if let Some(model) = &opts.model {
+        let _ = write!(text, "\n- Model: {model}");
+    }
+    if let Some(cwd) = &opts.working_directory {
+        let _ = write!(text, "\n- Working directory: {cwd}");
+    }
+    let _ = write!(text, "\n- Mode: {:?}", selection.session_mode());
+    let _ = write!(
+        text,
+        "\n- Selected-mode set: {}",
+        mode_set_for_environment(selection)
+    );
+    if opts.has_auto_compact {
+        text.push_str("\n- Context compaction may summarize old tool output; preserve important facts in concise text.");
+    }
+    text
+}
+
+fn mode_set_for_environment(selection: &ModeSelection) -> String {
+    selection
+        .modes()
+        .iter()
+        .map(|mode| format!("[{}]", mode.mode_id()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn primary_objective_block() -> &'static str {
+    "- Satisfy the User's `<issue_description>` / Effective Issue.\n\
+     - Choose the correct mode and strictly follow its rules.\n\
+     - Only modify the codebase when it is truly required, and only in edit-enabled modes (`[CODE]` or `[FAST_CODE]`); `[BRAINSTORM]` may create/update only its Spec file; in all other modes, do not modify the project.\n\
+     - Keep the User appropriately informed per mode rules."
+}
+
+fn task_interpretation_block() -> &'static str {
+    "Definition - Effective Issue.\n\
+     Throughout instructions, whenever you see `<issue_description>`, interpret it as the Effective Issue formed by the Latest-First Principle: the most recent `<issue_update>` in the chat history defines the current task, while earlier content, including the base `<issue_description>` and earlier `<issue_update>` items, serves only as supporting context to interpret the latest user intent.\n\n\
+     Occasionally, a `<real_time_follow_up>` tag may appear inside `<issue_update>`. This represents a real-time follow-up that extends or complements the last `<issue_description>` or `<issue_update>`."
+}
+
+fn guidelines_section_block(content: &str) -> String {
+    if content.trim().is_empty() {
+        String::new()
+    } else {
+        format!("### USER GUIDELINES\n{}", content.trim())
+    }
+}
+
+fn git_status_section_block(content: &str) -> String {
+    if content.trim().is_empty() {
+        String::new()
+    } else {
+        format!("## GIT STATUS\n{}", content.trim())
+    }
+}
+
+fn general_workflow_block() -> &'static str {
+    "GENERAL: If the User's instructions directly contradict any of these workflow steps, follow the User's instructions first within system and tool-safety constraints."
+}
+
 fn environment_block(opts: &AgentContractOptions, selection: &ModeSelection) -> String {
     let mut text = String::new();
     if let Some(provider) = &opts.provider {
@@ -391,11 +609,16 @@ fn environment_block(opts: &AgentContractOptions, selection: &ModeSelection) -> 
     text
 }
 
-fn mode_contract(opts: &AgentContractOptions, selection: &ModeSelection) -> String {
+fn mode_contract(
+    opts: &AgentContractOptions,
+    selection: &ModeSelection,
+    build_context: BuildPromptContext,
+) -> String {
     match selection.session_mode() {
         SessionMode::Build => turn_mode_prompts::build_selection_contract(
             selection,
             opts.brainstorm_spec_path.as_deref(),
+            build_context,
         ),
         SessionMode::Plan => format!(
             "{}\n\n{}",
@@ -567,10 +790,11 @@ fn git_status_block(opts: &AgentContractOptions) -> String {
 
 fn status_updates_block() -> String {
     String::from(
-        "- Use update_status only while following a mode contract that allows status updates.\n\
-         - When following such a contract, use update_status for non-trivial multi-step work.\n\
+        "- Use the `update_status` tool to keep the User informed about past and planned steps when the selected mode allows status updates.\n\
+         - Use `update_status` for non-trivial multi-step work, including publishing or updating the hidden initial plan after enough context has been gathered.\n\
+         - Do not perform an extra status update when the task is completed; answer directly in the final assistant response.\n\
+         - Do not use `update_status` for few-step tasks. If a quick mode evolves into multi-step work, use `update_status` to inform the User.\n\
          - Keep updates concise: critical findings, decisions, blockers, verified outcomes, structured items, and next step.\n\
-         - Do not use update_status as a transcript of obvious actions.\n\
          - At most one item may be in_progress.",
     )
 }
@@ -594,9 +818,18 @@ fn current_status_block(opts: &AgentContractOptions) -> String {
     text
 }
 
-fn response_format_block(_opts: &AgentContractOptions, selection: &ModeSelection) -> String {
+fn response_format_block(
+    _opts: &AgentContractOptions,
+    selection: &ModeSelection,
+    context: BuildPromptContext,
+) -> String {
     match selection.session_mode() {
         SessionMode::Build => {
+            let tool_call_rule = if context.update_status_available {
+                "Use the tool-calling interface for tool calls only, without adding extra text that pretends to be a tool call. Use `update_status` for progress only when the selected mode allows it."
+            } else {
+                "Use the tool-calling interface for tool calls only, without adding extra text that pretends to be a tool call."
+            };
             let formats = selection
                 .modes()
                 .iter()
@@ -609,17 +842,20 @@ fn response_format_block(_opts: &AgentContractOptions, selection: &ModeSelection
                     TurnMode::Plan => None,
                 })
                 .collect::<Vec<_>>();
-            if formats.len() == 1 {
+            let outcome = if formats.len() == 1 {
                 formats
                     .first()
                     .and_then(|format| format.split_once(": "))
                     .map_or_else(String::new, |(_, text)| text.to_string())
             } else {
                 format!(
-                    "Use the response format for the selected mode contract you choose:\n{}",
+                    "Use the final response format for the selected mode contract you choose:\n{}",
                     formats.join("\n")
                 )
-            }
+            };
+            format!(
+                "{tool_call_rule}\nWhen no more tool calls are needed, answer in the final assistant response.\n{outcome}"
+            )
         }
         SessionMode::Plan => {
             "Finish with a Plan Mode terminal tool: call `submit` with a structured plan, call `submit` without parameters for an active edited plan artifact, or call `intermediate_answer` for a side question that does not change the plan.".to_string()
@@ -655,10 +891,10 @@ fn push_source_block(target: &mut String, name: &str, content: &str) {
     let _ = write!(target, "[source: {name}]\n{}", content.trim());
 }
 
-fn nudges_block(opts: &AgentContractOptions) -> String {
+fn nudges_block(opts: &AgentContractOptions, update_status_available: bool) -> String {
     opts.nudges
         .iter()
-        .map(ContractNudge::render)
+        .map(|nudge| nudge.render_for_prompt(update_status_available))
         .filter(|text| !text.trim().is_empty())
         .collect::<Vec<_>>()
         .join("\n\n")
@@ -693,7 +929,7 @@ mod tests {
     }
 
     #[test]
-    fn build_contract_uses_markdown_sections_and_tool_definitions() {
+    fn build_contract_uses_mimir_style_sections_and_tool_definitions() {
         let opts = AgentContractOptions {
             mode_selection: ModeSelection::single(TurnMode::Build(BuildSubmode::Code)),
             working_directory: Some("/repo".to_string()),
@@ -701,8 +937,37 @@ mod tests {
         };
         let contract = render_agent_contract(&opts, vec![tool("read_file")]);
 
-        assert!(contract.system_prompt.contains("## Role"));
-        assert!(contract.system_prompt.contains("## Mode Contract"));
+        assert!(contract.system_prompt.contains("## ENVIRONMENT"));
+        assert!(contract.system_prompt.contains("### PRIMARY OBJECTIVE"));
+        assert!(contract.system_prompt.contains("### TASK INTERPRETATION"));
+        assert!(contract.system_prompt.contains("### MODE SELECTION PRIMER"));
+        assert!(
+            contract
+                .system_prompt
+                .contains("### INTERACTION MODES & WORKFLOW")
+        );
+        assert!(contract.system_prompt.contains("### TOOL USAGE RULES"));
+        let mode_selection = contract
+            .system_prompt
+            .find("### MODE SELECTION PRIMER")
+            .expect("mode selection primer should render");
+        let tool_rules = contract
+            .system_prompt
+            .find("### TOOL USAGE RULES")
+            .expect("tool rules should render");
+        let workflow = contract
+            .system_prompt
+            .find("### INTERACTION MODES & WORKFLOW")
+            .expect("interaction workflow should render");
+        let general = contract
+            .system_prompt
+            .find("GENERAL: If the User's instructions directly contradict")
+            .expect("general workflow override should render");
+        assert!(mode_selection < workflow);
+        assert!(workflow < general);
+        assert!(general < tool_rules);
+        assert!(!contract.system_prompt.contains("## Role"));
+        assert!(!contract.system_prompt.contains("## Mode Contract"));
         assert!(!contract.system_prompt.contains("<role>"));
         assert!(!contract.system_prompt.contains("<mode_contract>"));
         assert!(!contract.system_prompt.contains("<tool_contract>"));
@@ -712,11 +977,13 @@ mod tests {
                 .contains("Review the project codebase")
         );
         assert!(contract.system_prompt.contains("Define Test Strategy"));
+        assert!(contract.system_prompt.contains("hidden initial plan"));
         assert!(contract.system_prompt.contains("[CODE]"));
-        assert!(contract.system_prompt.contains("Selected-mode set: code"));
-        assert!(contract.system_prompt.contains("## Tool Use"));
+        assert!(contract.system_prompt.contains("Selected-mode set: [CODE]"));
         assert!(contract.system_prompt.contains("<real_time_follow_up>"));
         assert!(contract.system_prompt.contains("Provider tool schemas"));
+        assert!(!contract.system_prompt.contains("<COMMAND>"));
+        assert!(!contract.system_prompt.contains("<UPDATE>"));
         assert!(!contract.system_prompt.contains("### read_file"));
         assert!(!contract.system_prompt.contains("Signature: `read_file("));
         assert!(!contract.system_prompt.contains("Visible tools:"));
@@ -799,14 +1066,14 @@ mod tests {
         let contract = render_agent_contract(&opts, Vec::new());
 
         assert!(contract.system_prompt.contains("[CHAT]"));
-        assert!(!contract.system_prompt.contains("## Tool Use"));
-        assert!(!contract.system_prompt.contains("## Skills"));
+        assert!(!contract.system_prompt.contains("### TOOL USAGE RULES"));
+        assert!(!contract.system_prompt.contains("### SKILLS"));
         assert!(
             !contract
                 .system_prompt
                 .contains(cersei_tools::tool_names::SKILL)
         );
-        assert!(!contract.system_prompt.contains("## Status Updates"));
+        assert!(!contract.system_prompt.contains("## STATUS UPDATES"));
         assert!(contract.tools.is_empty());
     }
 
@@ -821,18 +1088,19 @@ mod tests {
             ..Default::default()
         };
 
-        let contract = render_agent_contract(&opts, Vec::new());
+        let contract =
+            render_agent_contract(&opts, vec![tool(cersei_tools::tool_names::UPDATE_STATUS)]);
 
-        assert!(contract.system_prompt.contains("## Status Updates"));
+        assert!(contract.system_prompt.contains("## STATUS UPDATES"));
         assert!(
             contract
                 .system_prompt
-                .contains("When following such a contract, use update_status")
+                .contains("Use the `update_status` tool to keep the User informed")
         );
         assert!(
-            contract
-                .system_prompt
-                .contains("Use the response format for the selected mode contract you choose")
+            contract.system_prompt.contains(
+                "Use the final response format for the selected mode contract you choose"
+            )
         );
         assert!(contract.system_prompt.contains("- [CHAT]: Answer directly"));
         assert!(
@@ -843,13 +1111,12 @@ mod tests {
     }
 
     #[test]
-    fn status_nudges_are_conditional_in_multi_mode_contracts() {
+    fn status_nudges_do_not_mention_unavailable_update_status() {
         let opts = AgentContractOptions {
             mode_selection: ModeSelection::code_task(),
             nudges: vec![
                 ContractNudge::StaleStatus,
                 ContractNudge::PreCompactionStatusRefresh,
-                ContractNudge::InvestigationProgressBuild,
             ],
             ..Default::default()
         };
@@ -859,12 +1126,7 @@ mod tests {
         assert!(
             contract
                 .system_prompt
-                .contains("If the selected mode allows status updates")
-        );
-        assert!(
-            contract
-                .system_prompt
-                .contains("update_status when the mode contract allows it")
+                .contains("preserve important current state in concise text")
         );
         assert!(
             !contract
@@ -874,7 +1136,33 @@ mod tests {
         assert!(
             !contract
                 .system_prompt
-                .contains("or record update_status before")
+                .contains("record any important current state with update_status")
+        );
+    }
+
+    #[test]
+    fn status_nudges_render_update_status_when_tool_available() {
+        let opts = AgentContractOptions {
+            mode_selection: ModeSelection::code_task(),
+            nudges: vec![
+                ContractNudge::StaleStatus,
+                ContractNudge::PreCompactionStatusRefresh,
+            ],
+            ..Default::default()
+        };
+
+        let contract =
+            render_agent_contract(&opts, vec![tool(cersei_tools::tool_names::UPDATE_STATUS)]);
+
+        assert!(
+            contract
+                .system_prompt
+                .contains("Refresh update_status if it is stale")
+        );
+        assert!(
+            contract
+                .system_prompt
+                .contains("record any important current state with update_status")
         );
     }
 
@@ -957,15 +1245,21 @@ mod tests {
             ..Default::default()
         };
 
-        let contract = render_agent_contract(&opts, vec![tool("read_file")]);
+        let contract = render_agent_contract(
+            &opts,
+            vec![
+                tool("read_file"),
+                tool(cersei_tools::tool_names::UPDATE_STATUS),
+            ],
+        );
         let prompt = &contract.system_prompt;
         assert!(prompt.starts_with(&contract.stable_system_prompt));
-        assert!(contract.stable_system_prompt.contains("## Response Format"));
+        assert!(contract.stable_system_prompt.contains("## RESPONSE FORMAT"));
         assert!(!contract.stable_system_prompt.contains("<current_status>"));
         assert!(!contract.stable_system_prompt.contains("<dynamic_context>"));
 
         let response = prompt
-            .find("## Response Format")
+            .find("## RESPONSE FORMAT")
             .expect("stable response format should render");
         let status = prompt
             .find("<current_status>")

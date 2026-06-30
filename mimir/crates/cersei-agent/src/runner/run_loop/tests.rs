@@ -1704,58 +1704,6 @@ async fn simple_chat_smoke_records_context_breakdown_without_tool_activity() {
 }
 
 #[tokio::test]
-async fn investigation_nudge_does_not_deadlock_request_build() {
-    let provider = CapturingProvider::new([StopReason::EndTurn]);
-    let agent = Arc::new(
-        Agent::builder()
-            .provider(provider)
-            .auto_compact(false)
-            .build()
-            .await
-            .expect("agent should build"),
-    );
-
-    {
-        let mut messages = agent.conversation.messages.lock();
-        for index in 0..5 {
-            messages.push(cersei_types::Message::assistant_blocks(vec![
-                cersei_types::ContentBlock::ToolCall {
-                    id: format!("read-{index}"),
-                    name: cersei_tools::tool_names::READ_FILE.to_string(),
-                    arguments: serde_json::json!({}),
-                    provider_data: serde_json::Value::Null,
-                },
-            ]));
-            messages.push(cersei_types::Message::tool_result(
-                format!("read-{index}"),
-                cersei_tools::tool_names::READ_FILE,
-                "ok",
-                false,
-            ));
-        }
-    }
-
-    let events = tokio::time::timeout(
-        Duration::from_secs(2),
-        collect_stream_events(agent, "summarize findings"),
-    )
-    .await
-    .expect("request build should not wait on the message lock");
-
-    assert!(events.iter().any(|event| {
-        matches!(
-            event,
-            SessionEvent::Turn(TurnEvent::ModelRequestStarted {
-                request_local_guidance,
-                ..
-            }) if request_local_guidance.iter().any(|name| {
-                name == "investigation_progress_build"
-            })
-        )
-    }));
-}
-
-#[tokio::test]
 async fn request_frame_preserves_old_tool_results_before_model_call() {
     let provider = CapturingProvider::with_context_window([StopReason::EndTurn], 20_000);
     let captured = provider.clone();
