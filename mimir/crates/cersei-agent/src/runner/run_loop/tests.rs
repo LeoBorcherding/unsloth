@@ -1704,6 +1704,10 @@ async fn simple_chat_smoke_records_context_breakdown_without_tool_activity() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "test fixture keeps request-frame messages inline"
+)]
 async fn request_frame_preserves_old_tool_results_before_model_call() {
     let provider = CapturingProvider::with_context_window([StopReason::EndTurn], 20_000);
     let captured = provider.clone();

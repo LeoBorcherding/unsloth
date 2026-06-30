@@ -53,11 +53,6 @@ pub fn strip_frontmatter(content: &str) -> String {
 /// Memory backend for storing and retrieving agent transcripts.
 #[async_trait]
 pub trait Memory: Send + Sync {
-    /// Return whether this backend supports ordered session transcripts.
-    fn supports_ordered_transcripts(&self) -> bool {
-        false
-    }
-
     /// Store conversation messages for a session.
     async fn store(&self, session_id: &str, messages: &[Message]) -> Result<()>;
 
@@ -74,87 +69,55 @@ pub trait Memory: Send + Sync {
     /// Append a typed file-context entry for a session.
     async fn append_file_context(
         &self,
-        _session_id: &str,
-        _context: SessionFileContextRecord,
-    ) -> Result<String> {
-        Err(cersei_types::CerseiError::Config(
-            "Memory backend does not support ordered file context".to_string(),
-        ))
-    }
+        session_id: &str,
+        context: SessionFileContextRecord,
+    ) -> Result<String>;
 
     /// Append a typed branch summary entry for a session.
     async fn append_branch_summary(
         &self,
-        _session_id: &str,
-        _summary: SessionBranchSummary,
-        _parent: SessionLeafTarget,
-    ) -> Result<String> {
-        Err(cersei_types::CerseiError::Config(
-            "Memory backend does not support ordered branch summaries".to_string(),
-        ))
-    }
+        session_id: &str,
+        summary: SessionBranchSummary,
+        parent: SessionLeafTarget,
+    ) -> Result<String>;
 
     /// Append a typed mode selection entry for a session.
     async fn append_mode_selection(
         &self,
-        _session_id: &str,
-        _selection: cersei_types::ModeSelection,
-    ) -> Result<String> {
-        Err(cersei_types::CerseiError::Config(
-            "Memory backend does not support ordered mode selections".to_string(),
-        ))
-    }
+        session_id: &str,
+        selection: cersei_types::ModeSelection,
+    ) -> Result<String>;
 
     /// Append a typed prompt command lifecycle entry for a session.
     async fn append_prompt_command(
         &self,
-        _session_id: &str,
-        _command: SessionPromptCommand,
-    ) -> Result<String> {
-        Err(cersei_types::CerseiError::Config(
-            "Memory backend does not support prompt command lifecycle".to_string(),
-        ))
-    }
+        session_id: &str,
+        command: SessionPromptCommand,
+    ) -> Result<String>;
 
     /// Append a typed run lifecycle entry for a session.
     async fn append_run_lifecycle(
         &self,
-        _session_id: &str,
-        _lifecycle: SessionRunLifecycle,
-    ) -> Result<String> {
-        Err(cersei_types::CerseiError::Config(
-            "Memory backend does not support run lifecycle".to_string(),
-        ))
-    }
+        session_id: &str,
+        lifecycle: SessionRunLifecycle,
+    ) -> Result<String>;
 
     /// Append a typed plan lifecycle entry for a session.
     async fn append_plan_lifecycle(
         &self,
-        _session_id: &str,
-        _lifecycle: SessionPlanLifecycle,
-    ) -> Result<String> {
-        Err(cersei_types::CerseiError::Config(
-            "Memory backend does not support plan lifecycle".to_string(),
-        ))
-    }
+        session_id: &str,
+        lifecycle: SessionPlanLifecycle,
+    ) -> Result<String>;
 
     /// Return the active session leaf target.
-    async fn active_leaf_target(&self, _session_id: &str) -> Result<SessionLeafTarget> {
-        Err(cersei_types::CerseiError::Config(
-            "Memory backend does not support active session leaves".to_string(),
-        ))
-    }
+    async fn active_leaf_target(&self, session_id: &str) -> Result<SessionLeafTarget>;
 
     /// Set the active session leaf target.
     async fn set_active_leaf_target(
         &self,
-        _session_id: &str,
-        _target: SessionLeafTarget,
-    ) -> Result<()> {
-        Err(cersei_types::CerseiError::Config(
-            "Memory backend does not support active session leaves".to_string(),
-        ))
-    }
+        session_id: &str,
+        target: SessionLeafTarget,
+    ) -> Result<()>;
 
     /// Load typed session entries for a session.
     async fn load_transcript(&self, session_id: &str) -> Result<SessionTranscript>;

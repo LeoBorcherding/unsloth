@@ -177,10 +177,6 @@ impl LifecycleStatusFailMemory {
 
 #[async_trait::async_trait]
 impl cersei_memory::Memory for LifecycleStatusFailMemory {
-    fn supports_ordered_transcripts(&self) -> bool {
-        cersei_memory::Memory::supports_ordered_transcripts(&self.inner)
-    }
-
     async fn store(&self, session_id: &str, messages: &[Message]) -> cersei_types::Result<()> {
         cersei_memory::Memory::store(&self.inner, session_id, messages).await
     }
@@ -196,6 +192,46 @@ impl cersei_memory::Memory for LifecycleStatusFailMemory {
     ) -> cersei_types::Result<String> {
         cersei_memory::Memory::append_compaction(&self.inner, session_id, compaction).await
     }
+    async fn append_file_context(
+        &self,
+        session_id: &str,
+        context: cersei_memory::SessionFileContextRecord,
+    ) -> cersei_types::Result<String> {
+        cersei_memory::Memory::append_file_context(&self.inner, session_id, context).await
+    }
+
+    async fn append_branch_summary(
+        &self,
+        session_id: &str,
+        summary: cersei_memory::SessionBranchSummary,
+        parent: cersei_memory::SessionLeafTarget,
+    ) -> cersei_types::Result<String> {
+        cersei_memory::Memory::append_branch_summary(&self.inner, session_id, summary, parent).await
+    }
+
+    async fn append_mode_selection(
+        &self,
+        session_id: &str,
+        selection: cersei_types::ModeSelection,
+    ) -> cersei_types::Result<String> {
+        cersei_memory::Memory::append_mode_selection(&self.inner, session_id, selection).await
+    }
+
+    async fn append_prompt_command(
+        &self,
+        session_id: &str,
+        command: cersei_memory::SessionPromptCommand,
+    ) -> cersei_types::Result<String> {
+        cersei_memory::Memory::append_prompt_command(&self.inner, session_id, command).await
+    }
+
+    async fn append_run_lifecycle(
+        &self,
+        session_id: &str,
+        lifecycle: cersei_memory::SessionRunLifecycle,
+    ) -> cersei_types::Result<String> {
+        cersei_memory::Memory::append_run_lifecycle(&self.inner, session_id, lifecycle).await
+    }
 
     async fn append_plan_lifecycle(
         &self,
@@ -208,6 +244,20 @@ impl cersei_memory::Memory for LifecycleStatusFailMemory {
             ));
         }
         cersei_memory::Memory::append_plan_lifecycle(&self.inner, session_id, lifecycle).await
+    }
+    async fn active_leaf_target(
+        &self,
+        session_id: &str,
+    ) -> cersei_types::Result<cersei_memory::SessionLeafTarget> {
+        cersei_memory::Memory::active_leaf_target(&self.inner, session_id).await
+    }
+
+    async fn set_active_leaf_target(
+        &self,
+        session_id: &str,
+        target: cersei_memory::SessionLeafTarget,
+    ) -> cersei_types::Result<()> {
+        cersei_memory::Memory::set_active_leaf_target(&self.inner, session_id, target).await
     }
 
     async fn load_transcript(

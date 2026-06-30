@@ -143,10 +143,6 @@ async fn manual_compaction_with_hanging_append(
 
 #[async_trait]
 impl Memory for HangingAppendMemory {
-    fn supports_ordered_transcripts(&self) -> bool {
-        true
-    }
-
     async fn store(&self, session_id: &str, messages: &[Message]) -> Result<()> {
         self.inner.store(session_id, messages).await
     }
@@ -180,6 +176,41 @@ impl Memory for HangingAppendMemory {
     ) -> Result<String> {
         self.inner
             .append_branch_summary(session_id, summary, parent)
+            .await
+    }
+    async fn append_mode_selection(
+        &self,
+        session_id: &str,
+        selection: cersei_types::ModeSelection,
+    ) -> Result<String> {
+        self.inner
+            .append_mode_selection(session_id, selection)
+            .await
+    }
+
+    async fn append_prompt_command(
+        &self,
+        session_id: &str,
+        command: cersei_memory::SessionPromptCommand,
+    ) -> Result<String> {
+        self.inner.append_prompt_command(session_id, command).await
+    }
+
+    async fn append_run_lifecycle(
+        &self,
+        session_id: &str,
+        lifecycle: cersei_memory::SessionRunLifecycle,
+    ) -> Result<String> {
+        self.inner.append_run_lifecycle(session_id, lifecycle).await
+    }
+
+    async fn append_plan_lifecycle(
+        &self,
+        session_id: &str,
+        lifecycle: cersei_memory::SessionPlanLifecycle,
+    ) -> Result<String> {
+        self.inner
+            .append_plan_lifecycle(session_id, lifecycle)
             .await
     }
 
@@ -305,34 +336,27 @@ impl Provider for PendingCompactingProvider {
     }
 }
 
-struct SearchOnlyMemory;
-
-#[derive(Clone, Default)]
-struct StoreOnlyMemory {
-    messages: Arc<Mutex<Vec<Message>>>,
+#[derive(Clone)]
+struct FailingOrderedMemory {
+    inner: InMemory,
 }
 
-impl StoreOnlyMemory {
-    fn messages(&self) -> Vec<Message> {
-        self.messages
-            .lock()
-            .expect("store-only memory mutex should not be poisoned")
-            .clone()
+impl FailingOrderedMemory {
+    fn new() -> Self {
+        Self {
+            inner: InMemory::new(),
+        }
     }
 }
 
 #[async_trait]
-impl Memory for SearchOnlyMemory {
-    fn supports_ordered_transcripts(&self) -> bool {
-        false
+impl Memory for FailingOrderedMemory {
+    async fn store(&self, session_id: &str, messages: &[Message]) -> cersei_types::Result<()> {
+        self.inner.store(session_id, messages).await
     }
 
-    async fn store(&self, _: &str, _: &[Message]) -> cersei_types::Result<()> {
-        Ok(())
-    }
-
-    async fn load(&self, _: &str) -> cersei_types::Result<Vec<Message>> {
-        Ok(Vec::new())
+    async fn load(&self, session_id: &str) -> cersei_types::Result<Vec<Message>> {
+        self.inner.load(session_id).await
     }
 
     async fn append_compaction(
@@ -341,73 +365,94 @@ impl Memory for SearchOnlyMemory {
         _: SessionCompaction,
     ) -> cersei_types::Result<String> {
         Err(cersei_types::CerseiError::Config(
-            "SearchOnlyMemory does not support ordered session compaction".to_string(),
+            "forced ordered compaction failure".to_string(),
         ))
     }
 
-    async fn load_transcript(&self, _: &str) -> cersei_types::Result<SessionTranscript> {
-        Err(cersei_types::CerseiError::Config(
-            "SearchOnlyMemory does not support ordered session transcripts".to_string(),
-        ))
-    }
-
-    async fn search(&self, _: &str, _: usize) -> cersei_types::Result<Vec<MemoryEntry>> {
-        Ok(Vec::new())
-    }
-
-    async fn sessions(&self) -> cersei_types::Result<Vec<SessionInfo>> {
-        Ok(Vec::new())
-    }
-
-    async fn delete(&self, _: &str) -> cersei_types::Result<()> {
-        Ok(())
-    }
-}
-
-#[async_trait]
-impl Memory for StoreOnlyMemory {
-    fn supports_ordered_transcripts(&self) -> bool {
-        false
-    }
-
-    async fn store(&self, _: &str, messages: &[Message]) -> cersei_types::Result<()> {
-        *self
-            .messages
-            .lock()
-            .expect("store-only memory mutex should not be poisoned") = messages.to_vec();
-        Ok(())
-    }
-
-    async fn load(&self, _: &str) -> cersei_types::Result<Vec<Message>> {
-        Ok(self.messages())
-    }
-
-    async fn append_compaction(
+    async fn append_file_context(
         &self,
-        _: &str,
-        _: SessionCompaction,
+        session_id: &str,
+        context: SessionFileContextRecord,
     ) -> cersei_types::Result<String> {
-        Err(cersei_types::CerseiError::Config(
-            "StoreOnlyMemory does not support ordered session compaction".to_string(),
-        ))
+        self.inner.append_file_context(session_id, context).await
     }
 
-    async fn load_transcript(&self, _: &str) -> cersei_types::Result<SessionTranscript> {
-        Err(cersei_types::CerseiError::Config(
-            "StoreOnlyMemory does not support ordered session transcripts".to_string(),
-        ))
+    async fn append_branch_summary(
+        &self,
+        session_id: &str,
+        summary: SessionBranchSummary,
+        parent: SessionLeafTarget,
+    ) -> cersei_types::Result<String> {
+        self.inner
+            .append_branch_summary(session_id, summary, parent)
+            .await
     }
 
-    async fn search(&self, _: &str, _: usize) -> cersei_types::Result<Vec<MemoryEntry>> {
-        Ok(Vec::new())
+    async fn append_mode_selection(
+        &self,
+        session_id: &str,
+        selection: cersei_types::ModeSelection,
+    ) -> cersei_types::Result<String> {
+        self.inner
+            .append_mode_selection(session_id, selection)
+            .await
+    }
+
+    async fn append_prompt_command(
+        &self,
+        session_id: &str,
+        command: cersei_memory::SessionPromptCommand,
+    ) -> cersei_types::Result<String> {
+        self.inner.append_prompt_command(session_id, command).await
+    }
+
+    async fn append_run_lifecycle(
+        &self,
+        session_id: &str,
+        lifecycle: cersei_memory::SessionRunLifecycle,
+    ) -> cersei_types::Result<String> {
+        self.inner.append_run_lifecycle(session_id, lifecycle).await
+    }
+
+    async fn append_plan_lifecycle(
+        &self,
+        session_id: &str,
+        lifecycle: cersei_memory::SessionPlanLifecycle,
+    ) -> cersei_types::Result<String> {
+        self.inner
+            .append_plan_lifecycle(session_id, lifecycle)
+            .await
+    }
+
+    async fn active_leaf_target(
+        &self,
+        session_id: &str,
+    ) -> cersei_types::Result<SessionLeafTarget> {
+        self.inner.active_leaf_target(session_id).await
+    }
+
+    async fn set_active_leaf_target(
+        &self,
+        session_id: &str,
+        target: SessionLeafTarget,
+    ) -> cersei_types::Result<()> {
+        self.inner.set_active_leaf_target(session_id, target).await
+    }
+
+    async fn load_transcript(&self, session_id: &str) -> cersei_types::Result<SessionTranscript> {
+        self.inner.load_transcript(session_id).await
+    }
+
+    async fn search(&self, query: &str, limit: usize) -> cersei_types::Result<Vec<MemoryEntry>> {
+        self.inner.search(query, limit).await
     }
 
     async fn sessions(&self) -> cersei_types::Result<Vec<SessionInfo>> {
-        Ok(Vec::new())
+        self.inner.sessions().await
     }
 
-    async fn delete(&self, _: &str) -> cersei_types::Result<()> {
-        Ok(())
+    async fn delete(&self, session_id: &str) -> cersei_types::Result<()> {
+        self.inner.delete(session_id).await
     }
 }
 
@@ -833,44 +878,6 @@ async fn manual_compaction_hard_cancel_during_persistence_errors() {
 }
 
 #[tokio::test]
-async fn manual_compaction_checkpoints_store_only_memory() {
-    let original = compactable_messages(20);
-    let memory = StoreOnlyMemory::default();
-    memory
-        .store("manual-store-only", &original)
-        .await
-        .expect("history should store");
-    let memory_handle = memory.clone();
-    let provider = CompactingProvider::summary(10_000);
-    let captured = provider.clone();
-    let agent = Arc::new(
-        Agent::builder()
-            .provider(provider)
-            .model("custom/tiny-context")
-            .auto_compact_threshold(0.1)
-            .auto_compact(false)
-            .memory(memory)
-            .session_id("manual-store-only")
-            .build_sync()
-            .expect("agent should build"),
-    );
-
-    let events = collect_agent_stream(agent.compact_stream()).await;
-    let completed = completed_compaction(&events);
-    let persisted_messages = memory_handle.messages();
-
-    assert_eq!(captured.summary_calls(), 1);
-    assert_eq!(completed.status, ContextCompactionStatus::Succeeded);
-    assert_eq!(persisted_messages, agent.messages());
-    assert_ne!(persisted_messages, original);
-    assert!(
-        !events
-            .iter()
-            .any(|event| matches!(event, SessionEvent::Lifecycle(_)))
-    );
-}
-
-#[tokio::test]
 async fn manual_compaction_emits_compaction_snapshot_then_complete() {
     let agent = Arc::new(
         Agent::builder()
@@ -1290,27 +1297,64 @@ async fn repeated_compaction_persists_merged_file_operations() {
 }
 
 #[tokio::test]
-async fn preflight_compaction_skips_persistence_for_search_only_memory() {
+async fn preflight_compaction_surfaces_ordered_persistence_failure() {
     let provider = CompactingProvider::summary(10_000);
     let captured = provider.clone();
     let agent = Agent::builder()
         .provider(provider)
         .model("custom/tiny-context")
         .auto_compact_threshold(0.1)
-        .memory(SearchOnlyMemory)
-        .session_id("search-only")
+        .memory(FailingOrderedMemory::new())
+        .session_id("failing-ordered")
         .with_messages(compactable_messages(20))
         .build_sync()
         .expect("agent should build");
 
-    let events = compact_events(&agent).await;
-    let completed = completed_compaction(&events);
+    let (event_tx, _event_rx) = tokio::sync::mpsc::channel(16);
+    let analysis = {
+        let messages = agent.conversation.messages.lock();
+        ContextAnalysis {
+            total_tokens: compact::estimate_messages_tokens(&messages),
+            conversation_history_tokens: compact::estimate_messages_tokens(&messages),
+            ..Default::default()
+        }
+    };
+    let pending = preflight_compact_if_needed(
+        &agent,
+        &event_tx,
+        2,
+        ContextCompactionRequest::new(
+            agent.model.model.as_deref().unwrap_or("claude-sonnet-4-6"),
+            &analysis,
+            agent.messages().len(),
+        ),
+    )
+    .await
+    .expect("compaction preflight should build pending compaction")
+    .expect("compaction should be pending");
+    let after_analysis = {
+        let messages = agent.conversation.messages.lock();
+        ContextAnalysis {
+            total_tokens: compact::estimate_messages_tokens(&messages),
+            conversation_history_tokens: compact::estimate_messages_tokens(&messages),
+            ..Default::default()
+        }
+    };
+
+    let error = complete_preflight_compaction(
+        &agent,
+        &event_tx,
+        pending,
+        &after_analysis,
+        &tokio_util::sync::CancellationToken::new(),
+        &tokio_util::sync::CancellationToken::new(),
+    )
+    .await
+    .expect_err("ordered persistence failure should surface");
 
     assert_eq!(captured.summary_calls(), 1);
-    assert_eq!(completed.status, ContextCompactionStatus::Succeeded);
-    assert_eq!(
-        completed.strategy,
-        Some(ContextCompactionStrategy::LlmSummary)
+    assert!(
+        matches!(error, CerseiError::Config(message) if message == "forced ordered compaction failure")
     );
 }
 

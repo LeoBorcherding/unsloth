@@ -156,7 +156,7 @@ impl RunLifecycleScope {
         );
         let run_id = format!("run-{}", uuid::Uuid::new_v4());
         let prompt = input.prompt_command(command_id.clone(), PromptCommandStatus::Started);
-        append_prompt_command_if_supported(agent, prompt.clone()).await?;
+        append_prompt_command(agent, prompt.clone()).await?;
         agent
             .append_run_lifecycle(run_lifecycle_record(
                 run_id.clone(),
@@ -182,15 +182,12 @@ impl RunLifecycleScope {
             .await?;
         let mut prompt = self.prompt.clone();
         prompt.status = prompt_command_terminal_status(result);
-        append_prompt_command_if_supported(agent, prompt).await?;
+        append_prompt_command(agent, prompt).await?;
         Ok(())
     }
 }
 
-async fn append_prompt_command_if_supported(
-    agent: &Agent,
-    command: SessionPromptCommand,
-) -> Result<()> {
+async fn append_prompt_command(agent: &Agent, command: SessionPromptCommand) -> Result<()> {
     let (Some(memory), Some(session_id)) =
         (&agent.integrations.memory, &agent.conversation.session_id)
     else {
@@ -511,9 +508,6 @@ async fn persist_mode_selection(agent: &Agent, selection: ModeSelection) -> Resu
     else {
         return Ok(());
     };
-    if !memory.supports_ordered_transcripts() {
-        return Ok(());
-    }
     memory.append_mode_selection(session_id, selection).await?;
     Ok(())
 }

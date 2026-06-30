@@ -119,9 +119,6 @@ pub(super) async fn restore_persisted_mode_selection(agent: &Agent) -> Result<()
     else {
         return Ok(());
     };
-    if !memory.supports_ordered_transcripts() {
-        return Ok(());
-    }
 
     let target = memory.active_leaf_target(session_id).await?;
     let transcript = memory.load_transcript(session_id).await?;
@@ -171,9 +168,6 @@ pub(super) async fn append_pending_file_contexts(agent: &Agent) -> Result<()> {
     else {
         return Ok(());
     };
-    if !memory.supports_ordered_transcripts() {
-        return Ok(());
-    }
 
     let records = agent
         .runtime

@@ -36,10 +36,6 @@ impl Default for InMemory {
 
 #[async_trait]
 impl Memory for InMemory {
-    fn supports_ordered_transcripts(&self) -> bool {
-        true
-    }
-
     async fn store(&self, session_id: &str, messages: &[Message]) -> Result<()> {
         let mut store = self.store.lock();
         let transcript = store.entry(session_id.to_string()).or_default();

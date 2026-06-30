@@ -46,11 +46,6 @@ pub(crate) async fn navigate_tree_streaming(
             "Tree navigation requires ordered session memory".to_string(),
         ));
     };
-    if !memory.supports_ordered_transcripts() {
-        return Err(CerseiError::Config(
-            "Tree navigation requires ordered session transcripts".to_string(),
-        ));
-    }
 
     let transcript = tokio::select! {
         result = memory.load_transcript(session_id) => result?,

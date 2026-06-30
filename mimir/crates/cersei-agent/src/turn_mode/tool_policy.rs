@@ -71,7 +71,7 @@ mod tests {
             ToolDisplayKind::Generic
         }
 
-        fn description(&self) -> &str {
+        fn description(&self) -> &'static str {
             "test tool"
         }
 

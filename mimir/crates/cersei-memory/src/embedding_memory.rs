@@ -1,21 +1,21 @@
-//! `EmbeddingMemory` — bridges `cersei-embeddings` into the `Memory` trait
-//! so an `Agent` can consume embedding-backed recall via the same interface
-//! as `JsonlMemory` or `InMemory`.
+//! Embedding-backed semantic recall storage.
+//!
+//! This backend indexes text snippets for vector search. It does not implement
+//! the ordered session [`crate::Memory`] contract; use `JsonlMemory` or
+//! `InMemory` for persisted transcripts.
 //!
 //! Only compiled when the `embed` feature is enabled.
 
-use async_trait::async_trait;
 use cersei_embeddings::{EmbeddingProvider, EmbeddingStore, Metric};
-use cersei_types::{CerseiError, MemoryEntry, Message, Result, SessionInfo};
+use cersei_types::{CerseiError, MemoryEntry, Result};
 use parking_lot::RwLock;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::{Memory, SessionCompaction, SessionTranscript};
-
-/// Memory backend backed by a vector index. Each call to `store` embeds
-/// every non-empty text block in the message list and inserts it. `search`
-/// runs a k-NN query and returns hits as ranked `MemoryEntry`s.
+/// Embedding-backed semantic recall index.
+///
+/// Each snippet is inserted with a source label. `search` runs a k-NN query
+/// and returns hits as ranked `MemoryEntry`s.
 ///
 /// This is deliberately simple — it's designed to power evaluations like
 /// `LongMemEval` and as a starting point for RAG-style applications. For more
@@ -106,46 +106,13 @@ impl<P: EmbeddingProvider> EmbeddingMemory<P> {
         }
         Ok(keys)
     }
-}
 
-#[async_trait]
-impl<P: EmbeddingProvider> Memory for EmbeddingMemory<P> {
-    async fn store(&self, session_id: &str, messages: &[Message]) -> Result<()> {
-        let items: Vec<(String, String)> = messages
-            .iter()
-            .filter_map(|m| {
-                m.get_text()
-                    .map(|t| (t.to_string(), session_id.to_string()))
-            })
-            .collect();
-        if !items.is_empty() {
-            self.add_batch(&items).await?;
-        }
-        Ok(())
-    }
-
-    async fn load(&self, _session_id: &str) -> Result<Vec<Message>> {
-        // Vector memory has no ordering semantics. Use `search` for retrieval.
-        Ok(Vec::new())
-    }
-
-    async fn append_compaction(
-        &self,
-        _session_id: &str,
-        _compaction: SessionCompaction,
-    ) -> Result<String> {
-        Err(CerseiError::Config(
-            "EmbeddingMemory does not support ordered session compaction".to_string(),
-        ))
-    }
-
-    async fn load_transcript(&self, _session_id: &str) -> Result<SessionTranscript> {
-        Err(CerseiError::Config(
-            "EmbeddingMemory does not support ordered session transcripts".to_string(),
-        ))
-    }
-
-    async fn search(&self, query: &str, limit: usize) -> Result<Vec<MemoryEntry>> {
+    /// Search indexed snippets by semantic similarity.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when embedding or vector search fails.
+    pub async fn search(&self, query: &str, limit: usize) -> Result<Vec<MemoryEntry>> {
         if limit == 0 || query.trim().is_empty() {
             return Ok(Vec::new());
         }
@@ -165,18 +132,5 @@ impl<P: EmbeddingProvider> Memory for EmbeddingMemory<P> {
                 })
             })
             .collect())
-    }
-
-    async fn sessions(&self) -> Result<Vec<SessionInfo>> {
-        // Not tracked — this backend is for retrieval, not session listing.
-        Ok(Vec::new())
-    }
-
-    async fn delete(&self, session_id: &str) -> Result<()> {
-        // Soft delete: drop payloads for this session. The underlying
-        // usearch index keeps the vectors but they become unreachable via
-        // `search` because payload lookup fails.
-        self.payloads.write().retain(|_, (_, s)| s != session_id);
-        Ok(())
     }
 }

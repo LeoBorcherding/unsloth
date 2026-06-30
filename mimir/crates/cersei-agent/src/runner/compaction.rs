@@ -554,9 +554,6 @@ async fn compact_context_for_agent(agent: &Agent) -> Result<compact::CompactCont
     else {
         return Ok(fallback);
     };
-    if !memory.supports_ordered_transcripts() {
-        return Ok(fallback);
-    }
 
     let transcript = memory.load_transcript(session_id).await?;
     let target = memory.active_leaf_target(session_id).await?;
@@ -671,9 +668,6 @@ async fn append_persisted_compaction(
     else {
         return Ok(());
     };
-    if !memory.supports_ordered_transcripts() {
-        return Ok(());
-    }
     memory.store(session_id, &pending.original_messages).await?;
     history::append_pending_file_contexts(agent).await?;
 

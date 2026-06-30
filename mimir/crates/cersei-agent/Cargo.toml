@@ -31,7 +31,12 @@ tempfile = { workspace = true }
 [features]
 # Benchmark features — opt-in for general_agent_bench example.
 jemalloc-bench = ["dep:tikv-jemallocator", "dep:tikv-jemalloc-ctl"]
-bench-full     = ["jemalloc-bench"]
+bench-full     = ["jemalloc-bench", "dep:cersei-embeddings"]
+
+[dependencies.cersei-embeddings]
+workspace = true
+optional = true
+
 
 [dependencies.tikv-jemallocator]
 version  = "0.7"
@@ -43,9 +48,9 @@ features = ["stats"]
 optional = true
 
 [dev-dependencies]
-cersei-embeddings = { workspace = true }
 tracing-subscriber = { workspace = true }
 
 [[example]]
 name = "general_agent_bench"
 path = "benchmarks/general_agent_bench.rs"
+required-features = ["bench-full"]

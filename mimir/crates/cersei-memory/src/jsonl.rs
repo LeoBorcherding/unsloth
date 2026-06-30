@@ -676,10 +676,6 @@ impl JsonlMemory {
 
 #[async_trait]
 impl Memory for JsonlMemory {
-    fn supports_ordered_transcripts(&self) -> bool {
-        true
-    }
-
     async fn store(&self, session_id: &str, messages: &[Message]) -> Result<()> {
         if messages.is_empty() {
             if tokio::fs::try_exists(self.checked_session_path(session_id)?).await? {
