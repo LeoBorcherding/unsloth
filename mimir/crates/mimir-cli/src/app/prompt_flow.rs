@@ -5,7 +5,9 @@ use crate::commands::slash_command_tail;
 use crate::plan::{PlanDocument, PlanStatus};
 use crate::state::{InputMode, PlanAction, PlanControlFocus, PlanProtocolState, SubmittedPrompt};
 
-use super::{App, QueuedFollowUp};
+use crate::session::{QueuedFollowUp, QueuedFollowUpPersistence};
+
+use super::App;
 
 const INIT_PROMPT: &str = r#"## [INIT] Project Guidelines
 
@@ -104,13 +106,10 @@ impl App {
         };
 
         self.state.push_optimistic_user(input.visible_text());
-        self.pending_follow_ups.push_back(QueuedFollowUp {
-            session_id: self.session_config.id.clone(),
-            input: input.clone(),
-            persisted: false,
-            displayed: true,
-            cancel_requested: false,
-        });
+        self.session.push_follow_up(QueuedFollowUp::new(
+            self.session_config.id.clone(),
+            input.clone(),
+        ));
         self.session.cancel();
         self.state.cancel_stream();
         self.state.set_status("Follow-up queued");
@@ -137,23 +136,21 @@ impl App {
         command_id: &str,
         result: Result<(), String>,
     ) {
-        let Some(index) = self
-            .pending_follow_ups
-            .iter()
-            .position(|follow_up| follow_up.input.prompt_command_id() == Some(command_id))
-        else {
-            return;
-        };
-
         match result {
-            Ok(()) => {
-                if self.pending_follow_ups[index].cancel_requested {
-                    let Some(follow_up) = self.pending_follow_ups.remove(index) else {
-                        return;
-                    };
+            Ok(()) => match self.session.mark_follow_up_persisted(command_id) {
+                Some(QueuedFollowUpPersistence::Queued) => {
+                    self.state.set_status("Follow-up queued");
+                    if !self.state.view.is_streaming
+                        && !self.session.is_streaming()
+                        && self.pending_agent_rebuild.is_none()
+                    {
+                        self.start_next_follow_up_if_idle();
+                    }
+                }
+                Some(QueuedFollowUpPersistence::CancelAfterPersist(follow_up)) => {
                     if let Err(error) = self
                         .persist_follow_up_status(
-                            &follow_up,
+                            follow_up.as_ref(),
                             cersei_memory::PromptCommandStatus::Cancelled,
                         )
                         .await
@@ -162,22 +159,13 @@ impl App {
                             .push_system(format!("Error cancelling follow-up prompt: {error}"));
                         self.state.set_status("Follow-up cancel not saved");
                     }
-                    return;
                 }
-
-                self.pending_follow_ups[index].persisted = true;
-                self.state.set_status("Follow-up queued");
-                if !self.state.view.is_streaming
-                    && !self.session.is_streaming()
-                    && self.pending_agent_rebuild.is_none()
-                {
-                    self.start_next_follow_up_if_idle();
-                }
-            }
+                None => {}
+            },
             Err(error) => {
-                if let Some(follow_up) = self.pending_follow_ups.remove(index) {
+                if let Some(follow_up) = self.session.remove_follow_up(command_id) {
                     self.state
-                        .discard_optimistic_user(follow_up.input.visible_text());
+                        .discard_optimistic_user(follow_up.input().visible_text());
                 }
                 self.state
                     .push_system(format!("Error saving follow-up prompt: {error}"));
@@ -187,16 +175,15 @@ impl App {
     }
 
     pub(super) async fn cancel_pending_follow_ups(&mut self) {
-        let queued: Vec<_> = self.pending_follow_ups.drain(..).collect();
+        let queued = self.session.drain_follow_ups_for_cancel();
         for mut follow_up in queued {
-            if follow_up.displayed {
+            if follow_up.displayed() {
                 self.state
-                    .discard_optimistic_user(follow_up.input.visible_text());
-                follow_up.displayed = false;
+                    .discard_optimistic_user(follow_up.input().visible_text());
+                follow_up.mark_not_displayed();
             }
-            if !follow_up.persisted {
-                follow_up.cancel_requested = true;
-                self.pending_follow_ups.push_back(follow_up);
+            if !follow_up.persisted() {
+                self.session.retain_late_cancelled_follow_up(follow_up);
                 continue;
             }
 
@@ -218,23 +205,17 @@ impl App {
         {
             return;
         }
-        let Some(follow_up) = self.pending_follow_ups.front() else {
+        let Some(follow_up) = self.session.pop_next_ready_follow_up() else {
             return;
         };
-        if !follow_up.persisted || follow_up.cancel_requested {
-            return;
-        }
-        let Some(follow_up) = self.pending_follow_ups.pop_front() else {
-            return;
-        };
-        let echo_user = if follow_up.displayed {
+        let echo_user = if follow_up.displayed() {
             !self
                 .state
-                .promote_optimistic_user(follow_up.input.visible_text())
+                .promote_optimistic_user(follow_up.input().visible_text())
         } else {
             true
         };
-        self.start_agent_input_with_user_echo(follow_up.input, echo_user);
+        self.start_agent_input_with_user_echo(follow_up.into_input(), echo_user);
     }
 
     async fn persist_follow_up_status(
@@ -242,18 +223,18 @@ impl App {
         follow_up: &QueuedFollowUp,
         status: cersei_memory::PromptCommandStatus,
     ) -> color_eyre::Result<()> {
-        let Some(command_id) = follow_up.input.prompt_command_id().map(ToOwned::to_owned) else {
+        let Some(command_id) = follow_up.input().prompt_command_id().map(ToOwned::to_owned) else {
             return Ok(());
         };
-        let command = follow_up.input.prompt_command(command_id, status);
-        if self.session_config.id == follow_up.session_id && self.session.has_agent() {
+        let command = follow_up.input().prompt_command(command_id, status);
+        if self.session_config.id == follow_up.session_id() && self.session.has_agent() {
             self.session.append_prompt_command(command).await?;
         } else {
             cersei_memory::JsonlMemory::with_cwd(
                 self.session_config.dir.clone(),
                 &self.session_config.cwd,
             )
-            .append_prompt_command(&follow_up.session_id, command)
+            .append_prompt_command(follow_up.session_id(), command)
             .await
             .map_err(color_eyre::Report::from)?;
         }

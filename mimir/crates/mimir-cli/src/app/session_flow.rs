@@ -5,14 +5,16 @@ use cersei_memory::{JsonlMemory, SessionLeafTarget};
 use cersei_tools::web_search::WebSearchProvider;
 
 use crate::llm::connection::{self, Connection};
-use crate::session::{ModelSettings, SessionListItem, load_sessions, load_transcript};
+use crate::session::{
+    ModelSettings, QueuedFollowUp, SessionListItem, load_sessions, load_transcript,
+};
 use crate::state::{
     Overlay, SessionsOverlay, SettingsOverlay, TreeForkSelection, TreeNavigationSelection,
     TreeOverlay,
 };
 
 use super::{
-    AgentRebuildState, App, PendingSessionResume, QUIT_CONFIRM_STATUS, QueuedFollowUp,
+    AgentRebuildState, App, PendingSessionResume, QUIT_CONFIRM_STATUS,
     events::{AppEvent, RebuiltAgent},
 };
 
@@ -617,20 +619,19 @@ impl App {
         transcript: &cersei_memory::SessionTranscript,
         target: &SessionLeafTarget,
     ) -> color_eyre::Result<()> {
-        self.pending_follow_ups = transcript
+        let follow_ups: Vec<_> = transcript
             .pending_prompt_commands(target)?
             .into_iter()
-            .map(|command| QueuedFollowUp {
-                session_id: self.session_config.id.clone(),
-                persisted: true,
-                displayed: false,
-                cancel_requested: false,
-
-                input: self.hydrate_restored_follow_up(
-                    cersei_agent::RunInput::from_prompt_command(command),
-                ),
+            .map(|command| {
+                QueuedFollowUp::restored(
+                    self.session_config.id.clone(),
+                    self.hydrate_restored_follow_up(cersei_agent::RunInput::from_prompt_command(
+                        command,
+                    )),
+                )
             })
             .collect();
+        self.session.set_pending_follow_ups(follow_ups);
         Ok(())
     }
 

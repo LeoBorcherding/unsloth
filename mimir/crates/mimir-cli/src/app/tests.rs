@@ -1,7 +1,6 @@
 use super::*;
 use crate::plan::PlanDocument;
-use crate::session::ActiveStreamKind;
-use crate::session::load_sessions;
+use crate::session::{ActiveStreamKind, QueuedFollowUp, load_sessions};
 use crate::state::PlanActionChooser;
 use cersei_agent::events::{
     ContextCompactionOutcome, ContextEvent, PlanEvent, RunEvent, SessionEvent, StreamEvent,
@@ -2254,15 +2253,15 @@ async fn realtime_follow_up_during_plan_implementation_keeps_plan_intent() {
     assert!(app.state.view.dirty);
 
     let follow_up = app
-        .pending_follow_ups
-        .front()
+        .session
+        .pending_follow_up()
         .expect("follow-up should be queued");
-    assert_eq!(follow_up.input.visible_text(), "tighten scope");
+    assert_eq!(follow_up.input().visible_text(), "tighten scope");
     assert_eq!(
-        follow_up.input.prompt_intent(),
+        follow_up.input().prompt_intent(),
         cersei_agent::PromptIntent::RealtimeFollowUp
     );
-    match follow_up.input.task_intent() {
+    match follow_up.input().task_intent() {
         cersei_agent::TaskIntent::PlanImplement { artifact, context } => {
             assert_eq!(artifact.slug, "ship-feature");
             assert_eq!(context, &cersei_agent::AcceptedPlanContext::CurrentSession);
@@ -2278,11 +2277,11 @@ async fn realtime_follow_up_waits_for_persistence_before_starting() {
     attach_noop_agent_with_memory(&mut app, memory);
 
     app.enqueue_realtime_follow_up(prompt_submission("continue"));
-    assert_eq!(app.pending_follow_ups.len(), 1);
+    assert_eq!(app.session.pending_follow_up_count(), 1);
 
     app.start_next_follow_up_if_idle();
 
-    assert_eq!(app.pending_follow_ups.len(), 1);
+    assert_eq!(app.session.pending_follow_up_count(), 1);
     assert!(!app.session.is_streaming());
 
     let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
@@ -2291,7 +2290,7 @@ async fn realtime_follow_up_waits_for_persistence_before_starting() {
         .expect("event channel should stay open");
     app.handle_event(event).await.unwrap();
 
-    assert!(app.pending_follow_ups.is_empty());
+    assert_eq!(app.session.pending_follow_up_count(), 0);
     assert!(app.state.transcript.optimistic_user_turns().is_empty());
     assert_eq!(
         app.state
@@ -2323,11 +2322,11 @@ async fn late_follow_up_persistence_waits_during_session_resume() {
         .expect("event channel should stay open");
     app.handle_event(event).await.unwrap();
 
-    assert_eq!(app.pending_follow_ups.len(), 1);
+    assert_eq!(app.session.pending_follow_up_count(), 1);
     assert!(
-        app.pending_follow_ups
-            .front()
-            .is_some_and(|follow_up| follow_up.persisted)
+        app.session
+            .pending_follow_up()
+            .is_some_and(QueuedFollowUp::persisted)
     );
     assert_eq!(
         app.state
@@ -2343,7 +2342,7 @@ async fn late_follow_up_persistence_waits_during_session_resume() {
     app.pending_session_resume = None;
     app.start_next_follow_up_if_idle();
 
-    assert!(app.pending_follow_ups.is_empty());
+    assert_eq!(app.session.pending_follow_up_count(), 0);
     assert!(app.state.transcript.optimistic_user_turns().is_empty());
     assert_eq!(
         app.state
@@ -2424,10 +2423,10 @@ fn restore_pending_realtime_follow_up_from_lifecycle() {
     .expect("queued follow-up should restore");
 
     let restored = app
-        .pending_follow_ups
-        .front()
+        .session
+        .pending_follow_up()
         .expect("follow-up should be queued")
-        .input
+        .input()
         .clone();
     assert_eq!(restored.visible_text(), "tighten scope");
     assert_eq!(restored.prompt_command_id(), Some("prompt-1"));
@@ -2453,16 +2452,16 @@ async fn cancelling_pending_follow_up_persists_cancelled_lifecycle() {
     app.state.begin_stream();
 
     app.enqueue_realtime_follow_up(prompt_submission("ignore this"));
-    assert_eq!(app.pending_follow_ups.len(), 1);
+    assert_eq!(app.session.pending_follow_up_count(), 1);
     let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
         .await
         .expect("persistence event should arrive")
         .expect("event channel should stay open");
     app.handle_event(event).await.unwrap();
     assert!(
-        app.pending_follow_ups
-            .front()
-            .is_some_and(|follow_up| follow_up.persisted)
+        app.session
+            .pending_follow_up()
+            .is_some_and(QueuedFollowUp::persisted)
     );
 
     app.cancel_pending_follow_ups().await;
@@ -2475,7 +2474,7 @@ async fn cancelling_pending_follow_up_persists_cancelled_lifecycle() {
         .pending_prompt_commands(&cersei_memory::SessionLeafTarget::Default)
         .expect("pending command reducer should run");
     assert!(pending.is_empty());
-    assert!(app.pending_follow_ups.is_empty());
+    assert_eq!(app.session.pending_follow_up_count(), 0);
 }
 
 #[tokio::test]
@@ -2489,11 +2488,8 @@ async fn cancelling_unpersisted_follow_up_cancels_after_late_persistence() {
     app.cancel_pending_follow_ups().await;
     assert!(app.state.transcript.optimistic_user_turns().is_empty());
 
-    assert!(
-        app.pending_follow_ups
-            .front()
-            .is_some_and(|follow_up| follow_up.cancel_requested)
-    );
+    assert_eq!(app.session.pending_follow_up_count(), 0);
+    assert_eq!(app.session.late_cancelled_follow_up_count(), 1);
 
     let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
         .await
@@ -2508,7 +2504,144 @@ async fn cancelling_unpersisted_follow_up_cancels_after_late_persistence() {
         .pending_prompt_commands(&cersei_memory::SessionLeafTarget::Default)
         .expect("pending command reducer should run");
     assert!(pending.is_empty());
-    assert!(app.pending_follow_ups.is_empty());
+    assert_eq!(app.session.pending_follow_up_count(), 0);
+    assert_eq!(app.session.late_cancelled_follow_up_count(), 0);
+}
+
+#[tokio::test]
+async fn late_follow_up_cancel_survives_pending_queue_restore() {
+    let memory = cersei_memory::InMemory::new();
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_noop_agent_with_memory(&mut app, memory.clone());
+    let session_id = app.session_config.id.clone();
+
+    app.enqueue_realtime_follow_up(prompt_submission("ignore this"));
+    app.cancel_pending_follow_ups().await;
+
+    assert_eq!(app.session.pending_follow_up_count(), 0);
+    assert_eq!(app.session.late_cancelled_follow_up_count(), 1);
+
+    let replacement_transcript = cersei_memory::Memory::load_transcript(&memory, "replacement")
+        .await
+        .expect("empty replacement transcript should load");
+    app.restore_pending_follow_ups(
+        &replacement_transcript,
+        &cersei_memory::SessionLeafTarget::Default,
+    )
+    .expect("queue restore should replace active pending follow-ups");
+
+    assert_eq!(app.session.pending_follow_up_count(), 0);
+    assert_eq!(app.session.late_cancelled_follow_up_count(), 1);
+
+    let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
+        .await
+        .expect("persistence event should arrive")
+        .expect("event channel should stay open");
+    app.handle_event(event).await.unwrap();
+
+    let transcript = cersei_memory::Memory::load_transcript(&memory, &session_id)
+        .await
+        .expect("transcript should load");
+    let pending = transcript
+        .pending_prompt_commands(&cersei_memory::SessionLeafTarget::Default)
+        .expect("pending command reducer should run");
+    assert!(pending.is_empty());
+    assert_eq!(app.session.pending_follow_up_count(), 0);
+    assert_eq!(app.session.late_cancelled_follow_up_count(), 0);
+}
+
+#[tokio::test]
+async fn resume_restores_active_history_and_pending_follow_up_after_cancel() {
+    let memory = cersei_memory::InMemory::new();
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_noop_agent_with_memory(&mut app, memory.clone());
+    let session_id = app.session_config.id.clone();
+
+    app.session
+        .append_message(Message::user("active root"))
+        .await
+        .expect("active user message should persist");
+    app.session
+        .append_message(Message::assistant("partial answer before cancel"))
+        .await
+        .expect("active assistant message should persist");
+    app.state.replace_history(&[
+        Message::user("active root"),
+        Message::assistant("partial answer before cancel"),
+    ]);
+    app.state.begin_stream();
+    app.handle_app_event(AppEvent::Cancel).await.unwrap();
+    app.handle_agent_event(Some(SessionEvent::Run(RunEvent::Complete(
+        cancelled_output(),
+    ))));
+    app.enqueue_realtime_follow_up(prompt_submission("resume follow-up"));
+
+    app.pending_session_resume = Some(PendingSessionResume {
+        request_id: 1,
+        target_session_id: "resumed-session".to_string(),
+    });
+
+    let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
+        .await
+        .expect("persistence event should arrive")
+        .expect("event channel should stay open");
+    app.handle_event(event).await.unwrap();
+    assert_eq!(app.session.pending_follow_up_count(), 1);
+
+    let transcript = cersei_memory::Memory::load_transcript(&memory, &session_id)
+        .await
+        .expect("transcript should load");
+    assert_eq!(
+        transcript
+            .pending_prompt_commands(&cersei_memory::SessionLeafTarget::Default)
+            .expect("pending command reducer should run")
+            .len(),
+        1
+    );
+
+    let mut resumed = App::new_with_events(EventHandler::new_for_test());
+    resumed.session_config.id.clone_from(&session_id);
+    resumed.state.plan.start_session(&session_id);
+    resumed
+        .state
+        .replace_history_transcript(&transcript)
+        .expect("transcript should project");
+    resumed
+        .restore_pending_follow_ups(&transcript, &cersei_memory::SessionLeafTarget::Default)
+        .expect("queued follow-up should restore");
+    attach_noop_agent_with_memory(&mut resumed, memory);
+
+    assert_eq!(resumed.session.pending_follow_up_count(), 1);
+    assert_eq!(
+        resumed
+            .state
+            .transcript
+            .turns
+            .first()
+            .map(crate::state::Turn::text_content),
+        Some("active root".to_string())
+    );
+    assert_eq!(
+        resumed
+            .session
+            .pending_follow_up()
+            .map(|follow_up| follow_up.input().visible_text()),
+        Some("resume follow-up")
+    );
+
+    resumed.start_next_follow_up_if_idle();
+
+    assert_eq!(resumed.session.pending_follow_up_count(), 0);
+    assert!(resumed.session.is_streaming());
+    assert_eq!(
+        resumed
+            .state
+            .transcript
+            .turns
+            .last()
+            .map(crate::state::Turn::text_content),
+        Some("resume follow-up".to_string())
+    );
 }
 
 #[tokio::test]

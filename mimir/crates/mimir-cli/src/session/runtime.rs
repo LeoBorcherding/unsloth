@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::fmt;
 use std::sync::Arc;
 
@@ -16,12 +17,75 @@ pub(crate) enum ActiveStreamKind {
     TreeNavigation,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct QueuedFollowUp {
+    session_id: String,
+    input: RunInput,
+    persisted: bool,
+    displayed: bool,
+    cancel_requested: bool,
+}
+
+impl QueuedFollowUp {
+    pub(crate) fn new(session_id: String, input: RunInput) -> Self {
+        Self {
+            session_id,
+            input,
+            persisted: false,
+            displayed: true,
+            cancel_requested: false,
+        }
+    }
+
+    pub(crate) fn restored(session_id: String, input: RunInput) -> Self {
+        Self {
+            session_id,
+            input,
+            persisted: true,
+            displayed: false,
+            cancel_requested: false,
+        }
+    }
+
+    pub(crate) fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
+    pub(crate) fn input(&self) -> &RunInput {
+        &self.input
+    }
+
+    pub(crate) fn into_input(self) -> RunInput {
+        self.input
+    }
+
+    pub(crate) const fn persisted(&self) -> bool {
+        self.persisted
+    }
+
+    pub(crate) const fn displayed(&self) -> bool {
+        self.displayed
+    }
+
+    pub(crate) fn mark_not_displayed(&mut self) {
+        self.displayed = false;
+    }
+}
+#[derive(Debug, Clone)]
+pub(crate) enum QueuedFollowUpPersistence {
+    Queued,
+    CancelAfterPersist(Box<QueuedFollowUp>),
+}
+
 #[derive(Default)]
 pub struct MimirSession {
     agent: Option<Arc<Agent>>,
     stream: Option<AgentStream>,
     stream_kind: Option<ActiveStreamKind>,
     last_prompt: Option<String>,
+    cancelling_stream: bool,
+    pending_follow_ups: VecDeque<QueuedFollowUp>,
+    late_cancelled_follow_ups: VecDeque<QueuedFollowUp>,
 }
 
 impl MimirSession {
@@ -38,10 +102,9 @@ impl MimirSession {
     pub fn detach_agent(&mut self) {
         self.hard_cancel();
         self.clear_plan_artifact();
-        self.stream = None;
-        self.stream_kind = None;
         self.agent = None;
         self.last_prompt = None;
+        self.pending_follow_ups.clear();
     }
 
     pub const fn has_agent(&self) -> bool {
@@ -106,6 +169,89 @@ impl MimirSession {
         self.stream.is_some()
     }
 
+    pub(crate) const fn is_cancelling_stream(&self) -> bool {
+        self.stream.is_some() && self.cancelling_stream
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pending_follow_up_count(&self) -> usize {
+        self.pending_follow_ups.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pending_follow_up(&self) -> Option<&QueuedFollowUp> {
+        self.pending_follow_ups.front()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn late_cancelled_follow_up_count(&self) -> usize {
+        self.late_cancelled_follow_ups.len()
+    }
+
+    pub(crate) fn push_follow_up(&mut self, follow_up: QueuedFollowUp) {
+        self.pending_follow_ups.push_back(follow_up);
+    }
+
+    pub(crate) fn set_pending_follow_ups(
+        &mut self,
+        follow_ups: impl IntoIterator<Item = QueuedFollowUp>,
+    ) {
+        self.pending_follow_ups = follow_ups.into_iter().collect();
+    }
+
+    pub(crate) fn mark_follow_up_persisted(
+        &mut self,
+        command_id: &str,
+    ) -> Option<QueuedFollowUpPersistence> {
+        if let Some(index) = follow_up_index(&self.pending_follow_ups, command_id) {
+            if self.pending_follow_ups[index].cancel_requested {
+                return self
+                    .pending_follow_ups
+                    .remove(index)
+                    .map(Box::new)
+                    .map(QueuedFollowUpPersistence::CancelAfterPersist);
+            }
+            self.pending_follow_ups[index].persisted = true;
+            return Some(QueuedFollowUpPersistence::Queued);
+        }
+
+        remove_follow_up(&mut self.late_cancelled_follow_ups, command_id)
+            .map(Box::new)
+            .map(QueuedFollowUpPersistence::CancelAfterPersist)
+    }
+
+    pub(crate) fn remove_follow_up(&mut self, command_id: &str) -> Option<QueuedFollowUp> {
+        remove_follow_up(&mut self.pending_follow_ups, command_id)
+            .or_else(|| remove_follow_up(&mut self.late_cancelled_follow_ups, command_id))
+    }
+
+    pub(crate) fn drain_follow_ups_for_cancel(&mut self) -> Vec<QueuedFollowUp> {
+        self.pending_follow_ups
+            .drain(..)
+            .map(|mut follow_up| {
+                if follow_up.persisted {
+                    follow_up
+                } else {
+                    follow_up.cancel_requested = true;
+                    follow_up
+                }
+            })
+            .collect()
+    }
+
+    pub(crate) fn retain_late_cancelled_follow_up(&mut self, follow_up: QueuedFollowUp) {
+        debug_assert!(follow_up.cancel_requested);
+        self.late_cancelled_follow_ups.push_back(follow_up);
+    }
+
+    pub(crate) fn pop_next_ready_follow_up(&mut self) -> Option<QueuedFollowUp> {
+        let follow_up = self.pending_follow_ups.front()?;
+        if !follow_up.persisted || follow_up.cancel_requested {
+            return None;
+        }
+        self.pending_follow_ups.pop_front()
+    }
+
     pub(crate) const fn active_stream_kind(&self) -> Option<ActiveStreamKind> {
         self.stream_kind
     }
@@ -127,6 +273,7 @@ impl MimirSession {
         self.last_prompt = Some(input.visible_text().to_string());
         self.stream = Some(agent.run_stream(input));
         self.stream_kind = Some(ActiveStreamKind::AgentTurn);
+        self.cancelling_stream = false;
         Ok(())
     }
 
@@ -149,6 +296,7 @@ impl MimirSession {
 
         self.stream = Some(agent.compact_stream_with_instructions(custom_instructions));
         self.stream_kind = Some(ActiveStreamKind::ContextCompaction);
+        self.cancelling_stream = false;
         Ok(())
     }
 
@@ -164,6 +312,7 @@ impl MimirSession {
 
         self.stream = Some(agent.navigate_tree_stream(request));
         self.stream_kind = Some(ActiveStreamKind::TreeNavigation);
+        self.cancelling_stream = false;
         Ok(())
     }
 
@@ -222,8 +371,7 @@ impl MimirSession {
                 RunEvent::Complete(_) | RunEvent::Error(_)
             ))
         ) {
-            self.stream = None;
-            self.stream_kind = None;
+            self.clear_active_stream();
         }
 
         event
@@ -232,16 +380,36 @@ impl MimirSession {
     pub fn cancel(&mut self) {
         if let Some(stream) = &self.stream {
             stream.cancel();
+            self.cancelling_stream = true;
         }
+    }
+
+    fn clear_active_stream(&mut self) {
+        self.stream = None;
+        self.stream_kind = None;
+        self.cancelling_stream = false;
     }
 
     pub(crate) fn hard_cancel(&mut self) {
         if let Some(agent) = &self.agent {
             agent.cancel();
         }
-        self.stream = None;
-        self.stream_kind = None;
+        self.clear_active_stream();
     }
+}
+
+fn remove_follow_up(
+    follow_ups: &mut VecDeque<QueuedFollowUp>,
+    command_id: &str,
+) -> Option<QueuedFollowUp> {
+    let index = follow_up_index(follow_ups, command_id)?;
+    follow_ups.remove(index)
+}
+
+fn follow_up_index(follow_ups: &VecDeque<QueuedFollowUp>, command_id: &str) -> Option<usize> {
+    follow_ups
+        .iter()
+        .position(|follow_up| follow_up.input.prompt_command_id() == Some(command_id))
 }
 
 #[expect(

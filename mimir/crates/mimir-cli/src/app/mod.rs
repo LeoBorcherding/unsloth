@@ -25,7 +25,7 @@ use crate::ui::terminal::TerminalHost;
 use cersei_agent::events::SessionEvent;
 use cersei_memory::SessionLeafTarget;
 use ratatui::termina::event::KeyEventKind;
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -57,7 +57,6 @@ pub struct App {
     trace_recorder: Option<AgentTraceRecorder>,
     session_active_leaf: SessionLeafTarget,
     pending_tree_restore_prompt: Option<String>,
-    pending_follow_ups: VecDeque<QueuedFollowUp>,
     pub events: EventHandler,
     cursor_blink_ticks: u8,
     streaming_status_ticks: u8,
@@ -73,15 +72,6 @@ enum AgentRebuildState {
     Scheduled(u64),
     Running(u64),
     Ready(Box<Result<RebuiltAgent, String>>),
-}
-
-#[derive(Debug)]
-struct QueuedFollowUp {
-    session_id: String,
-    input: cersei_agent::RunInput,
-    persisted: bool,
-    displayed: bool,
-    cancel_requested: bool,
 }
 
 #[derive(Debug)]
@@ -147,7 +137,6 @@ impl App {
             trace_recorder: None,
             session_active_leaf: SessionLeafTarget::Default,
             pending_tree_restore_prompt: None,
-            pending_follow_ups: VecDeque::new(),
             events,
             cursor_blink_ticks: 0,
             streaming_status_ticks: 0,
@@ -441,7 +430,7 @@ impl App {
             }
             AppEvent::Cancel => {
                 self.disarm_quit();
-                if self.session.is_streaming() && self.state.view.is_cancelling_stream() {
+                if self.session.is_cancelling_stream() {
                     self.cancel_pending_follow_ups().await;
                     self.session.hard_cancel();
                     self.state.abort_stream();
