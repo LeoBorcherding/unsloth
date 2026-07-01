@@ -203,9 +203,6 @@ fn build_body(request: &CompletionRequest, model: &str) -> serde_json::Value {
         "tool_choice": "auto",
         "parallel_tool_calls": true,
     });
-    if let Some(temp) = request.temperature {
-        body["temperature"] = serde_json::json!(temp);
-    }
     if let Some(cache_family) = request
         .options
         .cache_hints
@@ -809,6 +806,8 @@ mod tests {
         request.options.thinking_budget = Some(2_000);
         request.options.cache_hints.cache_family = Some("cache-key".to_string());
 
+        request.temperature = Some(0.0);
+
         let body = build_body(&request, "gpt-5.5");
 
         assert_eq!(body["model"], "gpt-5.5");
@@ -824,6 +823,8 @@ mod tests {
         assert_eq!(body["input"][0]["role"], "user");
 
         assert!(body.get("max_output_tokens").is_none());
+
+        assert!(body.get("temperature").is_none());
     }
 
     #[test]

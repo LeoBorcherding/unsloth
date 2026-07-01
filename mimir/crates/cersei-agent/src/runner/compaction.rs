@@ -175,6 +175,12 @@ async fn compact_for_pressure(
         let reason = applied
             .reason
             .unwrap_or(ContextCompactionReason::NoSafeCompletedHistory);
+        let summary = if applied.summary.is_empty() {
+            compaction_failure_summary(reason)
+        } else {
+            applied.summary.as_str()
+        };
+
         emit_completed_without_mutation(
             agent,
             event_tx,
@@ -182,7 +188,7 @@ async fn compact_for_pressure(
             &pressure,
             ContextCompactionStatus::Failed,
             Some(reason),
-            compaction_failure_summary(reason),
+            summary,
         )
         .await;
         return Ok(None);
@@ -535,7 +541,7 @@ async fn compact_conversation_for_pressure(
                 applied: false,
                 messages_after: pressure.messages_before,
                 strategy: None,
-                summary: String::new(),
+                summary: format!("summary model failed: {error}"),
                 kept_start: None,
                 kept_message_count: 0,
                 kept_token_estimate: 0,

@@ -1382,6 +1382,8 @@ async fn preflight_compaction_reports_summary_failure_without_mutation() {
     assert_eq!(completed.strategy, None);
     assert_eq!(completed.messages_after, 20);
     assert!(completed.summary.contains("summary model failed"));
+
+    assert!(completed.summary.contains("summary unavailable"));
     assert_eq!(agent.conversation.messages.lock().len(), 20);
 }
 

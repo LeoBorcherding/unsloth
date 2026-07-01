@@ -808,13 +808,7 @@ pub(crate) async fn complete_summary(input: SummaryCompletion<'_>) -> Result<Str
         options: cersei_provider::ProviderOptions::default(),
     };
 
-    let stream = input.provider.complete(request).await?;
-    let mut rx = stream.into_receiver();
-    let mut accumulator = cersei_provider::StreamAccumulator::new();
-    while let Some(event) = rx.recv().await {
-        accumulator.process_event(event);
-    }
-    let response = accumulator.into_response()?;
+    let response = input.provider.complete(request).await?.collect().await?;
     Ok(response.message.display_text())
 }
 
@@ -923,6 +917,59 @@ mod tests {
             let _ = tx.send(StreamEvent::MessageStop).await;
         });
         CompletionStream::new(rx)
+    }
+
+    fn error_stream(message: &'static str) -> CompletionStream {
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        tokio::spawn(async move {
+            let _ = tx
+                .send(StreamEvent::Error {
+                    message: message.to_string(),
+                    retryable: false,
+                    retry_after: None,
+                })
+                .await;
+        });
+        CompletionStream::new(rx)
+    }
+
+    #[derive(Clone)]
+    struct ErrorProvider;
+
+    #[async_trait]
+    impl Provider for ErrorProvider {
+        fn name(&self) -> &'static str {
+            "error"
+        }
+
+        fn context_window(&self, _: &str) -> u64 {
+            10_000
+        }
+
+        fn capabilities(&self, _: &str) -> ProviderCapabilities {
+            ProviderCapabilities::default()
+        }
+
+        async fn complete(&self, _request: CompletionRequest) -> Result<CompletionStream> {
+            Ok(error_stream("ChatGPT error: rejected summary request"))
+        }
+    }
+
+    #[tokio::test]
+    async fn complete_summary_propagates_provider_stream_errors() {
+        let result = complete_summary(SummaryCompletion {
+            provider: &ErrorProvider,
+            model: "model",
+            history_label: "conversation history",
+            old_text: "old transcript",
+            previous_summary: None,
+            compact_prompt: "summarize",
+            max_tokens: 512,
+        })
+        .await;
+
+        let error = result.expect_err("provider stream error should propagate");
+        assert!(error.to_string().contains("rejected summary request"));
     }
 
     fn text_between<'a>(text: &'a str, start: &str, end: &str) -> &'a str {
