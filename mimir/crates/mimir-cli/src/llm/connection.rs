@@ -3,8 +3,8 @@ use std::{collections::HashMap, hash::BuildHasher};
 use cersei_provider::{
     Provider,
     registry::{
-        ApiFormat, AuthRequirement, AuthStore, ModelRow, ProviderRegistry, ProviderSpec,
-        ResolvedModel,
+        ApiFormat, AuthRequirement, AuthStore, ModelRow, ProviderCredential, ProviderRegistry,
+        ProviderSpec, ResolvedModel,
     },
 };
 use cersei_types::CerseiError;
@@ -109,7 +109,7 @@ pub fn environment_default_connection() -> Result<Connection, String> {
 
 pub fn saved_default_connection<S: BuildHasher>(
     session_config: &crate::session::SessionConfig,
-    auth_keys: &HashMap<String, String, S>,
+    credentials: &HashMap<String, ProviderCredential, S>,
 ) -> Result<Option<Connection>, String> {
     let Some(provider_id) = session_config.default_provider.as_deref() else {
         return Ok(None);
@@ -122,7 +122,7 @@ pub fn saved_default_connection<S: BuildHasher>(
         provider_id,
         model,
         &session_config.custom_providers,
-        auth_keys,
+        credentials,
     )
     .map(Some)
 }
@@ -130,7 +130,7 @@ pub fn saved_default_connection<S: BuildHasher>(
 pub fn classifier_connection<S: BuildHasher>(
     main: &Connection,
     session_config: &crate::session::SessionConfig,
-    auth_keys: &HashMap<String, String, S>,
+    credentials: &HashMap<String, ProviderCredential, S>,
 ) -> Result<Option<Connection>, String> {
     let Some(classifier) = &session_config.classifier else {
         return Ok(Some(main.clone()));
@@ -140,14 +140,14 @@ pub fn classifier_connection<S: BuildHasher>(
         provider_id,
         &classifier.model,
         &session_config.custom_providers,
-        auth_keys,
+        credentials,
     )
     .map(Some)
 }
 
 pub fn first_configured_connection<S: BuildHasher>(
     session_config: &crate::session::SessionConfig,
-    auth_keys: &HashMap<String, String, S>,
+    credentials: &HashMap<String, ProviderCredential, S>,
 ) -> Option<Connection> {
     let registry =
         ProviderRegistry::with_configured(session_config.custom_providers.values().cloned());
@@ -168,7 +168,7 @@ pub fn first_configured_connection<S: BuildHasher>(
                 provider_id,
                 default_model,
                 &session_config.custom_providers,
-                auth_keys,
+                credentials,
             )
         {
             return Some(connection);
@@ -181,14 +181,14 @@ pub fn first_configured_connection<S: BuildHasher>(
                 provider_id,
                 &row.model_id,
                 &session_config.custom_providers,
-                auth_keys,
+                credentials,
             ) {
                 return Some(connection);
             }
         }
     }
 
-    let auth = AuthStore::with_provider_keys(auth_keys);
+    let auth = AuthStore::with_credentials(credentials);
     for row in registry.available_model_rows(&auth) {
         if session_config
             .custom_providers
@@ -200,7 +200,7 @@ pub fn first_configured_connection<S: BuildHasher>(
             &row.provider_id,
             &row.model_id,
             &session_config.custom_providers,
-            auth_keys,
+            credentials,
         ) {
             return Some(connection);
         }
@@ -212,10 +212,10 @@ pub fn connection_for_saved_model<SCustom: BuildHasher, SAuth: BuildHasher>(
     provider_id: &str,
     model: &str,
     custom_providers: &HashMap<String, ProviderSpec, SCustom>,
-    auth_keys: &HashMap<String, String, SAuth>,
+    credentials: &HashMap<String, ProviderCredential, SAuth>,
 ) -> Result<Connection, String> {
     let registry = ProviderRegistry::with_configured(custom_providers.values().cloned());
-    let auth = AuthStore::with_provider_keys(auth_keys);
+    let auth = AuthStore::with_credentials(credentials);
     let resolved = registry
         .resolve_model(provider_id, model, &auth)
         .map_err(|error| error.to_string())?;
@@ -224,7 +224,7 @@ pub fn connection_for_saved_model<SCustom: BuildHasher, SAuth: BuildHasher>(
 
 pub fn configured_provider_rows<SCustom: BuildHasher, SAuth: BuildHasher>(
     custom_providers: &HashMap<String, ProviderSpec, SCustom>,
-    auth_keys: &HashMap<String, String, SAuth>,
+    credentials: &HashMap<String, ProviderCredential, SAuth>,
 ) -> Vec<ModelRow> {
     let registry = ProviderRegistry::with_configured(custom_providers.values().cloned());
     let mut rows = registry
@@ -232,7 +232,7 @@ pub fn configured_provider_rows<SCustom: BuildHasher, SAuth: BuildHasher>(
         .into_iter()
         .filter(|row| custom_providers.contains_key(&row.provider_id))
         .collect::<Vec<_>>();
-    let auth = AuthStore::with_provider_keys(auth_keys);
+    let auth = AuthStore::with_credentials(credentials);
     rows.extend(
         registry
             .available_model_rows(&auth)
@@ -353,6 +353,8 @@ mod tests {
             name: "OpenAI Proxy".to_string(),
             base_url: "http://localhost:11434/v1".to_string(),
             api_format: ApiFormat::OpenAiChatCompletions,
+
+            credential_kind: cersei_provider::registry::CredentialKind::ApiKey,
             auth: AuthRequirement::None,
             env_keys: Vec::new(),
             headers: Vec::new(),
@@ -390,7 +392,8 @@ mod tests {
         let mut providers = HashMap::new();
         providers.insert("openai".to_string(), openai_proxy_provider());
 
-        let rows = configured_provider_rows(&providers, &HashMap::<String, String>::new());
+        let rows =
+            configured_provider_rows(&providers, &HashMap::<String, ProviderCredential>::new());
         let openai_models = rows
             .iter()
             .filter(|row| row.provider_id == "openai")
@@ -413,7 +416,8 @@ mod tests {
             .insert("openai".to_string(), openai_proxy_provider());
 
         let connection =
-            first_configured_connection(&config, &HashMap::<String, String>::new()).unwrap();
+            first_configured_connection(&config, &HashMap::<String, ProviderCredential>::new())
+                .unwrap();
 
         assert_eq!(connection.provider_id(), "openai");
         assert_eq!(connection.model(), "custom-default");
@@ -430,7 +434,7 @@ mod tests {
         config
             .custom_providers
             .insert("openai".to_string(), openai_proxy_provider());
-        let auth = HashMap::<String, String>::new();
+        let auth = HashMap::<String, ProviderCredential>::new();
         let main =
             connection_for_saved_model("openai", "custom-default", &config.custom_providers, &auth)
                 .expect("main connection should resolve");

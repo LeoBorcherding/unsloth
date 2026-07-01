@@ -1,7 +1,8 @@
 use crate::{ProviderCacheHintPolicy, ProviderCapabilities};
 
 use super::spec::{
-    ApiFormat, AuthRequirement, ModelSpec, ProviderSpec, ThinkingLevelMap, TokenPricing,
+    ApiFormat, AuthRequirement, CredentialKind, ModelSpec, ProviderSpec, ThinkingLevelMap,
+    TokenPricing,
 };
 
 const BASIC: ProviderCapabilities = ProviderCapabilities {
@@ -56,6 +57,8 @@ fn default_capabilities(api_format: ApiFormat) -> ProviderCapabilities {
     match api_format {
         ApiFormat::AnthropicMessages => FULL_THINKING,
         ApiFormat::OpenAiResponses => FULL_THINKING,
+
+        ApiFormat::ChatGptResponses => FULL_THINKING,
         ApiFormat::GoogleGenerativeAi => FULL_CACHING,
         ApiFormat::OpenAiChatCompletions => FULL,
     }
@@ -132,6 +135,8 @@ fn provider(
         name: name.to_string(),
         base_url: base_url.to_string(),
         api_format,
+
+        credential_kind: CredentialKind::ApiKey,
         auth: if env_keys.is_empty() {
             AuthRequirement::None
         } else {
@@ -143,6 +148,55 @@ fn provider(
         default_model: default_model.to_string(),
         models,
     }
+}
+
+fn oauth_provider(
+    id: &str,
+    name: &str,
+    base_url: &str,
+    api_format: ApiFormat,
+    default_model: &str,
+    models: Vec<ModelSpec>,
+) -> ProviderSpec {
+    ProviderSpec {
+        id: id.to_string(),
+        name: name.to_string(),
+        base_url: base_url.to_string(),
+        api_format,
+
+        credential_kind: CredentialKind::OAuth,
+        auth: AuthRequirement::Required,
+        env_keys: Vec::new(),
+        headers: Vec::new(),
+        cache_hints: ProviderCacheHintPolicy::disabled(),
+        default_model: default_model.to_string(),
+        models,
+    }
+}
+
+fn chatgpt_model(
+    id: &str,
+    name: &str,
+    context_window: u64,
+    input_per_million: f64,
+    output_per_million: f64,
+) -> ModelSpec {
+    let mut model = priced_model(
+        id,
+        context_window,
+        FULL_THINKING,
+        input_per_million,
+        output_per_million,
+    );
+    model.name = Some(name.to_string());
+    model.max_output_tokens = Some(128_000);
+    model.thinking_level_map = Some(ThinkingLevelMap {
+        low: "low".to_string(),
+        medium: "medium".to_string(),
+        high: "high".to_string(),
+        xhigh: "xhigh".to_string(),
+    });
+    model
 }
 
 fn with_cache_hints(
@@ -199,6 +253,28 @@ pub(super) fn builtin_provider_specs() -> Vec<ProviderSpec> {
                 ],
             ),
             ProviderCacheHintPolicy::openai_responses(),
+        ),
+        with_cache_hints(
+            oauth_provider(
+                "chatgpt",
+                "ChatGPT",
+                "https://chatgpt.com/backend-api",
+                ApiFormat::ChatGptResponses,
+                "gpt-5.5",
+                vec![
+                    chatgpt_model("gpt-5.5", "GPT-5.5", 272_000, 5.0, 30.0),
+                    chatgpt_model("gpt-5.4", "GPT-5.4", 272_000, 2.5, 15.0),
+                    chatgpt_model("gpt-5.4-mini", "GPT-5.4 mini", 272_000, 0.75, 4.5),
+                    chatgpt_model(
+                        "gpt-5.3-chatgpt-spark",
+                        "GPT-5.3 ChatGPT Spark",
+                        128_000,
+                        1.75,
+                        14.0,
+                    ),
+                ],
+            ),
+            ProviderCacheHintPolicy::chatgpt_responses(),
         ),
         provider(
             "google",

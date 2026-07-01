@@ -2,7 +2,8 @@ use crate::{
     Provider,
     adapters::{
         anthropic::AnthropicMessages, google::GoogleGenerativeAi,
-        openai_chat::OpenAiChatCompletions, openai_responses::OpenAiResponses,
+        openai_chat::OpenAiChatCompletions, chatgpt_responses::ChatGptResponses,
+        openai_responses::OpenAiResponses,
     },
 };
 use cersei_types::Result;
@@ -40,6 +41,17 @@ pub(super) fn build_provider(resolved: &ResolvedModel) -> Result<Box<dyn Provide
                 .cache_hint_policy(resolved.provider.cache_hints)
                 .model(resolved.model_id())
                 .thinking_level_map(resolved.model.thinking_level_map.clone())
+                .build()?,
+        ),
+
+        ApiFormat::ChatGptResponses => Box::new(
+            ChatGptResponses::builder()
+                .base_url(&resolved.base_url)
+                .auth(auth)
+                .account_id(resolved.auth.account_id().map(str::to_string))
+                .headers(headers)
+                .cache_hint_policy(resolved.provider.cache_hints)
+                .model(resolved.model_id())
                 .build()?,
         ),
         ApiFormat::GoogleGenerativeAi => Box::new(

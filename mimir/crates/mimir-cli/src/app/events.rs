@@ -4,8 +4,10 @@ use std::{fmt, io, path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::mpsc;
 
 use crate::llm::connection::Connection;
+use crate::oauth::chatgpt::DeviceCodeInfo;
 use crate::session::SessionListItem;
 use crate::state::SubmittedPrompt;
+use cersei_provider::registry::ProviderCredential;
 
 const TICK_FPS: f64 = 30.0;
 const TERMINAL_EVENT_POLL_TIMEOUT: Duration = Duration::from_millis(100);
@@ -48,6 +50,15 @@ pub enum AppEvent {
     LoginModelsFetched {
         request_id: u64,
         result: Result<Vec<String>, String>,
+    },
+
+    ChatGptOAuthDeviceCodeStarted {
+        request_id: u64,
+        info: DeviceCodeInfo,
+    },
+    ChatGptOAuthFinished {
+        request_id: u64,
+        result: Result<ProviderCredential, String>,
     },
     ProviderReachabilityResolved {
         provider_id: String,

@@ -8,7 +8,7 @@ use ratatui::{
 
 use crate::{
     llm::connection::ConnectionDraft,
-    state::{LoginField, LoginOverlay, LoginStage},
+    state::{LoginField, LoginOverlay, LoginStage, OAuthLoginMethod},
 };
 
 use super::super::{
@@ -24,6 +24,8 @@ use super::shell::{
 const LOGIN_DIALOG_WIDTH: u16 = 64;
 const LOGIN_CREDENTIALS_HEIGHT: u16 = 15;
 const LOGIN_VALIDATING_HEIGHT: u16 = 9;
+
+const LOGIN_OAUTH_HEIGHT: u16 = 12;
 const PROVIDER_PICKER_HEIGHT: u16 = 18;
 const MODEL_PICKER_HEIGHT: u16 = 15;
 const LOGIN_HEADER_LABEL: &str = "Connect provider";
@@ -58,6 +60,11 @@ pub(super) fn render_login_overlay(
             render_custom_credentials(login, area, cursor_visible, buf);
         }
         LoginStage::Validating => render_login_validating(login, area, buf),
+
+        LoginStage::OAuthMethod => render_oauth_method_picker(login, area, buf),
+        LoginStage::OAuthBrowserCode => render_oauth_browser_code(login, area, cursor_visible, buf),
+
+        LoginStage::OAuthDeviceCode => render_oauth_device_code(login, area, buf),
         LoginStage::ModelPicker => render_model_picker(login, area, cursor_visible, buf),
     }
 }
@@ -209,6 +216,128 @@ fn render_login_validating(login: &LoginOverlay, area: Rect, buf: &mut Buffer) {
     ))
     .alignment(Alignment::Center)
     .render(content_row(inner, VALIDATING_ROW), buf);
+}
+
+fn render_oauth_method_picker(login: &LoginOverlay, area: Rect, buf: &mut Buffer) {
+    let inner = render_modal_shell(
+        area,
+        LOGIN_DIALOG_WIDTH,
+        LOGIN_VALIDATING_HEIGHT,
+        LOGIN_HEADER_LABEL,
+        LOGIN_HEADER_RUNES,
+        buf,
+    );
+    Paragraph::new(Span::styled(
+        "Choose ChatGPT login method",
+        Style::default().fg(SUBTLE_TEXT).bg(MODAL_BG),
+    ))
+    .render(content_row(inner, 2), buf);
+    let lines = [OAuthLoginMethod::DeviceCode, OAuthLoginMethod::BrowserCode]
+        .into_iter()
+        .map(|method| {
+            let marker = if method == login.oauth_method {
+                ">"
+            } else {
+                " "
+            };
+            Line::from(Span::styled(
+                format!("{marker} {}", method.label()),
+                Style::default().fg(TEXT).bg(MODAL_BG),
+            ))
+        })
+        .collect::<Vec<_>>();
+    Paragraph::new(lines).render(
+        Rect::new(
+            inner.x + CONTENT_INSET_X,
+            inner.y + 4,
+            inner.width.saturating_sub(CONTENT_INSET_X * 2),
+            2,
+        ),
+        buf,
+    );
+    render_error(login, inner, 7, buf);
+    render_footer("↑/↓ choose · enter start · esc providers", inner, buf);
+}
+
+fn render_oauth_browser_code(
+    login: &LoginOverlay,
+    area: Rect,
+    cursor_visible: bool,
+    buf: &mut Buffer,
+) {
+    let inner = render_modal_shell(
+        area,
+        LOGIN_DIALOG_WIDTH,
+        LOGIN_CREDENTIALS_HEIGHT,
+        LOGIN_HEADER_LABEL,
+        LOGIN_HEADER_RUNES,
+        buf,
+    );
+    Paragraph::new(Span::styled(
+        "Open this URL in your browser:",
+        Style::default().fg(SUBTLE_TEXT).bg(MODAL_BG),
+    ))
+    .render(content_row(inner, 2), buf);
+    let url = login
+        .oauth_authorization_url
+        .as_deref()
+        .unwrap_or("Starting browser login...");
+    Paragraph::new(Span::styled(url, Style::default().fg(TEXT).bg(MODAL_BG)))
+        .render(content_row(inner, 3), buf);
+    Paragraph::new(Span::styled(
+        "Paste callback URL or code:",
+        Style::default().fg(SUBTLE_TEXT).bg(MODAL_BG),
+    ))
+    .render(content_row(inner, 6), buf);
+    render_editor(
+        &login.api_key,
+        content_row(inner, 7),
+        true,
+        cursor_visible,
+        Some("callback URL or code"),
+        buf,
+    );
+    render_error(login, inner, 10, buf);
+    render_footer("enter exchange · esc methods", inner, buf);
+}
+
+fn render_oauth_device_code(login: &LoginOverlay, area: Rect, buf: &mut Buffer) {
+    let inner = render_modal_shell(
+        area,
+        LOGIN_DIALOG_WIDTH,
+        LOGIN_OAUTH_HEIGHT,
+        LOGIN_HEADER_LABEL,
+        LOGIN_HEADER_RUNES,
+        buf,
+    );
+    let (url, code) = login
+        .oauth_device_code
+        .as_ref()
+        .map_or(("Requesting login code...", ""), |info| {
+            (info.verification_uri.as_str(), info.user_code.as_str())
+        });
+    Paragraph::new(Span::styled(
+        "Open this URL in your browser:",
+        Style::default().fg(SUBTLE_TEXT).bg(MODAL_BG),
+    ))
+    .render(content_row(inner, 2), buf);
+    Paragraph::new(Span::styled(url, Style::default().fg(TEXT).bg(MODAL_BG)))
+        .render(content_row(inner, 3), buf);
+    Paragraph::new(Span::styled(
+        "Enter this code:",
+        Style::default().fg(SUBTLE_TEXT).bg(MODAL_BG),
+    ))
+    .render(content_row(inner, 5), buf);
+    Paragraph::new(Span::styled(code, Style::default().fg(TEXT).bg(MODAL_BG)))
+        .alignment(Alignment::Center)
+        .render(content_row(inner, 6), buf);
+    Paragraph::new(Span::styled(
+        "Waiting for ChatGPT approval...",
+        Style::default().fg(SUBTLE_TEXT).bg(MODAL_BG),
+    ))
+    .alignment(Alignment::Center)
+    .render(content_row(inner, 8), buf);
+    render_footer("esc providers", inner, buf);
 }
 
 fn render_model_picker(login: &LoginOverlay, area: Rect, cursor_visible: bool, buf: &mut Buffer) {

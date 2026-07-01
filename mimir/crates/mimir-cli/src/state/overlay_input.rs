@@ -2,8 +2,8 @@ use crate::commands::{CommandId, CommandPalette, slash_command_tail};
 use crate::session::{ModelSettings, SessionListItem};
 use crate::state::{
     LoginOverlay, LoginStage, ModelChoice, ModelOverlay, ModelOverlayAction, ModelOverlayMode,
-    Overlay, SessionsOverlay, SettingsChange, SettingsOverlay, TextEdit, TreeActionTarget,
-    TreeOverlay,
+    OAuthLoginMethod, Overlay, SessionsOverlay, SettingsChange, SettingsOverlay, TextEdit,
+    TreeActionTarget, TreeOverlay,
 };
 use cersei_tools::web_search::WebSearchProvider;
 
@@ -40,8 +40,19 @@ pub(crate) enum OverlayEffect {
     NewSession,
     Quit,
     BeginTreeAction(TreeActionTarget),
+
+    StartChatGptBrowserOAuth,
+    SubmitChatGptBrowserOAuth {
+        input: String,
+        verifier: String,
+        expected_state: Option<String>,
+    },
     ShowHelp,
     SubmitLogin,
+
+    CancelChatGptOAuth,
+
+    BeginChatGptDeviceOAuth,
     ConnectModel(String),
     ResumeSession(SessionListItem),
 }
@@ -262,9 +273,14 @@ fn handle_sessions_key(
 fn handle_login_key(login: &mut LoginOverlay, action: OverlayInputAction) -> OverlayEffect {
     match login.stage {
         LoginStage::ProviderList => handle_login_provider_list(login, action),
+
+        LoginStage::OAuthMethod => handle_login_oauth_method(login, action),
+        LoginStage::OAuthBrowserCode => handle_login_oauth_browser_code(login, action),
         LoginStage::ProviderApiKey => handle_login_api_key(login, action),
         LoginStage::CustomCredentials => handle_login_custom_credentials(login, action),
         LoginStage::Validating => handle_login_validating(action),
+
+        LoginStage::OAuthDeviceCode => handle_login_validating(action),
         LoginStage::ModelPicker => handle_login_model_picker(login, action),
     }
 }
@@ -289,14 +305,80 @@ fn handle_login_provider_list(
                 OverlayEffect::None
             } else if let Some(entry) = login.selected_provider_entry() {
                 if entry.requires_key() && !login.provider_configured(entry) {
-                    login.open_provider_api_key();
-                    OverlayEffect::None
+                    if login.provider_uses_chatgpt_oauth(entry) {
+                        login.open_oauth_method_picker();
+                        OverlayEffect::None
+                    } else {
+                        login.open_provider_api_key();
+                        OverlayEffect::None
+                    }
                 } else {
                     OverlayEffect::SubmitLogin
                 }
             } else {
                 OverlayEffect::None
             }
+        }
+        _ => OverlayEffect::None,
+    }
+}
+fn handle_login_oauth_method(
+    login: &mut LoginOverlay,
+    action: OverlayInputAction,
+) -> OverlayEffect {
+    match action {
+        OverlayInputAction::Back => {
+            login.open_provider_list();
+            OverlayEffect::None
+        }
+        OverlayInputAction::Previous | OverlayInputAction::BackTab => {
+            login.select_previous_oauth_method();
+            OverlayEffect::None
+        }
+        OverlayInputAction::Next => {
+            login.select_next_oauth_method();
+            OverlayEffect::None
+        }
+        OverlayInputAction::Activate => match login.oauth_method {
+            OAuthLoginMethod::DeviceCode => OverlayEffect::BeginChatGptDeviceOAuth,
+            OAuthLoginMethod::BrowserCode => OverlayEffect::StartChatGptBrowserOAuth,
+        },
+        _ => OverlayEffect::None,
+    }
+}
+
+fn handle_login_oauth_browser_code(
+    login: &mut LoginOverlay,
+    action: OverlayInputAction,
+) -> OverlayEffect {
+    match action {
+        OverlayInputAction::Back => {
+            login.open_oauth_method_picker();
+            OverlayEffect::CancelChatGptOAuth
+        }
+        OverlayInputAction::Activate => match login.entered_oauth_authorization_input() {
+            Ok(input) => match (
+                login.oauth_authorization_verifier.clone(),
+                login.oauth_authorization_state.clone(),
+            ) {
+                (Some(verifier), expected_state) => OverlayEffect::SubmitChatGptBrowserOAuth {
+                    input,
+                    verifier,
+                    expected_state,
+                },
+                (None, _) => {
+                    login.error = Some("Start browser login before pasting a code".to_string());
+                    OverlayEffect::None
+                }
+            },
+            Err(error) => {
+                login.error = Some(error);
+                OverlayEffect::None
+            }
+        },
+        OverlayInputAction::EditText(edit) => {
+            login.api_key.apply_edit(edit);
+            OverlayEffect::None
         }
         _ => OverlayEffect::None,
     }

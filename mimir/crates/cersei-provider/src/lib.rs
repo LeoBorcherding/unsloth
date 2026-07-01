@@ -22,6 +22,8 @@
 mod anthropic;
 mod gemini;
 mod openai;
+
+mod chatgpt_responses;
 mod openai_responses;
 pub mod registry;
 mod sse;
@@ -58,6 +60,14 @@ pub mod adapters {
         #[doc(inline)]
         pub use crate::openai_responses::{OpenAiResponses, OpenAiResponsesBuilder};
     }
+
+    /// ChatGPT Responses adapter.
+    pub mod chatgpt_responses {
+        #[doc(inline)]
+        pub use crate::chatgpt_responses::{
+            ChatGptResponses, ChatGptResponsesBuilder,
+        };
+    }
 }
 
 // Re-exports
@@ -65,6 +75,8 @@ pub use adapters::anthropic::AnthropicMessages;
 pub use adapters::google::GoogleGenerativeAi;
 pub use adapters::openai_chat::OpenAiChatCompletions;
 pub use adapters::openai_responses::OpenAiResponses;
+
+pub use adapters::chatgpt_responses::ChatGptResponses;
 pub use stream::StreamAccumulator;
 
 // ─── Provider trait ──────────────────────────────────────────────────────────
@@ -266,6 +278,17 @@ impl ProviderCacheHintPolicy {
             prompt_cache_key: false,
             session_id: false,
             system_cache_control: true,
+            local_cache_prompt: false,
+        }
+    }
+    /// Enables ChatGPT Responses prompt-cache and sticky session hints.
+    #[must_use]
+    pub const fn chatgpt_responses() -> Self {
+        Self {
+            enabled: true,
+            prompt_cache_key: true,
+            session_id: true,
+            system_cache_control: false,
             local_cache_prompt: false,
         }
     }

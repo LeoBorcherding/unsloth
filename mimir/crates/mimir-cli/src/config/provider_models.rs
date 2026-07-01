@@ -3,13 +3,17 @@ use std::path::Path;
 use cersei_provider::{
     ProviderCacheHintPolicy, ProviderCapabilities,
     registry::{
-        ApiFormat, AuthRequirement, HeaderSpec, ModelSpec, ProviderSpec, ThinkingLevelMap,
-        TokenPricing,
+        ApiFormat, AuthRequirement, CredentialKind, HeaderSpec, ModelSpec, ProviderSpec,
+        ThinkingLevelMap, TokenPricing,
     },
 };
 use serde_json::{Map, Value};
 
 use super::{MimirSettings, json_io::read_optional_json};
+
+const API_FORMATS: &str = "anthropic-messages, openai-chat-completions, openai-responses, chatgpt-responses, google-generative-ai";
+
+const CREDENTIAL_KINDS: &str = "api_key, oauth";
 
 pub(super) fn apply_models_file(
     path: &Path,
@@ -51,6 +55,7 @@ fn parse_provider_spec(provider_id: &str, value: &Value) -> Result<ProviderSpec,
             "baseUrl",
             "api",
             "auth",
+            "credential",
             "envKeys",
             "headers",
             "cacheHints",
@@ -65,14 +70,14 @@ fn parse_provider_spec(provider_id: &str, value: &Value) -> Result<ProviderSpec,
         .get("api")
         .and_then(Value::as_str)
         .and_then(ApiFormat::parse)
-        .ok_or_else(|| {
-            "api must be one of: anthropic-messages, openai-chat-completions, openai-responses, google-generative-ai".to_string()
-        })?;
+        .ok_or_else(|| format!("api must be one of: {API_FORMATS}"))?;
     let auth = provider
         .get("auth")
         .and_then(Value::as_str)
         .and_then(AuthRequirement::parse)
         .ok_or_else(|| "auth must be one of: required, optional, none".to_string())?;
+
+    let credential_kind = parse_credential_kind(provider.get("credential"), api_format)?;
     let models = provider
         .get("models")
         .and_then(Value::as_array)
@@ -103,6 +108,8 @@ fn parse_provider_spec(provider_id: &str, value: &Value) -> Result<ProviderSpec,
         name,
         base_url,
         api_format,
+
+        credential_kind,
         auth,
         env_keys: parse_string_array(provider.get("envKeys"))?,
         headers: parse_headers(provider.get("headers"))?,
@@ -146,7 +153,7 @@ fn parse_model_spec(value: &Value, provider_api: ApiFormat) -> Result<ModelSpec,
         .unwrap_or_else(|| {
             matches!(
                 api_format.unwrap_or(provider_api),
-                ApiFormat::OpenAiResponses
+                ApiFormat::OpenAiResponses | ApiFormat::ChatGptResponses
             )
         });
     let mut capabilities = ProviderCapabilities {
@@ -159,7 +166,9 @@ fn parse_model_spec(value: &Value, provider_api: ApiFormat) -> Result<ModelSpec,
     };
     if matches!(
         api_format.unwrap_or(provider_api),
-        ApiFormat::AnthropicMessages | ApiFormat::GoogleGenerativeAi
+        ApiFormat::AnthropicMessages
+            | ApiFormat::GoogleGenerativeAi
+            | ApiFormat::ChatGptResponses
     ) {
         capabilities.caching = true;
     }
@@ -261,6 +270,24 @@ fn parse_headers(value: Option<&Value>) -> Result<Vec<HeaderSpec>, String> {
             })
         })
         .collect()
+}
+fn parse_credential_kind(
+    value: Option<&Value>,
+    api_format: ApiFormat,
+) -> Result<CredentialKind, String> {
+    let Some(value) = value else {
+        return Ok(match api_format {
+            ApiFormat::ChatGptResponses => CredentialKind::OAuth,
+            ApiFormat::AnthropicMessages
+            | ApiFormat::OpenAiChatCompletions
+            | ApiFormat::OpenAiResponses
+            | ApiFormat::GoogleGenerativeAi => CredentialKind::ApiKey,
+        });
+    };
+    value
+        .as_str()
+        .and_then(CredentialKind::parse)
+        .ok_or_else(|| format!("credential must be one of: {CREDENTIAL_KINDS}"))
 }
 
 fn parse_cache_hints(value: Option<&Value>) -> Result<ProviderCacheHintPolicy, String> {

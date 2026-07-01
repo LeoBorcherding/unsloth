@@ -9,7 +9,7 @@ mod tests;
 
 use crate::commands::CommandPalette;
 
-pub use self::login::{LoginField, LoginOverlay, LoginStage};
+pub use self::login::{LoginField, LoginOverlay, LoginStage, OAuthLoginMethod};
 pub use self::model::{ModelChoice, ModelOverlay, ModelOverlayAction, ModelOverlayMode};
 pub use self::sessions::SessionsOverlay;
 pub use self::settings::{SettingsChange, SettingsOverlay};

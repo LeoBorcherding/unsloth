@@ -1,18 +1,39 @@
-use cersei_provider::registry::ProviderRegistry;
+use cersei_provider::registry::{OAuthCredential, ProviderCredential, ProviderRegistry};
 use color_eyre::eyre::{Result, eyre};
 
 use crate::llm::connection::{self, Connection};
 use crate::state::{LoginOverlay, ModelChoice, ModelOverlay, Overlay};
 
-use super::App;
+use crate::oauth::chatgpt::DeviceCodeInfo;
+
+use tokio_util::sync::CancellationToken;
+
+use super::{App, ChatGptOAuthRequest};
+
+const CHATGPT_PROVIDER_ID: &str = "chatgpt";
+// Refresh before expiry so a provider is not built with a token that expires mid-request.
+const OAUTH_REFRESH_SKEW_MILLIS: u64 = 5 * 60 * 1000;
+
+fn now_unix_millis() -> u64 {
+    let Ok(duration) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) else {
+        return 0;
+    };
+    duration
+        .as_secs()
+        .saturating_mul(1000)
+        .saturating_add(u64::from(duration.subsec_millis()))
+}
 
 impl App {
     pub(crate) async fn attach_saved_default_model(&mut self) {
         let saved =
-            connection::saved_default_connection(&self.session_config, &self.provider_api_keys);
+            connection::saved_default_connection(&self.session_config, &self.provider_credentials);
         let saved_error = saved.as_ref().err().map(ToString::to_string);
         let connection = saved.ok().flatten().or_else(|| {
-            connection::first_configured_connection(&self.session_config, &self.provider_api_keys)
+            connection::first_configured_connection(
+                &self.session_config,
+                &self.provider_credentials,
+            )
         });
 
         let Some(connection) = connection else {
@@ -21,6 +42,15 @@ impl App {
                     .set_status(format!("Saved model unavailable: {error}"));
             }
             return;
+        };
+
+        let connection = match self.refreshed_connection_for_attach(connection).await {
+            Ok(connection) => connection,
+            Err(error) => {
+                self.state
+                    .set_status(format!("Saved model unavailable: {error}"));
+                return;
+            }
         };
 
         match self.attach_connection(connection.clone()).await {
@@ -34,7 +64,6 @@ impl App {
                 .set_status(format!("Saved model unavailable: {error}")),
         }
     }
-
     pub(super) fn open_model_settings(&mut self) {
         let warnings = self.reload_model_config();
         let choices = self.configured_model_choices();
@@ -60,6 +89,7 @@ impl App {
         let connection = self
             .connection_for_choice(&choice)
             .map_err(|error| eyre!(error))?;
+        let connection = self.refreshed_connection_for_attach(connection).await?;
 
         self.attach_connection(connection.clone()).await?;
         self.state.view.overlay = Overlay::None;
@@ -67,7 +97,6 @@ impl App {
         self.start_next_follow_up_if_idle();
         Ok(())
     }
-
     fn reload_model_config(&mut self) -> Vec<String> {
         let (settings, mut warnings) = self.config_store.load_settings_with_project(
             &self.session_config.cwd,
@@ -75,7 +104,7 @@ impl App {
         );
         self.session_config.apply_settings(settings);
         let (auth, auth_warnings) = self.config_store.load_auth();
-        self.provider_api_keys = auth;
+        self.provider_credentials = auth;
         warnings.extend(auth_warnings);
         warnings
     }
@@ -85,7 +114,7 @@ impl App {
         choices.extend(
             connection::configured_provider_rows(
                 &self.session_config.custom_providers,
-                &self.provider_api_keys,
+                &self.provider_credentials,
             )
             .into_iter()
             .map(|row| {
@@ -108,7 +137,7 @@ impl App {
             &choice.provider_id,
             &choice.model,
             &self.session_config.custom_providers,
-            &self.provider_api_keys,
+            &self.provider_credentials,
         )
     }
 
@@ -131,7 +160,8 @@ impl App {
     }
 
     pub(super) fn open_provider_connector(&mut self) {
-        let mut login = LoginOverlay::with_provider_api_keys(0, self.provider_api_keys.clone());
+        let mut login =
+            LoginOverlay::with_provider_credentials(0, self.provider_credentials.clone());
         login.open_provider_list();
         self.state.view.overlay = Overlay::Login(Box::new(login));
         self.state.set_status("Connect provider");
@@ -302,6 +332,55 @@ impl App {
         }
     }
 
+    pub(super) async fn refreshed_connection_for_attach(
+        &mut self,
+        connection: Connection,
+    ) -> color_eyre::Result<Connection> {
+        self.refresh_oauth_for_provider_if_needed(connection.provider_id())
+            .await
+            .map_err(|error| eyre!(error))?;
+        connection::connection_for_saved_model(
+            connection.provider_id(),
+            connection.model(),
+            &self.session_config.custom_providers,
+            &self.provider_credentials,
+        )
+        .map_err(|error| eyre!(error))
+    }
+
+    async fn refresh_oauth_for_provider_if_needed(
+        &mut self,
+        provider_id: &str,
+    ) -> std::result::Result<(), String> {
+        match provider_id {
+            CHATGPT_PROVIDER_ID => self.refresh_chatgpt_oauth_if_needed().await,
+            _ => Ok(()),
+        }
+    }
+
+    async fn refresh_chatgpt_oauth_if_needed(&mut self) -> std::result::Result<(), String> {
+        let Some(oauth) = self.chatgpt_oauth_credential() else {
+            return Ok(());
+        };
+        if oauth.expires() > now_unix_millis().saturating_add(OAUTH_REFRESH_SKEW_MILLIS) {
+            return Ok(());
+        }
+        let client = reqwest::Client::new();
+        let refreshed = crate::oauth::chatgpt::refresh_token(&client, oauth.refresh()).await?;
+        self.config_store
+            .save_provider_credential(CHATGPT_PROVIDER_ID, &refreshed)
+            .map_err(|error| error.to_string())?;
+        self.provider_credentials
+            .insert(CHATGPT_PROVIDER_ID.to_string(), refreshed);
+        Ok(())
+    }
+    fn chatgpt_oauth_credential(&self) -> Option<OAuthCredential> {
+        match self.provider_credentials.get(CHATGPT_PROVIDER_ID)? {
+            ProviderCredential::OAuth(oauth) => Some(oauth.clone()),
+            ProviderCredential::ApiKey(_) => None,
+        }
+    }
+
     fn save_entered_provider_key(&mut self) -> std::result::Result<(), ()> {
         let (provider_id, api_key) = match &mut self.state.view.overlay {
             Overlay::Login(login) => match login.entered_provider_api_key() {
@@ -320,8 +399,10 @@ impl App {
             .save_provider_api_key(&provider_id, &api_key)
         {
             Ok(()) => {
-                self.provider_api_keys
-                    .insert(provider_id.clone(), api_key.clone());
+                self.provider_credentials.insert(
+                    provider_id.clone(),
+                    ProviderCredential::api_key(api_key.clone()),
+                );
                 if let Overlay::Login(login) = &mut self.state.view.overlay {
                     login.remember_provider_api_key(provider_id, api_key);
                 }
@@ -335,6 +416,211 @@ impl App {
                 Err(())
             }
         }
+    }
+    fn start_chatgpt_oauth_request(&mut self, request_id: u64) -> CancellationToken {
+        self.cancel_chatgpt_oauth_login();
+        let cancellation = CancellationToken::new();
+        self.pending_chatgpt_oauth = Some(ChatGptOAuthRequest {
+            request_id,
+            cancellation: cancellation.clone(),
+        });
+        cancellation
+    }
+
+    pub(super) fn cancel_chatgpt_oauth_login(&mut self) {
+        if let Some(request) = self.pending_chatgpt_oauth.take() {
+            request.cancellation.cancel();
+        }
+    }
+
+    fn clear_chatgpt_oauth_request(&mut self, request_id: u64) {
+        if self
+            .pending_chatgpt_oauth
+            .as_ref()
+            .is_some_and(|request| request.request_id == request_id)
+        {
+            self.pending_chatgpt_oauth = None;
+        }
+    }
+
+    pub(super) fn begin_chatgpt_device_oauth_login(&mut self) {
+        let request_id = self.next_background_request_id();
+        if let Overlay::Login(login) = &mut self.state.view.overlay {
+            login.begin_oauth_device_login(request_id);
+        } else {
+            return;
+        }
+        let cancellation = self.start_chatgpt_oauth_request(request_id);
+        self.state.set_status("ChatGPT login");
+        self.state.request_redraw();
+        let sender = self.events.sender();
+        tokio::spawn(async move {
+            let client = reqwest::Client::new();
+            let result = async {
+                let session = crate::oauth::chatgpt::start_device_code_session_with_cancellation(
+                    &client,
+                    &cancellation,
+                )
+                .await?;
+                let info = session.info.clone();
+                sender
+                    .send(crate::app::events::Event::App(
+                        crate::app::events::AppEvent::ChatGptOAuthDeviceCodeStarted {
+                            request_id,
+                            info,
+                        },
+                    ))
+                    .map_err(|error| error.to_string())?;
+                crate::oauth::chatgpt::poll_device_code_session_with_cancellation(
+                    &client,
+                    &session,
+                    |duration| Box::pin(tokio::time::sleep(duration)),
+                    &cancellation,
+                )
+                .await
+            }
+            .await;
+            let _ = sender.send(crate::app::events::Event::App(
+                crate::app::events::AppEvent::ChatGptOAuthFinished { request_id, result },
+            ));
+        });
+    }
+    pub(super) fn start_chatgpt_browser_oauth_login(&mut self) {
+        let request_id = self.next_background_request_id();
+        let flow = crate::oauth::chatgpt::create_authorization_flow();
+        let verifier = flow.verifier.clone();
+        let expected_state = Some(flow.state.clone());
+        if let Overlay::Login(login) = &mut self.state.view.overlay {
+            login.begin_oauth_browser_login(request_id, flow);
+        } else {
+            return;
+        }
+        let cancellation = self.start_chatgpt_oauth_request(request_id);
+        self.state.set_status("ChatGPT browser login");
+        self.state.request_redraw();
+        let sender = self.events.sender();
+        tokio::spawn(async move {
+            let client = reqwest::Client::new();
+            let result = async {
+                let input = crate::oauth::chatgpt::wait_for_browser_callback_with_cancellation(
+                    std::time::Duration::from_secs(15 * 60),
+                    &cancellation,
+                )
+                .await?;
+                crate::oauth::chatgpt::exchange_browser_authorization_callback_with_cancellation(
+                    &client,
+                    input,
+                    &verifier,
+                    expected_state.as_deref(),
+                    &cancellation,
+                )
+                .await
+            }
+            .await;
+            let _ = sender.send(crate::app::events::Event::App(
+                crate::app::events::AppEvent::ChatGptOAuthFinished { request_id, result },
+            ));
+        });
+    }
+    pub(super) fn submit_chatgpt_browser_oauth_login(
+        &mut self,
+        input: String,
+        verifier: String,
+        expected_state: Option<String>,
+    ) {
+        let request_id = match &self.state.view.overlay {
+            Overlay::Login(login) => login.request_id,
+            _ => return,
+        };
+        self.cancel_chatgpt_oauth_login();
+        let cancellation = self.start_chatgpt_oauth_request(request_id);
+        self.state.set_status("ChatGPT token exchange");
+        self.state.request_redraw();
+        let sender = self.events.sender();
+        tokio::spawn(async move {
+            let client = reqwest::Client::new();
+            let result =
+                crate::oauth::chatgpt::exchange_browser_authorization_input_with_cancellation(
+                    &client,
+                    &input,
+                    &verifier,
+                    expected_state.as_deref(),
+                    &cancellation,
+                )
+                .await;
+            let _ = sender.send(crate::app::events::Event::App(
+                crate::app::events::AppEvent::ChatGptOAuthFinished { request_id, result },
+            ));
+        });
+    }
+    pub(super) fn handle_chatgpt_oauth_device_code_started(
+        &mut self,
+        request_id: u64,
+        info: DeviceCodeInfo,
+    ) {
+        let Overlay::Login(login) = &mut self.state.view.overlay else {
+            return;
+        };
+        login.show_oauth_device_code(request_id, info);
+        self.state.set_status("ChatGPT login · waiting");
+        self.state.request_redraw();
+    }
+
+    pub(super) fn handle_chatgpt_oauth_finished(
+        &mut self,
+        request_id: u64,
+        result: std::result::Result<ProviderCredential, String>,
+    ) {
+        let should_handle = match &self.state.view.overlay {
+            Overlay::Login(login) => {
+                login.request_id == request_id
+                    && matches!(
+                        login.stage,
+                        crate::state::LoginStage::OAuthDeviceCode
+                            | crate::state::LoginStage::OAuthBrowserCode
+                    )
+            }
+            _ => false,
+        };
+        if !should_handle {
+            return;
+        }
+        self.clear_chatgpt_oauth_request(request_id);
+        match result {
+            Ok(credential) => self.complete_chatgpt_oauth_login(credential),
+            Err(error) => {
+                if let Overlay::Login(login) = &mut self.state.view.overlay {
+                    login.show_error(error);
+                }
+                self.state.set_status("ChatGPT login error");
+            }
+        }
+    }
+    fn complete_chatgpt_oauth_login(&mut self, credential: ProviderCredential) {
+        let Overlay::Login(login) = &mut self.state.view.overlay else {
+            return;
+        };
+        if let Err(error) = self
+            .config_store
+            .save_provider_credential("chatgpt", &credential)
+        {
+            login.show_error(error.to_string());
+            self.state.set_status("Provider save error");
+            return;
+        }
+        self.provider_credentials
+            .insert("chatgpt".to_string(), credential.clone());
+        login.remember_provider_credential("chatgpt".to_string(), credential);
+        login.open_provider_list();
+        if let Some(index) = login
+            .providers()
+            .iter()
+            .position(|entry| entry.id == "chatgpt")
+        {
+            login.selected_provider = index;
+        }
+        self.state.set_status("ChatGPT connected");
+        self.fetch_login_models();
     }
 
     pub(super) fn save_custom_provider_from_login(
@@ -372,7 +658,8 @@ impl App {
         self.config_store
             .save_custom_provider(&provider_id, &name, &base_url, auth, &models)?;
         if let Some(api_key) = saved_api_key {
-            self.provider_api_keys.insert(provider_id.clone(), api_key);
+            self.provider_credentials
+                .insert(provider_id.clone(), ProviderCredential::api_key(api_key));
         }
         self.reload_saved_connection_settings();
         Ok(Some(provider_id))

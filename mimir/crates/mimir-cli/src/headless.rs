@@ -99,15 +99,15 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
     session_config.trace.enabled = true;
     session_config.trace.dir.clone_from(&args.trace_dir);
 
-    let (auth_keys, _) = config_store.load_auth();
-    let connection = connection::saved_default_connection(&session_config, &auth_keys)
+    let (credentials, _) = config_store.load_auth();
+    let connection = connection::saved_default_connection(&session_config, &credentials)
         .ok()
         .flatten()
-        .or_else(|| connection::first_configured_connection(&session_config, &auth_keys))
+        .or_else(|| connection::first_configured_connection(&session_config, &credentials))
         .map_or_else(connection::environment_default_connection, Ok)
         .map_err(|error| eyre!(error))?;
     let classifier_connection =
-        match connection::classifier_connection(&connection, &session_config, &auth_keys) {
+        match connection::classifier_connection(&connection, &session_config, &credentials) {
             Ok(connection) => connection,
             Err(error) => {
                 eprintln!("Config warning: classifier disabled: {error}");

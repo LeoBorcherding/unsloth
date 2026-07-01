@@ -29,6 +29,8 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use tokio_util::sync::CancellationToken;
+
 // Mouse wheels tend to emit many events; six rows keeps scrolling responsive without jumping.
 const MOUSE_SCROLL_ROWS: u16 = 6;
 // The event loop ticks at 30 FPS, so 15 ticks gives a steady 500 ms cursor blink.
@@ -49,7 +51,7 @@ pub struct App {
     plan_watcher: PlanArtifactWatcher,
     connected_provider: Option<Connection>,
     connected_model_supports_thinking: bool,
-    provider_api_keys: HashMap<String, String>,
+    provider_credentials: HashMap<String, cersei_provider::registry::ProviderCredential>,
     git_branch: Option<String>,
     git_branch_refresh_in_flight: bool,
     last_git_branch_refresh: Option<Instant>,
@@ -65,6 +67,8 @@ pub struct App {
     pending_sessions_request: Option<u64>,
     pending_agent_rebuild: Option<AgentRebuildState>,
     pending_session_resume: Option<PendingSessionResume>,
+
+    pending_chatgpt_oauth: Option<ChatGptOAuthRequest>,
 }
 
 #[derive(Debug)]
@@ -80,6 +84,12 @@ struct PendingSessionResume {
     target_session_id: String,
 }
 
+#[derive(Debug)]
+struct ChatGptOAuthRequest {
+    request_id: u64,
+    cancellation: CancellationToken,
+}
+
 impl App {
     #[cfg(test)]
     pub fn new() -> Self {
@@ -92,10 +102,10 @@ impl App {
         config_store: ConfigStore,
         mut warnings: Vec<String>,
     ) -> Self {
-        let (provider_api_keys, auth_warnings) = config_store.load_auth();
+        let (provider_credentials, auth_warnings) = config_store.load_auth();
         warnings.extend(auth_warnings);
         let mut app = Self::from_session_config_with_store(events, session_config, config_store);
-        app.provider_api_keys = provider_api_keys;
+        app.provider_credentials = provider_credentials;
         #[cfg(not(test))]
         app.show_startup_warning(warnings);
         #[cfg(test)]
@@ -129,7 +139,7 @@ impl App {
             config_store,
             connected_provider: None,
             connected_model_supports_thinking: false,
-            provider_api_keys: HashMap::new(),
+            provider_credentials: HashMap::new(),
             git_branch: None,
             git_branch_refresh_in_flight: false,
             last_git_branch_refresh: None,
@@ -145,6 +155,8 @@ impl App {
             pending_sessions_request: None,
             pending_agent_rebuild: None,
             pending_session_resume: None,
+
+            pending_chatgpt_oauth: None,
         }
     }
 
@@ -217,7 +229,7 @@ impl App {
         let classifier_connection = match crate::llm::connection::classifier_connection(
             connection,
             &self.session_config,
-            &self.provider_api_keys,
+            &self.provider_credentials,
         ) {
             Ok(connection) => connection,
             Err(error) => {
@@ -400,6 +412,13 @@ impl App {
             } => {
                 self.handle_session_resumed(request_id, session, *result)
                     .await?;
+            }
+
+            AppEvent::ChatGptOAuthDeviceCodeStarted { request_id, info } => {
+                self.handle_chatgpt_oauth_device_code_started(request_id, info);
+            }
+            AppEvent::ChatGptOAuthFinished { request_id, result } => {
+                self.handle_chatgpt_oauth_finished(request_id, result);
             }
 
             AppEvent::LoginModelsFetched { request_id, result } => {

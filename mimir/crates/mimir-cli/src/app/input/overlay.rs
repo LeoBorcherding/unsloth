@@ -16,7 +16,10 @@ impl App {
     async fn apply_overlay_effect(&mut self, effect: OverlayEffect) -> color_eyre::Result<()> {
         match effect {
             OverlayEffect::None => {}
-            OverlayEffect::Close => self.close_overlay(),
+            OverlayEffect::Close => {
+                self.cancel_chatgpt_oauth_login();
+                self.close_overlay();
+            }
             OverlayEffect::OpenCommands => self.open_commands(),
             OverlayEffect::OpenSessions => {
                 self.open_sessions();
@@ -67,6 +70,18 @@ impl App {
             }
             OverlayEffect::ShowHelp => self.show_help(),
             OverlayEffect::SubmitLogin => self.submit_login(),
+
+            OverlayEffect::CancelChatGptOAuth => self.cancel_chatgpt_oauth_login(),
+
+            OverlayEffect::BeginChatGptDeviceOAuth => self.begin_chatgpt_device_oauth_login(),
+            OverlayEffect::StartChatGptBrowserOAuth => self.start_chatgpt_browser_oauth_login(),
+            OverlayEffect::SubmitChatGptBrowserOAuth {
+                input,
+                verifier,
+                expected_state,
+            } => {
+                self.submit_chatgpt_browser_oauth_login(input, verifier, expected_state);
+            }
             OverlayEffect::ConnectModel(model) => self.connect_model(&model).await?,
             OverlayEffect::ResumeSession(session) => self.resume_session(session).await?,
         }

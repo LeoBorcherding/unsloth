@@ -8,6 +8,16 @@ fn builtin_registry_resolves_current_providers() {
     auth.insert_provider_key("anthropic", "key");
     auth.insert_provider_key("google", "key");
 
+    auth.insert_provider_credential(
+        "chatgpt",
+        ProviderCredential::oauth(
+            "access-token",
+            "refresh-token",
+            1_800_000_000_000,
+            Some("account-123".to_string()),
+        ),
+    );
+
     assert_eq!(
         registry
             .resolve_model("openai", "gpt-5.4-2026-03-05", &auth)
@@ -29,6 +39,14 @@ fn builtin_registry_resolves_current_providers() {
             .api_format,
         ApiFormat::GoogleGenerativeAi
     );
+    let chatgpt = registry
+        .resolve_model("chatgpt", "gpt-5.5", &auth)
+        .expect("chatgpt should resolve with OAuth credentials");
+    assert_eq!(chatgpt.api_format, ApiFormat::ChatGptResponses);
+    assert!(matches!(
+        chatgpt.auth,
+        ResolvedAuth::OAuth { account_id: Some(ref account_id), .. } if account_id == "account-123"
+    ));
 }
 
 #[test]
@@ -48,6 +66,10 @@ fn builtin_cache_hint_policies_are_conservative() {
         crate::ProviderCacheHintPolicy::sticky_session()
     );
     assert_eq!(
+        registry.provider("chatgpt").unwrap().cache_hints,
+        crate::ProviderCacheHintPolicy::chatgpt_responses()
+    );
+    assert_eq!(
         registry.provider("ollama").unwrap().cache_hints,
         crate::ProviderCacheHintPolicy::disabled()
     );
@@ -60,6 +82,8 @@ fn custom_provider_specs_replace_builtin_models() {
         name: "OpenAI Proxy".to_string(),
         base_url: "http://localhost:8080/v1".to_string(),
         api_format: ApiFormat::OpenAiChatCompletions,
+
+        credential_kind: CredentialKind::ApiKey,
         auth: AuthRequirement::None,
         env_keys: Vec::new(),
         headers: Vec::new(),
@@ -111,6 +135,62 @@ fn auth_resolution_handles_required_optional_and_none() {
             .auth,
         ResolvedAuth::None
     ));
+}
+
+#[test]
+fn chatgpt_provider_requires_oauth_credentials() {
+    let registry = ProviderRegistry::builtin();
+    let mut auth = AuthStore::no_credentials();
+
+    let missing = registry.resolve_model("chatgpt", "gpt-5.5", &auth);
+    assert!(missing.unwrap_err().to_string().contains("OAuth"));
+
+    auth.insert_provider_key("chatgpt", "sk-platform-key");
+    let api_key = registry.resolve_model("chatgpt", "gpt-5.5", &auth);
+    assert!(api_key.unwrap_err().to_string().contains("OAuth"));
+}
+
+#[test]
+fn api_key_providers_reject_oauth_credentials() {
+    let registry = ProviderRegistry::builtin();
+    let mut auth = AuthStore::no_credentials();
+    auth.insert_provider_credential(
+        "openai",
+        ProviderCredential::oauth(
+            "access-token",
+            "refresh-token",
+            1_800_000_000_000,
+            Some("account-123".to_string()),
+        ),
+    );
+
+    let error = registry
+        .resolve_model("openai", "gpt-5.4-2026-03-05", &auth)
+        .unwrap_err()
+        .to_string();
+
+    assert!(error.contains("API key"));
+    assert!(error.contains("not OAuth"));
+}
+
+#[test]
+fn chatgpt_catalog_exposes_explicit_chatgpt_models() {
+    let registry = ProviderRegistry::builtin();
+    let provider = registry.provider("chatgpt").unwrap();
+    let models = provider
+        .models
+        .iter()
+        .map(|model| model.id.as_str())
+        .collect::<Vec<_>>();
+
+    assert_eq!(provider.base_url, "https://chatgpt.com/backend-api");
+    assert_eq!(provider.default_model, "gpt-5.5");
+    assert_eq!(
+        models,
+        vec!["gpt-5.5", "gpt-5.4", "gpt-5.4-mini", "gpt-5.3-chatgpt-spark",]
+    );
+    assert_eq!(provider.context_window("gpt-5.3-chatgpt-spark"), 128_000);
+    assert_eq!(provider.context_window("gpt-5.5"), 272_000);
 }
 
 #[test]

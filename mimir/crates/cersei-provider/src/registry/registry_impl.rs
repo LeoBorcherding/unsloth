@@ -72,7 +72,7 @@ impl ProviderRegistry {
         self.providers
             .iter()
             .filter(|provider| {
-                resolve_provider_auth(provider, auth).is_ok()
+                resolve_provider_auth(provider, provider.api_format, auth).is_ok()
                     && (provider.auth != AuthRequirement::None || provider.is_reachable())
             })
             .collect()
@@ -119,7 +119,7 @@ impl ProviderRegistry {
             .cloned()
             .unwrap_or_else(|| ModelSpec::dynamic(model_id, provider));
         let api_format = model.api_format.unwrap_or(provider.api_format);
-        let resolved_auth = resolve_provider_auth(provider, auth)?;
+        let resolved_auth = resolve_provider_auth(provider, api_format, auth)?;
         Ok(ResolvedModel {
             provider: provider.clone(),
             model,
@@ -201,6 +201,8 @@ fn merge_provider(existing: &mut ProviderSpec, incoming: ProviderSpec) {
     existing.name = incoming.name;
     existing.base_url = incoming.base_url;
     existing.api_format = incoming.api_format;
+
+    existing.credential_kind = incoming.credential_kind;
     existing.auth = incoming.auth;
     existing.env_keys = incoming.env_keys;
     existing.headers = incoming.headers;

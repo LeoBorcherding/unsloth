@@ -15,6 +15,8 @@ pub enum ApiFormat {
     OpenAiChatCompletions,
     /// OpenAI Responses API.
     OpenAiResponses,
+    /// Responses API through ChatGPT OAuth.
+    ChatGptResponses,
     /// Google Generative AI API.
     GoogleGenerativeAi,
 }
@@ -27,6 +29,8 @@ impl ApiFormat {
             Self::AnthropicMessages => "anthropic-messages",
             Self::OpenAiChatCompletions => "openai-chat-completions",
             Self::OpenAiResponses => "openai-responses",
+
+            Self::ChatGptResponses => "chatgpt-responses",
             Self::GoogleGenerativeAi => "google-generative-ai",
         }
     }
@@ -38,7 +42,39 @@ impl ApiFormat {
             "anthropic-messages" => Some(Self::AnthropicMessages),
             "openai-chat-completions" => Some(Self::OpenAiChatCompletions),
             "openai-responses" => Some(Self::OpenAiResponses),
+
+            "chatgpt-responses" => Some(Self::ChatGptResponses),
             "google-generative-ai" => Some(Self::GoogleGenerativeAi),
+            _ => None,
+        }
+    }
+}
+
+/// Credential material accepted by a provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CredentialKind {
+    /// Provider authenticates with an API key.
+    ApiKey,
+    /// Provider authenticates with OAuth access and refresh tokens.
+    OAuth,
+}
+
+impl CredentialKind {
+    /// Returns the config spelling for this credential kind.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ApiKey => "api_key",
+            Self::OAuth => "oauth",
+        }
+    }
+
+    /// Parses a config credential kind.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim() {
+            "api_key" => Some(Self::ApiKey),
+            "oauth" => Some(Self::OAuth),
             _ => None,
         }
     }
@@ -249,6 +285,9 @@ pub struct ProviderSpec {
     pub base_url: String,
     /// Provider-level API format.
     pub api_format: ApiFormat,
+    /// Kind of credential accepted when authentication is enabled.
+    pub credential_kind: CredentialKind,
+
     /// Authentication requirement.
     pub auth: AuthRequirement,
     /// Environment variables checked for credentials.
@@ -275,10 +314,17 @@ impl ProviderSpec {
         })
     }
 
-    /// Whether this provider requires credentials.
+    /// Whether this provider requires authentication material.
+    #[must_use]
+    pub const fn requires_auth(&self) -> bool {
+        matches!(self.auth, AuthRequirement::Required)
+    }
+
+    /// Compatibility alias for callers that still use key-oriented naming.
+
     #[must_use]
     pub const fn requires_key(&self) -> bool {
-        matches!(self.auth, AuthRequirement::Required)
+        self.requires_auth()
     }
 
     /// Whether this provider can be probed without credentials.

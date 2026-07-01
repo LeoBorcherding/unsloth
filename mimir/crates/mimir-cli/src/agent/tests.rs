@@ -3,7 +3,9 @@ use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCap
 use cersei_tools::ToolUseScope;
 use std::collections::{HashMap, HashSet};
 
-use cersei_provider::registry::{ApiFormat, AuthRequirement, ModelSpec, ProviderSpec};
+use cersei_provider::registry::{
+    ApiFormat, AuthRequirement, CredentialKind, ModelSpec, ProviderCredential, ProviderSpec,
+};
 
 use crate::llm::connection::connection_for_saved_model;
 use crate::observability::AgentTraceRecorder;
@@ -30,6 +32,8 @@ fn custom_provider(
         name: name.to_string(),
         base_url: base_url.to_string(),
         api_format: ApiFormat::OpenAiChatCompletions,
+
+        credential_kind: CredentialKind::ApiKey,
         auth: AuthRequirement::None,
         env_keys: Vec::new(),
         headers: Vec::new(),
@@ -111,7 +115,7 @@ fn configured_custom_model_context_window_comes_from_connection() {
             1_000_000,
         ),
     );
-    let auth = HashMap::<String, String>::new();
+    let auth = HashMap::<String, ProviderCredential>::new();
     let connection = connection_for_saved_model(
         "custom-qwen",
         "qwen3.7-max",
@@ -141,7 +145,7 @@ fn manual_context_window_overrides_configured_connection_window() {
             1_000_000,
         ),
     );
-    let auth = HashMap::<String, String>::new();
+    let auth = HashMap::<String, ProviderCredential>::new();
     let connection = connection_for_saved_model(
         "custom-qwen",
         "qwen3.7-max",
@@ -202,7 +206,7 @@ async fn built_mimir_agent_traces_the_output_settings() {
             128_000,
         ),
     );
-    let auth = HashMap::<String, String>::new();
+    let auth = HashMap::<String, ProviderCredential>::new();
     let connection = connection_for_saved_model(
         "custom-local",
         "test-model",

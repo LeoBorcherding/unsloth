@@ -155,7 +155,7 @@ impl App {
         let classifier_connection = match connection::classifier_connection(
             &connection,
             &self.session_config,
-            &self.provider_api_keys,
+            &self.provider_credentials,
         ) {
             Ok(connection) => connection,
             Err(error) => {
@@ -334,6 +334,7 @@ impl App {
             }
         };
 
+        let connection = self.refreshed_connection_for_attach(connection).await?;
         self.attach_connection(connection.clone()).await?;
         self.state.view.overlay = Overlay::None;
         self.set_default_connection(&connection, custom_provider_id.as_deref());

@@ -13,6 +13,8 @@ mod file_reference;
 mod headless;
 mod llm;
 mod observability;
+
+mod oauth;
 mod plan;
 mod session;
 mod skills;

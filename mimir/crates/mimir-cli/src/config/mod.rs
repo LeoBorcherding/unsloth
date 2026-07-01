@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use cersei_provider::registry::{ApiFormat, AuthRequirement, ProviderSpec};
+use cersei_provider::registry::{ApiFormat, AuthRequirement, ProviderCredential, ProviderSpec};
 use cersei_tools::web_search::WebSearchProvider;
 use serde_json::{Map, Value, json};
 
@@ -207,7 +207,7 @@ impl ConfigStore {
         Ok(hidden)
     }
 
-    pub fn load_auth(&self) -> (HashMap<String, String>, Vec<String>) {
+    pub fn load_auth(&self) -> (HashMap<String, ProviderCredential>, Vec<String>) {
         let path = self.auth_path();
         let mut warnings = Vec::new();
         let Some(value) = read_optional_json(&path, &mut warnings) else {
@@ -221,58 +221,38 @@ impl ConfigStore {
             );
         };
 
-        let mut keys = HashMap::new();
+        let mut credentials = HashMap::new();
         for (provider, auth) in providers {
-            let Some(auth) = auth.as_object() else {
-                warnings.push(format!(
-                    "{} auth entry for {provider} is not a JSON object",
+            match serde_json::from_value::<ProviderCredential>(auth.clone()) {
+                Ok(credential) if credential.has_auth_material() => {
+                    credentials.insert(provider.clone(), credential);
+                }
+                Ok(_) => warnings.push(format!(
+                    "{} auth entry for {provider} is missing usable credential material",
                     path.display()
-                ));
-                continue;
-            };
-            let Some(kind) = auth.get("type").and_then(Value::as_str) else {
-                warnings.push(format!(
-                    "{} auth entry for {provider} is missing string field type",
+                )),
+                Err(error) => warnings.push(format!(
+                    "{} auth entry for {provider} is invalid: {error}",
                     path.display()
-                ));
-                continue;
-            };
-            if kind != "api_key" {
-                warnings.push(format!(
-                    "{} auth entry for {provider} has unsupported type {kind}",
-                    path.display()
-                ));
-                continue;
+                )),
             }
-            let Some(key) = auth
-                .get("key")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|key| !key.is_empty())
-            else {
-                warnings.push(format!(
-                    "{} auth entry for {provider} is missing non-empty string field key",
-                    path.display()
-                ));
-                continue;
-            };
-            keys.insert(provider.clone(), key.to_string());
         }
 
-        (keys, warnings)
+        (credentials, warnings)
     }
 
     pub fn save_provider_api_key(&self, provider_id: &str, api_key: &str) -> io::Result<()> {
+        self.save_provider_credential(provider_id, &ProviderCredential::api_key(api_key))
+    }
+
+    pub fn save_provider_credential(
+        &self,
+        provider_id: &str,
+        credential: &ProviderCredential,
+    ) -> io::Result<()> {
         let path = self.auth_path();
         let mut root = read_json_object_for_update(&path)?;
-
-        root.insert(
-            provider_id.to_string(),
-            json!({
-                "type": "api_key",
-                "key": api_key,
-            }),
-        );
+        root.insert(provider_id.to_string(), json!(credential));
         write_private_json(&path, &Value::Object(root))
     }
 

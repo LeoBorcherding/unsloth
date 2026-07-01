@@ -2,8 +2,12 @@ use std::collections::{HashMap, HashSet};
 
 use cersei_provider::{
     OpenAiChatCompletions,
-    registry::{ApiFormat, AuthRequirement, AuthStore, ProviderRegistry, ProviderSpec},
+    registry::{
+        ApiFormat, AuthRequirement, AuthStore, ProviderCredential, ProviderRegistry, ProviderSpec,
+    },
 };
+
+use crate::oauth::chatgpt::{AuthorizationFlow, DeviceCodeInfo};
 
 use crate::llm::connection::{Connection, ConnectionDraft};
 use crate::state::TextEditor;
@@ -21,7 +25,14 @@ pub struct LoginOverlay {
     pub model_filter: TextEditor,
     pub models: Vec<String>,
     pub selected_model: usize,
-    pub provider_api_keys: HashMap<String, String>,
+    pub provider_credentials: HashMap<String, ProviderCredential>,
+    pub oauth_device_code: Option<DeviceCodeInfo>,
+
+    pub oauth_method: OAuthLoginMethod,
+    pub oauth_authorization_url: Option<String>,
+    pub oauth_authorization_verifier: Option<String>,
+    pub oauth_authorization_state: Option<String>,
+
     pub pending_connection: Option<ConnectionDraft>,
     pub error: Option<String>,
     providers: Vec<ProviderSpec>,
@@ -31,12 +42,12 @@ pub struct LoginOverlay {
 
 impl LoginOverlay {
     pub fn new(request_id: u64) -> Self {
-        Self::with_provider_api_keys(request_id, HashMap::new())
+        Self::with_provider_credentials(request_id, HashMap::new())
     }
 
-    pub fn with_provider_api_keys(
+    pub fn with_provider_credentials(
         request_id: u64,
-        provider_api_keys: HashMap<String, String>,
+        provider_credentials: HashMap<String, ProviderCredential>,
     ) -> Self {
         let registry = ProviderRegistry::builtin();
         let providers = registry.providers().to_vec();
@@ -56,7 +67,14 @@ impl LoginOverlay {
             model_filter: TextEditor::new(),
             models: Vec::new(),
             selected_model: 0,
-            provider_api_keys,
+            provider_credentials,
+            oauth_device_code: None,
+
+            oauth_method: OAuthLoginMethod::DeviceCode,
+            oauth_authorization_url: None,
+            oauth_authorization_verifier: None,
+            oauth_authorization_state: None,
+
             pending_connection: None,
             error: None,
             providers,
@@ -71,6 +89,14 @@ impl LoginOverlay {
             LoginField::BaseUrl => &mut self.base_url,
             LoginField::ApiKey => &mut self.api_key,
         }
+    }
+
+    pub const fn select_previous_oauth_method(&mut self) {
+        self.oauth_method = self.oauth_method.previous();
+    }
+
+    pub const fn select_next_oauth_method(&mut self) {
+        self.oauth_method = self.oauth_method.next();
     }
 
     pub const fn next_field(&mut self) {
@@ -103,6 +129,8 @@ impl LoginOverlay {
                 name,
                 base_url,
                 api_format: ApiFormat::OpenAiChatCompletions,
+
+                credential_kind: cersei_provider::registry::CredentialKind::ApiKey,
                 auth,
                 env_keys: Vec::new(),
                 headers: Vec::new(),
@@ -166,6 +194,50 @@ impl LoginOverlay {
         self.selected_model = 0;
         self.model_filter.clear();
         self.error = None;
+    }
+    pub fn open_oauth_method_picker(&mut self) {
+        self.stage = LoginStage::OAuthMethod;
+        self.oauth_device_code = None;
+        self.oauth_authorization_url = None;
+        self.oauth_authorization_verifier = None;
+        self.oauth_authorization_state = None;
+        self.api_key.clear();
+        self.error = None;
+    }
+
+    pub fn begin_oauth_device_login(&mut self, request_id: u64) {
+        self.request_id = request_id;
+        self.stage = LoginStage::OAuthDeviceCode;
+        self.oauth_device_code = None;
+        self.oauth_authorization_url = None;
+        self.oauth_authorization_verifier = None;
+        self.oauth_authorization_state = None;
+        self.error = None;
+    }
+
+    pub fn begin_oauth_browser_login(&mut self, request_id: u64, flow: AuthorizationFlow) {
+        self.request_id = request_id;
+        self.stage = LoginStage::OAuthBrowserCode;
+        self.oauth_device_code = None;
+        self.oauth_authorization_url = Some(flow.url);
+        self.oauth_authorization_verifier = Some(flow.verifier);
+        self.oauth_authorization_state = Some(flow.state);
+        self.api_key.clear();
+        self.error = None;
+    }
+
+    pub fn show_oauth_device_code(&mut self, request_id: u64, info: DeviceCodeInfo) {
+        if self.request_id == request_id && self.stage == LoginStage::OAuthDeviceCode {
+            self.oauth_device_code = Some(info);
+        }
+    }
+
+    pub fn remember_provider_credential(
+        &mut self,
+        provider_id: String,
+        credential: ProviderCredential,
+    ) {
+        self.provider_credentials.insert(provider_id, credential);
     }
 
     pub fn show_error(&mut self, error: impl Into<String>) {
@@ -238,6 +310,16 @@ impl LoginOverlay {
         self.provider_connection_draft(entry)
     }
 
+    pub fn entered_oauth_authorization_input(&self) -> Result<String, String> {
+        let value = self.api_key.text();
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            Err("Paste the ChatGPT callback URL or authorization code".to_string())
+        } else {
+            Ok(trimmed.to_string())
+        }
+    }
+
     pub fn entered_provider_api_key(&self) -> Result<(String, String), String> {
         let entry = self
             .selected_provider_entry()
@@ -251,7 +333,8 @@ impl LoginOverlay {
     }
 
     pub fn remember_provider_api_key(&mut self, provider_id: String, api_key: String) {
-        self.provider_api_keys.insert(provider_id, api_key);
+        self.provider_credentials
+            .insert(provider_id, ProviderCredential::api_key(api_key));
     }
 
     pub fn provider_status(&self, entry: &ProviderSpec) -> ProviderStatus {
@@ -282,9 +365,13 @@ impl LoginOverlay {
     pub fn provider_configured(&self, entry: &ProviderSpec) -> bool {
         self.env_configured.contains(entry.id.as_str())
             || self
-                .provider_api_keys
+                .provider_credentials
                 .get(entry.id.as_str())
-                .is_some_and(|key| !key.trim().is_empty())
+                .is_some_and(ProviderCredential::has_auth_material)
+    }
+
+    pub fn provider_uses_chatgpt_oauth(&self, entry: &ProviderSpec) -> bool {
+        entry.id == "chatgpt" && entry.api_format == ApiFormat::ChatGptResponses
     }
 
     pub fn filtered_models(&self) -> Vec<&str> {
@@ -349,24 +436,27 @@ impl LoginOverlay {
                 self.clamp_model_selection();
                 true
             }
-            LoginStage::ProviderList | LoginStage::Validating => false,
+            LoginStage::OAuthBrowserCode => {
+                self.api_key.insert_str(text);
+                true
+            }
+            LoginStage::ProviderList
+            | LoginStage::Validating
+            | LoginStage::OAuthMethod
+            | LoginStage::OAuthDeviceCode => false,
         }
     }
 
     fn provider_connection_draft(&self, entry: &ProviderSpec) -> Result<ConnectionDraft, String> {
         let auth = if entry.requires_key() {
-            if let Some(key) = self
-                .provider_api_keys
-                .get(entry.id.as_str())
-                .filter(|key| !key.trim().is_empty())
-            {
+            if let Some(credential) = self.provider_credentials.get(entry.id.as_str()) {
                 let mut auth = AuthStore::no_credentials();
-                auth.insert_provider_key(entry.id.clone(), key.clone());
+                auth.insert_provider_credential(entry.id.clone(), credential.clone());
                 auth
             } else if self.env_configured.contains(entry.id.as_str()) {
                 AuthStore::environment()
             } else {
-                return Err(format!("API key is required for {}", entry.name));
+                return Err(format!("Credentials are required for {}", entry.name));
             }
         } else {
             AuthStore::no_credentials()
@@ -386,6 +476,35 @@ impl LoginOverlay {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OAuthLoginMethod {
+    DeviceCode,
+    BrowserCode,
+}
+
+impl OAuthLoginMethod {
+    const fn previous(self) -> Self {
+        match self {
+            Self::DeviceCode => Self::BrowserCode,
+            Self::BrowserCode => Self::DeviceCode,
+        }
+    }
+
+    const fn next(self) -> Self {
+        match self {
+            Self::DeviceCode => Self::BrowserCode,
+            Self::BrowserCode => Self::DeviceCode,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::DeviceCode => "Device code",
+            Self::BrowserCode => "Browser callback",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoginField {
     Name,
     BaseUrl,
@@ -396,8 +515,13 @@ pub enum LoginField {
 pub enum LoginStage {
     ProviderList,
     ProviderApiKey,
+
+    OAuthMethod,
+    OAuthBrowserCode,
     CustomCredentials,
     Validating,
+
+    OAuthDeviceCode,
     ModelPicker,
 }
 

@@ -217,6 +217,33 @@ fn models_json_provider_cache_hints_are_explicit_opt_in() {
 }
 
 #[test]
+fn models_json_provider_credential_kind_defaults_and_overrides() {
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let cwd = tempdir.path().join("repo");
+    fs::create_dir_all(&cwd).expect("repo should be created");
+    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+
+    fs::write(
+        ConfigStore::from_env().models_path(),
+        r#"{"providers":{"api":{"name":"API","baseUrl":"https://example.test/v1","api":"openai-chat-completions","auth":"required","models":[{"id":"model-a"}]},"oauth":{"name":"OAuth","baseUrl":"https://example.test","api":"chatgpt-responses","auth":"required","credential":"oauth","models":[{"id":"model-b"}]}}}"#,
+    )
+    .expect("models should be written");
+
+    let (settings, warnings) = load_trusted_settings_for_test(&cwd);
+
+    assert!(warnings.is_empty());
+    assert_eq!(
+        settings.custom_providers["api"].credential_kind,
+        cersei_provider::registry::CredentialKind::ApiKey
+    );
+    assert_eq!(
+        settings.custom_providers["oauth"].credential_kind,
+        cersei_provider::registry::CredentialKind::OAuth
+    );
+}
+
+#[test]
 fn malformed_env_keys_and_headers_reject_provider() {
     let _lock = ENV_LOCK.lock().expect("env lock should not poison");
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
@@ -294,10 +321,15 @@ fn malformed_auth_provider_entry_warns_without_hiding_valid_keys() {
 
     let (auth, warnings) = ConfigStore::from_env().load_auth();
 
-    assert_eq!(auth.get("openrouter"), Some(&"sk-test".to_string()));
+    assert!(matches!(
+        auth.get("openrouter"),
+        Some(ProviderCredential::ApiKey(key)) if key.key() == "sk-test"
+    ));
+    assert!(!auth.contains_key("broken"));
+
     assert_eq!(warnings.len(), 1);
     assert!(warnings[0].contains("broken"));
-    assert!(warnings[0].contains("key"));
+    assert!(warnings[0].contains("invalid"));
 }
 
 #[test]
@@ -355,7 +387,41 @@ fn auth_key_persists_and_loads() {
     let (auth, warnings) = ConfigStore::from_env().load_auth();
 
     assert!(warnings.is_empty());
-    assert_eq!(auth.get("openrouter"), Some(&"sk-test".to_string()));
+    assert!(matches!(
+        auth.get("openrouter"),
+        Some(ProviderCredential::ApiKey(key)) if key.key() == "sk-test"
+    ));
+}
+
+#[test]
+fn oauth_auth_persists_and_loads() {
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+
+    ConfigStore::from_env()
+        .save_provider_credential(
+            "chatgpt",
+            &ProviderCredential::oauth(
+                "access-token",
+                "refresh-token",
+                1_800_000_000_000,
+                Some("account-123".to_string()),
+            ),
+        )
+        .expect("auth should save");
+
+    let (auth, warnings) = ConfigStore::from_env().load_auth();
+
+    assert!(warnings.is_empty());
+    assert!(matches!(
+        auth.get("chatgpt"),
+        Some(ProviderCredential::OAuth(credential))
+            if credential.access() == "access-token"
+                && credential.refresh() == "refresh-token"
+                && credential.expires() == 1_800_000_000_000
+                && credential.account_id() == Some("account-123")
+    ));
 }
 
 #[test]

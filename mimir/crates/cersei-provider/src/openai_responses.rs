@@ -440,7 +440,15 @@ async fn parse_response_with_idle_timeout(
     parse_byte_stream_with_idle_timeout(response.bytes_stream(), tx, idle_timeout).await;
 }
 
-async fn parse_byte_stream_with_idle_timeout<S, B, E>(
+pub(crate) async fn parse_json_stream_event(
+    tx: &mpsc::Sender<StreamEvent>,
+    json: &serde_json::Value,
+    state: &mut OpenAiResponsesStreamState,
+) -> bool {
+    handle_event(tx, json, state).await
+}
+
+pub(crate) async fn parse_byte_stream_with_idle_timeout<S, B, E>(
     stream: S,
     tx: mpsc::Sender<StreamEvent>,
     idle_timeout: Duration,
@@ -450,7 +458,7 @@ async fn parse_byte_stream_with_idle_timeout<S, B, E>(
     E: std::fmt::Display,
 {
     let mut lines = SseByteStream::new(stream, idle_timeout, "OpenAI Responses");
-    let mut state = ResponsesStreamState::default();
+    let mut state = OpenAiResponsesStreamState::default();
 
     loop {
         let data = match lines.next_data_line(&tx).await {
@@ -471,7 +479,7 @@ async fn parse_byte_stream_with_idle_timeout<S, B, E>(
 }
 
 #[derive(Default)]
-struct ResponsesStreamState {
+pub(crate) struct OpenAiResponsesStreamState {
     next_index: usize,
     slots: HashMap<String, ResponsesOutputSlot>,
     aliases: HashMap<String, String>,
@@ -498,7 +506,7 @@ struct ResponsesOutputSlot {
     args: String,
 }
 
-impl ResponsesStreamState {
+impl OpenAiResponsesStreamState {
     fn next_block_index(&mut self) -> usize {
         let index = self.next_index;
         self.next_index += 1;
@@ -565,7 +573,7 @@ impl ResponsesStreamState {
 async fn handle_event(
     tx: &mpsc::Sender<StreamEvent>,
     json: &serde_json::Value,
-    state: &mut ResponsesStreamState,
+    state: &mut OpenAiResponsesStreamState,
 ) -> bool {
     match json["type"].as_str().unwrap_or_default() {
         "response.created" => {
@@ -648,7 +656,7 @@ async fn handle_event(
             }
             false
         }
-        "response.completed" => {
+        "response.completed" | "response.done" => {
             send_usage(tx, &json["response"]).await;
             let stop = if state
                 .slots
@@ -693,7 +701,7 @@ async fn handle_event(
 
 async fn send_text_delta(
     tx: &mpsc::Sender<StreamEvent>,
-    state: &mut ResponsesStreamState,
+    state: &mut OpenAiResponsesStreamState,
     json: &serde_json::Value,
     text: &str,
 ) {
@@ -715,7 +723,7 @@ async fn send_text_delta(
 
 async fn send_text_done(
     tx: &mpsc::Sender<StreamEvent>,
-    state: &mut ResponsesStreamState,
+    state: &mut OpenAiResponsesStreamState,
     json: &serde_json::Value,
     text: &str,
 ) {
@@ -727,7 +735,7 @@ async fn send_text_done(
 
 async fn send_thinking_delta(
     tx: &mpsc::Sender<StreamEvent>,
-    state: &mut ResponsesStreamState,
+    state: &mut OpenAiResponsesStreamState,
     json: &serde_json::Value,
     thinking: &str,
     kind: ThinkingKind,
@@ -750,7 +758,7 @@ async fn send_thinking_delta(
 
 async fn send_thinking_done(
     tx: &mpsc::Sender<StreamEvent>,
-    state: &mut ResponsesStreamState,
+    state: &mut OpenAiResponsesStreamState,
     json: &serde_json::Value,
     thinking: &str,
     kind: ThinkingKind,
@@ -763,7 +771,7 @@ async fn send_thinking_done(
 
 async fn handle_output_item(
     tx: &mpsc::Sender<StreamEvent>,
-    state: &mut ResponsesStreamState,
+    state: &mut OpenAiResponsesStreamState,
     json: &serde_json::Value,
 ) {
     let item = &json["item"];
@@ -777,7 +785,7 @@ async fn handle_output_item(
 
 async fn handle_message_item(
     tx: &mpsc::Sender<StreamEvent>,
-    state: &mut ResponsesStreamState,
+    state: &mut OpenAiResponsesStreamState,
     json: &serde_json::Value,
     item: &serde_json::Value,
 ) {
@@ -793,7 +801,7 @@ async fn handle_message_item(
 
 async fn handle_reasoning_item(
     tx: &mpsc::Sender<StreamEvent>,
-    state: &mut ResponsesStreamState,
+    state: &mut OpenAiResponsesStreamState,
     json: &serde_json::Value,
     item: &serde_json::Value,
 ) {
@@ -816,7 +824,7 @@ async fn handle_reasoning_item(
 
 async fn handle_tool_call_item(
     tx: &mpsc::Sender<StreamEvent>,
-    state: &mut ResponsesStreamState,
+    state: &mut OpenAiResponsesStreamState,
     json: &serde_json::Value,
     item: &serde_json::Value,
 ) {
@@ -850,7 +858,11 @@ fn merge_tool_call_item(call: &mut ResponsesOutputSlot, item: &serde_json::Value
     }
 }
 
-async fn start_slot(tx: &mpsc::Sender<StreamEvent>, state: &mut ResponsesStreamState, key: &str) {
+async fn start_slot(
+    tx: &mpsc::Sender<StreamEvent>,
+    state: &mut OpenAiResponsesStreamState,
+    key: &str,
+) {
     let Some(slot) = state.slots.get_mut(key) else {
         return;
     };
@@ -882,7 +894,11 @@ async fn start_slot(tx: &mpsc::Sender<StreamEvent>, state: &mut ResponsesStreamS
         .await;
 }
 
-async fn finish_slot(tx: &mpsc::Sender<StreamEvent>, state: &mut ResponsesStreamState, key: &str) {
+async fn finish_slot(
+    tx: &mpsc::Sender<StreamEvent>,
+    state: &mut OpenAiResponsesStreamState,
+    key: &str,
+) {
     if state
         .slots
         .get(key)
@@ -1019,7 +1035,7 @@ fn final_thinking_delta(
 
 async fn send_final_text_delta(
     tx: &mpsc::Sender<StreamEvent>,
-    state: &mut ResponsesStreamState,
+    state: &mut OpenAiResponsesStreamState,
     key: &str,
     final_text: &str,
 ) {
@@ -1031,7 +1047,7 @@ async fn send_final_text_delta(
 
 async fn send_final_thinking_delta(
     tx: &mpsc::Sender<StreamEvent>,
-    state: &mut ResponsesStreamState,
+    state: &mut OpenAiResponsesStreamState,
     key: &str,
     final_text: &str,
     kind: ThinkingKind,
@@ -1217,7 +1233,7 @@ fn positive_usage_token(value: Option<&serde_json::Value>) -> Option<u64> {
 
 async fn finish_stream(
     tx: &mpsc::Sender<StreamEvent>,
-    state: &mut ResponsesStreamState,
+    state: &mut OpenAiResponsesStreamState,
     stop_reason: StopReason,
 ) {
     let mut keys = state.order.clone();
@@ -1686,7 +1702,7 @@ mod tests {
     #[tokio::test]
     async fn parses_provider_error() {
         let (tx, mut rx) = mpsc::channel(4);
-        let mut state = ResponsesStreamState::default();
+        let mut state = OpenAiResponsesStreamState::default();
 
         let stop = handle_event(
             &tx,
@@ -1703,5 +1719,39 @@ mod tests {
             rx.recv().await,
             Some(StreamEvent::Error { message, retryable: false, .. }) if message == "bad request"
         ));
+    }
+
+    #[tokio::test]
+    async fn response_done_finishes_like_completed() {
+        let events = vec![
+            serde_json::json!({
+                "type": "response.created",
+                "response": { "id": "resp_1", "model": "gpt-5.5" }
+            }),
+            serde_json::json!({
+                "type": "response.done",
+                "response": { "usage": { "input_tokens": 1, "output_tokens": 2 } }
+            }),
+        ];
+        let stream = event_stream(events);
+        let (tx, mut rx) = mpsc::channel(8);
+
+        parse_byte_stream_with_idle_timeout(stream, tx, Duration::from_secs(1)).await;
+
+        assert!(matches!(
+            rx.recv().await,
+            Some(StreamEvent::MessageStart { .. })
+        ));
+        assert!(
+            matches!(rx.recv().await, Some(StreamEvent::MessageDelta { usage: Some(usage), .. }) if usage.input_tokens == 1 && usage.output_tokens == 2)
+        );
+        assert!(matches!(
+            rx.recv().await,
+            Some(StreamEvent::MessageDelta {
+                stop_reason: Some(StopReason::EndTurn),
+                ..
+            })
+        ));
+        assert!(matches!(rx.recv().await, Some(StreamEvent::MessageStop)));
     }
 }

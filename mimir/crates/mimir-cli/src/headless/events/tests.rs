@@ -8,7 +8,9 @@ use cersei_agent::{
         ToolResultCompaction, ToolResultCompactionStage, TurnEvent, UsageEvent,
     },
 };
-use cersei_provider::registry::{ApiFormat, AuthRequirement, AuthStore, ProviderSpec};
+use cersei_provider::registry::{
+    ApiFormat, AuthRequirement, AuthStore, CredentialKind, ProviderSpec,
+};
 use cersei_tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
 use cersei_types::{Message, StopReason, Usage};
 use serde_json::{Value, json};
@@ -23,6 +25,8 @@ fn test_connection(provider_id: &str, model: &str) -> Connection {
         name: provider_id.to_string(),
         base_url: "http://localhost/v1".to_string(),
         api_format: ApiFormat::OpenAiChatCompletions,
+
+        credential_kind: CredentialKind::ApiKey,
         auth: AuthRequirement::None,
         env_keys: Vec::new(),
         headers: Vec::new(),

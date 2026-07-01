@@ -985,7 +985,11 @@ async fn custom_provider_selection_persists_split_config() {
     assert!(auth_warnings.is_empty());
     assert_eq!(settings.default_provider.as_deref(), Some("custom-local"));
     assert_eq!(settings.default_model.as_deref(), Some("model-a"));
-    assert_eq!(auth.get("custom-local"), Some(&"sk-test".to_string()));
+    assert!(matches!(
+        auth.get("custom-local"),
+        Some(cersei_provider::registry::ProviderCredential::ApiKey(key))
+            if key.key() == "sk-test"
+    ));
     assert!(
         !std::fs::read_to_string(app.config_store.models_path())
             .unwrap()
@@ -1018,6 +1022,35 @@ fn stale_login_model_fetch_result_after_reopen_is_ignored() {
     };
     assert_eq!(login.stage, crate::state::LoginStage::Validating);
     assert!(login.models.is_empty());
+}
+
+#[test]
+fn stale_chatgpt_oauth_completion_is_ignored() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.view.overlay = Overlay::Login(Box::new(crate::state::LoginOverlay::new(0)));
+    let stale_request_id = app.next_background_request_id();
+    let fresh_request_id = app.next_background_request_id();
+    assert_ne!(stale_request_id, fresh_request_id);
+
+    if let Overlay::Login(login) = &mut app.state.view.overlay {
+        login.begin_oauth_device_login(fresh_request_id);
+    }
+
+    app.handle_chatgpt_oauth_finished(
+        stale_request_id,
+        Ok(cersei_provider::registry::ProviderCredential::oauth(
+            "access",
+            "refresh",
+            1_900_000_000_000,
+            Some("acct-1".to_string()),
+        )),
+    );
+
+    let Overlay::Login(login) = &app.state.view.overlay else {
+        panic!("login overlay should remain open");
+    };
+    assert_eq!(login.stage, crate::state::LoginStage::OAuthDeviceCode);
+    assert!(!app.provider_credentials.contains_key("chatgpt"));
 }
 
 #[tokio::test]
