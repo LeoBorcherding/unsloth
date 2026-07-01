@@ -6,10 +6,8 @@ use ratatui::{
 use crate::{app::App, state::TurnRole, ui::theme};
 
 use super::{
-    cache::TranscriptRenderCache,
-    optimistic_user_lines,
-    tool::ToolOutputMode,
-    turn::{separator_before_live_turn, turn_lines_with_mode},
+    append_live_tail_lines, cache::TranscriptRenderCache, tool::ToolOutputMode,
+    turn::turn_lines_with_mode,
 };
 
 pub(super) fn latest_assistant_transcript_lines(app: &App, width: u16) -> Vec<Line<'static>> {
@@ -55,15 +53,9 @@ pub(super) fn latest_assistant_progressing_lines(
         width,
     );
     lines.push(Line::default());
-    lines.extend(
-        cache
-            .progressing_lines(app, width, ToolOutputMode::Full)
-            .iter()
-            .cloned(),
-    );
+    append_live_tail_lines(&mut lines, app, width, cache, ToolOutputMode::Full, true);
     lines
 }
-
 pub(super) fn full_session_transcript_lines(
     app: &App,
     width: u16,
@@ -79,27 +71,16 @@ pub(super) fn full_session_transcript_lines(
     let committed = cache.committed_full_lines(app, width);
     let committed_is_empty = committed.is_empty();
     lines.extend(committed.iter().cloned());
-    if app.state.transcript.has_live_parts() {
-        let progressing = cache.progressing_lines(app, width, ToolOutputMode::Full);
-        let optimistic = optimistic_user_lines(app, width, ToolOutputMode::Full);
-        if !committed_is_empty && (!progressing.is_empty() || !optimistic.is_empty()) {
-            if progressing.is_empty() {
-                lines.push(Line::default());
-            } else {
-                lines.push(separator_before_live_turn(
-                    app.state.transcript.turns.last(),
-                ));
-            }
-        }
-        lines.extend(progressing.iter().cloned());
-        if !progressing.is_empty() && !optimistic.is_empty() {
-            lines.push(Line::default());
-        }
-        lines.extend(optimistic);
-    }
+    append_live_tail_lines(
+        &mut lines,
+        app,
+        width,
+        cache,
+        ToolOutputMode::Full,
+        committed_is_empty,
+    );
     lines
 }
-
 fn transcript_mode_header(title: &str, subtitle: &str, width: u16) -> Vec<Line<'static>> {
     vec![
         Line::from(Span::styled("§", theme::muted_style())).alignment(Alignment::Center),

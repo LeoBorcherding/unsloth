@@ -105,6 +105,22 @@ fn terminal_plan_lifecycle_clears_active_plan() {
 }
 
 #[test]
+fn latest_plan_lifecycle_preserves_terminal_status() {
+    let transcript = transcript(vec![
+        message_entry("01", None, Message::user("root prompt")),
+        plan_lifecycle_entry("02", Some("01"), PlanLifecycleStatus::ReviewPending),
+        plan_lifecycle_entry("03", Some("02"), PlanLifecycleStatus::Abandoned),
+    ]);
+
+    let lifecycle = transcript
+        .latest_plan_lifecycle(&SessionLeafTarget::Entry("03".to_string()))
+        .expect("latest plan lifecycle should reduce")
+        .expect("terminal lifecycle should still be visible to compaction");
+
+    assert_eq!(lifecycle.status, PlanLifecycleStatus::Abandoned);
+}
+
+#[test]
 fn pending_prompt_commands_uses_latest_command_status() {
     let transcript = transcript(vec![
         message_entry("01", None, Message::user("root prompt")),

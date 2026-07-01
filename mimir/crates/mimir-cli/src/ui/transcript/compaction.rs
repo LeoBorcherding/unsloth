@@ -204,6 +204,12 @@ mod tests {
             status: ContextCompactionStatus::Succeeded,
             reason: None,
             strategy: Some(ContextCompactionStrategy::LlmSummary),
+
+            compact_start: 2,
+            first_kept_entry_id: Some("entry-9".to_string()),
+            summary_only: false,
+            previous_summary: true,
+            session_state: true,
             before_breakdown: ContextTokenBreakdown {
                 total_tokens: 233_509,
                 system_prompt_tokens: 8_000,

@@ -194,6 +194,12 @@ fn compaction_outcome() -> ContextCompactionOutcome {
         status: ContextCompactionStatus::Succeeded,
         reason: None,
         strategy: Some(ContextCompactionStrategy::LlmSummary),
+
+        compact_start: 2,
+        first_kept_entry_id: Some("entry-9".to_string()),
+        summary_only: false,
+        previous_summary: true,
+        session_state: true,
         before_breakdown: ContextTokenBreakdown {
             total_tokens: 233_509,
             system_prompt_tokens: 8_000,
@@ -1099,7 +1105,7 @@ async fn optimistic_user_turn_renders_after_live_progress() {
         cersei_tools::ToolPresentation::default(),
     ));
     app.state
-        .push_optimistic_user("steer with DRY and Rust idioms");
+        .push_optimistic_user("prompt-1", "steer with DRY and Rust idioms");
 
     let rendered = transcript_lines(&app, 80, &mut cache)
         .iter()
@@ -1121,6 +1127,49 @@ async fn optimistic_user_turn_renders_after_live_progress() {
     assert!(before < tool);
     assert!(tool < steering);
     assert_eq!(rendered[steering - 1], "");
+}
+
+#[tokio::test]
+async fn latest_assistant_transcript_includes_optimistic_user_without_live_assistant_text() {
+    let mut app = App::new();
+    let mut cache = TranscriptRenderCache::default();
+
+    app.state.push_optimistic_user("prompt-1", "queued steer");
+    app.state.open_latest_assistant_transcript();
+
+    let rendered = transcript_lines(&app, 80, &mut cache)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert!(rendered.iter().any(|line| line.contains("queued steer")));
+}
+
+#[tokio::test]
+async fn full_session_transcript_includes_optimistic_user_without_live_assistant_text() {
+    let mut app = App::new();
+    let mut cache = TranscriptRenderCache::default();
+
+    app.state.push_user("committed prompt");
+    app.state.push_optimistic_user("prompt-1", "queued steer");
+    app.state.open_latest_assistant_transcript();
+    app.state.show_full_session_transcript();
+
+    let rendered = transcript_lines(&app, 80, &mut cache)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    let committed = rendered
+        .iter()
+        .position(|line| line.contains("committed prompt"))
+        .expect("committed prompt should render");
+    let queued = rendered
+        .iter()
+        .position(|line| line.contains("queued steer"))
+        .expect("optimistic prompt should render");
+
+    assert!(committed < queued);
 }
 
 #[tokio::test]

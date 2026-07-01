@@ -84,6 +84,28 @@ fn commit_assistant_moves_progressing_parts_to_ready_turn() {
 }
 
 #[test]
+fn optimistic_user_promotion_uses_command_id_for_duplicate_text() {
+    let mut transcript = TranscriptState::default();
+
+    transcript.push_optimistic_user("prompt-1", "same text");
+    transcript.push_optimistic_user("prompt-2", "same text");
+
+    assert!(transcript.promote_optimistic_user("prompt-2"));
+
+    assert_eq!(transcript.turns.len(), 1);
+    assert_eq!(transcript.turns[0].text_content(), "same text");
+    assert_eq!(transcript.optimistic_user_turns().len(), 1);
+    assert_eq!(
+        transcript.optimistic_user_turns()[0].command_id(),
+        "prompt-1"
+    );
+    assert_eq!(
+        transcript.optimistic_user_turns()[0].text_content(),
+        "same text"
+    );
+}
+
+#[test]
 fn work_duration_footer_is_gated_and_not_duplicated() {
     let mut transcript = TranscriptState::default();
     transcript.push_text_delta("done");

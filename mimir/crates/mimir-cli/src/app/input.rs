@@ -67,6 +67,11 @@ impl App {
         Ok(())
     }
 
+    fn note_text_input_activity(&mut self) {
+        self.cursor_blink_ticks = 0;
+        self.state.show_cursor();
+    }
+
     pub(super) fn handle_mouse_event(&mut self, mouse_event: MouseEvent) {
         if self.handle_selection_mouse_event(mouse_event) {
             return;
@@ -215,6 +220,8 @@ impl App {
             let text = normalize_paste_newlines(text);
             if self.state.view.overlay.insert_paste_text(text.as_ref()) {
                 self.state.view.dirty = true;
+
+                self.note_text_input_activity();
             }
             return;
         }
@@ -223,5 +230,7 @@ impl App {
             self.state.transcript.show_user_request_notes();
         }
         self.state.insert_paste(text);
+
+        self.note_text_input_activity();
     }
 }

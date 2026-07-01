@@ -28,7 +28,7 @@ const WORK_DURATION_LABEL_THRESHOLD_SECS: u64 = 60;
 pub struct TranscriptState {
     pub turns: Vec<Turn>,
     progressing: ProgressingTranscript,
-    optimistic_user_turns: Vec<Turn>,
+    optimistic_user_turns: Vec<OptimisticUserTurn>,
     active_requests: ActiveRequests,
     pub(crate) transcript_scroll: TranscriptScroll,
     latest_transcript_scroll: TranscriptScroll,
@@ -36,6 +36,26 @@ pub struct TranscriptState {
     transcript_expansion: TranscriptExpansion,
     transcript_generation: u64,
     progressing_generation: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct OptimisticUserTurn {
+    command_id: String,
+    turn: Turn,
+}
+
+impl OptimisticUserTurn {
+    pub fn command_id(&self) -> &str {
+        &self.command_id
+    }
+
+    pub fn turn(&self) -> &Turn {
+        &self.turn
+    }
+
+    pub fn text_content(&self) -> String {
+        self.turn.text_content()
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -83,7 +103,7 @@ impl TranscriptState {
         self.progressing.parts()
     }
 
-    pub fn optimistic_user_turns(&self) -> &[Turn] {
+    pub fn optimistic_user_turns(&self) -> &[OptimisticUserTurn] {
         &self.optimistic_user_turns
     }
 
@@ -258,27 +278,34 @@ impl TranscriptState {
         }
     }
 
-    pub(crate) fn push_optimistic_user(&mut self, content: impl Into<String>) {
-        self.optimistic_user_turns.push(Turn {
-            role: TurnRole::User,
-            parts: vec![TurnPart::Text(content.into())],
+    pub(crate) fn push_optimistic_user(
+        &mut self,
+        command_id: impl Into<String>,
+        content: impl Into<String>,
+    ) {
+        self.optimistic_user_turns.push(OptimisticUserTurn {
+            command_id: command_id.into(),
+            turn: Turn {
+                role: TurnRole::User,
+                parts: vec![TurnPart::Text(content.into())],
+            },
         });
         self.mark_progressing_changed();
     }
 
-    pub(crate) fn promote_optimistic_user(&mut self, content: &str) -> bool {
-        let Some(index) = self.optimistic_user_index(content) else {
+    pub(crate) fn promote_optimistic_user(&mut self, command_id: &str) -> bool {
+        let Some(index) = self.optimistic_user_index(command_id) else {
             return false;
         };
-        let turn = self.optimistic_user_turns.remove(index);
-        self.turns.push(turn);
+        let optimistic = self.optimistic_user_turns.remove(index);
+        self.turns.push(optimistic.turn);
         self.mark_transcript_changed();
         self.mark_progressing_changed();
         true
     }
 
-    pub(crate) fn discard_optimistic_user(&mut self, content: &str) -> bool {
-        let Some(index) = self.optimistic_user_index(content) else {
+    pub(crate) fn discard_optimistic_user(&mut self, command_id: &str) -> bool {
+        let Some(index) = self.optimistic_user_index(command_id) else {
             return false;
         };
         self.optimistic_user_turns.remove(index);
@@ -523,16 +550,11 @@ impl TranscriptState {
         self.mark_transcript_changed();
     }
 
-    fn optimistic_user_index(&self, content: &str) -> Option<usize> {
+    fn optimistic_user_index(&self, command_id: &str) -> Option<usize> {
         self.optimistic_user_turns
             .iter()
-            .position(|turn| user_text_matches(turn, content))
+            .position(|turn| turn.command_id == command_id)
     }
-}
-
-fn user_text_matches(turn: &Turn, content: &str) -> bool {
-    turn.role == TurnRole::User
-        && matches!(turn.parts.as_slice(), [TurnPart::Text(text)] if text == content)
 }
 
 fn assistant_turn_has_visible_part(turn: &Turn) -> bool {

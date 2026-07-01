@@ -575,6 +575,12 @@ fn compaction_outcome(compaction: &SessionCompaction) -> ContextCompactionOutcom
             .unwrap_or(ContextCompactionStatus::Succeeded),
         reason: details.and_then(|details| details.reason),
         strategy: details.and_then(|details| details.strategy),
+
+        compact_start: 0,
+        first_kept_entry_id: compaction.first_kept_entry_id.clone(),
+        summary_only: compaction.first_kept_entry_id.is_none(),
+        previous_summary: false,
+        session_state: false,
         before_breakdown: details
             .and_then(|details| details.before_breakdown)
             .unwrap_or_default(),

@@ -65,6 +65,11 @@ impl Default for ViewState {
 }
 
 impl ViewState {
+    pub(crate) fn show_cursor(&mut self) {
+        self.cursor_visible = true;
+        self.dirty = true;
+    }
+
     pub(crate) fn set_status(&mut self, status: impl Into<String>) {
         self.status = status.into();
         self.dirty = true;

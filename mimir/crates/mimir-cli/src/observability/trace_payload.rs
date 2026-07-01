@@ -209,6 +209,12 @@ fn context_event_payload(event: &ContextEvent) -> (&'static str, Value) {
                 "status": outcome.status.as_str(),
                 "reason": outcome.reason.map(cersei_agent::ContextCompactionReason::as_str),
                 "strategy": outcome.strategy.map(cersei_agent::ContextCompactionStrategy::as_str),
+
+                "compact_start": outcome.compact_start,
+                "first_kept_entry_id": &outcome.first_kept_entry_id,
+                "summary_only": outcome.summary_only,
+                "previous_summary": outcome.previous_summary,
+                "session_state": outcome.session_state,
                 "before_breakdown": outcome.before_breakdown,
                 "after_breakdown": outcome.after_breakdown,
                 "summary": text_capture(&outcome.summary),
@@ -618,6 +624,12 @@ mod tests {
                 status: cersei_agent::ContextCompactionStatus::Ineffective,
                 reason: Some(cersei_agent::ContextCompactionReason::NoTokenSavings),
                 strategy: Some(cersei_agent::ContextCompactionStrategy::LlmSummary),
+
+                compact_start: 2,
+                first_kept_entry_id: Some("entry-9".to_string()),
+                summary_only: false,
+                previous_summary: true,
+                session_state: true,
                 before_breakdown: breakdown,
                 after_breakdown: ContextTokenBreakdown {
                     total_tokens: 11_133,
@@ -638,6 +650,12 @@ mod tests {
         assert_eq!(payload["output_token_estimate"], 1_150);
         assert_eq!(payload["before_breakdown"]["total_tokens"], 11_133);
         assert_eq!(payload["after_breakdown"]["total_tokens"], 11_133);
+
+        assert_eq!(payload["compact_start"], 2);
+        assert_eq!(payload["first_kept_entry_id"], "entry-9");
+        assert_eq!(payload["summary_only"], false);
+        assert_eq!(payload["previous_summary"], true);
+        assert_eq!(payload["session_state"], true);
     }
 
     #[test]

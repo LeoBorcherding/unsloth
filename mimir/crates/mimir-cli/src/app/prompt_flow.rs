@@ -105,9 +105,11 @@ impl App {
             return;
         };
 
-        self.state.push_optimistic_user(input.visible_text());
+        self.state
+            .push_optimistic_user(command_id.clone(), input.visible_text());
         self.session.push_follow_up(QueuedFollowUp::new(
             self.session_config.id.clone(),
+            command_id.clone(),
             input.clone(),
         ));
         self.session.cancel();
@@ -163,9 +165,8 @@ impl App {
                 None => {}
             },
             Err(error) => {
-                if let Some(follow_up) = self.session.remove_follow_up(command_id) {
-                    self.state
-                        .discard_optimistic_user(follow_up.input().visible_text());
+                if self.session.remove_follow_up(command_id).is_some() {
+                    self.state.discard_optimistic_user(command_id);
                 }
                 self.state
                     .push_system(format!("Error saving follow-up prompt: {error}"));
@@ -178,8 +179,7 @@ impl App {
         let queued = self.session.drain_follow_ups_for_cancel();
         for mut follow_up in queued {
             if follow_up.displayed() {
-                self.state
-                    .discard_optimistic_user(follow_up.input().visible_text());
+                self.state.discard_optimistic_user(follow_up.command_id());
                 follow_up.mark_not_displayed();
             }
             if !follow_up.persisted() {
@@ -209,9 +209,7 @@ impl App {
             return;
         };
         let echo_user = if follow_up.displayed() {
-            !self
-                .state
-                .promote_optimistic_user(follow_up.input().visible_text())
+            !self.state.promote_optimistic_user(follow_up.command_id())
         } else {
             true
         };
@@ -223,9 +221,7 @@ impl App {
         follow_up: &QueuedFollowUp,
         status: cersei_memory::PromptCommandStatus,
     ) -> color_eyre::Result<()> {
-        let Some(command_id) = follow_up.input().prompt_command_id().map(ToOwned::to_owned) else {
-            return Ok(());
-        };
+        let command_id = follow_up.command_id().to_string();
         let command = follow_up.input().prompt_command(command_id, status);
         if self.session_config.id == follow_up.session_id() && self.session.has_agent() {
             self.session.append_prompt_command(command).await?;

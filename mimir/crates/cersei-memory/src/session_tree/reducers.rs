@@ -26,6 +26,23 @@ impl SessionTranscript {
             .find_map(|entry| entry.mode_selection().cloned()))
     }
 
+    /// Returns the latest plan lifecycle on the selected branch.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the selected active path is invalid.
+    pub fn latest_plan_lifecycle(
+        &self,
+        target: &SessionLeafTarget,
+    ) -> Result<Option<SessionPlanLifecycle>> {
+        Ok(self
+            .active_path_entries(target)?
+            .iter()
+            .rev()
+            .find_map(|entry| entry.plan_lifecycle())
+            .cloned())
+    }
+
     /// Returns the active plan lifecycle on the selected branch.
     ///
     /// # Errors

@@ -373,6 +373,12 @@ pub struct ContextCompactionOutcome {
     pub status: ContextCompactionStatus,
     pub reason: Option<ContextCompactionReason>,
     pub strategy: Option<ContextCompactionStrategy>,
+
+    pub compact_start: usize,
+    pub first_kept_entry_id: Option<String>,
+    pub summary_only: bool,
+    pub previous_summary: bool,
+    pub session_state: bool,
     pub before_breakdown: ContextTokenBreakdown,
     pub after_breakdown: ContextTokenBreakdown,
     pub summary: String,

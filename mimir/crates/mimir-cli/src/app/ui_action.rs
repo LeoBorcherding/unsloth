@@ -106,11 +106,32 @@ pub(crate) enum PromptInputAction {
     Submit,
 }
 
+fn ctrl_c_is_global(surface: InputSurface, key_event: KeyEvent) -> bool {
+    if !key_event.modifiers.contains(KeyModifiers::CONTROL)
+        || !matches!(key_event.code, KeyCode::Char('c' | 'C'))
+    {
+        return false;
+    }
+
+    !matches!(
+        surface,
+        InputSurface::Prompt
+            | InputSurface::UserRequest
+            | InputSurface::PlanReview { .. }
+            | InputSurface::PlanView {
+                controls_visible: true,
+                ..
+            }
+            | InputSurface::TreeAction {
+                custom_selected: true,
+                ..
+            }
+    )
+}
+
 impl UiAction {
     pub(crate) fn from_key(surface: InputSurface, key_event: KeyEvent) -> Self {
-        if key_event.modifiers.contains(KeyModifiers::CONTROL)
-            && matches!(key_event.code, KeyCode::Char('c' | 'C'))
-        {
+        if ctrl_c_is_global(surface, key_event) {
             return Self::Global(GlobalAction::InterruptOrQuit);
         }
 
@@ -357,8 +378,12 @@ fn prompt_action(key_event: KeyEvent) -> UiAction {
     let action = match (key_event.modifiers, key_event.code) {
         (_, KeyCode::Char('/')) => PromptInputAction::OpenCommandMenu,
         (_, KeyCode::Char('!')) => PromptInputAction::EnterBashMode,
-        (KeyModifiers::CONTROL, KeyCode::Char('c')) => PromptInputAction::Interrupt,
-        (KeyModifiers::CONTROL, KeyCode::Char('u')) => PromptInputAction::ClearInput,
+        (modifiers, KeyCode::Char('c' | 'C')) if modifiers.contains(KeyModifiers::CONTROL) => {
+            PromptInputAction::Interrupt
+        }
+        (modifiers, KeyCode::Char('u' | 'U')) if modifiers.contains(KeyModifiers::CONTROL) => {
+            PromptInputAction::ClearInput
+        }
         (modifiers, KeyCode::Char('t' | 'T')) if modifiers.contains(KeyModifiers::CONTROL) => {
             PromptInputAction::OpenLatestTranscript
         }
@@ -451,11 +476,7 @@ mod tests {
 
     #[test]
     fn ctrl_c_is_global_interrupt_or_quit_action() {
-        for surface in [
-            InputSurface::Prompt,
-            InputSurface::Overlay,
-            InputSurface::TranscriptExpansion,
-        ] {
+        for surface in [InputSurface::Overlay, InputSurface::TranscriptExpansion] {
             assert_eq!(
                 UiAction::from_key(
                     surface,
@@ -464,6 +485,29 @@ mod tests {
                 UiAction::Global(GlobalAction::InterruptOrQuit)
             );
         }
+    }
+
+    #[test]
+    fn ctrl_c_routes_to_prompt_interrupt_when_prompt_text_can_clear() {
+        assert_eq!(
+            UiAction::from_key(
+                InputSurface::Prompt,
+                modified_key(KeyCode::Char('c'), KeyModifiers::CONTROL),
+            ),
+            UiAction::Prompt(PromptInputAction::Interrupt)
+        );
+
+        assert_eq!(
+            UiAction::from_key(
+                InputSurface::PlanReview {
+                    plan_view_open: false,
+                    prompt_empty: false,
+                    focus: PlanControlFocus::Prompt,
+                },
+                modified_key(KeyCode::Char('c'), KeyModifiers::CONTROL),
+            ),
+            UiAction::Prompt(PromptInputAction::Interrupt)
+        );
     }
 
     #[test]

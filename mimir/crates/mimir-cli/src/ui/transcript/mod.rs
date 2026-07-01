@@ -64,16 +64,33 @@ fn normal_transcript_lines(
         return with_startup_splash(app, committed.iter().cloned());
     }
 
-    let progressing = cache.progressing_lines(app, width, ToolOutputMode::Preview);
-    let optimistic = optimistic_user_lines(app, width, ToolOutputMode::Preview);
-    let mut lines = Vec::with_capacity(
-        committed
-            .len()
-            .saturating_add(progressing.len())
-            .saturating_add(optimistic.len()),
-    );
+    let mut lines = Vec::with_capacity(committed.len());
     lines.extend(committed.iter().cloned());
-    if !committed.is_empty() && (!progressing.is_empty() || !optimistic.is_empty()) {
+    append_live_tail_lines(
+        &mut lines,
+        app,
+        width,
+        cache,
+        ToolOutputMode::Preview,
+        committed.is_empty(),
+    );
+    with_startup_splash(app, lines)
+}
+fn append_live_tail_lines(
+    lines: &mut Vec<Line<'static>>,
+    app: &App,
+    width: u16,
+    cache: &mut TranscriptRenderCache,
+    output_mode: ToolOutputMode,
+    committed_is_empty: bool,
+) {
+    let progressing = cache.progressing_lines(app, width, output_mode);
+    let optimistic = optimistic_user_lines(app, width, output_mode);
+    if progressing.is_empty() && optimistic.is_empty() {
+        return;
+    }
+
+    if !committed_is_empty {
         if progressing.is_empty() {
             lines.push(Line::default());
         } else {
@@ -87,14 +104,13 @@ fn normal_transcript_lines(
         lines.push(Line::default());
     }
     lines.extend(optimistic);
-    with_startup_splash(app, lines)
 }
 
 fn optimistic_user_lines(app: &App, width: u16, output_mode: ToolOutputMode) -> Vec<Line<'static>> {
     let turns = app.state.transcript.optimistic_user_turns();
     let mut lines = Vec::new();
     for (index, turn) in turns.iter().enumerate() {
-        lines.extend(turn_lines_with_mode(turn, width, output_mode));
+        lines.extend(turn_lines_with_mode(turn.turn(), width, output_mode));
         if index + 1 < turns.len() {
             lines.push(Line::default());
         }

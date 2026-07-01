@@ -20,6 +20,8 @@ pub(crate) enum ActiveStreamKind {
 #[derive(Debug, Clone)]
 pub(crate) struct QueuedFollowUp {
     session_id: String,
+
+    command_id: String,
     input: RunInput,
     persisted: bool,
     displayed: bool,
@@ -27,9 +29,11 @@ pub(crate) struct QueuedFollowUp {
 }
 
 impl QueuedFollowUp {
-    pub(crate) fn new(session_id: String, input: RunInput) -> Self {
+    pub(crate) fn new(session_id: String, command_id: String, input: RunInput) -> Self {
+        debug_assert_eq!(input.prompt_command_id(), Some(command_id.as_str()));
         Self {
             session_id,
+            command_id,
             input,
             persisted: false,
             displayed: true,
@@ -38,8 +42,13 @@ impl QueuedFollowUp {
     }
 
     pub(crate) fn restored(session_id: String, input: RunInput) -> Self {
+        let command_id = input
+            .prompt_command_id()
+            .expect("restored follow-up prompt command must carry its command id")
+            .to_string();
         Self {
             session_id,
+            command_id,
             input,
             persisted: true,
             displayed: false,
@@ -49,6 +58,10 @@ impl QueuedFollowUp {
 
     pub(crate) fn session_id(&self) -> &str {
         &self.session_id
+    }
+
+    pub(crate) fn command_id(&self) -> &str {
+        &self.command_id
     }
 
     pub(crate) fn input(&self) -> &RunInput {
@@ -409,7 +422,7 @@ fn remove_follow_up(
 fn follow_up_index(follow_ups: &VecDeque<QueuedFollowUp>, command_id: &str) -> Option<usize> {
     follow_ups
         .iter()
-        .position(|follow_up| follow_up.input.prompt_command_id() == Some(command_id))
+        .position(|follow_up| follow_up.command_id == command_id)
 }
 
 #[expect(

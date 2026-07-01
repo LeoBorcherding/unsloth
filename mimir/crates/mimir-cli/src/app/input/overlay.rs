@@ -7,8 +7,14 @@ impl App {
         &mut self,
         action: OverlayInputAction,
     ) -> color_eyre::Result<()> {
+        let edited_text = matches!(action, OverlayInputAction::EditText(_));
+
         let effect = self.state.view.overlay.handle_input(action);
         self.apply_overlay_effect(effect).await?;
+        if edited_text {
+            self.note_text_input_activity();
+        }
+
         self.state.view.dirty = true;
         Ok(())
     }

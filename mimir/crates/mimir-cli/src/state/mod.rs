@@ -47,6 +47,8 @@ pub use stats_state::{CumulativeUsage, StatsState};
 pub use status::StatusState;
 pub use text_editor::TextEditor;
 pub(crate) use text_editor::{TextEdit, TextEditKey, TextEditModifiers, normalize_paste_newlines};
+#[cfg(test)]
+pub(crate) use transcript_state::OptimisticUserTurn;
 pub use transcript_state::{ActiveRequest, TranscriptExpansion, TranscriptState};
 pub use tree_action::{TreeActionChoice, TreeActionChooser};
 pub(crate) use view_state::InputSurface;

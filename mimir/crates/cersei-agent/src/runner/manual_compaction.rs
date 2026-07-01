@@ -49,6 +49,8 @@ pub(crate) async fn compact_context_streaming(
                 &request_bundle.model,
                 &analysis,
                 request_bundle.message_count,
+
+                None,
             ),
         ) => result?,
         () = graceful_cancel.cancelled() => {

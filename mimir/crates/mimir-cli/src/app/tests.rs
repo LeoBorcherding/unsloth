@@ -124,6 +124,12 @@ fn compacted_context_outcome() -> ContextCompactionOutcome {
         status: ContextCompactionStatus::Succeeded,
         reason: None,
         strategy: Some(ContextCompactionStrategy::LlmSummary),
+
+        compact_start: 1,
+        first_kept_entry_id: Some("entry-2".to_string()),
+        summary_only: false,
+        previous_summary: true,
+        session_state: true,
         before_breakdown: ContextTokenBreakdown {
             total_tokens: 10_000,
             system_prompt_tokens: 1_000,
@@ -399,6 +405,25 @@ async fn ctrl_c_while_streaming_queues_cancel() {
         Event::App(AppEvent::Cancel) => {}
         event => panic!("expected cancel app event, got {event:?}"),
     }
+}
+
+#[tokio::test]
+async fn ctrl_c_with_prompt_text_clears_before_cancel_or_quit() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.begin_stream();
+    app.state.insert_str("draft follow-up");
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+
+    assert!(app.state.input_is_empty());
+    assert!(!app.quit_armed);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(10), app.events.next())
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]
@@ -2400,7 +2425,7 @@ async fn realtime_follow_up_during_plan_implementation_keeps_plan_intent() {
             .transcript
             .optimistic_user_turns()
             .last()
-            .map(crate::state::Turn::text_content),
+            .map(crate::state::OptimisticUserTurn::text_content),
         Some("tighten scope".to_string())
     );
     assert!(app.state.transcript.turns.is_empty());
@@ -2487,7 +2512,7 @@ async fn late_follow_up_persistence_waits_during_session_resume() {
             .transcript
             .optimistic_user_turns()
             .last()
-            .map(crate::state::Turn::text_content),
+            .map(crate::state::OptimisticUserTurn::text_content),
         Some("continue".to_string())
     );
     assert!(!app.session.is_streaming());
@@ -3555,6 +3580,35 @@ fn tick_toggles_cursor_after_blink_interval() {
     app.tick();
 
     assert!(!app.state.view.cursor_visible);
+}
+
+#[tokio::test]
+async fn prompt_navigation_restores_cursor_and_delays_blink() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.insert_str("abc");
+    app.state.view.cursor_visible = false;
+    app.cursor_blink_ticks = CURSOR_BLINK_TICKS.saturating_sub(1);
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert!(app.state.view.cursor_visible);
+    app.tick();
+    assert!(app.state.view.cursor_visible);
+}
+
+#[test]
+fn paste_restores_cursor_and_delays_blink() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.view.cursor_visible = false;
+    app.cursor_blink_ticks = CURSOR_BLINK_TICKS.saturating_sub(1);
+
+    app.handle_paste("pasted text");
+
+    assert!(app.state.view.cursor_visible);
+    app.tick();
+    assert!(app.state.view.cursor_visible);
 }
 
 #[test]

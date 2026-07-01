@@ -1,8 +1,9 @@
 use super::*;
 use async_trait::async_trait;
 use cersei_memory::{
-    InMemory, Memory, SessionBranchSummary, SessionCompaction, SessionFileContextRecord,
-    SessionLeafTarget, SessionTranscript,
+    InMemory, Memory, ProjectedCompaction, ProjectedMessage, ProjectedSessionEntry,
+    SessionBranchSummary, SessionCompaction, SessionFileContextRecord, SessionLeafTarget,
+    SessionTranscript,
 };
 use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
 use cersei_types::{MemoryEntry, SessionInfo, StopReason, StreamEvent, Usage};
@@ -553,6 +554,7 @@ async fn compact_events_for_analysis(
             agent.model.model.as_deref().unwrap_or("claude-sonnet-4-6"),
             &analysis,
             message_count,
+            None,
         ),
     )
     .await
@@ -1327,6 +1329,7 @@ async fn preflight_compaction_surfaces_ordered_persistence_failure() {
             agent.model.model.as_deref().unwrap_or("claude-sonnet-4-6"),
             &analysis,
             agent.messages().len(),
+            None,
         ),
     )
     .await
@@ -1472,6 +1475,63 @@ async fn preflight_compaction_replaces_history_with_checkpoint() {
 }
 
 #[test]
+fn projected_compaction_context_keeps_pending_user_by_entry_id() {
+    let previous_summary = compact::format_compact_summary("previous summary");
+    let projected = vec![
+        ProjectedSessionEntry::Compaction(ProjectedCompaction {
+            entry_id: "cmp-1".to_string(),
+            compaction: SessionCompaction {
+                summary: previous_summary.clone(),
+                first_kept_entry_id: None,
+                tokens_before: 100,
+                details: Some(SessionCompactionDetails {
+                    read_files: vec!["src/lib.rs".to_string()],
+                    modified_files: vec!["src/main.rs".to_string()],
+                    ..SessionCompactionDetails::default()
+                }),
+            },
+        }),
+        ProjectedSessionEntry::Message(ProjectedMessage {
+            entry_id: "assistant-1".to_string(),
+            message: Message::assistant("completed work ".repeat(200)),
+        }),
+        ProjectedSessionEntry::Message(ProjectedMessage {
+            entry_id: "user-2".to_string(),
+            message: Message::user("active request"),
+        }),
+    ];
+
+    let context = compact_context_from_projected_entries(&projected, 8, None);
+
+    assert_eq!(context.compact_start, 1);
+    assert_eq!(context.kept_start, Some(2));
+    assert_eq!(context.first_kept_entry_id.as_deref(), Some("user-2"));
+    assert_eq!(
+        context.previous_summary.as_deref(),
+        Some(previous_summary.as_str())
+    );
+    assert_eq!(context.previous_file_operations.read_files, ["src/lib.rs"]);
+    assert_eq!(
+        context.previous_file_operations.modified_files,
+        ["src/main.rs"]
+    );
+}
+
+#[test]
+fn projected_compaction_context_uses_summary_only_for_completed_tail() {
+    let projected = vec![ProjectedSessionEntry::Message(ProjectedMessage {
+        entry_id: "assistant-1".to_string(),
+        message: Message::assistant("completed work"),
+    })];
+
+    let context = compact_context_from_projected_entries(&projected, 8, None);
+
+    assert_eq!(context.compact_start, 0);
+    assert_eq!(context.kept_start, None);
+    assert_eq!(context.first_kept_entry_id, None);
+}
+
+#[test]
 fn compaction_status_reports_any_reduction_as_success() {
     let pending = PendingContextCompaction {
         turn: 1,
@@ -1481,9 +1541,10 @@ fn compaction_status_reports_any_reduction_as_success() {
         context_window: 500,
         strategy: Some(ContextCompactionStrategy::LlmSummary),
         summary: String::new(),
-        kept_start: Some(0),
         kept_message_count: 0,
         kept_token_estimate: 0,
+
+        decision: CompactionDecision::default(),
         file_operations: compact::FileOperations::default(),
         original_messages: Vec::new(),
         before_breakdown: ContextTokenBreakdown::default(),
@@ -1505,9 +1566,10 @@ fn compaction_status_allows_large_kept_suffix_when_tokens_decrease() {
         context_window: 500,
         strategy: Some(ContextCompactionStrategy::LlmSummary),
         summary: String::new(),
-        kept_start: Some(0),
         kept_message_count: 3,
         kept_token_estimate: 450,
+
+        decision: CompactionDecision::default(),
         file_operations: compact::FileOperations::default(),
         original_messages: Vec::new(),
         before_breakdown: ContextTokenBreakdown::default(),
@@ -1529,9 +1591,10 @@ fn compaction_status_reports_no_reduction_as_ineffective() {
         context_window: 500,
         strategy: Some(ContextCompactionStrategy::LlmSummary),
         summary: String::new(),
-        kept_start: Some(0),
         kept_message_count: 3,
         kept_token_estimate: 450,
+
+        decision: CompactionDecision::default(),
         file_operations: compact::FileOperations::default(),
         original_messages: Vec::new(),
         before_breakdown: ContextTokenBreakdown::default(),
@@ -1571,9 +1634,10 @@ async fn no_reduction_restores_messages_and_does_not_persist_compaction() {
         context_window: 10_000,
         strategy: Some(ContextCompactionStrategy::LlmSummary),
         summary: "summary".to_string(),
-        kept_start: Some(1),
         kept_message_count: 1,
         kept_token_estimate: 10,
+
+        decision: CompactionDecision::default(),
         file_operations: compact::FileOperations::default(),
         original_messages: original_messages.clone(),
         before_breakdown: ContextTokenBreakdown {

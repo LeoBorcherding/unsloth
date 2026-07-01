@@ -296,6 +296,12 @@ fn event_records_include_compaction_outcome_fields() {
                 status: ContextCompactionStatus::Ineffective,
                 reason: Some(ContextCompactionReason::NoTokenSavings),
                 strategy: Some(ContextCompactionStrategy::LlmSummary),
+
+                compact_start: 2,
+                first_kept_entry_id: Some("entry-9".to_string()),
+                summary_only: false,
+                previous_summary: true,
+                session_state: true,
                 before_breakdown: breakdown,
                 after_breakdown: ContextTokenBreakdown {
                     total_tokens: 11_133,

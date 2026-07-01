@@ -1,7 +1,12 @@
-use cersei_memory::{ProjectedSessionEntry, SessionCompaction, SessionCompactionDetails};
+use cersei_memory::{
+    PlanLifecycleStatus, ProjectedSessionEntry, PromptCommandStatus, RunLifecycleStatus,
+    SessionCompaction, SessionCompactionDetails, SessionLeafTarget, SessionPlanLifecycle,
+    SessionPromptCommand, SessionRunLifecycle, SessionTranscript,
+};
 use cersei_types::{
     CerseiError, ContextCompactionReason, ContextCompactionStatus, ContextCompactionStrategy,
-    ContextTokenBreakdown, Message, Result,
+    ContextTokenBreakdown, Message, PromptIntent, Result, TaskIntent,
+    text::truncate_middle_with_marker,
 };
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -15,6 +20,33 @@ use crate::{
 };
 
 use super::{cancel, context_events::emit_agent_event, history};
+
+const PROMPT_COMMAND_PREVIEW_CHAR_LIMIT: usize = 240;
+
+#[derive(Debug, Clone, Default)]
+struct CompactionDecision {
+    compact_start: usize,
+
+    kept_start: Option<usize>,
+    first_kept_entry_id: Option<String>,
+    summary_only: bool,
+    previous_summary: bool,
+    session_state: bool,
+}
+
+impl CompactionDecision {
+    fn from_context(context: &compact::CompactContext) -> Self {
+        Self {
+            compact_start: context.compact_start,
+
+            kept_start: context.kept_start,
+            first_kept_entry_id: context.first_kept_entry_id.clone(),
+            summary_only: context.kept_start.is_none(),
+            previous_summary: context.previous_summary.is_some(),
+            session_state: context.session_state.is_some(),
+        }
+    }
+}
 
 #[derive(Debug)]
 struct ContextPressure {
@@ -37,9 +69,10 @@ pub(super) struct PendingContextCompaction {
     context_window: u64,
     strategy: Option<ContextCompactionStrategy>,
     summary: String,
-    kept_start: Option<usize>,
     kept_message_count: usize,
     kept_token_estimate: u64,
+
+    decision: CompactionDecision,
     file_operations: compact::FileOperations,
     original_messages: Vec<Message>,
     before_breakdown: ContextTokenBreakdown,
@@ -50,6 +83,8 @@ pub(super) struct ContextCompactionRequest<'a> {
     model: &'a str,
     analysis: &'a ContextAnalysis,
     message_count: usize,
+
+    request_plan_guidance: Option<&'a str>,
 }
 
 impl<'a> ContextCompactionRequest<'a> {
@@ -57,11 +92,15 @@ impl<'a> ContextCompactionRequest<'a> {
         model: &'a str,
         analysis: &'a ContextAnalysis,
         message_count: usize,
+
+        request_plan_guidance: Option<&'a str>,
     ) -> Self {
         Self {
             model,
             analysis,
             message_count,
+
+            request_plan_guidance,
         }
     }
 }
@@ -98,7 +137,7 @@ pub(super) async fn preflight_compact_if_needed(
         turn,
         pressure,
         None,
-        compact::CompactPolicy::AutoStrict,
+        request.request_plan_guidance,
     )
     .await
 }
@@ -122,7 +161,7 @@ pub(super) async fn compact_context_for_request(
         turn,
         pressure,
         custom_instructions,
-        compact::CompactPolicy::ManualCheckpoint,
+        request.request_plan_guidance,
     )
     .await
 }
@@ -152,7 +191,7 @@ async fn compact_for_pressure(
     turn: u32,
     pressure: ContextPressure,
     custom_instructions: Option<&str>,
-    policy: compact::CompactPolicy,
+    request_plan_guidance: Option<&str>,
 ) -> Result<Option<PendingContextCompaction>> {
     if static_overhead_from_breakdown(&pressure.before_breakdown) >= pressure.context_window {
         emit_compaction_started(agent, event_tx, turn, &pressure).await;
@@ -169,8 +208,13 @@ async fn compact_for_pressure(
         return Ok(None);
     }
     emit_compaction_started(agent, event_tx, turn, &pressure).await;
-    let applied =
-        compact_conversation_for_pressure(agent, &pressure, custom_instructions, policy).await?;
+    let applied = compact_conversation_for_pressure(
+        agent,
+        &pressure,
+        custom_instructions,
+        request_plan_guidance,
+    )
+    .await?;
     if !applied.applied {
         let reason = applied
             .reason
@@ -202,9 +246,10 @@ async fn compact_for_pressure(
         context_window: pressure.context_window,
         strategy: applied.strategy,
         summary: applied.summary,
-        kept_start: applied.kept_start,
         kept_message_count: applied.kept_message_count,
         kept_token_estimate: applied.kept_token_estimate,
+
+        decision: applied.decision,
         file_operations: applied.file_operations,
         original_messages: applied.original_messages,
         before_breakdown: pressure.before_breakdown,
@@ -276,6 +321,12 @@ pub(super) async fn complete_preflight_compaction(
         status,
         reason,
         strategy: pending.strategy,
+
+        compact_start: pending.decision.compact_start,
+        first_kept_entry_id: pending.decision.first_kept_entry_id.clone(),
+        summary_only: pending.decision.summary_only,
+        previous_summary: pending.decision.previous_summary,
+        session_state: pending.decision.session_state,
         before_breakdown: pending.before_breakdown,
         after_breakdown,
         summary: pending.summary.clone(),
@@ -375,6 +426,12 @@ async fn emit_completed_without_mutation(
         status,
         reason,
         strategy: None,
+
+        compact_start: 0,
+        first_kept_entry_id: None,
+        summary_only: false,
+        previous_summary: false,
+        session_state: false,
         before_breakdown: pressure.before_breakdown,
         after_breakdown: pressure.before_breakdown,
         summary: summary.to_string(),
@@ -473,9 +530,10 @@ struct AppliedCompaction {
     messages_after: usize,
     strategy: Option<ContextCompactionStrategy>,
     summary: String,
-    kept_start: Option<usize>,
     kept_message_count: usize,
     kept_token_estimate: u64,
+
+    decision: CompactionDecision,
     file_operations: compact::FileOperations,
     original_messages: Vec<Message>,
     reason: Option<ContextCompactionReason>,
@@ -485,12 +543,15 @@ async fn compact_conversation_for_pressure(
     agent: &Agent,
     pressure: &ContextPressure,
     custom_instructions: Option<&str>,
-    policy: compact::CompactPolicy,
+    request_plan_guidance: Option<&str>,
 ) -> Result<AppliedCompaction> {
     let msgs_snapshot = agent.conversation.messages.lock().clone();
-    let mut compact_context = compact_context_for_agent(agent).await?;
-    compact_context.policy = policy;
-    let budget = compact_budget(agent, pressure);
+    let compactable_token_estimate = compactable_tokens(&pressure.before_breakdown);
+    let kept_suffix_tokens = kept_suffix_token_budget(compactable_token_estimate);
+    let compact_context =
+        compact_context_for_agent(agent, kept_suffix_tokens, request_plan_guidance).await?;
+    let decision = CompactionDecision::from_context(&compact_context);
+    let budget = compact_budget(agent, pressure, compactable_token_estimate);
     match compact::compact_conversation_with_summary_messages(
         agent.provider.as_ref(),
         &msgs_snapshot,
@@ -503,16 +564,16 @@ async fn compact_conversation_for_pressure(
     .await
     {
         Ok(result) if !result.summary.is_empty() && result.tokens_after < result.tokens_before => {
-            Ok(apply_llm_summary(agent, &msgs_snapshot, result))
+            Ok(apply_llm_summary(agent, &msgs_snapshot, result, decision))
         }
         Ok(result) if !result.summary.is_empty() => Ok(AppliedCompaction {
             applied: false,
             messages_after: pressure.messages_before,
             strategy: None,
             summary: String::new(),
-            kept_start: None,
             kept_message_count: 0,
             kept_token_estimate: 0,
+            decision,
             file_operations: compact::FileOperations::default(),
             original_messages: msgs_snapshot,
             reason: Some(ContextCompactionReason::NoTokenSavings),
@@ -522,9 +583,13 @@ async fn compact_conversation_for_pressure(
             messages_after: pressure.messages_before,
             strategy: None,
             summary: String::new(),
-            kept_start: None,
             kept_message_count: 0,
             kept_token_estimate: 0,
+            decision: CompactionDecision {
+                first_kept_entry_id: result.first_kept_entry_id,
+                compact_start: result.compact_start,
+                ..decision
+            },
             file_operations: compact::FileOperations::default(),
             original_messages: msgs_snapshot,
             reason: result
@@ -542,9 +607,9 @@ async fn compact_conversation_for_pressure(
                 messages_after: pressure.messages_before,
                 strategy: None,
                 summary: format!("summary model failed: {error}"),
-                kept_start: None,
                 kept_message_count: 0,
                 kept_token_estimate: 0,
+                decision,
                 file_operations: compact::FileOperations::default(),
                 original_messages: msgs_snapshot,
                 reason: Some(ContextCompactionReason::SummaryModelFailed),
@@ -552,78 +617,337 @@ async fn compact_conversation_for_pressure(
         }
     }
 }
-
-async fn compact_context_for_agent(agent: &Agent) -> Result<compact::CompactContext> {
-    let fallback = compact_context_from_active_messages(agent);
+async fn compact_context_for_agent(
+    agent: &Agent,
+    kept_suffix_token_budget: u64,
+    request_plan_guidance: Option<&str>,
+) -> Result<compact::CompactContext> {
+    let messages = agent.conversation.messages.lock().clone();
+    let request_state = request_plan_guidance.map(|guidance| compact::CompactionSessionState {
+        request_plan_guidance: Some(guidance.to_string()),
+        ..compact::CompactionSessionState::default()
+    });
     let (Some(memory), Some(session_id)) =
         (&agent.integrations.memory, &agent.conversation.session_id)
     else {
-        return Ok(fallback);
+        return Ok(compact_context_from_active_messages(
+            &messages,
+            kept_suffix_token_budget,
+            request_state,
+        ));
     };
 
     let transcript = memory.load_transcript(session_id).await?;
     let target = memory.active_leaf_target(session_id).await?;
+    let session_state = compaction_session_state(&transcript, &target, request_plan_guidance)?;
     let projected = transcript.active_projected_entries(&target)?;
-    let Some((index, compaction)) =
-        projected
-            .iter()
-            .enumerate()
-            .rev()
-            .find_map(|(index, entry)| match entry {
-                ProjectedSessionEntry::Compaction(compaction) => {
-                    Some((index, &compaction.compaction))
-                }
-                ProjectedSessionEntry::Message(_) | ProjectedSessionEntry::BranchSummary(_) => None,
-            })
-    else {
-        return Ok(fallback);
-    };
-
-    Ok(compact::CompactContext {
-        compact_start: index + 1,
-        previous_summary: Some(compaction.summary.clone()),
-        previous_file_operations: compaction.details.as_ref().map_or_else(
-            compact::FileOperations::default,
-            |details| compact::FileOperations {
-                read_files: details.read_files.clone(),
-                modified_files: details.modified_files.clone(),
-            },
-        ),
-        policy: compact::CompactPolicy::AutoStrict,
-    })
+    let mut context =
+        compact_context_from_projected_entries(&projected, kept_suffix_token_budget, session_state);
+    apply_active_message_boundary(
+        &mut context,
+        &messages,
+        kept_suffix_token_budget,
+        &projected,
+    );
+    Ok(context)
 }
-
-fn compact_context_from_active_messages(agent: &Agent) -> compact::CompactContext {
-    let messages = agent.conversation.messages.lock();
-    let Some(index) = messages
+fn compact_context_from_projected_entries(
+    projected: &[ProjectedSessionEntry],
+    kept_suffix_token_budget: u64,
+    session_state: Option<compact::CompactionSessionState>,
+) -> compact::CompactContext {
+    let previous = projected
         .iter()
-        .rposition(|message| compact::is_checkpoint_summary(&message.model_text()))
-    else {
-        return compact::CompactContext::default();
-    };
+        .enumerate()
+        .rev()
+        .find_map(|(index, entry)| match entry {
+            ProjectedSessionEntry::Compaction(compaction) => Some((index, &compaction.compaction)),
+            ProjectedSessionEntry::Message(_) | ProjectedSessionEntry::BranchSummary(_) => None,
+        });
+    let (compact_start, previous_summary, previous_file_operations) = previous.map_or_else(
+        || (0, None, compact::FileOperations::default()),
+        |(index, compaction)| {
+            let file_operations = compaction.details.as_ref().map_or_else(
+                compact::FileOperations::default,
+                |details| compact::FileOperations {
+                    read_files: details.read_files.clone(),
+                    modified_files: details.modified_files.clone(),
+                },
+            );
+            (index + 1, Some(compaction.summary.clone()), file_operations)
+        },
+    );
+    let kept_start = selected_kept_start(
+        projected.len(),
+        compact_start,
+        kept_suffix_token_budget,
+        |index| projected.get(index).and_then(projected_message),
+    );
+    let first_kept_entry_id = kept_start.map(|index| projected[index].entry_id().to_string());
+
     compact::CompactContext {
-        compact_start: index + 1,
-        previous_summary: Some(messages[index].model_text()),
-        previous_file_operations: compact::FileOperations::default(),
-        policy: compact::CompactPolicy::AutoStrict,
+        compact_start,
+        kept_start,
+        first_kept_entry_id,
+        previous_summary,
+        previous_file_operations,
+        session_state,
     }
 }
 
-fn compact_budget(agent: &Agent, pressure: &ContextPressure) -> compact::CompactBudget {
+fn apply_active_message_boundary(
+    context: &mut compact::CompactContext,
+    messages: &[Message],
+    kept_suffix_token_budget: u64,
+    projected: &[ProjectedSessionEntry],
+) {
+    let kept_start = selected_kept_start(
+        messages.len(),
+        context.compact_start,
+        kept_suffix_token_budget,
+        |index| messages.get(index),
+    );
+    context.kept_start = kept_start;
+    context.first_kept_entry_id =
+        kept_start.and_then(|index| projected_first_kept_entry_id(projected, index));
+}
+
+fn projected_first_kept_entry_id(
+    projected: &[ProjectedSessionEntry],
+    index: usize,
+) -> Option<String> {
+    match projected.get(index) {
+        Some(
+            ProjectedSessionEntry::Message(message) | ProjectedSessionEntry::BranchSummary(message),
+        ) => Some(message.entry_id.clone()),
+        Some(ProjectedSessionEntry::Compaction(_)) | None => None,
+    }
+}
+
+fn projected_message(entry: &ProjectedSessionEntry) -> Option<&Message> {
+    match entry {
+        ProjectedSessionEntry::Message(message) | ProjectedSessionEntry::BranchSummary(message) => {
+            Some(&message.message)
+        }
+        ProjectedSessionEntry::Compaction(_) => None,
+    }
+}
+
+fn selected_kept_start<'a, F>(
+    len: usize,
+    compact_start: usize,
+    token_budget: u64,
+    message_at: F,
+) -> Option<usize>
+where
+    F: Fn(usize) -> Option<&'a Message>,
+{
+    if compact_start >= len {
+        return None;
+    }
+
+    let mut latest_safe = None;
+    for index in compact_start.saturating_add(1)..len {
+        let Some(message) = message_at(index) else {
+            continue;
+        };
+        if !compact::can_start_kept_suffix(message) {
+            continue;
+        }
+        latest_safe = Some(index);
+        if suffix_token_estimate(len, index, &message_at) <= token_budget {
+            return Some(index);
+        }
+    }
+    latest_safe
+}
+
+fn suffix_token_estimate<'a, F>(len: usize, start: usize, message_at: &F) -> u64
+where
+    F: Fn(usize) -> Option<&'a Message>,
+{
+    (start..len)
+        .filter_map(message_at)
+        .map(|message| compact::estimate_tokens(&message.model_text()))
+        .sum()
+}
+
+fn compaction_session_state(
+    transcript: &SessionTranscript,
+    target: &SessionLeafTarget,
+    request_plan_guidance: Option<&str>,
+) -> Result<Option<compact::CompactionSessionState>> {
+    let state = compact::CompactionSessionState {
+        active_leaf: Some(
+            target
+                .resolved_entry_id(transcript)
+                .unwrap_or_else(|| "root".to_string()),
+        ),
+        plan: transcript
+            .latest_plan_lifecycle(target)?
+            .as_ref()
+            .map(compaction_plan_state),
+        pending_prompt_commands: transcript
+            .pending_prompt_commands(target)?
+            .iter()
+            .map(compaction_prompt_command_state)
+            .collect(),
+        run: transcript
+            .current_run_lifecycle(target)?
+            .as_ref()
+            .map(compaction_run_state),
+        request_plan_guidance: request_plan_guidance.map(ToString::to_string),
+    };
+    Ok((!state.is_empty()).then_some(state))
+}
+
+fn compaction_plan_state(lifecycle: &SessionPlanLifecycle) -> compact::CompactionPlanState {
+    compact::CompactionPlanState {
+        status: plan_status_label(lifecycle.status).to_string(),
+        plan_id: lifecycle.artifact.plan_id.clone(),
+        slug: lifecycle.artifact.slug.clone(),
+        display_name: lifecycle.artifact.display_name.clone(),
+        path: lifecycle.artifact.path.display().to_string(),
+    }
+}
+
+fn compaction_prompt_command_state(
+    command: &SessionPromptCommand,
+) -> compact::CompactionPromptCommandState {
+    compact::CompactionPromptCommandState {
+        command_id: command.command_id.clone(),
+        status: prompt_status_label(command.status).to_string(),
+        text_preview: prompt_command_preview(&command.text),
+        prompt_intent: prompt_intent_label(command.prompt_intent).to_string(),
+        task_intent: task_intent_label(&command.task_intent),
+        reference_count: command.references.len(),
+        skill_count: command.skills.len(),
+    }
+}
+
+fn compaction_run_state(lifecycle: &SessionRunLifecycle) -> compact::CompactionRunState {
+    compact::CompactionRunState {
+        run_id: lifecycle.run_id.clone(),
+        status: run_status_label(lifecycle.status).to_string(),
+        prompt_command_id: lifecycle.prompt_command_id.clone(),
+    }
+}
+
+fn prompt_command_preview(text: &str) -> String {
+    truncate_middle_with_marker(
+        text.trim(),
+        PROMPT_COMMAND_PREVIEW_CHAR_LIMIT,
+        " [... prompt command text omitted ...] ",
+    )
+}
+
+fn plan_status_label(status: PlanLifecycleStatus) -> &'static str {
+    match status {
+        PlanLifecycleStatus::Drafting => "drafting",
+        PlanLifecycleStatus::ReviewPending => "review_pending",
+        PlanLifecycleStatus::SavedStopped => "saved_stopped",
+        PlanLifecycleStatus::Accepted => "accepted",
+        PlanLifecycleStatus::Implementing => "implementing",
+        PlanLifecycleStatus::Completed => "completed",
+        PlanLifecycleStatus::Abandoned => "abandoned",
+    }
+}
+
+fn prompt_status_label(status: PromptCommandStatus) -> &'static str {
+    match status {
+        PromptCommandStatus::Queued => "queued",
+        PromptCommandStatus::Started => "started",
+        PromptCommandStatus::Cancelled => "cancelled",
+        PromptCommandStatus::Completed => "completed",
+        PromptCommandStatus::Errored => "errored",
+    }
+}
+
+fn run_status_label(status: RunLifecycleStatus) -> &'static str {
+    match status {
+        RunLifecycleStatus::Started => "started",
+        RunLifecycleStatus::Cancelled => "cancelled",
+        RunLifecycleStatus::Completed => "completed",
+        RunLifecycleStatus::Errored => "errored",
+    }
+}
+
+fn prompt_intent_label(intent: PromptIntent) -> &'static str {
+    match intent {
+        PromptIntent::Fresh => "fresh",
+        PromptIntent::Ask => "ask",
+        PromptIntent::Continue => "continue",
+        PromptIntent::RealtimeFollowUp => "realtime_follow_up",
+    }
+}
+
+fn task_intent_label(intent: &TaskIntent) -> String {
+    match intent {
+        TaskIntent::AutoRoute => "auto_route".to_string(),
+        TaskIntent::Mode { selection } => {
+            let modes = selection
+                .modes()
+                .iter()
+                .map(|mode| mode.mode_id())
+                .collect::<Vec<_>>()
+                .join("+");
+            format!("mode:{modes}")
+        }
+        TaskIntent::PlanDraft => "plan_draft".to_string(),
+        TaskIntent::PlanRefine { artifact } => {
+            format!("plan_refine:{}", artifact.path.display())
+        }
+        TaskIntent::PlanImplement { artifact, context } => {
+            format!("plan_implement:{context:?}:{}", artifact.path.display())
+        }
+    }
+}
+
+fn compact_context_from_active_messages(
+    messages: &[Message],
+    kept_suffix_token_budget: u64,
+    session_state: Option<compact::CompactionSessionState>,
+) -> compact::CompactContext {
+    let previous = messages
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, message)| compact::is_checkpoint_summary(&message.model_text()));
+    let (compact_start, previous_summary) = previous.map_or((0, None), |(index, message)| {
+        (index + 1, Some(message.model_text()))
+    });
+    let kept_start = selected_kept_start(
+        messages.len(),
+        compact_start,
+        kept_suffix_token_budget,
+        |index| messages.get(index),
+    );
+
+    compact::CompactContext {
+        compact_start,
+        kept_start,
+        first_kept_entry_id: None,
+        previous_summary,
+        previous_file_operations: compact::FileOperations::default(),
+        session_state,
+    }
+}
+fn compact_budget(
+    agent: &Agent,
+    pressure: &ContextPressure,
+    compactable_tokens: u64,
+) -> compact::CompactBudget {
     let summary_reserve = 512;
-    let compactable_tokens = compactable_tokens(&pressure.before_breakdown);
     let summary_max_tokens = summary_max_tokens(compactable_tokens);
     let summary_input_tokens = pressure
         .context_window
         .saturating_sub(u64::from(summary_max_tokens))
         .saturating_sub(summary_reserve);
     compact::CompactBudget {
-        kept_suffix_token_budget: kept_suffix_token_budget(compactable_tokens),
         summary_input_char_budget: tokens_to_chars(summary_input_tokens),
         summary_max_tokens: summary_max_tokens.min(agent.model.max_tokens),
     }
 }
-
 fn summary_max_tokens(compactable_tokens: u64) -> u32 {
     let tokens = (compactable_tokens / 8).clamp(1_024, 8_192);
     u32::try_from(tokens).unwrap_or(8_192)
@@ -637,6 +961,7 @@ fn apply_llm_summary(
     agent: &Agent,
     messages_before_compaction: &[Message],
     result: compact::CompactResult,
+    decision: CompactionDecision,
 ) -> AppliedCompaction {
     let file_operations = result.file_operations.clone();
     let (before, after) = {
@@ -655,15 +980,14 @@ fn apply_llm_summary(
         messages_after: after,
         strategy: Some(result.strategy),
         summary: result.summary,
-        kept_start: result.kept_start,
         kept_message_count: result.kept_message_count,
         kept_token_estimate: result.kept_token_estimate,
+        decision,
         file_operations,
         original_messages: messages_before_compaction.to_vec(),
         reason: None,
     }
 }
-
 async fn append_persisted_compaction(
     agent: &Agent,
     pending: &PendingContextCompaction,
@@ -702,29 +1026,40 @@ async fn append_persisted_compaction(
             .map(history::session_file_context_record)
             .collect(),
     };
-    let transcript = memory.load_transcript(session_id).await?;
-    let target = memory.active_leaf_target(session_id).await?;
-    let projected = transcript.active_projected_entries(&target)?;
-    let first_kept_entry_id = match pending.kept_start {
-        Some(kept_start) => match projected.get(kept_start) {
-            Some(
-                ProjectedSessionEntry::Message(message)
-                | ProjectedSessionEntry::BranchSummary(message),
-            ) => Some(message.entry_id.clone()),
-            Some(ProjectedSessionEntry::Compaction(compaction)) => {
+    let first_kept_entry_id = if pending.decision.first_kept_entry_id.is_some()
+        || pending.decision.kept_start.is_some()
+    {
+        let transcript = memory.load_transcript(session_id).await?;
+        let target = memory.active_leaf_target(session_id).await?;
+        let projected = transcript.active_projected_entries(&target)?;
+        if let Some(first_kept_entry_id) = &pending.decision.first_kept_entry_id {
+            let valid = projected.iter().any(|entry| {
+                entry.entry_id() == first_kept_entry_id
+                    && matches!(
+                        entry,
+                        ProjectedSessionEntry::Message(_) | ProjectedSessionEntry::BranchSummary(_)
+                    )
+            });
+            if !valid {
                 return Err(CerseiError::Config(format!(
-                    "Compaction kept suffix cannot start at compaction entry '{}'",
-                    compaction.entry_id
+                    "Compaction firstKeptEntryId '{first_kept_entry_id}' is not on the active projected path"
                 )));
             }
-            None => {
-                return Err(CerseiError::Config(format!(
-                    "Compaction kept suffix start {kept_start} exceeds projected transcript length {}",
-                    projected.len()
-                )));
-            }
-        },
-        None => None,
+            Some(first_kept_entry_id.clone())
+        } else {
+            let kept_start = pending
+                .decision
+                .kept_start
+                .expect("checked kept_start is present");
+            projected_first_kept_entry_id(&projected, kept_start).ok_or_else(|| {
+                CerseiError::Config(format!(
+                    "Compaction kept suffix start {kept_start} does not reference a projected message"
+                ))
+            })?
+            .into()
+        }
+    } else {
+        None
     };
     let compaction = SessionCompaction {
         summary: outcome.summary.clone(),

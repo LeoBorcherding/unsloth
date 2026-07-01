@@ -59,21 +59,25 @@ impl AppState {
         self.view.dirty = true;
     }
 
-    pub fn push_optimistic_user(&mut self, content: impl Into<String>) {
-        self.transcript.push_optimistic_user(content);
+    pub fn push_optimistic_user(
+        &mut self,
+        command_id: impl Into<String>,
+        content: impl Into<String>,
+    ) {
+        self.transcript.push_optimistic_user(command_id, content);
         self.view.dirty = true;
     }
 
-    pub fn promote_optimistic_user(&mut self, content: &str) -> bool {
-        let changed = self.transcript.promote_optimistic_user(content);
+    pub fn promote_optimistic_user(&mut self, command_id: &str) -> bool {
+        let changed = self.transcript.promote_optimistic_user(command_id);
         if changed {
             self.view.dirty = true;
         }
         changed
     }
 
-    pub fn discard_optimistic_user(&mut self, content: &str) -> bool {
-        let changed = self.transcript.discard_optimistic_user(content);
+    pub fn discard_optimistic_user(&mut self, command_id: &str) -> bool {
+        let changed = self.transcript.discard_optimistic_user(command_id);
         if changed {
             self.view.dirty = true;
         }
@@ -509,6 +513,9 @@ impl AppState {
     pub const fn toggle_cursor(&mut self) {
         self.view.cursor_visible = !self.view.cursor_visible;
         self.view.dirty = true;
+    }
+    pub fn show_cursor(&mut self) {
+        self.view.show_cursor();
     }
 
     pub const fn mark_clean(&mut self) {

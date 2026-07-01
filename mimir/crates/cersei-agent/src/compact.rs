@@ -21,11 +21,15 @@ pub const WARNING_PCT: f64 = 0.80;
 /// Critical threshold (95% of context window).
 pub const CRITICAL_PCT: f64 = 0.95;
 
+/// Maximum request-local plan guidance included in summary sideband.
+const REQUEST_PLAN_GUIDANCE_CHAR_LIMIT: usize = 8_000;
+
 // ─── Types ───────────────────────────────────────────────────────────────────
 
 /// Result of a compaction operation.
 #[derive(Debug, Clone)]
 pub struct CompactResult {
+    pub compact_start: usize,
     pub messages_before: usize,
     pub messages_after: usize,
     pub tokens_before: u64,
@@ -34,6 +38,7 @@ pub struct CompactResult {
     pub summary: String,
     pub replacement_messages: Vec<Message>,
     pub kept_start: Option<usize>,
+    pub first_kept_entry_id: Option<String>,
     pub kept_message_count: usize,
     pub kept_token_estimate: u64,
     pub file_operations: FileOperations,
@@ -49,20 +54,115 @@ pub struct BranchSummaryResult {
     pub file_operations: FileOperations,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum CompactPolicy {
-    #[default]
-    AutoStrict,
-    ManualCheckpoint,
-}
-
 /// Prior compaction context for repeated summarization.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CompactContext {
     pub compact_start: usize,
+    pub kept_start: Option<usize>,
+    pub first_kept_entry_id: Option<String>,
     pub previous_summary: Option<String>,
     pub previous_file_operations: FileOperations,
-    pub policy: CompactPolicy,
+    pub session_state: Option<CompactionSessionState>,
+}
+
+/// Durable session state that should survive compaction.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CompactionSessionState {
+    pub active_leaf: Option<String>,
+    pub plan: Option<CompactionPlanState>,
+    pub pending_prompt_commands: Vec<CompactionPromptCommandState>,
+    pub run: Option<CompactionRunState>,
+    pub request_plan_guidance: Option<String>,
+}
+
+impl CompactionSessionState {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.active_leaf.is_none()
+            && self.plan.is_none()
+            && self.pending_prompt_commands.is_empty()
+            && self.run.is_none()
+            && self.request_plan_guidance.is_none()
+    }
+
+    #[must_use]
+    fn render(&self) -> String {
+        let mut lines = Vec::new();
+        if let Some(active_leaf) = &self.active_leaf {
+            lines.push(format!("- Active leaf: {active_leaf}"));
+        }
+        if let Some(plan) = &self.plan {
+            lines.push(format!("- Plan lifecycle status: {}", plan.status));
+            lines.push(format!("  - Plan: {}", plan.display_name));
+            lines.push(format!("  - Plan id: {}", plan.plan_id));
+            lines.push(format!("  - Plan slug: {}", plan.slug));
+            lines.push(format!("  - Plan artifact path: {}", plan.path));
+        }
+        if let Some(run) = &self.run {
+            lines.push(format!("- Current run: {} ({})", run.run_id, run.status));
+            if let Some(command_id) = &run.prompt_command_id {
+                lines.push(format!("  - Prompt command id: {command_id}"));
+            }
+        }
+        if self.pending_prompt_commands.is_empty() {
+            lines.push("- Pending prompt commands: none".to_string());
+        } else {
+            lines.push("- Pending prompt commands:".to_string());
+            for command in &self.pending_prompt_commands {
+                lines.push(format!(
+                    "  - {}: status={}, prompt_intent={}, task_intent={}, references={}, skills={}",
+                    command.command_id,
+                    command.status,
+                    command.prompt_intent,
+                    command.task_intent,
+                    command.reference_count,
+                    command.skill_count
+                ));
+                if !command.text_preview.trim().is_empty() {
+                    lines.push(format!("    - Text preview: {}", command.text_preview));
+                }
+            }
+        }
+        if let Some(guidance) = &self.request_plan_guidance {
+            lines.push("- Request-local plan guidance:".to_string());
+            lines.push(truncate_middle_with_marker(
+                guidance,
+                REQUEST_PLAN_GUIDANCE_CHAR_LIMIT,
+                "\n[... request-local plan guidance omitted for compaction session state ...]\n",
+            ));
+        }
+        lines.join("\n")
+    }
+}
+
+/// Durable plan lifecycle state included in compaction prompts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompactionPlanState {
+    pub status: String,
+    pub plan_id: String,
+    pub slug: String,
+    pub display_name: String,
+    pub path: String,
+}
+
+/// Persisted prompt-command state included in compaction prompts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompactionPromptCommandState {
+    pub command_id: String,
+    pub status: String,
+    pub text_preview: String,
+    pub prompt_intent: String,
+    pub task_intent: String,
+    pub reference_count: usize,
+    pub skill_count: usize,
+}
+
+/// Persisted run lifecycle state included in compaction prompts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompactionRunState {
+    pub run_id: String,
+    pub status: String,
+    pub prompt_command_id: Option<String>,
 }
 
 /// File operations observed in compacted session history.
@@ -94,7 +194,6 @@ impl FileOperations {
 /// Budgets used when building a compaction summary.
 #[derive(Debug, Clone, Copy)]
 pub struct CompactBudget {
-    pub kept_suffix_token_budget: u64,
     pub summary_input_char_budget: usize,
     pub summary_max_tokens: u32,
 }
@@ -463,40 +562,6 @@ fn message_summary_text(message: &Message) -> String {
     format!("{role}: {text}")
 }
 
-/// Select the first message in the recent suffix to keep after compaction.
-#[must_use]
-pub fn kept_suffix_start(
-    messages: &[Message],
-    compact_start: usize,
-    token_budget: u64,
-) -> Option<usize> {
-    if compact_start >= messages.len() {
-        return None;
-    }
-
-    let suffix_boundary = |index: usize, message: &Message| {
-        index > compact_start
-            && matches!(message.role(), Role::User | Role::Assistant)
-            && !is_checkpoint_summary(&message.model_text())
-    };
-    messages
-        .iter()
-        .enumerate()
-        .skip(compact_start)
-        .filter(|(index, message)| suffix_boundary(*index, message))
-        .find(|(index, _)| estimate_messages_tokens(&messages[*index..]) <= token_budget)
-        .map(|(index, _)| index)
-        .or_else(|| {
-            messages
-                .iter()
-                .enumerate()
-                .skip(compact_start)
-                .filter(|(index, message)| suffix_boundary(*index, message))
-                .map(|(index, _)| index)
-                .next_back()
-        })
-}
-
 // ─── Full compaction (requires provider call) ────────────────────────────────
 
 /// Compact the conversation by summarizing older messages.
@@ -528,10 +593,6 @@ pub async fn compact_conversation(
     .await
 }
 
-/// Compact the conversation, summarizing context-framed messages.
-///
-/// The persisted messages remain the mutation target; `summary_messages` are
-/// only the provider-visible view used as summary input.
 pub(crate) async fn compact_conversation_with_summary_messages(
     provider: &dyn Provider,
     persisted_messages: &[Message],
@@ -541,48 +602,34 @@ pub(crate) async fn compact_conversation_with_summary_messages(
     context: CompactContext,
     custom_instructions: Option<&str>,
 ) -> Result<CompactResult> {
-    if context.compact_start > persisted_messages.len()
-        || context.compact_start > summary_messages.len()
-    {
-        return Err(cersei_types::CerseiError::Config(format!(
-            "Compaction start {} exceeds message count {}/{}",
-            context.compact_start,
-            persisted_messages.len(),
-            summary_messages.len()
-        )));
-    }
+    validate_compaction_request(persisted_messages, summary_messages, &context)?;
+
     let messages_before = persisted_messages.len();
     let tokens_before = estimate_messages_tokens(summary_messages);
-
-    if persisted_messages.is_empty()
-        || summary_messages.is_empty()
-        || context.compact_start >= persisted_messages.len()
-        || context.compact_start >= summary_messages.len()
-    {
+    if nothing_to_compact(persisted_messages, summary_messages, &context) {
         return Ok(empty_compaction_result(
             messages_before,
             tokens_before,
+            &context,
             ContextCompactionReason::NothingNew,
         ));
     }
 
-    let prepared_summary =
-        match prepare_compaction_with_policy(summary_messages, &context, &budget, context.policy) {
-            Ok(prepared) => prepared,
-            Err(reason) => {
-                return Ok(empty_compaction_result(
-                    messages_before,
-                    tokens_before,
-                    reason,
-                ));
-            }
-        };
-    let kept_start = match prepared_summary.kept_start {
-        Some(index) => index.min(persisted_messages.len()),
-        None => persisted_messages.len(),
+    let prepared_summary = match prepare_compaction(summary_messages, &context) {
+        Ok(prepared) => prepared,
+        Err(reason) => {
+            return Ok(empty_compaction_result(
+                messages_before,
+                tokens_before,
+                &context,
+                reason,
+            ));
+        }
     };
+    let kept_start = prepared_summary
+        .kept_start
+        .unwrap_or(persisted_messages.len());
     let compact_start = context.compact_start.min(kept_start);
-
     let file_operations = merged_file_operations(
         &context.previous_file_operations,
         &persisted_messages[compact_start..kept_start],
@@ -599,6 +646,7 @@ pub(crate) async fn compact_conversation_with_summary_messages(
         old_text: &old_text,
         previous_summary: context.previous_summary.as_deref(),
         compact_prompt: &compact_prompt,
+        session_state: context.session_state.as_ref(),
         max_tokens: budget.summary_max_tokens,
     })
     .await?;
@@ -606,22 +654,82 @@ pub(crate) async fn compact_conversation_with_summary_messages(
         return Ok(empty_compaction_result(
             messages_before,
             tokens_before,
+            &context,
             ContextCompactionReason::SummaryModelFailed,
         ));
     }
 
+    Ok(compact_result_from_summary(
+        persisted_messages,
+        &prepared_summary,
+        context,
+        tokens_before,
+        &summary_text,
+        file_operations,
+    ))
+}
+
+fn validate_compaction_request(
+    persisted_messages: &[Message],
+    summary_messages: &[Message],
+    context: &CompactContext,
+) -> Result<()> {
+    if context.compact_start > persisted_messages.len()
+        || context.compact_start > summary_messages.len()
+    {
+        return Err(cersei_types::CerseiError::Config(format!(
+            "Compaction start {} exceeds message count {}/{}",
+            context.compact_start,
+            persisted_messages.len(),
+            summary_messages.len()
+        )));
+    }
+    if let Some(kept_start) = context.kept_start
+        && (kept_start > persisted_messages.len() || kept_start > summary_messages.len())
+    {
+        return Err(cersei_types::CerseiError::Config(format!(
+            "Compaction kept suffix start {kept_start} exceeds message count {}/{}",
+            persisted_messages.len(),
+            summary_messages.len()
+        )));
+    }
+    Ok(())
+}
+
+fn nothing_to_compact(
+    persisted_messages: &[Message],
+    summary_messages: &[Message],
+    context: &CompactContext,
+) -> bool {
+    persisted_messages.is_empty()
+        || summary_messages.is_empty()
+        || context.compact_start >= persisted_messages.len()
+        || context.compact_start >= summary_messages.len()
+}
+
+fn compact_result_from_summary(
+    persisted_messages: &[Message],
+    prepared: &PreparedCompaction<'_>,
+    context: CompactContext,
+    tokens_before: u64,
+    summary_text: &str,
+    file_operations: FileOperations,
+) -> CompactResult {
+    let messages_before = persisted_messages.len();
+    let kept_start = prepared.kept_start.unwrap_or(messages_before);
     let formatted_summary =
-        format_compact_summary_with_file_operations(&summary_text, &file_operations);
-    let kept_token_estimate = estimate_messages_tokens(prepared_summary.kept_suffix);
-    let kept_message_count = prepared_summary
+        format_compact_summary_with_file_operations(summary_text, &file_operations);
+    let kept_token_estimate = estimate_messages_tokens(prepared.kept_suffix);
+    let kept_message_count = prepared
         .kept_start
-        .map_or(0, |_| persisted_messages.len().saturating_sub(kept_start));
+        .map_or(0, |_| messages_before.saturating_sub(kept_start));
     let replacement = replacement_messages(&formatted_summary, &persisted_messages[kept_start..]);
     let framed_replacement_messages =
-        replacement_messages(&formatted_summary, prepared_summary.kept_suffix);
+        replacement_messages(&formatted_summary, prepared.kept_suffix);
     let tokens_after = estimate_messages_tokens(&framed_replacement_messages);
 
-    Ok(CompactResult {
+    CompactResult {
+        compact_start: context.compact_start,
         messages_before,
         messages_after: replacement.len(),
         tokens_before,
@@ -629,56 +737,71 @@ pub(crate) async fn compact_conversation_with_summary_messages(
         strategy: ContextCompactionStrategy::LlmSummary,
         summary: formatted_summary,
         replacement_messages: replacement,
-        kept_start: prepared_summary.kept_start.map(|_| kept_start),
+        kept_start: prepared.kept_start.map(|_| kept_start),
+        first_kept_entry_id: context.first_kept_entry_id,
         kept_message_count,
         kept_token_estimate,
         file_operations,
         reason: None,
-    })
+    }
 }
-
 fn prepare_compaction<'a>(
     messages: &'a [Message],
     context: &CompactContext,
-    budget: &CompactBudget,
-) -> Option<PreparedCompaction<'a>> {
-    let kept_start = kept_suffix_start(
-        messages,
-        context.compact_start,
-        budget.kept_suffix_token_budget,
-    )?;
+) -> std::result::Result<PreparedCompaction<'a>, ContextCompactionReason> {
+    let segment = compactable_segment(messages, context)?;
+    match context.kept_start {
+        Some(kept_start) => prepare_compaction_with_suffix(messages, context, kept_start),
+        None => prepare_summary_only_compaction(segment),
+    }
+}
+fn prepare_compaction_with_suffix<'a>(
+    messages: &'a [Message],
+    context: &CompactContext,
+    kept_start: usize,
+) -> std::result::Result<PreparedCompaction<'a>, ContextCompactionReason> {
+    if kept_start <= context.compact_start || kept_start >= messages.len() {
+        return Err(ContextCompactionReason::NoSafeCompletedHistory);
+    }
+    if !can_start_kept_suffix(&messages[kept_start]) {
+        return Err(ContextCompactionReason::NoSafeCompletedHistory);
+    }
 
-    Some(PreparedCompaction {
+    let compactable_messages = &messages[context.compact_start..kept_start];
+    if has_incomplete_tool_protocol_tail(compactable_messages) {
+        return Err(ContextCompactionReason::NoSafeCompletedHistory);
+    }
+
+    Ok(PreparedCompaction {
         kept_start: Some(kept_start),
-        compactable_messages: &messages[context.compact_start..kept_start],
+        compactable_messages,
         kept_suffix: &messages[kept_start..],
     })
 }
 
-fn prepare_compaction_with_policy<'a>(
-    messages: &'a [Message],
-    context: &CompactContext,
-    budget: &CompactBudget,
-    policy: CompactPolicy,
-) -> std::result::Result<PreparedCompaction<'a>, ContextCompactionReason> {
-    let segment = compactable_segment(messages, context)?;
-    if only_active_or_pending_turn(segment) {
+fn prepare_summary_only_compaction(
+    segment: &[Message],
+) -> std::result::Result<PreparedCompaction<'_>, ContextCompactionReason> {
+    if only_active_or_pending_turn(segment)
+        || segment
+            .last()
+            .is_some_and(|message| message.role() == Role::User)
+    {
         return Err(ContextCompactionReason::ActiveTurnOnly);
     }
     if has_incomplete_tool_protocol_tail(segment) {
         return Err(ContextCompactionReason::NoSafeCompletedHistory);
     }
-    if let Some(prepared) = prepare_compaction(messages, context, budget) {
-        return Ok(prepared);
-    }
-    match policy {
-        CompactPolicy::AutoStrict => Err(ContextCompactionReason::NoSafeCompletedHistory),
-        CompactPolicy::ManualCheckpoint => Ok(PreparedCompaction {
-            kept_start: None,
-            compactable_messages: segment,
-            kept_suffix: &[],
-        }),
-    }
+    Ok(PreparedCompaction {
+        kept_start: None,
+        compactable_messages: segment,
+        kept_suffix: &[],
+    })
+}
+
+pub(crate) fn can_start_kept_suffix(message: &Message) -> bool {
+    matches!(message.role(), Role::User | Role::Assistant)
+        && !is_checkpoint_summary(&message.model_text())
 }
 
 fn compactable_segment<'a>(
@@ -747,6 +870,8 @@ pub async fn summarize_branch(
         old_text: &old_text,
         previous_summary: None,
         compact_prompt: &branch_prompt,
+
+        session_state: None,
         max_tokens: summary_max_tokens,
     })
     .await?;
@@ -762,9 +887,11 @@ pub async fn summarize_branch(
 fn empty_compaction_result(
     messages_before: usize,
     tokens_before: u64,
+    context: &CompactContext,
     reason: ContextCompactionReason,
 ) -> CompactResult {
     CompactResult {
+        compact_start: context.compact_start,
         messages_before,
         messages_after: messages_before,
         tokens_before,
@@ -773,13 +900,13 @@ fn empty_compaction_result(
         summary: String::new(),
         replacement_messages: Vec::new(),
         kept_start: None,
+        first_kept_entry_id: context.first_kept_entry_id.clone(),
         kept_message_count: 0,
         kept_token_estimate: 0,
         file_operations: FileOperations::default(),
         reason: Some(reason),
     }
 }
-
 pub(crate) struct SummaryCompletion<'a> {
     provider: &'a dyn Provider,
     model: &'a str,
@@ -787,6 +914,8 @@ pub(crate) struct SummaryCompletion<'a> {
     old_text: &'a str,
     previous_summary: Option<&'a str>,
     compact_prompt: &'a str,
+
+    session_state: Option<&'a CompactionSessionState>,
     max_tokens: u32,
 }
 
@@ -796,6 +925,7 @@ pub(crate) async fn complete_summary(input: SummaryCompletion<'_>) -> Result<Str
         input.old_text,
         input.previous_summary,
         input.compact_prompt,
+        input.session_state,
     );
     let request = cersei_provider::CompletionRequest {
         model: input.model.to_string(),
@@ -817,7 +947,13 @@ fn summary_request_text(
     old_text: &str,
     previous_summary: Option<&str>,
     compact_prompt: &str,
+
+    session_state: Option<&CompactionSessionState>,
 ) -> String {
+    let session_state = session_state
+        .filter(|state| !state.is_empty())
+        .map(|state| format!("\n\n[SESSION_STATE]\n{}", state.render()))
+        .unwrap_or_default();
     if let Some(previous_summary) = previous_summary {
         let previous_summary = checkpoint_summary_body(previous_summary);
         let new_segment_header = format!("{NEW_SEGMENT_HEADER_PREFIX} {history_label}]");
@@ -825,7 +961,7 @@ fn summary_request_text(
             "Update the existing already-compressed continuation summary using the new \
             {history_label} segment.\n\n\
             {PREVIOUS_SUMMARY_HEADER}\n{previous_summary}\n\n\
-            {new_segment_header}\n{old_text}\n\n\
+            {new_segment_header}\n{old_text}{session_state}\n\n\
             Preserve still-relevant facts from {PREVIOUS_SUMMARY_HEADER}. Remove stale facts. \
             Incorporate only new information from {new_segment_header}; do not resummarize the \
             previous summary as if it were raw transcript and do not stack older summaries.\n\n\
@@ -833,7 +969,9 @@ fn summary_request_text(
         );
     }
 
-    format!("Here is the {history_label} to compress:\n\n{old_text}\n\n{compact_prompt}")
+    format!(
+        "Here is the {history_label} to compress:\n\n{old_text}{session_state}\n\n{compact_prompt}"
+    )
 }
 
 // ─── Tests ───────────────────────────────────────────────────────────────────
@@ -964,6 +1102,8 @@ mod tests {
             old_text: "old transcript",
             previous_summary: None,
             compact_prompt: "summarize",
+
+            session_state: None,
             max_tokens: 512,
         })
         .await;
@@ -983,74 +1123,8 @@ mod tests {
             .0
     }
 
-    #[test]
-    fn kept_suffix_start_selects_earliest_safe_boundary_within_budget() {
-        let messages = vec![
-            Message::user("old request ".repeat(200)),
-            Message::assistant("old answer"),
-            Message::user("middle request"),
-            Message::assistant("middle answer"),
-            Message::user("latest request"),
-        ];
-
-        let kept_start = kept_suffix_start(&messages, 0, 8).expect("suffix should be selected");
-
-        assert_eq!(
-            messages[kept_start..]
-                .iter()
-                .map(Message::display_text)
-                .collect::<Vec<_>>(),
-            ["middle answer", "latest request"]
-        );
-    }
-
-    #[test]
-    fn kept_suffix_start_skips_checkpoint_summary() {
-        let checkpoint = format_compact_summary("old summary");
-        let messages = vec![
-            Message::user("old request"),
-            Message::user(checkpoint),
-            Message::user("latest request"),
-        ];
-
-        let kept_start =
-            kept_suffix_start(&messages, 0, 1_000).expect("latest user suffix should be selected");
-
-        assert_eq!(kept_start, 2);
-        assert_eq!(messages[kept_start].display_text(), "latest request");
-    }
-
-    #[test]
-    fn kept_suffix_start_allows_assistant_boundary() {
-        let messages = vec![
-            Message::user("old request ".repeat(200)),
-            Message::tool_result("call-1", "read", "tool output", false),
-            Message::assistant("assistant checkpoint"),
-            Message::user("latest request"),
-        ];
-
-        let kept_start =
-            kept_suffix_start(&messages, 0, 1_000).expect("assistant suffix should be selected");
-
-        assert_eq!(kept_start, 2);
-        assert_eq!(messages[kept_start].display_text(), "assistant checkpoint");
-    }
-
-    #[test]
-    fn kept_suffix_start_rejects_tool_result_system_and_checkpoint_boundaries() {
-        let checkpoint = format_compact_summary("old summary");
-        let messages = vec![
-            Message::user("old request"),
-            Message::tool_result("call-1", "read", "tool output", false),
-            Message::system("system note"),
-            Message::user(checkpoint),
-        ];
-
-        assert_eq!(kept_suffix_start(&messages, 0, 1_000), None);
-    }
-
     #[tokio::test]
-    async fn auto_strict_requires_safe_suffix() {
+    async fn completed_history_without_suffix_summarizes_summary_only() {
         let provider = CapturingProvider::default();
         let messages = vec![
             Message::user(format_compact_summary("previous summary")),
@@ -1063,57 +1137,22 @@ mod tests {
             &messages,
             "model",
             CompactBudget {
-                kept_suffix_token_budget: 1_000,
                 summary_input_char_budget: usize::MAX,
                 summary_max_tokens: 512,
             },
             CompactContext {
                 compact_start: 1,
+
+                kept_start: None,
+                first_kept_entry_id: None,
                 previous_summary: Some(format_compact_summary("previous summary")),
                 previous_file_operations: FileOperations::default(),
-                policy: CompactPolicy::AutoStrict,
+                session_state: None,
             },
             None,
         )
         .await
-        .expect("strict compaction should return a skip result");
-
-        assert_eq!(provider.requests().len(), 0);
-        assert!(result.summary.is_empty());
-        assert_eq!(
-            result.reason,
-            Some(ContextCompactionReason::NoSafeCompletedHistory)
-        );
-    }
-
-    #[tokio::test]
-    async fn manual_checkpoint_allows_summary_only_without_suffix() {
-        let provider = CapturingProvider::default();
-        let messages = vec![
-            Message::user(format_compact_summary("previous summary")),
-            Message::assistant("completed answer after checkpoint ".repeat(200)),
-        ];
-
-        let result = compact_conversation_with_summary_messages(
-            &provider,
-            &messages,
-            &messages,
-            "model",
-            CompactBudget {
-                kept_suffix_token_budget: 1_000,
-                summary_input_char_budget: usize::MAX,
-                summary_max_tokens: 512,
-            },
-            CompactContext {
-                compact_start: 1,
-                previous_summary: Some(format_compact_summary("previous summary")),
-                previous_file_operations: FileOperations::default(),
-                policy: CompactPolicy::ManualCheckpoint,
-            },
-            None,
-        )
-        .await
-        .expect("manual compaction should summarize completed no-suffix history");
+        .expect("completed no-suffix history should summarize");
 
         assert_eq!(provider.requests().len(), 1);
         assert_eq!(result.kept_start, None);
@@ -1123,7 +1162,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn manual_checkpoint_skips_pending_user_turn() {
+    async fn compaction_skips_pending_user_turn() {
         let provider = CapturingProvider::default();
         let messages = vec![
             Message::user(format_compact_summary("previous summary")),
@@ -1136,15 +1175,17 @@ mod tests {
             &messages,
             "model",
             CompactBudget {
-                kept_suffix_token_budget: 1_000,
                 summary_input_char_budget: usize::MAX,
                 summary_max_tokens: 512,
             },
             CompactContext {
                 compact_start: 1,
+
+                kept_start: None,
+                first_kept_entry_id: None,
                 previous_summary: Some(format_compact_summary("previous summary")),
                 previous_file_operations: FileOperations::default(),
-                policy: CompactPolicy::ManualCheckpoint,
+                session_state: None,
             },
             None,
         )
@@ -1156,7 +1197,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn manual_checkpoint_skips_incomplete_tool_tail() {
+    async fn compaction_skips_incomplete_tool_tail() {
         let provider = CapturingProvider::default();
         let messages = vec![
             Message::user(format_compact_summary("previous summary")),
@@ -1174,15 +1215,17 @@ mod tests {
             &messages,
             "model",
             CompactBudget {
-                kept_suffix_token_budget: 1_000,
                 summary_input_char_budget: usize::MAX,
                 summary_max_tokens: 512,
             },
             CompactContext {
                 compact_start: 1,
+
+                kept_start: None,
+                first_kept_entry_id: None,
                 previous_summary: Some(format_compact_summary("previous summary")),
                 previous_file_operations: FileOperations::default(),
-                policy: CompactPolicy::ManualCheckpoint,
+                session_state: None,
             },
             None,
         )
@@ -1300,12 +1343,14 @@ mod tests {
             &messages,
             "model",
             CompactBudget {
-                kept_suffix_token_budget: 1_000,
                 summary_input_char_budget: usize::MAX,
                 summary_max_tokens: 512,
             },
             CompactContext {
                 compact_start: 1,
+
+                kept_start: Some(2),
+                first_kept_entry_id: None,
                 previous_summary: Some("OLD SUMMARY UNIQUE".to_string()),
                 previous_file_operations: FileOperations::default(),
                 ..Default::default()
@@ -1345,6 +1390,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn compaction_prompt_includes_session_state_sideband() {
+        let provider = CapturingProvider::default();
+        let messages = vec![
+            Message::user("old request ".repeat(200)),
+            Message::assistant("old answer"),
+            Message::user("recent request"),
+        ];
+
+        compact_conversation(
+            &provider,
+            &messages,
+            "model",
+            CompactBudget {
+                summary_input_char_budget: usize::MAX,
+                summary_max_tokens: 512,
+            },
+            CompactContext {
+                kept_start: Some(2),
+                first_kept_entry_id: None,
+
+                session_state: Some(CompactionSessionState {
+                    active_leaf: Some("entry-9".to_string()),
+                    plan: Some(CompactionPlanState {
+                        status: "saved_stopped".to_string(),
+                        plan_id: "plan-1".to_string(),
+                        slug: "stabilize-compaction".to_string(),
+                        display_name: "Stabilize compaction".to_string(),
+                        path: "/workspace/.mimir/plans/stabilize.md".to_string(),
+                    }),
+                    pending_prompt_commands: vec![CompactionPromptCommandState {
+                        command_id: "prompt-1".to_string(),
+                        status: "queued".to_string(),
+                        text_preview: "please continue".to_string(),
+                        prompt_intent: "realtime_follow_up".to_string(),
+                        task_intent: "auto_route".to_string(),
+                        reference_count: 1,
+                        skill_count: 0,
+                    }],
+                    run: Some(CompactionRunState {
+                        run_id: "run-1".to_string(),
+                        status: "started".to_string(),
+                        prompt_command_id: Some("prompt-1".to_string()),
+                    }),
+                    request_plan_guidance: Some("Implement the accepted plan.".to_string()),
+                }),
+                ..CompactContext::default()
+            },
+            None,
+        )
+        .await
+        .expect("compaction should summarize");
+
+        let requests = provider.requests();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].contains("[SESSION_STATE]"));
+        assert!(requests[0].contains("Plan lifecycle status: saved_stopped"));
+        assert!(requests[0].contains("prompt-1: status=queued"));
+        assert!(requests[0].contains("Request-local plan guidance"));
+    }
+
+    #[tokio::test]
     async fn compaction_summary_uses_raw_history() {
         let provider = CapturingProvider::default();
         let raw_messages = vec![
@@ -1364,11 +1470,13 @@ mod tests {
             &raw_messages,
             "model",
             CompactBudget {
-                kept_suffix_token_budget: 1,
                 summary_input_char_budget: usize::MAX,
                 summary_max_tokens: 512,
             },
-            CompactContext::default(),
+            CompactContext {
+                kept_start: Some(2),
+                ..CompactContext::default()
+            },
             None,
         )
         .await

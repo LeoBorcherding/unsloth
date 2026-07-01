@@ -69,6 +69,8 @@ impl App {
             Effect::ClearInput => {
                 self.disarm_quit();
                 self.state.clear_input();
+
+                self.note_text_input_activity();
             }
             Effect::OpenLatestTranscript => {
                 self.disarm_quit();
@@ -79,15 +81,21 @@ impl App {
                 self.disarm_quit();
                 self.state.insert_prompt_newline();
                 self.state.mentions.close();
+
+                self.note_text_input_activity();
             }
             Effect::Submit => self.submit_current_input().await,
             Effect::HistoryPrevious => {
                 self.disarm_quit();
                 self.state.history_previous();
+
+                self.note_text_input_activity();
             }
             Effect::HistoryNext => {
                 self.disarm_quit();
                 self.state.history_next();
+
+                self.note_text_input_activity();
             }
             Effect::ScrollUp(rows) => {
                 self.disarm_quit();
@@ -109,6 +117,8 @@ impl App {
             Effect::ApplyEdit(edit) => {
                 self.disarm_quit();
                 self.state.apply_prompt_edit(edit);
+
+                self.note_text_input_activity();
                 self.refresh_mention_picker();
             }
         }
@@ -162,6 +172,8 @@ impl App {
             | PromptInputAction::End => return false,
         }
         self.disarm_quit();
+
+        self.note_text_input_activity();
         self.state.request_redraw();
         true
     }
@@ -371,6 +383,8 @@ fn prompt_effect(state: DispatchState, action: PromptInputAction) -> Effect {
     match action {
         PromptInputAction::OpenCommandMenu => command_menu_effect(state),
         PromptInputAction::EnterBashMode => bash_mode_effect(state),
+        PromptInputAction::Interrupt if state.prompt_has_text() => Effect::ClearInput,
+
         PromptInputAction::Back | PromptInputAction::Interrupt
             if matches!(state.activity, Activity::Streaming) =>
         {
@@ -381,7 +395,7 @@ fn prompt_effect(state: DispatchState, action: PromptInputAction) -> Effect {
             Effect::ExitInputMode
         }
         PromptInputAction::Interrupt if state.prompt_is_empty() => Effect::ArmQuit,
-        PromptInputAction::Interrupt | PromptInputAction::ClearInput => Effect::ClearInput,
+        PromptInputAction::ClearInput => Effect::ClearInput,
         PromptInputAction::OpenLatestTranscript => Effect::OpenLatestTranscript,
         PromptInputAction::InsertNewline => Effect::InsertNewline,
         PromptInputAction::Submit => Effect::Submit,
@@ -526,6 +540,19 @@ mod tests {
         assert_eq!(
             prompt_effect(streaming_empty(), PromptInputAction::Interrupt),
             Effect::CancelStream
+        );
+
+        assert_eq!(
+            prompt_effect(
+                state(
+                    Activity::Streaming,
+                    PromptText::Present,
+                    HistoryAccess::Unavailable,
+                    InputMode::Chat,
+                ),
+                PromptInputAction::Interrupt,
+            ),
+            Effect::ClearInput
         );
         assert_eq!(
             prompt_effect(streaming_empty(), PromptInputAction::ClearInput),

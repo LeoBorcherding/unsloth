@@ -627,6 +627,8 @@ async fn stream_model_turn(
 ) -> Result<CompletionResponse> {
     let nudges = request::request_local_nudges(agent, turn, selection, guidance.drain_nudges());
     let nudge_names = nudge_trace_names(&nudges);
+
+    let request_plan_guidance = plan_guidance_nudge(&nudges);
     let (mut request_bundle, mut analysis, mut context_outcome) =
         context_frame::build_analyzed_request(agent, &nudges, selection);
     if cancel::hard_cancelled(agent, run_cancel) {
@@ -644,6 +646,8 @@ async fn stream_model_turn(
                 &request_bundle.model,
                 &analysis,
                 request_bundle.message_count,
+
+                request_plan_guidance,
             ),
         ) => result?,
         () = graceful_cancel.cancelled() => {
@@ -784,6 +788,18 @@ async fn stream_model_turn(
             Err(error) => return Err(error.error),
         }
     }
+}
+
+fn plan_guidance_nudge(nudges: &[ContractNudge]) -> Option<&str> {
+    nudges.iter().find_map(|nudge| match nudge {
+        ContractNudge::PlanIntent(guidance) => Some(guidance.as_str()),
+        ContractNudge::StaleStatus
+        | ContractNudge::RepeatedToolErrors
+        | ContractNudge::MaxTokenContinuation
+        | ContractNudge::PreCompactionStatusRefresh
+        | ContractNudge::FileContextChanged(_)
+        | ContractNudge::Custom(_) => None,
+    })
 }
 
 fn nudge_trace_names(nudges: &[ContractNudge]) -> Vec<String> {
