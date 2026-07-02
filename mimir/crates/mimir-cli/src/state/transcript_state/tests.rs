@@ -362,7 +362,46 @@ fn multi_question_user_request_aggregates_committed_answers() {
     let response = transcript.selected_user_request_response().unwrap();
     assert!(response.contains("provider: Both"));
     assert!(response.contains("details: preserve current CLI flags"));
+    let display = transcript.selected_user_request_transcript().unwrap();
+    assert!(display.contains("Questions 2/2 answered"));
+    assert!(display.contains("- Which provider?"));
+    assert!(display.contains("  answer: Both"));
+    assert!(display.contains("- What should I preserve?"));
+    assert!(display.contains("  answer: preserve current CLI flags"));
     assert!(transcript.all_user_request_answers_committed());
+}
+
+#[test]
+fn user_request_transcript_separates_option_answers_from_notes() {
+    let mut transcript = TranscriptState::default();
+
+    transcript.start_tool(started(
+        "ask-1",
+        "ask_user",
+        &serde_json::json!({
+            "questions": [{
+                "id": "provider",
+                "prompt": "Which provider?",
+                "options": [
+                    {"label": "Both", "description": "Cover both providers."},
+                    {"label": "RunPod", "description": "RunPod only."}
+                ]
+            }]
+        }),
+        user_request_presentation(),
+    ));
+
+    assert!(
+        transcript.set_current_user_request_freeform_answer("keep existing defaults".to_string())
+    );
+    assert!(transcript.commit_current_user_request_answer());
+
+    assert_eq!(
+        transcript.selected_user_request_transcript().as_deref(),
+        Some(
+            "Questions 1/1 answered\n- Which provider?\n  answer: Both\n  note: keep existing defaults"
+        )
+    );
 }
 
 #[test]

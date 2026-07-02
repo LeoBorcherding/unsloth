@@ -241,7 +241,10 @@ impl App {
         Ok(())
     }
 
-    pub(super) fn start_context_compaction(&mut self) {
+    pub(super) fn start_context_compaction_with_custom_instructions(
+        &mut self,
+        custom_instructions: Option<String>,
+    ) {
         if !self.session.has_agent() {
             self.state
                 .push_system("No agent is connected yet. Type / and choose /model.");
@@ -249,15 +252,30 @@ impl App {
             return;
         }
 
-        if let Err(error) = self
-            .session
-            .compact_context_with_instructions(self.compaction_plan_mode_context())
-        {
+        let instructions = self.context_compaction_instructions(custom_instructions);
+        if let Err(error) = self.session.compact_context_with_instructions(instructions) {
             self.state.fail_stream(error.to_string());
             return;
         }
 
         self.state.begin_context_compaction();
+    }
+
+    fn context_compaction_instructions(
+        &self,
+        custom_instructions: Option<String>,
+    ) -> Option<String> {
+        let custom_instructions = custom_instructions
+            .map(|instructions| instructions.trim().to_string())
+            .filter(|instructions| !instructions.is_empty());
+        match (self.compaction_plan_mode_context(), custom_instructions) {
+            (Some(plan_context), Some(custom_instructions)) => Some(format!(
+                "{plan_context}\n\n[USER_COMPACTION_INSTRUCTIONS]\n{custom_instructions}"
+            )),
+            (Some(plan_context), None) => Some(plan_context),
+            (None, Some(custom_instructions)) => Some(custom_instructions),
+            (None, None) => None,
+        }
     }
 
     pub(super) fn compaction_plan_mode_context(&self) -> Option<String> {
@@ -412,8 +430,8 @@ impl App {
             self.events.send(AppEvent::OpenTree);
             return true;
         }
-        if trimmed == "/compact" {
-            self.start_context_compaction();
+        if let Some(instructions) = slash_command_tail(trimmed, "/compact") {
+            self.start_context_compaction_with_custom_instructions(non_empty_tail(instructions));
             return true;
         }
         if trimmed == "/quit" {
@@ -502,6 +520,11 @@ fn init_prompt_text(focus: &str) -> String {
 
 fn init_run_input(focus: &str) -> cersei_agent::RunInput {
     cersei_agent::RunInput::code_task(init_prompt_text(focus))
+}
+
+fn non_empty_tail(text: &str) -> Option<String> {
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_string())
 }
 
 const fn plan_action_label(action: PlanAction) -> &'static str {

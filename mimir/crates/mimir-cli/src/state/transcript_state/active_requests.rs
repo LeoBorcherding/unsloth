@@ -48,6 +48,10 @@ impl ActiveRequests {
         self.current()?.selected_response()
     }
 
+    pub(super) fn selected_transcript(&self) -> Option<String> {
+        self.current()?.selected_transcript()
+    }
+
     pub(super) fn commit_current_answer(&mut self) -> bool {
         self.current_mut()
             .is_some_and(ActiveRequest::commit_current_answer)

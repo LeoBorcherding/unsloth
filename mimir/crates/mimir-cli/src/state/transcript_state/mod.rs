@@ -159,6 +159,10 @@ impl TranscriptState {
         self.active_requests.selected_response()
     }
 
+    pub(crate) fn selected_user_request_transcript(&self) -> Option<String> {
+        self.active_requests.selected_transcript()
+    }
+
     pub(crate) fn commit_current_user_request_answer(&mut self) -> bool {
         let changed = self.active_requests.commit_current_answer();
         if changed {

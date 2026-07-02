@@ -687,6 +687,47 @@ async fn expired_user_request_submit_exits_question_ui() {
 }
 
 #[tokio::test]
+async fn user_request_notes_accept_spaces_after_tab() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
+        name: "ask_user".to_string(),
+        id: "ask-1".to_string(),
+        input: json!({
+            "questions": [{
+                "id": "provider",
+                "prompt": "Which provider?",
+                "options": [
+                    {"label": "Both", "description": "Cover both providers."},
+                    {"label": "RunPod", "description": "RunPod only."}
+                ]
+            }]
+        }),
+        presentation: ToolPresentation::new(ToolDisplayKind::UserRequest),
+    })));
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+    app.handle_key_events(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE))
+        .await
+        .unwrap();
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(app.state.prompt.text(), "a b");
+    assert!(
+        app.state
+            .transcript
+            .active_user_request()
+            .is_some_and(crate::state::ActiveRequest::notes_visible)
+    );
+}
+
+#[tokio::test]
 async fn enter_submits_buffered_input() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.insert_str("hello agent");

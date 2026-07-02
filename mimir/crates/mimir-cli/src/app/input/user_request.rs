@@ -44,6 +44,16 @@ impl App {
                 self.state.request_redraw();
             }
             UserRequestInputAction::Submit => self.submit_current_user_request_answer(),
+            UserRequestInputAction::ToggleHighlighted
+                if self
+                    .state
+                    .transcript
+                    .active_user_request()
+                    .is_some_and(crate::state::ActiveRequest::notes_visible) =>
+            {
+                self.edit_user_request_notes(TextEdit::plain_char(' '));
+                self.note_text_input_activity();
+            }
             UserRequestInputAction::ToggleHighlighted => {
                 self.state
                     .transcript
@@ -114,9 +124,15 @@ impl App {
             self.state.request_redraw();
             return;
         };
+        let Some(display_response) = self.state.transcript.selected_user_request_transcript()
+        else {
+            self.state.set_status("Type reply and press Enter");
+            self.state.request_redraw();
+            return;
+        };
 
         if self.session.answer_user_question(&response) {
-            self.state.push_user(response);
+            self.state.push_user(display_response);
             self.state.clear_input();
             self.state.set_status("Sent response");
             self.state.scroll_to_bottom();

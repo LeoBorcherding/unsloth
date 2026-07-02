@@ -36,7 +36,7 @@ pub(crate) enum OverlayEffect {
     TogglePlanMode,
     SetModelSettings(ModelSettings),
     SetWebSearchProvider(WebSearchProvider),
-    CompactContext,
+    CompactContext(Option<String>),
     NewSession,
     Quit,
     BeginTreeAction(TreeActionTarget),
@@ -129,8 +129,16 @@ fn prompt_effect_from_filter(commands: &CommandPalette) -> Option<OverlayEffect>
     if let Some(prompt) = slash_command_tail(&text, "/plan").filter(|prompt| !prompt.is_empty()) {
         return Some(OverlayEffect::SubmitModePrompt(prompt.to_string()));
     }
+    if let Some(instructions) = slash_command_tail(&text, "/compact") {
+        return Some(OverlayEffect::CompactContext(non_empty_tail(instructions)));
+    }
     slash_command_tail(&text, "/init")
         .map(|focus| OverlayEffect::SubmitInitPrompt(focus.to_string()))
+}
+
+fn non_empty_tail(text: &str) -> Option<String> {
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_string())
 }
 
 const fn dispatch_command(command: Option<CommandId>) -> OverlayEffect {
@@ -142,7 +150,7 @@ const fn dispatch_command(command: Option<CommandId>) -> OverlayEffect {
         Some(CommandId::Tree) => OverlayEffect::OpenTree,
         Some(CommandId::Init) => OverlayEffect::SubmitInitPrompt(String::new()),
         Some(CommandId::Plan) => OverlayEffect::TogglePlanMode,
-        Some(CommandId::Compact) => OverlayEffect::CompactContext,
+        Some(CommandId::Compact) => OverlayEffect::CompactContext(None),
         Some(CommandId::Quit) => OverlayEffect::Quit,
         Some(CommandId::Help) => OverlayEffect::ShowHelp,
         None => OverlayEffect::None,
@@ -492,6 +500,20 @@ mod tests {
     }
 
     #[test]
+    fn command_menu_submits_compact_instructions_from_inline_filter() {
+        let mut commands = CommandPalette::inline();
+        commands.filter.insert_str("compact preserve tool outputs");
+        let mut overlay = Overlay::CommandMenu(Box::new(commands));
+
+        let effect = overlay.handle_input(OverlayInputAction::Activate);
+
+        assert_eq!(
+            effect,
+            OverlayEffect::CompactContext(Some("preserve tool outputs".to_string()))
+        );
+    }
+
+    #[test]
     fn command_palette_dispatches_selected_command_as_effect() {
         let mut overlay = Overlay::Commands(Box::new(CommandPalette::dialog()));
 
@@ -508,7 +530,7 @@ mod tests {
 
         let effect = overlay.handle_input(OverlayInputAction::Activate);
 
-        assert_eq!(effect, OverlayEffect::CompactContext);
+        assert_eq!(effect, OverlayEffect::CompactContext(None));
     }
 
     #[test]

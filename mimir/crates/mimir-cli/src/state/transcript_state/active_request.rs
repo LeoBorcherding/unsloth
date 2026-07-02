@@ -348,4 +348,52 @@ impl ActiveRequest {
 
         Some(lines.join("\n"))
     }
+
+    pub fn selected_transcript(&self) -> Option<String> {
+        if self.question_count() == 0 {
+            return None;
+        }
+
+        let total = self.question_count();
+        let answered = total.saturating_sub(self.unanswered_count());
+        let mut lines = vec![format!("Questions {answered}/{total} answered")];
+        for (question_index, question) in self.tool.input.ask_questions.iter().enumerate() {
+            lines.push(format!("- {}", question.prompt));
+            let mut wrote_option_answer = false;
+            for answer in self
+                .selected_option_indices
+                .get(question_index)
+                .into_iter()
+                .flatten()
+                .filter_map(|option_index| question.options.get(*option_index))
+                .map(|option| option.label.as_str())
+            {
+                lines.push(format!("  answer: {answer}"));
+                wrote_option_answer = true;
+            }
+            if !wrote_option_answer
+                && self
+                    .answer_committed
+                    .get(question_index)
+                    .copied()
+                    .unwrap_or_default()
+                && !question.options.is_empty()
+            {
+                lines.push("  answer: None of the above".to_string());
+            }
+            if let Some(freeform) = self.freeform_answers.get(question_index) {
+                let freeform = freeform.trim();
+                if !freeform.is_empty() {
+                    let label = if question.options.is_empty() {
+                        "answer"
+                    } else {
+                        "note"
+                    };
+                    lines.push(format!("  {label}: {freeform}"));
+                }
+            }
+        }
+
+        Some(lines.join("\n"))
+    }
 }

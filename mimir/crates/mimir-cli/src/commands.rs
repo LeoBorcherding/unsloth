@@ -145,11 +145,29 @@ pub fn filtered_commands(filter: &str) -> Vec<CommandItem> {
         return COMMANDS.to_vec();
     }
 
-    let needle = filter.trim_start_matches('/').to_lowercase();
+    let filter = filter.trim().trim_start_matches('/');
+    let raw_needle = filter.split_whitespace().next().unwrap_or_default();
+    let command_prefix_match = COMMANDS
+        .iter()
+        .any(|command| command_name_matches_filter(command.name, raw_needle));
+    let has_argument_tail = command_prefix_match
+        && filter
+            .get(raw_needle.len()..)
+            .is_some_and(|tail| tail.chars().next().is_some_and(char::is_whitespace));
+    let needle = if has_argument_tail {
+        raw_needle.to_lowercase()
+    } else {
+        filter.to_lowercase()
+    };
     let mut matches = COMMANDS
         .iter()
         .copied()
-        .filter_map(|command| command_match_rank(command, &needle).map(|rank| (rank, command)))
+        .filter_map(|command| {
+            if has_argument_tail && !command_accepts_arguments(command.id) {
+                return None;
+            }
+            command_match_rank(command, &needle).map(|rank| (rank, command))
+        })
         .collect::<Vec<_>>();
     if matches
         .iter()
@@ -159,6 +177,20 @@ pub fn filtered_commands(filter: &str) -> Vec<CommandItem> {
     }
     matches.sort_by_key(|(rank, _)| *rank);
     matches.into_iter().map(|(_, command)| command).collect()
+}
+
+fn command_accepts_arguments(command: CommandId) -> bool {
+    matches!(
+        command,
+        CommandId::Init | CommandId::Plan | CommandId::Compact
+    )
+}
+
+fn command_name_matches_filter(command_name: &str, filter: &str) -> bool {
+    command_name
+        .trim_start_matches('/')
+        .to_lowercase()
+        .starts_with(&filter.to_lowercase())
 }
 
 pub fn slash_command_tail<'a>(text: &'a str, command: &str) -> Option<&'a str> {
@@ -263,6 +295,34 @@ mod tests {
 
         assert_eq!(commands.len(), 1);
         assert_eq!(commands[0].id, CommandId::Init);
+    }
+
+    #[test]
+    fn filters_by_command_name_before_arguments() {
+        let init_commands = filtered_commands("/init ttttest");
+        let plan_commands = filtered_commands("/plan refactor");
+        let compact_commands = filtered_commands("/compact custom summary");
+
+        assert_eq!(init_commands.len(), 1);
+        assert_eq!(init_commands[0].id, CommandId::Init);
+        assert_eq!(plan_commands.len(), 1);
+        assert_eq!(plan_commands[0].id, CommandId::Plan);
+        assert_eq!(compact_commands.len(), 1);
+        assert_eq!(compact_commands[0].id, CommandId::Compact);
+    }
+
+    #[test]
+    fn hides_commands_that_do_not_accept_arguments() {
+        assert!(filtered_commands("/model claude").is_empty());
+        assert!(filtered_commands("/help shortcuts").is_empty());
+    }
+
+    #[test]
+    fn multi_word_description_filter_is_not_treated_as_arguments() {
+        let commands = filtered_commands("select model");
+
+        assert_eq!(commands.len(), 1);
+        assert_eq!(commands[0].id, CommandId::Model);
     }
 
     #[test]
