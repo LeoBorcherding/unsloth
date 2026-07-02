@@ -23,10 +23,10 @@ use crate::session::{MimirSession, SessionConfig};
 use crate::state::{AppState, Overlay};
 use crate::ui::terminal::TerminalHost;
 use cersei_agent::events::SessionEvent;
-use cersei_memory::{JsonlMemory, SessionLeafTarget};
+use cersei_memory::{JsonlMemory, SessionLeafTarget, instructions::InstructionScope};
 use ratatui::termina::event::KeyEventKind;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use tokio_util::sync::CancellationToken;
@@ -40,11 +40,65 @@ const GIT_BRANCH_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 const QUIT_CONFIRM_STATUS: &str = "Press Ctrl-C again to quit";
 const PLAN_FORMAT_STATUS: &str = "Plan needs submit";
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StartupSplashInfo {
+    cwd: PathBuf,
+    context_labels: Vec<String>,
+    skill_names: Vec<String>,
+}
+
+impl StartupSplashInfo {
+    pub(crate) fn new(cwd: PathBuf, context_labels: Vec<String>, skill_names: Vec<String>) -> Self {
+        Self {
+            cwd,
+            context_labels,
+            skill_names,
+        }
+    }
+
+    pub(crate) fn cwd(&self) -> &Path {
+        &self.cwd
+    }
+
+    pub(crate) fn context_labels(&self) -> &[String] {
+        &self.context_labels
+    }
+
+    pub(crate) fn skill_names(&self) -> &[String] {
+        &self.skill_names
+    }
+}
+
+fn startup_splash_info(session_config: &SessionConfig) -> StartupSplashInfo {
+    StartupSplashInfo::new(
+        session_config.cwd.clone(),
+        startup_context_labels(&session_config.cwd),
+        crate::skills::skill_names_for_session(session_config),
+    )
+}
+
+fn startup_context_labels(cwd: &Path) -> Vec<String> {
+    let mut labels = Vec::new();
+    for instruction in cersei_memory::instructions::load_all_instruction_files(cwd) {
+        if instruction.scope == InstructionScope::User {
+            continue;
+        }
+        let Some(file_name) = instruction.path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if file_name == "AGENTS.md" && !labels.iter().any(|label| label == file_name) {
+            labels.push(file_name.to_string());
+        }
+    }
+    labels
+}
+
 #[derive(Debug)]
 pub struct App {
     pub state: AppState,
     pub session: MimirSession,
     session_config: SessionConfig,
+    startup_splash: StartupSplashInfo,
     memory: JsonlMemory,
     config_store: ConfigStore,
     plan_store: PlanStore,
@@ -136,12 +190,14 @@ impl App {
         config_store: ConfigStore,
     ) -> Self {
         let memory = JsonlMemory::with_cwd(session_config.dir.clone(), &session_config.cwd);
+        let startup_splash = startup_splash_info(&session_config);
         Self {
             state: AppState::for_session(&session_config.id),
             session: MimirSession::new(),
             plan_store: PlanStore::for_cwd(&session_config.cwd),
             plan_watcher: PlanArtifactWatcher::default(),
             session_config,
+            startup_splash,
             memory,
             config_store,
             connected_provider: None,
@@ -201,8 +257,8 @@ impl App {
         }
     }
 
-    pub(crate) fn footer_cwd(&self) -> &Path {
-        &self.session_config.cwd
+    pub(crate) fn startup_splash_info(&self) -> &StartupSplashInfo {
+        &self.startup_splash
     }
 
     pub(crate) fn footer_model_label(&self) -> Option<String> {

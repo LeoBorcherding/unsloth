@@ -20,3 +20,14 @@ pub(crate) fn skill_summaries_for_session(
         })
         .collect()
 }
+
+pub(crate) fn skill_names_for_session(session: &SessionConfig) -> Vec<String> {
+    let mut names = skill_catalog_for_session(session)
+        .metas()
+        .into_iter()
+        .map(|skill| skill.name)
+        .collect::<Vec<_>>();
+    names.sort_unstable();
+    names.dedup();
+    names
+}

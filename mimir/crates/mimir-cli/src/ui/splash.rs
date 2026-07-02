@@ -5,7 +5,12 @@ use ratatui::{
     text::{Line, Span},
 };
 
-use super::theme;
+use crate::app::StartupSplashInfo;
+
+use super::{
+    text::wrap::{self, WrapOptions},
+    theme,
+};
 
 const BANNER: &str = include_str!("../../assets/mimir-banner.txt");
 const PRODUCT_NAME: &str = "mimir";
@@ -14,6 +19,7 @@ const VERSION_PREFIX: &str = "version: ";
 const DIR_PREFIX: &str = "dir: ";
 const MODEL_PREFIX: &str = "model: ";
 const LEFT_INSET: &str = " ";
+const SECTION_ITEM_PREFIX: &str = "  ";
 const SEPARATOR: &str = "  ●  ";
 const LOGO_COLUMNS: usize = 21;
 const TOP_GAP_ROWS: usize = 1;
@@ -52,20 +58,29 @@ struct CommandHint {
 }
 
 pub(super) fn startup_splash_transcript_lines(
-    cwd: &Path,
+    info: &StartupSplashInfo,
     model: Option<&str>,
+    width: u16,
 ) -> Vec<Line<'static>> {
+    let supplemental_lines = supplemental_splash_lines(info, width);
     let height = TOP_GAP_ROWS
         .saturating_add(banner_row_count())
         .saturating_add(BANNER_GAP_ROWS)
-        .saturating_add(FULL_ROWS_AFTER_BANNER_GAP);
-    startup_splash_lines(u16::try_from(height).unwrap_or(u16::MAX), cwd, model)
+        .saturating_add(FULL_ROWS_AFTER_BANNER_GAP)
+        .saturating_add(supplemental_lines.len());
+    startup_splash_lines(
+        u16::try_from(height).unwrap_or(u16::MAX),
+        info.cwd(),
+        model,
+        supplemental_lines,
+    )
 }
 
 fn startup_splash_lines(
     viewport_height: u16,
     cwd: &Path,
     model: Option<&str>,
+    supplemental_lines: Vec<Line<'static>>,
 ) -> Vec<Line<'static>> {
     let height = usize::from(viewport_height);
     let banner_rows = banner_row_count();
@@ -115,6 +130,13 @@ fn startup_splash_lines(
             break;
         }
         lines.push(command_hint_line(hint));
+    }
+
+    for line in supplemental_lines {
+        if lines.len() == height {
+            break;
+        }
+        lines.push(line);
     }
 
     lines
@@ -168,6 +190,46 @@ fn compact_info_lines(cwd: &Path, model: Option<&str>) -> [Line<'static>; COMPAC
 
 fn blank_line() -> Line<'static> {
     Line::default()
+}
+
+fn supplemental_splash_lines(info: &StartupSplashInfo, width: u16) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    if info.context_labels().is_empty() && info.skill_names().is_empty() {
+        return lines;
+    }
+    lines.push(blank_line());
+    if !info.context_labels().is_empty() {
+        lines.push(section_line("[Context]"));
+        for label in info.context_labels() {
+            lines.extend(item_lines(label, width));
+        }
+    }
+    if !info.context_labels().is_empty() && !info.skill_names().is_empty() {
+        lines.push(blank_line());
+    }
+    if !info.skill_names().is_empty() {
+        lines.push(section_line("[Skills]"));
+        lines.extend(item_lines(&info.skill_names().join(", "), width));
+    }
+    lines
+}
+
+fn section_line(label: &'static str) -> Line<'static> {
+    Line::from(vec![
+        Span::styled(LEFT_INSET, body_style()),
+        Span::styled(label, section_label_style()),
+    ])
+}
+
+fn item_lines(text: &str, width: u16) -> Vec<Line<'static>> {
+    let line = Line::from(vec![
+        Span::styled(SECTION_ITEM_PREFIX, item_text_style()),
+        Span::styled(text.to_string(), item_text_style()),
+    ]);
+    wrap::adaptive_wrap_line(
+        &line,
+        &WrapOptions::new(usize::from(width.max(1))).subsequent_indent(SECTION_ITEM_PREFIX),
+    )
 }
 
 fn command_hint_line(hint: CommandHint) -> Line<'static> {
@@ -227,6 +289,16 @@ fn command_symbol_style() -> Style {
         .bg(theme::APP_BG)
         .add_modifier(Modifier::BOLD)
 }
+fn section_label_style() -> Style {
+    Style::default()
+        .fg(theme::ACCENT)
+        .bg(theme::APP_BG)
+        .add_modifier(Modifier::BOLD)
+}
+
+fn item_text_style() -> Style {
+    muted_style()
+}
 
 fn body_style() -> Style {
     theme::body_style().bg(theme::APP_BG)
@@ -242,6 +314,34 @@ mod tests {
 
     use super::*;
 
+    fn splash_info(context_labels: Vec<&str>, skill_names: Vec<&str>) -> StartupSplashInfo {
+        StartupSplashInfo::new(
+            Path::new("/workspace/project").to_path_buf(),
+            context_labels
+                .into_iter()
+                .map(str::to_string)
+                .collect::<Vec<_>>(),
+            skill_names
+                .into_iter()
+                .map(str::to_string)
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    fn line_text(line: &Line<'_>) -> String {
+        line.spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect()
+    }
+
+    fn line_index(lines: &[Line<'_>], needle: &str) -> usize {
+        lines
+            .iter()
+            .position(|line| line_text(line).contains(needle))
+            .unwrap_or_else(|| panic!("expected line containing {needle:?}"))
+    }
+
     #[test]
     fn metadata_labels_use_product_label_style() {
         let line = metadata_line(Path::new("/workspace/project"), Some("glm-5.2-urg"));
@@ -254,5 +354,87 @@ mod tests {
                 .unwrap_or_else(|| panic!("expected metadata label {label:?}"));
             assert_eq!(span.style, metadata_label_style());
         }
+    }
+
+    #[test]
+    fn startup_splash_lists_context_and_skills_after_commands() {
+        let info = splash_info(vec!["AGENTS.md"], vec!["find-docs", "ms-rust"]);
+
+        let lines = startup_splash_transcript_lines(&info, None, 120);
+
+        let help_index = line_index(&lines, "? show help");
+        let context_index = line_index(&lines, "[Context]");
+        let agents_index = line_index(&lines, "AGENTS.md");
+        let skills_index = line_index(&lines, "[Skills]");
+        let skill_names_index = line_index(&lines, "find-docs, ms-rust");
+        assert_eq!(context_index, help_index + 2);
+        assert_eq!(agents_index, context_index + 1);
+        assert_eq!(skills_index, agents_index + 2);
+        assert_eq!(skill_names_index, skills_index + 1);
+    }
+
+    #[test]
+    fn startup_splash_uses_context_and_skill_theme_styles() {
+        let info = splash_info(vec!["AGENTS.md"], vec!["ms-rust"]);
+
+        let lines = startup_splash_transcript_lines(&info, None, 120);
+
+        let context_line = &lines[line_index(&lines, "[Context]")];
+        let context_span = context_line
+            .spans
+            .iter()
+            .find(|span| span.content.as_ref() == "[Context]")
+            .expect("context label span");
+        assert_eq!(context_span.style, section_label_style());
+
+        let agents_line = &lines[line_index(&lines, "AGENTS.md")];
+        let agents_span = agents_line
+            .spans
+            .iter()
+            .find(|span| span.content.as_ref() == "AGENTS.md")
+            .expect("context item span");
+        assert_eq!(agents_span.style, item_text_style());
+    }
+
+    #[test]
+    fn startup_splash_wraps_long_skill_lists() {
+        let info = splash_info(
+            vec!["AGENTS.md"],
+            vec![
+                "annotate-guidance",
+                "architecture-review",
+                "firecrawl-deep-research",
+            ],
+        );
+
+        let lines = startup_splash_transcript_lines(&info, None, 34);
+        let skills_index = line_index(&lines, "[Skills]");
+        let rendered = lines
+            .iter()
+            .skip(skills_index + 1)
+            .map(line_text)
+            .collect::<Vec<_>>();
+
+        assert!(rendered.len() > 1);
+        assert!(rendered[0].contains("annotate-guidance"));
+        let rendered_text = rendered.join("\n");
+        assert!(rendered_text.contains("architecture"));
+        assert!(rendered_text.contains("review"));
+        assert!(rendered_text.contains("firecrawl-deep"));
+        assert!(rendered_text.contains("research"));
+    }
+
+    #[test]
+    fn startup_splash_omits_empty_context_and_skills() {
+        let info = splash_info(Vec::new(), Vec::new());
+
+        let text = startup_splash_transcript_lines(&info, None, 120)
+            .iter()
+            .map(line_text)
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        assert!(!text.contains("[Context]"));
+        assert!(!text.contains("[Skills]"));
     }
 }

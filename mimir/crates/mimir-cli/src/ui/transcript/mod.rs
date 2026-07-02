@@ -61,7 +61,7 @@ fn normal_transcript_lines(
     let committed = cache.committed_lines(app, width);
 
     if !app.state.view.is_streaming && !app.state.transcript.has_live_parts() {
-        return with_startup_splash(app, committed.iter().cloned());
+        return with_startup_splash(app, width, committed.iter().cloned());
     }
 
     let mut lines = Vec::with_capacity(committed.len());
@@ -74,7 +74,7 @@ fn normal_transcript_lines(
         ToolOutputMode::Preview,
         committed.is_empty(),
     );
-    with_startup_splash(app, lines)
+    with_startup_splash(app, width, lines)
 }
 fn append_live_tail_lines(
     lines: &mut Vec<Line<'static>>,
@@ -120,9 +120,11 @@ fn optimistic_user_lines(app: &App, width: u16, output_mode: ToolOutputMode) -> 
 
 fn with_startup_splash(
     app: &App,
+    width: u16,
     lines: impl IntoIterator<Item = Line<'static>>,
 ) -> Arc<[Line<'static>]> {
-    let mut output = startup_splash_transcript_lines(app.footer_cwd(), app.footer_model_name());
+    let mut output =
+        startup_splash_transcript_lines(app.startup_splash_info(), app.footer_model_name(), width);
     let lines = lines.into_iter().collect::<Vec<_>>();
     if !lines.is_empty() {
         output.extend((0..STARTUP_SPLASH_MESSAGE_GAP_ROWS).map(|_| Line::default()));

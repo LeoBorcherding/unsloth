@@ -350,7 +350,9 @@ fn app_areas(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::ConfigStore;
     use crate::llm::connection::Connection;
+    use crate::session::SessionConfig;
     use crate::ui::layout::PROMPT_HEIGHT;
     use cersei_provider::registry::{AuthStore, ProviderRegistry};
 
@@ -364,6 +366,16 @@ mod tests {
         crate::llm::connection::ConnectionDraft::new(provider, auth)
             .with_model(model)
             .expect("test connection should resolve")
+    }
+
+    fn app_for_cwd(cwd: &std::path::Path) -> App {
+        let session_config = SessionConfig::with_id(cwd, cersei_memory::new_session_id());
+        App::new_with_config_store(
+            crate::app::events::EventHandler::new_for_test(),
+            session_config,
+            ConfigStore::for_test(),
+            Vec::new(),
+        )
     }
 
     fn render_app_for_test(
@@ -474,6 +486,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn render_app_shows_startup_context_and_project_skills() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        std::fs::write(temp.path().join("AGENTS.md"), "Use focused tests.")
+            .expect("write AGENTS.md");
+        let skill_dir = temp.path().join(".mimir/skills/ms-rust");
+        std::fs::create_dir_all(&skill_dir).expect("create skill dir");
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: ms-rust\ndescription: Rust guidance\n---\n\n# Rust",
+        )
+        .expect("write skill");
+        let mut app = app_for_cwd(temp.path());
+        let mut cache = TranscriptRenderCache::default();
+        let area = Rect::new(0, 0, 120, 28);
+        let mut buffer = Buffer::empty(area);
+
+        render_app_for_test(&mut app, area, &mut buffer, &mut cache);
+
+        let text = buffer_text(&buffer);
+        assert!(text.contains("[Context]"));
+        assert!(text.contains("AGENTS.md"));
+        assert!(text.contains("[Skills]"));
+        assert!(text.contains("ms-rust"));
+        let help_row = (0..area.height)
+            .find(|row| row_text(&buffer, area, *row).contains("? show help"))
+            .expect("help row");
+        let context_row = (0..area.height)
+            .find(|row| row_text(&buffer, area, *row).contains("[Context]"))
+            .expect("context row");
+        let skills_row = (0..area.height)
+            .find(|row| row_text(&buffer, area, *row).contains("[Skills]"))
+            .expect("skills row");
+        assert_eq!(context_row, help_row + 2);
+        assert!(row_is_blank(&buffer, area, help_row + 1));
+        assert!(skills_row > context_row);
+        assert!(row_is_blank(&buffer, area, skills_row - 1));
+    }
+
+    #[tokio::test]
     async fn render_app_keeps_startup_splash_before_transcript_content() {
         let mut app = App::new();
         app.state.push_user("hello");
@@ -493,9 +544,9 @@ mod tests {
         let user_row = (0..area.height)
             .find(|row| row_text(&buffer, area, *row).contains("> hello"))
             .expect("user row");
-        assert_eq!(user_row, commands_row + 3);
-        assert!(row_is_blank(&buffer, area, commands_row + 1));
-        assert!(row_is_blank(&buffer, area, commands_row + 2));
+        assert!(user_row > commands_row);
+        assert!(row_is_blank(&buffer, area, user_row - 1));
+        assert!(row_is_blank(&buffer, area, user_row - 2));
     }
 
     #[tokio::test]
