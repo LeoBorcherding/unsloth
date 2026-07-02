@@ -460,7 +460,10 @@ impl Agent {
         if let (Some(memory), Some(session_id)) =
             (&self.integrations.memory, &self.conversation.session_id)
         {
-            memory.store(session_id, &messages).await?;
+            memory
+                .checkpoint(session_id, &messages, &[])
+                .await
+                .map_err(cersei_types::CerseiError::from)?;
         }
 
         Ok(())

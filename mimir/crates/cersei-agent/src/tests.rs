@@ -77,12 +77,13 @@ async fn attached_mcp_manager_does_not_add_raw_mcp_tools() {
 async fn append_message_preserves_loaded_history_shape() {
     let memory = InMemory::new();
     memory
-        .store(
+        .checkpoint(
             "session-a",
             &[Message::assistant("first"), Message::assistant("second")],
+            &[],
         )
         .await
-        .expect("initial history should store");
+        .expect("initial history should checkpoint");
 
     let agent = Agent::builder()
         .provider(NoopProvider)

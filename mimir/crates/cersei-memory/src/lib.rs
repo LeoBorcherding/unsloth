@@ -35,7 +35,8 @@ pub use session_tree::{
 pub use stack::MemoryStack;
 
 use async_trait::async_trait;
-use cersei_types::{MemoryEntry, Message, Result, SessionInfo};
+use cersei_types::{CerseiError, MemoryEntry, Message, Result, SessionInfo};
+use std::fmt::{Display, Formatter};
 
 /// Strip YAML frontmatter from content.
 #[must_use]
@@ -53,8 +54,13 @@ pub fn strip_frontmatter(content: &str) -> String {
 /// Memory backend for storing and retrieving agent transcripts.
 #[async_trait]
 pub trait Memory: Send + Sync {
-    /// Store conversation messages for a session.
-    async fn store(&self, session_id: &str, messages: &[Message]) -> Result<()>;
+    /// Checkpoint conversation messages and file-context records for a session.
+    async fn checkpoint(
+        &self,
+        session_id: &str,
+        messages: &[Message],
+        file_contexts: &[SessionFileContextRecord],
+    ) -> SessionCheckpointResult;
 
     /// Load conversation history for a session.
     async fn load(&self, session_id: &str) -> Result<Vec<Message>>;
@@ -64,13 +70,6 @@ pub trait Memory: Send + Sync {
         &self,
         session_id: &str,
         compaction: SessionCompaction,
-    ) -> Result<String>;
-
-    /// Append a typed file-context entry for a session.
-    async fn append_file_context(
-        &self,
-        session_id: &str,
-        context: SessionFileContextRecord,
     ) -> Result<String>;
 
     /// Append a typed branch summary entry for a session.
@@ -130,4 +129,45 @@ pub trait Memory: Send + Sync {
 
     /// Delete a session.
     async fn delete(&self, session_id: &str) -> Result<()>;
+}
+
+/// Result returned by a session checkpoint.
+pub type SessionCheckpointResult =
+    std::result::Result<SessionCheckpointOutcome, SessionCheckpointError>;
+
+/// Counts persisted by a session checkpoint.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SessionCheckpointOutcome {
+    pub appended_messages: usize,
+    pub appended_file_contexts: usize,
+}
+
+/// Error returned when a session checkpoint partially fails.
+#[derive(Debug)]
+pub struct SessionCheckpointError {
+    pub appended_messages: usize,
+    pub appended_file_contexts: usize,
+    pub source: CerseiError,
+}
+
+impl Display for SessionCheckpointError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "session checkpoint failed after appending {} messages and {} file contexts: {}",
+            self.appended_messages, self.appended_file_contexts, self.source
+        )
+    }
+}
+
+impl std::error::Error for SessionCheckpointError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
+    }
+}
+
+impl From<SessionCheckpointError> for CerseiError {
+    fn from(error: SessionCheckpointError) -> Self {
+        error.source
+    }
 }

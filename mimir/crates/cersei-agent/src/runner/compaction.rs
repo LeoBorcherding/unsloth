@@ -998,8 +998,7 @@ async fn append_persisted_compaction(
     else {
         return Ok(());
     };
-    memory.store(session_id, &pending.original_messages).await?;
-    history::append_pending_file_contexts(agent).await?;
+    history::checkpoint_session_snapshot(agent, &pending.original_messages).await?;
 
     let details = SessionCompactionDetails {
         turn: Some(outcome.turn),

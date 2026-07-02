@@ -530,9 +530,9 @@ mod tests {
         assert_eq!(output.stop_reason, StopReason::Cancelled);
     }
 
-    async fn store_linear_session(memory: &InMemory) -> (String, String) {
+    async fn checkpoint_linear_session(memory: &InMemory) -> (String, String) {
         memory
-            .store(
+            .checkpoint(
                 "tree-session",
                 &[
                     Message::user("root prompt"),
@@ -540,6 +540,7 @@ mod tests {
                     Message::user("branch prompt"),
                     Message::assistant("branch answer"),
                 ],
+                &[],
             )
             .await
             .unwrap();
@@ -553,7 +554,7 @@ mod tests {
     #[tokio::test]
     async fn no_summary_navigation_sets_active_leaf_and_reloads_projection() {
         let memory = InMemory::new();
-        let (root_id, source_leaf_id) = store_linear_session(&memory).await;
+        let (root_id, source_leaf_id) = checkpoint_linear_session(&memory).await;
         let agent = build_agent(memory.clone(), SummaryProvider::new("unused"));
         agent.runtime.tool_runtime.restore_file_contexts(
             "tree-session",
@@ -594,7 +595,7 @@ mod tests {
     #[tokio::test]
     async fn summarize_navigation_appends_branch_summary_with_custom_prompt() {
         let memory = InMemory::new();
-        let (root_id, source_leaf_id) = store_linear_session(&memory).await;
+        let (root_id, source_leaf_id) = checkpoint_linear_session(&memory).await;
         let provider = SummaryProvider::new("branch facts from model");
         let agent = build_agent(memory.clone(), provider.clone());
 
@@ -638,7 +639,7 @@ mod tests {
     #[tokio::test]
     async fn cancelled_summary_navigation_leaves_transcript_unchanged() {
         let memory = InMemory::new();
-        let (root_id, source_leaf_id) = store_linear_session(&memory).await;
+        let (root_id, source_leaf_id) = checkpoint_linear_session(&memory).await;
         let before = memory.load_transcript("tree-session").await.unwrap();
         let release = Arc::new(Notify::new());
         let agent = build_agent(
@@ -680,7 +681,7 @@ mod tests {
     #[tokio::test]
     async fn hard_cancelled_summary_navigation_errors_after_graceful_cancel() {
         let memory = InMemory::new();
-        let (root_id, source_leaf_id) = store_linear_session(&memory).await;
+        let (root_id, source_leaf_id) = checkpoint_linear_session(&memory).await;
         let before = memory.load_transcript("tree-session").await.unwrap();
         let release = Arc::new(Notify::new());
         let agent = build_agent(

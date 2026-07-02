@@ -1,7 +1,8 @@
 //! In-memory memory backend.
 
 use crate::{
-    Memory, SessionBranchSummary, SessionCompaction, SessionEntry, SessionFileContextRecord,
+    Memory, SessionBranchSummary, SessionCheckpointError, SessionCheckpointOutcome,
+    SessionCheckpointResult, SessionCompaction, SessionEntry, SessionFileContextRecord,
     SessionLeafTarget, SessionPlanLifecycle, SessionPromptCommand, SessionRunLifecycle,
     SessionTranscript,
 };
@@ -26,17 +27,16 @@ impl InMemory {
             active: Arc::new(parking_lot::Mutex::new(HashMap::new())),
         }
     }
-}
 
-impl Default for InMemory {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-#[async_trait]
-impl Memory for InMemory {
-    async fn store(&self, session_id: &str, messages: &[Message]) -> Result<()> {
+    /// Checkpoint messages and file context records for a session.
+    pub async fn checkpoint(
+        &self,
+        session_id: &str,
+        messages: &[Message],
+        file_contexts: &[SessionFileContextRecord],
+    ) -> SessionCheckpointResult {
+        let mut appended_messages = 0usize;
+        let mut appended_file_contexts = 0usize;
         let mut store = self.store.lock();
         let transcript = store.entry(session_id.to_string()).or_default();
         let active_leaf = self
@@ -47,23 +47,25 @@ impl Memory for InMemory {
             .unwrap_or_default();
         let leaf_id = active_leaf.entry_id_or_else(|| transcript.default_leaf_id());
         let active_target = SessionLeafTarget::from_owned(leaf_id.clone());
-        let projected = transcript.active_projection(&active_target)?;
+        let projected = transcript
+            .active_projection(&active_target)
+            .map_err(|source| checkpoint_error(0, 0, source))?;
         let common_len = projected
             .iter()
             .zip(messages.iter())
             .take_while(|(entry, message)| entry.message == **message)
             .count();
-        if common_len == messages.len() {
-            return Ok(());
-        }
         if common_len < projected.len() {
-            return Err(CerseiError::Config(
-                "Session store cannot rewrite the active projected transcript".to_string(),
+            return Err(checkpoint_error(
+                0,
+                0,
+                CerseiError::Config(
+                    "Session checkpoint cannot rewrite the active projected transcript".to_string(),
+                ),
             ));
         }
 
         let mut parent_id = leaf_id;
-
         for message in &messages[common_len..] {
             let id = in_memory_entry_id(transcript.entries.len());
             transcript.entries.push(SessionEntry::new_message(
@@ -73,12 +75,58 @@ impl Memory for InMemory {
                 message.clone(),
             ));
             parent_id = Some(id);
+            appended_messages = appended_messages.saturating_add(1);
         }
+
+        for context in file_contexts {
+            if let Err(source) = validate_file_context_record(context) {
+                self.active.lock().insert(
+                    session_id.to_string(),
+                    SessionLeafTarget::from_owned(parent_id.filter(|id| !id.trim().is_empty())),
+                );
+                return Err(checkpoint_error(
+                    appended_messages,
+                    appended_file_contexts,
+                    source,
+                ));
+            }
+            let id = in_memory_entry_id(transcript.entries.len());
+            transcript.entries.push(SessionEntry::new_file_context(
+                id.clone(),
+                parent_id,
+                timestamp(),
+                context.clone(),
+            ));
+            parent_id = Some(id);
+            appended_file_contexts = appended_file_contexts.saturating_add(1);
+        }
+
         self.active.lock().insert(
             session_id.to_string(),
             SessionLeafTarget::from_owned(parent_id.filter(|id| !id.trim().is_empty())),
         );
-        Ok(())
+        Ok(SessionCheckpointOutcome {
+            appended_messages,
+            appended_file_contexts,
+        })
+    }
+}
+
+impl Default for InMemory {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[async_trait]
+impl Memory for InMemory {
+    async fn checkpoint(
+        &self,
+        session_id: &str,
+        messages: &[Message],
+        file_contexts: &[SessionFileContextRecord],
+    ) -> SessionCheckpointResult {
+        InMemory::checkpoint(self, session_id, messages, file_contexts).await
     }
 
     async fn load(&self, session_id: &str) -> Result<Vec<Message>> {
@@ -134,53 +182,6 @@ impl Memory for InMemory {
             leaf_id,
             timestamp(),
             compaction,
-        ));
-        self.active
-            .lock()
-            .insert(session_id.to_string(), SessionLeafTarget::Entry(id.clone()));
-        Ok(id)
-    }
-
-    async fn append_file_context(
-        &self,
-        session_id: &str,
-        context: SessionFileContextRecord,
-    ) -> Result<String> {
-        if context.path.trim().is_empty() {
-            return Err(CerseiError::Config(
-                "File context path cannot be empty".to_string(),
-            ));
-        }
-        if context.content_fingerprint.trim().is_empty() {
-            return Err(CerseiError::Config(
-                "File context content fingerprint cannot be empty".to_string(),
-            ));
-        }
-        if context.observed_at.trim().is_empty() {
-            return Err(CerseiError::Config(
-                "File context observed timestamp cannot be empty".to_string(),
-            ));
-        }
-
-        let mut store = self.store.lock();
-        let transcript = store.entry(session_id.to_string()).or_default();
-        let active_leaf = self
-            .active
-            .lock()
-            .get(session_id)
-            .cloned()
-            .unwrap_or_default();
-        let parent_id = active_leaf.entry_id_or_else(|| transcript.default_leaf_id());
-        if let Some(parent_id) = parent_id.as_deref() {
-            transcript.active_path_entries(&SessionLeafTarget::entry(parent_id))?;
-        }
-
-        let id = in_memory_entry_id(transcript.entries.len());
-        transcript.entries.push(SessionEntry::new_file_context(
-            id.clone(),
-            parent_id,
-            timestamp(),
-            context,
         ));
         self.active
             .lock()
@@ -460,6 +461,37 @@ fn timestamp() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
+fn checkpoint_error(
+    appended_messages: usize,
+    appended_file_contexts: usize,
+    source: CerseiError,
+) -> SessionCheckpointError {
+    SessionCheckpointError {
+        appended_messages,
+        appended_file_contexts,
+        source,
+    }
+}
+
+fn validate_file_context_record(context: &SessionFileContextRecord) -> Result<()> {
+    if context.path.trim().is_empty() {
+        return Err(CerseiError::Config(
+            "File context path cannot be empty".to_string(),
+        ));
+    }
+    if context.content_fingerprint.trim().is_empty() {
+        return Err(CerseiError::Config(
+            "File context content fingerprint cannot be empty".to_string(),
+        ));
+    }
+    if context.observed_at.trim().is_empty() {
+        return Err(CerseiError::Config(
+            "File context observed timestamp cannot be empty".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -468,12 +500,13 @@ mod tests {
     async fn append_compaction_projects_kept_suffix_and_summary() {
         let memory = InMemory::new();
         memory
-            .store(
+            .checkpoint(
                 "session-a",
                 &[
                     Message::user("old request"),
                     Message::assistant("kept answer"),
                 ],
+                &[],
             )
             .await
             .unwrap();

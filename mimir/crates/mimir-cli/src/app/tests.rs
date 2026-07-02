@@ -183,8 +183,13 @@ impl LifecycleStatusFailMemory {
 
 #[async_trait::async_trait]
 impl cersei_memory::Memory for LifecycleStatusFailMemory {
-    async fn store(&self, session_id: &str, messages: &[Message]) -> cersei_types::Result<()> {
-        cersei_memory::Memory::store(&self.inner, session_id, messages).await
+    async fn checkpoint(
+        &self,
+        session_id: &str,
+        messages: &[Message],
+        file_contexts: &[cersei_memory::SessionFileContextRecord],
+    ) -> cersei_memory::SessionCheckpointResult {
+        cersei_memory::Memory::checkpoint(&self.inner, session_id, messages, file_contexts).await
     }
 
     async fn load(&self, session_id: &str) -> cersei_types::Result<Vec<Message>> {
@@ -198,14 +203,6 @@ impl cersei_memory::Memory for LifecycleStatusFailMemory {
     ) -> cersei_types::Result<String> {
         cersei_memory::Memory::append_compaction(&self.inner, session_id, compaction).await
     }
-    async fn append_file_context(
-        &self,
-        session_id: &str,
-        context: cersei_memory::SessionFileContextRecord,
-    ) -> cersei_types::Result<String> {
-        cersei_memory::Memory::append_file_context(&self.inner, session_id, context).await
-    }
-
     async fn append_branch_summary(
         &self,
         session_id: &str,
@@ -1601,9 +1598,9 @@ async fn resumed_submitted_plan_replays_inline_delivery_preview() {
         .save_submitted("session-a", &submitted_plan("Structured plan"))
         .expect("submitted plan should save");
 
-    cersei_memory::Memory::store(&memory, "session-a", &[Message::user("make a plan")])
+    cersei_memory::Memory::checkpoint(&memory, "session-a", &[Message::user("make a plan")], &[])
         .await
-        .expect("session should store");
+        .expect("session should checkpoint");
     cersei_memory::Memory::append_plan_lifecycle(
         &memory,
         "session-a",
@@ -3848,16 +3845,17 @@ async fn fork_tree_session_starts_new_plan_session() {
     let session_config = SessionConfig::with_id(tempdir.path(), "source-session");
     let memory =
         cersei_memory::JsonlMemory::with_cwd(session_config.dir.clone(), &session_config.cwd);
-    cersei_memory::Memory::store(
+    cersei_memory::Memory::checkpoint(
         &memory,
         &session_config.id,
         &[
             Message::user("root prompt"),
             Message::assistant("root answer"),
         ],
+        &[],
     )
     .await
-    .expect("source session should persist");
+    .expect("source session should checkpoint");
     let transcript = memory
         .load_transcript(&session_config.id)
         .await
@@ -3919,7 +3917,7 @@ async fn context_compaction_reload_rebuilds_visible_projection() {
         Message::user("kept prompt"),
         Message::assistant("kept answer"),
     ];
-    cersei_memory::Memory::store(&memory, &session_config.id, &messages)
+    cersei_memory::Memory::checkpoint(&memory, &session_config.id, &messages, &[])
         .await
         .expect("messages should seed JSONL history");
     let transcript = memory

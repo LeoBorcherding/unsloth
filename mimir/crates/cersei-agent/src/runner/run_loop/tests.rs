@@ -174,6 +174,124 @@ struct FailingProvider {
     requests: Arc<Mutex<Vec<CompletionRequest>>>,
 }
 
+#[derive(Clone, Default)]
+struct CountingCheckpointMemory {
+    inner: cersei_memory::InMemory,
+    checkpoint_calls: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl cersei_memory::Memory for CountingCheckpointMemory {
+    async fn checkpoint(
+        &self,
+        session_id: &str,
+        messages: &[Message],
+        file_contexts: &[cersei_memory::SessionFileContextRecord],
+    ) -> cersei_memory::SessionCheckpointResult {
+        self.checkpoint_calls.fetch_add(1, Ordering::SeqCst);
+        self.inner
+            .checkpoint(session_id, messages, file_contexts)
+            .await
+    }
+
+    async fn load(&self, session_id: &str) -> cersei_types::Result<Vec<Message>> {
+        self.inner.load(session_id).await
+    }
+
+    async fn append_compaction(
+        &self,
+        session_id: &str,
+        compaction: cersei_memory::SessionCompaction,
+    ) -> cersei_types::Result<String> {
+        self.inner.append_compaction(session_id, compaction).await
+    }
+
+    async fn append_branch_summary(
+        &self,
+        session_id: &str,
+        summary: cersei_memory::SessionBranchSummary,
+        parent: cersei_memory::SessionLeafTarget,
+    ) -> cersei_types::Result<String> {
+        self.inner
+            .append_branch_summary(session_id, summary, parent)
+            .await
+    }
+
+    async fn append_mode_selection(
+        &self,
+        session_id: &str,
+        selection: cersei_types::ModeSelection,
+    ) -> cersei_types::Result<String> {
+        self.inner
+            .append_mode_selection(session_id, selection)
+            .await
+    }
+
+    async fn append_prompt_command(
+        &self,
+        session_id: &str,
+        command: cersei_memory::SessionPromptCommand,
+    ) -> cersei_types::Result<String> {
+        self.inner.append_prompt_command(session_id, command).await
+    }
+
+    async fn append_run_lifecycle(
+        &self,
+        session_id: &str,
+        lifecycle: cersei_memory::SessionRunLifecycle,
+    ) -> cersei_types::Result<String> {
+        self.inner.append_run_lifecycle(session_id, lifecycle).await
+    }
+
+    async fn append_plan_lifecycle(
+        &self,
+        session_id: &str,
+        lifecycle: cersei_memory::SessionPlanLifecycle,
+    ) -> cersei_types::Result<String> {
+        self.inner
+            .append_plan_lifecycle(session_id, lifecycle)
+            .await
+    }
+
+    async fn active_leaf_target(
+        &self,
+        session_id: &str,
+    ) -> cersei_types::Result<cersei_memory::SessionLeafTarget> {
+        self.inner.active_leaf_target(session_id).await
+    }
+
+    async fn set_active_leaf_target(
+        &self,
+        session_id: &str,
+        target: cersei_memory::SessionLeafTarget,
+    ) -> cersei_types::Result<()> {
+        self.inner.set_active_leaf_target(session_id, target).await
+    }
+
+    async fn load_transcript(
+        &self,
+        session_id: &str,
+    ) -> cersei_types::Result<cersei_memory::SessionTranscript> {
+        self.inner.load_transcript(session_id).await
+    }
+
+    async fn search(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> cersei_types::Result<Vec<cersei_types::MemoryEntry>> {
+        self.inner.search(query, limit).await
+    }
+
+    async fn sessions(&self) -> cersei_types::Result<Vec<cersei_types::SessionInfo>> {
+        self.inner.sessions().await
+    }
+
+    async fn delete(&self, session_id: &str) -> cersei_types::Result<()> {
+        self.inner.delete(session_id).await
+    }
+}
+
 impl CapturingProvider {
     fn new(stop_reasons: impl IntoIterator<Item = StopReason>) -> Self {
         Self {
@@ -1028,6 +1146,30 @@ async fn collect_stream_events_input(agent: Arc<Agent>, input: RunInput) -> Vec<
 }
 
 #[tokio::test]
+async fn end_turn_run_does_not_emit_duplicate_final_checkpoint() {
+    let memory = CountingCheckpointMemory::default();
+    let checkpoint_calls = Arc::clone(&memory.checkpoint_calls);
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(CapturingProvider::new([StopReason::EndTurn]))
+            .memory(memory)
+            .session_id("checkpoint-count")
+            .auto_compact(false)
+            .build()
+            .await
+            .expect("agent should build"),
+    );
+
+    let events = collect_stream_events(agent, "hello").await;
+
+    assert!(matches!(
+        events.last(),
+        Some(SessionEvent::Run(RunEvent::Complete(_)))
+    ));
+    assert_eq!(checkpoint_calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
 async fn usage_events_include_provider_registry_cost_estimate() {
     let agent = Arc::new(
         Agent::builder()
@@ -1264,12 +1406,13 @@ async fn normal_prompt_routes_after_loading_persisted_mode_selection() {
 async fn continuation_reuses_persisted_mode_selection_without_router() {
     let memory = cersei_memory::InMemory::new();
     memory
-        .store(
+        .checkpoint(
             "continue-chat-session",
             &[Message::user("explain the architecture")],
+            &[],
         )
         .await
-        .expect("history should persist");
+        .expect("history should checkpoint");
     let selection = crate::turn_mode::ModeSelection::single(crate::turn_mode::TurnMode::Build(
         crate::turn_mode::BuildSubmode::Chat,
     ));
@@ -1872,9 +2015,9 @@ async fn request_frame_preserves_persisted_history_content() {
             false,
         ),
     ];
-    cersei_memory::Memory::store(&memory, "session-a", &persisted)
+    cersei_memory::Memory::checkpoint(&memory, "session-a", &persisted, &[])
         .await
-        .expect("initial history should store");
+        .expect("initial history should checkpoint");
 
     let agent = Arc::new(
         Agent::builder()
@@ -2361,7 +2504,7 @@ async fn submit_tool_result_emits_plan_submitted() {
 async fn existing_plan_file_marks_follow_up_submit_as_plan_updated() {
     let memory = cersei_memory::InMemory::new();
     memory
-        .store(
+        .checkpoint(
             "plan-session",
             &[
                 Message::user("plan formatting"),
@@ -2376,9 +2519,10 @@ async fn existing_plan_file_marks_follow_up_submit_as_plan_updated() {
                     }),
                 ),
             ],
+            &[],
         )
         .await
-        .expect("seed history should persist");
+        .expect("seed history should checkpoint");
     let provider = StaticToolCallProvider::new(
         cersei_tools::tool_names::SUBMIT,
         review_ready_submit_input(),

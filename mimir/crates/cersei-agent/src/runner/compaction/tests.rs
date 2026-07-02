@@ -2,8 +2,8 @@ use super::*;
 use async_trait::async_trait;
 use cersei_memory::{
     InMemory, Memory, ProjectedCompaction, ProjectedMessage, ProjectedSessionEntry,
-    SessionBranchSummary, SessionCompaction, SessionFileContextRecord, SessionLeafTarget,
-    SessionTranscript,
+    SessionBranchSummary, SessionCheckpointResult, SessionCompaction, SessionFileContextRecord,
+    SessionLeafTarget, SessionTranscript,
 };
 use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
 use cersei_types::{MemoryEntry, SessionInfo, StopReason, StreamEvent, Usage};
@@ -124,9 +124,9 @@ async fn manual_compaction_with_hanging_append(
 ) -> (Arc<Agent>, HangingAppendMemory) {
     let memory = HangingAppendMemory::new();
     memory
-        .store(session_id, &compactable_messages(20))
+        .checkpoint(session_id, &compactable_messages(20), &[])
         .await
-        .expect("history should store");
+        .expect("history should checkpoint");
     let provider = CompactingProvider::summary(10_000);
     let agent = Arc::new(
         Agent::builder()
@@ -144,8 +144,15 @@ async fn manual_compaction_with_hanging_append(
 
 #[async_trait]
 impl Memory for HangingAppendMemory {
-    async fn store(&self, session_id: &str, messages: &[Message]) -> Result<()> {
-        self.inner.store(session_id, messages).await
+    async fn checkpoint(
+        &self,
+        session_id: &str,
+        messages: &[Message],
+        file_contexts: &[SessionFileContextRecord],
+    ) -> SessionCheckpointResult {
+        self.inner
+            .checkpoint(session_id, messages, file_contexts)
+            .await
     }
 
     async fn load(&self, session_id: &str) -> Result<Vec<Message>> {
@@ -159,14 +166,6 @@ impl Memory for HangingAppendMemory {
     ) -> Result<String> {
         self.append_calls.fetch_add(1, Ordering::SeqCst);
         pending().await
-    }
-
-    async fn append_file_context(
-        &self,
-        session_id: &str,
-        context: SessionFileContextRecord,
-    ) -> Result<String> {
-        self.inner.append_file_context(session_id, context).await
     }
 
     async fn append_branch_summary(
@@ -352,8 +351,15 @@ impl FailingOrderedMemory {
 
 #[async_trait]
 impl Memory for FailingOrderedMemory {
-    async fn store(&self, session_id: &str, messages: &[Message]) -> cersei_types::Result<()> {
-        self.inner.store(session_id, messages).await
+    async fn checkpoint(
+        &self,
+        session_id: &str,
+        messages: &[Message],
+        file_contexts: &[SessionFileContextRecord],
+    ) -> SessionCheckpointResult {
+        self.inner
+            .checkpoint(session_id, messages, file_contexts)
+            .await
     }
 
     async fn load(&self, session_id: &str) -> cersei_types::Result<Vec<Message>> {
@@ -368,14 +374,6 @@ impl Memory for FailingOrderedMemory {
         Err(cersei_types::CerseiError::Config(
             "forced ordered compaction failure".to_string(),
         ))
-    }
-
-    async fn append_file_context(
-        &self,
-        session_id: &str,
-        context: SessionFileContextRecord,
-    ) -> cersei_types::Result<String> {
-        self.inner.append_file_context(session_id, context).await
     }
 
     async fn append_branch_summary(
@@ -688,9 +686,9 @@ async fn manual_compaction_loads_persisted_history_and_persists_compaction() {
     let memory = InMemory::new();
     let memory_handle = memory.clone();
     memory
-        .store("manual-load", &compactable_messages(20))
+        .checkpoint("manual-load", &compactable_messages(20), &[])
         .await
-        .expect("history should store");
+        .expect("history should checkpoint");
     let provider = CompactingProvider::summary(10_000);
     let captured = provider.clone();
     let agent = Arc::new(
@@ -733,9 +731,9 @@ async fn manual_compaction_cancel_during_summary_does_not_persist_compaction() {
     let memory = InMemory::new();
     let memory_handle = memory.clone();
     memory
-        .store("manual-cancel", &compactable_messages(20))
+        .checkpoint("manual-cancel", &compactable_messages(20), &[])
         .await
-        .expect("history should store");
+        .expect("history should checkpoint");
     let provider = PendingCompactingProvider::new(10_000);
     let captured = provider.clone();
     let agent = Arc::new(
@@ -973,15 +971,16 @@ async fn manual_compaction_persists_summary_only_checkpoint_without_suffix() {
     let memory = InMemory::new();
     let memory_handle = memory.clone();
     memory
-        .store(
+        .checkpoint(
             session_id,
             &[
                 Message::user("old request"),
                 Message::assistant("old answer"),
             ],
+            &[],
         )
         .await
-        .expect("history should store");
+        .expect("history should checkpoint");
     memory
         .append_compaction(
             session_id,
@@ -1000,9 +999,9 @@ async fn manual_compaction_persists_summary_only_checkpoint_without_suffix() {
     let mut messages = memory.load(session_id).await.unwrap();
     messages.push(Message::assistant("completed answer ".repeat(2_000)));
     memory
-        .store(session_id, &messages)
+        .checkpoint(session_id, &messages, &[])
         .await
-        .expect("completed segment should store after checkpoint");
+        .expect("completed segment should checkpoint after compaction");
     let provider = CompactingProvider::summary(10_000);
     let captured = provider.clone();
     let agent = Arc::new(
@@ -1047,15 +1046,16 @@ async fn repeated_manual_compaction_skips_when_nothing_changed() {
     let session_id = "manual-nothing-new";
     let memory = InMemory::new();
     memory
-        .store(
+        .checkpoint(
             session_id,
             &[
                 Message::user("old request"),
                 Message::assistant("old answer"),
             ],
+            &[],
         )
         .await
-        .expect("history should store");
+        .expect("history should checkpoint");
     memory
         .append_compaction(
             session_id,
@@ -1215,12 +1215,13 @@ async fn repeated_compaction_persists_merged_file_operations() {
     let memory_handle = memory.clone();
     let session_id = "persist-repeated-ledger";
     memory
-        .store(
+        .checkpoint(
             session_id,
             &[
                 Message::user("old request"),
                 Message::assistant("kept answer"),
             ],
+            &[],
         )
         .await
         .unwrap();
@@ -1612,9 +1613,9 @@ async fn no_reduction_restores_messages_and_does_not_persist_compaction() {
     let memory = InMemory::new();
     let memory_handle = memory.clone();
     memory
-        .store("no-reduction", &original_messages)
+        .checkpoint("no-reduction", &original_messages, &[])
         .await
-        .expect("history should store");
+        .expect("history should checkpoint");
     let agent = Agent::builder()
         .provider(CompactingProvider::summary(10_000))
         .model("custom/tiny-context")

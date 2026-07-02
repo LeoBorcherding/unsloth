@@ -129,7 +129,7 @@ pub async fn run_agent_streaming(
             }
         }
 
-        history::persist_session_history(agent, &event_tx).await?;
+        history::emit_session_saved(agent, &event_tx).await?;
         Ok(build_output(
             agent,
             state.last_stop_reason,
@@ -242,7 +242,7 @@ async fn complete_cancelled_before_turn(
 ) -> Result<AgentOutput> {
     configure_plan_artifact_for_run(agent, input);
     record_cancelled_turn_if_needed(agent, event_tx, 1).await?;
-    history::persist_session_history(agent, event_tx).await?;
+    history::emit_session_saved(agent, event_tx).await?;
     let response =
         request::cancelled_response(agent.model.model.as_deref().unwrap_or("claude-sonnet-4-6"));
     Ok(AgentOutput {

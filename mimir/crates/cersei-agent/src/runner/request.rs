@@ -745,7 +745,6 @@ fn rand_jitter() -> u64 {
 mod tests {
     use super::*;
     use async_trait::async_trait;
-    use cersei_memory::Memory as _;
     use cersei_provider::{
         CompletionStream, Provider, ProviderCacheHintPolicy, ProviderCapabilities,
     };
@@ -1188,22 +1187,19 @@ mod tests {
         std::fs::write(&file, "old\n").expect("fixture should be written");
         let memory = cersei_memory::JsonlMemory::with_cwd(&sessions, temp.path());
         memory
-            .store("session-a", &[Message::user("hello")])
-            .await
-            .expect("session message should be stored");
-        memory
-            .append_file_context(
+            .checkpoint(
                 "session-a",
-                cersei_memory::SessionFileContextRecord {
+                &[Message::user("hello")],
+                &[cersei_memory::SessionFileContextRecord {
                     path: file.to_string_lossy().into_owned(),
                     content_fingerprint: cersei_tools::file_context::sha256_hex(b"old\n"),
                     source: cersei_memory::SessionFileContextSource::ReadTool,
                     observed_at: "2026-06-24T12:01:00.000Z".to_string(),
                     requires_reread: false,
-                },
+                }],
             )
             .await
-            .expect("file context should be stored");
+            .expect("session context should be checkpointed");
         std::fs::write(&file, "changed\n").expect("external edit should be written");
 
         let agent = Agent::builder()
