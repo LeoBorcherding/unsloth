@@ -1,7 +1,7 @@
 use cersei_agent::events::{LifecycleEvent, SessionEvent, StreamEvent, TreeNavigationOutcome};
 use cersei_tools::ToolDisplayKind;
 
-use super::App;
+use super::{AgentTurnInterruption, App};
 use crate::events::{
     CumulativeUsage as EventCumulativeUsage, EventOutcome, ToolFinished, ToolStarted,
 };
@@ -125,7 +125,13 @@ impl App {
             }
             EventOutcome::CumulativeUsage(usage) => self.handle_cumulative_usage(usage),
             EventOutcome::RunStatus(status) => self.state.set_status(status),
-            EventOutcome::RunError(message) => self.state.fail_stream(message),
+            EventOutcome::RunError(message) => {
+                if stream_kind.unwrap_or(ActiveStreamKind::AgentTurn) == ActiveStreamKind::AgentTurn
+                {
+                    self.active_agent_turn_interruption = AgentTurnInterruption::None;
+                }
+                self.state.fail_stream(message);
+            }
             EventOutcome::RunComplete(output) => {
                 self.handle_run_complete(stream_kind, output).await;
             }
@@ -263,11 +269,14 @@ impl App {
 
     fn finish_agent_turn(&mut self) {
         let work_duration = self.state.stream_elapsed();
-        if self.state.commit_assistant() {
+        let append_work_duration =
+            self.active_agent_turn_interruption == AgentTurnInterruption::None;
+        if self.state.commit_assistant() && append_work_duration {
             self.state
                 .transcript
                 .append_work_duration_to_latest_assistant(work_duration);
         }
+        self.active_agent_turn_interruption = AgentTurnInterruption::None;
         self.handle_assistant_completion();
         self.session_active_leaf = cersei_memory::SessionLeafTarget::Default;
     }

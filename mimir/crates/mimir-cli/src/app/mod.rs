@@ -23,9 +23,13 @@ use crate::session::{MimirSession, SessionConfig};
 use crate::state::{AppState, Overlay};
 use crate::ui::terminal::TerminalHost;
 use cersei_agent::events::SessionEvent;
-use cersei_memory::{JsonlMemory, SessionLeafTarget, instructions::InstructionScope};
+use cersei_memory::{
+    JsonlMemory, SessionLeafTarget,
+    instructions::{InstructionFileInfo, InstructionScope},
+};
 use ratatui::termina::event::KeyEventKind;
 use std::collections::HashMap;
+use std::env;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -78,19 +82,73 @@ fn startup_splash_info(session_config: &SessionConfig) -> StartupSplashInfo {
 }
 
 fn startup_context_labels(cwd: &Path) -> Vec<String> {
+    let instructions = cersei_memory::instructions::load_all_instruction_files(cwd);
+    context_labels_for_instructions(&instructions, cwd)
+}
+
+fn context_labels_for_instructions(
+    instructions: &[InstructionFileInfo],
+    cwd: &Path,
+) -> Vec<String> {
+    let context_files = instructions
+        .iter()
+        .filter(|instruction| is_agents_file(&instruction.path))
+        .collect::<Vec<_>>();
+
+    if context_files.len() == 1 && context_files[0].scope == InstructionScope::Project {
+        return vec!["AGENTS.md".to_string()];
+    }
+
+    let home = home_dir_for_context_label();
     let mut labels = Vec::new();
-    for instruction in cersei_memory::instructions::load_all_instruction_files(cwd) {
-        if instruction.scope == InstructionScope::User {
-            continue;
-        }
-        let Some(file_name) = instruction.path.file_name().and_then(|name| name.to_str()) else {
-            continue;
-        };
-        if file_name == "AGENTS.md" && !labels.iter().any(|label| label == file_name) {
-            labels.push(file_name.to_string());
+    for instruction in context_files {
+        let label = context_path_label(&instruction.path, cwd, home.as_deref());
+        if !labels.contains(&label) {
+            labels.push(label);
         }
     }
     labels
+}
+
+fn is_agents_file(path: &Path) -> bool {
+    path.file_name().and_then(|name| name.to_str()) == Some("AGENTS.md")
+}
+
+fn context_path_label(path: &Path, cwd: &Path, home: Option<&Path>) -> String {
+    if let Ok(relative) = path.strip_prefix(cwd)
+        && !relative.as_os_str().is_empty()
+    {
+        return relative.display().to_string();
+    }
+
+    if let Some(home) = home
+        && let Ok(relative) = path.strip_prefix(home)
+        && !relative.as_os_str().is_empty()
+    {
+        return home_relative_label(relative);
+    }
+
+    path.display().to_string()
+}
+
+fn home_relative_label(relative: &Path) -> String {
+    let mut label = String::from("~");
+    label.push(std::path::MAIN_SEPARATOR);
+    label.push_str(&relative.display().to_string());
+    label
+}
+
+fn home_dir_for_context_label() -> Option<PathBuf> {
+    env::var_os("HOME")
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("USERPROFILE").map(PathBuf::from))
+        .or_else(|| {
+            let drive = env::var_os("HOMEDRIVE")?;
+            let path = env::var_os("HOMEPATH")?;
+            let mut home = PathBuf::from(drive);
+            home.push(path);
+            Some(home)
+        })
 }
 
 #[derive(Debug)]
@@ -112,6 +170,7 @@ pub struct App {
     mention_file_search: Option<FileReferenceSearchSession>,
     trace_recorder: Option<AgentTraceRecorder>,
     session_active_leaf: SessionLeafTarget,
+    active_agent_turn_interruption: AgentTurnInterruption,
     pub events: EventHandler,
     streaming_status_ticks: u8,
     quit_armed: bool,
@@ -147,6 +206,12 @@ struct PendingSessionResume {
 struct ChatGptOAuthRequest {
     request_id: u64,
     cancellation: CancellationToken,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AgentTurnInterruption {
+    None,
+    LiveSteering,
 }
 
 impl App {
@@ -209,6 +274,7 @@ impl App {
             mention_file_search: None,
             trace_recorder: None,
             session_active_leaf: SessionLeafTarget::Default,
+            active_agent_turn_interruption: AgentTurnInterruption::None,
             events,
             streaming_status_ticks: 0,
             quit_armed: false,
@@ -526,6 +592,7 @@ impl App {
                 if self.session.is_cancelling_stream() {
                     self.cancel_pending_follow_ups().await;
                     self.session.hard_cancel();
+                    self.active_agent_turn_interruption = AgentTurnInterruption::None;
                     self.state.abort_stream();
                 } else {
                     self.session.cancel();

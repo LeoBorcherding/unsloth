@@ -21,6 +21,81 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+fn instruction_file(
+    path: PathBuf,
+    scope: InstructionScope,
+) -> cersei_memory::instructions::InstructionFileInfo {
+    cersei_memory::instructions::InstructionFileInfo {
+        path,
+        scope,
+        content: "rules".to_string(),
+        mtime: 0,
+    }
+}
+
+#[test]
+fn startup_context_label_is_short_for_single_project_agents_md() {
+    let cwd = PathBuf::from("workspace").join("project");
+    let instructions = vec![instruction_file(
+        cwd.join("AGENTS.md"),
+        InstructionScope::Project,
+    )];
+
+    let labels = context_labels_for_instructions(&instructions, &cwd);
+
+    assert_eq!(labels, vec!["AGENTS.md".to_string()]);
+}
+
+#[test]
+fn startup_context_labels_use_paths_when_multiple_agents_files_exist() {
+    let cwd = PathBuf::from("workspace").join("project");
+    let instructions = vec![
+        instruction_file(
+            PathBuf::from("home").join(".mimir").join("AGENTS.md"),
+            InstructionScope::User,
+        ),
+        instruction_file(cwd.join("AGENTS.md"), InstructionScope::Project),
+        instruction_file(
+            cwd.join(".mimir").join("AGENTS.md"),
+            InstructionScope::Local,
+        ),
+    ];
+
+    let labels = context_labels_for_instructions(&instructions, &cwd);
+
+    assert_eq!(
+        labels,
+        vec![
+            PathBuf::from("home")
+                .join(".mimir")
+                .join("AGENTS.md")
+                .display()
+                .to_string(),
+            "AGENTS.md".to_string(),
+            PathBuf::from(".mimir")
+                .join("AGENTS.md")
+                .display()
+                .to_string(),
+        ]
+    );
+}
+
+#[test]
+fn startup_context_label_uses_home_relative_path() {
+    let cwd = PathBuf::from("workspace").join("project");
+    let home = PathBuf::from("home");
+    let path = home.join(".mimir").join("AGENTS.md");
+    let expected = format!(
+        "~{}{}",
+        std::path::MAIN_SEPARATOR,
+        PathBuf::from(".mimir").join("AGENTS.md").display()
+    );
+
+    let label = context_path_label(&path, &cwd, Some(&home));
+
+    assert_eq!(label, expected);
+}
+
 struct NoopProvider;
 
 #[async_trait::async_trait]
@@ -2593,6 +2668,11 @@ async fn realtime_follow_up_keeps_optimistic_prompt_and_hides_cancelled_error() 
 
     app.submit_prompt(prompt_submission("long task"));
     assert!(app.session.is_streaming());
+    app.state.apply_stream_event(&StreamEvent::TextDelta {
+        index: 0,
+        text: "partial answer".to_string(),
+    });
+    app.state.view.stream_started_at = Instant::now().checked_sub(Duration::from_secs(121));
 
     app.enqueue_realtime_follow_up(prompt_submission("steer this"));
 
@@ -2636,6 +2716,19 @@ async fn realtime_follow_up_keeps_optimistic_prompt_and_hides_cancelled_error() 
             .turns
             .iter()
             .all(|turn| !turn.text_content().contains("Error: Cancelled"))
+    );
+    let steered_turn = app
+        .state
+        .transcript
+        .turns
+        .iter()
+        .find(|turn| turn.text_content().contains("partial answer"))
+        .expect("cancelled steered turn should keep visible partial progress");
+    assert!(
+        !steered_turn
+            .parts
+            .iter()
+            .any(|part| matches!(part, crate::state::TurnPart::WorkDuration(_)))
     );
     assert_eq!(
         app.state

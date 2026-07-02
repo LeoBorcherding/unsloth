@@ -58,7 +58,7 @@ pub fn adaptive_wrap_line(line: &Line<'_>, options: &WrapOptions) -> Vec<Line<'s
     }
 
     let mut cursor = 0usize;
-    textwrap::wrap(&text, &textwrap_options)
+    let mut lines = textwrap::wrap(&text, &textwrap_options)
         .into_iter()
         .enumerate()
         .map(|(index, wrapped)| {
@@ -83,7 +83,9 @@ pub fn adaptive_wrap_line(line: &Line<'_>, options: &WrapOptions) -> Vec<Line<'s
             spans.extend(spans_for_range(line, range));
             Line::from(spans)
         })
-        .collect()
+        .collect::<Vec<_>>();
+    append_preserved_tail(line, cursor..text.len(), &mut lines, options);
+    lines
 }
 
 pub fn leading_whitespace(line: &Line<'_>) -> String {
@@ -115,6 +117,49 @@ fn line_to_static(line: &Line<'_>) -> Line<'static> {
             .map(|span| Span::styled(span.content.to_string(), span.style))
             .collect::<Vec<_>>(),
     )
+}
+
+fn append_preserved_tail(
+    source: &Line<'_>,
+    tail: Range<usize>,
+    lines: &mut Vec<Line<'static>>,
+    options: &WrapOptions,
+) {
+    if tail.is_empty() {
+        return;
+    }
+    if lines.is_empty() {
+        lines.push(indented_line(&options.initial_indent));
+    }
+
+    for span in spans_for_range(source, tail) {
+        for ch in span.content.chars() {
+            let text = ch.to_string();
+            let ch_width = usize::from(text.as_str().cell_width());
+            let current_width = lines.last().map_or(0, line_width);
+            if current_width > 0 && current_width.saturating_add(ch_width) > options.width {
+                lines.push(indented_line(&options.subsequent_indent));
+            }
+            if let Some(line) = lines.last_mut() {
+                line.spans.push(Span::styled(text, span.style));
+            }
+        }
+    }
+}
+
+fn indented_line(indent: &str) -> Line<'static> {
+    if indent.is_empty() {
+        Line::default()
+    } else {
+        Line::from(Span::raw(indent.to_string()))
+    }
+}
+
+fn line_width(line: &Line<'_>) -> usize {
+    line.spans
+        .iter()
+        .map(|span| usize::from(span.content.as_ref().cell_width()))
+        .sum()
 }
 
 fn line_plain_text(line: &Line<'_>) -> String {
@@ -222,7 +267,7 @@ fn is_url_like_token(raw: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ratatui::style::Stylize;
+    use ratatui::style::{Color, Style, Stylize};
 
     #[test]
     fn wraps_styled_lines_without_losing_style() {
@@ -245,5 +290,25 @@ mod tests {
         let text = wrapped.iter().map(line_plain_text).collect::<Vec<_>>();
 
         assert_eq!(text, ["- hello", "  world"]);
+    }
+
+    #[test]
+    fn preserves_wrapped_trailing_spaces() {
+        let cursor = Style::default().bg(Color::Red);
+        let line = Line::from(vec![Span::raw("hello"), Span::styled(" ", cursor)]);
+        let wrapped = adaptive_wrap_line(&line, &WrapOptions::new(5));
+        let text = wrapped.iter().map(line_plain_text).collect::<Vec<_>>();
+
+        assert_eq!(text, ["hello", " "]);
+        assert_eq!(wrapped[1].spans[0].style, cursor);
+    }
+
+    #[test]
+    fn preserves_all_space_lines() {
+        let line = Line::from("      ");
+        let wrapped = adaptive_wrap_line(&line, &WrapOptions::new(3));
+        let text = wrapped.iter().map(line_plain_text).collect::<Vec<_>>();
+
+        assert_eq!(text, ["   ", "   "]);
     }
 }

@@ -7,7 +7,7 @@ use crate::state::{InputMode, PlanAction, PlanCompactionState, PlanControlFocus,
 
 use crate::session::{QueuedFollowUp, QueuedFollowUpPersistence};
 
-use super::App;
+use super::{AgentTurnInterruption, App};
 
 const INIT_PROMPT: &str = r#"## [INIT] Project Guidelines
 
@@ -86,6 +86,7 @@ impl App {
             return;
         }
 
+        self.active_agent_turn_interruption = AgentTurnInterruption::None;
         if self.state.is_plan_mode() {
             self.state.plan.mark_submit_pending();
         }
@@ -112,6 +113,14 @@ impl App {
             command_id.clone(),
             input.clone(),
         ));
+        self.active_agent_turn_interruption = if matches!(
+            self.session.active_stream_kind(),
+            Some(crate::session::ActiveStreamKind::AgentTurn)
+        ) {
+            AgentTurnInterruption::LiveSteering
+        } else {
+            AgentTurnInterruption::None
+        };
         self.session.cancel();
         self.state.cancel_stream();
         self.state.set_status("Follow-up queued");

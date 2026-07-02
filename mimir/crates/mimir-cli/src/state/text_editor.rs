@@ -159,10 +159,15 @@ impl TextEditor {
 
     pub fn visual_line_count(&self, width: u16) -> usize {
         let width = usize::from(width.max(1));
+        let DataCursor(cursor_row, cursor_col) = self.textarea.cursor();
         self.textarea
             .lines()
             .iter()
-            .map(|line| visual_line_count(line, width))
+            .enumerate()
+            .map(|(row, line)| {
+                let cursor_col = (row == cursor_row).then_some(cursor_col);
+                visual_line_count(line, width, cursor_col)
+            })
             .sum()
     }
 
@@ -251,12 +256,26 @@ fn configured_textarea(lines: Vec<String>, mask: Option<char>) -> TextArea<'stat
     textarea
 }
 
-fn visual_line_count(line: &str, width: usize) -> usize {
-    if line.is_empty() || usize::from(line.cell_width()) <= width {
+fn visual_line_count(line: &str, width: usize, cursor_col: Option<usize>) -> usize {
+    let cursor_at_end = cursor_col.is_some_and(|col| col >= line.chars().count());
+    if line.is_empty() {
         return 1;
     }
 
-    textwrap::wrap(line, Options::new(width)).len().max(1)
+    let base = line.trim_end_matches(char::is_whitespace);
+    let trailing = &line[base.len()..];
+    let trailing_width = usize::from(trailing.cell_width()) + usize::from(cursor_at_end);
+    if base.is_empty() {
+        return trailing_width.div_ceil(width).max(1);
+    }
+
+    let wrapped = textwrap::wrap(base, Options::new(width));
+    let line_count = wrapped.len().max(1);
+    let last_width = wrapped
+        .last()
+        .map_or(0, |line| usize::from(line.as_ref().cell_width()));
+    let available = width.saturating_sub(last_width);
+    line_count + trailing_width.saturating_sub(available).div_ceil(width)
 }
 
 fn lines_from_text(text: &str) -> Vec<String> {
@@ -378,10 +397,23 @@ mod tests {
 
     #[test]
     fn visual_line_count_tracks_wrapped_rows() {
-        let editor = TextEditor::with_text("hello world");
+        let mut editor = TextEditor::new();
+        editor.insert_str("hello world");
 
         assert_eq!(editor.visual_line_count(80), 1);
-        assert_eq!(editor.visual_line_count(5), 2);
+        assert_eq!(editor.visual_line_count(5), 3);
+    }
+
+    #[test]
+    fn visual_line_count_tracks_trailing_spaces_and_cursor() {
+        let mut editor = TextEditor::new();
+        editor.insert_str("hello ");
+
+        assert_eq!(editor.visual_line_count(6), 2);
+
+        editor.insert_str("      ");
+
+        assert_eq!(editor.visual_line_count(6), 3);
     }
 
     #[test]

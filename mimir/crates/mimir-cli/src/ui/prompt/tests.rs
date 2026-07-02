@@ -120,6 +120,19 @@ async fn prompt_cursor_survives_wrapped_trailing_position() {
 }
 
 #[tokio::test]
+async fn prompt_cursor_tracks_wrapped_trailing_spaces() {
+    let mut app = App::new();
+    app.state.insert_str("hello ");
+    let area = Rect::new(0, 0, 10, 5);
+    let mut buffer = Buffer::empty(area);
+
+    render_prompt_area(&app, area, &mut buffer);
+
+    assert!(row_text(&buffer, area, 2).contains("hello"));
+    assert!(row_has_cursor_background(&buffer, area, 3));
+}
+
+#[tokio::test]
 async fn prompt_styles_selected_skill_mentions_only() {
     let mut app = App::new();
     app.state.prompt.insert_str("use @dep");
@@ -214,6 +227,18 @@ async fn prompt_area_height_uses_wrapped_rows_and_caps_height() {
             .join("\n"),
     );
     assert_eq!(prompt_area_height(&app, narrow_width), PROMPT_MAX_HEIGHT);
+}
+
+#[tokio::test]
+async fn prompt_area_height_counts_trailing_spaces_and_cursor() {
+    let mut app = App::new();
+    let narrow_width = prompt_area_width(12, false);
+
+    app.state.insert_str("hello ");
+    assert_eq!(prompt_area_height(&app, narrow_width), 4);
+
+    app.state.insert_str("      ");
+    assert_eq!(prompt_area_height(&app, narrow_width), 5);
 }
 
 #[tokio::test]
