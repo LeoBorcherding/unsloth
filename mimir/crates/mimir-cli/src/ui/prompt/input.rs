@@ -4,7 +4,7 @@ use crate::{app::App, state::Overlay};
 
 use super::{
     editor::{
-        prompt_inline_line_count, prompt_marker, prompt_marker_style_for, prompt_placeholder,
+        prompt_line_count, prompt_marker, prompt_marker_style_for, prompt_placeholder,
         prompt_uses_inline_marker, render_empty_prompt, render_prompt_border,
         render_prompt_composer, render_prompt_composer_with_inline_marker, render_prompt_marker,
         render_text_editor,
@@ -38,8 +38,7 @@ pub(super) fn render_prompt_input_with_cursor(
     let editor_width = area.width.saturating_sub(gutter_width);
     let line_count = match &app.state.view.overlay {
         Overlay::CommandMenu(commands) => commands.filter.visual_line_count(editor_width),
-        _ if inline_prompt => prompt_inline_line_count(&app.state.prompt, editor_width, input_mode),
-        _ => app.state.prompt.visual_line_count(editor_width),
+        _ => prompt_line_count(&app.state.prompt, editor_width, input_mode, inline_prompt),
     };
     let (marker_y, editor_area) = prompt_layout_with_gutter(area, line_count, gutter_width);
     if !inline_prompt {

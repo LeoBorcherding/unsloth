@@ -165,11 +165,7 @@ impl UiAction {
 }
 
 fn tree_action(key_event: KeyEvent, prompt_empty: bool, custom_selected: bool) -> UiAction {
-    if custom_selected
-        && matches!(key_event.code, KeyCode::Enter)
-        && (key_event.modifiers.contains(KeyModifiers::ALT)
-            || key_event.modifiers.contains(KeyModifiers::SHIFT))
-    {
+    if custom_selected && is_newline_key(key_event) {
         return prompt_action(key_event);
     }
 
@@ -189,12 +185,7 @@ fn tree_action(key_event: KeyEvent, prompt_empty: bool, custom_selected: bool) -
 
 fn user_request_action(key_event: KeyEvent) -> UiAction {
     let action = match key_event.code {
-        KeyCode::Enter
-            if key_event.modifiers.contains(KeyModifiers::ALT)
-                || key_event.modifiers.contains(KeyModifiers::SHIFT) =>
-        {
-            UserRequestInputAction::InsertNewline
-        }
+        _ if is_newline_key(key_event) => UserRequestInputAction::InsertNewline,
         KeyCode::Enter => UserRequestInputAction::Submit,
         KeyCode::Tab => UserRequestInputAction::AddNotes,
         KeyCode::Escape => UserRequestInputAction::Back,
@@ -387,11 +378,7 @@ fn prompt_action(key_event: KeyEvent) -> UiAction {
         (modifiers, KeyCode::Char('t' | 'T')) if modifiers.contains(KeyModifiers::CONTROL) => {
             PromptInputAction::OpenLatestTranscript
         }
-        (modifiers, KeyCode::Enter)
-            if modifiers.contains(KeyModifiers::ALT) || modifiers.contains(KeyModifiers::SHIFT) =>
-        {
-            PromptInputAction::InsertNewline
-        }
+        _ if is_newline_key(key_event) => PromptInputAction::InsertNewline,
         (_, KeyCode::Enter) => PromptInputAction::Submit,
         (_, KeyCode::BackTab) => PromptInputAction::BackTab,
         (_, KeyCode::Escape) => PromptInputAction::Back,
@@ -404,6 +391,14 @@ fn prompt_action(key_event: KeyEvent) -> UiAction {
         _ => PromptInputAction::EditText(text_edit(key_event)),
     };
     UiAction::Prompt(action)
+}
+
+fn is_newline_key(key_event: KeyEvent) -> bool {
+    (matches!(key_event.code, KeyCode::Enter)
+        && (key_event.modifiers.contains(KeyModifiers::ALT)
+            || key_event.modifiers.contains(KeyModifiers::SHIFT)))
+        || (matches!(key_event.code, KeyCode::Char('j' | 'J'))
+            && key_event.modifiers.contains(KeyModifiers::CONTROL))
 }
 
 fn text_edit(key_event: KeyEvent) -> TextEdit {
@@ -507,6 +502,26 @@ mod tests {
                 modified_key(KeyCode::Char('c'), KeyModifiers::CONTROL),
             ),
             UiAction::Prompt(PromptInputAction::Interrupt)
+        );
+    }
+
+    #[test]
+    fn prompt_newline_uses_alt_enter_shift_enter_or_ctrl_j() {
+        let surface = InputSurface::Prompt;
+
+        for key_event in [
+            modified_key(KeyCode::Enter, KeyModifiers::ALT),
+            modified_key(KeyCode::Enter, KeyModifiers::SHIFT),
+            modified_key(KeyCode::Char('j'), KeyModifiers::CONTROL),
+        ] {
+            assert_eq!(
+                UiAction::from_key(surface, key_event),
+                UiAction::Prompt(PromptInputAction::InsertNewline)
+            );
+        }
+        assert_eq!(
+            UiAction::from_key(surface, key(KeyCode::Enter)),
+            UiAction::Prompt(PromptInputAction::Submit)
         );
     }
 

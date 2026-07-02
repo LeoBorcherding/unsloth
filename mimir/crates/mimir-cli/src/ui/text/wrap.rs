@@ -15,6 +15,7 @@ pub struct WrapOptions {
     width: usize,
     initial_indent: String,
     subsequent_indent: String,
+    preserve_break_spaces: bool,
 }
 
 impl WrapOptions {
@@ -23,6 +24,7 @@ impl WrapOptions {
             width: width.max(1),
             initial_indent: String::new(),
             subsequent_indent: String::new(),
+            preserve_break_spaces: false,
         }
     }
 
@@ -34,6 +36,11 @@ impl WrapOptions {
 
     pub fn subsequent_indent(mut self, indent: impl Into<String>) -> Self {
         self.subsequent_indent = indent.into();
+        self
+    }
+
+    pub fn preserve_break_spaces(mut self) -> Self {
+        self.preserve_break_spaces = true;
         self
     }
 }
@@ -58,32 +65,36 @@ pub fn adaptive_wrap_line(line: &Line<'_>, options: &WrapOptions) -> Vec<Line<'s
     }
 
     let mut cursor = 0usize;
-    let mut lines = textwrap::wrap(&text, &textwrap_options)
+    let mut lines = Vec::new();
+    for (index, wrapped) in textwrap::wrap(&text, &textwrap_options)
         .into_iter()
         .enumerate()
-        .map(|(index, wrapped)| {
-            let synthetic_prefix = if index == 0 {
-                options.initial_indent.as_str()
-            } else {
-                options.subsequent_indent.as_str()
-            };
-            let range = match wrapped {
-                Cow::Borrowed(slice) => borrowed_slice_range(&text, slice).unwrap_or_else(|| {
-                    map_owned_wrapped_line_to_range(&text, cursor, slice, synthetic_prefix)
-                }),
-                Cow::Owned(ref owned) => {
-                    map_owned_wrapped_line_to_range(&text, cursor, owned, synthetic_prefix)
-                }
-            };
-            cursor = range.end;
-            let mut spans = Vec::new();
-            if !synthetic_prefix.is_empty() {
-                spans.push(Span::raw(synthetic_prefix.to_string()));
+    {
+        let synthetic_prefix = if index == 0 {
+            options.initial_indent.as_str()
+        } else {
+            options.subsequent_indent.as_str()
+        };
+        let range = match wrapped {
+            Cow::Borrowed(slice) => borrowed_slice_range(&text, slice).unwrap_or_else(|| {
+                map_owned_wrapped_line_to_range(&text, cursor, slice, synthetic_prefix)
+            }),
+            Cow::Owned(ref owned) => {
+                map_owned_wrapped_line_to_range(&text, cursor, owned, synthetic_prefix)
             }
-            spans.extend(spans_for_range(line, range));
-            Line::from(spans)
-        })
-        .collect::<Vec<_>>();
+        };
+        if options.preserve_break_spaces && range.start > cursor {
+            append_preserved_tail(line, cursor..range.start, &mut lines, options);
+        }
+        cursor = cursor.max(range.end);
+
+        let mut spans = Vec::new();
+        if !synthetic_prefix.is_empty() {
+            spans.push(Span::raw(synthetic_prefix.to_string()));
+        }
+        spans.extend(spans_for_range(line, range));
+        lines.push(Line::from(spans));
+    }
     append_preserved_tail(line, cursor..text.len(), &mut lines, options);
     lines
 }
@@ -310,5 +321,20 @@ mod tests {
         let text = wrapped.iter().map(line_plain_text).collect::<Vec<_>>();
 
         assert_eq!(text, ["   ", "   "]);
+    }
+
+    #[test]
+    fn preserves_cursor_on_skipped_break_space() {
+        let cursor = Style::default().bg(Color::Red);
+        let line = Line::from(vec![
+            Span::raw("hello"),
+            Span::styled(" ", cursor),
+            Span::raw("world"),
+        ]);
+        let wrapped = adaptive_wrap_line(&line, &WrapOptions::new(6).preserve_break_spaces());
+        let text = wrapped.iter().map(line_plain_text).collect::<Vec<_>>();
+
+        assert_eq!(text, ["hello ", "world"]);
+        assert_eq!(wrapped[0].spans[1].style, cursor);
     }
 }

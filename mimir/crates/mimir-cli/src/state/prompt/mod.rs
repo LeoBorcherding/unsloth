@@ -105,10 +105,6 @@ impl PromptComposer {
         self.editor.text()
     }
 
-    pub fn visual_line_count(&self, width: u16) -> usize {
-        self.editor.visual_line_count(width)
-    }
-
     pub(crate) fn skill_mention_ranges(&self) -> impl Iterator<Item = Range<usize>> + '_ {
         self.skills.iter().map(|mention| mention.range.clone())
     }

@@ -3,7 +3,7 @@ use crate::state::{InputMode, PromptComposer};
 use super::{
     PROMPT_BORDER_WIDTH, PROMPT_HEIGHT, PROMPT_LEFT_PADDING, PROMPT_MAX_HEIGHT,
     PROMPT_VERTICAL_PADDING,
-    editor::{marker_width, prompt_inline_line_count, prompt_marker, prompt_uses_inline_marker},
+    editor::{marker_width, prompt_line_count, prompt_marker, prompt_uses_inline_marker},
 };
 
 pub(super) fn prompt_height_for_text_rows(rows: usize) -> u16 {
@@ -20,10 +20,15 @@ pub(super) fn prompt_composer_line_count(
 ) -> usize {
     if prompt_uses_inline_marker(input_mode) && !composer.is_empty() {
         let content_width = prompt_width.saturating_sub(prompt_content_gutter_width());
-        return prompt_inline_line_count(composer, content_width, input_mode);
+        return prompt_line_count(composer, content_width, input_mode, true);
     }
 
-    composer.visual_line_count(prompt_text_width(prompt_width, input_mode))
+    prompt_line_count(
+        composer,
+        prompt_text_width(prompt_width, input_mode),
+        input_mode,
+        false,
+    )
 }
 
 fn prompt_text_width(prompt_width: u16, input_mode: InputMode) -> u16 {

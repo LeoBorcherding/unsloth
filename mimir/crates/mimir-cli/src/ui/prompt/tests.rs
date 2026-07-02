@@ -3,7 +3,10 @@ use ratatui::{buffer::Buffer, layout::Rect, style::Modifier};
 use crate::{
     app::App,
     commands::CommandPalette,
-    state::{InputMode, LARGE_PASTE_CHAR_THRESHOLD, Overlay, ToolStartedUpdate, TreeActionTarget},
+    state::{
+        InputMode, LARGE_PASTE_CHAR_THRESHOLD, Overlay, TextEdit, TextEditKey, TextEditModifiers,
+        ToolStartedUpdate, TreeActionTarget,
+    },
 };
 use cersei_agent::RunReferenceKind;
 use cersei_tools::skills::SkillMeta;
@@ -130,6 +133,26 @@ async fn prompt_cursor_tracks_wrapped_trailing_spaces() {
 
     assert!(row_text(&buffer, area, 2).contains("hello"));
     assert!(row_has_cursor_background(&buffer, area, 3));
+}
+
+#[tokio::test]
+async fn prompt_cursor_tracks_wrapped_inter_word_space() {
+    let mut app = App::new();
+    app.state.insert_str("hello world");
+    for _ in 0..6 {
+        app.state.prompt.apply_edit(TextEdit::new(
+            TextEditKey::Left,
+            TextEditModifiers::new(false, false, false),
+        ));
+    }
+    let area = Rect::new(0, 0, 10, 5);
+    let mut buffer = Buffer::empty(area);
+
+    render_prompt_area(&app, area, &mut buffer);
+
+    assert!(row_text(&buffer, area, 2).contains("hello"));
+    assert!(row_has_cursor_background(&buffer, area, 2));
+    assert!(!row_has_cursor_background(&buffer, area, 3));
 }
 
 #[tokio::test]

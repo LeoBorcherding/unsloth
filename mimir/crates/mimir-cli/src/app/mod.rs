@@ -27,7 +27,7 @@ use cersei_memory::{
     JsonlMemory, SessionLeafTarget,
     instructions::{InstructionFileInfo, InstructionScope},
 };
-use ratatui::termina::event::KeyEventKind;
+use ratatui::termina::event::{KeyCode, KeyEvent, KeyEventKind, Modifiers as KeyModifiers};
 use std::collections::HashMap;
 use std::env;
 use std::path::{Path, PathBuf};
@@ -483,9 +483,7 @@ impl App {
         match event {
             Event::Tick => self.tick(),
             Event::Terminal(event) => match event {
-                ratatui::termina::Event::Key(key_event)
-                    if key_event.kind == KeyEventKind::Press =>
-                {
+                ratatui::termina::Event::Key(key_event) if should_handle_key_event(key_event) => {
                     self.handle_key_events(key_event).await?;
                 }
                 ratatui::termina::Event::Paste(text) => {
@@ -670,6 +668,33 @@ impl App {
             let _ = sender.send(Event::App(AppEvent::GitBranchResolved { branch }));
         });
     }
+}
+
+fn should_handle_key_event(key_event: KeyEvent) -> bool {
+    match key_event.kind {
+        KeyEventKind::Press => true,
+        KeyEventKind::Repeat => repeated_key_edits_text(key_event),
+        KeyEventKind::Release => false,
+    }
+}
+
+fn repeated_key_edits_text(key_event: KeyEvent) -> bool {
+    if key_event.modifiers.contains(KeyModifiers::CONTROL) {
+        return false;
+    }
+
+    matches!(
+        key_event.code,
+        KeyCode::Char(_)
+            | KeyCode::Backspace
+            | KeyCode::Delete
+            | KeyCode::Left
+            | KeyCode::Right
+            | KeyCode::Up
+            | KeyCode::Down
+            | KeyCode::Home
+            | KeyCode::End
+    )
 }
 
 #[cfg(test)]

@@ -8,12 +8,12 @@ use ratatui::{
 
 use crate::{
     app::App,
-    state::{ActiveRequest, PromptComposer},
+    state::{ActiveRequest, InputMode, PromptComposer},
 };
 
 use super::{
     PROMPT_HEIGHT, USER_REQUEST_MARKER_WIDTH, USER_REQUEST_ROW_OFFSET,
-    editor::render_prompt_composer,
+    editor::{prompt_line_count, render_prompt_composer},
 };
 use crate::ui::theme::{ACCENT, SUBTLE_TEXT, TEXT, cursor_style, prompt_style};
 
@@ -37,7 +37,8 @@ fn user_request_answer_rows(prompt: &PromptComposer, prompt_width: u16) -> u16 {
     let answer_width = prompt_width
         .saturating_sub(USER_REQUEST_ROW_OFFSET)
         .saturating_sub(USER_REQUEST_MARKER_WIDTH);
-    u16::try_from(prompt.visual_line_count(answer_width).max(1)).unwrap_or(u16::MAX)
+    u16::try_from(prompt_line_count(prompt, answer_width, InputMode::Chat, false).max(1))
+        .unwrap_or(u16::MAX)
 }
 
 fn bounded_user_request_answer_rows(prompt: &PromptComposer, area: Rect, row: u16) -> u16 {

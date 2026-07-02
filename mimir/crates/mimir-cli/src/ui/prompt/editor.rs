@@ -152,12 +152,13 @@ fn render_prompt_lines(
     .render(area, buf);
 }
 
-pub(super) fn prompt_inline_line_count(
+pub(super) fn prompt_line_count(
     composer: &PromptComposer,
     content_width: u16,
     input_mode: InputMode,
+    include_marker: bool,
 ) -> usize {
-    prompt_lines(composer, content_width, input_mode, true, false)
+    prompt_lines(composer, content_width, input_mode, include_marker, true)
         .len()
         .max(1)
 }
@@ -170,7 +171,7 @@ fn prompt_lines(
     cursor_visible: bool,
 ) -> Vec<Line<'static>> {
     let DataCursor(cursor_row, cursor_col) = composer.textarea().cursor();
-    let options = WrapOptions::new(usize::from(content_width.max(1)));
+    let options = WrapOptions::new(usize::from(content_width.max(1))).preserve_break_spaces();
     let mut line_start = 0usize;
     let mut lines = Vec::new();
     let pending_paste_ranges = composer.pending_paste_ranges();

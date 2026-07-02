@@ -12,7 +12,8 @@ use cersei_types::{Message, PlanDeliveryStage, PlanProposal, PlanTab, StopReason
 use ratatui::termina::{
     Event as TerminalEvent, WindowSize,
     event::{
-        KeyCode, KeyEvent, Modifiers as KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+        KeyCode, KeyEvent, KeyEventKind, Modifiers as KeyModifiers, MouseButton, MouseEvent,
+        MouseEventKind,
     },
 };
 use ratatui_textarea::DataCursor;
@@ -3768,7 +3769,7 @@ async fn escape_closes_open_overlay() {
 }
 
 #[tokio::test]
-async fn modified_enter_inserts_prompt_newline() {
+async fn modified_enter_and_ctrl_j_insert_prompt_newline() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.insert_str("first");
 
@@ -3776,8 +3777,12 @@ async fn modified_enter_inserts_prompt_newline() {
         .await
         .unwrap();
     app.state.insert_str("second");
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+    app.state.insert_str("third");
 
-    assert_eq!(app.state.prompt.text(), "first\nsecond");
+    assert_eq!(app.state.prompt.text(), "first\nsecond\nthird");
 }
 
 #[tokio::test]
@@ -3940,6 +3945,33 @@ async fn paste_normalizes_carriage_return_newlines() {
     .unwrap();
 
     assert_eq!(app.state.prompt.text(), "first\nsecond\nthird");
+}
+
+#[tokio::test]
+async fn repeated_space_key_inserts_prompt_spaces() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let mut repeated_space = KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE);
+    repeated_space.kind = KeyEventKind::Repeat;
+
+    app.handle_event(Event::Terminal(TerminalEvent::Key(repeated_space)))
+        .await
+        .unwrap();
+
+    assert_eq!(app.state.prompt.text(), " ");
+}
+
+#[tokio::test]
+async fn repeated_ctrl_c_does_not_arm_quit() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let mut repeated_ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+    repeated_ctrl_c.kind = KeyEventKind::Repeat;
+
+    app.handle_event(Event::Terminal(TerminalEvent::Key(repeated_ctrl_c)))
+        .await
+        .unwrap();
+
+    assert!(!app.quit_armed);
+    assert!(!app.state.view.should_quit);
 }
 
 #[tokio::test]
